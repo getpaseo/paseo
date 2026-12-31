@@ -3373,7 +3373,7 @@ export const en = {
       clientExecution: {
         promptTitle: "Allow plugin in this app?",
         promptDescription:
-          "This plugin runs unsandboxed code in Paseo and can reach your connected hosts. Only allow plugins you trust.",
+          "This plugin runs unsandboxed code in Paseo and can reach your connected hosts. Allowing it covers this exact code on every host. Only allow plugins you trust.",
         changedPromptTitle: "Allow changed plugin code in this app?",
         changedPromptDescription:
           "The app code this host sends for this plugin is different from what you allowed. This happens when the plugin is updated, and sometimes when Paseo is updated on the host.",

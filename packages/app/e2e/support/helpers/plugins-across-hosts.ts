@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { keepStorageOnNextLoad } from "./hosts";
 import { LISTING } from "./plugin-directory";
-import { approveClientPluginsInUi } from "./plugin-execution-approval";
+import { approveClientPluginsInUi, pluginApprovalSheet } from "./plugin-execution-approval";
 import { pluginPageHost, pluginPageRoute, pluginRow } from "./plugin-gallery";
 
 /** Plugins on several hosts: which hosts have a plugin, and acting on some or all of them. */
@@ -38,12 +38,35 @@ export async function toggleInstallHost(page: Page, serverId: string): Promise<v
   await installSheet(page).getByTestId(`plugin-install-host-${serverId}`).click();
 }
 
-/** Confirms the open sheet once its button names `where`, and allows the app code of each host. */
-export async function confirmInstall(page: Page, where: string, hostCount = 1): Promise<void> {
+async function confirmInstallSheet(page: Page, where: string): Promise<void> {
   const confirm = installSheet(page).getByTestId("plugin-install-confirm");
   await expect(confirm).toHaveText(`Install ${where}`);
   await confirm.click();
-  await approveClientPluginsInUi(page, Array<string>(hostCount).fill(PLUGIN_ID));
+}
+
+/** Confirms the open sheet once its button names `where`, and allows the plugin's app code. */
+export async function confirmInstall(page: Page, where: string): Promise<void> {
+  await confirmInstallSheet(page, where);
+  await approveClientPluginsInUi(page, [PLUGIN_ID]);
+}
+
+/** Confirms the open sheet for code already allowed on another host, which runs without a prompt. */
+export async function confirmInstallOfAllowedCode(
+  page: Page,
+  host: { serverId: string; label: string },
+): Promise<void> {
+  await confirmInstallSheet(page, `on ${host.label}`);
+  await expect
+    .poll(() => savedPluginDecision(page, host.serverId), { timeout: 60_000 })
+    .toBe("approved");
+  await expect(pluginApprovalSheet(page)).toHaveCount(0);
+}
+
+async function savedPluginDecision(page: Page, serverId: string): Promise<string | undefined> {
+  const saved = await page.evaluate(() =>
+    localStorage.getItem("@paseo:plugin-execution-approvals"),
+  );
+  return JSON.parse(saved ?? "{}")[serverId]?.[PLUGIN_ID]?.decision;
 }
 
 function hostsPill(page: Page) {

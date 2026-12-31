@@ -125,7 +125,7 @@ export async function focusDecisionPane(page: Page, decision: string): Promise<v
 
 /**
  * Installs `plugin-examples/shortcuts` on the worker's daemon ("Primary") and on a second daemon
- * ("Secondary"), connects the app to both and allows the plugin on each.
+ * ("Secondary"), connects the app to both and allows the plugin.
  */
 export async function installShortcutsExampleOnTwoHosts(page: Page) {
   const example = await copyPluginExample("shortcuts");
@@ -156,8 +156,8 @@ export async function installShortcutsExampleOnTwoHosts(page: Page) {
       port: secondary.port,
       primaryLabel: "Primary",
     });
-    // One prompt per host.
-    await approveClientPluginsInUi(page, [SHORTCUTS_PLUGIN, SHORTCUTS_PLUGIN]);
+    // Both hosts send the same code, so one prompt covers them.
+    await approveClientPluginsInUi(page, [SHORTCUTS_PLUGIN]);
     await page.keyboard.press("Shift");
   } catch (error) {
     await close();

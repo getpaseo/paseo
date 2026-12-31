@@ -53,7 +53,7 @@ describe("PluginExecutionApprovals", () => {
     expect(runs(reloaded, "host-a", "alpha")).toBe(true);
     expect(reloaded.getDecision("host-a", "alpha")).toBe("approved");
     expect(reloaded.getDecision("host-a", "beta")).toBe("declined");
-    expect(runs(reloaded, "host-b", "alpha")).toBe(false);
+    expect(reloaded.getDecision("host-b", "alpha")).toBeNull();
 
     // Reconciling already-decided plugins does not enqueue any prompts.
     reloaded.reconcileHostPlugins("host-a", codes("alpha", "beta"));
@@ -112,13 +112,15 @@ describe("PluginExecutionApprovals", () => {
     });
   });
 
-  it("isolates approvals per host and supports multi-host queued prompts", async () => {
+  it("asks per host when hosts send different code for the same plugin", async () => {
     const storage = new MemoryStorage();
     const approvals = new PluginExecutionApprovals(storage);
     await approvals.load();
 
     approvals.reconcileHostPlugins("host-a", codes("shared-plugin"));
-    approvals.reconcileHostPlugins("host-b", codes("shared-plugin"));
+    approvals.reconcileHostPlugins("host-b", [
+      { id: "shared-plugin", clientBundleHash: "other-code" },
+    ]);
 
     expect(approvals.getQueueState()).toMatchObject({
       current: { serverId: "host-a", pluginId: "shared-plugin" },
@@ -128,11 +130,43 @@ describe("PluginExecutionApprovals", () => {
 
     approvals.answer(approvals.getQueueState().current!.id, "approved");
     expect(runs(approvals, "host-a", "shared-plugin")).toBe(true);
-    expect(runs(approvals, "host-b", "shared-plugin")).toBe(false);
+    expect(approvals.admitCode("host-b", "shared-plugin", "other-code")).toBe("unreviewed");
     expect(approvals.getQueueState()).toMatchObject({
       current: { serverId: "host-b", pluginId: "shared-plugin" },
       step: 2,
       totalInBatch: 2,
+    });
+  });
+
+  it("settles queued prompts for the same code on other hosts with one approval", async () => {
+    const storage = new MemoryStorage();
+    const approvals = new PluginExecutionApprovals(storage);
+    await approvals.load();
+
+    approvals.reconcileHostPlugins("host-a", codes("shared-plugin"));
+    approvals.reconcileHostPlugins("host-b", codes("shared-plugin", "beta"));
+    approvals.answer(approvals.getQueueState().current!.id, "approved");
+
+    expect(runs(approvals, "host-b", "shared-plugin")).toBe(true);
+    expect(approvals.getQueueState()).toMatchObject({
+      current: { serverId: "host-b", pluginId: "beta" },
+      step: 2,
+      totalInBatch: 2,
+    });
+  });
+
+  it("still asks on other hosts after a plugin is declined on one", async () => {
+    const storage = new MemoryStorage();
+    const approvals = new PluginExecutionApprovals(storage);
+    await approvals.load();
+
+    approvals.reconcileHostPlugins("host-a", codes("shared-plugin"));
+    approvals.reconcileHostPlugins("host-b", codes("shared-plugin"));
+    approvals.answer(approvals.getQueueState().current!.id, "declined");
+
+    expect(approvals.getQueueState()).toMatchObject({
+      current: { serverId: "host-b", pluginId: "shared-plugin" },
+      pendingCount: 1,
     });
   });
 
@@ -441,6 +475,12 @@ async function savedBy(approvals: PluginExecutionApprovals, storage: MemoryStora
   return JSON.parse(storage.values.get(APPROVALS_KEY) ?? "null") as unknown;
 }
 
+/** Loads a device that allowed `alpha` with the code `hash-1` on `host-a`. */
+async function loadApprovedAlpha() {
+  const storage = storageWith({ "host-a": { alpha: boundTo("hash-1") } });
+  return { approvals: await loadApprovals(storage), storage };
+}
+
 function boundTo(clientBundleHash: string) {
   return { decision: "approved", clientBundleHash };
 }
@@ -490,8 +530,6 @@ describe("PluginExecutionApprovals bound to plugin code", () => {
     expect(approvals.admitCode("host-a", "blocked", "hash-1")).toBe("declined");
     expect(approvals.admitCode("host-a", "allowed", "hash-1")).toBe("approved");
     expect(approvals.admitCode("host-a", "allowed", "hash-2")).toBe("changed");
-    // The approval belongs to one host.
-    expect(approvals.admitCode("host-b", "allowed", "hash-1")).toBe("unreviewed");
   });
 
   it("binds an approval with no recorded code to the first code admitted", async () => {
@@ -661,5 +699,51 @@ describe("PluginExecutionApprovals bound to plugin code", () => {
     expect(await savedBy(approvals, storage)).toEqual({
       "host-b": { alpha: boundTo("hash-1") },
     });
+  });
+
+  it("runs approved code on another host without asking and keeps it when the first host goes", async () => {
+    const { approvals, storage } = await loadApprovedAlpha();
+
+    approvals.reconcileHostPlugins("host-b", [{ id: "alpha", clientBundleHash: "hash-1" }]);
+    expect(approvals.getQueueState().current).toBeNull();
+    approvals.clearHost("host-a");
+    expect(approvals.admitCode("host-b", "alpha", "hash-1")).toBe("approved");
+    expect(await savedBy(approvals, storage)).toEqual({ "host-b": { alpha: boundTo("hash-1") } });
+  });
+
+  it("covers an update on every host once the new code is approved on one", async () => {
+    const { approvals } = await loadApprovedAlpha();
+    expect(approvals.admitCode("host-b", "alpha", "hash-1")).toBe("approved");
+
+    approvals.reconcileHostPlugins("host-a", [{ id: "alpha", clientBundleHash: "hash-2" }]);
+    expect(approvals.admitCode("host-b", "alpha", "hash-2")).toBe("changed");
+    approvals.answer(approvals.getQueueState().current!.id, "approved");
+    expect(approvals.admitCode("host-b", "alpha", "hash-2")).toBe("approved");
+  });
+
+  it("never carries an approval to a blocked plugin, other code or another plugin's ID", async () => {
+    const { approvals } = await loadApprovedAlpha();
+    approvals.setDecision("host-b", "alpha", "declined");
+
+    expect(approvals.admitCode("host-b", "alpha", "hash-1")).toBe("declined");
+    expect(approvals.admitCode("host-c", "alpha", "hash-2")).toBe("unreviewed");
+    expect(approvals.admitCode("host-c", "beta", "hash-1")).toBe("unreviewed");
+  });
+
+  it("does not carry an approval that has no recorded code", async () => {
+    const approvals = await loadApprovals(storageWith({ "host-a": { alpha: "approved" } }));
+
+    expect(approvals.admitCode("host-b", "alpha", "hash-1")).toBe("unreviewed");
+  });
+
+  it("does not carry an approval before saved blocks have loaded", async () => {
+    const approvals = new PluginExecutionApprovals(
+      storageWith({ "host-b": { alpha: "declined" } }),
+    );
+    approvals.setDecision("host-a", "alpha", "approved");
+    expect(approvals.admitCode("host-a", "alpha", "hash-1")).toBe("approved");
+    expect(approvals.admitCode("host-b", "alpha", "hash-1")).toBe("unreviewed");
+    await approvals.load();
+    expect(approvals.admitCode("host-b", "alpha", "hash-1")).toBe("declined");
   });
 });

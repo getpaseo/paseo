@@ -9,6 +9,7 @@ import { answerDialog } from "../support/helpers/dialog";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
   confirmInstall,
+  confirmInstallOfAllowedCode,
   expectPluginHosts,
   expectPluginStatus,
   goBackInHostsMenu,
@@ -62,14 +63,14 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
     await expectPluginHosts(page, "1 of 2 hosts");
   });
 
-  await test.step("the remaining host installs from the row's menu", async () => {
+  await test.step("the remaining host installs from the row's menu without asking about the same code", async () => {
     await selectInstalledTab(page);
     await openHostsMenu(page);
     await expect(hostMenuRow(page, laptop.serverId)).toContainText("Enabled");
     await expect(hostMenuRow(page, workstation.serverId)).toContainText("Not installed");
     await expect(hostMenuRow(page, OFFLINE_HOST.serverId)).toContainText("Offline");
     await hostMenuRow(page, workstation.serverId).click();
-    await confirmInstall(page, "on workstation");
+    await confirmInstallOfAllowedCode(page, workstation);
     await expectPluginHosts(page, "2 hosts");
   });
 
@@ -126,7 +127,7 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
     await expect(page.getByTestId("plugin-page-hosts")).toContainText("build-box is offline");
     await expect(pluginPageHost(page, workstation.serverId)).toContainText("Not installed");
     await openPageInstall(page, workstation);
-    await confirmInstall(page, "on workstation");
+    await confirmInstallOfAllowedCode(page, workstation);
     await expect(pluginPageHost(page, workstation.serverId)).toContainText("Enabled", {
       timeout: 60_000,
     });
