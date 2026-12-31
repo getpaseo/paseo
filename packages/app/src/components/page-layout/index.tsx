@@ -9,6 +9,7 @@ import {
   type NativeSyntheticEvent,
   type PressableStateCallbackType,
   type ScrollViewProps,
+  type ViewStyle,
 } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -187,14 +188,12 @@ export function PageLayout({
   } else if ((description || status) && !hasStrip) {
     // The back header is the compact title; these are the lines under it.
     pageHeader = (
-      <View style={styles.compactTitleLines}>
-        {status}
-        {description ? (
-          <Text style={styles.description} testID={descriptionTestID}>
-            {description}
-          </Text>
-        ) : null}
-      </View>
+      <TitleLines
+        style={styles.compactTitleLines}
+        status={status}
+        description={description}
+        descriptionTestID={descriptionTestID}
+      />
     );
   }
 
@@ -361,9 +360,33 @@ export function PageTitle({
         </View>
         {actions}
       </View>
-      {status ? <View style={styles.status}>{status}</View> : null}
+      {status || description ? (
+        <TitleLines
+          style={styles.wideTitleLines}
+          status={status}
+          description={description}
+          descriptionTestID={descriptionTestID}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+/** The status and description under a page's title, however that title is drawn. */
+function TitleLines({
+  style,
+  status,
+  description,
+  descriptionTestID,
+}: Pick<PageTitleProps, "status" | "description" | "descriptionTestID"> & {
+  /** The space around the lines, which depends on what draws the title. */
+  style: ViewStyle;
+}) {
+  return (
+    <View style={[styles.titleLines, style]}>
+      {status}
       {description ? (
-        <Text style={[styles.titleDescription, styles.description]} testID={descriptionTestID}>
+        <Text style={styles.description} testID={descriptionTestID}>
           {description}
         </Text>
       ) : null}
@@ -440,12 +463,11 @@ const styles = StyleSheet.create((theme) => ({
     // that comes and goes then moves nothing.
     minHeight: CONTROL_HEIGHTS.md,
   },
-  status: {
+  titleLines: {
     marginLeft: TEXT_RAIL_INSET,
-    marginTop: theme.spacing[2],
+    gap: theme.spacing[2],
   },
-  titleDescription: {
-    marginLeft: TEXT_RAIL_INSET,
+  wideTitleLines: {
     marginTop: theme.spacing[2],
   },
   description: {
@@ -454,9 +476,7 @@ const styles = StyleSheet.create((theme) => ({
     lineHeight: Math.round(theme.fontSize.sm * 1.45),
   },
   compactTitleLines: {
-    marginLeft: TEXT_RAIL_INSET,
     marginBottom: theme.spacing[6],
-    gap: theme.spacing[2],
   },
   titleParts: {
     marginLeft: TEXT_RAIL_INSET,

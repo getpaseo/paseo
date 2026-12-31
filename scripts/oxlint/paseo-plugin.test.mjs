@@ -332,6 +332,27 @@ test("re-adding section keys in packages/app/src/styles/settings.ts is reported"
   assert.match(result.output, /no-raw-settings-section/);
 });
 
+test("a section key defined as a quoted entry of the stylesheet is reported", () => {
+  const result = lint(
+    'export const settingsStyles = StyleSheet.create((theme) => ({ ["section"]: {} }));\n',
+    "paseo/no-raw-settings-section",
+    undefined,
+    "packages/app/src/styles/settings.ts",
+  );
+  assert.equal(result.failed, true, result.output);
+  assert.match(result.output, /no-raw-settings-section/);
+});
+
+test("a section key outside the stylesheet's entries is allowed in styles/settings.ts", () => {
+  const result = lint(
+    'export const settingsStyles = StyleSheet.create(() => ({ card: { section: 1 } }));\nexport const metadata = { section: "general" };\n',
+    "paseo/no-raw-settings-section",
+    undefined,
+    "packages/app/src/styles/settings.ts",
+  );
+  assert.equal(result.failed, false, result.output);
+});
+
 test("repository config enforces no-raw-settings-section across packages/app/src", () => {
   const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
     '"./scripts/oxlint/paseo-plugin.mjs"',

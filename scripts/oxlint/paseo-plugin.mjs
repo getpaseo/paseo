@@ -788,6 +788,14 @@ function isHandRolledSettingsRowStyle(node) {
   return hasRowDirection && hasSpaceBetween;
 }
 
+/** The entries a `settingsStyles` initializer defines, bare or inside `StyleSheet.create`. */
+function stylesheetEntries(node) {
+  if (node?.type === "CallExpression") return stylesheetEntries(node.arguments[0]);
+  if (node?.type === "ArrowFunctionExpression") return stylesheetEntries(node.body);
+  if (node?.type !== "ObjectExpression") return [];
+  return node.properties.filter((property) => property.type === "Property");
+}
+
 /**
  * Reports `settingsStyles.<key>` for the keys a component owns, and reports
  * `styles/settings.ts` defining one of them again.
@@ -805,6 +813,15 @@ function ownedSettingsStyleVisitors(context, ownedKeys, message) {
       }
     },
     VariableDeclarator(node) {
+      if (isSettingsStylesFile && node.id.name === "settingsStyles") {
+        for (const entry of stylesheetEntries(node.init)) {
+          if (entry.computed && entry.key.type !== "Literal") continue;
+          if (ownedKeys.has(propertyName(entry.key))) {
+            context.report({ node: entry.key, message });
+          }
+        }
+        return;
+      }
       if (
         node.id.type !== "ObjectPattern" ||
         !isSettingsStylesBinding(node.init, context.sourceCode)
@@ -815,13 +832,6 @@ function ownedSettingsStyleVisitors(context, ownedKeys, message) {
         if (property.type === "Property" && ownedKeys.has(propertyName(property.key))) {
           context.report({ node: property, message });
         }
-      }
-    },
-    Property(node) {
-      if (!isSettingsStylesFile || node.computed) return;
-      const name = propertyName(node.key);
-      if (typeof name === "string" && ownedKeys.has(name)) {
-        context.report({ node: node.key, message });
       }
     },
   };
