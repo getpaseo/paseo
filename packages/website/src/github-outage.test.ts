@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CONTRIBUTORS_CACHE_KEY, loadContributors } from "./contributors";
 import { getReleaseChannels } from "./latest-release";
 import { memoryKv } from "./memory-kv.fixture";
 import { loadStarCount } from "./stars";
@@ -39,10 +40,20 @@ function fakeGitHub() {
 }
 
 function websiteCache() {
-  return { cache: memoryKv(), waitUntil: () => undefined };
+  const background: Promise<unknown>[] = [];
+  return {
+    cache: memoryKv(),
+    background,
+    waitUntil: (promise: Promise<unknown>) => {
+      background.push(promise);
+    },
+  };
 }
 
+const originalFetch = globalThis.fetch;
+
 afterEach(() => {
+  globalThis.fetch = originalFetch;
   vi.useRealTimers();
 });
 
@@ -65,6 +76,34 @@ describe("a cold cache while GitHub is unavailable", () => {
 
   it("reports no star count instead of failing", async () => {
     await expect(loadStarCount(websiteCache(), fakeGitHub().fetch)).resolves.toBeNull();
+  });
+
+  it("serves contributors solely from KV without contacting GitHub or scheduling background refreshes", async () => {
+    const github = fakeGitHub();
+    globalThis.fetch = github.fetch;
+
+    const context = websiteCache();
+    await expect(loadContributors(context)).resolves.toBeNull();
+    expect(context.background).toHaveLength(0);
+    expect(github.requests).toHaveLength(0);
+
+    const snapshot = {
+      total: 612,
+      shown: [
+        {
+          login: "luoph",
+          avatarUrl: "https://avatars.githubusercontent.com/u/1?v=4&s=96",
+          htmlUrl: "https://github.com/luoph",
+        },
+      ],
+    };
+    await context.cache.put(
+      CONTRIBUTORS_CACHE_KEY,
+      JSON.stringify({ fetchedAt: 0, value: snapshot }),
+    );
+    await expect(loadContributors(context)).resolves.toEqual(snapshot);
+    expect(context.background).toHaveLength(0);
+    expect(github.requests).toHaveLength(0);
   });
 
   it("asks again only after a cooldown, then recovers", async () => {
