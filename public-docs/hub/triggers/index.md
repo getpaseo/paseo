@@ -108,6 +108,7 @@ Hub includes an `executionId` in each prompt. On a continuing agent, pass that `
 | `linear.issue_entered_scope`           | A Linear issue is created in scope or transitions into scope.           |
 | `slack.mention`                        | The bot is mentioned in a Slack channel or thread.                      |
 | `discord.mention`                      | The bot is mentioned in a Discord channel or thread.                    |
+| `feishu.mention`                       | The bot is mentioned in a Feishu or Lark group chat.                    |
 | `schedule.tick`                        | A recurring calendar schedule fires in your timezone.                   |
 | `webhook.received`                     | An authenticated HTTP `POST` arrives at the trigger's webhook endpoint. |
 | `manual.run`                           | A run is started with `paseo hub run` or the Hub API.                   |
@@ -118,6 +119,7 @@ Read the guide for each trigger source:
 - [Linear triggers](/docs/hub/triggers/linear)
 - [Slack triggers](/docs/hub/triggers/slack)
 - [Discord triggers](/docs/hub/triggers/discord)
+- [Feishu triggers](/docs/hub/triggers/feishu)
 - [Scheduled triggers](/docs/hub/triggers/schedules)
 - [Inbound webhooks](/docs/hub/triggers/webhooks)
 
@@ -186,7 +188,7 @@ run:
       required: true
 ```
 
-Use `github.reply`, `linear.reply`, `slack.reply`, or `discord.reply` to match the trigger source. The prompt must tell the agent to call `reply` and `finish_execution` because Hub does not rewrite your prompt to add tool instructions. See [Output capabilities](/docs/hub/configuration/reference#output-capabilities).
+Use `github.reply`, `linear.reply`, `slack.reply`, `discord.reply`, or `feishu.reply` to match the trigger source. The prompt must tell the agent to call `reply` and `finish_execution` because Hub does not rewrite your prompt to add tool instructions. See [Output capabilities](/docs/hub/configuration/reference#output-capabilities).
 
 When Hub has a configured HTTPS origin and the run has a recorded daemon agent, Hub appends an **Open in Paseo** link to conversation replies so signed-in organization members can open the live session in Paseo or inspect the run in Hub.
 

@@ -107,6 +107,7 @@ DISCORD_BOT_TOKEN=
 - [Linear 应用](/docs/hub/self-hosting/linear-app)
 - [Slack 应用](/docs/hub/self-hosting/slack-app)
 - [Discord 应用](/docs/hub/self-hosting/discord-app)
+- [飞书应用](/docs/hub/self-hosting/feishu-app)
 
 ## 通过环境变量初始化 {#bootstrap-from-environment}
 
