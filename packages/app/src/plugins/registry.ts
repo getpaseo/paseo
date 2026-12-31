@@ -6,6 +6,7 @@ import { QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
 import { resolveAppVersion } from "@/utils/app-version";
+import { createPluginFileTransfer } from "./file-transfer";
 import { createPluginClientRuntime } from "./client-runtime";
 import {
   createMutableServerChannel,
@@ -263,6 +264,7 @@ export class PluginRegistry {
           pluginId: entry.id,
           lifetime: lifetime.signal,
         }),
+        fileTransfer: createPluginFileTransfer(channel, entry.id, lifetime.signal),
         subscribe: createPluginSubscribe({
           channel,
           pluginId: entry.id,
