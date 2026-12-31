@@ -18,7 +18,13 @@ import { BackHeader } from "@/components/headers/back-header";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { withContentDrag } from "@/components/ui/content-drag";
-import { CONTROL_HEIGHTS, TITLE_GAP } from "@/components/ui/control-geometry";
+import {
+  CONTROL_HEIGHTS,
+  PAGE_TITLE_GAP,
+  pageTitleLineHeight,
+  TEXT_RAIL_INSET,
+} from "@/components/ui/control-geometry";
+import { TitleRowGap } from "@/components/ui/title-edit-button";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { useDragScrollContainer } from "@/dnd";
 import { HostGlyph } from "@/hosts/host-glyph";
@@ -50,6 +56,8 @@ interface PageLayoutProps {
   titlePlacement?: "page" | "strip";
   /** Short page description shown below the title on desktop and above the body on compact. */
   description?: string;
+  /** How the thing the page is about is doing. Shown where `description` is, above it. */
+  status?: ReactNode;
   /** Compact back button. Defaults to navigating back. */
   onBack?: () => void;
   testID?: string;
@@ -127,6 +135,7 @@ export function PageLayout({
   host,
   titlePlacement = "page",
   description,
+  status,
   onBack,
   testID,
   titleTestID,
@@ -142,10 +151,6 @@ export function PageLayout({
   const insets = useSafeAreaInsets();
   const scrollContentStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
   const { scrollProps, ScrollScope } = usePageScroll(scroll);
-  const titleActions = useMemo(
-    () => (actions ? <View style={styles.titleActions}>{actions}</View> : undefined),
-    [actions],
-  );
   const hostServerId = host?.serverId;
   const compactHostIcon = useMemo(
     () => (hostServerId ? <HostGlyph serverId={hostServerId} size={ICON_SIZE.xs} /> : undefined),
@@ -173,16 +178,23 @@ export function PageLayout({
         host={host}
         title={title}
         description={description}
-        actions={titleActions}
+        status={status}
+        actions={actions}
         titleTestID={titleTestID}
         descriptionTestID={descriptionTestID}
       />
     );
-  } else if (description && !hasStrip) {
+  } else if ((description || status) && !hasStrip) {
+    // The back header is the compact title; these are the lines under it.
     pageHeader = (
-      <Text style={styles.compactDescription} testID={descriptionTestID}>
-        {description}
-      </Text>
+      <View style={styles.compactTitleLines}>
+        {status}
+        {description ? (
+          <Text style={styles.description} testID={descriptionTestID}>
+            {description}
+          </Text>
+        ) : null}
+      </View>
     );
   }
 
@@ -341,17 +353,17 @@ export function PageTitle({
               {title}
             </Text>
           ) : null}
-          {adornment ? <View style={styles.titleAdornment}>{adornment}</View> : null}
+          {adornment ? (
+            <View style={styles.titleAdornment}>
+              <TitleRowGap value={PAGE_TITLE_GAP}>{adornment}</TitleRowGap>
+            </View>
+          ) : null}
         </View>
         {actions}
       </View>
-      {status ? (
-        <View style={[styles.status, icon && !parent ? styles.statusAfterIcon : null]}>
-          {status}
-        </View>
-      ) : null}
+      {status ? <View style={styles.status}>{status}</View> : null}
       {description ? (
-        <Text style={styles.description} testID={descriptionTestID}>
+        <Text style={[styles.titleDescription, styles.description]} testID={descriptionTestID}>
           {description}
         </Text>
       ) : null}
@@ -417,52 +429,46 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.spacing[4],
   },
   titleBlock: {
-    marginBottom: theme.spacing[6],
+    marginBottom: theme.spacing[8],
   },
   titleRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[4],
-  },
-  // As tall as the button it holds, so the page stays put when an action comes and goes.
-  titleActions: {
+    // As tall as an action, which is taller than the title's line under a touch pointer. An action
+    // that comes and goes then moves nothing.
     minHeight: CONTROL_HEIGHTS.md,
-    justifyContent: "center",
   },
   status: {
-    marginLeft: theme.spacing[1],
-    marginTop: theme.spacing[1.5],
+    marginLeft: TEXT_RAIL_INSET,
+    marginTop: theme.spacing[2],
   },
-  // The first name in the title is the rail, past the icon when that leads.
-  statusAfterIcon: {
-    marginLeft: theme.spacing[1] + theme.fontSize["4xl"] + TITLE_GAP,
+  titleDescription: {
+    marginLeft: TEXT_RAIL_INSET,
+    marginTop: theme.spacing[2],
   },
   description: {
-    marginLeft: theme.spacing[1],
-    marginTop: theme.spacing[1.5],
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     lineHeight: Math.round(theme.fontSize.sm * 1.45),
   },
-  compactDescription: {
-    marginBottom: theme.spacing[4],
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    lineHeight: Math.round(theme.fontSize.sm * 1.45),
+  compactTitleLines: {
+    marginLeft: TEXT_RAIL_INSET,
+    marginBottom: theme.spacing[6],
+    gap: theme.spacing[2],
   },
   titleParts: {
-    // Line up with the section titles, which sit inset from their cards.
-    marginLeft: theme.spacing[1],
+    marginLeft: TEXT_RAIL_INSET,
     flexDirection: "row",
     alignItems: "baseline",
-    gap: TITLE_GAP,
+    gap: PAGE_TITLE_GAP,
     flexShrink: 1,
     minWidth: 0,
   },
   title: {
     fontSize: theme.fontSize["4xl"],
-    lineHeight: Math.round(theme.fontSize["4xl"] * 1.2),
+    lineHeight: pageTitleLineHeight(theme.fontSize["4xl"]),
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
   },

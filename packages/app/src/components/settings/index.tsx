@@ -43,6 +43,7 @@ import { SettingsRowMenu } from "./row-menu";
 export { NestedSettingsCards, SeparateSettingsCards, SettingsCardHeader } from "./nested-cards";
 export { SettingsRowChildren } from "./row-children";
 export { SettingsGroup } from "./headings/settings-group";
+export { SettingsHeadingText } from "./headings/settings-heading-text";
 export { SettingsSection } from "./headings/settings-section";
 export { SettingsChoiceRow } from "./choice-row";
 export { SettingsCollapsibleRow } from "./collapsible-row";

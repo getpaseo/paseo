@@ -1,14 +1,15 @@
-import { AppearanceText as Text } from "@/appearance/text";
 import { useMemo, type ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { TEXT_RAIL_INSET } from "@/components/ui/control-geometry";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
 import { useIsNestedCard } from "../nested-cards";
 import { HeadingControl } from "./heading-control";
+import { SettingsHeadingText } from "./settings-heading-text";
 import { SettingsInfoTip } from "./settings-info-tip";
-import { settingsStyles } from "@/styles/settings";
 
-interface SettingsSectionProps {
+/** What a labelled section puts in its header. */
+interface SettingsSectionHeading {
   title: string;
   /** An icon before the section title. */
   leading?: ReactNode;
@@ -24,6 +25,12 @@ interface SettingsSectionProps {
   link?: Pick<ExternalLinkProps, "href" | "label" | "accessibilityLabel" | "tooltip" | "testID">;
   /** An action at the header's end, such as Refresh or Add. A link to a page is `link`. */
   trailing?: ReactNode;
+}
+
+/** A block with no header, such as a search field or an alert over the sections of a page. */
+type NoHeading = { [Key in keyof SettingsSectionHeading]?: never };
+
+type SettingsSectionProps = (SettingsSectionHeading | NoHeading) & {
   testID?: string;
   style?: StyleProp<ViewStyle>;
   /**
@@ -32,73 +39,79 @@ interface SettingsSectionProps {
    */
   flush?: boolean;
   children: ReactNode;
-}
+};
 
 /**
  * iOS-style grouped settings block: muted label + children stacked with a
- * consistent gap. The single primitive used for every section across settings;
- * don't reach for ad-hoc `<Text>` headers or bare card margins.
+ * consistent gap. The single primitive used for every block of a settings page, which is how blocks
+ * stay evenly spaced; don't reach for ad-hoc `<Text>` headers or bare margins.
  */
-export function SettingsSection({
-  title,
-  leading,
-  info,
-  link,
-  trailing,
-  testID,
-  style,
-  flush,
-  children,
-}: SettingsSectionProps) {
+export function SettingsSection(props: SettingsSectionProps) {
+  const { testID, style, flush, children } = props;
   const nested = useIsNestedCard();
   const sectionStyle = useMemo(
-    () => [
-      nested ? styles.nested : settingsStyles.section,
-      flush && !nested ? styles.flush : null,
-      style,
-    ],
+    () => [nested ? styles.nested : styles.section, flush && !nested ? styles.flush : null, style],
     [flush, nested, style],
   );
   return (
     <View style={sectionStyle} testID={testID}>
-      <View style={[styles.header, nested && styles.nestedHeader]}>
-        <View style={styles.titleRow}>
-          {leading}
-          <Text style={settingsStyles.sectionHeaderTitle}>{title}</Text>
-          {info ? (
-            <HeadingControl>
-              <SettingsInfoTip
-                title={title}
-                info={info}
-                testID={testID ? `${testID}-info` : undefined}
-              />
-            </HeadingControl>
-          ) : null}
-        </View>
-        {link ? (
-          <View style={styles.link}>
-            <ExternalLink {...link} />
-          </View>
-        ) : null}
-        <HeadingControl>{trailing}</HeadingControl>
-      </View>
+      {props.title === undefined ? null : (
+        <SectionHeader heading={props} nested={nested} testID={testID} />
+      )}
       <View style={styles.content}>{children}</View>
     </View>
   );
 }
 
+function SectionHeader({
+  heading: { title, leading, info, link, trailing },
+  nested,
+  testID,
+}: {
+  heading: SettingsSectionHeading;
+  nested: boolean;
+  testID?: string;
+}) {
+  return (
+    <View style={[styles.header, nested && styles.nestedHeader]}>
+      <View style={styles.titleRow}>
+        {leading}
+        <SettingsHeadingText>{title}</SettingsHeadingText>
+        {info ? (
+          <HeadingControl>
+            <SettingsInfoTip
+              title={title}
+              info={info}
+              testID={testID ? `${testID}-info` : undefined}
+            />
+          </HeadingControl>
+        ) : null}
+      </View>
+      {link ? (
+        <View style={styles.link}>
+          <ExternalLink {...link} />
+        </View>
+      ) : null}
+      <HeadingControl>{trailing}</HeadingControl>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
+  section: {
+    marginBottom: theme.spacing[6],
+  },
   header: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[2],
     marginBottom: theme.spacing[3],
-    marginLeft: theme.spacing[1],
+    marginLeft: TEXT_RAIL_INSET,
   },
   // Mirrors the header's marginLeft, so the link's glyph and the title's sit on matching rails.
   link: {
-    marginRight: theme.spacing[1],
+    marginRight: TEXT_RAIL_INSET,
   },
   titleRow: {
     flexDirection: "row",
