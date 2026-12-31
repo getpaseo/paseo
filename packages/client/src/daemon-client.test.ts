@@ -1528,6 +1528,59 @@ test("sends new-agent run options when updating schedules", async () => {
   });
 });
 
+test.each([false, true])(
+  "gates schedule workspace changes before sending with support=%s",
+  async (supported) => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connected = client.connect();
+    mock.triggerOpen({ features: supported ? { scheduleWorkspaceTarget: true } : {} });
+    await connected;
+
+    const config = { provider: "claude", workspaceId: "wks_reports" };
+    const create = client.scheduleCreate({
+      requestId: "create",
+      prompt: "Run the task",
+      cadence: { type: "cron", expression: "0 9 * * *" },
+      target: { type: "new-agent", config },
+    });
+    const patch = { workspaceId: null, cwd: "/repo" };
+    const update = client.scheduleUpdate({
+      id: "schedule-1",
+      requestId: "clear",
+      newAgentConfig: patch,
+    });
+    if (!supported) {
+      const expected = { name: "HostFeatureUnsupportedError", feature: "scheduleWorkspaceTarget" };
+      await Promise.all([
+        expect(create).rejects.toMatchObject(expected),
+        expect(update).rejects.toMatchObject(expected),
+        expect(
+          client.scheduleUpdate({
+            id: "schedule-1",
+            newAgentConfig: { workspaceId: "wks_second" },
+          }),
+        ).rejects.toMatchObject(expected),
+      ]);
+      expect(mock.sent).toEqual([]);
+      return;
+    }
+    const [createRequest, updateRequest] = mock.sent.map(parseSentFrame);
+    expect(createRequest).toMatchObject({ target: { config } });
+    expect(createRequest).not.toHaveProperty("target.config.cwd");
+    expect(updateRequest).toMatchObject({ newAgentConfig: patch });
+    respondToScheduleRequest(mock, createRequest);
+    respondToScheduleRequest(mock, updateRequest);
+    await Promise.all([create, update]);
+  },
+);
+
 test("sends typed browser automation execute responses", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

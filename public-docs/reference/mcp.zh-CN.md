@@ -461,20 +461,21 @@ Paseo 全部 71 个内置工具的完整参考，分为两个作用域：
 :::entry[`create_schedule` — 创建周期性新 Agent 定时任务 {#create_schedule}]
 **作用域**：`both` · **分组**：`schedules` · **权限**：`automation.manage`
 
-创建每次运行都启动新 Agent 的 cron 定时任务。默认在每次运行结束后归档其运行工作区；传入 `archiveOnFinish: false` 可[保留后续运行工作区](/docs/schedules#keep-run-workspaces)处于活跃状态（对应应用中的 **Archive on finish** 选项）。
+创建每次运行都启动新 Agent 的 cron 定时任务。如果归档或删除所选工作区，下一次运行将失败，定时任务也会结束。
 
-| 参数              | 类型                    | 必填         | 说明                                                                                                                       |
-| ----------------- | ----------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `prompt`          | `string`                | 是           | 每次定时运行发送的提示词。                                                                                                 |
-| `cron`            | `string`                | 是           | 五字段 cron 表达式。                                                                                                       |
-| `timezone`        | `string`                | 否           | cron 周期的 IANA 时区（例如 `America/New_York`）。默认 `UTC`。                                                             |
-| `name`            | `string`                | 否           | 可选定时任务名称。                                                                                                         |
-| `provider`        | `string`                | 顶层调用必填 | Provider 或 `provider/model`（例如 `codex` 或 `codex/gpt-5.4`）。在 Agent 作用域默认继承调用方 Provider。                  |
-| `cwd`             | `string`                | 否           | 工作目录。Agent 作用域默认调用方 `cwd`，顶层作用域默认 daemon `cwd`。                                                      |
-| `isolation`       | `"local" \| "worktree"` | 否           | 定时运行的工作区隔离方式。                                                                                                 |
-| `archiveOnFinish` | `boolean`               | 否           | 运行结束后是否归档该次运行的工作区与 Agent（**Archive on finish**）。默认 `true`；传入 `archiveOnFinish: false` 保持活跃。 |
-| `maxRuns`         | `integer`               | 否           | 最大运行次数（正整数）。                                                                                                   |
-| `expiresIn`       | `string`                | 否           | 相对过期时长：整数秒（例如 `"3600"`）或 `s`/`m`/`h` 组合（例如 `"30s"`、`"5m"`、`"2h30m"`）。                              |
+| 参数              | 类型                  | 必填         | 说明                                                                                                             |
+| ----------------- | --------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `prompt`          | `string`              | 是           | 每次定时运行发送的提示词。                                                                                       |
+| `cron`            | `string`              | 是           | 五字段 cron 表达式。                                                                                             |
+| `timezone`        | `string`              | 否           | cron 周期的 IANA 时区（例如 `America/New_York`）。默认 `UTC`。                                                   |
+| `name`            | `string`              | 否           | 可选定时任务名称。                                                                                               |
+| `provider`        | `string`              | 顶层调用必填 | Provider 或 `provider/model`（例如 `codex` 或 `codex/gpt-5.4`）。在 Agent 作用域默认继承调用方 Provider。        |
+| `workspaceId`     | `string`              | 否           | 每次运行启动 Agent 所用的已有工作区 ID。                                                                         |
+| `cwd`             | `string`              | 否           | 默认使用所选工作区目录、调用方 Agent 的目录或 daemon 的目录。与 `workspaceId` 一同传入时，必须与工作区目录一致。 |
+| `isolation`       | `local` 或 `worktree` | 否           | 新工作区的隔离方式。已有工作区使用其当前检出目录。                                                               |
+| `archiveOnFinish` | `boolean`             | 否           | 创建新工作区时默认 `true`，使用已有工作区时默认 `false`。已有工作区中的 `true` 只归档本次运行的 Agent。          |
+| `maxRuns`         | `integer`             | 否           | 最大运行次数（正整数）。                                                                                         |
+| `expiresIn`       | `string`              | 否           | 相对过期时长：整数秒（例如 `"3600"`）或 `s`/`m`/`h` 组合（例如 `"30s"`、`"5m"`、`"2h30m"`）。                    |
 
 :::
 
@@ -531,23 +532,24 @@ Paseo 全部 71 个内置工具的完整参考，分为两个作用域：
 :::entry[`update_schedule` — 原地更新定时任务 {#update_schedule}]
 **作用域**：`both` · **分组**：`schedules` · **权限**：`automation.manage`
 
-更新已有新 Agent 定时任务的指定字段，未提供的字段保持不变。传入 `archiveOnFinish: false` 可保留后续运行工作区处于活跃状态。
+更新新 Agent 定时任务中提供的字段。修改 `workspaceId` 可让后续运行使用其他工作区。
 
-| 参数              | 类型              | 必填 | 说明                                                                    |
-| ----------------- | ----------------- | ---- | ----------------------------------------------------------------------- |
-| `id`              | `string`          | 是   | 定时任务 ID。                                                           |
-| `cron`            | `string`          | 否   | 新的五字段 cron 表达式。                                                |
-| `timezone`        | `string`          | 否   | cron 周期的 IANA 时区（需同时提供 `cron`）。                            |
-| `name`            | `string \| null`  | 否   | 新名称，传入 `null` 清除。                                              |
-| `prompt`          | `string`          | 否   | 替换后的提示词文本。                                                    |
-| `maxRuns`         | `integer \| null` | 否   | 新的正整数次数上限，传入 `null` 清除。                                  |
-| `provider`        | `string`          | 否   | 新的 Provider 或 `provider/model`。                                     |
-| `model`           | `string \| null`  | 否   | 新模型 ID，传入 `null` 清除。                                           |
-| `mode`            | `string \| null`  | 否   | 新运行模式 ID，传入 `null` 清除。                                       |
-| `cwd`             | `string`          | 否   | 新工作目录。                                                            |
-| `archiveOnFinish` | `boolean`         | 否   | 后续运行结束后是否归档工作区与 Agent（**Archive on finish**）。         |
-| `expiresIn`       | `string`          | 否   | 新的相对过期时长（整数秒或 `s`/`m`/`h` 单位）。与 `clearExpires` 互斥。 |
-| `clearExpires`    | `boolean`         | 否   | 传入 `true` 清除定时任务过期时间。                                      |
+| 参数              | 类型              | 必填 | 说明                                                                       |
+| ----------------- | ----------------- | ---- | -------------------------------------------------------------------------- |
+| `id`              | `string`          | 是   | 定时任务 ID。                                                              |
+| `cron`            | `string`          | 否   | 新的五字段 cron 表达式。                                                   |
+| `timezone`        | `string`          | 否   | cron 周期的 IANA 时区（需同时提供 `cron`）。                               |
+| `name`            | `string \| null`  | 否   | 新名称，传入 `null` 清除。                                                 |
+| `prompt`          | `string`          | 否   | 替换后的提示词文本。                                                       |
+| `maxRuns`         | `integer \| null` | 否   | 新的正整数次数上限，传入 `null` 清除。                                     |
+| `provider`        | `string`          | 否   | 新的 Provider 或 `provider/model`。                                        |
+| `model`           | `string \| null`  | 否   | 新模型 ID，传入 `null` 清除。                                              |
+| `mode`            | `string \| null`  | 否   | 新运行模式 ID，传入 `null` 清除。                                          |
+| `workspaceId`     | `string \| null`  | 否   | 新选择的已有工作区 ID。传入 `null` 并指定 `cwd` 后，每次运行会创建工作区。 |
+| `cwd`             | `string`          | 否   | 替代工作目录。清除 `workspaceId` 时必填。                                  |
+| `archiveOnFinish` | `boolean`         | 否   | 归档每次运行新建的工作区，或只归档已有工作区中的本次 Agent。               |
+| `expiresIn`       | `string`          | 否   | 新的相对过期时长（整数秒或 `s`/`m`/`h` 单位）。与 `clearExpires` 互斥。    |
+| `clearExpires`    | `boolean`         | 否   | 传入 `true` 清除定时任务过期时间。                                         |
 
 :::
 

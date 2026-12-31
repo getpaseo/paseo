@@ -558,9 +558,11 @@ console.log(latest?.status, latest?.error);
 | `expiresAt`   | 在这个 ISO 8601 时间结束该定时任务。                                                                         |
 | `runOnCreate` | 创建时立即运行一次。                                                                                         |
 
-`new-agent` 的 `config` 接受 `provider`（`provider/model`）、`cwd`、`modeId`、`thinkingOptionId`、`options`、`systemPrompt`、`mcpServers`、`title`、`isolation`（`local` 或 `worktree`）和 `archiveOnFinish`（默认 `true`）。它不接受 `toolPolicy` 和 `featureValues`。
+`new-agent` 的 `config` 接受 `provider`（`provider/model`）、`cwd`、`workspaceId`、`modeId`、`thinkingOptionId`、`options`、`systemPrompt`、`mcpServers`、`title`、`isolation`（`local` 或 `worktree`）和 `archiveOnFinish`。它不接受 `toolPolicy` 和 `featureValues`。
 
-`update` 接受 `name`、`prompt`、`cadence`、`maxRuns`、`expiresAt` 和 `newAgentConfig`。`null` 清除 `name`、`maxRuns` 或 `expiresAt`。不带 `timezone` 的 cron 节奏保留当前时区。`newAgentConfig` 可更改 `new-agent` 定时任务的 `provider`、`modeId`、`thinkingOptionId`、`cwd`、`isolation` 或 `archiveOnFinish`。
+传入 `cwd` 可让每次运行创建工作区，也可以设置 `workspaceId`，由已有工作区提供目录。新建工作区默认在运行结束后归档。已有工作区中的 Agent 默认保持打开，开启归档也只影响该次运行的 Agent。如果归档或删除所选工作区，下一次运行将失败，定时任务也会结束。
+
+`update` 接受 `name`、`prompt`、`cadence`、`maxRuns`、`expiresAt` 和 `newAgentConfig`。`null` 清除 `name`、`maxRuns` 或 `expiresAt`。不带 `timezone` 的 cron 节奏保留当前时区。`newAgentConfig` 可更改 `provider`、`modeId`、`thinkingOptionId`、`cwd`、`workspaceId`、`isolation` 或 `archiveOnFinish`。传入 `workspaceId: null` 并指定新的 `cwd` 后，每次运行会创建工作区。如果主机不支持 `scheduleWorkspaceTarget`，客户端会拒绝设置或清除 `workspaceId` 的请求。
 
 由旧版客户端保存的定时任务可能返回 `{ type: "every", everyMs }` 节奏。你可以读取它，但新的写入只接受 `cron`。
 

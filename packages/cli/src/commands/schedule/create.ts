@@ -20,6 +20,7 @@ export interface ScheduleCreateOptions extends ScheduleCommandOptions {
   mode?: string;
   thinking?: string;
   cwd?: string;
+  workspace?: string;
   archiveOnFinish?: boolean;
   maxRuns?: string;
   expiresIn?: string;
@@ -44,6 +45,7 @@ export async function runCreateCommand(
     mode: options.mode,
     thinking: options.thinking,
     cwd: options.cwd,
+    workspace: options.workspace,
     archiveOnFinish: options.archiveOnFinish,
     daemonTarget: options.daemonTarget,
     maxRuns: options.maxRuns,

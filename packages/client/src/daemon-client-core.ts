@@ -1449,7 +1449,8 @@ export interface CreateScheduleOptions {
         type: "new-agent";
         config: {
           provider: AgentProvider;
-          cwd: string;
+          cwd?: string;
+          workspaceId?: string;
           modeId?: string;
           model?: string;
           thinkingOptionId?: string;
@@ -1480,6 +1481,7 @@ export interface UpdateScheduleNewAgentConfig {
   archiveOnFinish?: boolean;
   isolation?: "local" | "worktree";
   cwd?: string;
+  workspaceId?: string | null;
 }
 export interface UpdateScheduleOptions {
   id: string;
@@ -9590,7 +9592,20 @@ export class DaemonClientCore {
     });
   }
 
+  // COMPAT(scheduleWorkspaceTarget): added in v0.24.0, remove gate after 2027-07-01.
+  private requireScheduleWorkspaceTarget(workspaceId: string | null | undefined): void {
+    if (workspaceId !== undefined && this.hostFeatures()?.scheduleWorkspaceTarget !== true) {
+      throw new HostFeatureUnsupportedError(
+        "scheduleWorkspaceTarget",
+        "Update the host to change a schedule's workspace.",
+      );
+    }
+  }
+
   async scheduleCreate(options: CreateScheduleOptions): Promise<ScheduleCreatePayload> {
+    if (options.target.type === "new-agent") {
+      this.requireScheduleWorkspaceTarget(options.target.config.workspaceId);
+    }
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
       timeout: options.timeout,
@@ -9692,6 +9707,7 @@ export class DaemonClientCore {
   }
 
   async scheduleUpdate(options: UpdateScheduleOptions): Promise<ScheduleUpdatePayload> {
+    this.requireScheduleWorkspaceTarget(options.newAgentConfig?.workspaceId);
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
       timeout: options.timeout,

@@ -27,6 +27,7 @@ export const ScheduleTargetSchema = z.discriminatedUnion("type", [
     config: z.object({
       provider: AgentProviderSchema,
       cwd: z.string().trim().min(1),
+      workspaceId: z.string().trim().min(1).optional(),
       modeId: z.string().trim().min(1).optional(),
       model: z.string().trim().min(1).optional(),
       thinkingOptionId: z.string().trim().min(1).optional(),
@@ -43,6 +44,22 @@ export const ScheduleTargetSchema = z.discriminatedUnion("type", [
 ]);
 export type ScheduleTarget = z.infer<typeof ScheduleTargetSchema>;
 
+export type ScheduleCreateTarget =
+  | Extract<ScheduleTarget, { type: "agent" }>
+  | {
+      type: "new-agent";
+      config: Omit<Extract<ScheduleTarget, { type: "new-agent" }>["config"], "cwd"> & {
+        cwd?: string;
+      };
+    };
+
+export function effectiveScheduleArchiveOnFinish(config: {
+  archiveOnFinish?: boolean;
+  workspaceId?: string;
+}): boolean {
+  return config.archiveOnFinish ?? !config.workspaceId;
+}
+
 export const ScheduleRunSchema = z.object({
   id: z.string(),
   scheduledFor: z.string(),
@@ -50,7 +67,10 @@ export const ScheduleRunSchema = z.object({
   endedAt: z.string().nullable(),
   status: z.enum(["running", "succeeded", "failed"]),
   agentId: z.guid().nullable(),
+  // Only a workspace created by this run.
   workspaceId: z.string().nullable().optional(),
+  borrowedWorkspaceId: z.string().optional(),
+  archiveOnFinish: z.boolean().optional(),
   output: z.string().nullable(),
   error: z.string().nullable(),
 });
@@ -83,7 +103,7 @@ export interface CreateScheduleInput {
   name?: string | null;
   prompt: string;
   cadence: ScheduleCadence;
-  target: ScheduleTarget;
+  target: ScheduleCreateTarget;
   maxRuns?: number | null;
   expiresAt?: string | null;
   runOnCreate?: boolean | null;
@@ -97,6 +117,7 @@ export interface UpdateScheduleNewAgentConfig {
   archiveOnFinish?: boolean;
   isolation?: "local" | "worktree";
   cwd?: string;
+  workspaceId?: string | null;
 }
 
 export interface UpdateScheduleInput {

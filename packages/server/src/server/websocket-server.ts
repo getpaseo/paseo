@@ -3833,6 +3833,8 @@ export class VoiceAssistantWebSocketServer {
         archivedAgentsFilter: true,
         // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
         workspaceFileEditing: true,
+        // COMPAT(scheduleWorkspaceTarget): added in v0.24.0, remove gate after 2027-07-01.
+        scheduleWorkspaceTarget: true,
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
         fileByteWrites: true,
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.

@@ -24,6 +24,44 @@ const baseCron = {
 };
 
 describe("parseScheduleCreateInput cwd/host validation", () => {
+  test.each([baseOptions.daemonTarget, selectDaemonTarget({ host: "dev:12345" }, {})])(
+    "uses the workspace directory without sending a default cwd for %j",
+    (daemonTarget) => {
+      expect(
+        parseScheduleCreateInput({ ...baseOptions, daemonTarget, workspace: " wks_reports " })
+          .target,
+      ).toEqual({
+        type: "new-agent",
+        config: { provider: "claude", workspaceId: "wks_reports" },
+      });
+    },
+  );
+
+  test("rejects workspace selection for an agent target", () => {
+    expect(() =>
+      parseScheduleCreateInput({
+        ...baseOptions,
+        provider: undefined,
+        target: "agent-id",
+        workspace: "wks_reports",
+      }),
+    ).toThrow(expect.objectContaining({ code: "INVALID_TARGET" }));
+  });
+
+  test("rebinds by ID and requires a directory when clearing", () => {
+    const { daemonTarget } = baseOptions;
+    const base = { id: "schedule-id", daemonTarget };
+    expect(parseScheduleUpdateInput({ ...base, workspace: "wks_reports" }).newAgentConfig).toEqual({
+      workspaceId: "wks_reports",
+    });
+    expect(() => parseScheduleUpdateInput({ ...base, workspace: false })).toThrow(
+      expect.objectContaining({ code: "MISSING_CWD", message: "--no-workspace requires --cwd" }),
+    );
+    expect(
+      parseScheduleUpdateInput({ ...base, workspace: false, cwd: "/repo" }).newAgentConfig,
+    ).toEqual({ workspaceId: null, cwd: "/repo" });
+  });
+
   test("no host, no cwd → defaults to process.cwd()", () => {
     const input = parseScheduleCreateInput(baseOptions);
     expect(input.target).toEqual({

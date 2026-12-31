@@ -984,6 +984,60 @@ describe("Suite B: Terminal Tools", () => {
 });
 
 describe("Suite C: Schedule Tools", () => {
+  test.each(["host", "agent"])(
+    "binds, rebinds and clears an existing workspace through %s MCP",
+    async (scope) => {
+      const mcp = scope === "host" ? topLevelClient : agentScopedClient;
+      const workspaces = [];
+      let id: string | null = null;
+      try {
+        for (const title of ["Reports", "Monthly reports"]) {
+          workspaces.push(
+            await callToolStructured(topLevelClient, "create_workspace", {
+              isolation: "local",
+              path: await makeCwd("schedule-workspace"),
+              title,
+            }),
+          );
+        }
+        const [first, second] = workspaces;
+        const created = await callToolStructured(mcp, "create_schedule", {
+          prompt: "Write a report",
+          cron: "0 9 * * *",
+          ...(scope === "host" ? { provider: "claude" } : {}),
+          workspaceId: first.workspaceId,
+        });
+        id = str(created.id);
+        expect(created.target).toMatchObject({
+          config: { workspaceId: first.workspaceId, cwd: first.cwd },
+        });
+        const rebound = await callToolStructured(mcp, "update_schedule", {
+          id,
+          workspaceId: second.workspaceId,
+        });
+        expect(rebound.target).toMatchObject({
+          config: { workspaceId: second.workspaceId, cwd: second.cwd },
+        });
+        await expectToolError(mcp, "update_schedule", { id, workspaceId: null }, /requires cwd/);
+        const cleared = await callToolStructured(mcp, "update_schedule", {
+          id,
+          workspaceId: null,
+          cwd: first.cwd,
+        });
+        expect(cleared.target).toMatchObject({ config: { cwd: first.cwd } });
+        expect(cleared.target).not.toHaveProperty("config.workspaceId");
+      } finally {
+        await deleteScheduleIfPresent(id);
+        for (const workspace of workspaces) {
+          await topLevelClient.callTool({
+            name: "archive_workspace",
+            args: { workspaceId: workspace.workspaceId },
+          });
+        }
+      }
+    },
+  );
+
   test("create_schedule and list_schedules", async () => {
     let scheduleId: string | null = null;
     try {

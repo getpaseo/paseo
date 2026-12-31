@@ -85,6 +85,9 @@ function createTestScheduleService(
       throw new Error("not used");
     },
     archiveWorkspace: async () => {},
+    getWorkspace: async () => null,
+    getArchivingAt: () => null,
+    archiveAgent: async () => {},
     now: () => new Date(currentMs),
     runner: async () => ({ agentId: AGENT_A, output: "ok" }),
   });

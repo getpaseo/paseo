@@ -4,7 +4,11 @@ import type {
   AgentProvider,
   ProviderSnapshotEntry,
 } from "@getpaseo/protocol/agent-types";
-import type { ScheduleCadence, ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import {
+  effectiveScheduleArchiveOnFinish,
+  type ScheduleCadence,
+  type ScheduleSummary,
+} from "@getpaseo/protocol/schedule/types";
 import type { FormPreferences } from "@/create-agent-preferences/preferences";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import {
@@ -39,6 +43,18 @@ export interface ScheduleFormHost {
   serverId: string;
   label: string;
   supportsWorkspaceMultiplicity?: boolean;
+  supportsScheduleWorkspaceTarget?: boolean;
+  workspaceDirectoryReady?: boolean;
+  workspaces?: readonly ScheduleFormWorkspace[];
+}
+
+interface ScheduleFormWorkspace {
+  id: string;
+  projectId: string | null;
+  label: string;
+  cwd: string;
+  background?: boolean;
+  archivingAt?: string | null;
 }
 
 export interface ScheduleFormSnapshot {
@@ -59,6 +75,7 @@ export interface ScheduleFormProviderSnapshot {
 
 export interface ScheduleDisclosureState {
   showProjectField: boolean;
+  showWorkspaceField: boolean;
   showModelField: boolean;
   showThinkingField: boolean;
   showModeField: boolean;
@@ -100,6 +117,10 @@ export interface ScheduleFormState {
   workingDir: string;
   projectDisplay: ScheduleFormDisplay | null;
   selectedProjectOptionId: string;
+  workspaceId: string | null;
+  workspaceOptions: ScheduleFormProjectOption[];
+  workspaceDisplay: ScheduleFormDisplay | null;
+  workspaceUnavailable: boolean;
   selectedModelDisplay: ScheduleFormDisplay | null;
   selectedModeDisplay: ScheduleFormDisplay;
   selectedThinkingDisplay: ScheduleFormDisplay | null;
@@ -129,6 +150,7 @@ export interface ScheduleFormModel {
   applyProviderSnapshot: (serverId: string, snapshot: ScheduleFormProviderSnapshot) => void;
   setHost: (serverId: string | null) => void;
   setProject: (optionId: string, display: ScheduleFormDisplay) => void;
+  setWorkspace: (workspaceId: string | null) => void;
   setModel: (provider: AgentProvider, modelId: string) => void;
   setThinking: (thinkingOptionId: string) => void;
   setSessionMode: (modeId: string) => void;
@@ -206,18 +228,6 @@ function findProjectTargetByOptionId(
   optionId: string,
 ): ScheduleProjectTarget | null {
   return targets.find((target) => target.optionId === optionId) ?? null;
-}
-
-function resolveProjectDisplay(input: {
-  targets: readonly ScheduleProjectTarget[];
-  serverId: string | null;
-  cwd: string;
-}): ScheduleFormDisplay | null {
-  const target = resolveProjectTarget(input);
-  if (target) {
-    return buildProjectDisplay(target);
-  }
-  return buildStoredProjectDisplay(input.cwd);
 }
 
 function buildProviderModelsByProvider(entries: ProviderSnapshotEntry[]): ProviderModelsByProvider {
@@ -399,21 +409,6 @@ function buildProviderSnapshotRequest(input: {
   return { serverId: input.selectedServerId, cwd: input.workingDir };
 }
 
-function buildInitialProjectDisplay(input: {
-  config: ReturnType<typeof newAgentConfig>;
-  targets: readonly ScheduleProjectTarget[];
-  selectedServerId: string | null;
-}): ScheduleFormDisplay | null {
-  if (!input.config) {
-    return null;
-  }
-  return resolveProjectDisplay({
-    targets: input.targets,
-    serverId: input.selectedServerId,
-    cwd: input.config.cwd,
-  });
-}
-
 function buildInitialModelDisplay(modelId: string): ScheduleFormDisplay | null {
   if (!modelId) {
     return null;
@@ -459,10 +454,6 @@ function resolveInitialIsolation(input: {
   return input.preferences?.isolation ?? "local";
 }
 
-function resolveSelectedProjectOptionId(target: ScheduleProjectTarget | null): string {
-  return target?.optionId ?? "";
-}
-
 function buildInitialProviderResolution(
   request: ScheduleProviderSnapshotRequest | null,
 ): Record<string, ProviderResolutionStatus> {
@@ -470,30 +461,6 @@ function buildInitialProviderResolution(
     return {};
   }
   return makeProviderResolutionRecord(request.serverId);
-}
-
-function resolveCanUseWorktreeIsolation(input: {
-  state: Pick<ScheduleFormState, "selectedServerId" | "workingDir">;
-  hosts: readonly ScheduleFormHost[];
-  targets: readonly ScheduleProjectTarget[];
-}): boolean {
-  const target = resolveProjectTarget({
-    targets: input.targets,
-    serverId: input.state.selectedServerId,
-    cwd: input.state.workingDir,
-  });
-  const host = input.hosts.find((entry) => entry.serverId === input.state.selectedServerId);
-  return Boolean(target?.isGit && host?.supportsWorkspaceMultiplicity);
-}
-
-function selectedHostSupportsWorkspaceMultiplicity(input: {
-  hosts: readonly ScheduleFormHost[];
-  selectedServerId: string | null;
-}): boolean {
-  return (
-    input.hosts.find((entry) => entry.serverId === input.selectedServerId)
-      ?.supportsWorkspaceMultiplicity === true
-  );
 }
 
 function resolveEffectiveIsolation(input: {
@@ -517,10 +484,14 @@ function resolveEffectiveIsolation(input: {
   return "local";
 }
 
-function resolveDisclosure(state: ScheduleFormState): ScheduleDisclosureState {
+function resolveDisclosure(
+  state: ScheduleFormState,
+  host: ScheduleFormHost | undefined,
+): ScheduleDisclosureState {
   if (state.targetKind === "agent") {
     return {
       showProjectField: false,
+      showWorkspaceField: false,
       showModelField: false,
       showThinkingField: false,
       showModeField: false,
@@ -536,17 +507,16 @@ function resolveDisclosure(state: ScheduleFormState): ScheduleDisclosureState {
   const showModelField = hasProject;
   return {
     showProjectField,
+    showWorkspaceField: showProjectField && host?.supportsScheduleWorkspaceTarget === true,
     showModelField,
     showThinkingField:
       showModelField && hasSelectedModel && state.availableThinkingOptions.length > 0,
     showModeField: showModelField && hasSelectedProvider && state.modeOptions.length > 0,
-    showIsolationField: hasProject && state.canUseWorktreeIsolation,
+    showIsolationField: hasProject && !state.workspaceId && state.canUseWorktreeIsolation,
     showArchiveOnFinishField:
       hasProject &&
-      selectedHostSupportsWorkspaceMultiplicity({
-        hosts: state.hosts,
-        selectedServerId: state.selectedServerId,
-      }),
+      (host?.supportsWorkspaceMultiplicity === true ||
+        (state.workspaceId !== null && host?.supportsScheduleWorkspaceTarget === true)),
   };
 }
 
@@ -565,11 +535,55 @@ function resolveCanSubmit(state: ScheduleFormState): boolean {
   if (!hasWorkingDir) {
     return false;
   }
+  if (state.mode === "edit" && state.workspaceUnavailable && state.selectedProvider) return true;
   return isSelectedModelValidForProviders({
     providers: state.modelSelectorProviders,
     selectedProvider: state.selectedProvider,
     selectedModel: state.selectedModel,
   });
+}
+
+function deriveScheduleLocation(
+  state: ScheduleFormState,
+  host: ScheduleFormHost | undefined,
+  targets: readonly ScheduleProjectTarget[],
+) {
+  const workspaces = host?.workspaces ?? [];
+  const workspace = workspaces.find((item) => item.id === state.workspaceId);
+  const projectTarget = workspace
+    ? targets.find(
+        (target) =>
+          target.serverId === state.selectedServerId && target.projectId === workspace.projectId,
+      )
+    : (findProjectTargetByOptionId(targets, state.selectedProjectOptionId) ??
+      resolveProjectTarget({
+        targets: targets,
+        serverId: state.selectedServerId,
+        cwd: state.workingDir,
+      }));
+  const workspaceOptions = workspaces
+    .filter(
+      (item) =>
+        projectTarget &&
+        item.projectId === projectTarget.projectId &&
+        !item.background &&
+        !item.archivingAt,
+    )
+    .map(({ id, label }) => ({ id, value: id, label, testID: `schedule-workspace-option-${id}` }));
+  const workingDir = workspace?.cwd ?? state.workingDir;
+  return {
+    workingDir,
+    projectTarget,
+    projectDisplay: projectTarget
+      ? buildProjectDisplay(projectTarget)
+      : buildStoredProjectDisplay(workingDir),
+    selectedProjectOptionId: projectTarget?.optionId ?? state.selectedProjectOptionId,
+    workspaceOptions,
+    workspaceDisplay: workspace ? { label: workspace.label } : null,
+    workspaceUnavailable: Boolean(
+      state.workspaceId && host?.workspaceDirectoryReady && (!workspace || workspace.archivingAt),
+    ),
+  };
 }
 
 function updateDerivedState(input: {
@@ -584,36 +598,34 @@ function updateDerivedState(input: {
     input.state.selectedProvider,
     input.state.selectedModel,
   );
-  const canUseWorktreeIsolation = resolveCanUseWorktreeIsolation({
-    state: input.state,
-    hosts: input.hosts,
-    targets: input.targets,
-  });
-  const canSubmitWorkspaceLifecycleOptions = selectedHostSupportsWorkspaceMultiplicity({
-    hosts: input.hosts,
-    selectedServerId: input.state.selectedServerId,
-  });
+  const { state } = input;
+  const host = input.hosts.find((item) => item.serverId === state.selectedServerId);
+  const { projectTarget, ...locationFields } = deriveScheduleLocation(state, host, input.targets);
+  const { workingDir } = locationFields;
+  const providerRequest =
+    workingDir !== state.workingDir
+      ? buildProviderSnapshotRequest({ ...state, workingDir })
+      : state.providerSnapshotRequest;
+  const providerResolutionByServerId =
+    providerRequest && workingDir !== state.workingDir
+      ? { ...state.providerResolutionByServerId, [providerRequest.serverId]: "pending" as const }
+      : state.providerResolutionByServerId;
+  const canUseWorktreeIsolation = Boolean(
+    projectTarget?.isGit && host?.supportsWorkspaceMultiplicity,
+  );
   const effectiveIsolation = resolveEffectiveIsolation({
     isolation: input.state.isolation,
     canUseWorktreeIsolation,
     selectedServerId: input.state.selectedServerId,
-    providerResolutionByServerId: input.state.providerResolutionByServerId,
-  });
-  const projectTarget = resolveProjectTarget({
-    targets: input.targets,
-    serverId: input.state.selectedServerId,
-    cwd: input.state.workingDir,
+    providerResolutionByServerId,
   });
   const nextState: ScheduleFormState = {
-    ...input.state,
+    ...state,
     hosts: [...input.hosts],
-    projectOptions: buildProjectOptions(input.targets, input.state.selectedServerId),
-    projectDisplay: resolveProjectDisplay({
-      targets: input.targets,
-      serverId: input.state.selectedServerId,
-      cwd: input.state.workingDir,
-    }),
-    selectedProjectOptionId: projectTarget?.optionId ?? input.state.selectedProjectOptionId,
+    providerSnapshotRequest: providerRequest,
+    providerResolutionByServerId,
+    projectOptions: buildProjectOptions(input.targets, state.selectedServerId),
+    ...locationFields,
     selectedModelDisplay: resolveModelDisplay({
       entries: input.providerEntries,
       provider: input.state.selectedProvider,
@@ -628,25 +640,48 @@ function updateDerivedState(input: {
     availableThinkingOptions,
     canUseWorktreeIsolation,
     effectiveIsolation,
-    submitArchiveOnFinish: canSubmitWorkspaceLifecycleOptions
-      ? input.state.archiveOnFinish
-      : undefined,
-    submitIsolation: canSubmitWorkspaceLifecycleOptions ? effectiveIsolation : undefined,
+    submitArchiveOnFinish:
+      host?.supportsWorkspaceMultiplicity ||
+      (state.workspaceId && host?.supportsScheduleWorkspaceTarget)
+        ? state.archiveOnFinish
+        : undefined,
+    submitIsolation:
+      !state.workspaceId && host?.supportsWorkspaceMultiplicity ? effectiveIsolation : undefined,
   };
-  const disclosure = resolveDisclosure(nextState);
+  const disclosure = resolveDisclosure(nextState, host);
   return { ...nextState, disclosure, canSubmit: resolveCanSubmit({ ...nextState, disclosure }) };
+}
+
+export function scheduleCreateWorkspaceFields(state: ScheduleFormState) {
+  return state.workspaceId
+    ? { workspaceId: state.workspaceId }
+    : {
+        cwd: state.workingDir.trim(),
+        ...(state.submitIsolation !== undefined ? { isolation: state.submitIsolation } : {}),
+      };
+}
+
+export function scheduleUpdateWorkspaceFields(
+  state: ScheduleFormState,
+  savedWorkspaceId: string | undefined,
+) {
+  if (state.workspaceId && state.workspaceId === savedWorkspaceId) return {};
+  const fields = scheduleCreateWorkspaceFields(state);
+  return !state.workspaceId && savedWorkspaceId ? { ...fields, workspaceId: null } : fields;
 }
 
 function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
   const selectedServerId = resolveInitialServerId(snapshot);
   const config = newAgentConfig(snapshot.schedule);
   const targetKind = resolveTargetKind(snapshot);
-  const workingDir = config?.cwd ?? "";
-  const selectedProjectTarget = resolveProjectTarget({
-    targets: snapshot.defaults.projectTargets,
-    serverId: selectedServerId,
-    cwd: workingDir,
-  });
+  const {
+    cwd: workingDir = "",
+    workspaceId = null,
+    provider: selectedProvider = null,
+    model: initialModel = "",
+    modeId: initialMode = "",
+    thinkingOptionId: initialThinking = "",
+  } = config ?? {};
   const providerSnapshotRequest = buildProviderSnapshotRequest({
     targetKind,
     selectedServerId,
@@ -656,9 +691,6 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
     snapshot.schedule?.cadence ?? DEFAULT_CADENCE,
     snapshot.defaults.timezone ?? DEFAULT_TIMEZONE,
   );
-  const initialModel = config?.model ?? "";
-  const initialMode = config?.modeId ?? "";
-  const initialThinking = config?.thinkingOptionId ?? "";
   const state: ScheduleFormState = {
     mode: snapshot.mode,
     targetKind,
@@ -670,24 +702,24 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
     hosts: [...snapshot.hosts],
     projectOptions: buildProjectOptions(snapshot.defaults.projectTargets, selectedServerId),
     selectedServerId,
-    selectedProvider: config?.provider ?? null,
+    selectedProvider,
     selectedModel: initialModel,
     selectedMode: initialMode,
     selectedThinkingOptionId: initialThinking,
     workingDir,
-    projectDisplay: buildInitialProjectDisplay({
-      config,
-      targets: snapshot.defaults.projectTargets,
-      selectedServerId,
-    }),
-    selectedProjectOptionId: resolveSelectedProjectOptionId(selectedProjectTarget),
+    projectDisplay: null,
+    selectedProjectOptionId: "",
+    workspaceId,
+    workspaceOptions: [],
+    workspaceDisplay: null,
+    workspaceUnavailable: false,
     selectedModelDisplay: buildInitialModelDisplay(initialModel),
     selectedModeDisplay: buildInitialModeDisplay(initialMode),
     selectedThinkingDisplay: buildInitialThinkingDisplay(initialThinking),
     modelSelectorProviders: [],
     modeOptions: [],
     availableThinkingOptions: [],
-    archiveOnFinish: config?.archiveOnFinish ?? true,
+    archiveOnFinish: effectiveScheduleArchiveOnFinish(config ?? {}),
     isolation: resolveInitialIsolation({ config, preferences: snapshot.defaults.preferences }),
     effectiveIsolation: "local",
     submitArchiveOnFinish: undefined,
@@ -697,6 +729,7 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
     providerSnapshotRequest,
     disclosure: {
       showProjectField: false,
+      showWorkspaceField: false,
       showModelField: false,
       showThinkingField: false,
       showModeField: false,
@@ -868,8 +901,19 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
   }
   let providerEntries: ProviderSnapshotEntry[] = [];
   let userModified = { ...INITIAL_USER_MODIFIED, isolation: false };
+  let archiveSwitchTouched = false;
   const timezone = snapshot.defaults.timezone ?? DEFAULT_TIMEZONE;
   let state = buildInitialState(snapshot);
+
+  function changeWorkspace(workspaceId: string | null) {
+    return {
+      workspaceId,
+      archiveOnFinish:
+        archiveSwitchTouched || state.workspaceId === workspaceId
+          ? state.archiveOnFinish
+          : effectiveScheduleArchiveOnFinish({ workspaceId: workspaceId ?? undefined }),
+    };
+  }
 
   function publish(nextState: ScheduleFormState): void {
     if (closed) {
@@ -1023,6 +1067,7 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
       publish(
         clearProviderSelection({
           ...state,
+          ...changeWorkspace(null),
           selectedServerId: serverId,
           workingDir: "",
           projectDisplay: null,
@@ -1041,11 +1086,12 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
       }
       const providerScopeChanged =
         state.selectedServerId !== target.serverId || state.workingDir !== target.cwd;
-      if (!providerScopeChanged && state.selectedProjectOptionId === target.optionId) {
+      if (state.selectedProjectOptionId === target.optionId) {
         return;
       }
       const nextState = {
         ...state,
+        ...changeWorkspace(null),
         selectedServerId: target.serverId,
         workingDir: target.cwd,
         projectDisplay: display,
@@ -1056,6 +1102,16 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
         return;
       }
       requestProviderSnapshot(target.serverId, target.cwd);
+    },
+    setWorkspace(workspaceId) {
+      if (closed || state.workspaceId === workspaceId) return;
+      if (workspaceId && !state.workspaceOptions.some((option) => option.id === workspaceId))
+        return;
+      const project = findProjectTargetByOptionId(projectTargets, state.selectedProjectOptionId);
+      const workingDir = workspaceId ? state.workingDir : (project?.cwd ?? "");
+      const scopeChanged = workingDir !== state.workingDir;
+      publish({ ...state, ...changeWorkspace(workspaceId), workingDir });
+      if (scopeChanged) requestProviderSnapshot(state.selectedServerId, workingDir);
     },
     setModel(provider, modelId) {
       if (closed) {
@@ -1130,6 +1186,7 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
       publish({ ...state, isolation: value });
     },
     setArchiveOnFinish(value) {
+      archiveSwitchTouched = true;
       publish({ ...state, archiveOnFinish: value });
     },
     setSubmitError(value) {

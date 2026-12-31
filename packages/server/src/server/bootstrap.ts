@@ -1782,6 +1782,11 @@ async function assemblePaseoDaemon({
     createDirectoryWorkspace: createScheduleLocalWorkspaceExternal,
     createPaseoWorktreeWorkspace: createSchedulePaseoWorktreeExternal,
     archiveWorkspace: archiveScheduleWorkspaceExternal,
+    getWorkspace: workspaceRegistry.get.bind(workspaceRegistry),
+    getArchivingAt: (id) => workspaceArchiveOperations.getArchivingAt(id),
+    archiveAgent: async (agentId, caller) => {
+      await archiveAgentCommand({ agentManager, agentStorage, logger }, agentId, { caller });
+    },
   });
   // Only occurrences before recovery count as downtime. Later slots wait for plugin startup.
   await scheduleService.recover();

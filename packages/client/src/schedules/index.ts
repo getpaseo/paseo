@@ -31,9 +31,11 @@ type NewAgentConfig = Pick<
   "provider" | "modeId" | "thinkingOptionId" | "options" | "systemPrompt" | "mcpServers"
 > &
   Unsupported<"model" | "providerOptions" | "featureValues" | "toolPolicy"> & {
-    cwd: string;
+    /** Required unless workspaceId is set. */
+    cwd?: string;
+    workspaceId?: string;
     title?: string | null;
-    /** Archive the run's workspace when it finishes. Defaults to `true`. */
+    /** Defaults to true for a new workspace and false for an existing workspace (agent only). */
     archiveOnFinish?: boolean;
     isolation?: "local" | "worktree";
   };
@@ -55,6 +57,8 @@ type NewAgentConfigPatch = Unsupported<
   /** `null` returns to the provider default. */
   thinkingOptionId?: string | null;
   cwd?: string;
+  /** Set an existing workspace, or pass null with cwd to clear the selection. */
+  workspaceId?: string | null;
   archiveOnFinish?: boolean;
   isolation?: "local" | "worktree";
 };

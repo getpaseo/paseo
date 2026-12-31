@@ -36,11 +36,38 @@ test("daemon-enforced SessionScope isolates projects, workspaces, agents, termin
   const dirASibling = path.join(root, "dirA-evil");
   const dirB = path.join(root, "dirB");
   const subDirA = path.join(dirA, "sub");
+  const paseoHomeRoot = path.join(root, "daemon");
+  const schedulesDir = path.join(paseoHomeRoot, ".paseo", "schedules");
+  const missingScheduleId = "88888888";
+  const missingWorkspaceId = "wks_missing";
   await Promise.all([
     mkdir(subDirA, { recursive: true }),
     mkdir(dirASibling, { recursive: true }),
     mkdir(dirB, { recursive: true }),
+    mkdir(schedulesDir, { recursive: true }),
   ]);
+  await writeFile(
+    path.join(schedulesDir, `${missingScheduleId}.json`),
+    JSON.stringify({
+      id: missingScheduleId,
+      name: null,
+      prompt: "Workspace was removed",
+      cadence: { type: "cron", expression: "0 9 * * *" },
+      target: {
+        type: "new-agent",
+        config: { provider: "claude", cwd: dirA, workspaceId: missingWorkspaceId },
+      },
+      status: "active",
+      createdAt: "2026-12-31T09:00:00.000Z",
+      updatedAt: "2026-12-31T09:00:00.000Z",
+      nextRunAt: "2099-01-01T09:00:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    }),
+  );
   await writeFile(path.join(dirA, "hello.txt"), "hello from A");
   await writeFile(path.join(dirASibling, "secret.txt"), "evil sibling secret");
   await writeFile(path.join(dirB, "secret.txt"), "secret from B");
@@ -175,6 +202,7 @@ export default function contribute(server: PluginServerContext) {
 
   const daemon = await createTestPaseoDaemon({
     daemonVersion: VERSION,
+    paseoHomeRoot,
     pluginsEnabled: true,
     auth: { password: hashDaemonPassword("owner-pw") },
     agentClients: {
@@ -747,6 +775,53 @@ export default function contribute(server: PluginServerContext) {
             event.operation === "file_explorer_request" && event.requirementKind === "scope",
         ),
     );
+
+    const samePath = await owner.createWorkspace({
+      source: { kind: "directory", path: dirA, projectId: projectAId },
+      title: "Another workspace at dirA",
+    });
+    const allowedId = samePath.workspace.id;
+    const deniedId = wsA.workspace.id;
+    await owner.setAccessSessionScope(aliceSessionId, {
+      workspaceIds: [allowedId, missingWorkspaceId],
+      pathPrefixes: [dirA],
+    });
+    const boundSchedule = (workspaceId: string) => ({
+      prompt: "Run in a workspace by ID",
+      cadence: cron,
+      target: {
+        type: "new-agent" as const,
+        config: { provider: "claude", workspaceId, cwd: dirA },
+      },
+    });
+    const allowed = (await alice.scheduleCreate(boundSchedule(allowedId))).schedule!.id;
+    const denied = (await owner.scheduleCreate(boundSchedule(deniedId))).schedule!.id;
+    await expectAccessDenied(
+      alice.scheduleCreate(boundSchedule(deniedId)),
+      "schedule/create same path",
+    );
+    await expectAccessDenied(
+      alice.scheduleUpdate({ id: allowed, newAgentConfig: { workspaceId: deniedId } }),
+      "schedule/update same path",
+    );
+    await expect(
+      alice.scheduleUpdate({ id: allowed, newAgentConfig: { workspaceId: allowedId, cwd: dirA } }),
+    ).resolves.toMatchObject({ schedule: { target: { config: { workspaceId: allowedId } } } });
+    expect((await alice.scheduleList()).schedules.map((schedule) => schedule.id)).toEqual([
+      allowed,
+    ]);
+    await expectAccessDenied(alice.scheduleRunOnce({ id: denied }), "schedule/run-once same path");
+
+    await expectAccessDenied(
+      alice.scheduleInspect({ id: missingScheduleId }),
+      "schedule/inspect missing workspace",
+    );
+    await expect(
+      owner.scheduleUpdate({ id: missingScheduleId, prompt: "Edit after workspace deletion" }),
+    ).resolves.toMatchObject({ schedule: { prompt: "Edit after workspace deletion" } });
+    await expect(owner.scheduleRunOnce({ id: missingScheduleId })).resolves.toMatchObject({
+      schedule: { status: "completed", runs: [{ status: "failed" }] },
+    });
   } finally {
     await alice.close().catch(() => undefined);
     await bob.close().catch(() => undefined);

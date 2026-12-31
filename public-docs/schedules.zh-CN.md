@@ -89,7 +89,19 @@ paseo heartbeat delete <id>
 
 heartbeat CLI 命令依赖 Paseo 在 Agent 会话内自动注入的 `PASEO_AGENT_ID`，并且只接受原始 `--cron` 表达式。
 
-针对远程 daemon 执行命令时，请在命令前加上 `paseo --host <target> schedule ...` 并显式传入 `--cwd`，避免 daemon 默认认为远程机器上存在相同的本地工作目录。
+针对远程 daemon 执行命令时，请使用 `paseo --host <target> schedule ...` 并传入 `--cwd` 或 `--workspace`。选择已有工作区后，daemon 会使用该工作区的目录。
+
+## 在已有工作区中运行 {#run-in-an-existing-workspace}
+
+每次运行都会启动新的 Agent。可以将每天生成报告等定时任务的 Agent 集中到同一个工作区。在应用中选择项目后，通过 **工作区** 选择已有工作区或 **每次运行创建新工作区**。只有创建新工作区时才需要选择隔离方式。
+
+```bash
+paseo schedule create --cron "0 9 * * 1-5" --workspace <workspace-id> "Write the daily report."
+paseo schedule update <id> --workspace <other-workspace-id>
+paseo schedule update <id> --no-workspace --cwd ~/dev/my-app
+```
+
+如果归档或删除所选工作区，下一次运行将失败，定时任务也会结束。在下一次运行前恢复工作区，定时任务即可继续。
 
 ## 运行周期与时区 {#cadence-and-time-zones}
 
@@ -101,7 +113,9 @@ cron 是标准的周期格式（`--cron "<5-field expr>"`）。对于新建 Agen
 
 ## 保留运行工作区 {#keep-run-workspaces}
 
-定时任务每次运行都会创建一个工作区。**运行结束后归档**（Archive on finish）默认开启：运行结束时，Paseo 会归档该工作区及其 Agent 会话，并在最后一个活跃工作区归档后移除 Paseo 管理的 worktree。
+如果每次运行都创建新工作区，**运行结束后归档** 默认开启。Paseo 会归档本次运行的工作区与 Agent，并在最后一个活跃工作区归档后移除 Paseo 管理的 worktree。
+
+如果使用已有工作区，**运行结束后归档智能体** 默认关闭。开启后只归档本次运行的 Agent，工作区仍保持活跃。
 
 如果想让每次运行的工作区保持活跃直到你手动归档，请关闭 **运行结束后归档**：
 
@@ -111,4 +125,4 @@ cron 是标准的周期格式（`--cron "<5-field expr>"`）。对于新建 Agen
 
 在创建 Agent 会话之前就失败的运行仍会被清理。使用 **Project directory** 隔离时，归档该工作区不会改动项目目录本身。
 
-持久化字段为布尔值 `target.config.archiveOnFinish`（默认为 `true`）。heartbeat 复用已有会话，没有此选项。
+修改 `target.config.archiveOnFinish` 只影响后续运行。heartbeat 复用已有会话，没有归档选项。

@@ -33,9 +33,10 @@ export function createScheduleCommand(): Command {
         "Provider-specific mode (e.g. claude bypassPermissions, opencode build)",
       )
       .option("--thinking <id>", "Thinking option ID for new-agent runs")
-      .option("--cwd <path>", "Working directory (default: current; required with --host)")
+      .option("--cwd <path>", "Working directory (required with --host unless --workspace is set)")
+      .option("--workspace <id>", "Start each run in this existing workspace")
       .option("--run-now", "Fire one immediate run on creation")
-      .option("--archive-on-finish", "Archive each run's workspace when the run ends (default)")
+      .option("--archive-on-finish", "Archive new workspaces or agents in existing workspaces")
       .option("--no-archive-on-finish", "Keep each run's workspace and agent active")
       .option("--max-runs <n>", "Maximum number of runs")
       .option("--expires-in <duration>", "Time to live for the schedule"),
@@ -98,7 +99,9 @@ export function createScheduleCommand(): Command {
       .option("--model <model>", "New agent model (only for new-agent target)")
       .option("--mode <mode>", "New agent provider mode (only for new-agent target)")
       .option("--cwd <path>", "New working directory (only for new-agent target)")
-      .option("--archive-on-finish", "Archive later runs' workspaces when each run ends")
+      .option("--workspace <id>", "Start later runs in this existing workspace")
+      .option("--no-workspace", "Create a new workspace each run (requires --cwd)")
+      .option("--archive-on-finish", "Archive new workspaces or agents in existing workspaces")
       .option("--no-archive-on-finish", "Keep later runs' workspaces and agents active")
       .option("--max-runs <n>", "Set or change maximum number of runs")
       .option("--no-max-runs", "Clear the max-runs limit")

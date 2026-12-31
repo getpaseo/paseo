@@ -520,6 +520,7 @@ interface ScheduleUpdateToolInput {
   model?: string | null;
   mode?: string | null;
   cwd?: string;
+  workspaceId?: string | null;
   archiveOnFinish?: boolean;
   expiresIn?: string;
   clearExpires?: boolean;
@@ -650,6 +651,9 @@ function buildScheduleUpdateInput(
   input: ScheduleUpdateToolInput,
   getBaseCwd: () => string,
 ): UpdateScheduleInput {
+  if (input.workspaceId === null && !input.cwd?.trim()) {
+    throw new PaseoToolInputError("Clearing a schedule workspace requires cwd");
+  }
   const cadence = resolveScheduleUpdateCadence(input);
   const expiresAt = resolveScheduleUpdateExpiresAt(input);
   const providerModelPatch = resolveScheduleUpdateProviderAndModel({
@@ -661,6 +665,7 @@ function buildScheduleUpdateInput(
     ...(providerModelPatch.model !== undefined ? { model: providerModelPatch.model } : {}),
     ...(input.mode !== undefined ? { modeId: input.mode } : {}),
     ...(input.cwd !== undefined ? { cwd: resolveScheduleCwd(getBaseCwd(), input.cwd) } : {}),
+    ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
     ...(input.archiveOnFinish !== undefined ? { archiveOnFinish: input.archiveOnFinish } : {}),
   };
 
@@ -1211,7 +1216,7 @@ function createToolCatalog(
 
   const buildCallerAgentScheduleConfig = (
     callerAgent: NonNullable<ReturnType<typeof resolveCallerAgent>>,
-    params?: { provider?: string; cwd?: string },
+    params?: { provider?: string; cwd?: string; workspaceId?: string },
   ) => {
     const hasProviderOverride = params?.provider !== undefined;
     const resolvedProviderModel = hasProviderOverride
@@ -1227,9 +1232,12 @@ function createToolCatalog(
     } else if (!hasProviderOverride && callerAgent.config.model) {
       resolvedModel = callerAgent.config.model;
     }
+    const requestedCwd = params?.cwd?.trim();
+    const cwd = requestedCwd ? resolveScheduleCwd(callerAgent.cwd, requestedCwd) : undefined;
+    const workingDir = cwd ?? (params?.workspaceId === undefined ? callerAgent.cwd : undefined);
     return {
       provider: resolvedProvider,
-      cwd: params?.cwd?.trim() ? resolveScheduleCwd(callerAgent.cwd, params.cwd) : callerAgent.cwd,
+      ...(workingDir !== undefined ? { cwd: workingDir } : {}),
       ...(callerAgent.currentModeId && callerAgent.provider === resolvedProvider
         ? {
             modeId: callerAgent.currentModeId,
@@ -1243,17 +1251,20 @@ function createToolCatalog(
   const resolveNewAgentScheduleTarget = (params?: {
     provider?: string;
     cwd?: string;
+    workspaceId?: string;
     isolation?: "local" | "worktree";
     archiveOnFinish?: boolean;
   }) => {
     const archiveOnFinish =
       params?.archiveOnFinish === undefined ? {} : { archiveOnFinish: params.archiveOnFinish };
+    const workspace = params?.workspaceId === undefined ? {} : { workspaceId: params.workspaceId };
     const callerAgent = resolveCallerAgent();
     if (callerAgent) {
       return {
         type: "new-agent" as const,
         config: {
           ...buildCallerAgentScheduleConfig(callerAgent, params),
+          ...workspace,
           ...(params?.isolation ? { isolation: params.isolation } : {}),
           ...archiveOnFinish,
         },
@@ -1268,11 +1279,15 @@ function createToolCatalog(
       provider: params?.provider,
       defaultProvider: params.provider,
     });
+    const requestedCwd = params.cwd?.trim();
+    const cwd = requestedCwd ? expandUserPath(requestedCwd) : undefined;
+    const workingDir = cwd ?? (params.workspaceId === undefined ? process.cwd() : undefined);
     return {
       type: "new-agent" as const,
       config: {
         provider: resolvedProviderModel.provider,
-        cwd: params?.cwd?.trim() ? expandUserPath(params.cwd) : process.cwd(),
+        ...(workingDir !== undefined ? { cwd: workingDir } : {}),
+        ...workspace,
         ...(resolvedProviderModel.model ? { model: resolvedProviderModel.model } : {}),
         ...(params?.isolation ? { isolation: params.isolation } : {}),
         ...archiveOnFinish,
@@ -3548,12 +3563,18 @@ function createToolCatalog(
             "Provider ID or a <provider>/<model> pair. Defaults to the caller's provider in an agent-scoped session.",
           ),
           cwd: z.string().optional(),
+          workspaceId: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe("Existing workspace for each fresh agent. Its directory supplies cwd."),
           isolation: z.enum(["local", "worktree"]).optional(),
           archiveOnFinish: z
             .boolean()
             .optional()
             .describe(
-              "Archive each run's workspace and agent when the run ends. Defaults to true; pass false to keep them active.",
+              "Defaults to true for a new workspace each run, and false for an existing workspace. For an existing workspace, true archives only the run's agent.",
             ),
           maxRuns: z.number().int().positive().optional(),
           expiresIn: scheduleDurationInputSchema.optional(),
@@ -3568,6 +3589,7 @@ function createToolCatalog(
       name,
       provider,
       cwd,
+      workspaceId,
       isolation,
       archiveOnFinish,
       maxRuns,
@@ -3584,7 +3606,13 @@ function createToolCatalog(
           cron,
           ...(timezone !== undefined ? { timezone } : {}),
         }),
-        target: resolveNewAgentScheduleTarget({ provider, cwd, isolation, archiveOnFinish }),
+        target: resolveNewAgentScheduleTarget({
+          provider,
+          cwd,
+          workspaceId,
+          isolation,
+          archiveOnFinish,
+        }),
         ...(name?.trim() ? { name: name.trim() } : {}),
         ...(maxRuns === undefined ? {} : { maxRuns }),
         ...(expiresAt === undefined ? {} : { expiresAt }),
@@ -3904,10 +3932,17 @@ function createToolCatalog(
             .optional()
             .describe("New mode for new-agent target (null to clear)."),
           cwd: z.string().trim().min(1).optional().describe("New cwd for new-agent target."),
+          workspaceId: z
+            .string()
+            .trim()
+            .min(1)
+            .nullable()
+            .optional()
+            .describe("Existing workspace for later runs. Pass null with cwd to clear."),
           archiveOnFinish: z
             .boolean()
             .optional()
-            .describe("Archive the workspace and agent of later runs when each run ends."),
+            .describe("Archive each run's new workspace or its agent in an existing workspace."),
           expiresIn: scheduleDurationInputSchema
             .optional()
             .describe("New relative expiry duration (for example: 1h, 2d)."),

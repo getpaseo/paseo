@@ -44,9 +44,17 @@ import {
 import { useScheduleMutations } from "@/hooks/use-schedule-mutations";
 import { useAggregatedAgents } from "@/hooks/use-aggregated-agents";
 import { useProjects } from "@/hooks/use-projects";
-import { useHosts } from "@/runtime/host-runtime";
+import {
+  useHostRuntimeConnectionStatuses,
+  useHosts,
+  type HostRuntimeConnectionStatus,
+} from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { buildScheduleProjectTargets } from "@/schedules/schedule-project-targets";
+import {
+  scheduleCreateWorkspaceFields,
+  scheduleUpdateWorkspaceFields,
+} from "@/schedules/schedule-form-model";
 import { useScheduleFormModel } from "@/schedules/use-schedule-form-model";
 import { useScheduleFormProviderSnapshot } from "@/schedules/use-schedule-form-provider-snapshot";
 import type {
@@ -116,14 +124,33 @@ function openKey(props: ScheduleFormSheetProps): string {
 
 function selectScheduleHosts(
   hosts: readonly { serverId: string; label: string }[],
+  statuses: ReadonlyMap<string, HostRuntimeConnectionStatus>,
 ): (state: ReturnType<typeof useSessionStore.getState>) => ScheduleFormHost[] {
   return (state) =>
-    hosts.map((host) => ({
-      serverId: host.serverId,
-      label: host.label,
-      supportsWorkspaceMultiplicity:
-        state.sessions[host.serverId]?.serverInfo?.features?.workspaceMultiplicity === true,
-    }));
+    hosts.map((host) => {
+      const session = state.sessions[host.serverId];
+      const features = session?.serverInfo?.features;
+      return {
+        serverId: host.serverId,
+        label: host.label,
+        supportsWorkspaceMultiplicity: features?.workspaceMultiplicity === true,
+        // COMPAT(scheduleWorkspaceTarget): added in v0.24.0, remove gate after 2027-07-01.
+        supportsScheduleWorkspaceTarget: features?.scheduleWorkspaceTarget === true,
+        workspaceDirectoryReady:
+          statuses.get(host.serverId) === "online" && session?.hasHydratedWorkspaces === true,
+        workspaces:
+          session && features?.scheduleWorkspaceTarget
+            ? Array.from(session.workspaces.values(), (workspace) => ({
+                id: workspace.id,
+                projectId: workspace.projectId,
+                label: workspace.title?.trim() || workspace.name,
+                cwd: workspace.workspaceDirectory,
+                background: workspace.background,
+                archivingAt: workspace.archivingAt,
+              }))
+            : undefined,
+      };
+    });
 }
 
 function buildSnapshot(input: {
@@ -245,9 +272,11 @@ function OpenScheduleFormSheet({
   const controlSize: ControlSize = "md";
   const { projects } = useProjects();
   const hostProfiles = useHosts();
+  const hostIds = useMemo(() => hostProfiles.map((host) => host.serverId), [hostProfiles]);
+  const statuses = useHostRuntimeConnectionStatuses(hostIds);
   const hosts = useStoreWithEqualityFn(
     useSessionStore,
-    useMemo(() => selectScheduleHosts(hostProfiles), [hostProfiles]),
+    useMemo(() => selectScheduleHosts(hostProfiles, statuses), [hostProfiles, statuses]),
     equal,
   );
   const { preferences, updatePreferences } = useFormPreferences();
@@ -330,8 +359,7 @@ function OpenScheduleFormSheet({
 
   const submitNewAgent = useCallback(async (): Promise<boolean> => {
     const provider = state.selectedProvider;
-    const cwd = state.workingDir.trim();
-    if (!provider || !cwd) {
+    if (!provider || !state.workingDir.trim()) {
       return false;
     }
 
@@ -348,11 +376,13 @@ function OpenScheduleFormSheet({
           model: state.selectedModel || null,
           modeId: state.selectedMode || null,
           thinkingOptionId: state.selectedThinkingOptionId || null,
-          cwd,
+          ...scheduleUpdateWorkspaceFields(
+            state,
+            schedule.target.type === "new-agent" ? schedule.target.config.workspaceId : undefined,
+          ),
           ...(state.submitArchiveOnFinish !== undefined
             ? { archiveOnFinish: state.submitArchiveOnFinish }
             : {}),
-          ...(state.submitIsolation !== undefined ? { isolation: state.submitIsolation } : {}),
         },
         maxRuns,
       });
@@ -367,14 +397,13 @@ function OpenScheduleFormSheet({
         type: "new-agent",
         config: {
           provider,
-          cwd,
+          ...scheduleCreateWorkspaceFields(state),
           model: state.selectedModel || undefined,
           modeId: state.selectedMode || undefined,
           thinkingOptionId: state.selectedThinkingOptionId || undefined,
           ...(state.submitArchiveOnFinish !== undefined
             ? { archiveOnFinish: state.submitArchiveOnFinish }
             : {}),
-          ...(state.submitIsolation !== undefined ? { isolation: state.submitIsolation } : {}),
           title: state.name.trim() || undefined,
         },
       },
@@ -755,6 +784,8 @@ function ScheduleTargetFields({
         />
       ) : null}
 
+      <ScheduleWorkspaceField model={model} state={state} size={controlSize} />
+
       {state.disclosure.showModelField ? (
         <Field label={t("modelSelector.model")}>
           <CombinedModelSelector
@@ -813,17 +844,70 @@ function ScheduleTargetFields({
         <ScheduleIsolationField model={model} state={state} size={controlSize} />
       ) : null}
 
-      {state.disclosure.showArchiveOnFinishField ? (
-        <Field label={t("schedules.archive")}>
-          <Switch
-            value={state.archiveOnFinish}
-            onValueChange={model.setArchiveOnFinish}
-            accessibilityLabel={t("schedules.archive")}
-            testID="schedule-archive-on-finish-switch"
-          />
-        </Field>
-      ) : null}
+      <ScheduleArchiveField model={model} state={state} />
     </>
+  );
+}
+
+function ScheduleWorkspaceField({
+  model,
+  state,
+  size,
+}: {
+  model: ScheduleFormModel;
+  state: ScheduleFormState;
+  size: ControlSize;
+}) {
+  const { t } = useTranslation();
+  const newWorkspaceLabel = t("schedules.newWorkspaceEachRun");
+  const label = state.workspaceUnavailable
+    ? t("workspace.route.recovery.unavailableTitle")
+    : (state.workspaceDisplay?.label ?? state.workspaceId ?? newWorkspaceLabel);
+  const selectedDisplay = useMemo(() => ({ label }), [label]);
+  const options = useMemo(
+    () => [
+      { id: "new", value: "", label: newWorkspaceLabel, testID: "schedule-workspace-option-new" },
+      ...state.workspaceOptions,
+    ],
+    [newWorkspaceLabel, state.workspaceOptions],
+  );
+  const selectWorkspace = useCallback((id: string) => model.setWorkspace(id || null), [model]);
+  if (!state.disclosure.showWorkspaceField) return null;
+  return (
+    <SelectField
+      label={t("schedules.workspace")}
+      value={state.workspaceId ?? ""}
+      selectedDisplay={selectedDisplay}
+      options={options}
+      onChange={selectWorkspace}
+      placeholder={newWorkspaceLabel}
+      emptyText={newWorkspaceLabel}
+      disabled={!state.selectedProjectOptionId && !state.workspaceId}
+      size={size}
+      triggerTestID="schedule-workspace-trigger"
+    />
+  );
+}
+
+function ScheduleArchiveField({
+  model,
+  state,
+}: {
+  model: ScheduleFormModel;
+  state: ScheduleFormState;
+}) {
+  const { t } = useTranslation();
+  if (!state.disclosure.showArchiveOnFinishField) return null;
+  const label = t(state.workspaceId ? "schedules.archiveAgent" : "schedules.archive");
+  return (
+    <Field label={label}>
+      <Switch
+        value={state.archiveOnFinish}
+        onValueChange={model.setArchiveOnFinish}
+        accessibilityLabel={label}
+        testID="schedule-archive-on-finish-switch"
+      />
+    </Field>
   );
 }
 
