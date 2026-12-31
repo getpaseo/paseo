@@ -65,8 +65,16 @@ describe("paseo-compression (GPUI)", () => {
     expect(getNativeBase64Decoder()).toBeNull();
   });
 
-  it("returns null when the native compression methods are absent", () => {
+  it("returns null when the native compression methods are absent or incomplete", () => {
+    const { nativeModule } = createFakeNativeCompression();
     expect(createNativeDeflateRawCodec(undefined, null)).toBeNull();
+    expect(createNativeDeflateRawCodec(undefined, {})).toBeNull();
+    expect(
+      createNativeDeflateRawCodec(undefined, { deflateRaw: nativeModule.deflateRaw }),
+    ).toBeNull();
+    expect(
+      createNativeDeflateRawCodec(undefined, { inflateRaw: nativeModule.inflateRaw }),
+    ).toBeNull();
   });
 
   it("slices non-zero Uint8Array views before calling NativePaseoDesktop", async () => {

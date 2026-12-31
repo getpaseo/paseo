@@ -187,6 +187,15 @@ impl<T> Future for WorkerFuture<T> {
     }
 }
 
+fn worker_panic_error(payload: Box<dyn std::any::Any + Send>) -> ModuleError {
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panicked".to_string());
+    ModuleError::new(format!("compression worker panicked: {message}"))
+}
+
 /// Runs blocking work off both the GPUI main thread and `PaseoDesktop`'s serial
 /// `LocalPool` module queue so concurrent compression calls never serialize.
 fn run_on_worker<T, F>(name: &'static str, work: F) -> WorkerFuture<T>
@@ -203,7 +212,7 @@ where
         .name(name.into())
         .spawn(move || {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .unwrap_or_else(|payload| Err(rn_gpui_module::__private::panic_error(payload)));
+                .unwrap_or_else(|payload| Err(worker_panic_error(payload)));
             let waker = {
                 let mut guard = worker_state
                     .lock()
@@ -270,8 +279,11 @@ fn zoneinfo_name(path: &std::path::Path) -> Option<String> {
 mod tests {
     use super::*;
     use rn_gpui_module::ArrayBuffer;
-    use std::sync::{Arc, Barrier, Mutex};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+    use std::time::{Duration, Instant};
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
     fn service() -> PaseoDesktop {
         PaseoDesktop {
@@ -306,16 +318,75 @@ mod tests {
         }
     }
 
-    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    fn poll_with_timeout<F: std::future::Future>(future: F) -> (F::Output, bool) {
         let mut future = Box::pin(future);
         let waker = thread_waker(std::thread::current());
         let mut cx = Context::from_waker(&waker);
+        let deadline = Instant::now() + TEST_TIMEOUT;
+        let mut saw_pending = false;
         loop {
             match future.as_mut().poll(&mut cx) {
-                Poll::Ready(value) => return value,
-                Poll::Pending => std::thread::park(),
+                Poll::Ready(value) => return (value, saw_pending),
+                Poll::Pending => {
+                    saw_pending = true;
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    assert!(!remaining.is_zero(), "timed out waiting for worker future");
+                    std::thread::park_timeout(remaining);
+                }
             }
         }
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        poll_with_timeout(future).0
+    }
+
+    /// Bounded two-party rendezvous so a serialization regression fails instead of hanging.
+    struct BoundedBarrier {
+        count: Mutex<usize>,
+        cv: Condvar,
+        target: usize,
+    }
+
+    impl BoundedBarrier {
+        fn new(target: usize) -> Self {
+            Self {
+                count: Mutex::new(0),
+                cv: Condvar::new(),
+                target,
+            }
+        }
+
+        fn wait(&self, timeout: Duration) -> Result<(), &'static str> {
+            let deadline = Instant::now() + timeout;
+            let mut arrived = self.count.lock().unwrap();
+            *arrived += 1;
+            if *arrived >= self.target {
+                self.cv.notify_all();
+                return Ok(());
+            }
+            while *arrived < self.target {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err("timed out waiting at concurrency barrier");
+                }
+                let (next, _) = self.cv.wait_timeout(arrived, remaining).unwrap();
+                arrived = next;
+            }
+            Ok(())
+        }
+    }
+
+    fn pseudo_random_bytes(len: usize) -> Vec<u8> {
+        let mut state: u32 = 0x1234_5678;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state & 0xff) as u8
+            })
+            .collect()
     }
 
     #[test]
@@ -384,16 +455,37 @@ mod tests {
     }
 
     #[test]
-    fn compression_worker_runs_off_polling_thread_and_does_not_serialize_concurrent_jobs() {
+    fn codec_methods_yield_pending_and_workers_run_concurrently_off_polling_thread() {
+        let service = service();
+        // Verify both service methods genuinely return Poll::Pending rather than running
+        // compression synchronously on the module's serial LocalPool thread.
+        let payload = pseudo_random_bytes(4 * 1024 * 1024);
+        let (compressed, deflate_was_async) =
+            poll_with_timeout(service.deflate_raw(ArrayBuffer(payload.clone())));
+        let compressed = compressed.unwrap();
+        assert!(
+            deflate_was_async,
+            "deflate_raw must execute asynchronously off the polling thread"
+        );
+
+        let (inflated, inflate_was_async) =
+            poll_with_timeout(service.inflate_raw(compressed, payload.len() as f64));
+        assert!(
+            inflate_was_async,
+            "inflate_raw must execute asynchronously off the polling thread"
+        );
+        assert_eq!(inflated.unwrap().as_slice(), payload.as_slice());
+
+        // Verify two worker jobs overlap concurrently on distinct threads with bounded timeout.
         let caller_thread = std::thread::current().id();
-        let barrier = Arc::new(Barrier::new(2));
+        let barrier = Arc::new(BoundedBarrier::new(2));
         let seen_threads = Arc::new(Mutex::new(Vec::new()));
 
         let b1 = Arc::clone(&barrier);
         let t1 = Arc::clone(&seen_threads);
         let mut fut1 = Box::pin(run_on_worker("paseo-deflate-test-1", move || {
             t1.lock().unwrap().push(std::thread::current().id());
-            b1.wait();
+            b1.wait(TEST_TIMEOUT).map_err(ModuleError::new)?;
             Ok(1usize)
         }));
 
@@ -401,12 +493,13 @@ mod tests {
         let t2 = Arc::clone(&seen_threads);
         let mut fut2 = Box::pin(run_on_worker("paseo-deflate-test-2", move || {
             t2.lock().unwrap().push(std::thread::current().id());
-            b2.wait();
+            b2.wait(TEST_TIMEOUT).map_err(ModuleError::new)?;
             Ok(2usize)
         }));
 
         let waker = thread_waker(std::thread::current());
         let mut cx = Context::from_waker(&waker);
+        let deadline = Instant::now() + TEST_TIMEOUT;
         let mut r1 = None;
         let mut r2 = None;
         while r1.is_none() || r2.is_none() {
@@ -421,7 +514,9 @@ mod tests {
                 }
             }
             if r1.is_none() || r2.is_none() {
-                std::thread::park();
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                assert!(!remaining.is_zero(), "timed out waiting for concurrent workers");
+                std::thread::park_timeout(remaining);
             }
         }
         assert_eq!((r1, r2), (Some(1), Some(2)));
