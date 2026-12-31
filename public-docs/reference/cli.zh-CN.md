@@ -242,6 +242,8 @@ paseo agent update abc123 --thinking high
 | `paseo workspace archive <workspace-id>`        | 归档工作区及其会话。传入 `--force` 忽略归档警告强制执行。 |
 | `paseo workspace setup <workspace-id>`          | 批准并运行该工作区的初始化设置。                          |
 
+使用 `paseo workspace ls --label "Needs review" --json` 按标签列出工作区。可重复传入 `--label` 以匹配任一标签。匹配时忽略大小写并规范化空白字符。筛选需要主机支持工作区标签。列表包含标签、分支和主机上最近的拉取请求快照。缺失的分支和拉取请求值为 `null`。操作前请在代码托管平台核实快照。
+
 **`workspace create` 参数**：
 
 | 参数                                     | 说明                                                                                                                |

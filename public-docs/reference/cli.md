@@ -242,6 +242,8 @@ Creates, lists, renames, sets up, and archives workspaces.
 | `paseo workspace archive <workspace-id>`        | Archive a workspace and its sessions. Pass `--force` to proceed despite archive warnings. |
 | `paseo workspace setup <workspace-id>`          | Allow and run workspace setup for a workspace.                                            |
 
+Use `paseo workspace ls --label "Needs review" --json` to list workspaces with a label. Repeat `--label` to match any supplied label. Matching ignores case and normalizes whitespace. Filtering requires a host with workspace label support. Listings include labels, the branch and the host’s last pull request snapshot. Missing branch and pull request values are `null`. Verify the snapshot with the forge before acting on it.
+
 **`workspace create` flags**:
 
 | Flag                                     | Description                                                                                                                                        |
