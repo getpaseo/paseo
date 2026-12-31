@@ -227,6 +227,20 @@ export const zhCN: TranslationResources = {
       settingOff: "关",
     },
   },
+  agentMcp: {
+    title: "MCP 服务器",
+    refresh: "刷新 MCP 服务器",
+    connected: "已连接",
+    failed: "连接失败",
+    needsAuth: "需要认证",
+    pending: "等待连接",
+    disabled: "已禁用",
+    loadFailed: "无法加载 MCP 服务器",
+    empty: "此 Agent 没有 MCP 服务器",
+    reconnectServer: "重新连接 {{name}}",
+    reconnect: "重新连接",
+    reconnectFailed: "无法重新连接",
+  },
   composer: {
     placeholders: {
       desktop: "给智能体发消息，标记 @files，或使用 /commands 和 /skills",
@@ -333,6 +347,7 @@ export const zhCN: TranslationResources = {
       switchingAfterTurn: "本轮结束后将切换到 {{provider}}",
     },
     clientCommands: {
+      mcpServers: "查看此 Agent 的 MCP 服务器",
       archiveAgent: "归档当前智能体",
       freshDraft: "归档此智能体并开始新的草稿",
     },

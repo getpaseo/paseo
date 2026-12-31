@@ -291,6 +291,46 @@ test("switches an auto mode session to another mode when Claude Code uses Bedroc
   }
 });
 
+test("lists and reconnects MCP servers on the same Claude query", async () => {
+  let status: "failed" | "connected" = "failed";
+  const reconnectMcpServer = vi.fn(async (name: string) => {
+    if (name !== "docs") throw new Error("Unknown MCP server");
+    status = "connected";
+  });
+  const mcpServerStatus = vi.fn(async () => [
+    { name: "docs", status, config: { type: "http", headers: { Authorization: "secret" } } },
+    { name: "search", status: "needs-auth" },
+  ]);
+  sdkQueryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => ({
+    ...createBaseQueryMock(
+      vi.fn(async () => {
+        await prompt[Symbol.asyncIterator]().next();
+        return { done: true };
+      }),
+    ),
+    mcpServerStatus,
+    reconnectMcpServer,
+  }));
+  const session = await createSession();
+
+  try {
+    await expect(session.getMcpServers?.()).resolves.toEqual([
+      { name: "docs", status: "failed" },
+      { name: "search", status: "needs-auth" },
+    ]);
+    await expect(session.getMcpServers?.("docs")).resolves.toEqual([
+      { name: "docs", status: "connected" },
+      { name: "search", status: "needs-auth" },
+    ]);
+    await expect(session.getMcpServers?.("missing")).rejects.toThrow("Unknown MCP server");
+    expect(reconnectMcpServer.mock.calls).toEqual([["docs"], ["missing"]]);
+    expect(mcpServerStatus).toHaveBeenCalledTimes(2);
+    expect(sdkQueryFactory).toHaveBeenCalledTimes(1);
+  } finally {
+    await session.close();
+  }
+});
+
 test("does not keep a query started in a mode that Claude Code rejected", async () => {
   const launchedModes: Array<string | undefined> = [];
   sdkQueryFactory.mockImplementation(({ options }: { options: { permissionMode?: string } }) => {

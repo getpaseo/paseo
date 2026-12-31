@@ -2870,6 +2870,15 @@ export class AgentManager {
     this.publishBackgroundWork(key.agentId, this.backgroundWork.removeDaemonBackgroundWork(key));
   }
 
+  async getAgentMcpServers(agentId: string, reconnectServerName?: string) {
+    this.requirePublicAgent(agentId);
+    const { session } = await this.ensureInteractiveSession(agentId);
+    if (!session?.getMcpServers) {
+      throw new Error("MCP server controls are unavailable for this agent");
+    }
+    return session.getMcpServers(reconnectServerName);
+  }
+
   async stopAgentBackgroundWork({
     agentId,
     itemId,

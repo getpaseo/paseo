@@ -227,6 +227,20 @@ export const ar: TranslationResources = {
       settingOff: "إيقاف",
     },
   },
+  agentMcp: {
+    title: "خوادم MCP",
+    refresh: "تحديث خوادم MCP",
+    connected: "متصل",
+    failed: "فشل الاتصال",
+    needsAuth: "المصادقة مطلوبة",
+    pending: "قيد الانتظار",
+    disabled: "معطل",
+    loadFailed: "تعذر تحميل خوادم MCP",
+    empty: "لا توجد خوادم MCP لهذا الوكيل",
+    reconnectServer: "إعادة توصيل {{name}}",
+    reconnect: "إعادة الاتصال",
+    reconnectFailed: "تعذرت إعادة الاتصال",
+  },
   composer: {
     placeholders: {
       desktop: "أرسل رسالة إلى الوكيل أو ضع علامة على @files أو استخدم /commands و /skills",
@@ -341,6 +355,7 @@ export const ar: TranslationResources = {
       switchingAfterTurn: "سيتم التبديل إلى {{provider}} بعد هذا الدور",
     },
     clientCommands: {
+      mcpServers: "عرض خوادم MCP لهذا الوكيل",
       archiveAgent: "أرشفة الوكيل الحالي",
       freshDraft: "أرشفة هذا الوكيل وابدأ مسودة جديدة",
     },

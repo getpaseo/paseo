@@ -228,6 +228,20 @@ export const ptBR: TranslationResources = {
       settingOff: "Desligado",
     },
   },
+  agentMcp: {
+    title: "Servidores MCP",
+    refresh: "Atualizar servidores MCP",
+    connected: "Conectado",
+    failed: "Falha na conexão",
+    needsAuth: "Autenticação necessária",
+    pending: "Pendente",
+    disabled: "Desativado",
+    loadFailed: "Não foi possível carregar os servidores MCP",
+    empty: "Este agente não tem servidores MCP",
+    reconnectServer: "Reconectar {{name}}",
+    reconnect: "Reconectar",
+    reconnectFailed: "Não foi possível reconectar",
+  },
   composer: {
     placeholders: {
       desktop: "Envie uma mensagem ao agente, marque @files ou use /commands e /skills",
@@ -334,6 +348,7 @@ export const ptBR: TranslationResources = {
       switchingAfterTurn: "Trocará para {{provider}} após este turno",
     },
     clientCommands: {
+      mcpServers: "Mostrar os servidores MCP deste agente",
       archiveAgent: "Arquivar o agente atual",
       freshDraft: "Arquivar este agente e iniciar um novo rascunho",
     },

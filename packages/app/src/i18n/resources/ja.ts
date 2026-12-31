@@ -228,6 +228,20 @@ export const ja: TranslationResources = {
       settingOff: "オフ",
     },
   },
+  agentMcp: {
+    title: "MCP サーバー",
+    refresh: "MCP サーバーを更新",
+    connected: "接続済み",
+    failed: "接続失敗",
+    needsAuth: "認証が必要",
+    pending: "接続待ち",
+    disabled: "無効",
+    loadFailed: "MCP サーバーを読み込めませんでした",
+    empty: "このエージェントに MCP サーバーはありません",
+    reconnectServer: "{{name}} に再接続",
+    reconnect: "再接続",
+    reconnectFailed: "再接続できませんでした",
+  },
   composer: {
     placeholders: {
       desktop: "エージェントにメッセージ、@ファイル、/コマンドや/スキルを入力",
@@ -335,6 +349,7 @@ export const ja: TranslationResources = {
       switchingAfterTurn: "このターン終了後に {{provider}} に切り替えます",
     },
     clientCommands: {
+      mcpServers: "このエージェントの MCP サーバーを表示",
       archiveAgent: "現在のエージェントをアーカイブ",
       freshDraft: "このエージェントをアーカイブして新しい下書きを開始",
     },

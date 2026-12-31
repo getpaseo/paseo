@@ -17,6 +17,7 @@ export interface PromptCatalog {
   commands: readonly AgentSlashCommand[];
   pluginCommands: readonly PluginClientSlashCommand[];
   isDraftContext: boolean;
+  supportsAgentMcp?: boolean;
 }
 
 const NO_COMMANDS: PromptCommands = { atStart: [], inline: [] };
@@ -41,13 +42,16 @@ export function useCompiledPromptLanguage(catalog: PromptCatalog | null): Prompt
   const commands = catalog?.commands;
   const pluginCommands = catalog?.pluginCommands;
   const isDraftContext = catalog?.isDraftContext ?? false;
+  const supportsAgentMcp = catalog?.supportsAgentMcp;
   const { key, named } = useMemo(() => {
     const names =
       commands && pluginCommands
-        ? promptCommandsOf(availableCommandsOf({ commands, pluginCommands, isDraftContext }))
+        ? promptCommandsOf(
+            availableCommandsOf({ commands, pluginCommands, isDraftContext, supportsAgentMcp }),
+          )
         : NO_COMMANDS;
     return { key: namesKey(names), named: names };
-  }, [commands, isDraftContext, pluginCommands]);
+  }, [commands, isDraftContext, pluginCommands, supportsAgentMcp]);
   const compile = () => ({
     key,
     language: key === NO_COMMANDS_KEY ? FILES_ONLY : createPromptLanguage(named),

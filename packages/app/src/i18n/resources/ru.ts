@@ -228,6 +228,20 @@ export const ru: TranslationResources = {
       settingOff: "Выкл",
     },
   },
+  agentMcp: {
+    title: "Серверы MCP",
+    refresh: "Обновить список серверов MCP",
+    connected: "Подключён",
+    failed: "Ошибка подключения",
+    needsAuth: "Требуется аутентификация",
+    pending: "Ожидание",
+    disabled: "Отключён",
+    loadFailed: "Не удалось загрузить серверы MCP",
+    empty: "У этого агента нет серверов MCP",
+    reconnectServer: "Переподключить {{name}}",
+    reconnect: "Переподключить",
+    reconnectFailed: "Не удалось переподключиться",
+  },
   composer: {
     placeholders: {
       desktop: "Напишите агенту сообщение, отметьте @files или используйте /commands и /skills.",
@@ -340,6 +354,7 @@ export const ru: TranslationResources = {
       switchingAfterTurn: "Переключение на {{provider}} после этого хода",
     },
     clientCommands: {
+      mcpServers: "Показать серверы MCP этого агента",
       archiveAgent: "Архивировать текущего агента",
       freshDraft: "Архивировать этого агента и создать новый черновик",
     },

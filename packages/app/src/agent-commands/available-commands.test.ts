@@ -32,6 +32,22 @@ describe("availableCommandsOf", () => {
     expect(prompt.inline).toEqual([{ name: "review", kind: "skill" }]);
   });
 
+  it("offers an MCP command in the menu and prompt only on a supported agent", () => {
+    const sources = {
+      commands: [providerCommand("mcp")],
+      pluginCommands: [],
+      isDraftContext: false,
+    };
+    const supported = availableCommandsOf({ ...sources, supportsAgentMcp: true });
+    expect(names(supported.atStart)).toEqual(["client:exit", "client:clear", "client:mcp"]);
+    expect(promptCommandsOf(supported).atStart).toContainEqual({ name: "mcp", kind: "command" });
+    expect(names(availableCommandsOf(sources).atStart)).toEqual([
+      "client:exit",
+      "client:clear",
+      "provider:mcp",
+    ]);
+  });
+
   it("keeps Paseo's command names taken in a draft that cannot run them", () => {
     const available = availableCommandsOf({
       commands: [providerCommand("clear"), providerCommand("deploy")],

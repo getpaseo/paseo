@@ -227,6 +227,20 @@ export const ko: TranslationResources = {
       settingOff: "꺼짐",
     },
   },
+  agentMcp: {
+    title: "MCP 서버",
+    refresh: "MCP 서버 새로고침",
+    connected: "연결됨",
+    failed: "연결 실패",
+    needsAuth: "인증 필요",
+    pending: "연결 대기 중",
+    disabled: "비활성화됨",
+    loadFailed: "MCP 서버를 불러오지 못했습니다",
+    empty: "이 에이전트에 MCP 서버가 없습니다",
+    reconnectServer: "{{name}} 다시 연결",
+    reconnect: "다시 연결",
+    reconnectFailed: "다시 연결하지 못했습니다",
+  },
   composer: {
     placeholders: {
       desktop: "에이전트에게 메시지를 보내거나 @files 태그, /commands, /skills를 사용하세요",
@@ -333,6 +347,7 @@ export const ko: TranslationResources = {
       switchingAfterTurn: "이 턴이 끝난 후 {{provider}}(으)로 전환합니다",
     },
     clientCommands: {
+      mcpServers: "현재 에이전트의 MCP 서버 보기",
       archiveAgent: "현재 에이전트 보관",
       freshDraft: "이 에이전트를 보관하고 새 초안을 시작합니다",
     },

@@ -229,6 +229,20 @@ export const fr: TranslationResources = {
       settingOff: "Désactivé",
     },
   },
+  agentMcp: {
+    title: "Serveurs MCP",
+    refresh: "Actualiser les serveurs MCP",
+    connected: "Connecté",
+    failed: "Échec de la connexion",
+    needsAuth: "Authentification requise",
+    pending: "En attente",
+    disabled: "Désactivé",
+    loadFailed: "Impossible de charger les serveurs MCP",
+    empty: "Cet agent ne dispose d’aucun serveur MCP",
+    reconnectServer: "Reconnecter {{name}}",
+    reconnect: "Reconnecter",
+    reconnectFailed: "Échec de la reconnexion",
+  },
   composer: {
     placeholders: {
       desktop: "Écrivez à l’agent, mentionnez des @fichiers ou utilisez les /commandes et /skills",
@@ -337,6 +351,7 @@ export const fr: TranslationResources = {
       switchingAfterTurn: "Passage à {{provider}} après ce tour",
     },
     clientCommands: {
+      mcpServers: "Afficher les serveurs MCP de cet agent",
       archiveAgent: "Archiver l’agent actuel",
       freshDraft: "Archiver cet agent et démarrer un nouveau brouillon",
     },

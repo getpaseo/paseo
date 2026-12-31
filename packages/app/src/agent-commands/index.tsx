@@ -5,6 +5,7 @@ import {
   usePluginClientSlashCommands,
   type PluginClientSlashCommand,
 } from "@/plugins/client-slash-commands";
+import { useAgentMcpSupport } from "@/client-slash-commands/use-agent-mcp-support";
 import type { PromptLanguage } from "@/rich-text";
 import { agentCommandsQueryKey } from "./cache";
 import {
@@ -152,9 +153,18 @@ export function AgentCommandsProvider({
     workspaceId: enabled ? workspaceId : null,
     agentId,
   });
+  const supportsAgentMcp = useAgentMcpSupport(serverId, agentId);
   const liveCatalog = useMemo<PromptCatalog | null>(
-    () => (enabled ? { commands: query.commands, pluginCommands, isDraftContext: false } : null),
-    [enabled, pluginCommands, query.commands],
+    () =>
+      enabled
+        ? {
+            commands: query.commands,
+            pluginCommands,
+            isDraftContext: false,
+            supportsAgentMcp,
+          }
+        : null,
+    [enabled, pluginCommands, query.commands, supportsAgentMcp],
   );
   return (
     <QueryContext.Provider value={enabled ? query : null}>

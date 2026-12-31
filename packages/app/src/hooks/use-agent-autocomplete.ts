@@ -22,6 +22,7 @@ import { useKeyedState } from "@/hooks/use-keyed-state";
 import { pluginDisplayName, usePluginList } from "@/plugins/plugin-list";
 import { resolveProviderLabel } from "@/utils/provider-definitions";
 import type { ClientSlashCommand } from "@/client-slash-commands";
+import { useAgentMcpSupport } from "@/client-slash-commands/use-agent-mcp-support";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
 import { buildComposerTargetKey } from "@/composer/target-key";
 import { filterAndRankCommandAutocompleteEntries } from "@/utils/agent-command-autocomplete";
@@ -150,6 +151,7 @@ function mapDirectorySuggestionsToEntries(payload: {
 const CLIENT_COMMAND_ICONS = {
   "archive-agent": "archive",
   "replace-agent-with-draft": "new-draft",
+  "show-mcp-servers": "plugin",
 } as const satisfies Record<ClientSlashCommand["kind"], AutocompleteOption["icon"]>;
 
 interface CommandOptionContext {
@@ -210,6 +212,7 @@ interface BuildAutocompleteOptionsInput {
   pluginCommands: readonly PluginClientSlashCommand[];
   pluginNames: ReadonlyMap<string, string>;
   isDraftContext: boolean;
+  supportsAgentMcp: boolean;
   completion: PromptCompletion | null;
   fileSuggestions: DirectorySuggestionEntry[];
   t: TFunction;
@@ -224,6 +227,7 @@ function buildAutocompleteOptions(input: BuildAutocompleteOptionsInput): AgentAu
       commands: input.commands,
       pluginCommands: input.pluginCommands,
       isDraftContext: input.isDraftContext,
+      supportsAgentMcp: input.supportsAgentMcp,
       onPluginCollision(command, winner) {
         console.warn(
           `[Plugins] Client slash command /${command.name} from ${command.pluginId} ignored; ${winner} command wins`,
@@ -467,7 +471,15 @@ function useCommandCatalog(input: CommandCatalogInput) {
     enabled: load && canLoadCommands && canListCommands,
     draftConfig: queryDraftConfig,
   });
-  return { isDraftContext, queryDraftConfig, canListCommands, canLoadCommands, commandsQuery };
+  const supportsAgentMcp = useAgentMcpSupport(serverId, agentId) && !isDraftContext;
+  return {
+    isDraftContext,
+    queryDraftConfig,
+    canListCommands,
+    canLoadCommands,
+    commandsQuery,
+    supportsAgentMcp,
+  };
 }
 
 export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAutocompleteResult {
@@ -504,8 +516,14 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     return () => clearTimeout(timer);
   }, [fileFilterQuery, setDebouncedFileFilterQuery]);
 
-  const { isDraftContext, queryDraftConfig, canListCommands, canLoadCommands, commandsQuery } =
-    useCommandCatalog({ serverId, agentId, draft, load: mode === "command" });
+  const {
+    isDraftContext,
+    queryDraftConfig,
+    canListCommands,
+    canLoadCommands,
+    commandsQuery,
+    supportsAgentMcp,
+  } = useCommandCatalog({ serverId, agentId, draft, load: mode === "command" });
 
   const agentCwd = useSessionStore(
     (state) => state.sessions[serverId]?.agents?.get(agentId)?.cwd ?? "",
@@ -604,6 +622,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
         pluginNames,
         fileSuggestions: fileSuggestionsQuery.data ?? [],
         isDraftContext,
+        supportsAgentMcp,
         t,
       });
     if (mode === "file") {
@@ -641,6 +660,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     pluginNames,
     providerLabel,
     retryCommands,
+    supportsAgentMcp,
     t,
   ]);
 
@@ -763,12 +783,13 @@ export function useComposerPromptLanguage(input: UseComposerPromptLanguageInput)
     pluginClientSlashCommands = NO_PLUGIN_COMMANDS,
     listCommands,
   } = input;
-  const { isDraftContext, canListCommands, canLoadCommands, commandsQuery } = useCommandCatalog({
-    serverId,
-    agentId,
-    draft,
-    load: listCommands,
-  });
+  const { isDraftContext, canListCommands, canLoadCommands, commandsQuery, supportsAgentMcp } =
+    useCommandCatalog({
+      serverId,
+      agentId,
+      draft,
+      load: listCommands,
+    });
   const hasCommands = canLoadCommands && canListCommands;
   return useCatalogPromptLanguage(
     hasCommands
@@ -776,6 +797,7 @@ export function useComposerPromptLanguage(input: UseComposerPromptLanguageInput)
           commands: commandsQuery.commands,
           pluginCommands: pluginClientSlashCommands,
           isDraftContext,
+          supportsAgentMcp,
         }
       : null,
   );

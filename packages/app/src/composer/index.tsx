@@ -215,7 +215,12 @@ import { usePluginAttachmentPicker } from "@/plugins";
 import { useKeyedObject, useKeyedState } from "@/hooks/use-keyed-state";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
-import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
+import {
+  offersClientSlashCommand,
+  resolveClientSlashCommand,
+  type ClientSlashCommand,
+} from "@/client-slash-commands";
+import { useAgentMcpSupport } from "@/client-slash-commands/use-agent-mcp-support";
 import type { WorkspaceFileComposerAttachment } from "@/attachments/types";
 import { appendWorkspaceFileAttachment } from "@/attachments/workspace-file";
 import { useWorkspaceFileDrop } from "@/attachments/workspace-file-dnd";
@@ -1296,6 +1301,7 @@ function ComposerContentImpl({
   });
   // One switch for every client-side command, built-in or plugin, on the send and queue paths.
   const handlesClientCommands = mode.runsClientCommands;
+  const supportsAgentMcp = useAgentMcpSupport(serverId, agentId) && !commandDraft;
   const pluginClientSlashCommands = handlesClientCommands
     ? installedPluginClientSlashCommands
     : NO_PLUGIN_CLIENT_SLASH_COMMANDS;
@@ -1414,7 +1420,8 @@ function ComposerContentImpl({
 
   const runClientSlashCommand = useCallback(
     (command: ClientSlashCommand): boolean => {
-      if (!handlesClientCommands) return false;
+      if (!handlesClientCommands || !offersClientSlashCommand(command, supportsAgentMcp))
+        return false;
       if (command.execution !== "immediate" || !onClientSlashCommand) {
         return false;
       }
@@ -1443,6 +1450,7 @@ function ComposerContentImpl({
       clearDraft,
       handlesClientCommands,
       onClientSlashCommand,
+      supportsAgentMcp,
       resetSuppression,
       setSelectedAttachments,
       replaceUserInput,
@@ -1491,7 +1499,11 @@ function ComposerContentImpl({
   /** Runs `text` as a client command when it is one; false sends it to the agent. */
   const runComposerClientCommand = useCallback(
     (text: string, hasAttachments: boolean): boolean => {
-      const clientSlashCommand = resolveClientSlashCommand({ text, hasAttachments });
+      const clientSlashCommand = resolveClientSlashCommand({
+        text,
+        hasAttachments,
+        supportsAgentMcp,
+      });
       if (clientSlashCommand && runClientSlashCommand(clientSlashCommand)) return true;
       const pluginSlashCommand = resolvePluginClientSlashCommand({
         text,
@@ -1501,7 +1513,12 @@ function ComposerContentImpl({
       runPluginClientSlashCommand(pluginSlashCommand, hasAttachments);
       return true;
     },
-    [pluginClientSlashCommands, runClientSlashCommand, runPluginClientSlashCommand],
+    [
+      pluginClientSlashCommands,
+      runClientSlashCommand,
+      runPluginClientSlashCommand,
+      supportsAgentMcp,
+    ],
   );
 
   const { pickImages, takePhoto } = useImageAttachmentPicker();

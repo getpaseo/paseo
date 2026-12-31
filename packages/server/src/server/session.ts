@@ -4252,6 +4252,9 @@ export class Session {
 
   private dispatchAgentLifecycleMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
+      case "agent.mcp.get_servers.request":
+      case "agent.mcp.reconnect_server.request":
+        return this.handleAgentMcpServersRequest(msg);
       case "delete_agent_request":
         return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
       case "archive_agent_request":
@@ -10262,6 +10265,48 @@ export class Session {
           archived: [],
           skippedIds: [],
           error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  private async handleAgentMcpServersRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "agent.mcp.get_servers.request" | "agent.mcp.reconnect_server.request" }
+    >,
+  ): Promise<void> {
+    const reconnect = msg.type === "agent.mcp.reconnect_server.request";
+    const type = reconnect
+      ? "agent.mcp.reconnect_server.response"
+      : "agent.mcp.get_servers.response";
+    const { agentId, requestId } = msg;
+    try {
+      const target = await this.resolveVisibleAgent(agentId);
+      if ("error" in target) throw new Error(target.error);
+      if ((target.agent?.provider ?? target.record?.provider) !== "claude") {
+        throw new Error("MCP server controls are unavailable for this agent");
+      }
+      if (!target.agent) {
+        await ensureAgentLoaded(agentId, {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          logger: this.sessionLogger,
+        });
+      }
+      const servers = await this.agentManager.getAgentMcpServers(
+        agentId,
+        reconnect ? msg.serverName : undefined,
+      );
+      this.emit({ type, payload: { requestId, agentId, servers, error: null } });
+    } catch (cause) {
+      this.emit({
+        type,
+        payload: {
+          requestId,
+          agentId,
+          servers: [],
+          error: cause instanceof Error ? cause.message : String(cause),
         },
       });
     }

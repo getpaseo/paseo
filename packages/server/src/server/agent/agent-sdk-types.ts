@@ -40,7 +40,10 @@ import {
   type ToolCallIconName,
   type ToolCallTimelineItem,
 } from "@getpaseo/protocol/agent-types";
-import type { ProviderInstallationInspection } from "@getpaseo/protocol/messages";
+import type {
+  AgentMcpServerStatus,
+  ProviderInstallationInspection,
+} from "@getpaseo/protocol/messages";
 import type {
   ProviderCatalogRefreshMode,
   ProviderInspection,
@@ -637,6 +640,7 @@ export interface AgentSession {
   hasPendingWakeup?(): boolean;
   /** Release live runtime resources without archiving or deleting the durable native session. */
   close(): Promise<void>;
+  getMcpServers?(reconnectServerName?: string): Promise<AgentMcpServerStatus[]>;
   listCommands?(): Promise<AgentSlashCommand[]>;
   /** A returned model is the effective selection committed by this mutation.
    * Returning void means the requested selection was accepted. No status read is required. */

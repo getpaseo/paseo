@@ -228,6 +228,20 @@ export const es: TranslationResources = {
       settingOff: "Desactivado",
     },
   },
+  agentMcp: {
+    title: "Servidores MCP",
+    refresh: "Actualizar servidores MCP",
+    connected: "Conectado",
+    failed: "Falló la conexión",
+    needsAuth: "Se requiere autenticación",
+    pending: "Pendiente",
+    disabled: "Desactivado",
+    loadFailed: "No se pudieron cargar los servidores MCP",
+    empty: "Este agente no tiene servidores MCP",
+    reconnectServer: "Volver a conectar {{name}}",
+    reconnect: "Volver a conectar",
+    reconnectFailed: "No se pudo volver a conectar",
+  },
   composer: {
     placeholders: {
       desktop: "Envíe un mensaje al agente, etiquete@fileso use/commandsy/skills",
@@ -336,6 +350,7 @@ export const es: TranslationResources = {
       switchingAfterTurn: "Se cambiará a {{provider}} después de este turno",
     },
     clientCommands: {
+      mcpServers: "Mostrar los servidores MCP de este agente",
       archiveAgent: "Archivar el agente actual",
       freshDraft: "Archive este agente y comience un nuevo borrador",
     },

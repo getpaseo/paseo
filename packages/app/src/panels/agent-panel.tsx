@@ -150,6 +150,7 @@ import { watchdog } from "@/watchdog";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
+import { AgentMcpServersSheet } from "@/agent-mcp/servers-sheet";
 
 interface ChatAgentStateShape {
   serverId: string | null;
@@ -2146,6 +2147,19 @@ function AgentComposer({
   placeholder,
 }: AgentComposerProps & AgentComposerSurfaceProps) {
   const isRewinding = useIsRewinding(serverId, agentId);
+  const agentKey = buildDraftStoreKey({ serverId, agentId });
+  const [mcpSheetOpen, setMcpSheetOpen] = useKeyedState(agentKey, false);
+  const closeMcpSheet = useCallback(() => setMcpSheetOpen(false), [setMcpSheetOpen]);
+  const handleClientSlashCommand = useCallback(
+    async (command: ClientSlashCommand) => {
+      if (command.kind === "show-mcp-servers") {
+        setMcpSheetOpen(true);
+        return;
+      }
+      await onClientSlashCommand(command);
+    },
+    [onClientSlashCommand, setMcpSheetOpen],
+  );
   const isCompactFormFactor = useIsCompactFormFactor();
   const { onLayout: onInputAreaLayout, isBelow: isCompactComposerLayout } = useContainerWidthBelow(
     COMPACT_CONTENT_WIDTH,
@@ -2184,10 +2198,17 @@ function AgentComposer({
         onAttentionPromptSend={onAttentionPromptSend}
         onComposerHeightChange={onComposerHeightChange}
         onMessageSent={onMessageSent}
-        onClientSlashCommand={onClientSlashCommand}
+        onClientSlashCommand={handleClientSlashCommand}
         inputMode={inputMode}
         placeholder={placeholder}
         isCompactLayout={isCompactComposerLayout}
+      />
+      <AgentMcpServersSheet
+        key={agentKey}
+        serverId={serverId}
+        agentId={agentId}
+        visible={mcpSheetOpen}
+        onClose={closeMcpSheet}
       />
     </View>
   );

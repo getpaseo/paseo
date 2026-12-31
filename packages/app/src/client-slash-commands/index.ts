@@ -1,14 +1,21 @@
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceDraftTabSetup } from "@/workspace-tabs/model";
 
-export type ClientSlashCommandKind = "archive-agent" | "replace-agent-with-draft";
+export type ClientSlashCommandKind =
+  | "archive-agent"
+  | "replace-agent-with-draft"
+  | "show-mcp-servers";
 export type ClientSlashCommandExecution = "immediate" | "insert";
 
 export interface ClientSlashCommand {
   name: string;
   aliases: readonly string[];
   description: string;
-  descriptionKey: "composer.clientCommands.archiveAgent" | "composer.clientCommands.freshDraft";
+  descriptionKey:
+    | "composer.clientCommands.archiveAgent"
+    | "composer.clientCommands.freshDraft"
+    | "composer.clientCommands.mcpServers";
+  requiresAgentMcp?: true;
   argumentHint: string;
   kind: ClientSlashCommandKind;
   execution: ClientSlashCommandExecution;
@@ -33,7 +40,21 @@ export const CLIENT_SLASH_COMMANDS: readonly ClientSlashCommand[] = [
     kind: "replace-agent-with-draft",
     execution: "immediate",
   },
+  {
+    name: "mcp",
+    aliases: [],
+    description: "Show MCP servers for this agent",
+    descriptionKey: "composer.clientCommands.mcpServers",
+    argumentHint: "",
+    kind: "show-mcp-servers",
+    execution: "immediate",
+    requiresAgentMcp: true,
+  },
 ];
+
+export function offersClientSlashCommand(command: ClientSlashCommand, supportsAgentMcp = false) {
+  return !command.requiresAgentMcp || supportsAgentMcp;
+}
 
 const COMMAND_BY_NAME = new Map<string, ClientSlashCommand>();
 for (const command of CLIENT_SLASH_COMMANDS) {
@@ -46,6 +67,7 @@ for (const command of CLIENT_SLASH_COMMANDS) {
 export function resolveClientSlashCommand(input: {
   text: string;
   hasAttachments: boolean;
+  supportsAgentMcp?: boolean;
 }): ClientSlashCommand | null {
   if (input.hasAttachments) {
     return null;
@@ -61,7 +83,8 @@ export function resolveClientSlashCommand(input: {
     return null;
   }
 
-  return COMMAND_BY_NAME.get(commandName) ?? null;
+  const command = COMMAND_BY_NAME.get(commandName);
+  return command && offersClientSlashCommand(command, input.supportsAgentMcp) ? command : null;
 }
 
 export function buildDraftAgentSetup(agent: Agent): WorkspaceDraftTabSetup {

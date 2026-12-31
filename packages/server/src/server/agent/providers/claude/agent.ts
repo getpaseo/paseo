@@ -3825,6 +3825,21 @@ class ClaudeAgentSession implements AgentSession {
     );
   }
 
+  async getMcpServers(reconnectServerName?: string) {
+    const query = await this.ensureQuery();
+    try {
+      if (reconnectServerName !== undefined) {
+        await query.reconnectMcpServer(reconnectServerName);
+      }
+      const servers = await query.mcpServerStatus();
+      if (this.query !== query) throw new Error("Claude connection changed");
+      // SDK status also includes configuration, which can carry credentials.
+      return servers.map(({ name, status }) => ({ name, status }));
+    } catch (error) {
+      throw normalizeClaudeSdkError(error);
+    }
+  }
+
   async listCommands(): Promise<AgentSlashCommand[]> {
     const q = await this.ensureQuery();
     let commands: Awaited<ReturnType<Query["supportedCommands"]>>;

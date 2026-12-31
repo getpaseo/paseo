@@ -2509,6 +2509,19 @@ export const ProviderSubagentsArchiveRequestMessageSchema = z.object({
   parentSubagentId: z.string().nullable().optional(),
 });
 
+export const AgentMcpGetServersRequestMessageSchema = z.object({
+  type: z.literal("agent.mcp.get_servers.request"),
+  requestId: z.string(),
+  agentId: z.string(),
+});
+
+export const AgentMcpReconnectServerRequestMessageSchema = z.object({
+  type: z.literal("agent.mcp.reconnect_server.request"),
+  requestId: z.string(),
+  agentId: z.string(),
+  serverName: z.string().min(1),
+});
+
 export const AgentBackgroundWorkListRequestMessageSchema = z.object({
   type: z.literal("agent.background_work.list.request"),
   agentId: z.string(),
@@ -4479,6 +4492,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentTimelineListPromptsRequestMessageSchema,
   ProviderSubagentListRequestMessageSchema,
   ProviderSubagentsArchiveRequestMessageSchema,
+  AgentMcpGetServersRequestMessageSchema,
+  AgentMcpReconnectServerRequestMessageSchema,
   AgentBackgroundWorkListRequestMessageSchema,
   AgentBackgroundWorkStopRequestMessageSchema,
   AgentQueueSyncRequestMessageSchema,
@@ -5013,6 +5028,8 @@ export const ServerInfoStatusPayloadSchema = z
         providerSubagents: z.boolean().optional(),
         // COMPAT(agentBackgroundWork): added after v0.11.0-beta.5, remove gate after 2027-04-06.
         agentBackgroundWork: z.boolean().optional(),
+        // COMPAT(agentMcpServers): added after v0.23.2, remove the gate once the host floor supports it.
+        agentMcpServers: z.boolean().optional(),
         // COMPAT(agentBackgroundWorkStop): added after v0.15.0, remove after 2027-05-03.
         agentBackgroundWorkStop: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
@@ -6277,6 +6294,29 @@ export const AgentBackgroundWorkItemSchema = z.object({
 });
 
 export type AgentBackgroundWorkItemPayload = z.infer<typeof AgentBackgroundWorkItemSchema>;
+
+const AgentMcpServerStatusSchema = z.object({
+  name: z.string(),
+  status: z.string(),
+});
+export type AgentMcpServerStatus = z.infer<typeof AgentMcpServerStatusSchema>;
+
+const AgentMcpServersPayloadSchema = z.object({
+  requestId: z.string(),
+  agentId: z.string(),
+  servers: z.array(AgentMcpServerStatusSchema),
+  error: z.string().nullable(),
+});
+
+export const AgentMcpGetServersResponseMessageSchema = z.object({
+  type: z.literal("agent.mcp.get_servers.response"),
+  payload: AgentMcpServersPayloadSchema,
+});
+
+export const AgentMcpReconnectServerResponseMessageSchema = z.object({
+  type: z.literal("agent.mcp.reconnect_server.response"),
+  payload: AgentMcpServersPayloadSchema,
+});
 
 export const AgentBackgroundWorkListResponseMessageSchema = z.object({
   type: z.literal("agent.background_work.list.response"),
@@ -9167,6 +9207,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderSubagentsArchiveResponseMessageSchema,
   ProviderSubagentTimelineResponseMessageSchema,
   ProviderSubagentUpdateMessageSchema,
+  AgentMcpGetServersResponseMessageSchema,
+  AgentMcpReconnectServerResponseMessageSchema,
   AgentBackgroundWorkListResponseMessageSchema,
   AgentBackgroundWorkStopResponseMessageSchema,
   AgentBackgroundWorkUpdateMessageSchema,

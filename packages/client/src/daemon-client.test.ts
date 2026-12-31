@@ -13985,6 +13985,11 @@ const gatedCalls: Record<string, GatedCall> = {
     call: (c) => c.archiveProviderSubagents("a"),
     feature: "providerSubagentArchive",
   },
+  listAgentMcpServers: { call: (c) => c.listAgentMcpServers("a"), feature: "agentMcpServers" },
+  reconnectAgentMcpServer: {
+    call: (c) => c.reconnectAgentMcpServer("a", "example"),
+    feature: "agentMcpServers",
+  },
   listAgentBackgroundWork: { call: (c) => c.listAgentBackgroundWork("a") },
   stopAgentBackgroundWork: { call: (c) => c.stopAgentBackgroundWork("a", backgroundWorkItem) },
   observeAgentBackgroundWork: { call: (c) => c.observeAgentBackgroundWork() },

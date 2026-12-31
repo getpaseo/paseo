@@ -225,6 +225,20 @@ export const en = {
       settingOff: "Off",
     },
   },
+  agentMcp: {
+    title: "MCP servers",
+    refresh: "Refresh MCP servers",
+    connected: "Connected",
+    failed: "Failed",
+    needsAuth: "Authentication required",
+    pending: "Pending",
+    disabled: "Disabled",
+    loadFailed: "Could not load MCP servers",
+    empty: "This agent has no MCP servers",
+    reconnectServer: "Reconnect {{name}}",
+    reconnect: "Reconnect",
+    reconnectFailed: "Could not reconnect",
+  },
   composer: {
     placeholders: {
       desktop: "Message the agent, tag @files, or use /commands and /skills",
@@ -331,6 +345,7 @@ export const en = {
       switchingAfterTurn: "Will switch to {{provider}} after this turn",
     },
     clientCommands: {
+      mcpServers: "Show MCP servers for this agent",
       archiveAgent: "Archive the current agent",
       freshDraft: "Archive this agent and start a fresh draft",
     },

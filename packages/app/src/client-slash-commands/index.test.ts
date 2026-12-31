@@ -59,6 +59,7 @@ describe("resolveClientSlashCommand", () => {
     ).toEqual([
       ["exit", ["quit", "q"], "immediate"],
       ["clear", ["new"], "immediate"],
+      ["mcp", [], "immediate"],
     ]);
   });
 
@@ -84,6 +85,20 @@ describe("resolveClientSlashCommand", () => {
       name: "clear",
       kind: "replace-agent-with-draft",
     });
+  });
+
+  it("handles /mcp only for supported agents and as an unadorned command", () => {
+    const input = { text: "/mcp", hasAttachments: false };
+    expect(resolveClientSlashCommand(input)).toBeNull();
+    expect(resolveClientSlashCommand({ ...input, supportsAgentMcp: true })?.kind).toBe(
+      "show-mcp-servers",
+    );
+    expect(
+      resolveClientSlashCommand({ ...input, text: "/mcp help", supportsAgentMcp: true }),
+    ).toBeNull();
+    expect(
+      resolveClientSlashCommand({ ...input, hasAttachments: true, supportsAgentMcp: true }),
+    ).toBeNull();
   });
 
   it("leaves provider commands, arguments, ordinary messages, and attachment submits alone", () => {

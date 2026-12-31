@@ -5286,6 +5286,36 @@ export class DaemonClientCore {
     return payload;
   }
 
+  async listAgentMcpServers(agentId: string) {
+    this.assertAgentMcpServersSupported();
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.mcp.get_servers.response">({
+        message: { type: "agent.mcp.get_servers.request", agentId },
+      });
+    if (payload.error !== null) throw new Error(payload.error);
+    return payload.servers;
+  }
+
+  async reconnectAgentMcpServer(agentId: string, serverName: string) {
+    this.assertAgentMcpServersSupported();
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.mcp.reconnect_server.response">({
+        message: { type: "agent.mcp.reconnect_server.request", agentId, serverName },
+      });
+    if (payload.error !== null) throw new Error(payload.error);
+    return payload.servers;
+  }
+
+  private assertAgentMcpServersSupported(): void {
+    // COMPAT(agentMcpServers): added after v0.23.2, remove the gate once the host floor supports it.
+    if (this.hostFeatures()?.agentMcpServers !== true) {
+      throw new HostFeatureUnsupportedError(
+        "agentMcpServers",
+        "Update the host to manage agent MCP servers.",
+      );
+    }
+  }
+
   async listAgentBackgroundWork(
     agentId: string,
     options: { requestId?: string; timeout?: number } = {},
