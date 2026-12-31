@@ -19,6 +19,11 @@ import {
   type SheetHeader,
 } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import {
+  buildSessionsHostQueryRoot,
+  buildSessionsQueryKey,
+  invalidateImportedSession,
+} from "@/components/import-session-cache";
 import { ImportSessionList } from "@/components/import-session-list";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
@@ -77,31 +82,6 @@ interface ImportSessionSheetProps {
   onImportedAgent?: (agentId: string) => void;
   /** The agent belongs to its own workspace; open that workspace and navigate. */
   onImported?: (agent: ImportedAgent) => void;
-}
-
-type SessionsQueryKey = ReadonlyArray<string | number | null>;
-
-function buildSessionsHostQueryRoot(serverId: string | null) {
-  return ["recent-provider-sessions", serverId] as const;
-}
-
-function buildSessionsQueryRoot(serverId: string | null, cwd: string | null) {
-  return [...buildSessionsHostQueryRoot(serverId), cwd] as const;
-}
-
-function buildSessionsQueryKey(input: {
-  serverId: string | null;
-  cwd: string | null;
-  query: string;
-  limit: number;
-  provider?: string;
-}): SessionsQueryKey {
-  return [
-    ...buildSessionsQueryRoot(input.serverId, input.cwd),
-    input.query,
-    input.limit,
-    ...(input.provider === undefined ? [] : [input.provider]),
-  ];
 }
 
 function buildSessionsQueriesConfig(args: {
@@ -556,11 +536,6 @@ export function ImportSessionSheet({
     [snapshotEntries],
   );
 
-  const sessionsQueryRoot = useMemo(
-    () => buildSessionsQueryRoot(serverId, scopeCwd),
-    [serverId, scopeCwd],
-  );
-
   const queriesConfig = useMemo(
     () =>
       buildSessionsQueriesConfig({
@@ -715,10 +690,7 @@ export function ImportSessionSheet({
         ...(target.newWorkspace ? { newWorkspace: true } : {}),
       });
       // A pending import keeps the listing and navigation from the host it was sent to.
-      void queryClient.invalidateQueries({
-        queryKey: sessionsQueryRoot,
-        refetchType: "none",
-      });
+      await invalidateImportedSession(queryClient, serverId, entry);
       onClose();
       if (target.crossWorkspace) {
         onImported?.(agent);
