@@ -16,7 +16,7 @@ import { AppearanceText } from "@/appearance/text";
 import { useChatFindSelectedMessageId } from "../selection";
 import { ChatFindSurfaces } from "./context";
 import type { FindSurfaceProps, MessageFindSurfaces } from "./message-surfaces";
-import { findInText, textFindReport, type TextLine } from "./text";
+import { searchText, type TextLine } from "./text";
 import type { AttachedFindSurface, ChatFindRowProps, FindableTextProps } from "./types";
 
 export { ChatFindSurfaces } from "./context";
@@ -98,11 +98,13 @@ function SearchedText({
     },
     [text],
   );
+  const { active, report } = useMemo(
+    () => searchText(text, findQuery, findActiveIndex, lines),
+    [text, findQuery, findActiveIndex, lines],
+  );
   useEffect(() => {
-    const report = textFindReport(text, findQuery, findActiveIndex, lines);
     if (report) onFindResult?.(report);
-  }, [text, findQuery, findActiveIndex, lines, onFindResult]);
-  const { active } = findInText(text, findQuery, findActiveIndex);
+  }, [report, onFindResult]);
   return (
     <AppearanceText selectable style={style} onTextLayout={handleTextLayout}>
       {active ? (

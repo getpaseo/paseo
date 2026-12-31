@@ -125,6 +125,8 @@ interface UserMessageProps {
   isLastInGroup?: boolean;
   isPending?: boolean;
   disableOuterSpacing?: boolean;
+  /** Draws the whole prompt, past its preview height, without changing what the reader chose. */
+  renderFullContent?: boolean;
 }
 
 const MessageOuterSpacingContext = createContext(false);
@@ -462,6 +464,7 @@ function UserMessageBody({
   isLastInGroup,
   isPending,
   disableOuterSpacing,
+  renderFullContent,
   attachmentRoom,
   attachmentRulerRef,
 }: Omit<
@@ -519,7 +522,12 @@ function UserMessageBody({
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
         <MessageAuthor serverId={serverId} author={author} />
         <View style={userMessageStylesheet.bubble}>
-          <MessagePreview itemId={itemId} text={message} hasAttachments={hasAttachments}>
+          <MessagePreview
+            itemId={itemId}
+            text={message}
+            hasAttachments={hasAttachments}
+            showAll={renderFullContent}
+          >
             {attachmentRoom ? (
               <UserMessageAttachments
                 images={images}

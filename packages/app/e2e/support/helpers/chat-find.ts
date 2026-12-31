@@ -63,6 +63,27 @@ export async function expectChatFindHighlight(page: Page, text: string) {
     .toBe(true);
 }
 
+/** Nothing clips or covers the match: the point in its middle lands on the text holding it. */
+export async function expectChatFindHighlightUncovered(page: Page) {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const entry = Array.from(CSS.highlights.entries()).find(([name]) =>
+          name.startsWith("paseo-chat-find-"),
+        );
+        const range = entry && Array.from(entry[1])[0];
+        if (!(range instanceof Range)) return false;
+        const rect = range.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        );
+        return !!hit && !!range.startContainer.parentElement?.contains(hit);
+      }),
+    )
+    .toBe(true);
+}
+
 /** The find bar floats over the chat, so a match it scrolls to lands below it. */
 export async function expectChatFindHighlightBelowBar(page: Page) {
   const barBottom = async () => {

@@ -4,7 +4,7 @@ import type { StreamViewportHandle } from "../strategy";
 import { ChatFindModel } from "./model";
 import { createSurfaceViewport } from "./surface-viewport";
 import { MessageFindSurfaces, type FindSurface } from "./surface/message-surfaces";
-import { textFindReport } from "./surface/text";
+import { searchText } from "./surface/text";
 
 /** A message as the chat draws it: each string is one surface, 100 points below the last. */
 interface Message {
@@ -56,7 +56,7 @@ function chat(messages: Message[]) {
       const { findQuery, findActiveIndex = -1, onFindResult } = drawn.surface.getProps();
       if (findQuery === undefined) continue;
       const lines = [{ text: drawn.text, y: 2, height: 20 }];
-      const report = textFindReport(drawn.text, findQuery, findActiveIndex, lines)!;
+      const report = searchText(drawn.text, findQuery, findActiveIndex, lines).report!;
       const payload = JSON.stringify(report);
       if (payload === drawn.reported) continue;
       drawn.reported = payload;
@@ -131,7 +131,7 @@ function chat(messages: Message[]) {
   };
   const highlights = () =>
     (mounted?.drawn ?? []).map((drawn) => drawn.surface.getProps().findActiveIndex);
-  return { model, settle, at, highlights, paint, visible };
+  return { model, settle, at, highlights, paint, visible, jumps };
 }
 
 const region = (rowId: string, top: number) => ({ rowId, top, height: 20 });
@@ -190,11 +190,15 @@ describe("chat find over message surfaces", () => {
   });
 
   it("jumps again to the only occurrence when stepping wraps onto it", async () => {
-    const { model, settle, at, highlights, paint } = chat([{ seq: 1, surfaces: ["one target"] }]);
+    const { model, settle, at, highlights, paint, jumps } = chat([
+      { seq: 1, surfaces: ["one target"] },
+    ]);
     model.open();
     await settle(() => model.setQuery("target"));
     paint();
+    expect(jumps).toHaveLength(1);
     await settle(model.next);
+    expect(jumps).toHaveLength(2);
     expect(at()).toMatchObject({ occurrence: 0, count: 1, region: region("row-1", 2) });
     expect(highlights()).toEqual([0]);
     model.close();

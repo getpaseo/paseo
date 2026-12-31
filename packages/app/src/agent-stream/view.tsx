@@ -878,26 +878,31 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           layoutItem.belowItem?.kind === "user_message" ? layoutItem.belowItem : null,
         );
         return (
-          <UserMessage
-            itemId={item.id}
-            serverId={resolvedServerId}
-            agentId={agentId}
-            messageId={item.messageId}
-            message={item.text}
-            sender={item.sender}
-            author={attribution.author}
-            images={item.images}
-            attachments={item.attachments}
-            timestamp={item.timestamp.getTime()}
-            capabilities={canRewindPrompt ? context.capabilities : undefined}
-            client={client}
-            isFirstInGroup={layoutItem.isFirstInUserGroup || attribution.startsRun}
-            isLastInGroup={layoutItem.isLastInUserGroup || attribution.endsRun}
-            isPending={
-              item.clientMessageId !== undefined &&
-              pendingClientMessageIds.has(item.clientMessageId)
-            }
-          />
+          <ChatFindExpansion messageId={getStreamItemMessageId(item)}>
+            {(renderFullContent) => (
+              <UserMessage
+                renderFullContent={renderFullContent}
+                itemId={item.id}
+                serverId={resolvedServerId}
+                agentId={agentId}
+                messageId={item.messageId}
+                message={item.text}
+                sender={item.sender}
+                author={attribution.author}
+                images={item.images}
+                attachments={item.attachments}
+                timestamp={item.timestamp.getTime()}
+                capabilities={canRewindPrompt ? context.capabilities : undefined}
+                client={client}
+                isFirstInGroup={layoutItem.isFirstInUserGroup || attribution.startsRun}
+                isLastInGroup={layoutItem.isLastInUserGroup || attribution.endsRun}
+                isPending={
+                  item.clientMessageId !== undefined &&
+                  pendingClientMessageIds.has(item.clientMessageId)
+                }
+              />
+            )}
+          </ChatFindExpansion>
         );
       },
       [

@@ -33,6 +33,7 @@ import {
   chatFindStatus,
   expectChatFindHighlight,
   expectChatFindHighlightBelowBar,
+  expectChatFindHighlightUncovered,
   openChatFind,
 } from "../support/helpers/chat-find";
 
@@ -439,6 +440,32 @@ test("finds text beyond the normal render cap and restores the cap when Find clo
     await closeChatFind(page);
     await expect(message).not.toContainText(tail);
     await expect(message.getByTestId("assistant-message-capped-notice")).toBeVisible();
+  } finally {
+    await agent.cleanup();
+  }
+});
+
+test("shows a match below a long prompt's preview and collapses it again when Find closes", async ({
+  page,
+}) => {
+  const tail = "prompt-tail-needle";
+  const lines = Array.from({ length: 40 }, (_, index) => `Prompt line ${index}.`);
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "chat-find-preview-",
+    title: "Chat Find long prompt",
+    initialPrompt: [...lines, tail].join("\n"),
+    featureValues: { mockAssistantResponse: "Read it." },
+  });
+  try {
+    await agent.client.waitForFinish(agent.agentId, 15_000);
+    await openAgentRoute(page, agent);
+    const preview = page.getByTestId("user-message-preview-control");
+    await expect(preview).toBeVisible();
+    await searchChat(page, tail);
+    await expectChatFindHighlight(page, tail);
+    await expectChatFindHighlightUncovered(page);
+    await closeChatFind(page);
+    await expect(preview).toBeVisible();
   } finally {
     await agent.cleanup();
   }

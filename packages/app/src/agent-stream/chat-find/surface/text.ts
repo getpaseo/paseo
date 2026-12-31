@@ -8,27 +8,6 @@ export interface TextLine {
   height: number;
 }
 
-function matchesOf(text: string, query: string): RegExpExecArray[] {
-  const pattern = findPattern(query);
-  return pattern ? [...text.matchAll(pattern)] : [];
-}
-
-/** The match count of a plain text, and the text split around its `activeIndex`th match. */
-export function findInText(text: string, query: string, activeIndex: number) {
-  const matches = matchesOf(text, query);
-  const match = matches[activeIndex];
-  return {
-    count: matches.length,
-    active: match
-      ? {
-          before: text.slice(0, match.index),
-          match: match[0],
-          after: text.slice(match.index + match[0].length),
-        }
-      : null,
-  };
-}
-
 function lineAt(text: string, lines: TextLine[], offset: number): TextLine | undefined {
   let end = 0;
   // Lines leave out the breaks between them, so each is found again in the source.
@@ -39,23 +18,38 @@ function lineAt(text: string, lines: TextLine[], offset: number): TextLine | und
   });
 }
 
-/** A text's find report, or null while it has a highlight to place and no layout to place it. */
-export function textFindReport(
+/**
+ * A plain text searched for `query`: the text split around its `activeIndex`th match, and the
+ * find report, which is null while there is a highlight to place and no layout to place it.
+ */
+export function searchText(
   text: string,
   query: string,
   activeIndex: number,
   lines: TextLine[] | null,
-): FindReport | null {
-  const matches = matchesOf(text, query);
+): {
+  active: { before: string; match: string; after: string } | null;
+  report: FindReport | null;
+} {
+  const pattern = findPattern(query);
+  const matches = pattern ? [...text.matchAll(pattern)] : [];
   const count = matches.length;
   const match = matches[activeIndex];
-  if (!match) return { query, count };
-  if (!lines) return null;
+  if (!match) return { active: null, report: { query, count } };
+  const active = {
+    before: text.slice(0, match.index),
+    match: match[0],
+    after: text.slice(match.index + match[0].length),
+  };
+  if (!lines) return { active, report: null };
   const line = lineAt(text, lines, match.index);
   return {
-    query,
-    count,
-    activeIndex,
-    ...(line ? { activeRect: { top: line.y, height: line.height } } : {}),
+    active,
+    report: {
+      query,
+      count,
+      activeIndex,
+      ...(line ? { activeRect: { top: line.y, height: line.height } } : {}),
+    },
   };
 }

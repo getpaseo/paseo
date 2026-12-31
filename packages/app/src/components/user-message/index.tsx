@@ -67,6 +67,7 @@ export function MessagePreview({
   itemId,
   text,
   hasAttachments = false,
+  showAll = false,
   children,
 }: {
   itemId: string;
@@ -74,6 +75,8 @@ export function MessagePreview({
   text?: string;
   /** Whether an attachment row renders above the text inside the preview body. */
   hasAttachments?: boolean;
+  /** Holds the preview open, leaving the reader's own choice to return to. */
+  showAll?: boolean;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -136,11 +139,11 @@ export function MessagePreview({
   );
   const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
   return (
-    <View style={!expanded && previewStyle}>
+    <View style={!expanded && !showAll && previewStyle}>
       <View ref={bodyRef} style={styles.body} onLayout={measure}>
         {children}
       </View>
-      {overflowing ? (
+      {overflowing && (expanded || !showAll) ? (
         <View style={!expanded && styles.collapsedControl} testID="user-message-preview-control">
           {!expanded ? (
             <EdgeFade edge="bottom" solidFraction={0} backdrop="surface3" style={styles.fade} />
