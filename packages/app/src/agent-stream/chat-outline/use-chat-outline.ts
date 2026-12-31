@@ -84,6 +84,8 @@ export function useChatOutline({
   const readingSeqRef = useRef<number | null>(null);
   const nextJumpRequestIdRef = useRef(0);
   const nextIndexRequestIdRef = useRef(0);
+  // The newest loaded prompt the held index was requested for.
+  const indexedPromptSeqRef = useRef<number | null>(null);
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   // A disabled outline (every native viewport) must not pay for the timeline per delta.
@@ -100,17 +102,21 @@ export function useChatOutline({
   );
   const latestPromptSeq = Math.max(tailPromptSeq, latestPromptSeqIn(loadedHead, timelineEpoch));
 
-  useEffect(() => setIndex(null), [agentId, enabled, serverId, timelineEpoch]);
+  useEffect(() => {
+    indexedPromptSeqRef.current = null;
+    setIndex(null);
+  }, [agentId, enabled, serverId, timelineEpoch]);
 
   // Only a timeline the daemon has served can be indexed. A draft's optimistic stream has no
-  // epoch, and its id names no agent the daemon knows. A cached timeline is on screen before the
-  // host connects, so the request waits for the connection and repeats after every reconnect.
+  // epoch, and its id names no agent the daemon knows. A cached timeline can be on screen while
+  // the host is away, so the request waits for the connection. A reconnect repeats only a request
+  // that never answered; prompts sent meanwhile arrive through the timeline and move the seq.
   useEffect(() => {
     if (!enabled || timelineEpoch === null) {
       setIndex(null);
       return;
     }
-    if (!client || !isConnected) return;
+    if (!client || !isConnected || indexedPromptSeqRef.current === latestPromptSeq) return;
     let active = true;
     const refresh = () => {
       const requestId = ++nextIndexRequestIdRef.current;
@@ -122,6 +128,7 @@ export function useChatOutline({
             requestId === nextIndexRequestIdRef.current &&
             shouldAcceptPromptIndexEpoch(timelineEpoch, payload.epoch)
           ) {
+            indexedPromptSeqRef.current = latestPromptSeq;
             setIndex(payload);
           }
           return undefined;

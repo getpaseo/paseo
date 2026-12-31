@@ -285,6 +285,33 @@ describe("useChatOutline", () => {
     await waitFor(() => expect(result.current.prompts).toHaveLength(1));
   });
 
+  it("keeps a loaded index across a reconnect without requesting it again", async () => {
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "loaded prompt" }],
+    });
+    const viewportRef = createRef<StreamViewportHandle>();
+    const { result } = renderHook(() =>
+      useChatOutline({
+        agentId: "agent-1",
+        serverId: "server-1",
+        timelineEpoch: "epoch-1",
+        tail: [],
+        head: [],
+        enabled: true,
+        viewportRef,
+        onJumpError: vi.fn(),
+      }),
+    );
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+
+    act(() => setConnected(false));
+    act(() => setConnected(true));
+
+    expect(result.current.prompts).toHaveLength(1);
+    expect(runtime.listAgentTimelinePrompts).toHaveBeenCalledTimes(1);
+  });
+
   it("reports a failed unloaded prompt jump", async () => {
     runtime.listAgentTimelinePrompts.mockResolvedValue({
       epoch: "epoch-1",
