@@ -60,6 +60,24 @@ export interface ScrollToMessageOptions {
  */
 export type DisclosureTriggerEdge = "top" | "bottom";
 
+/**
+ * Where a viewport leaves the reader before it shrinks a row, or null to leave the scroll alone:
+ * only a reader who stopped following and reads from inside the row would lose their place.
+ * `row` holds the row's edges measured from the reading line, the first point nothing covers.
+ */
+export function findRowCollapseTarget({
+  rowId,
+  following,
+  row,
+}: {
+  rowId: string;
+  following: boolean;
+  row: { top: number; bottom: number } | null;
+}): MessageRegion | null {
+  if (following || !row || row.top >= 0 || row.bottom <= 0) return null;
+  return { rowId, top: 0, height: 0 };
+}
+
 export interface StreamViewportHandle {
   /** Give keyboard navigation back to the scrolling surface on web. */
   focus?: () => void;

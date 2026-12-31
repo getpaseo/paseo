@@ -64,7 +64,11 @@ import type {
   StreamStrategy,
   StreamViewportHandle,
 } from "./strategy";
-import { createStreamStrategy, isNearBottomForStreamRenderStrategy } from "./strategy";
+import {
+  createStreamStrategy,
+  findRowCollapseTarget,
+  isNearBottomForStreamRenderStrategy,
+} from "./strategy";
 import {
   canManuallyLoadOlderHistory,
   isHistoryStartVisible,
@@ -77,7 +81,7 @@ import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
 import {
   createNativeMessageJump,
   readNativeReadingRowId,
-  startsInsideNativeRow,
+  nativeRowFromReadingLine,
   type NativeTimelineGeometry,
 } from "./native-timeline-position";
 import { useStreamTopClearance, useStreamTopOverlayInset } from "./top-overlay";
@@ -682,16 +686,13 @@ function NativeStreamViewport(
   const collapseRow = useStableEvent((rowId: string, apply: () => void) => {
     const list = listRef.current;
     const row = rows.find((candidate) => candidate.id === rowId);
-    // A list following the end stays there on its own.
-    if (
-      list &&
-      row &&
-      bottomAnchorController.mode !== "sticky-bottom" &&
-      startsInsideNativeRow({ list, rows, geometry: getPositionGeometry(), rowId })
-    ) {
-      scrollToMessage(getStreamItemMessageId(row), {
-        region: () => ({ rowId, top: 0, height: 0 }),
+    if (list && row) {
+      const target = findRowCollapseTarget({
+        rowId,
+        following: bottomAnchorController.mode === "sticky-bottom",
+        row: nativeRowFromReadingLine({ list, rows, geometry: getPositionGeometry(), rowId }),
       });
+      if (target) scrollToMessage(getStreamItemMessageId(row), { region: () => target });
     }
     apply();
     rowLayoutSyncRegistry.get(rowId)?.();

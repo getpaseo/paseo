@@ -196,20 +196,19 @@ export function readNativeReadingRowId(input: {
   return rows[first]?.id ?? null;
 }
 
-/** Whether the viewport starts inside the row: it began above what the reader sees and goes on. */
-export function startsInsideNativeRow(input: {
+/** The row's edges measured from the reading line, or null before the list has placed it. */
+export function nativeRowFromReadingLine(input: {
   list: NativeTimelineList;
   rows: readonly StreamItem[];
   geometry: NativeTimelineGeometry;
   rowId: string;
-}): boolean {
+}): { top: number; bottom: number } | null {
   const { list, rows, geometry, rowId } = input;
   const index = rows.findIndex((row) => row.id === rowId);
-  if (index < 0) return false;
+  if (index < 0) return null;
   const state = list.getState();
   const top = rowTopInViewport(state, geometry, index);
-  if (top === undefined) return false;
+  if (top === undefined) return null;
   const bottom = rowTopInViewport(state, geometry, index + 1) ?? Number.POSITIVE_INFINITY;
-  const line = geometry.topClearance;
-  return top < line && bottom > line;
+  return { top: top - geometry.topClearance, bottom: bottom - geometry.topClearance };
 }

@@ -36,6 +36,8 @@ import {
   expectChatFindHighlightUncovered,
   openChatFind,
 } from "../support/helpers/chat-find";
+import { clickNewChat } from "../support/helpers/launcher";
+import { openAgentTab } from "../support/helpers/chat-outline";
 
 const MAC_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
@@ -471,7 +473,11 @@ test("shows a match below a long prompt's preview and collapses it again when Fi
   }
 });
 
-test("stays with a huge prompt when Find lets go of it from deep inside", async ({ page }) => {
+/** Find is deep inside a huge prompt it holds open, with enough chat below to scroll into. */
+async function withMatchDeepInHugePrompt(
+  page: Page,
+  run: (agent: MockAgentWorkspace) => Promise<void>,
+) {
   const match = "prompt-middle-needle";
   const lines = Array.from({ length: 1300 }, (_, index) => `Prompt line ${index}.`);
   lines[650] = match;
@@ -496,12 +502,32 @@ test("stays with a huge prompt when Find lets go of it from deep inside", async 
     await searchChat(page, match);
     await expectChatFindHighlight(page, match);
     await expectChatFindHighlightUncovered(page);
-    await closeChatFind(page);
-    const collapsed = page.getByRole("button", { name: "Show more", exact: true });
-    await expect(collapsed).toBeInViewport();
+    await run(agent);
   } finally {
     await agent.cleanup();
   }
+}
+
+function collapsedPrompt(page: Page) {
+  return page.getByRole("button", { name: "Show more", exact: true });
+}
+
+test("stays with a huge prompt when Find lets go of it from deep inside", async ({ page }) => {
+  await withMatchDeepInHugePrompt(page, async () => {
+    await closeChatFind(page);
+    await expect(collapsedPrompt(page)).toBeInViewport();
+  });
+});
+
+test("stays with a huge prompt when the reader leaves the tab Find is in and returns", async ({
+  page,
+}) => {
+  await withMatchDeepInHugePrompt(page, async (agent) => {
+    await clickNewChat(page);
+    await expect(chatFindQuery(page)).toHaveCount(0);
+    await openAgentTab(page, agent.agentId);
+    await expect(collapsedPrompt(page)).toBeInViewport();
+  });
 });
 
 async function withFindComposer(page: Page, run: () => Promise<void>) {

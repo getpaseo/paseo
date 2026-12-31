@@ -1,6 +1,7 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useState,
@@ -76,17 +77,21 @@ export function useDisclosureHold(): DisclosureHold {
  */
 export function useDeferredCollapse(open: boolean, shrinks: boolean): boolean {
   const collapse = useContext(RowCollapseContext);
-  const active = useRetainedPanelActive();
   const [held, setHeld] = useState(open);
+  const active = useRetainedPanelActive({ subscribe: held });
+  // A shown panel gets its effects back children first, so in that commit the viewport around this
+  // row cannot place anyone yet. It can from the next commit on.
+  const [shown, setShown] = useState(active);
+  useEffect(() => setShown(active), [active]);
   if (open && !held) setHeld(true);
   useLayoutEffect(() => {
-    if (open || !held || !active) return;
+    if (open || !held || !active || !shown) return;
     const release = () => setHeld(false);
     if (shrinks) {
       collapse(release);
     } else {
       release();
     }
-  }, [active, collapse, held, open, shrinks]);
+  }, [active, collapse, held, open, shown, shrinks]);
   return open || held;
 }
