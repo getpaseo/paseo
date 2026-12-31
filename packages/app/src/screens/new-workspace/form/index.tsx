@@ -106,7 +106,7 @@ export interface NewWorkspaceFormProps {
   base: PickerControl & {
     selectedSourceDirectory: string | null;
     selectedItem: PickerItem | null;
-    triggerLabel: string;
+    triggerLabel: string | null;
     options: ComboboxOption[];
     itemById: Map<string, PickerItem>;
     selectedOptionId: string;
@@ -354,7 +354,10 @@ function useRefPicker(base: NewWorkspaceFormProps["base"], isPending: boolean) {
   const checksOutBranch = shown?.kind === "branch" && shownAction === "checkout";
   const trigger =
     shownAction === "branch-off"
-      ? { label: t("newWorkspace.refPicker.base"), qualifier: t("newWorkspace.refPicker.from") }
+      ? {
+          label: t("newWorkspace.refPicker.base"),
+          qualifier: base.triggerLabel === null ? undefined : t("newWorkspace.refPicker.from"),
+        }
       : {
           label:
             shownList === "github-pr"
@@ -381,7 +384,9 @@ function useRefPicker(base: NewWorkspaceFormProps["base"], isPending: boolean) {
       ...trigger,
       icon,
       // A checkout works on the branch itself, so its origin and local rows read the same.
-      value: checksOutBranch ? branchNameFromRef(shown.refName) : base.triggerLabel,
+      value: checksOutBranch
+        ? branchNameFromRef(shown.refName)
+        : (base.triggerLabel ?? t("newWorkspace.refPicker.title")),
     },
   };
 }
