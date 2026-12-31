@@ -164,7 +164,8 @@ function HostNotFound() {
   );
 }
 
-function HostStatusBadges({ serverId }: { serverId: string }) {
+/** How the daemon is reached and which version it runs, for the Daemon page's title. */
+export function HostStatusBadges({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const { theme } = useUnistyles();
   const snapshot = useHostRuntimeSnapshot(serverId);
@@ -268,30 +269,30 @@ export function HostConnectionError({
   const alertState = resolveHostConnectionAlert(snapshot, Boolean(fallback));
   if (alertState.kind === "refusal") {
     return (
-      <View style={styles.connectionError}>
+      <SettingsSection>
         <HostRefusalAlert
           serverId={serverId}
           hostName={hostName}
           rejection={alertState.rejection}
           testID="host-connection-error"
         />
-      </View>
+      </SettingsSection>
     );
   }
   if (alertState.kind === "error") {
     return (
-      <View style={styles.connectionError}>
+      <SettingsSection>
         <InlineAlert
           size="sm"
           variant="error"
           title={alertState.message}
           testID="host-connection-error"
         />
-      </View>
+      </SettingsSection>
     );
   }
   if (alertState.kind === "fallback") {
-    return <View style={styles.connectionError}>{fallback}</View>;
+    return <SettingsSection>{fallback}</SettingsSection>;
   }
   return null;
 }
@@ -500,7 +501,6 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <HostStatusBadges serverId={serverId} />
       <HostOfflineConnectionBanner serverId={serverId} showFallback={!isConnected} />
 
       {isLocalDaemon ? <LocalDaemonSection /> : null}
@@ -1453,7 +1453,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1],
     flexWrap: "wrap",
-    marginBottom: theme.spacing[6],
   },
   statusDot: {
     width: 6,
@@ -1477,9 +1476,6 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foregroundMuted,
     flexShrink: 1,
-  },
-  connectionError: {
-    marginBottom: theme.spacing[6],
   },
   appendPromptActions: {
     flexDirection: "row",

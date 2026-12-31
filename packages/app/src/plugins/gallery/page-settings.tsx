@@ -1,13 +1,17 @@
 import { router } from "expo-router";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { NestedSettingsCards, SettingsCard, SettingsCardHeader } from "@/components/settings";
+import {
+  NestedSettingsCards,
+  SettingsCard,
+  SettingsCardHeader,
+  SettingsHeadingText,
+} from "@/components/settings";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { usePluginInstallations } from "@/plugins/registry";
 import { PluginSettingsContent } from "@/plugins/settings";
-import { settingsStyles } from "@/styles/settings";
 import type { PluginAcrossHosts, PluginHost, PluginSubject } from "./plugin-hosts";
 
 /** An installed plugin's page can open on one of its settings screens. */
@@ -115,15 +119,15 @@ export function PluginPageSettingsCards({
           <View>
             <SettingsCardHeader>
               {titled ? (
-                <Text style={settingsStyles.sectionHeaderTitle}>
+                <SettingsHeadingText>
                   {t("settings.plugins.gallery.page.tabs.settings")}
-                </Text>
+                </SettingsHeadingText>
               ) : null}
               <View style={styles.host}>
                 <HostStatusIcon serverId={host.serverId} backdrop="surface1" />
-                <Text style={[settingsStyles.sectionHeaderTitle, styles.name]} numberOfLines={1}>
+                <SettingsHeadingText style={styles.name} numberOfLines={1}>
                   {host.label}
-                </Text>
+                </SettingsHeadingText>
               </View>
             </SettingsCardHeader>
             <NestedSettingsCards>

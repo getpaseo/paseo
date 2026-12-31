@@ -1235,6 +1235,7 @@
         "paseo/no-connection-in-query-key": "error",
         "paseo/no-raw-pressable": "error",
         "paseo/no-raw-settings-row": "error",
+        "paseo/no-raw-settings-section": "error",
         "paseo/no-raw-text-input": "error",
         "paseo/no-raw-window-geometry": [
           "error",

@@ -55,15 +55,31 @@ const CONTROL_SIZES = {
   md: { touch: TOUCH_TARGET, pointer: 32 },
 } satisfies Record<ControlSize, SizingValue>;
 
+/**
+ * A page title's line is as tall as the button beside it, so a title row is one height with or
+ * without an action. It grows with a larger interface font, which a fixed line would clip.
+ */
+export function pageTitleLineHeight(fontSize: number): number {
+  return Math.max(CONTROL_SIZES.md.pointer, Math.round(fontSize * 1.2));
+}
+
 /** Pointer-sized header controls run tighter than `sm` so they fit the 36pt header. */
 const POINTER_HEADER_CONTROL_HEIGHT = 26;
 const SEGMENTED_INSET = 2;
 
 /**
- * What a title row puts between a name and what follows it. Every title row takes it from here,
- * because `TitleEditButton`'s touch target reaches back across it and stops at the name.
+ * What a title row puts between a name and what follows it, at row and sheet type sizes. A page
+ * title is larger and takes `PAGE_TITLE_GAP`. A row with a gap of its own tells `TitleEditButton`,
+ * whose touch target reaches back across it and stops at the name.
  */
 export const TITLE_GAP = SPACING[2];
+/** `TITLE_GAP` for the page title's larger type. */
+export const PAGE_TITLE_GAP = SPACING[3];
+/**
+ * How far text sits inside the edge of the cards around it: the page title, the lines under it, and
+ * the headings over cards all start on this rail.
+ */
+export const TEXT_RAIL_INSET = SPACING[1];
 const CONTROL_FOCUS_RING_WIDTH = 2;
 const CONTROL_FOCUS_RING_OFFSET = 1;
 /**
