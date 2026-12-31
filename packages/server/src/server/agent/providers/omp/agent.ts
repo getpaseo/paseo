@@ -698,6 +698,7 @@ export class OmpAgentSession implements AgentSession {
   private readonly pendingExtensionUiRequests = new Map<string, AgentPermissionRequest>();
   private readonly questionUi = new OmpQuestionUi();
   private activeTurnId: string | null = null;
+  private autonomousTurnId: string | null = null;
   private readonly pendingClientMessages: Array<{ clientMessageId: string | null; text: string }> =
     [];
   private activeAssistantMessageId: string | null = null;
@@ -958,6 +959,7 @@ export class OmpAgentSession implements AgentSession {
     const turnId = randomUUID();
     this.live = true;
     this.activeTurnId = turnId;
+    this.autonomousTurnId = null;
     this.turnMeter.begin(Date.now());
     this.activeAssistantMessageId = null;
     this.activeAssistantContent.reset();
@@ -1039,10 +1041,10 @@ export class OmpAgentSession implements AgentSession {
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
-    if (this.closed || this.activeTurnId !== options.expectedTurnId)
+    if (this.closed || this.currentTurnIdForEvent() !== options.expectedTurnId)
       return { status: "unavailable" };
     const payload = await convertPromptInput(prompt, { model: this.state.model });
-    if (this.closed || this.activeTurnId !== options.expectedTurnId)
+    if (this.closed || this.currentTurnIdForEvent() !== options.expectedTurnId)
       return { status: "unavailable" };
     if (this.parseSlashCommandInput(payload.text)) return { status: "unavailable" };
     const submission = this.rememberClientMessage(options.clientMessageId ?? null, payload.text);
@@ -1054,7 +1056,7 @@ export class OmpAgentSession implements AgentSession {
       if (isOmpSteerTransportFailure(error)) throw error;
       return { status: "unavailable" };
     }
-    if (this.closed || this.activeTurnId !== options.expectedTurnId)
+    if (this.closed || this.currentTurnIdForEvent() !== options.expectedTurnId)
       return { status: "unavailable" };
     if (options.clearPendingPermissions) {
       for (const requestId of this.pendingExtensionUiRequests.keys()) {
@@ -1477,6 +1479,7 @@ export class OmpAgentSession implements AgentSession {
     this.clearProviderSilenceWatchdog();
     this.awaitingToolResults = false;
     this.activeTurnId = null;
+    this.autonomousTurnId = null;
     this.activeAssistantMessageId = null;
     this.activeTurnTerminalAssistantMessage = null;
     this.messagesAwaitingAsyncWork = null;
@@ -1614,7 +1617,13 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private currentTurnIdForEvent(): string | undefined {
-    return this.activeTurnId ?? undefined;
+    return this.activeTurnId ?? this.autonomousTurnId ?? undefined;
+  }
+
+  private claimAutonomousTurnId(): void {
+    if (!this.activeTurnId && !this.autonomousTurnId) {
+      this.autonomousTurnId = `autonomous-${randomUUID()}`;
+    }
   }
 
   private scheduleNoTurnPromptCompletion(turnId: string): void {
@@ -2279,6 +2288,7 @@ export class OmpAgentSession implements AgentSession {
       case "agent_start":
         this.messagesAwaitingAsyncWork = null;
         this.activeTurnStarted = true;
+        this.claimAutonomousTurnId();
         this.clearNoTurnBuffers();
         this.emit({
           type: "thread_started",
@@ -2289,11 +2299,16 @@ export class OmpAgentSession implements AgentSession {
       case "turn_start":
         this.messagesAwaitingAsyncWork = null;
         this.activeTurnStarted = true;
+        this.claimAutonomousTurnId();
         this.clearNoTurnBuffers();
         if (this.outOfBandTurnStartAnnounced) {
           this.outOfBandTurnStartAnnounced = false;
         } else {
-          this.emit({ type: "turn_started", provider: this.provider, turnId });
+          this.emit({
+            type: "turn_started",
+            provider: this.provider,
+            turnId: this.currentTurnIdForEvent(),
+          });
         }
         return;
       case "message_start":
