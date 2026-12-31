@@ -1,6 +1,11 @@
 import { expect, test } from "../support/fixtures";
 import { trackPromptJumpRequests } from "../support/helpers/agent-timeline-gate";
 import {
+  closeChatFind,
+  expectPromptLandedBelowFindBar,
+  openChatFind,
+} from "../support/helpers/chat-find";
+import {
   chatOutlineList,
   clickChatOutlineListPrompt,
   clickChatOutlineRowEdge,
@@ -253,6 +258,20 @@ test.describe("desktop chat outline", () => {
       await scrollTimelineToNewestLoadedEdge(page);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       await expectActiveChatOutlinePromptMovedFrom(page, 4);
+    });
+
+    test("marks the prompt it jumped to while the find bar is open", async ({ page }) => {
+      await openChatFind(page);
+      await clickChatOutlineRowEdge(page, 8);
+      await movePointerOffChatOutline(page);
+      // The previous reply now sits behind the bar, above the prompt.
+      await expectPromptLandedBelowFindBar(page, agent.prompts[7]);
+
+      await expectActiveChatOutlinePrompt(page, 8);
+
+      // Closing the bar uncovers that reply without scrolling.
+      await closeChatFind(page);
+      await expectActiveChatOutlinePrompt(page, 7);
     });
 
     test("clamps the newest prompt at maximum scroll while keeping it visible", async ({

@@ -1,14 +1,5 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-import { View, Text } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { View, Text, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { PaneFind, findShortcutPlatform, isFindShortcut, type PaneFindHandle } from "@/pane-find";
@@ -19,17 +10,17 @@ import { hasActiveOverlay } from "@/keyboard";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelinePromptJump } from "@/timeline/timeline-sync-plan";
+import { StreamTopCoverProvider } from "@/agent-stream/top-overlay";
 import { ChatFindModel, type ChatFindFailure } from "./model";
+import { ChatFindSelectionProvider, useChatFindSelectedMessageId } from "./selection";
 import { createFindViewport } from "./viewport.web";
 import type { ChatFindProps, ChatFindExpansionProps } from "./types";
 
-const SelectedMessage = createContext<string | null>(null);
 const FAILURE_TEXT: Record<ChatFindFailure, string> = {
   connection: "paneFind.connectionFailure",
   historyChanged: "paneFind.historyChangedFailure",
   reveal: "paneFind.revealFailure",
 };
-const WIDGET_DATASET = { chatFindWidget: "true" };
 const ROOT_STYLE = {
   display: "flex",
   flex: 1,
@@ -39,14 +30,7 @@ const ROOT_STYLE = {
 } as const;
 let nextHighlightId = 0;
 
-/**
- * The message chat find has landed on, for surfaces that must keep it addressable:
- * the row that lifts its render cap, and the web virtualizer that has to mount every
- * block row of it so the whole message can be counted and highlighted.
- */
-export function useChatFindSelectedMessageId(): string | null {
-  return useContext(SelectedMessage);
-}
+export { ChatFindSelectionProvider, useChatFindSelectedMessageId };
 
 export function ChatFindExpansion({ messageId, children }: ChatFindExpansionProps) {
   return children(useChatFindSelectedMessageId() === messageId);
@@ -95,6 +79,12 @@ export function ChatFind({
     [agentId, serverId, highlightName],
   );
   const state = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
+  // The find bar floats over the timeline, which keeps its jumps and reading line clear of it.
+  const [barHeight, setBarHeight] = useState(0);
+  const measureBar = useCallback((event: LayoutChangeEvent) => {
+    setBarHeight(event.nativeEvent.layout.height);
+  }, []);
+  const coverHeight = state.open ? styles.overlay.top + barHeight : 0;
   useEffect(() => {
     model.updateHistory(epoch, items, rewindSeq);
   }, [model, epoch, items, rewindSeq]);
@@ -132,9 +122,13 @@ export function ChatFind({
   return (
     <div ref={root} tabIndex={-1} style={ROOT_STYLE}>
       <style>{`::highlight(${highlightName}) { background-color: ${styles.highlight.backgroundColor}; color: ${styles.highlight.color}; }`}</style>
-      <SelectedMessage.Provider value={state.selectedItemId}>{children}</SelectedMessage.Provider>
+      <StreamTopCoverProvider value={coverHeight}>
+        <ChatFindSelectionProvider value={state.selectedItemId}>
+          {children}
+        </ChatFindSelectionProvider>
+      </StreamTopCoverProvider>
       {state.open && (
-        <View style={styles.overlay} dataSet={WIDGET_DATASET}>
+        <View style={styles.overlay} onLayout={measureBar}>
           <PaneFind
             ref={widget}
             query={state.query}

@@ -52,7 +52,7 @@ export function createFindViewport({
             return;
           }
           if (!started) {
-            current.viewportRef.current?.scrollToMessage?.(messageId);
+            current.viewportRef.current?.scrollToMessage(messageId);
             started = true;
           }
           const rows = findMessageRows(getRoot(), messageId);
@@ -81,17 +81,16 @@ export function createFindViewport({
           const indexInRow = ranges
             .slice(0, index)
             .filter((earlier) => rowOf(earlier) === row).length;
-          current.viewportRef.current?.scrollToMessage?.(messageId, {
+          current.viewportRef.current?.scrollToMessage(messageId, {
             signal,
-            targetTop() {
+            region() {
+              const rowId = row?.dataset.historyRowId;
               const selected = row ? findRenderedMatches(row, query)[indexInRow] : undefined;
-              if (!selected) return null;
+              if (!row || !rowId || !selected) return null;
               CSS.highlights.set(highlightName, new Highlight(selected));
-              const widget = getRoot()?.querySelector<HTMLElement>(
-                '[data-chat-find-widget="true"]',
-              );
-              const clearance = widget ? widget.getBoundingClientRect().height + 8 : 0;
-              return selected.getBoundingClientRect().top - clearance;
+              const match = selected.getBoundingClientRect();
+              const top = match.top - row.getBoundingClientRect().top;
+              return { rowId, top, height: match.height };
             },
           });
           CSS.highlights.set(highlightName, new Highlight(range));

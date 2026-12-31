@@ -28,9 +28,11 @@ import {
   withPromptTimelinePlugin,
 } from "../support/helpers/plugin-timeline";
 import {
+  closeChatFind,
   chatFindQuery,
   chatFindStatus,
   expectChatFindHighlight,
+  expectChatFindHighlightBelowBar,
   openChatFind,
 } from "../support/helpers/chat-find";
 
@@ -76,18 +78,6 @@ async function expectNextMatch(page: Page, matches: string, highlighted: string)
   await expect(chatFindStatus(page)).toHaveText(matches);
   await expectChatFindHighlight(page, highlighted);
 }
-async function closeFind(page: Page) {
-  await chatFindQuery(page).press("Escape");
-  await expect(chatFindQuery(page)).toHaveCount(0);
-  await expect
-    .poll(() =>
-      page.evaluate(() =>
-        Array.from(CSS.highlights.keys()).filter((key) => key.startsWith("paseo-chat-find-")),
-      ),
-    )
-    .toEqual([]);
-}
-
 async function expectChatKeyboardScroll(page: Page, key: "PageUp" | "PageDown") {
   // The scrolling surface has no accessible name; use its existing test id.
   const viewport = page.getByTestId("agent-chat-scroll");
@@ -116,7 +106,7 @@ test("keeps keyboard scrolling the chat after closing Find", async ({ page }, te
     await searchChat(page, "Closing paragraph");
     await expectChatFindHighlight(page, "Closing paragraph");
     await waitForTimelineGeometryToSettle(page);
-    await closeFind(page);
+    await closeChatFind(page);
     await expectChatKeyboardScroll(page, "PageUp");
     await page.screenshot({ path: testInfo.outputPath("chat-after-find-page-up.png") });
     await expectChatKeyboardScroll(page, "PageDown");
@@ -165,7 +155,7 @@ test("loads older history through prompt navigation and finds repeated rendered 
     await expectChatFindHighlight(page, "a.b");
     await chatFindQuery(page).fill("Prompt number 0");
     await expectChatFindHighlight(page, "Prompt number 0");
-    await closeFind(page);
+    await closeChatFind(page);
   } finally {
     await agent.cleanup();
   }
@@ -224,7 +214,7 @@ test("counts and steps through every match in the chat, not just the selected me
     await expect(chatFindStatus(page)).toHaveText("3 of 3");
     await expectChatFindHighlight(page, "scope-needle");
     await expectHighlightedMessage(page, "assistant-message");
-    await closeFind(page);
+    await closeChatFind(page);
   } finally {
     await agent.cleanup();
   }
@@ -252,7 +242,7 @@ test("finds text in a prompt a timeline plugin draws", async ({ page }, testInfo
       await page.screenshot({ path: testInfo.outputPath("chat-find-plugin-prompt.png") });
       await expectNextMatch(page, "2 of 3", "scope-needle");
       await expectHighlightedMessage(page, "assistant-message");
-      await closeFind(page);
+      await closeChatFind(page);
     });
   } finally {
     await agent.cleanup();
@@ -286,11 +276,11 @@ test("rejects invisible source matches and ignores a late reply after closing", 
     await chatFindQuery(page).fill("hello world");
     await expect(chatFindStatus(page)).toHaveText("Searching…");
     await gate.waitForHeldServerMessage("agent.timeline.search.response");
-    await closeFind(page);
+    await closeChatFind(page);
     gate.releaseHeldServerMessage("agent.timeline.search.response");
     await searchChat(page, "a.b");
     await expectChatFindHighlight(page, "a.b");
-    await closeFind(page);
+    await closeChatFind(page);
   } finally {
     await agent.cleanup();
   }
@@ -375,7 +365,7 @@ test("finds a hit in a message that streamed while the chat was open", async ({ 
     // One message, two paragraphs, one count across both.
     await expectFindStatus(page, "pair-needle", "1 of 2");
     await expectNextMatch(page, "2 of 2", "pair-needle");
-    await closeFind(page);
+    await closeChatFind(page);
   } finally {
     await chat.cleanup();
   }
@@ -420,7 +410,8 @@ test("counts every occurrence of a virtualized message and steps between them", 
     await expectFindStatus(page, "span-needle", `1 of ${VIRTUALIZED_TURN_COUNT * 2}`);
     await expectChatFindHighlight(page, "span-needle");
     await expectNextMatch(page, `2 of ${VIRTUALIZED_TURN_COUNT * 2}`, "span-needle");
-    await closeFind(page);
+    await expectChatFindHighlightBelowBar(page);
+    await closeChatFind(page);
   } finally {
     await chat.cleanup();
   }
@@ -445,7 +436,7 @@ test("finds text beyond the normal render cap and restores the cap when Find clo
     await expect(message).not.toContainText(tail);
     await searchChat(page, tail);
     await expectChatFindHighlight(page, tail);
-    await closeFind(page);
+    await closeChatFind(page);
     await expect(message).not.toContainText(tail);
     await expect(message.getByTestId("assistant-message-capped-notice")).toBeVisible();
   } finally {
@@ -473,7 +464,7 @@ async function findFromComposer(page: Page, shortcut: string, testInfo: TestInfo
   await searchFromComposerWithoutLosingDraft(page, shortcut);
   await refocusFindAndReplaceQuery(page, shortcut);
   await page.screenshot({ path: testInfo.outputPath("find-from-composer.png") });
-  await closeFind(page);
+  await closeChatFind(page);
   await expectCommandCenterOwnsFindShortcut(page, shortcut);
   await fillComposerDraft(page, "Draft after closing Find");
   await expectComposerText(page, "Draft after closing Find");
