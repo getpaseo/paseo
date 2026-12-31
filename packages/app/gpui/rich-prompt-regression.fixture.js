@@ -134,6 +134,9 @@ function RichPromptRegression() {
         switchDocument();
       } else if (event.key === "Tab") {
         setHandleFocused(String(editorRef.current?.isFocused() ?? false));
+        setLastKey(
+          `Tab|${editorRef.current?.getSnapshot().text ?? ""}|${editorRef.current?.getSnapshot().selection.start ?? -1}-${editorRef.current?.getSnapshot().selection.end ?? -1}`,
+        );
       }
       event.preventDefault();
     },

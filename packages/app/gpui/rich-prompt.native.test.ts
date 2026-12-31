@@ -208,13 +208,14 @@ test.skipIf(!endpoint || !richPromptFixture)(
     await driver.pressKey("tab");
     await expect.poll(() => textOf("state-handle-focused")).toBe("true");
     await expect.poll(() => textOf("state-focused")).toBe("true");
+    // Handle snapshot must report the caret at the end, matching where the next keystroke lands.
+    await expect.poll(() => textOf("state-last-key")).toBe("Tab|Doc B plain text|16-16");
     const focusAfterSwitch = await driver.request<{ focusedNode?: { testID?: string } }>(
       "focusReadout",
     );
     expect(focusAfterSwitch.focusedNode?.testID).toBe("prompt-editor");
-    // gpui-base's set_value places multiline caret at 0..0; driver pressKey sends lowercase.
     await typeKeys("z");
-    await expect.poll(() => textOf("state-last-text")).toBe(JSON.stringify("zDoc B plain text"));
+    await expect.poll(() => textOf("state-last-text")).toBe(JSON.stringify("Doc B plain textz"));
   },
   40_000,
 );

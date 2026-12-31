@@ -243,6 +243,8 @@ impl PromptEditorSurface {
             state.set_readonly(readonly, cx);
             if has_initial {
                 state.set_value(initial_content, window, cx);
+                let len = state.value().len();
+                state.set_selected_range(len..len, cx);
             }
             state
         });
@@ -621,6 +623,9 @@ impl PromptEditorSurface {
         self.suppress_events = true;
         self.textarea.update(cx, |state, cx| {
             state.set_value(content, window, cx);
+            // Match web TipTap (`TextSelection.atEnd`) and the JS controller snapshot.
+            let len = state.value().len();
+            state.set_selected_range(len..len, cx);
         });
         self.suppress_events = false;
 

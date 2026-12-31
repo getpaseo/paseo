@@ -1308,9 +1308,10 @@ fn auto_grow_trailing_inset_fullscreen_rendered_lines_and_readonly(cx: &mut Test
     ro.type_text("NOPE");
     assert_eq!(ro.text(), "Readonly copy me");
 
-    // Reset clears undo history while preserving focus.
+    // Reset clears undo history, places the caret at end of text, and preserves focus.
     h.reset("Fresh", "[]");
     assert_eq!(h.text(), "Fresh");
+    assert_eq!(h.selection_bytes(), 5..5, "reset must place caret at end of text");
     assert!(h.is_focused(), "reset must preserve focus");
     h.undo();
     assert_eq!(h.text(), "Fresh");
