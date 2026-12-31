@@ -2916,8 +2916,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f4e5aff50636223b268a687ad5788ec54fa77c8e57ca9e53d158f19e0425d95"
+source = "git+https://github.com/getpaseo/gpui-kit?rev=9a5bd9f57a7a78efe0969646c64d0672c2bcdaf9#9a5bd9f57a7a78efe0969646c64d0672c2bcdaf9"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -7001,6 +7000,7 @@ dependencies = [
  "rn-gpui-fs",
  "rn-gpui-ghostty-terminal",
  "rn-gpui-notifications",
+ "rn-gpui-rich-prompt",
  "rn-gpui-screens",
  "rn-gpui-svg",
  "rn-gpui-system",
@@ -7109,6 +7109,19 @@ name = "rn-gpui-output-mute"
 version = "0.1.0"
 dependencies = [
  "windows 0.62.2",
+]
+
+[[package]]
+name = "rn-gpui-rich-prompt"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui-base",
+ "react-native-gpui",
+ "rn-gpui-module",
+ "rn-gpui-module-build",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
