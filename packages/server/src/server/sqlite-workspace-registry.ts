@@ -437,10 +437,13 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
     return true;
   }
 
-  async remove(workspaceId: string): Promise<void> {
+  async remove(
+    workspaceId: string,
+    canRemove?: (current: PersistedWorkspaceRecord) => boolean,
+  ): Promise<void> {
     const workspace = await this.mutate(() => {
       const existing = this.read(workspaceId);
-      if (!existing) return null;
+      if (!existing || (canRemove && !canRemove(existing))) return null;
       this.table.delete(workspaceId);
       this.requireActive().delete(workspaceId);
       return existing;

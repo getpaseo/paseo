@@ -335,6 +335,29 @@ export class AgentTimeline {
         provider: entries.map(withProviderMessageId),
         activeSegmentStartSeq: head.activeSegmentStartSeq,
       });
+      let continuation: TimelineEntry[] | undefined;
+      if (plan.kind === "append") continuation = plan.entries;
+      if (plan.kind === "check_reply") continuation = plan.continuation;
+      // Abort re-import before attaching a stale provider branch to the recovered agent.
+      if (options?.rejectRewoundPrompts && head.retirementCount > 0 && continuation) {
+        const retired = await this.backendFor(scope).promptRows(scope, "retired");
+        const ids = new Set(
+          retired
+            .filter((row) => row.seqStart > head.activeSegmentStartSeq)
+            .map(toTimelinePrompt)
+            .map((prompt) => prompt.providerMessageId ?? prompt.messageId),
+        );
+        if (
+          continuation.some(
+            ({ item, providerMessageId }) =>
+              item.type === "user_message" && ids.has(providerMessageId ?? item.messageId),
+          )
+        ) {
+          throw new Error(
+            "The provider replayed a rewound prompt. Check the thread in Codex and retry the import.",
+          );
+        }
+      }
       const gap = plan.kind === "check_reply" ? head.seq - plan.promptSeq : 0;
       const last = gap === 1 ? await this.backendFor(scope).lastItem(scope) : undefined;
       const resolved =
@@ -1039,6 +1062,7 @@ function withProviderMessageId(entry: TimelineEntry): TimelineEntry {
 }
 
 interface ReconcileOptions extends TimelineAppendOptions {
+  rejectRewoundPrompts?: boolean;
   replies?: readonly HistoryReply[];
   canRecoverReply?: () => boolean;
 }

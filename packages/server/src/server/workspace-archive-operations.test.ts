@@ -164,8 +164,10 @@ describe("WorkspaceArchiveOperations", () => {
       return archived(["agent-a"]);
     });
 
+    expect(operations.isRecovering("ws")).toBe(true);
     restoreGate.resolve();
     await undoDone;
+    expect(operations.isRecovering("ws")).toBe(false);
     await expect(rearchive).resolves.toMatchObject({ kind: "archived" });
     expect(order).toEqual(["restored", "archived again"]);
   });
@@ -217,6 +219,7 @@ describe("WorkspaceArchiveOperations", () => {
         throw new Error("worktree recreation failed");
       }),
     ).rejects.toThrow("worktree recreation failed");
+    expect(operations.isRecovering("ws")).toBe(false);
 
     const restored: Array<string | undefined> = [];
     await operations.undo("ws", async ({ archivedAt }) => {
@@ -312,9 +315,12 @@ describe("WorkspaceArchiveOperations", () => {
       calls += 1;
     });
 
+    expect(operations.isRecovering("ws")).toBe(true);
+    expect(operations.isRecovering("other")).toBe(false);
     release();
     await expect(first).rejects.toThrow("restore setup failed");
     await expect(second).rejects.toThrow("restore setup failed");
+    expect(operations.isRecovering("ws")).toBe(false);
     expect(calls).toBe(1);
 
     await operations.restore("ws", async () => {
@@ -368,10 +374,12 @@ describe("WorkspaceArchiveOperations", () => {
       return result;
     });
     await archive.started;
+    expect(operations.isRecovering("ws")).toBe(false);
 
     const restoreDone = operations.restore("ws", async () => {
       order.push("restored");
     });
+    expect(operations.isRecovering("ws")).toBe(true);
     expect(archive.aborted).toBe(false);
 
     archive.release();

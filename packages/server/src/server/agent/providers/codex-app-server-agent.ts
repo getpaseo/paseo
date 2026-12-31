@@ -12,6 +12,7 @@ import {
   type ResolvedCodexSkillMentions,
 } from "./codex/skill-mentions.js";
 import {
+  AgentSessionInvalidatedError,
   AgentTurnStartCanceledError,
   getAgentStreamEventTurnId,
   type AgentCreateConfigUnattendedInput,
@@ -184,6 +185,18 @@ function assertChildWithPipes(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+function resolveThreadModelProvider(
+  metadata: Record<string, unknown> | undefined,
+  customConfig: CodexCustomProviderConfig,
+): string {
+  const savedProvider = toObjectRecord(metadata?.thread)?.modelProvider;
+  // Keep the explicit selection for other threads so Codex can reject a mismatch.
+  return typeof savedProvider === "string" &&
+    Object.hasOwn(customConfig.model_providers, savedProvider)
+    ? savedProvider
+    : customConfig.model_provider;
 }
 
 function isArchivedCodexThreadResumeError(error: unknown, threadId: string): boolean {
@@ -4328,7 +4341,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
-  async connect(): Promise<void> {
+  async connect(options: AgentResumeSessionOptions = {}): Promise<void> {
     // A replacement process must not inherit the previous process's queued events.
     if (this.connectionState === "disconnected") await this.pendingNotifications;
     if (this.closed) {
@@ -4343,7 +4356,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       return;
     }
 
-    const connectionPromise = this.establishConnection();
+    const connectionPromise = this.establishConnection(options);
     this.connectionPromise = connectionPromise;
     try {
       await connectionPromise;
@@ -4357,7 +4370,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private async establishConnection(): Promise<void> {
+  private async establishConnection(options: AgentResumeSessionOptions): Promise<void> {
     if (this.initialResumePurpose === "history") {
       this.stagedHistory = await this.readArchivedHistory();
       this.connectionState = "history-ready";
@@ -4430,7 +4443,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       await this.loadSkills();
 
       if (this.currentThreadId) {
-        await this.ensureThreadLoaded();
+        await this.ensureThreadLoaded(options.preserveNativeArchive);
         await this.applyDefaultModelAndThinking();
         if (this.readImportedSettings) {
           this.normalizeSpeed();
@@ -4444,19 +4457,33 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.connectionState = "connected";
       this.background.changed(this.currentThreadId);
     } catch (error) {
-      try {
-        if (this.client === client) {
-          await this.disposeClient();
-        } else {
-          await client.dispose();
-        }
-      } catch (disposeError) {
-        this.logger.warn(
-          { err: disposeError, connectError: error },
-          "Failed to dispose Codex app-server client after connection failure",
-        );
-      }
+      await this.disposeFailedConnection(client, error, options);
       throw error;
+    }
+  }
+
+  private async disposeFailedConnection(
+    client: CodexAppServerClient,
+    connectError: unknown,
+    options: AgentResumeSessionOptions,
+  ): Promise<void> {
+    try {
+      if (this.client === client) {
+        await this.disposeClient();
+      } else {
+        await client.dispose();
+      }
+    } catch (disposeError) {
+      this.logger.warn(
+        { err: disposeError, connectError },
+        "Failed to dispose Codex app-server client after connection failure",
+      );
+      if (this.client !== client) return;
+      try {
+        options.onResumeCleanupFailed?.(this);
+      } catch (err) {
+        this.logger.warn({ err }, "Failed to hand off Codex resume cleanup");
+      }
     }
   }
 
@@ -4968,7 +4995,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private async ensureThreadLoaded(): Promise<void> {
+  private async ensureThreadLoaded(preserveNativeArchive = false): Promise<void> {
     if (!this.client || !this.currentThreadId) return;
     // Paseo reads history only when it replays it; the resume response needs no turns.
     const params: Record<string, unknown> = {
@@ -4994,14 +5021,7 @@ export class CodexAppServerAgentSession implements AgentSession {
               includeTurns: false,
             }),
           );
-          const savedProvider = toObjectRecord(metadata?.thread)?.modelProvider;
-          // Use the thread's provider when it belongs to this custom provider.
-          // Keep the explicit selection for other threads so Codex can reject a mismatch.
-          const provider =
-            typeof savedProvider === "string" &&
-            Object.hasOwn(customConfig.model_providers, savedProvider)
-              ? savedProvider
-              : customConfig.model_provider;
+          const provider = resolveThreadModelProvider(metadata, customConfig);
           params.modelProvider = provider;
           codexConfig.model_provider = provider;
           // Overriding the provider makes Codex drop the thread's saved model and fall back to
@@ -5016,6 +5036,11 @@ export class CodexAppServerAgentSession implements AgentSession {
       const threadId = this.currentThreadId;
       const message = error instanceof Error ? error.message : String(error);
       if (isArchivedCodexThreadResumeError(error, threadId)) {
+        if (preserveNativeArchive) {
+          throw new Error("This Codex thread is archived. Restore it in Codex before importing.", {
+            cause: error,
+          });
+        }
         try {
           await this.client.request("thread/unarchive", { threadId });
         } catch (unarchiveError) {
@@ -6589,7 +6614,11 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.acceptedTurnId = null;
     this.pendingForegroundTurnIdentification?.resolve(null);
     this.pendingForegroundTurnIdentification = null;
-    await this.disposeClient();
+    try {
+      await this.disposeClient();
+    } catch (cause) {
+      throw new AgentSessionInvalidatedError(cause);
+    }
     this.currentThreadId = null;
   }
 
@@ -9444,7 +9473,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       options?.purpose ?? "interactive",
       { readImportedSettings },
     );
-    await session.connect();
+    await session.connect(options);
     return session;
   }
 

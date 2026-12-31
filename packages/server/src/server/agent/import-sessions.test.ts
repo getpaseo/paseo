@@ -1,3 +1,4 @@
+import { archiveWorkspaceContents } from "../workspace-archive-service.js";
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { randomUUID } from "node:crypto";
@@ -9,14 +10,20 @@ import {
   type ManagedAgent,
   type ManagedImportableProviderSession,
 } from "./agent-manager.js";
+import { ensureAgentLoaded } from "./agent-loading.js";
 import { type StoredAgentRecord } from "./agent-storage.js";
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { createTestEnsureAgentInitialized } from "./test-utils/agent-loading.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createStoredAgentTimeline } from "./timeline/index.js";
-import { openTestTimelineDatabase, readAllAgentTimelineItems } from "./timeline/testing.js";
+import {
+  openTestTimelineDatabase,
+  readAllAgentTimelineItems,
+  readAllAgentTimelineRows,
+} from "./timeline/testing.js";
 import type { FetchRecentProviderSessionsRequestMessage } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { AgentSessionInvalidatedError } from "./agent-sdk-types.js";
 import type {
   AgentClient,
   AgentPersistenceHandle,
@@ -1800,6 +1807,7 @@ test.each(["disabled", "symlink"] as const)(
 async function createRealWorkspaceImportEnv(
   sessions: Record<string, { title?: string; firstUserMessage?: string }>,
   getArchivingAt?: (workspaceId: string) => string | null,
+  reloadSessionCloseMs?: number,
 ) {
   const root = mkdtempSync(path.join(tmpdir(), "paseo-import-workspace-title-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
@@ -1869,7 +1877,11 @@ async function createRealWorkspaceImportEnv(
       const timeline = spec.firstUserMessage
         ? [
             {
-              item: { type: "user_message" as const, text: spec.firstUserMessage },
+              item: {
+                type: "user_message" as const,
+                text: spec.firstUserMessage,
+                messageId: "prompt-0",
+              },
               timestamp: "2026-12-16T00:00:00.000Z",
             },
           ]
@@ -1898,6 +1910,7 @@ async function createRealWorkspaceImportEnv(
     clients: { codex: client },
     registry: storage,
     logger,
+    rescueTimeouts: { reloadSessionCloseMs },
   });
   onTestFinished(async () => {
     for (const agent of manager.listAgents()) {
@@ -1922,6 +1935,33 @@ async function createRealWorkspaceImportEnv(
     workspaceProvisioning,
   };
 }
+
+test("failed timeline lookup keeps the workspace of an already registered import", async () => {
+  const env = await createRealWorkspaceImportEnv({ thread: { title: "Registered" } });
+  vi.spyOn(env.manager, "describeTimeline").mockRejectedValueOnce(
+    new Error("timeline unavailable"),
+  );
+  await expect(
+    importProviderSession({
+      request: {
+        requestId: "timeline-failure",
+        provider: "codex",
+        providerHandleId: "thread",
+        cwd: env.cwd,
+        newWorkspace: true,
+      },
+      workspaceProvisioning: env.workspaceProvisioning,
+      agentManager: env.manager,
+      agentStorage: env.storage,
+      logger: env.logger,
+    }),
+  ).rejects.toThrow("timeline unavailable");
+  const [agent] = env.manager.listAgents();
+  expect(await env.storage.get(agent.id)).toMatchObject({ workspaceId: agent.workspaceId });
+  expect(await env.workspaceRegistry.listActive()).toMatchObject([
+    { workspaceId: agent.workspaceId },
+  ]);
+});
 
 test.each(["read", "write"])(
   "keeps the imported workspace when the title %s fails",
@@ -2232,5 +2272,914 @@ test.each([false, true])(
       ]);
     expect(env.manager.listAgents()).toHaveLength(0);
     expect(await env.storage.listActive()).toHaveLength(0);
+  },
+);
+
+// A legacy import completed after its workspace and project were removed.
+async function orphanFixture(reloadSessionCloseMs?: number) {
+  const env = await createRealWorkspaceImportEnv(
+    { thread: { title: "Synthetic", firstUserMessage: "kept" } },
+    undefined,
+    reloadSessionCloseMs,
+  );
+  const {
+    manager,
+    storage,
+    workspaceRegistry,
+    projectRegistry,
+    cwd,
+    logger,
+    workspaceProvisioning,
+  } = env;
+  const recovery = {
+    workspaces: workspaceRegistry,
+    projects: projectRegistry,
+    storage,
+    hasHistory: (id: string) => manager.hasRecoverableImportHistory(id),
+  };
+  const run = () =>
+    importProviderSession({
+      request: {
+        requestId: randomUUID(),
+        provider: "codex",
+        providerHandleId: "thread",
+        cwd,
+        newWorkspace: true,
+      },
+      workspaceProvisioning,
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      recovery,
+    });
+  const picker = async () =>
+    (
+      await listImportableProviderSessions({
+        request: makeRequest({ cwd, providers: ["codex"] }),
+        agentManager: {
+          listAgents: (options) => manager.listAgents(options),
+          listImportableSessions: async () =>
+            makeImportableSessionsResult(
+              ["thread", "control"].map((sessionId) =>
+                makeImportableSession({ sessionId, cwd, lastActivityAt: "2026-12-01T00:00:00Z" }),
+              ),
+            ),
+        },
+        agentStorage: storage,
+        providerSnapshotManager: { getProviderLabel: () => "Codex" },
+        recovery,
+      })
+    ).entries.map((x) => x.providerHandleId);
+  const first = await run(),
+    id = first.snapshot.id,
+    old = first.createdWorkspace!;
+  await manager.closeAgent(id);
+  await manager.flush();
+  await storage.flush();
+  await workspaceRegistry.archive(old.workspaceId, new Date().toISOString());
+  expect(await picker()).toEqual(["control"]);
+  await projectRegistry.remove(old.projectId!);
+  const original = (await storage.get(id))!;
+  const rows = await readAllAgentTimelineRows(manager, id);
+  env.closeSession.mockClear();
+  const intact = async () => {
+    expect(await storage.get(id)).toEqual(original);
+    expect(manager.getAgent(id)).toBeFalsy();
+    expect(await readAllAgentTimelineItems(manager, id)).toMatchObject([{ text: "kept" }]);
+  };
+  const resumeOther = (sessionId = "thread", nativeHandle?: string) =>
+    manager.resumeAgentFromPersistence(
+      { provider: "codex", sessionId, nativeHandle },
+      { cwd },
+      undefined,
+      { workspaceId: old.workspaceId },
+    );
+  return { ...env, id, old, original, run, picker, intact, rows, resumeOther };
+}
+
+type OrphanFixture = Awaited<ReturnType<typeof orphanFixture>>;
+function onResume(e: OrphanFixture, setup: (session: AgentSession) => void | Promise<void>) {
+  const resume = e.client.resumeSession.bind(e.client);
+  vi.spyOn(e.client, "resumeSession").mockImplementationOnce(async (...args) => {
+    const session = await resume(...args);
+    await setup(session);
+    return session;
+  });
+}
+
+test("orphan import: recover the original closed agent and history without native archive", async () => {
+  const e = await orphanFixture();
+  expect(await e.picker()).toEqual(["thread", "control"]);
+  const native = vi.fn();
+  e.client.archiveNativeSession = native;
+  e.client.unarchiveNativeSession = native;
+  const r = await e.run();
+  expect(r.snapshot.id).toBe(e.id);
+  expect(r.createdWorkspace!.workspaceId).not.toBe(e.old.workspaceId);
+  expect((await e.storage.get(e.id))!.workspaceId).toBe(r.createdWorkspace!.workspaceId);
+  expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject([{ text: "kept" }]);
+  expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(e.rows);
+  expect(native).not.toHaveBeenCalled();
+  expect(await e.picker()).toEqual(["control"]);
+});
+test.each(["current", "previous"])("orphan import: block another %s owner", async (kind) => {
+  const e = await orphanFixture();
+  await e.storage.upsert({
+    ...e.original,
+    id: randomUUID(),
+    workspaceId: "other",
+    ...(kind === "previous"
+      ? {
+          provider: "claude",
+          persistence: { provider: "claude", sessionId: "other" },
+          previousSessions: [e.original.persistence!],
+        }
+      : {}),
+  });
+  expect(await e.picker()).toEqual(["control"]);
+  await expect(e.run()).rejects.toThrow(/already imported/);
+  await e.intact();
+});
+test("orphan import: provider failure leaves the original retryable", async () => {
+  const e = await orphanFixture();
+  vi.spyOn(e.client, "resumeSession").mockRejectedValueOnce(new Error("busy writer"));
+  await expect(e.run()).rejects.toThrow(/busy writer/);
+  expect(await e.workspaceRegistry.listActive()).toHaveLength(0);
+  await e.intact();
+  expect((await e.run()).snapshot.id).toBe(e.id);
+});
+test("orphan import: failed resume cleanup retains the writer before registration", async () => {
+  const e = await orphanFixture();
+  const resume = e.client.resumeSession.bind(e.client);
+  vi.spyOn(e.client, "resumeSession").mockImplementationOnce(async (...args) => {
+    const session = await resume(...args);
+    args[3]?.onResumeCleanupFailed?.(session);
+    throw new Error("instruction injection failed");
+  });
+  e.closeSession.mockRejectedValue(new Error("writer still open"));
+  await expect(e.run()).rejects.toThrow("instruction injection failed");
+  expect(e.closeSession).not.toHaveBeenCalled();
+  await expect(e.resumeOther("alias", "thread")).rejects.toThrow(/recovery writer/);
+  await expect(e.run()).rejects.toThrow("writer still open");
+  expect(e.client.resumeSession).toHaveBeenCalledTimes(1);
+  await e.intact();
+
+  e.closeSession.mockResolvedValue(undefined);
+  expect((await e.run()).snapshot.id).toBe(e.id);
+  expect(e.client.resumeSession).toHaveBeenCalledTimes(2);
+});
+
+test("orphan import: archive the target during resume", async () => {
+  const e = await orphanFixture();
+  onResume(e, async () => {
+    const [target] = await e.workspaceRegistry.listActive();
+    await e.workspaceRegistry.archive(target.workspaceId, new Date().toISOString());
+  });
+  await expect(e.run()).rejects.toThrow(/no longer active/);
+  expect(e.closeSession).toHaveBeenCalledTimes(1);
+  expect(await e.workspaceRegistry.listActive()).toHaveLength(0);
+  await e.intact();
+  expect((await e.run()).snapshot.id).toBe(e.id);
+});
+test("orphan import: concurrent imports recover only one owner", async () => {
+  const e = await orphanFixture();
+  const resume = vi.spyOn(e.client, "resumeSession");
+  const results = await Promise.allSettled([e.run(), e.run()]);
+  expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  expect(results.find((r) => r.status === "rejected")).toMatchObject({
+    reason: expect.objectContaining({ message: expect.stringMatching(/already imported/) }),
+  });
+  expect(resume).toHaveBeenCalledTimes(1);
+  expect(await e.storage.listActive()).toMatchObject([{ id: e.id }]);
+  expect(await e.workspaceRegistry.listActive()).toHaveLength(1);
+});
+
+test("orphan import: reject an unexpected provider thread without touching history", async () => {
+  const e = await orphanFixture();
+  onResume(e, (session) => {
+    session.describePersistence = () => ({ provider: "codex", sessionId: "wrong" });
+  });
+  await expect(e.run()).rejects.toThrow(/different session/);
+  await e.intact();
+});
+test("orphan import: block ownership acquired during provider resume", async () => {
+  const e = await orphanFixture();
+  onResume(e, async () => {
+    await e.storage.upsert({ ...e.original, id: randomUUID(), workspaceId: "other" });
+  });
+  await expect(e.run()).rejects.toThrow(/ownership changed/);
+  await e.intact();
+});
+
+test("orphan import: require a live owner lookup before resuming", async () => {
+  const e = await orphanFixture();
+  const resume = vi.spyOn(e.client, "resumeSession");
+  Object.defineProperty(e.manager, "listAgents", { configurable: true, value: undefined });
+  try {
+    await expect(e.run()).rejects.toThrow(/already imported/);
+    expect(resume).not.toHaveBeenCalled();
+    await e.intact();
+  } finally {
+    Reflect.deleteProperty(e.manager, "listAgents");
+  }
+});
+
+test("orphan import: an internal live owner blocks listing and recovery", async () => {
+  const e = await orphanFixture();
+  vi.spyOn(e.manager, "listAgents").mockImplementation((options) =>
+    options?.includeInternal
+      ? [
+          {
+            id: "other",
+            internal: true,
+            provider: "codex",
+            persistence: e.original.persistence,
+          } as ManagedAgent,
+        ]
+      : [],
+  );
+  expect(await e.picker()).toEqual(["control"]);
+  await expect(e.run()).rejects.toThrow(/already imported/);
+  await e.intact();
+});
+
+test.each(["rewind", "switch"])("orphan import: hide a pending %s", async (operation) => {
+  const e = await orphanFixture();
+  const scope = { agentId: e.id };
+  if (operation === "rewind") {
+    await e.timeline.beginRewind(scope, "prompt-0");
+  } else {
+    await e.timeline.beginProviderSwitch(scope, {
+      messageId: "switch",
+      fromProvider: "codex",
+      fromPersistence: { provider: "codex", sessionId: "thread" },
+      fromModel: "gpt-5",
+      toProvider: "claude",
+      toConfig: { model: "claude", modeId: "auto" },
+      targetPersistence: null,
+      context: { includedItems: 1, truncated: false, charCount: 4, budgetChars: 1000 },
+    });
+  }
+  expect(await e.picker()).toEqual(["control"]);
+  await expect(e.run()).rejects.toThrow(/already imported/);
+  await e.intact();
+});
+
+test("orphan import: a new empty timeline can still import history", async () => {
+  const e = await orphanFixture();
+  await e.timeline.create({ agentId: e.id });
+  resumeWithHistory(e, ["kept", "external"]);
+  expect(await e.picker()).toEqual(["thread", "control"]);
+  expect((await e.run()).timelineSize).toBe(2);
+  await e.manager.reconcileProviderHistory(e.id);
+  expect(await readAllAgentTimelineItems(e.manager, e.id)).toHaveLength(2);
+});
+
+test("orphan import: missing timeline stays hidden", async () => {
+  const e = await orphanFixture();
+  await e.timeline.delete({ agentId: e.id });
+  expect(await e.picker()).toEqual(["control"]);
+  await expect(e.run()).rejects.toThrow(/already imported/);
+});
+test("orphan import: failed snapshot does not rewrite the failed placement on close", async () => {
+  const e = await orphanFixture();
+  resumeWithHistory(e, ["kept", "external"]);
+  const save = e.storage.applySnapshot.bind(e.storage);
+  const write = vi.spyOn(e.storage, "applySnapshot").mockImplementation(async (...args) => {
+    await save(...args);
+    throw new Error("snapshot fault");
+  });
+  await expect(e.run()).rejects.toThrow(/snapshot fault/);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(e.closeSession).toHaveBeenCalledTimes(1);
+  await e.intact();
+  expect(await e.workspaceRegistry.listActive()).toHaveLength(0);
+});
+test("orphan import: owner appears at the last workspace check", async () => {
+  const e = await orphanFixture();
+  const get = e.workspaceRegistry.get.bind(e.workspaceRegistry);
+  let targetReads = 0;
+  vi.spyOn(e.workspaceRegistry, "get").mockImplementation(async (id) => {
+    const w = await get(id);
+    if (w && id !== e.old.workspaceId && e.manager.getAgent(e.id) && ++targetReads === 1) {
+      await e.storage.upsert({ ...e.original, id: randomUUID(), workspaceId: "other" });
+    }
+    return w;
+  });
+  await expect(e.run()).rejects.toThrow(/ownership changed/);
+  expect(targetReads).toBeGreaterThan(0);
+  await e.intact();
+});
+
+function resumeWithHistory(
+  e: OrphanFixture,
+  texts: string[],
+  fail = false,
+  extra: AgentStreamEvent[] = [],
+) {
+  onResume(e, (session) => {
+    session.streamHistory = async function* (): AsyncGenerator<AgentStreamEvent> {
+      for (const [index, text] of texts.entries()) {
+        yield {
+          type: "timeline",
+          provider: "codex",
+          item: {
+            type: "user_message",
+            text,
+            messageId: text === "missing-id" ? undefined : "prompt-" + index,
+          },
+        };
+      }
+      yield* extra;
+      if (fail) throw new Error("history interrupted");
+    };
+  });
+}
+
+test("orphan import: recovery appends an external continuation exactly once", async () => {
+  const e = await orphanFixture();
+  resumeWithHistory(e, ["kept", "external"]);
+  expect((await e.run()).timelineSize).toBe(2);
+  await e.manager.reconcileProviderHistory(e.id);
+  await expect(e.run()).rejects.toThrow(/already imported/);
+  expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject([
+    { text: "kept" },
+    { text: "external" },
+  ]);
+});
+
+test.each(["full", "partial"])(
+  "orphan import: rejects a stale replay after a %s rewind and retries with a fresh prompt",
+  async (kind) => {
+    const e = await orphanFixture();
+    const scope = { agentId: e.id };
+    const prefix = kind === "partial" ? ["kept"] : [];
+    const stale = {
+      type: "timeline",
+      provider: "codex",
+      item: {
+        type: "user_message",
+        messageId: "prompt-" + prefix.length,
+        text: kind === "partial" ? "removed" : "kept",
+      },
+    } as const;
+    if (kind === "partial") await e.timeline.append(scope, [stale]);
+    const intent = await e.timeline.beginRewind(scope, stale.item.messageId);
+    await e.timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    await e.timeline.completeRewind(scope, intent.id);
+    const before = await readAllAgentTimelineRows(e.manager, e.id);
+    expect(before).toHaveLength(prefix.length);
+
+    const fresh = { ...stale, item: { ...stale.item, messageId: "fresh" } };
+    resumeWithHistory(e, prefix, false, [fresh, stale]);
+    await expect(e.run()).rejects.toThrow(/rewound prompt/i);
+    expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(before);
+    expect(await e.storage.get(e.id)).toEqual(e.original);
+    expect(e.manager.getAgent(e.id)).toBeFalsy();
+    expect(e.closeSession).toHaveBeenCalledTimes(1);
+    expect(await e.workspaceRegistry.listActive()).toHaveLength(0);
+    expect(await e.picker()).toEqual(["thread", "control"]);
+
+    resumeWithHistory(e, prefix, false, [fresh]);
+    const recovered = await e.run();
+    expect(recovered.snapshot.id).toBe(e.id);
+    expect(recovered.timelineSize).toBe(prefix.length + 1);
+    await e.manager.reconcileProviderHistory(e.id);
+    expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject([
+      ...prefix.map((text) => ({ text })),
+      fresh.item,
+    ]);
+  },
+);
+
+function orphanReply(status: "completed" | "unknown") {
+  return {
+    type: "timeline",
+    provider: "codex",
+    item: { type: "assistant_message", messageId: "reply", text: "answer" },
+    ...(status === "completed" ? { historyReply: { messageId: "reply", status } } : {}),
+  } as const;
+}
+
+test.each([
+  ["completed", ["prompt-0", "reply", "fresh"]],
+  ["unknown", ["prompt-0"]],
+] as const)("orphan import: verify %s reply before continuation", async (status, ids) => {
+  const e = await orphanFixture();
+  const fresh = {
+    type: "timeline",
+    provider: "codex",
+    item: { type: "user_message", messageId: "fresh", text: "next" },
+  } as const;
+  resumeWithHistory(e, ["kept"], false, [orphanReply(status), fresh]);
+  expect((await e.run()).timelineSize).toBe(ids.length);
+  expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject(
+    ids.map((messageId) => ({ messageId })),
+  );
+});
+
+test.each(["completed", "unknown"] as const)(
+  "orphan import: a %s reply cannot restore a rewound continuation",
+  async (status) => {
+    const e = await orphanFixture();
+    const scope = { agentId: e.id };
+    const stale = {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "user_message", messageId: "retired", text: "removed" },
+    } as const;
+    await e.timeline.append(scope, [stale]);
+    const intent = await e.timeline.beginRewind(scope, stale.item.messageId);
+    await e.timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    await e.timeline.completeRewind(scope, intent.id);
+    const reply = orphanReply(status);
+    resumeWithHistory(e, ["kept"], false, [reply, stale]);
+    await expect(e.run()).rejects.toThrow(/rewound prompt/i);
+    await e.intact();
+    expect(await e.workspaceRegistry.listActive()).toHaveLength(0);
+    const fresh = { ...stale, item: { ...stale.item, messageId: "fresh" } };
+    resumeWithHistory(e, ["kept"], false, [reply, fresh]);
+    // The rewind advanced the head beyond the retained prompt. Never fill across that gap.
+    expect((await e.run()).timelineSize).toBe(2);
+    expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject([
+      { messageId: "prompt-0", text: "kept" },
+      fresh.item,
+    ]);
+  },
+);
+
+test("orphan import: recovery keeps a divergent local timeline intact", async () => {
+  const e = await orphanFixture();
+  resumeWithHistory(e, ["different", "external"]);
+  expect((await e.run()).timelineSize).toBe(1);
+  expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(e.rows);
+});
+
+test.each(["stream", "commit"] as const)(
+  "orphan import: rolls back a failed history %s and retries",
+  async (fault) => {
+    const e = await orphanFixture();
+    resumeWithHistory(e, ["kept", "external"], fault === "stream");
+    if (fault === "commit") {
+      vi.spyOn(e.timeline, "reconcileProviderHistory").mockRejectedValueOnce(
+        new Error("history interrupted"),
+      );
+    }
+    await expect(e.run()).rejects.toThrow(/history interrupted/);
+    expect(e.closeSession).toHaveBeenCalledTimes(1);
+    expect(await e.workspaceRegistry.listActive()).toHaveLength(0);
+    await e.intact();
+    expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(e.rows);
+    resumeWithHistory(e, ["kept", "external"]);
+    expect((await e.run()).timelineSize).toBe(2);
+  },
+);
+
+test("orphan import: failed cleanup blocks both recovery and ordinary loads until release", async () => {
+  const e = await orphanFixture();
+  resumeWithHistory(e, ["kept", "external"], true);
+  e.closeSession.mockRejectedValue(new Error("writer still open"));
+  await expect(e.run()).rejects.toThrow("history interrupted");
+  expect(e.closeSession).toHaveBeenCalledTimes(1);
+  await Promise.all([
+    expect(e.run()).rejects.toThrow("writer still open"),
+    expect(e.run()).rejects.toThrow("writer still open"),
+  ]);
+  await expect(e.manager.loadAgentFromRecord(e.id, "interactive")).rejects.toThrow(
+    "writer still open",
+  );
+  await expect(e.manager.closeAgent(e.id)).rejects.toThrow("writer still open");
+  expect(e.closeSession).toHaveBeenCalledTimes(5);
+  expect(e.client.resumeSession).toHaveBeenCalledTimes(1);
+  await e.intact();
+  expect(await e.picker()).toEqual(["thread", "control"]);
+  expect(await e.workspaceRegistry.listActive()).toHaveLength(0);
+  expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(e.rows);
+
+  e.closeSession.mockResolvedValue(undefined);
+  await e.manager.closeAgent(e.id);
+  expect(e.closeSession).toHaveBeenCalledTimes(6);
+  expect((await e.manager.loadAgentFromRecord(e.id, "interactive")).id).toBe(e.id);
+  expect(e.closeSession).toHaveBeenCalledTimes(6);
+});
+
+test("orphan import: another agent cannot reopen the writer during recovery or failed cleanup", async () => {
+  const e = await orphanFixture();
+  onResume(e, async (session) => {
+    await expect(e.resumeOther()).rejects.toThrow(/recovery writer/);
+    const history = session.streamHistory.bind(session);
+    session.streamHistory = async function* () {
+      yield* history();
+      throw new Error("history interrupted");
+    };
+  });
+  e.closeSession.mockRejectedValue(new Error("writer still open"));
+  await expect(e.run()).rejects.toThrow("history interrupted");
+  await Promise.all([
+    expect(e.resumeOther()).rejects.toThrow(/recovery writer/),
+    expect(e.resumeOther("alias", "thread")).rejects.toThrow(/recovery writer/),
+    expect(
+      e.manager.importProviderSession({
+        provider: "codex",
+        providerHandleId: "thread",
+        cwd: e.cwd,
+        workspaceId: e.old.workspaceId,
+        assertWorkspaceActive: async () => {},
+      }),
+    ).rejects.toThrow(/recovery writer/),
+  ]);
+  expect(e.client.resumeSession).toHaveBeenCalledTimes(1);
+  expect(e.closeSession).toHaveBeenCalledTimes(1);
+  await e.intact();
+  e.closeSession.mockResolvedValue(undefined);
+  const unrelated = await e.resumeOther("other");
+  await e.manager.closeAgent(unrelated.id);
+  await e.manager.closeAgent(e.id);
+  const restored = await e.resumeOther();
+  expect(restored.id).not.toBe(e.id);
+  expect(e.client.resumeSession).toHaveBeenCalledTimes(3);
+});
+
+test("orphan import: recovery respects an earlier launch under another agent ID", async () => {
+  const e = await orphanFixture();
+  onResume(e, async () => {
+    await expect(e.run()).rejects.toThrow(/already opening/);
+  });
+  const other = await e.resumeOther();
+  expect(e.client.resumeSession).toHaveBeenCalledTimes(1);
+  await e.intact();
+  await e.manager.closeAgent(other.id);
+});
+
+test("orphan import: queued retries cannot resume ahead of the previous writer's exit", async () => {
+  const e = await orphanFixture();
+  resumeWithHistory(e, ["kept", "external"], true);
+  e.closeSession.mockRejectedValueOnce(new Error("writer still open"));
+  await expect(e.run()).rejects.toThrow("history interrupted");
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  e.closeSession.mockImplementationOnce(() => gate);
+  vi.mocked(e.client.resumeSession).mockRestore();
+  resumeWithHistory(e, ["kept", "external"]);
+  const retries = Promise.allSettled([e.run(), e.run()]);
+  try {
+    await vi.waitFor(() => expect(e.closeSession).toHaveBeenCalledTimes(2));
+    expect(e.client.resumeSession).not.toHaveBeenCalled();
+    await e.intact();
+  } finally {
+    release();
+  }
+  const results = await retries;
+  expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  expect(results.find((r) => r.status === "rejected")).toMatchObject({
+    reason: expect.objectContaining({ message: expect.stringMatching(/already imported/) }),
+  });
+  expect(e.client.resumeSession).toHaveBeenCalledTimes(1);
+  expect(e.closeSession).toHaveBeenCalledTimes(2);
+  expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject([
+    { text: "kept" },
+    { text: "external" },
+  ]);
+});
+
+test("orphan import: timed-out cleanup shares the pending close until it settles", async () => {
+  const e = await orphanFixture(20);
+  resumeWithHistory(e, ["kept"], true);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  e.closeSession.mockImplementationOnce(() => gate);
+  try {
+    await expect(e.run()).rejects.toThrow("history interrupted");
+    await expect(e.manager.loadAgentFromRecord(e.id, "interactive")).rejects.toThrow(
+      /Timed out closing previous session/,
+    );
+    await expect(e.resumeOther()).rejects.toThrow(/recovery writer/);
+    expect(e.closeSession).toHaveBeenCalledTimes(1);
+    expect(e.client.resumeSession).toHaveBeenCalledTimes(1);
+    await e.intact();
+  } finally {
+    release();
+  }
+  await gate;
+  const restored = await e.resumeOther();
+  expect(restored.id).not.toBe(e.id);
+  expect(e.closeSession).toHaveBeenCalledTimes(1);
+  await e.manager.closeAgent(restored.id);
+  expect((await e.manager.loadAgentFromRecord(e.id, "interactive")).id).toBe(e.id);
+  expect(e.closeSession).toHaveBeenCalledTimes(2);
+});
+
+test("orphan import: archive and restore wait for a timed-out writer before changing state", async () => {
+  const e = await orphanFixture(20);
+  const native = vi.fn();
+  e.client.archiveNativeSession = native;
+  e.client.unarchiveNativeSession = native;
+  resumeWithHistory(e, ["kept"], true);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  e.closeSession.mockImplementationOnce(() => gate);
+  const archivedAt = new Date().toISOString();
+  try {
+    await expect(e.run()).rejects.toThrow("history interrupted");
+    await expect(e.manager.archiveAgent(e.id)).rejects.toThrow(/Timed out closing/);
+    await expect(e.manager.archiveSnapshot(e.id, archivedAt)).rejects.toThrow(/Timed out closing/);
+    await e.intact();
+
+    // Simulate a stored archive written outside this manager's lifecycle lane.
+    await e.storage.upsert({ ...e.original, archivedAt });
+    await expect(e.manager.unarchiveSnapshot(e.id)).rejects.toThrow(/Timed out closing/);
+    expect((await e.storage.get(e.id))?.archivedAt).toBe(archivedAt);
+    expect(native).not.toHaveBeenCalled();
+    expect(e.closeSession).toHaveBeenCalledTimes(1);
+  } finally {
+    release();
+  }
+  expect(await e.manager.unarchiveSnapshot(e.id)).toBe(true);
+  expect(native).toHaveBeenCalledTimes(1);
+  expect(e.closeSession).toHaveBeenCalledTimes(1);
+});
+
+test("orphan import: public resume cannot opt into internal recovery cleanup", async () => {
+  const e = await orphanFixture();
+  const validate = vi.fn(async () => {});
+  const options = {
+    workspaceId: e.old.workspaceId,
+    recovery: { validate, startup: { pending: [] } },
+  };
+  const resume = vi.spyOn(e.client, "resumeSession");
+  const agent = await e.manager.resumeAgentFromPersistence(
+    { provider: "codex", sessionId: "thread" },
+    { cwd: e.cwd },
+    e.id,
+    options,
+  );
+  expect(agent.id).toBe(e.id);
+  expect(resume.mock.calls[0]?.[3]?.preserveNativeArchive).toBeUndefined();
+  expect(validate).not.toHaveBeenCalled();
+});
+
+test("orphan import: shutdown retries an unregistered mismatched session", async () => {
+  const e = await orphanFixture();
+  onResume(e, (session) => {
+    session.describePersistence = () => ({ provider: "codex", sessionId: "wrong" });
+  });
+  e.closeSession.mockRejectedValueOnce(new Error("writer still open"));
+  await expect(e.run()).rejects.toThrow(/different session/);
+  await e.intact();
+  expect(e.closeSession).toHaveBeenCalledTimes(1);
+  for (const sessionId of ["thread", "wrong"]) {
+    await expect(e.resumeOther(sessionId)).rejects.toThrow(/recovery writer/);
+  }
+  expect(e.client.resumeSession).toHaveBeenCalledTimes(1);
+  e.manager.prepareForShutdown();
+  await e.manager.flushForShutdown();
+  await e.manager.flushForShutdown();
+  expect(e.closeSession).toHaveBeenCalledTimes(2);
+  await e.intact();
+});
+
+test("orphan import: keeps local history when the continuation lacks a provider id", async () => {
+  const e = await orphanFixture();
+  resumeWithHistory(e, ["kept", "missing-id"]);
+  expect((await e.run()).timelineSize).toBe(1);
+  expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(e.rows);
+});
+
+test.each(["provider_switch_open", "rewind_open"] as const)(
+  "orphan import: refuses unfinished %s",
+  async (kind) => {
+    const e = await orphanFixture();
+    vi.spyOn(e.timeline, "reconcileProviderHistory").mockResolvedValueOnce({ kind });
+    await expect(e.run()).rejects.toThrow(/unfinished timeline operation/);
+    await e.intact();
+    expect(await e.workspaceRegistry.listActive()).toHaveLength(0);
+  },
+);
+
+test("orphan import: reports projected size and restores child history", async () => {
+  const e = await orphanFixture();
+  resumeWithHistory(e, ["kept", "external"], false, [
+    {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", messageId: "reply", text: "one" },
+    },
+    {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", messageId: "reply", text: "two" },
+    },
+    {
+      type: "provider_subagent",
+      provider: "codex",
+      event: { type: "upsert", id: "first", status: "completed" },
+    },
+    {
+      type: "provider_subagent",
+      provider: "codex",
+      event: { type: "upsert", id: "second", status: "completed" },
+    },
+    {
+      type: "provider_subagent",
+      provider: "codex",
+      event: {
+        type: "timeline",
+        id: "second",
+        item: { type: "assistant_message", text: "child reply" },
+      },
+    },
+  ]);
+  const result = await e.run();
+  expect((await e.manager.fetchProviderSubagentTimeline(e.id, "second")).rows).toMatchObject([
+    { item: { text: "child reply" } },
+  ]);
+  expect(result.timelineSize).toBe((await readAllAgentTimelineItems(e.manager, e.id)).length);
+  expect((await e.manager.listProviderSubagents(e.id)).map((child) => child.id)).toEqual([
+    "first",
+    "second",
+  ]);
+});
+
+test("orphan import: subscribe failure precedes any history commit", async () => {
+  const e = await orphanFixture();
+  const commit = vi.spyOn(e.timeline, "reconcileProviderHistory");
+  onResume(e, (session) => {
+    session.subscribe = () => {
+      throw new Error("subscribe fault");
+    };
+  });
+  await expect(e.run()).rejects.toThrow(/subscribe fault/);
+  expect(commit).not.toHaveBeenCalled();
+  await e.intact();
+});
+
+test.each(["subscribe", "snapshot", "reconcile"])(
+  "orphan import: a failed close after %s failure blocks reuse until the writer exits",
+  async (failure) => {
+    const e = await orphanFixture();
+    let stale: Parameters<AgentSession["subscribe"]>[0] | undefined;
+    onResume(e, (session) => {
+      session.subscribe = (callback) => {
+        stale = callback;
+        if (failure === "reconcile") return () => {};
+        throw new Error("subscribe fault");
+      };
+    });
+    if (failure === "snapshot") {
+      const save = e.storage.applySnapshot.bind(e.storage);
+      vi.spyOn(e.storage, "applySnapshot").mockImplementationOnce(async (...args) => {
+        await save(...args);
+        throw new Error("snapshot fault");
+      });
+    }
+    const fault = new Error("close fault");
+    if (failure === "reconcile") {
+      vi.spyOn(e.timeline, "reconcileProviderHistory").mockRejectedValueOnce(
+        new Error("append fault"),
+      );
+      e.closeSession.mockRejectedValueOnce(new AgentSessionInvalidatedError(fault));
+    } else {
+      e.closeSession.mockRejectedValueOnce(fault);
+    }
+    await expect(e.run()).rejects.toThrow("close fault");
+    expect(Boolean(stale)).toBe(failure !== "snapshot");
+    await e.intact();
+    expect(await e.workspaceRegistry.listActive()).toHaveLength(0);
+    const load = () =>
+      ensureAgentLoaded(e.id, {
+        agentManager: e.manager,
+        agentStorage: e.storage,
+        purpose: "interactive",
+        logger: e.logger,
+      });
+    e.closeSession.mockRejectedValueOnce(new Error("still open"));
+    await expect(load()).rejects.toThrow("still open");
+    await e.intact();
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    e.closeSession.mockImplementationOnce(() => gate);
+    const loads = Promise.all([load(), load()]);
+    try {
+      await vi.waitFor(() => expect(e.closeSession).toHaveBeenCalledTimes(3));
+      await expect(e.resumeOther()).rejects.toThrow(/recovery writer/);
+      expect(e.client.resumeSession).toHaveBeenCalledTimes(1);
+      await e.intact();
+    } finally {
+      release();
+    }
+    for (const loaded of await loads) {
+      expect(loaded).toMatchObject({
+        id: e.id,
+        lifecycle: "idle",
+        unsubscribeSession: expect.any(Function),
+      });
+    }
+    expect(e.client.resumeSession).toHaveBeenCalledTimes(2);
+    expect(e.closeSession).toHaveBeenCalledTimes(3);
+    stale?.({
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", text: "stale" },
+    });
+    await e.manager.closeAgent(e.id);
+    expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(e.rows);
+  },
+);
+
+test("orphan import: failed close keeps the writer on its original workspace", async () => {
+  const e = await orphanFixture();
+  let send!: Parameters<AgentSession["subscribe"]>[0];
+  onResume(e, (session) => {
+    session.subscribe = (callback) => {
+      send = callback;
+      return () => {};
+    };
+  });
+  e.closeSession.mockRejectedValueOnce(new Error("close fault"));
+  vi.spyOn(e.timeline, "reconcileProviderHistory").mockRejectedValueOnce(new Error("append fault"));
+  await expect(e.run()).rejects.toThrow(/close fault/);
+  expect(await e.storage.get(e.id)).toEqual(e.original);
+  expect(e.manager.getAgent(e.id)?.workspaceId).toBe(e.old.workspaceId);
+  expect(await e.picker()).toEqual(["control"]);
+  await expect(e.resumeOther()).rejects.toThrow(/recovery writer/);
+  expect(e.client.resumeSession).toHaveBeenCalledTimes(1);
+  send({
+    type: "timeline",
+    provider: "codex",
+    item: { type: "assistant_message", text: "still live" },
+  });
+  await vi.waitFor(async () => {
+    expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject([
+      { text: "kept" },
+      { text: "still live" },
+    ]);
+  });
+  await e.manager.closeAgent(e.id);
+  expect((await e.resumeOther()).id).not.toBe(e.id);
+});
+
+test("orphan import: queued workspace archive cannot archive the original after rollback", async () => {
+  const e = await orphanFixture();
+  const archive = vi.fn();
+  e.client.archiveNativeSession = archive;
+  let pending: Promise<Set<string>> | undefined;
+  const queued = vi.spyOn(e.manager, "archiveAgent");
+  vi.spyOn(e.timeline, "reconcileProviderHistory").mockImplementationOnce(async () => {
+    const [target] = await e.workspaceRegistry.listActive();
+    pending = archiveWorkspaceContents(
+      {
+        agentManager: e.manager,
+        agentStorage: e.storage,
+        killTerminalsForWorkspace: async () => {},
+      },
+      target.workspaceId,
+    );
+    await vi.waitFor(() => expect(queued).toHaveBeenCalled(), { timeout: 1000 });
+    throw new Error("append fault");
+  });
+  await expect(e.run()).rejects.toThrow(/append fault/);
+  expect((await pending)?.has(e.id)).toBe(false);
+  expect(archive).not.toHaveBeenCalled();
+  await e.intact();
+});
+
+test.each([true, false])(
+  "orphan import: buffers synchronous startup events until recovery commits (fail=%s)",
+  async (fail) => {
+    const e = await orphanFixture();
+    onResume(e, (session) => {
+      session.subscribe = (callback) => {
+        callback({
+          type: "timeline",
+          provider: "codex",
+          item: { type: "assistant_message", messageId: "startup", text: "startup" },
+        });
+        return () => {};
+      };
+    });
+    if (fail) {
+      vi.spyOn(e.timeline, "reconcileProviderHistory").mockRejectedValueOnce(
+        new Error("append fault"),
+      );
+      await expect(e.run()).rejects.toThrow(/append fault/);
+      await e.intact();
+      expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(e.rows);
+    } else {
+      expect((await e.run()).timelineSize).toBe(2);
+      expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject([
+        { text: "kept" },
+        { text: "startup" },
+      ]);
+    }
   },
 );

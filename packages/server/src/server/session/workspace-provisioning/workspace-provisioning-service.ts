@@ -25,6 +25,7 @@ import {
   type ProjectRegistry,
   type WorkspaceRegistry,
 } from "../../workspace-registry.js";
+import { isStoredAlike } from "../../workspace-registry-table.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { deriveProjectKey } from "../../project-key.js";
@@ -94,16 +95,21 @@ export interface CreateWorktreeWorkspaceInput {
   caller?: DaemonCaller;
 }
 
+type ImportOperation<T> = (
+  workspace: PersistedWorkspaceRecord,
+  assertActive: () => Promise<void>,
+) => Promise<T>;
+
+interface ImportOptions<T> {
+  resolveTitle?: (value: T) => Promise<string | null> | string | null;
+  hasAgents?: (workspaceId: string) => Promise<boolean>;
+}
+
 export interface WorkspaceProvisioningService {
   runInImportWorkspace<T>(
     input: ImportWorkspaceInput,
-    operation: (
-      workspace: PersistedWorkspaceRecord,
-      assertActive: () => Promise<void>,
-    ) => Promise<T>,
-    options?: {
-      resolveTitle?: (value: T) => Promise<string | null> | string | null;
-    },
+    operation: ImportOperation<T>,
+    options?: ImportOptions<T>,
   ): Promise<ImportWorkspaceResult<T>>;
   findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord>;
   resolveOrCreateWorkspaceIdForCreateAgent(input: ResolveOrCreateWorkspaceIdInput): Promise<string>;
@@ -142,11 +148,21 @@ export class WorkspaceProvisioningError extends Error {
   }
 }
 
+interface PendingImportWorkspace {
+  users: number;
+  state: "pending" | "keep" | "removed";
+  rollback?: () => Promise<void>;
+}
+
+// Different daemon sessions share a registry, but not a provisioning service.
+const pendingImports = new WeakMap<WorkspaceRegistry, Map<string, PendingImportWorkspace>>();
+
 export function createWorkspaceProvisioningService(deps: {
   paseoHome?: string;
   unarchiveWorkspaceAgents: (request: WorkspaceArchiveRestoreRequest) => Promise<void>;
   serverId?: string;
   getArchivingAt?: (id: string) => string | null;
+  isWorkspaceRecovering?: (id: string) => boolean;
   workspaceRegistry: WorkspaceRegistry;
   projectRegistry: ProjectRegistry;
   workspaceGitService: Pick<WorkspaceGitService, "getCheckout" | "getSnapshot">;
@@ -176,29 +192,56 @@ export function createWorkspaceProvisioningService(deps: {
     return !workspace || !!workspace.archivedAt || !!deps.getArchivingAt?.(workspace.workspaceId);
   }
 
-  async function runInImportWorkspace<T>(
-    input: ImportWorkspaceInput,
-    operation: (
-      workspace: PersistedWorkspaceRecord,
-      assertActive: () => Promise<void>,
-    ) => Promise<T>,
-    options?: {
-      resolveTitle?: (value: T) => Promise<string | null> | string | null;
-    },
-  ): Promise<ImportWorkspaceResult<T>> {
-    // Once archive takes ownership, an undo during provider cleanup must survive rollback.
-    let archiveObserved = false;
-    const assertActive = async (id: string) => {
+  const imports =
+    pendingImports.get(workspaceRegistry) ?? new Map<string, PendingImportWorkspace>();
+  pendingImports.set(workspaceRegistry, imports);
+
+  async function runWorkspaceImport<T>(
+    workspace: PersistedWorkspaceRecord,
+    operation: ImportOperation<T>,
+    claimed = false,
+  ): Promise<T> {
+    const id = workspace.workspaceId;
+    const pending = imports.get(id);
+    const assertActive = async () => {
       const current = await workspaceRegistry.get(id);
       const project = current?.projectId ? await projectRegistry.get(current.projectId) : null;
-      if (archiveOwnsWorkspace(current)) {
-        archiveObserved = true;
+      // An undo during provider cleanup must survive rollback.
+      const archived = archiveOwnsWorkspace(current);
+      if (current && archived && pending?.state === "pending") pending.state = "keep";
+      if (
+        archived ||
+        (pending?.users === 0 && pending.state !== "keep") ||
+        (current?.projectId && (!project || project.archivedAt))
+      ) {
         throw new Error("Import workspace is no longer active");
       }
-      if (current?.projectId && (!project || project.archivedAt)) {
-        throw new Error("Import workspace is no longer active");
+      // Claim once at admission, even when recovery validates more than once.
+      if (pending?.state === "pending" && !claimed) {
+        pending.users++;
+        claimed = true;
       }
     };
+    try {
+      const value = await operation(workspace, assertActive);
+      if (pending?.state === "pending") pending.state = "keep";
+      return value;
+    } finally {
+      if (pending && claimed && --pending.users === 0) {
+        try {
+          if (pending.state === "pending") await pending.rollback?.();
+        } finally {
+          imports.delete(id);
+        }
+      }
+    }
+  }
+
+  async function runInImportWorkspace<T>(
+    input: ImportWorkspaceInput,
+    operation: ImportOperation<T>,
+    options?: ImportOptions<T>,
+  ): Promise<ImportWorkspaceResult<T>> {
     if (input.requestedWorkspaceId) {
       const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);
       if (!workspace || workspace.archivedAt) {
@@ -212,29 +255,32 @@ export function createWorkspaceProvisioningService(deps: {
         throw new Error(`Import cwd does not match workspace: ${workspace.workspaceId}`);
       }
       return {
-        value: await operation(workspace, () => assertActive(workspace.workspaceId)),
+        value: await runWorkspaceImport(workspace, operation),
         createdWorkspace: null,
       };
     }
 
     const projectsBeforeImport = await projectRegistry.list();
-    const { workspace, created } = input.newWorkspace
-      ? { workspace: await createWorkspaceBesideDirectory(input.cwd), created: true }
-      : await openWorkspaceForDirectory(input.cwd);
-    // Import rollback removes a newly allocated workspace, never a restored one.
-    const createdWorkspace = created ? workspace : null;
-    const previousProject =
-      projectsBeforeImport.find((project) => project.projectId === workspace.projectId) ?? null;
-
-    let value: T;
+    // Reserve the ID before publication so a second session can claim it immediately.
+    const id = generateWorkspaceId();
+    const pending: PendingImportWorkspace = { users: 1, state: "pending" };
+    imports.set(id, pending);
+    let placement;
     try {
-      value = await operation(workspace, () => assertActive(workspace.workspaceId));
-    } catch (error) {
-      if (createdWorkspace && !archiveObserved) {
-        await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
-      }
-      throw error;
+      placement = input.newWorkspace
+        ? { workspace: await createWorkspaceBesideDirectory(input.cwd, id), created: true }
+        : await openWorkspaceForDirectory(input.cwd, id);
+    } finally {
+      if (!placement?.created) imports.delete(id);
     }
+    const { workspace, created } = placement;
+    const createdWorkspace = created ? workspace : null;
+    if (created) {
+      const previous = projectsBeforeImport.find((p) => p.projectId === workspace.projectId);
+      pending.rollback = () =>
+        rollbackFailedImportWorkspace(workspace, previous ?? null, options?.hasAgents);
+    }
+    const value = await runWorkspaceImport(workspace, operation, created);
 
     // The imported agent already references this workspace. A missing title is recoverable.
     try {
@@ -283,19 +329,39 @@ export function createWorkspaceProvisioningService(deps: {
   async function rollbackFailedImportWorkspace(
     workspace: PersistedWorkspaceRecord,
     previousProject: PersistedProjectRecord | null,
+    hasAgents?: (workspaceId: string) => Promise<boolean>,
   ): Promise<void> {
     try {
-      // A concurrent archive owns the workspace and its recovery state.
-      const current = await workspaceRegistry.get(workspace.workspaceId);
-      if (archiveOwnsWorkspace(current)) return;
-      await workspaceRegistry.remove(workspace.workspaceId);
-      if (!workspace.projectId) {
+      // Registration may have committed before the caller failed to read the timeline.
+      if (await hasAgents?.(workspace.workspaceId)) return;
+      // Recheck inside the registry mutation, after queued archives and restores.
+      const id = workspace.workspaceId;
+      await workspaceRegistry.remove(id, (current) => {
+        const pending = imports.get(id);
+        if (
+          pending?.state !== "pending" ||
+          archiveOwnsWorkspace(current) ||
+          deps.isWorkspaceRecovering?.(id) ||
+          !isStoredAlike(current, workspace)
+        ) {
+          return false;
+        }
+        // A stale reader must never turn a deletion into an archive handoff.
+        pending.state = "removed";
+        return true;
+      });
+      if (
+        imports.get(id)?.state !== "removed" ||
+        !workspace.projectId ||
+        (previousProject && !previousProject.archivedAt) ||
+        (await workspaceRegistry.get(id))
+      ) {
         return;
       }
-      const projectHasActiveWorkspace = (await workspaceRegistry.listActive()).some(
-        (candidate) => candidate.projectId === workspace.projectId && !candidate.archivedAt,
+      const projectHasWorkspace = (await workspaceRegistry.listAll()).some(
+        (candidate) => candidate.projectId === workspace.projectId,
       );
-      if (projectHasActiveWorkspace) {
+      if (projectHasWorkspace) {
         return;
       }
       if (previousProject?.archivedAt && (await projectRegistry.get(workspace.projectId))) {
@@ -668,11 +734,17 @@ export function createWorkspaceProvisioningService(deps: {
 
   async function openWorkspaceForDirectory(
     cwd: string,
+    workspaceId?: string,
   ): Promise<{ workspace: PersistedWorkspaceRecord; created: boolean }> {
     const normalizedCwd = resolve(cwd);
     const existing = await findWorkspaceForDirectory(normalizedCwd);
     if (!existing) {
-      return { workspace: await createWorkspaceForDirectory(normalizedCwd), created: true };
+      return {
+        workspace: await createWorkspaceForDirectory(normalizedCwd, null, undefined, {
+          workspaceId,
+        }),
+        created: true,
+      };
     }
     // Opening a directory explicitly recovers an archived workspace at that path.
     const workspace = existing.archivedAt
@@ -686,10 +758,14 @@ export function createWorkspaceProvisioningService(deps: {
   }
 
   /** A fresh workspace at `cwd`, in the project of the workspace already there when one exists. */
-  async function createWorkspaceBesideDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
+  async function createWorkspaceBesideDirectory(
+    cwd: string,
+    workspaceId: string,
+  ): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
     const existing = await findWorkspaceForDirectory(normalizedCwd);
     return createWorkspaceForDirectory(normalizedCwd, null, existing?.projectId ?? undefined, {
+      workspaceId,
       inheritWorktreeProject: true,
     });
   }
@@ -807,10 +883,21 @@ export function createWorkspaceProvisioningService(deps: {
     return next ?? workspace;
   }
 
+  function retainImportWorkspaceForRestore(
+    workspace: PersistedWorkspaceRecord,
+    archivedAt: string | null,
+  ): void {
+    // Canceling an archive can reclaim an unchanged row even if recovery later fails.
+    if (!archivedAt && !workspace.archivedAt) return;
+    const pending = imports.get(workspace.workspaceId);
+    if (pending?.state === "pending") pending.state = "keep";
+  }
+
   async function ensureWorkspaceRecordUnarchived(
     workspace: PersistedWorkspaceRecord,
     archivedAt = workspace.archivedAt,
   ): Promise<PersistedWorkspaceRecord> {
+    retainImportWorkspaceForRestore(workspace, archivedAt);
     const project = workspace.projectId ? await projectRegistry.get(workspace.projectId) : null;
     if (workspace.projectId && !project) throw new Error(`Unknown project: ${workspace.projectId}`);
     const timestamp = new Date().toISOString();

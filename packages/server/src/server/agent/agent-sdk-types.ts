@@ -294,6 +294,14 @@ export function isTurnTerminalEvent(event: AgentStreamEvent): event is TurnTermi
   );
 }
 
+/** Close dropped the session's subscriptions but did not finish releasing the writer. */
+export class AgentSessionInvalidatedError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "AgentSessionInvalidatedError";
+  }
+}
+
 /** A requested turn was canceled before the provider accepted it. */
 export class AgentTurnStartCanceledError extends Error {
   constructor() {
@@ -476,6 +484,10 @@ export type AgentResumePurpose = "interactive" | "history";
 
 /** Runtime-only intent for a persisted-session resume. Never persist this option. */
 export interface AgentResumeSessionOptions {
+  /** A stale import selection must not implicitly restore an externally archived thread. */
+  preserveNativeArchive?: boolean;
+  /** Hand off a failed resume only when the provider could not release its writer. */
+  onResumeCleanupFailed?: (session: AgentSession) => void;
   /** Defaults to interactive. History loading may be read-only for archived native sessions. */
   purpose?: AgentResumePurpose;
   /**

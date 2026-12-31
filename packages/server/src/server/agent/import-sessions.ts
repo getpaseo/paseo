@@ -16,7 +16,11 @@ import { ensureAgentLoaded, type AgentLoaderManager } from "./agent-loading.js";
 import { unarchiveAgentState } from "./agent-prompt.js";
 import { toRecentProviderSessionDescriptorPayload } from "./agent-projections.js";
 import type { WorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
-import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
+import type {
+  PersistedWorkspaceRecord,
+  ProjectRegistry,
+  WorkspaceRegistry,
+} from "../workspace-registry.js";
 import type {
   FetchRecentProviderSessionsRequestMessage,
   ImportAgentRequestMessageSchema,
@@ -40,6 +44,7 @@ function sessionStoreId(manager: SessionStores, provider: AgentProvider): AgentP
 }
 
 export type ImportSessionAgentManager = AgentLoaderManager &
+  Partial<Pick<AgentManager, "recoverOrphanForImport" | "listAgents">> &
   SessionStores &
   Pick<
     AgentManager,
@@ -78,7 +83,94 @@ export class ImportSessionsRequestError extends Error {
   }
 }
 
+interface ImportRecovery {
+  hasHistory: (id: string) => Promise<boolean>;
+  workspaces: Pick<WorkspaceRegistry, "listActive" | "get">;
+  projects: Pick<ProjectRegistry, "get">;
+  storage: Pick<AgentStorage, "listActive" | "listByProviderSession">;
+}
+
+function eligibleOwner(record: StoredAgentRecord, cwd: string, provider: string, handle: string) {
+  const current = record.persistence;
+  return (
+    provider === "codex" &&
+    record.provider === provider &&
+    current?.provider === provider &&
+    current.sessionId === handle &&
+    (!current.nativeHandle || current.nativeHandle === handle) &&
+    !record.archivedAt &&
+    !record.internal &&
+    !record.background &&
+    !record.owner &&
+    !record.previousSessions?.length &&
+    !record.resumeOnStartup &&
+    ["closed", "idle", "error"].includes(record.lastStatus) &&
+    !record.archivedQueueIds?.length &&
+    !Object.hasOwn(record.labels, PARENT_AGENT_ID_LABEL) &&
+    (cwd === record.cwd || createRealpathAwarePathMatcher(cwd)(record.cwd))
+  );
+}
+
+// Both active sets are memory-backed. Do not read the entire workspace archive on each search.
+async function orphanCandidates(
+  recovery: ImportRecovery,
+  manager: ListImportableProviderSessionsInput["agentManager"],
+) {
+  const active = new Set((await recovery.workspaces.listActive()).map((w) => w.workspaceId));
+  const candidates = new Map<string, StoredAgentRecord>();
+  for (const record of await recovery.storage.listActive()) {
+    if (
+      record.provider === "codex" &&
+      record.persistence &&
+      record.workspaceId &&
+      !active.has(record.workspaceId)
+    ) {
+      candidates.set(record.persistence.sessionId, record);
+    }
+  }
+  if (candidates.size) {
+    const store = sessionStoreId(manager, "codex");
+    for (const agent of manager.listAgents({ includeInternal: true })) {
+      if (!agent.persistence || sessionStoreId(manager, agent.provider) !== store) continue;
+      for (const { handle } of providerSessionHandles(agent.persistence)) candidates.delete(handle);
+    }
+  }
+  return candidates;
+}
+
+async function uniqueOrphan(
+  recovery: ImportRecovery,
+  manager: SessionStores,
+  record: StoredAgentRecord,
+  session: Pick<ManagedImportableProviderSession, "provider" | "providerHandleId" | "cwd">,
+) {
+  const { cwd, provider, providerHandleId: handle } = session;
+  if (
+    !record.workspaceId ||
+    !eligibleOwner(record, cwd, provider, handle) ||
+    !(await recovery.hasHistory(record.id))
+  )
+    return false;
+  const source = await recovery.workspaces.get(record.workspaceId);
+  if (
+    !source?.archivedAt ||
+    source.background ||
+    source.kind !== "directory" ||
+    !source.projectId ||
+    (cwd !== source.cwd && !createRealpathAwarePathMatcher(cwd)(source.cwd)) ||
+    (await recovery.projects.get(source.projectId))
+  )
+    return false;
+  const owners = await recovery.storage.listByProviderSession(
+    manager.getSessionStoreProviders?.(provider) ?? [provider],
+    handle,
+    { includePreviousSessions: true },
+  );
+  return owners.length === 1 && owners[0].id === record.id;
+}
+
 export interface ListImportableProviderSessionsInput {
+  recovery?: ImportRecovery;
   request: FetchRecentProviderSessionsRequestMessage;
   agentManager: SessionStores & Pick<AgentManager, "listAgents" | "listImportableSessions">;
   agentStorage: Pick<AgentStorage, "readImportHoldings">;
@@ -94,6 +186,7 @@ export interface ListImportableProviderSessionsResult {
 }
 
 export interface ImportProviderSessionInput {
+  recovery?: ImportRecovery;
   request: NormalizedImportAgentRequest;
   workspaceProvisioning: Pick<WorkspaceProvisioningService, "runInImportWorkspace">;
   agentManager: ImportSessionAgentManager;
@@ -152,6 +245,15 @@ export async function listImportableProviderSessions(
     providerFilter,
   );
   const importedHandles = importedSessions.handles;
+  let orphans: Map<string, StoredAgentRecord> | undefined;
+  async function canRecover(session: ManagedImportableProviderSession): Promise<boolean> {
+    if (session.provider !== "codex" || !input.recovery) return false;
+    orphans ??= await orphanCandidates(input.recovery, agentManager);
+    const record = orphans.get(session.providerHandleId);
+    if (!record) return false;
+    return uniqueOrphan(input.recovery, agentManager, record, session);
+  }
+
   const query = normalizeImportSessionQuery(request.query);
   const listingLimit = query ? IMPORT_SESSION_SEARCH_SCAN_LIMIT : limit + importedSessions.count;
 
@@ -169,7 +271,7 @@ export async function listImportableProviderSessions(
     if (input.allowsCwd && !input.allowsCwd(session.cwd)) {
       continue;
     }
-    if (matchesRequestCwd && !matchesRequestCwd(session.cwd)) {
+    if (matchesRequestCwd && request.cwd !== session.cwd && !matchesRequestCwd(session.cwd)) {
       continue;
     }
     if (sinceTimestamp !== null && session.lastActivityAt.getTime() < sinceTimestamp) {
@@ -178,14 +280,11 @@ export async function listImportableProviderSessions(
     if (isMetadataGenerationSession(session)) {
       continue;
     }
-    if (
-      importedHandles.has(
-        toProviderSessionHandleKey(
-          sessionStoreId(agentManager, session.provider),
-          session.providerHandleId,
-        ),
-      )
-    ) {
+    const key = toProviderSessionHandleKey(
+      sessionStoreId(agentManager, session.provider),
+      session.providerHandleId,
+    );
+    if (importedHandles.has(key) && !(await canRecover(session))) {
       filteredAlreadyImportedCount += 1;
       continue;
     }
@@ -231,6 +330,11 @@ export async function importProviderSession(
       (workspace, assertActive) =>
         importProviderSessionNow(input, cwd, workspace.workspaceId, assertActive),
       {
+        hasAgents: async (id) =>
+          (await input.agentStorage.listHeadsByWorkspaces([id])).length > 0 ||
+          !!input.agentManager
+            .listAgents?.({ includeInternal: true })
+            .some((agent) => agent.workspaceId === id),
         resolveTitle: (imported) =>
           resolveImportedWorkspaceTitle(input.agentStorage, imported.snapshot),
       },
@@ -266,6 +370,37 @@ async function importProviderSessionNow(
   );
   const activeRecord = allMatchingRecords.find((record) => !record.archivedAt);
   if (activeRecord) {
+    const { agentManager, recovery } = input;
+    const liveOwner = (allowSelf = false) =>
+      agentManager
+        .listAgents?.({ includeInternal: true })
+        .some(
+          (agent) =>
+            (!allowSelf || agent.id !== activeRecord.id) &&
+            agent.persistence &&
+            sessionStoreId(agentManager, agent.provider) ===
+              sessionStoreId(agentManager, provider) &&
+            providerSessionHandles(agent.persistence).some(
+              (entry) => entry.handle === providerHandleId,
+            ),
+        ) ?? true;
+    const canRecover = () =>
+      recovery &&
+      uniqueOrphan(recovery, agentManager, activeRecord, { cwd, provider, providerHandleId });
+    if (
+      agentManager.recoverOrphanForImport &&
+      !Object.keys(labels ?? {}).length &&
+      !liveOwner() &&
+      (await canRecover())
+    ) {
+      const validate = async () => {
+        await assertActive();
+        if (!(await canRecover()) || liveOwner(true)) {
+          throw new Error("Provider session ownership changed during recovery");
+        }
+      };
+      return agentManager.recoverOrphanForImport(activeRecord, workspaceId, validate);
+    }
     throw new Error(`Provider session is already imported: ${providerHandleId}`);
   }
   const archivedRecord = currentRecords.find((record) => record.archivedAt);
@@ -285,6 +420,7 @@ async function importProviderSessionNow(
     // ensureAgentLoaded keeps that history without reading the provider, so
     // reconcileProviderHistory appends any turns added externally on disk.
     const historyPresent = await input.agentManager.hasStoredHistory(archivedRecord.id);
+    await assertActive();
     await unarchiveAgentState(input.agentStorage, input.agentManager, archivedRecord.id, {
       workspaceId,
       labels: Object.keys(labelPatch).length > 0 ? labelPatch : undefined,

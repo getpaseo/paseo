@@ -1,4 +1,5 @@
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
+import { WorkspaceArchiveCanceledError } from "./workspace-archive-service.js";
 import { normalizePathForIdentity } from "../utils/path.js";
 import { AgentProjector } from "./agent/agent-projections.js";
 import { AgentDirectory } from "./agent/directory.js";
@@ -6075,6 +6076,64 @@ test.each([
     });
   },
 );
+
+test("failed import preserves the workspace while undo waits for archive cleanup", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "import-undo-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: root });
+  const operations = new WorkspaceArchiveOperations();
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    paseoHome: root,
+    workspaceRegistry,
+    workspaceArchiveOperations: operations,
+    agentStorage: { listHeadsByWorkspaces: async () => [] },
+    onMessage: (message) => emitted.push(message),
+  });
+  onTestFinished(() => session.cleanup());
+
+  const releaseArchive = deferred<void>();
+  const archiveStarted = deferred<void>();
+  let recovery: Promise<unknown> | undefined;
+  session.agentManager.importProviderSession = async () => {
+    const [workspace] = await workspaceRegistry.listActive();
+    const id = workspace.workspaceId;
+    const stamp = "2026-03-01T12:00:00.000Z";
+    const archive = operations.archive(id, async () => {
+      operations.markArchiving([id], stamp);
+      archiveStarted.resolve();
+      await releaseArchive.promise;
+      throw new WorkspaceArchiveCanceledError(stamp);
+    });
+    await archiveStarted.promise;
+    const undo = operations.undo(id, async () => {
+      expect(await workspaceRegistry.get(id)).toEqual(workspace);
+    });
+    recovery = Promise.all([archive, undo]);
+    operations.clearArchiving([id]);
+    await expect(operations.waitForPendingRecovery(id)).resolves.toBe("queued");
+    throw new Error("provider failed");
+  };
+
+  try {
+    await session.handleMessage({
+      type: "import_agent_request",
+      requestId: "import-undo",
+      providerId: "codex",
+      providerHandleId: "session-undo",
+      cwd: REPO_CWD,
+      newWorkspace: true,
+    });
+    expect(findByType(emitted, "status")?.payload).toMatchObject({
+      status: "agent_create_failed",
+      error: "provider failed",
+    });
+    expect(await workspaceRegistry.listActive()).toHaveLength(1);
+  } finally {
+    releaseArchive.resolve();
+    await recovery;
+  }
+});
 
 test("open_project_response returns immediately even when the GitHub fetch is slow", async () => {
   const emitted: SessionOutboundMessage[] = [];

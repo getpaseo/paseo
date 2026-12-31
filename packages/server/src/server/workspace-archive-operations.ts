@@ -59,6 +59,8 @@ type LaneEntry =
  */
 export class WorkspaceArchiveOperations {
   private readonly lanes = new Map<string, LaneEntry>();
+  // A later archive can take the lane while it still waits for the recovery to finish.
+  private readonly recoveries = new Map<string, LaneEntry>();
   private readonly activeBackingGates = new Set<{ key: string; gate: Promise<void> }>();
 
   // Project removal can overlap a checkout-scoped archive of the same workspace.
@@ -66,6 +68,10 @@ export class WorkspaceArchiveOperations {
 
   getArchivingAt(workspaceId: string): string | null {
     return this.archiving.get(workspaceId)?.startedAt ?? null;
+  }
+
+  isRecovering(workspaceId: string): boolean {
+    return this.recoveries.has(workspaceId);
   }
 
   markArchiving(workspaceIds: Iterable<string>, startedAt: string): void {
@@ -257,8 +263,10 @@ export class WorkspaceArchiveOperations {
 
   private claim(workspaceId: string, entry: LaneEntry): void {
     this.lanes.set(workspaceId, entry);
+    if (entry.kind !== "archiving") this.recoveries.set(workspaceId, entry);
     const release = () => {
       if (this.lanes.get(workspaceId) === entry) this.lanes.delete(workspaceId);
+      if (this.recoveries.get(workspaceId) === entry) this.recoveries.delete(workspaceId);
     };
     void (entry.done as Promise<unknown>).then(release, release);
   }

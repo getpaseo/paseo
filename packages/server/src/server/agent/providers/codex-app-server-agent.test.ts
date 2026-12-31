@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 
+import { AgentSessionInvalidatedError } from "../agent-sdk-types.js";
 import type {
   AgentClient,
   AgentLaunchContext,
@@ -3543,6 +3544,20 @@ describe("Codex app-server provider", () => {
     expect((startCall!.params as Record<string, unknown>).ephemeral).toBeUndefined();
   });
 
+  test("close reports a lost subscription and retries failed client disposal", async () => {
+    const session = createSession();
+    const cause = new Error("client still open");
+    const dispose = vi.fn<() => Promise<void>>().mockRejectedValueOnce(cause).mockResolvedValue();
+    castInternals<{ client: { dispose: () => Promise<void> } }>(session).client = { dispose };
+    session.subscribe(() => {});
+
+    const close = session.close();
+    await expect(close).rejects.toBeInstanceOf(AgentSessionInvalidatedError);
+    await expect(close).rejects.toMatchObject({ message: cause.message, cause });
+    await session.close();
+    expect(dispose).toHaveBeenCalledTimes(2);
+  });
+
   test("disposes an unresponsive app-server child with SIGKILL", async () => {
     vi.useFakeTimers();
     const child = new EventEmitter() as ChildProcessWithoutNullStreams;
@@ -4536,6 +4551,82 @@ describe("Codex app-server provider", () => {
       "thread/resume",
     ]);
     await session.close();
+    appServer.assertNoErrors();
+  });
+
+  test("hands off a resumed writer when instruction injection and disposal both fail", async () => {
+    const appServer = createFakeCodexAppServer({
+      "thread/inject_items": () => Promise.reject(new Error("instruction injection failed")),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const kill = appServer.child.kill;
+    appServer.child.kill = () => false;
+    const onResumeCleanupFailed = vi.fn<(session: AgentSession) => void>();
+    vi.useFakeTimers();
+    try {
+      const resume = provider.resumeSession({ sessionId: "thread" }, undefined, undefined, {
+        preserveNativeArchive: true,
+        onResumeCleanupFailed,
+      });
+      const rejected = expect(resume).rejects.toThrow("instruction injection failed");
+      await appServer.waitForRequest("thread/inject_items");
+      await vi.advanceTimersByTimeAsync(3_000);
+      await rejected;
+      expect(onResumeCleanupFailed).toHaveBeenCalledTimes(1);
+      appServer.child.kill = kill;
+      await onResumeCleanupFailed.mock.calls[0]![0].close();
+      appServer.assertNoErrors();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a stale import cannot unarchive a Codex thread", async () => {
+    const unarchive = vi.fn();
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: [] }),
+      "thread/resume": () =>
+        Promise.reject(new Error(archivedThreadErrorMessage("archived-thread-id"))),
+      "thread/unarchive": unarchive,
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const onResumeCleanupFailed = vi.fn();
+    await expect(
+      provider.resumeSession(archivedThreadHandle(), undefined, undefined, {
+        preserveNativeArchive: true,
+        onResumeCleanupFailed,
+      }),
+    ).rejects.toThrow(/Restore it in Codex/);
+    expect(onResumeCleanupFailed).not.toHaveBeenCalled();
+    expect(unarchive).not.toHaveBeenCalled();
+    appServer.assertNoErrors();
+  });
+
+  test("a stale import guard expires after the first connection", async () => {
+    let attempts = 0;
+    const unarchive = vi.fn(() => ({ thread: { id: "archived-thread-id" } }));
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: [] }),
+      "thread/resume": () => {
+        if (++attempts === 2)
+          return Promise.reject(new Error(archivedThreadErrorMessage("archived-thread-id")));
+        return { thread: { id: "archived-thread-id" } };
+      },
+      "thread/unarchive": unarchive,
+      "thread/compact/start": () => ({}),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.resumeSession(archivedThreadHandle(), undefined, undefined, {
+      preserveNativeArchive: true,
+    });
+    try {
+      expect(unarchive).not.toHaveBeenCalled();
+      await session.tryHandleOutOfBand?.("/compact")?.run({ emit: () => {} });
+      expect(unarchive).toHaveBeenCalledTimes(1);
+      expect(attempts).toBe(3);
+    } finally {
+      await session.close();
+    }
     appServer.assertNoErrors();
   });
 
