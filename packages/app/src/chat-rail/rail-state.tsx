@@ -2,11 +2,16 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { CHAT_OUTLINE_GUTTER_INSET } from "@/agent-stream/chat-outline/geometry";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
 import { useSessionStore } from "@/stores/session-store";
-import type { ChatColumnRailPadding, ChatOutlineRailState } from "./index";
+import type {
+  ChatColumnRailCssPadding,
+  ChatColumnRailPadding,
+  ChatOutlineRailState,
+} from "./index";
 
 interface ChatColumnRail {
   readonly outline: ChatOutlineRailState;
   readonly padding: ChatColumnRailPadding | undefined;
+  readonly cssPadding?: ChatColumnRailCssPadding;
 }
 
 const DISABLED_CHAT_OUTLINE_RAIL: ChatOutlineRailState = Object.freeze({
@@ -44,9 +49,10 @@ export function usePaneChatOutline(
 export function ChatColumnRailProvider({
   outline,
   padding,
+  cssPadding,
   children,
 }: ChatColumnRail & { children: ReactNode }) {
-  const rail = useMemo(() => ({ outline, padding }), [outline, padding]);
+  const rail = useMemo(() => ({ outline, padding, cssPadding }), [outline, padding, cssPadding]);
   return <ChatColumnRailContext.Provider value={rail}>{children}</ChatColumnRailContext.Provider>;
 }
 
@@ -56,4 +62,8 @@ export function useChatOutlineRail(): ChatOutlineRailState {
 
 export function useChatColumnRailPadding(): ChatColumnRailPadding | undefined {
   return useContext(ChatColumnRailContext).padding;
+}
+
+export function useChatColumnRailCssPadding(): ChatColumnRailCssPadding | undefined {
+  return useContext(ChatColumnRailContext).cssPadding;
 }

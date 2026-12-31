@@ -138,6 +138,8 @@ test.describe("desktop chat outline", () => {
       await host.waitForBlockedConnection();
       await openAgentTab(page, agent.agentId);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
+      // Proves the tab was unloaded: a tab still mounted would have kept its rail.
+      await expectNoChatOutline(page);
       host.restore();
 
       await expectChatOutlinePrompts(page, 5);

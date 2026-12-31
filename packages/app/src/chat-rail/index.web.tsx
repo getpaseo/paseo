@@ -1,17 +1,25 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { DimensionValue } from "react-native";
 import { CHAT_OUTLINE_MIN_PANEL_WIDTH } from "@/agent-stream/chat-outline/geometry";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { CHAT_COLUMN_BASE_GUTTER } from "./gutters";
-import type { ChatColumnRailPadding, ChatColumnRailSurfaceProps } from "./index";
+import type {
+  ChatColumnRailCssPadding,
+  ChatColumnRailPadding,
+  ChatColumnRailSurfaceProps,
+} from "./index";
 import { ChatColumnRailProvider, usePaneChatOutline } from "./rail-state";
 
 export type {
+  ChatColumnRailCssPadding,
   ChatColumnRailPadding,
   ChatColumnRailSurfaceProps,
   ChatOutlineRailState,
 } from "./index";
-export { useChatColumnRailPadding, useChatOutlineRail } from "./rail-state";
+export {
+  useChatColumnRailCssPadding,
+  useChatColumnRailPadding,
+  useChatOutlineRail,
+} from "./rail-state";
 
 export const CHAT_OUTLINE_SUPPORTED: boolean = true;
 
@@ -30,15 +38,13 @@ const BASE_SURFACE_STYLE: CSSProperties = {
 function lanePadding(
   outlineInset: number,
   contentMaxWidth: number | undefined,
-): ChatColumnRailPadding {
+): ChatColumnRailCssPadding {
   const paddingLeft = CHAT_COLUMN_BASE_GUTTER + outlineInset;
   const paddingRight =
     contentMaxWidth === undefined
       ? CHAT_COLUMN_BASE_GUTTER
-      : // react-native-web passes CSS lengths through, which DimensionValue cannot express.
-        (`clamp(${CHAT_COLUMN_BASE_GUTTER}px, calc(100% - ${paddingLeft + contentMaxWidth}px), ${paddingLeft}px)` as DimensionValue);
-  // Inline, so it overrides each surface's own stylesheet padding.
-  return inlineUnistylesStyle({ paddingLeft, paddingRight });
+      : `clamp(${CHAT_COLUMN_BASE_GUTTER}px, calc(100% - ${paddingLeft + contentMaxWidth}px), ${paddingLeft}px)`;
+  return { paddingLeft, paddingRight };
 }
 
 /**
@@ -73,13 +79,20 @@ export function ChatColumnRailSurface({ serverId, children }: ChatColumnRailSurf
   }, []);
 
   const { outline, contentMaxWidth } = usePaneChatOutline(serverId, !isBelow);
-  const padding = useMemo(
+  const cssPadding = useMemo(
     () => (outline.inset > 0 ? lanePadding(outline.inset, contentMaxWidth) : undefined),
     [contentMaxWidth, outline.inset],
   );
+  // For React Native views: inline, so it overrides each surface's own stylesheet padding. A copy,
+  // because the marker is added to the object and DOM callers must not receive it. react-native-web
+  // passes CSS lengths through, which DimensionValue cannot express.
+  const padding = useMemo(
+    () => cssPadding && inlineUnistylesStyle({ ...cssPadding } as ChatColumnRailPadding),
+    [cssPadding],
+  );
 
   return (
-    <ChatColumnRailProvider outline={outline} padding={padding}>
+    <ChatColumnRailProvider outline={outline} padding={padding} cssPadding={cssPadding}>
       <div ref={surfaceRef} style={BASE_SURFACE_STYLE}>
         {children}
       </div>

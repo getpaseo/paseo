@@ -2,11 +2,16 @@ import type { ChatColumnRailSurfaceProps } from "./index";
 import { MeasuredChatColumnRailSurface } from "./measured-surface";
 
 export type {
+  ChatColumnRailCssPadding,
   ChatColumnRailPadding,
   ChatColumnRailSurfaceProps,
   ChatOutlineRailState,
 } from "./index";
-export { useChatColumnRailPadding, useChatOutlineRail } from "./rail-state";
+export {
+  useChatColumnRailCssPadding,
+  useChatColumnRailPadding,
+  useChatOutlineRail,
+} from "./rail-state";
 
 // GPUI has no drawn rail yet, so reserving its lane would leave an empty gap.
 export const CHAT_OUTLINE_SUPPORTED: boolean = false;

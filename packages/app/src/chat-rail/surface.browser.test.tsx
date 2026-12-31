@@ -1,4 +1,4 @@
-import React, { act } from "react";
+import React, { act, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -10,11 +10,16 @@ import { useSessionStore } from "@/stores/session-store";
 import type { ChatColumnRailSurfaceProps } from "./index";
 import { ChatColumnRailSurface as WebChatColumnRailSurface } from "./index.web";
 import { MeasuredChatColumnRailSurface } from "./measured-surface";
-import { useChatColumnRailPadding, useChatOutlineRail } from "./rail-state";
+import {
+  useChatColumnRailCssPadding,
+  useChatColumnRailPadding,
+  useChatOutlineRail,
+} from "./rail-state";
 
 const SERVER_ID = "measured-rail-server";
 
 const OWN_PADDING = { padding: 12 };
+const OWN_DOM_PADDING = { paddingLeft: 12, paddingRight: 12 };
 const SILENT_TOAST: ToastApi = { show: () => () => undefined, copied() {}, error() {} };
 
 let root: Root | null = null;
@@ -23,19 +28,22 @@ let pane: HTMLDivElement | null = null;
 function LaneProbe() {
   const { enabled, inset } = useChatOutlineRail();
   const padding = useChatColumnRailPadding();
+  const cssPadding = useChatColumnRailCssPadding();
+  const domStyle = useMemo(() => ({ ...OWN_DOM_PADDING, ...cssPadding }), [cssPadding]);
   return (
     <>
       <View testID="lane-probe">
         {JSON.stringify({ enabled, inset, padding: padding ?? null })}
       </View>
       <View testID="lane-column" style={[OWN_PADDING, padding]} />
+      <div data-testid="lane-element" data-keys={Object.keys(domStyle).join()} style={domStyle} />
     </>
   );
 }
 
 /** The left and right padding the browser actually gave a surface in the column. */
-function columnPadding(): string {
-  const column = pane?.querySelector('[data-testid="lane-column"]');
+function columnPadding(testId = "lane-column"): string {
+  const column = pane?.querySelector(`[data-testid="${testId}"]`);
   if (!column) return "";
   const { paddingLeft, paddingRight } = getComputedStyle(column);
   return `${paddingLeft} ${paddingRight}`;
@@ -159,5 +167,16 @@ describe.each([
 
     container.style.width = "917px";
     await expect.poll(columnPadding).toBe("12px 12px");
+  });
+});
+
+describe("web chat column rail CSS padding", () => {
+  it("is plain CSS a DOM element can spread into its own style", async () => {
+    connectHost({ agentTimelinePromptIndex: true });
+    mountPane(1400, WebChatColumnRailSurface);
+
+    await expect.poll(() => columnPadding("lane-element")).toBe("60px 60px");
+    const element = pane?.querySelector('[data-testid="lane-element"]');
+    expect(element?.getAttribute("data-keys")).toBe("paddingLeft,paddingRight");
   });
 });

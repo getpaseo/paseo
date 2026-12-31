@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { DimensionValue } from "react-native";
 
 export interface ChatColumnRailSurfaceProps {
@@ -21,6 +21,9 @@ export interface ChatColumnRailPadding {
   readonly paddingLeft: DimensionValue;
   readonly paddingRight: DimensionValue;
 }
+
+/** The same gutters as CSS, for the DOM elements a web surface renders itself. */
+export type ChatColumnRailCssPadding = Pick<CSSProperties, "paddingLeft" | "paddingRight">;
 
 const DISABLED_CHAT_OUTLINE_RAIL: ChatOutlineRailState = Object.freeze({
   enabled: false,
@@ -45,5 +48,10 @@ export function useChatOutlineRail(): ChatOutlineRailState {
 
 /** `undefined` while no lane is reserved, so each surface keeps its own padding. */
 export function useChatColumnRailPadding(): ChatColumnRailPadding | undefined {
+  return undefined;
+}
+
+/** `undefined` without a DOM, and while no lane is reserved. */
+export function useChatColumnRailCssPadding(): ChatColumnRailCssPadding | undefined {
   return undefined;
 }
