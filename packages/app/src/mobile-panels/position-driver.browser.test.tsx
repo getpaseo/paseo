@@ -1,11 +1,13 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
+import { Animated } from "react-native";
 import { describe, expect, it, vi } from "vitest";
 import {
   usePanelMotionStyles,
   usePanelPositionDriver,
   type PanelPositionDriver,
 } from "./native-position-driver";
+import { PANEL_SLIDE_DURATION_MS, samplePanelPosition } from "./position";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -16,7 +18,73 @@ function readAnimatedNumber(node: unknown): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+/**
+ * What React Native's Android driver shows `ms` into a timing from 0. `FrameBasedAnimationDriver`
+ * holds one value per 60 Hz frame and picks the nearest.
+ */
+function androidTimingAt(config: Animated.TimingAnimationConfig, ms: number): number {
+  const frameMs = 1000 / 60;
+  const lastFrame = Math.round(config.duration! / frameMs);
+  const frame = Math.min(Math.round(ms / frameMs), lastFrame);
+  return config.easing!(frame / lastFrame) * Number(config.toValue);
+}
+
+/** The same for an underdamped spring from rest, which `SpringAnimation` solves for any time. */
+function androidSpringAt(config: Animated.SpringAnimationConfig, ms: number): number {
+  const stiffness = config.stiffness!;
+  const damping = config.damping!;
+  const mass = config.mass!;
+  const toValue = Number(config.toValue);
+  const omega0 = Math.sqrt(stiffness / mass);
+  const zeta = damping / (2 * Math.sqrt(stiffness * mass));
+  const omega1 = omega0 * Math.sqrt(1 - zeta * zeta);
+  const t = ms / 1000;
+  if (config.overshootClamping && t >= (Math.PI - Math.acos(zeta)) / omega1) return toValue;
+  const swing = ((zeta * omega0) / omega1) * Math.sin(omega1 * t) + Math.cos(omega1 * t);
+  return toValue * (1 - Math.exp(-zeta * omega0 * t) * swing);
+}
+
 describe("native panel position driver", () => {
+  it("moves an Android slide on every 120 Hz frame, along the shared slide curve", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let driver: PanelPositionDriver | null = null;
+
+    function Harness() {
+      driver = usePanelPositionDriver(0, () => {}, { ...JS_DRIVER, os: "android" });
+      return null;
+    }
+
+    try {
+      await act(async () => {
+        root.render(<Harness />);
+      });
+      const timing = vi.spyOn(Animated, "timing");
+      const spring = vi.spyOn(Animated, "spring");
+      const slide = { seq: 1, from: 0, to: -1, startMs: 0 };
+      driver!.apply(slide);
+      const positionAt = (ms: number) =>
+        spring.mock.calls.length > 0
+          ? androidSpringAt(spring.mock.calls[0][1], ms)
+          : androidTimingAt(timing.mock.calls[0][1], ms);
+
+      const vsyncs = Array.from({ length: 24 }, (_, frame) => (frame * 1000) / 120);
+      const shown = vsyncs.map((ms) => positionAt(ms));
+      expect(new Set(shown).size).toBe(vsyncs.length);
+
+      const drift = vsyncs.map((ms, frame) =>
+        Math.abs(shown[frame] - samplePanelPosition(slide, ms)),
+      );
+      expect(Math.max(...drift)).toBeLessThan(0.015);
+      expect(positionAt(PANEL_SLIDE_DURATION_MS)).toBe(-1);
+    } finally {
+      vi.restoreAllMocks();
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it("keeps one stable native animated graph across dock/overlay toggles and width changes", async () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
