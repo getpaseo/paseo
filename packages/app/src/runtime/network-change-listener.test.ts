@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeviceEventEmitter } from "react-native";
-import { subscribeToNetworkRecovery as subscribeDefault } from "./network-change-listener.ts";
 import { subscribeToNetworkRecovery as subscribeWeb } from "./network-change-listener.web";
 import { subscribeToNetworkRecovery as subscribeGpui } from "./network-change-listener.gpui";
 
@@ -11,7 +10,10 @@ afterEach(() => {
 });
 
 describe("subscribeToNetworkRecovery", () => {
-  it("is a clean no-op on mobile default while active", () => {
+  it("is a clean no-op on mobile default while active", async () => {
+    const { subscribeToNetworkRecovery: subscribeDefault } = await vi.importActual<
+      typeof import("./network-change-listener")
+    >("./network-change-listener.ts");
     vi.useFakeTimers();
     const onRecovery = vi.fn();
     const unsubscribe = subscribeDefault(onRecovery);

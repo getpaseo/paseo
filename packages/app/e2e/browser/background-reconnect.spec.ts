@@ -82,7 +82,7 @@ test("a focused tab reconnects immediately on browser online after reconnect bac
 }) => {
   let blockSockets = false;
   const failedAttemptTimes: number[] = [];
-  let activeSocket: { close: (opts?: { code?: number; reason?: string }) => void } | null = null;
+  const activeSockets = new Set<{ close: (opts?: { code?: number; reason?: string }) => void }>();
   let resolveNextSocket: (() => void) | null = null;
 
   await page.routeWebSocket(
@@ -94,9 +94,9 @@ test("a focused tab reconnects immediately on browser online after reconnect bac
         return;
       }
       const server = ws.connectToServer();
-      activeSocket = ws;
+      activeSockets.add(ws);
       ws.onClose(() => {
-        if (activeSocket === ws) activeSocket = null;
+        activeSockets.delete(ws);
       });
       resolveNextSocket?.();
       resolveNextSocket = null;
@@ -126,7 +126,9 @@ test("a focused tab reconnects immediately on browser online after reconnect bac
   // Drop the live socket while taking the browser offline until reconnect backs off.
   blockSockets = true;
   await context.setOffline(true);
-  activeSocket?.close({ code: 1006, reason: "network dropped" });
+  for (const socket of activeSockets) {
+    socket.close({ code: 1006, reason: "network dropped" });
+  }
 
   await expect.poll(() => failedAttemptTimes.length, { timeout: 25_000 }).toBeGreaterThanOrEqual(3);
   const attemptsBeforeOnline = failedAttemptTimes.length;
