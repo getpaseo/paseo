@@ -5399,6 +5399,7 @@ export const WorkspaceGitHubRuntimePayloadSchema = z
         state: z.string(),
         baseRefName: z.string(),
         headRefName: z.string(),
+        headSha: z.string().optional(),
         isMerged: z.boolean(),
         isDraft: z.boolean().optional(),
         mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]).catch("UNKNOWN").optional(),
