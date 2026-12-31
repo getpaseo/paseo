@@ -94,7 +94,7 @@ import { renderStreamRow, type RenderStreamItem } from "./stream-row";
 import { type NearBottom, useIsNearBottom, useNearBottom } from "./near-bottom";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
 import { useChatOutline } from "@/agent-stream/chat-outline/use-chat-outline";
-import { CHAT_COLUMN_RAIL_DATASET, useChatOutlineRail } from "@/chat-rail";
+import { useChatColumnRailPadding, useChatOutlineRail } from "@/chat-rail";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import {
@@ -437,13 +437,14 @@ function ScrollToBottomButton({
 }) {
   const { t } = useTranslation();
   const isNearBottom = useIsNearBottom(nearBottom);
+  const railPadding = useChatColumnRailPadding();
   const containerStyle = useMemo(
-    () => [stylesheet.scrollToBottomContainer, { bottom: bottomOffset }],
-    [bottomOffset],
+    () => [stylesheet.scrollToBottomContainer, { bottom: bottomOffset }, railPadding],
+    [bottomOffset, railPadding],
   );
   if (isNearBottom && !isTimelineDetached) return null;
   return (
-    <View style={containerStyle} dataSet={CHAT_COLUMN_RAIL_DATASET} pointerEvents="box-none">
+    <View style={containerStyle} pointerEvents="box-none">
       <Animated.View entering={scrollIndicatorFadeIn} exiting={scrollIndicatorFadeOut}>
         <Pressable
           style={stylesheet.scrollToBottomButton}
@@ -1423,7 +1424,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                         : stylesheet.listContentContainerWide,
                       forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
                       contentMaxWidth,
-                      outlineInset,
                       bottomOverlayInset,
                     })}
                   </UserMessageExpansionContext.Provider>

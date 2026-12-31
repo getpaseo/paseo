@@ -38,7 +38,8 @@ import {
   type HistoryStartSettleScheduler,
 } from "./history-start-settle-scheduler";
 import { useChatFindSelectedMessageId } from "@/agent-stream/chat-find";
-import { CHAT_COLUMN_BASE_GUTTER, resolveChatColumnGutters } from "@/chat-rail/gutters";
+import { useChatColumnRailPadding } from "@/chat-rail";
+import { CHAT_COLUMN_BASE_GUTTER } from "@/chat-rail/gutters";
 import { useScrollToMessage } from "./use-scroll-to-message.web";
 
 interface CreateWebStreamStrategyInput {
@@ -467,7 +468,6 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     olderHistoryProgressKey,
     scrollEnabled,
     contentMaxWidth,
-    outlineInset = 0,
     bottomOverlayInset = 0,
     isMobileBreakpoint,
   } = props;
@@ -657,6 +657,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       unsubscribe?.();
     };
   }, []);
+  const railPadding = useChatColumnRailPadding();
   // The scroll viewport keeps its width when the reading column changes.
   // Track the effective column width for cached measurements and estimates.
   const contentWidth = readContentWidth();
@@ -688,7 +689,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   useLayoutEffect(() => {
     // Discard offscreen sizes measured with the previous text wrapping.
     rowVirtualizer.measure();
-  }, [contentMaxWidth, outlineInset, rowVirtualizer]);
+  }, [contentMaxWidth, railPadding, rowVirtualizer]);
   // Scroll correction belongs to the viewport's committed layout. The virtualizer
   // otherwise writes scrollTop before React applies its new row positions.
   rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
@@ -1640,11 +1641,9 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
   const contentContainerStyle = useMemo((): CSSProperties => {
     const gutter = isMobileBreakpoint ? 8 : CHAT_COLUMN_BASE_GUTTER;
-    const { paddingLeft, paddingRight } = resolveChatColumnGutters({
-      gutter,
-      outlineInset,
-      contentMaxWidth,
-    });
+    // Read the two sides only: the hook's object also carries a Unistyles marker.
+    const paddingLeft = (railPadding?.paddingLeft ?? gutter) as CSSProperties["paddingLeft"];
+    const paddingRight = (railPadding?.paddingRight ?? gutter) as CSSProperties["paddingRight"];
     return {
       display: "flex",
       flexDirection: "column",
@@ -1655,7 +1654,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       paddingRight,
       boxSizing: "border-box",
     };
-  }, [contentMaxWidth, isMobileBreakpoint, outlineInset]);
+  }, [isMobileBreakpoint, railPadding]);
   const scrollContainerStyle = useMemo((): CSSProperties => {
     const overlayScrollbarEnabled = scrollEnabled && !isMobileBreakpoint;
     return {
