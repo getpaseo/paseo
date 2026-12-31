@@ -1620,6 +1620,21 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         disclosurePendingRef.current = true;
         apply();
       },
+      collapseRow: (rowId, apply) => {
+        const container = scrollContainerRef.current;
+        const row = container?.querySelector<HTMLElement>(
+          `[data-history-row-id="${CSS.escape(rowId)}"]`,
+        );
+        const messageId = row?.dataset.messageId;
+        if (container && row && messageId && !followOutputRef.current) {
+          const line = container.getBoundingClientRect().top;
+          const { top, bottom } = row.getBoundingClientRect();
+          if (top < line && bottom > line) {
+            scrollToMessage(messageId, { region: () => ({ rowId, top: 0, height: 0 }) });
+          }
+        }
+        apply();
+      },
       scrollToMessage,
     };
     viewportRef.current = handle;

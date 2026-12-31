@@ -75,6 +75,7 @@ function chat(messages: Message[]) {
     scrollToBottom() {},
     prepareForViewportChange() {},
     holdRow() {},
+    collapseRow() {},
     scrollToMessage(messageId, options) {
       jumps.push({ messageId, region: options?.region?.() ?? null });
     },

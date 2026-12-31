@@ -331,6 +331,7 @@ function codeBlockPlace({
   };
 }
 
+const SCROLL_TO_BOTTOM_BUTTON_SIZE = 48;
 const EMPTY_PENDING_MESSAGE_SUBMISSIONS: readonly PendingMessageSubmission[] = [];
 
 function resolveBottomOverlayControlOffset(clearance: number | undefined): number {
@@ -1436,6 +1437,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
                       contentMaxWidth,
                       bottomOverlayInset,
+                      bottomControlCover: scrollToBottomOffset + SCROLL_TO_BOTTOM_BUTTON_SIZE,
                     })}
                   </UserMessageExpansionContext.Provider>
                 </ToolCallExpansionContext.Provider>
@@ -2045,8 +2047,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     alignItems: "center",
   },
   scrollToBottomButton: {
-    width: 48,
-    height: 48,
+    width: SCROLL_TO_BOTTOM_BUTTON_SIZE,
+    height: SCROLL_TO_BOTTOM_BUTTON_SIZE,
     borderRadius: 24,
     backgroundColor: theme.colors.surface2,
     alignItems: "center",

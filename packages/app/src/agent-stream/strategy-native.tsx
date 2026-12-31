@@ -77,6 +77,7 @@ import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
 import {
   createNativeMessageJump,
   readNativeReadingRowId,
+  startsInsideNativeRow,
   type NativeTimelineGeometry,
 } from "./native-timeline-position";
 import { useStreamTopClearance, useStreamTopOverlayInset } from "./top-overlay";
@@ -257,6 +258,7 @@ function NativeStreamViewport(
     listStyle,
     baseListContentContainerStyle,
     bottomOverlayInset = 0,
+    bottomControlCover = 0,
     strategy,
     afterPaint,
     resolveEndPinMode,
@@ -437,6 +439,7 @@ function NativeStreamViewport(
       topPadding: topOverlayInset,
       topClearance,
       bottomOverlayInset,
+      bottomControlCover,
     }),
   );
   const [messageJump] = useState(() =>
@@ -676,6 +679,23 @@ function NativeStreamViewport(
     // A gesture still ending would report the end afterwards and follow the output again.
     if (isUserScrollActiveRef.current) finishUserScroll(false);
   });
+  const collapseRow = useStableEvent((rowId: string, apply: () => void) => {
+    const list = listRef.current;
+    const row = rows.find((candidate) => candidate.id === rowId);
+    // A list following the end stays there on its own.
+    if (
+      list &&
+      row &&
+      bottomAnchorController.mode !== "sticky-bottom" &&
+      startsInsideNativeRow({ list, rows, geometry: getPositionGeometry(), rowId })
+    ) {
+      scrollToMessage(getStreamItemMessageId(row), {
+        region: () => ({ rowId, top: 0, height: 0 }),
+      });
+    }
+    apply();
+    rowLayoutSyncRegistry.get(rowId)?.();
+  });
   // Every row of the message chat find landed on stays mounted, so it can be counted and
   // highlighted wherever the list is scrolled.
   const chatFindMessageId = useChatFindSelectedMessageId();
@@ -698,6 +718,7 @@ function NativeStreamViewport(
         bottomAnchorController.prepareForStickyViewportChange();
       },
       holdRow,
+      collapseRow,
       scrollToMessage,
     };
     viewportRef.current = handle;
@@ -706,7 +727,15 @@ function NativeStreamViewport(
         viewportRef.current = null;
       }
     };
-  }, [agentId, bottomAnchorController, holdRow, messageJump, scrollToMessage, viewportRef]);
+  }, [
+    agentId,
+    bottomAnchorController,
+    collapseRow,
+    holdRow,
+    messageJump,
+    scrollToMessage,
+    viewportRef,
+  ]);
 
   // The scroll-to-bottom button shows whenever following would not resume on its own. A detached
   // list resumes only from the end, so the button shows anywhere short of it. While following, the

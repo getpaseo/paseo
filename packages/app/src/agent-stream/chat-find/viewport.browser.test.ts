@@ -31,6 +31,9 @@ function viewport(root: HTMLElement, capture: Capture) {
   const handle: StreamViewportHandle = {
     scrollToBottom() {},
     prepareForViewportChange() {},
+    collapseRow(_rowId, apply) {
+      apply();
+    },
     holdRow(_rowId, apply) {
       apply();
     },

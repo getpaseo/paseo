@@ -471,6 +471,39 @@ test("shows a match below a long prompt's preview and collapses it again when Fi
   }
 });
 
+test("stays with a huge prompt when Find lets go of it from deep inside", async ({ page }) => {
+  const match = "prompt-middle-needle";
+  const lines = Array.from({ length: 1300 }, (_, index) => `Prompt line ${index}.`);
+  lines[650] = match;
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "chat-find-huge-prompt-",
+    title: "Chat Find huge prompt",
+    initialPrompt: lines.join("\n"),
+    featureValues: {
+      // Tall enough that the chat still scrolls past where the prompt was held open.
+      mockAssistantResponse: Array.from({ length: 30 }, (_, index) => `Reply ${index}.`).join(
+        "\n\n",
+      ),
+    },
+  });
+  try {
+    await agent.client.waitForFinish(agent.agentId, 15_000);
+    for (const followUp of ["Second turn", "Third turn"]) {
+      await agent.client.sendAgentMessage(agent.agentId, followUp);
+      await agent.client.waitForFinish(agent.agentId, 15_000);
+    }
+    await openAgentRoute(page, agent);
+    await searchChat(page, match);
+    await expectChatFindHighlight(page, match);
+    await expectChatFindHighlightUncovered(page);
+    await closeChatFind(page);
+    const collapsed = page.getByRole("button", { name: "Show more", exact: true });
+    await expect(collapsed).toBeInViewport();
+  } finally {
+    await agent.cleanup();
+  }
+});
+
 async function withFindComposer(page: Page, run: () => Promise<void>) {
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "chat-find-composer-",

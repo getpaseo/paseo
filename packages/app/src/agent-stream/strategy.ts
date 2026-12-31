@@ -70,6 +70,11 @@ export interface StreamViewportHandle {
    * sits on in place. Following output stops; it resumes if the change leaves the list at its end.
    */
   holdRow: (rowId: string, apply: () => void, triggerEdge: DisclosureTriggerEdge) => void;
+  /**
+   * Run a change that shrinks a row without the reader asking. A reader whose viewport starts
+   * inside the row is left at the row's start, not past the end of what remains of it.
+   */
+  collapseRow: (rowId: string, apply: () => void) => void;
   scrollToMessage: (messageId: string, options?: ScrollToMessageOptions) => void;
 }
 
@@ -124,6 +129,8 @@ export interface StreamRenderInput {
   contentMaxWidth: number | undefined;
   /** Room kept under the last content so bottom overlays do not cover it. */
   bottomOverlayInset?: number;
+  /** How far up from the bottom of the viewport floating controls can hide content. */
+  bottomControlCover?: number;
 }
 
 export interface ResolveStreamRenderStrategyInput {

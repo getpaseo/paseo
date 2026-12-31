@@ -31,6 +31,7 @@ function createTimeline(initialRows: StreamItem[], geometry: Partial<NativeTimel
     topPadding: 0,
     topClearance: 0,
     bottomOverlayInset: 0,
+    bottomControlCover: 0,
     ...geometry,
   };
   let data = initialRows;
@@ -206,6 +207,19 @@ describe("native message jump", () => {
     timeline.runToRest();
 
     expect(timeline.scroll()).toBe(1_000);
+  });
+
+  it("moves a region out from under the controls floating over the bottom", () => {
+    const timeline = createTimeline(rows(20), { bottomControlCover: 100 });
+    timeline.scrollTo(1_000);
+    // In view, 30 px above the bottom edge: under the scroll-to-bottom button.
+    const below = VIEWPORT - 30 - 20;
+    const top = below - timeline.screenTop("m10");
+
+    timeline.jump.start("m10", { region: () => ({ rowId: "m10", top, height: 20 }) });
+    timeline.runToRest();
+
+    expect(timeline.screenTop("m10") + top + 20).toBe(VIEWPORT - 100 - 24);
   });
 
   it("brings the row into view until the region can be measured", () => {
