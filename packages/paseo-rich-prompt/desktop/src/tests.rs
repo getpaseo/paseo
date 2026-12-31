@@ -1315,3 +1315,45 @@ fn auto_grow_trailing_inset_fullscreen_rendered_lines_and_readonly(cx: &mut Test
     h.undo();
     assert_eq!(h.text(), "Fresh");
 }
+
+#[gpui::test]
+fn sync_ime_state_during_render_never_swallows_change_text_or_selection(cx: &mut TestAppContext) {
+    let mut h = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: "hi".into(),
+            ..Default::default()
+        },
+    );
+    h.focus();
+    h.set_selection_utf16(2, 2);
+    h.clear_events();
+
+    // Mutate the textarea and run `sync_ime_state` (just as `render()` does when racing ahead
+    // of the deferred `InputEvent::Change` notification), then let parked effects deliver.
+    let surface = h.surface.clone();
+    h.visual.update(|window, cx| {
+        surface.update(cx, |s, cx| {
+            s.textarea().update(cx, |state, cx| {
+                state.replace_text_in_range(None, "!", window, cx);
+            });
+            s.sync_ime_state(window, cx);
+        });
+    });
+    h.visual.run_until_parked();
+
+    let events = h.take_events();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, EditorOutput::ChangeText { text } if text == "hi!")),
+        "expected ChangeText(\"hi!\") even after sync_ime_state ran first, got: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            EditorOutput::SelectionChange { start: 3, end: 3 }
+        )),
+        "expected SelectionChange(3, 3) even after sync_ime_state ran first, got: {events:?}"
+    );
+}

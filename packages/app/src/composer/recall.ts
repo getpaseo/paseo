@@ -5,6 +5,27 @@ interface RecalledMessage {
   text: string;
 }
 
+export type RecallArrow = "ArrowUp" | "ArrowDown";
+export type RecallArrowsKey = "none" | "up" | "down" | "both";
+
+const NO_ARROWS: readonly RecallArrow[] = [];
+const ARROW_UP_ONLY: readonly RecallArrow[] = ["ArrowUp"];
+const ARROW_DOWN_ONLY: readonly RecallArrow[] = ["ArrowDown"];
+const BOTH_ARROWS: readonly RecallArrow[] = ["ArrowUp", "ArrowDown"];
+
+export function recallArrowsFromKey(key: RecallArrowsKey): readonly RecallArrow[] {
+  switch (key) {
+    case "up":
+      return ARROW_UP_ONLY;
+    case "down":
+      return ARROW_DOWN_ONLY;
+    case "both":
+      return BOTH_ARROWS;
+    default:
+      return NO_ARROWS;
+  }
+}
+
 /**
  * Walks the messages already sent to an agent from an empty composer, like a
  * shell's Up/Down history. A message stays recalled only while the composer
@@ -16,6 +37,29 @@ export class ComposerRecall {
   /** True while the composer shows a recalled message the user has not edited. */
   isShowing(text: string): boolean {
     return this.recalled !== null && this.recalled.text === text;
+  }
+
+  /**
+   * Compact mask of arrow keys that walk prompt history from `snapshot` instead of moving the
+   * caret. Mirrors `handleKeyPress` so callers can reserve those keys synchronously.
+   */
+  reservedArrowsKey(snapshot: ComposerKeyPressEvent["input"]): RecallArrowsKey {
+    const { text, selection } = snapshot;
+    if (selection.start !== selection.end) return "none";
+    if (!this.isShowing(text)) {
+      return text.length === 0 ? "up" : "none";
+    }
+    const onFirstLine = isCaretOnFirstLine(text, selection.start);
+    const onLastLine = isCaretOnLastLine(text, selection.start);
+    if (onFirstLine && onLastLine) return "both";
+    if (onFirstLine) return "up";
+    if (onLastLine) return "down";
+    return "none";
+  }
+
+  /** Arrow keys that walk prompt history from `snapshot` instead of moving the caret. */
+  reservedArrows(snapshot: ComposerKeyPressEvent["input"]): readonly RecallArrow[] {
+    return recallArrowsFromKey(this.reservedArrowsKey(snapshot));
   }
 
   /**

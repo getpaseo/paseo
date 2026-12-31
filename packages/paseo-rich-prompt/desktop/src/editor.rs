@@ -549,7 +549,7 @@ impl PromptEditorSurface {
 
         self.doc_revision = self.doc_revision.wrapping_add(1);
         self.pending_paste = None;
-        self.capture_stable_snapshot(cx);
+        self.record_emitted_baseline(cx);
         self.sync_wrap_rows(cx);
         cx.notify();
     }
@@ -578,7 +578,7 @@ impl PromptEditorSurface {
             .update(cx, |state, cx| state.set_tokens(content, cx));
         self.suppress_events = false;
 
-        self.capture_stable_snapshot(cx);
+        self.record_emitted_baseline(cx);
         self.sync_wrap_rows(cx);
         cx.notify();
     }
@@ -599,7 +599,7 @@ impl PromptEditorSurface {
         self.suppress_events = false;
 
         if !self.was_composing {
-            self.capture_stable_snapshot(cx);
+            self.record_emitted_baseline(cx);
         }
         cx.notify();
     }
@@ -628,7 +628,7 @@ impl PromptEditorSurface {
         self.pending_paste = None;
         self.was_composing = false;
         self.pre_composition_snapshot = None;
-        self.capture_stable_snapshot(cx);
+        self.record_emitted_baseline(cx);
         self.sync_wrap_rows(cx);
 
         if should_refocus && self.config.editable {
@@ -821,6 +821,11 @@ impl PromptEditorSurface {
             }
         });
         self.suppress_events = false;
+        self.last_emitted_text = pre.text.clone();
+        self.last_emitted_selection = (
+            byte_to_utf16(&pre.text, pre.selection.start) as i32,
+            byte_to_utf16(&pre.text, pre.selection.end) as i32,
+        );
         self.last_stable_snapshot = Some(pre);
         self.sync_wrap_rows(cx);
         cx.notify();
@@ -831,7 +836,23 @@ impl PromptEditorSurface {
             .update(cx, |state, cx| state.marked_text_range(window, cx).is_some())
     }
 
+    /// Captures the pre-composition IME snapshot without advancing `last_emitted_*`, so a
+    /// `render()` running before `InputEvent::Change` never swallows `ChangeText`.
     fn capture_stable_snapshot(&mut self, cx: &App) {
+        let state = self.textarea.read(cx);
+        let text = state.value().to_string();
+        let selection = state.selected_range();
+        let tokens = resolved_tokens_from_spans(state.tokens());
+        self.last_stable_snapshot = Some(PreCompositionSnapshot {
+            text,
+            tokens,
+            selection,
+        });
+    }
+
+    /// Updates both the IME snapshot and the emitted-event baseline after a silent programmatic
+    /// mutation (`replace_text`, `set_tokens`, `set_selection_utf16`, `reset`).
+    fn record_emitted_baseline(&mut self, cx: &App) {
         let state = self.textarea.read(cx);
         let text = state.value().to_string();
         let selection = state.selected_range();

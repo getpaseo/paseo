@@ -70,6 +70,8 @@ interface AgentAutocompleteResult {
   isVisible: boolean;
   options: AutocompleteOption[];
   selectedIndex: number;
+  /** True when pressing Escape while open is handled by autocomplete (start slash commands). */
+  reservesEscape: boolean;
   /** Shown in place of options; set exactly when `options` is empty. */
   status: AutocompleteStatus | null;
   onSelectOption: (option: AutocompleteOption, input?: AgentAutocompleteInputSnapshot) => void;
@@ -718,22 +720,21 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     [completion, mode, onSelectOption],
   );
 
+  const reservesEscape = completion?.kind === "slash" && completion.position === "start";
   const { selectedIndex, onKeyPress } = useAutocomplete({
     isVisible,
     options,
     query: completion?.query ?? "",
     scope: targetKey,
     onSelectOption: selectOptionFromKeyPress,
-    onEscape:
-      completion?.kind === "slash" && completion.position === "start"
-        ? () => setUserInput("")
-        : undefined,
+    onEscape: reservesEscape ? () => setUserInput("") : undefined,
   });
 
   return {
     isVisible,
     options,
     selectedIndex,
+    reservesEscape,
     status,
     onSelectOption,
     onKeyPress,

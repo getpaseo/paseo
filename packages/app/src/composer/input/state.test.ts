@@ -5,6 +5,7 @@ import {
   type MessageInputEnterContext,
   type MessageInputKeyboardActionKind,
   resolveActiveSendBehavior,
+  resolveComposerReservedKeys,
   resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
@@ -747,5 +748,62 @@ describe("resolveShouldSubmitOnEnter", () => {
         isElectron: false,
       }),
     ).toBe(false);
+  });
+});
+
+describe("resolveComposerReservedKeys", () => {
+  it("adds Mod+Enter whenever submitOnEnter is enabled and preserves caller keys", () => {
+    expect(
+      resolveComposerReservedKeys({
+        callerReservedKeys: ["ArrowUp"],
+        submitOnEnter: true,
+        sendShortcut: "enter",
+        isAgentRunning: false,
+        onQueue: undefined,
+      }),
+    ).toEqual(["ArrowUp", "Mod+Enter"]);
+
+    expect(
+      resolveComposerReservedKeys({
+        callerReservedKeys: ["ArrowUp", "ArrowDown", "Tab", "Enter", "Escape"],
+        submitOnEnter: true,
+        sendShortcut: "mod-enter",
+        isAgentRunning: true,
+        onQueue: () => undefined,
+      }),
+    ).toEqual(["ArrowUp", "ArrowDown", "Tab", "Enter", "Escape", "Mod+Enter"]);
+  });
+
+  it("omits Mod+Enter when submitOnEnter is disabled and avoids duplicating an existing entry", () => {
+    const base = ["ArrowUp", "Mod+Enter"] as const;
+    expect(
+      resolveComposerReservedKeys({
+        callerReservedKeys: base,
+        submitOnEnter: true,
+        sendShortcut: "enter",
+        isAgentRunning: true,
+        onQueue: () => undefined,
+      }),
+    ).toBe(base);
+
+    expect(
+      resolveComposerReservedKeys({
+        callerReservedKeys: ["ArrowUp"],
+        submitOnEnter: false,
+        sendShortcut: "enter",
+        isAgentRunning: true,
+        onQueue: () => undefined,
+      }),
+    ).toEqual(["ArrowUp"]);
+
+    expect(
+      resolveComposerReservedKeys({
+        callerReservedKeys: undefined,
+        submitOnEnter: false,
+        sendShortcut: "mod-enter",
+        isAgentRunning: false,
+        onQueue: undefined,
+      }),
+    ).toEqual([]);
   });
 });
