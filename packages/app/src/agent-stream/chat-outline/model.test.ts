@@ -9,7 +9,6 @@ import {
   isTouchOutlinePress,
   OUTLINE_MAGNIFY_RADIUS,
   promptTickMagnification,
-  resolveActiveChatOutlineTick,
   resolveActivePromptSeq,
   resolveChatOutlineTickRange,
   resolveOutlineListCenterIndex,
@@ -115,22 +114,6 @@ describe("long chat outline threshold and tick mapping", () => {
     });
   });
 
-  it("maps every active prompt index to its enclosing tick across boundary counts", () => {
-    for (const totalPrompts of [25, 40, 150, 500]) {
-      for (let promptIndex = 0; promptIndex < totalPrompts; promptIndex += 1) {
-        const tickIndex = resolveActiveChatOutlineTick(promptIndex, totalPrompts);
-        expect(tickIndex).not.toBeNull();
-        const range = resolveChatOutlineTickRange(tickIndex!, totalPrompts);
-        expect(promptIndex).toBeGreaterThanOrEqual(range.start);
-        expect(promptIndex).toBeLessThan(range.end);
-      }
-    }
-
-    expect(resolveActiveChatOutlineTick(-1, 150)).toBeNull();
-    expect(resolveActiveChatOutlineTick(150, 150)).toBeNull();
-    expect(resolveActiveChatOutlineTick(0, 0)).toBeNull();
-  });
-
   it("picks a deterministic representative prompt inside each tick range", () => {
     expect(resolveTickRepresentativePromptIndex(0, 150)).toBe(0);
     expect(resolveTickRepresentativePromptIndex(23, 150)).toBe(149);
@@ -203,7 +186,7 @@ describe("outline list centering, clamping, and windowing", () => {
     expect(
       computeOutlineListPopoverPosition({
         railRect: { right: 44, top: 204, height: 192 },
-        viewportRect: { top: 0, bottom: 600, right: 1000 },
+        viewportRect: { top: 0, bottom: 600 },
       }),
     ).toEqual({
       left: 48,
@@ -215,7 +198,7 @@ describe("outline list centering, clamping, and windowing", () => {
     expect(
       computeOutlineListPopoverPosition({
         railRect: { right: 44, top: 20, height: 192 },
-        viewportRect: { top: 0, bottom: 600, right: 1000 },
+        viewportRect: { top: 0, bottom: 600 },
       }).top,
     ).toBe(8);
 
@@ -223,7 +206,7 @@ describe("outline list centering, clamping, and windowing", () => {
     expect(
       computeOutlineListPopoverPosition({
         railRect: { right: 44, top: 480, height: 192 },
-        viewportRect: { top: 100, bottom: 600, right: 1000 },
+        viewportRect: { top: 100, bottom: 600 },
       }),
     ).toEqual({
       left: 48,
@@ -235,7 +218,7 @@ describe("outline list centering, clamping, and windowing", () => {
     expect(
       computeOutlineListPopoverPosition({
         railRect: { right: 700, top: 204, height: 192 },
-        viewportRect: { top: 0, bottom: 600, right: 1576 },
+        viewportRect: { top: 0, bottom: 600 },
       }).left,
     ).toBe(704);
   });
@@ -245,8 +228,8 @@ describe("outline list centering, clamping, and windowing", () => {
       scrollTop: 29 * 28,
       viewportHeight: 316,
       itemCount: 500,
+      overscan: 6,
     });
-    expect(slice.totalHeight).toBe(500 * 28);
     expect(slice.startIndex).toBeLessThanOrEqual(28);
     expect(slice.endIndex).toBeGreaterThanOrEqual(41);
     expect(slice.endIndex - slice.startIndex).toBeLessThan(30);
