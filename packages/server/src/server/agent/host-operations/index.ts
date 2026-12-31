@@ -1,3 +1,5 @@
+import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "@getpaseo/protocol/agent-title-limits";
+import { truncateInitialAgentTitle } from "../create-agent-title.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -278,7 +280,7 @@ export function createToolHosts(
 const remoteCreate = z
   .object({
     provider: z.string().min(1),
-    title: z.string().trim().min(1).max(60),
+    title: z.string().trim().min(1).max(MAX_EXPLICIT_AGENT_TITLE_CHARS),
     initialPrompt: z.string().min(1),
     workspaceId: z.string().min(1),
     labels: z.record(z.string(), z.string()).optional(),
@@ -491,7 +493,7 @@ export function createHostResolver(input: {
                 provider,
                 model,
                 cwd: workspace.workspaceDirectory,
-                title: parsed.title,
+                title: truncateInitialAgentTitle(parsed.title),
                 modeId,
                 thinkingOptionId: parsed.settings?.thinkingOptionId,
                 featureValues: parsed.settings?.features,

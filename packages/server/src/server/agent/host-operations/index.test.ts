@@ -307,6 +307,17 @@ test("a visible caller still creates agents on a host without background agents"
   expect(request).not.toHaveProperty("background");
 });
 
+test("remote creation truncates long titles without splitting a surrogate pair", async () => {
+  const { client, socket } = await olderHost();
+  const prefix = "界".repeat(59);
+  const creating = resolverFor(client, visibleCodexCaller).use("srv_older", (host) =>
+    host.createAgent({ ...createArgs, title: prefix + "😀" }, {} as never),
+  );
+  creating.catch(() => {});
+
+  expect(await socket.createRequest()).toMatchObject({ config: { title: prefix } });
+});
+
 test("a background caller's remote child asks the host to update instead of turning visible", async () => {
   const { client, socket } = await olderHost();
 

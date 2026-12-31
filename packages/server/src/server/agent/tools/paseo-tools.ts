@@ -1,3 +1,5 @@
+import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "@getpaseo/protocol/agent-title-limits";
+import { truncateInitialAgentTitle } from "../create-agent-title.js";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
@@ -1434,7 +1436,7 @@ function createToolCatalog(
       .string()
       .trim()
       .min(1, "Title is required")
-      .max(60, "Title must be 60 characters or fewer")
+      .max(MAX_EXPLICIT_AGENT_TITLE_CHARS)
       .describe("Short descriptive title (<= 60 chars) summarizing the agent's focus."),
     provider: ProviderModelInputSchema.describe(
       "Provider and model in the <provider>/<model> format.",
@@ -2155,7 +2157,7 @@ function createToolCatalog(
         {
           kind: "mcp",
           provider: parsedArgs.provider,
-          title: parsedArgs.title,
+          title: truncateInitialAgentTitle(parsedArgs.title),
           initialPrompt: parsedArgs.initialPrompt,
           config: createConfig,
           cwd: resolvedArgs.cwd,

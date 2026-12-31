@@ -1848,6 +1848,7 @@ describe("create_agent MCP tool", () => {
         description: expect.stringContaining("<provider>/<model>"),
         inputSchema: {
           properties: {
+            title: { maxLength: 200 },
             provider: { description: expect.stringContaining("<provider>/<model>") },
           },
           required: expect.arrayContaining(["provider"]),
@@ -1878,7 +1879,7 @@ describe("create_agent MCP tool", () => {
     }
   });
 
-  it("requires a concise title no longer than 60 characters", async () => {
+  it("requires a nonblank title of at most 200 characters", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const server = await createAgentMcpServer({
       agentManager,
@@ -1890,33 +1891,17 @@ describe("create_agent MCP tool", () => {
     const tool = registeredTool(server, "create_agent");
     expect(tool).toBeDefined();
 
-    const missingTitle = await tool.inputSchema.safeParseAsync({
+    const input = {
       ...detachedDirectoryWorkspace(existingCwd),
       settings: { modeId: "default" },
       provider: "codex/gpt-5.4",
       initialPrompt: "test",
-    });
-    expect(missingTitle.success).toBe(false);
-    expect(missingTitle.error.issues[0].path).toEqual(["title"]);
-
-    const tooLong = await tool.inputSchema.safeParseAsync({
-      ...detachedDirectoryWorkspace(existingCwd),
-      settings: { modeId: "default" },
-      provider: "codex/gpt-5.4",
-      title: "x".repeat(61),
-      initialPrompt: "test",
-    });
-    expect(tooLong.success).toBe(false);
-    expect(tooLong.error.issues[0].path).toEqual(["title"]);
-
-    const ok = await tool.inputSchema.safeParseAsync({
-      ...detachedDirectoryWorkspace(existingCwd),
-      settings: { modeId: "default" },
-      provider: "codex/gpt-5.4",
-      title: "Short title",
-      initialPrompt: "test",
-    });
-    expect(ok.success).toBe(true);
+    };
+    for (const title of [undefined, "", "   ", "x".repeat(201)]) {
+      const result = await tool.inputSchema.safeParseAsync({ ...input, title });
+      expect(result.success).toBe(false);
+      expect(result.error.issues[0].path).toEqual(["title"]);
+    }
   });
 
   it("requires initialPrompt", async () => {
@@ -1964,8 +1949,8 @@ describe("create_agent MCP tool", () => {
       logger,
     });
 
-    await registeredTool(server, "create_agent").handler({
-      title: "Top-level agent",
+    await invokeToolWithParsedInput(registeredTool(server, "create_agent"), {
+      title: "x".repeat(200),
       provider: "codex/gpt-5.4",
       initialPrompt: "Do work",
     });
@@ -1976,7 +1961,7 @@ describe("create_agent MCP tool", () => {
       { callerWorkspaceId: undefined },
     );
     expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
-      expect.objectContaining({ cwd: existingCwd }),
+      expect.objectContaining({ cwd: existingCwd, title: "x".repeat(60) }),
       undefined,
       expect.objectContaining({ workspaceId: "workspace-created", background: false }),
     );
