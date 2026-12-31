@@ -558,6 +558,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/runtime/network-change-listener.ts"),
     web: path.join(APP_DIR, "src/runtime/network-change-listener.web.ts"),
   },
+  {
+    label: "lucide catalog",
+    origin: path.join(APP_DIR, "src/plugins/lucide-catalog/index.ts"),
+    specifier: "./catalog",
+    gpui: path.join(APP_DIR, "src/plugins/lucide-catalog/catalog.gpui.ts"),
+    native: path.join(APP_DIR, "src/plugins/lucide-catalog/catalog.ts"),
+    web: path.join(APP_DIR, "src/plugins/lucide-catalog/catalog.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
@@ -896,6 +904,10 @@ describe("GPUI Metro platform rule", () => {
         sources: path.join(APP_DIR, "../paseo-code-editor/src"),
         files: ["index.ts", "CodeEditorViewNativeComponent.ts"],
       },
+      {
+        sources: path.join(GPUI_DIR, "lucide-icon/src"),
+        files: ["index.ts", "create-icon.ts", "PaseoLucideIconViewNativeComponent.ts"],
+      },
     ];
 
     for (const pkg of packages) {
@@ -969,6 +981,91 @@ describe("GPUI Metro platform rule", () => {
         "./ExpoLinking",
       ),
     ).toBe(path.join(GPUI_DIR, "adapters/expo-linking.js"));
+  });
+
+  test("GPUI redirects lucide-react-native createLucideIcon and avoids bundling 1,858 catalog icons", () => {
+    const resolve = createDesktopResolver();
+    const expectedAdapter = path.join(GPUI_DIR, "adapters/lucide-create-icon.js");
+
+    expect(
+      resolve(
+        path.join(APP_DIR, "node_modules/lucide-react-native/dist/esm/icons/circle-alert.mjs"),
+        "../createLucideIcon.mjs",
+      ),
+    ).toBe(expectedAdapter);
+    expect(
+      resolve(
+        path.join(APP_DIR, "node_modules/lucide-react-native/dist/cjs/icons/circle-alert.js"),
+        "../createLucideIcon.js",
+      ),
+    ).toBe(expectedAdapter);
+    expect(
+      resolve(
+        path.join(APP_DIR, "node_modules/lucide-react-native/dist/esm/lucide-react-native.mjs"),
+        "./createLucideIcon.mjs",
+      ),
+    ).toBe(expectedAdapter);
+
+    // LucideProvider in _layout.tsx and useLucideContext in PaseoLucideIconView must share one module.
+    const config = require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig;
+    const resolver = require(require.resolve("metro-resolver", { paths: [GPUI_DIR, APP_DIR] })) as {
+      resolve: (...args: unknown[]) => unknown;
+    };
+    const resolveWithExports = (origin: string, specifier: string) => {
+      const readPkg = (pkgJsonPath: string) => {
+        try {
+          return JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+        } catch {
+          return null;
+        }
+      };
+      const ctx = {
+        ...createResolutionContext(origin, config.resolver.sourceExts, true, resolver),
+        unstable_enablePackageExports: true,
+        getPackage: readPkg,
+        getPackageForModule: (modulePath: string) => {
+          let dir = path.dirname(modulePath);
+          while (true) {
+            const candidate = path.join(dir, "package.json");
+            const packageJson = readPkg(candidate);
+            if (packageJson) {
+              return {
+                rootPath: dir,
+                packageJson,
+                packageRelativePath: path.relative(dir, modulePath),
+              };
+            }
+            const parent = path.dirname(dir);
+            if (parent === dir) return null;
+            dir = parent;
+          }
+        },
+      };
+      return config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
+    };
+    const layoutContext = resolveWithExports(
+      path.join(APP_DIR, "src/app/_layout.tsx"),
+      "lucide-react-native/context",
+    );
+    const nativeIconContext = resolveWithExports(
+      path.join(GPUI_DIR, "lucide-icon/src/index.ts"),
+      "lucide-react-native/context",
+    );
+    expect(nativeIconContext).toBe(layoutContext);
+    expect(layoutContext).toMatch(
+      /lucide-react-native[/\\]dist[/\\](?:esm|cjs)[/\\]context\.m?js$/,
+    );
+
+    // Walking the GPUI plugin lucide-catalog graph resolves catalog.gpui.ts and never pulls icon modules.
+    const catalogGraph = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/plugins/lucide-catalog/index.ts"),
+    );
+    expect(
+      catalogGraph.visited.has(path.join(APP_DIR, "src/plugins/lucide-catalog/catalog.gpui.ts")),
+    ).toBe(true);
+    expect(
+      [...catalogGraph.specifiers].filter((spec) => spec.startsWith("lucide-react-native/icons/")),
+    ).toEqual([]);
   });
 
   test("editor capabilities enable editing and Vim on GPUI and web/Electron, and disable them on mobile", async () => {

@@ -1,7 +1,16 @@
 // Regenerate from the repo root after upgrading lucide-react-native:
 //   npm run generate:lucide-icon-names --workspace=@getpaseo/app
-import { writeFileSync } from "node:fs";
-import { lucideBaseNames, readLucideBarrel, renderLucideCatalog } from "./lucide-icon-names.mjs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  encodeLucideIconTable,
+  lucideBaseNames,
+  readLucideBarrel,
+  readLucideIcons,
+  renderGpuiLucideCatalog,
+  renderLucideCatalog,
+} from "./lucide-icon-names.mjs";
 
 const { version, barrel } = readLucideBarrel();
 const names = lucideBaseNames(barrel);
@@ -16,4 +25,19 @@ export const LUCIDE_BASE_NAMES =
 );
 const catalogTarget = new URL("../src/plugins/lucide-catalog/catalog.ts", import.meta.url);
 writeFileSync(catalogTarget, renderLucideCatalog(version, barrel));
-console.log(`Wrote ${names.length} Lucide icons for lucide-react-native ${version}`);
+
+const gpuiCatalogTarget = new URL("../src/plugins/lucide-catalog/catalog.gpui.ts", import.meta.url);
+writeFileSync(gpuiCatalogTarget, renderGpuiLucideCatalog(version, barrel));
+
+const { icons } = readLucideIcons();
+const rustTableTarget = new URL(
+  "../gpui/lucide-icon/desktop/data/lucide-icons.zlib",
+  import.meta.url,
+);
+mkdirSync(dirname(fileURLToPath(rustTableTarget)), { recursive: true });
+const compressed = encodeLucideIconTable(icons);
+writeFileSync(rustTableTarget, compressed);
+
+console.log(
+  `Wrote ${names.length} Lucide names, GPUI catalog, and ${icons.length} compressed Rust icons (${compressed.length} bytes) for lucide-react-native ${version}`,
+);

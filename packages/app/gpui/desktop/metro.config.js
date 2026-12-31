@@ -42,12 +42,22 @@ const adapters = {
   "expo-file-system/legacy": "file-system.js",
   "react-native-keyboard-controller": "keyboard.jsx",
   "@react-native-masked-view/masked-view": "masked-view.jsx",
+  "@paseo/gpui-lucide-icon": "lucide-create-icon.js",
   crypto: "node-crypto.js",
   "node:crypto": "node-crypto.js",
   "expo-sqlite": "sqlite.js",
   "expo-crypto": "crypto.js",
   "react-native-unistyles": "unistyles.js",
 };
+const LUCIDE_CREATE_ICON_RELATIVE = /^\.\.?\/createLucideIcon(?:\.m?js)?$/;
+const LUCIDE_CREATE_ICON_EXPLICIT =
+  /^lucide-react-native\/dist\/(?:esm|cjs)\/createLucideIcon(?:\.m?js)?$/;
+
+function isLucideCreateIconRequest(originModulePath, name) {
+  if (LUCIDE_CREATE_ICON_EXPLICIT.test(name)) return true;
+  return originModulePath.includes("lucide-react-native") && LUCIDE_CREATE_ICON_RELATIVE.test(name);
+}
+
 config.resolver.resolveRequest = (context, name, platform) => {
   if (adapters[name]) name = path.resolve(projectRoot, "adapters", adapters[name]);
   if (
@@ -57,6 +67,9 @@ config.resolver.resolveRequest = (context, name, platform) => {
     name = path.resolve(projectRoot, "adapters/expo-install.js");
   if (name === "./ExpoLinking" && context.originModulePath.includes("expo-linking"))
     name = path.resolve(projectRoot, "adapters/expo-linking.js");
+  if (isLucideCreateIconRequest(context.originModulePath, name)) {
+    name = path.resolve(projectRoot, "adapters/lucide-create-icon.js");
+  }
   // Linux has no Expo mobile push-token or camera provider; reuse the app's
   // existing unavailable-capability implementations.
   if (name === "expo-notifications")

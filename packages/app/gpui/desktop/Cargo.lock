@@ -7000,6 +7000,7 @@ dependencies = [
  "rn-gpui-enriched-markdown",
  "rn-gpui-fs",
  "rn-gpui-ghostty-terminal",
+ "rn-gpui-lucide-icon",
  "rn-gpui-notifications",
  "rn-gpui-rich-prompt",
  "rn-gpui-screens",
@@ -7075,6 +7076,17 @@ dependencies = [
  "rn-gpui-module",
  "rn-gpui-module-build",
  "serde_json",
+]
+
+[[package]]
+name = "rn-gpui-lucide-icon"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "gpui",
+ "react-native-gpui",
+ "rn-gpui-module",
+ "rn-gpui-module-build",
 ]
 
 [[package]]

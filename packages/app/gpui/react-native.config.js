@@ -26,6 +26,9 @@ module.exports = {
     "@paseo/gpui-masked-view": {
       root: path.resolve(__dirname, "masked-view"),
     },
+    "@paseo/gpui-lucide-icon": {
+      root: path.resolve(__dirname, "lucide-icon"),
+    },
     "react-native-enriched-markdown": {
       root: path.resolve(__dirname, "../../react-native-enriched-markdown"),
     },
