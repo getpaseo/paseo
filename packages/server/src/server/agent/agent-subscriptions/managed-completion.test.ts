@@ -399,9 +399,11 @@ test("reciprocal suppression waits behind publication, not dispatch, and withdra
     agent: h.agent("A"),
     event: { type: "turn_completed", provider: "omp", turnId: "a1" },
   });
+  h.start("A", "a2");
   h.finish("A", "a2");
   h.handlers.get("A")!({ kind: "waits_changed", agent: h.agent("A") });
   await flush();
+  expect(h.subscriptions.awaitedCount("parent")).toBe(0);
   expect(h.notices).toEqual([id]);
   expect(h.messages.pendingMessageIds("parent")).not.toContain(id);
 });

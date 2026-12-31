@@ -79,6 +79,7 @@ class ControllableSession implements AgentSession {
   readonly turns: TurnRecord[] = [];
   readonly steers: string[] = [];
   pendingWakeup = false;
+  startError?: Error;
   canSteer: boolean;
   readonly provider: string;
   readonly config: AgentSessionConfig;
@@ -118,6 +119,7 @@ class ControllableSession implements AgentSession {
   }
 
   async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
+    if (this.startError) throw this.startError;
     const turnId = `turn-${++this.turnSeq}`;
     this.activeTurnId = turnId;
     const text = typeof prompt === "string" ? prompt : JSON.stringify(prompt);
@@ -528,7 +530,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     };
   }
 
-  test("a retired autonomous terminal replay cannot rewind settlement beyond the ordinary 50-turn filter", async () => {
+  test("retired autonomous starts and terminals cannot rewind settlement beyond the ordinary 50-turn filter", async () => {
     const home = await mkdtemp(join(tmpdir(), "subs-autonomous-replay-"));
     homes.push(home);
     const daemon = await openIntegratedDaemon(home, { manualTimers: true });
@@ -550,35 +552,13 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
         off();
         expect((await delivery.withdraw(parent.id, id)).status).toBe("withdrawn");
       }
-      // Fence the replay on A's own session event queue before letting B settle.
-      const processed = gate();
-      const unsubscribe = manager.subscribe(
-        (event) => {
-          if (
-            event.type === "agent_stream" &&
-            event.event.type === "timeline" &&
-            event.event.item.type === "tool_call" &&
-            event.event.item.callId === "fence"
-          ) {
-            processed.enter();
-          }
-        },
-        { agentId: a.id, replayState: false },
-      );
+      // A terminal alone, a replay of the oldest turn, then a replay of the current cursor.
       a.session.push({ type: "turn_completed", provider: "codex", turnId: "auto-1" });
-      a.session.push({
-        type: "timeline",
-        provider: "codex",
-        item: {
-          type: "tool_call",
-          callId: "fence",
-          name: "Bash",
-          status: "completed",
-          error: null,
-        },
-      });
-      await processed.entered;
-      unsubscribe();
+      for (const turnId of ["auto-1", "auto-52"]) {
+        a.session.push({ type: "turn_started", provider: "codex", turnId });
+        a.session.push({ type: "turn_completed", provider: "codex", turnId });
+      }
+      await manager.flush();
       b.session.startAutonomousTurn("finished");
       const b1 = `${b.edge.id}:idle:auto-1`;
       await until(() => notices.includes(b1));
@@ -586,6 +566,8 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       expect((await delivery.list(parent.id)).items.map(({ id }) => id)).toEqual([b1]);
       expect(manager.getAgent(a.id)?.lastSettledTurnId).toBe("auto-52");
       expect((await store.get(parent.id, a.id, null))?.lastNotifiedTurnId).toBe("auto-52");
+      expect(manager.hasInFlightRun(a.id)).toBe(false);
+      expect(daemon.subscriptions.awaitedCount(parent.id)).toBe(0);
 
       // A genuinely new terminal is valid even if the provider omitted turn_started.
       a.session.push({ type: "turn_completed", provider: "codex", turnId: "unpaired" });
@@ -596,6 +578,102 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       expect((await store.get(parent.id, a.id, null))?.lastNotifiedTurnId).toBe("unpaired");
       await daemon.subscriptions.unsubscribe(a.input);
       expect(manager.getAgent(a.id)?.finalizedForegroundTurnIds.size).toBe(50);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("replaying the last withdrawn turn cannot strand a managed handoff", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-replay-cursor-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { manualTimers: true });
+    try {
+      const { delivery, manager, subscriptions } = daemon;
+      const parent = await daemon.createAgent("Parent");
+      const child = await daemon.managedChild(parent.id, "Child");
+      const turnId = child.session.startAutonomousTurn("done");
+      const id = `${child.edge.id}:idle:${turnId}`;
+      await until(() => delivery.pendingMessageIds(parent.id).includes(id));
+      expect((await delivery.withdraw(parent.id, id)).status).toBe("withdrawn");
+      child.session.push({ type: "turn_started", provider: "codex", turnId });
+      await manager.flush();
+      expect(manager.hasInFlightRun(child.id)).toBe(false);
+      child.session.push({ type: "turn_completed", provider: "codex", turnId });
+      await manager.flush();
+      expect(subscriptions.awaitedCount(parent.id)).toBe(0);
+      expect((await delivery.list(parent.id)).items).toEqual([]);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test.each(["unpaired", "waiting on background work"] as const)(
+    "a named failure retains its historical reference when %s",
+    async (scenario) => {
+      const home = await mkdtemp(join(tmpdir(), "subs-failed-reference-"));
+      homes.push(home);
+      const daemon = await openIntegratedDaemon(home, { manualTimers: true });
+      try {
+        const { delivery, manager } = daemon;
+        const parent = await daemon.createAgent("Parent");
+        const child = await daemon.managedChild(parent.id, "Child");
+        const turnId = "failed-turn";
+        const provider = child.session.provider;
+        if (scenario === "waiting on background work") {
+          child.session.push({ type: "turn_started", provider, turnId });
+          child.session.push({
+            type: "background_work",
+            provider,
+            items: [{ id: "build", kind: "shell", description: "build" }],
+          });
+        }
+        child.session.push({
+          type: "timeline",
+          provider,
+          turnId,
+          item: { type: "assistant_message", text: "partial" },
+        });
+        child.session.push({ type: "turn_failed", provider, turnId, error: "failed" });
+        if (scenario === "waiting on background work") {
+          child.session.push({ type: "usage_updated", provider, usage: { inputTokens: 3 } });
+          await manager.flush();
+          expect(delivery.pendingMessageIds(parent.id)).toEqual([]);
+          child.session.push({ type: "background_work", provider, items: [] });
+        }
+        await until(() => delivery.hasPending(parent.id));
+        expect(await manager.getLastAssistantMessage(child.id, turnId)).toBe("partial");
+        const { items } = await delivery.list(parent.id);
+        expect(items.map(({ id }) => id)).toEqual([`${child.edge.id}:errored:${turnId}`]);
+        expect(items[0]!.text).toContain(`paseo logs ${child.id} --turn-id ${turnId} --json`);
+      } finally {
+        await daemon.close();
+      }
+    },
+  );
+
+  test("a rejected start freezes its error before an immediate successful retry", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-refused-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { manualTimers: true });
+    try {
+      const { delivery, manager, store, subscriptions } = daemon;
+      const parent = await daemon.createAgent("Parent");
+      const child = await daemon.managedChild(parent.id, "Child");
+      child.session.startError = new Error("refused");
+      await expect(manager.runAgent(child.id, "first")).rejects.toThrow("refused");
+      const token = manager.getAgent(child.id)!.lastSettledTurnId;
+      child.session.startError = undefined;
+      child.session.onTurnStart = () => "done";
+      await manager.runAgent(child.id, "retry");
+      const success = `${child.edge.id}:idle:turn-1`;
+      await until(() => delivery.pendingMessageIds(parent.id).includes(success));
+      const { items } = await delivery.list(parent.id);
+      expect(items.map(({ id }) => id)).toEqual([`${child.edge.id}:errored:${token}`, success]);
+      expect(items[0]!.text).toContain("Turn reference unavailable.");
+      expect(items[0]!.text).not.toContain("--turn-id");
+      expect(items[1]!.text).toContain("--turn-id turn-1 --json");
+      expect((await store.get(parent.id, child.id, null))?.lastNotifiedTurnId).toBe("turn-1");
+      expect(subscriptions.awaitedCount(parent.id)).toBe(0);
     } finally {
       await daemon.close();
     }

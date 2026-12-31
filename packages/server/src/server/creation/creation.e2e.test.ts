@@ -468,13 +468,17 @@ test("managed creation waits for observation and fails before readiness or a pro
 
 test("a refused managed prompt retains one child, proof and working watch on keyed replay", async () => {
   const prompts: AgentPromptInput[] = [];
-  const notice = deferred<AgentPromptInput>();
+  const notices: AgentPromptInput[] = [];
+  const failed = deferred<AgentPromptInput>();
+  const finished = deferred<AgentPromptInput>();
   const daemon = await createCreationDaemon({
     agentClients: createTestAgentClients({
       onStartTurn(prompt, config) {
         if (config.internal) return;
         if (config.provider === "claude") {
-          if (String(prompt).includes("finished.")) notice.resolve(prompt);
+          notices.push(prompt);
+          if (String(prompt).includes("errored.")) failed.resolve(prompt);
+          if (String(prompt).includes("finished.")) finished.resolve(prompt);
           return;
         }
         prompts.push(prompt);
@@ -506,6 +510,9 @@ test("a refused managed prompt retains one child, proof and working watch on key
     ]);
     const proof = snapshots.at(-1)!.parentSubscriptionId;
     expect(proof).toEqual(expect.any(String));
+    expect(await failed.promise).toContain(`Agent ${child.id} errored.`);
+    expect(notices[0]).toContain("Turn reference unavailable.");
+    expect(notices[0]).not.toContain("--turn-id");
     expect((await client.createAgent(request)).id).toBe(child.id);
     expect(snapshots.at(-1)).toMatchObject({ phase: "completed", parentSubscriptionId: proof });
     await expect(client.createAgent({ ...request, notifyParent: false })).rejects.toThrow(
@@ -514,7 +521,8 @@ test("a refused managed prompt retains one child, proof and working watch on key
     expect(prompts).toHaveLength(1);
     expect(db.prepare("SELECT id FROM agent_subscriptions").all()).toEqual([{ id: proof }]);
     await client.sendMessage(child.id, "Try again");
-    expect(await notice.promise).toContain(`paseo logs ${child.id} --turn-id fake-turn-1 --json`);
+    expect(await finished.promise).toContain(`paseo logs ${child.id} --turn-id fake-turn-1 --json`);
+    expect(notices).toHaveLength(2);
   } finally {
     db.close();
     await client.close();

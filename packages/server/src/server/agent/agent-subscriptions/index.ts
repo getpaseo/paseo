@@ -2,6 +2,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import type { Logger } from "pino";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
+import type { ManagedTurnObserver } from "../agent-manager.js";
 
 type AgentStatus = AgentSnapshotPayload["status"];
 import type {
@@ -187,8 +188,7 @@ export interface AgentSubscriptions {
   awaitedCount(agentId: string): number;
   /** Number of distinct local active subscribed targets awaited by `agentId` (excludes remote hops). */
   localAwaitedCount(agentId: string): number;
-  /** The manager's existing replay filter, retained only for a managed watch's lifetime. */
-  managedFinalizedTurnIds(targetAgentId: string): Set<string> | undefined;
+  managedTurnObserver(targetAgentId: string): ManagedTurnObserver | undefined;
   /** Subscriber agent IDs currently awaiting at least one active target (`awaitedCount > 0`). */
   listAwaitedAgentIds(): string[];
   /** Called with `subscriberAgentId` whenever its `awaitedCount` changes. */
@@ -222,7 +222,7 @@ interface Watch {
   latestTurnId: string | undefined;
   pendingCommandId?: string;
   managed?: ReturnType<typeof createObservationBuffer>;
-  finalizedTurnIds?: Set<string>;
+  turns?: ManagedTurnObserver;
   wakeForOrder?: () => void;
   pendingPermissionOrdinal?: number;
   capacityWait?: AbortController;
@@ -647,7 +647,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
   function managedBuffer(watch: Watch) {
     const { subscriberAgentId, targetAgentId } = watch.record;
     let candidate: Omit<FrozenCompletion, "kind" | "ordinal"> | undefined;
-    let activeTurnId: string | undefined;
+
+    function alreadyCaptured(token: string): boolean {
+      return token === watch.latestTurnId || token === watch.record.lastNotifiedTurnId;
+    }
 
     function observeOutcome(
       event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
@@ -656,21 +659,20 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       if (event.fromInitial && watch.awaitingInitialRun) return;
       const settled = event.final?.lastSettledTurnId;
       const token = event.turnId ?? settled;
-      if (!token || (settled && token !== settled)) return;
-      if (token === watch.latestTurnId || token === watch.record.lastNotifiedTurnId) return;
+      if (!token || (settled && token !== settled) || alreadyCaptured(token)) return;
       watch.awaitingInitialRun = false;
       candidate = {
         token,
-        turnId: turnId ?? (activeTurnId === token ? activeTurnId : undefined),
+        turnId: turnId ?? (watch.turns?.settledTurnId === token ? token : undefined),
         reason: event.reason ?? (event.status === "error" ? "errored" : "finished"),
       };
-      activeTurnId = undefined;
     }
 
     function observeActivity(snapshot: AgentSnapshotPayload | null, turnId?: string) {
+      // A duplicate terminal will be ignored, so its start must not reserve a handoff.
+      if (turnId && alreadyCaptured(turnId)) return;
       if (!snapshot || snapshot.activeTurn) candidate = undefined;
       if (!snapshot) {
-        activeTurnId = turnId;
         // The manager emits idle state before the terminal frame. Keep ancestors waiting
         // across that gap, but not across work triggered only by the subscriber.
         watch.pendingHandoff = deps.hasLocalRootWork(targetAgentId, new Set([subscriberAgentId]));
@@ -760,10 +762,13 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     };
     if (record.managedCompletion) {
       watch.managed = managedBuffer(watch);
-      watch.finalizedTurnIds = deps.retainManagedFinalizedTurns?.(
+      const finalizedTurnIds = deps.retainManagedFinalizedTurns?.(
         record.targetAgentId,
         watch.controller.signal,
       );
+      if (finalizedTurnIds) {
+        watch.turns = { finalizedTurnIds, recheck: watch.managed.recheck };
+      }
     }
     watches.set(key, watch);
     refreshAwaitedCounts([record.subscriberAgentId]);
@@ -1598,11 +1603,9 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
 
     awaitedCount,
     localAwaitedCount,
-    managedFinalizedTurnIds(targetAgentId) {
+    managedTurnObserver(targetAgentId) {
       for (const watch of watches.values()) {
-        if (watch.finalizedTurnIds && watch.record.targetAgentId === targetAgentId) {
-          return watch.finalizedTurnIds;
-        }
+        if (watch.turns && watch.record.targetAgentId === targetAgentId) return watch.turns;
       }
     },
     listAwaitedAgentIds,

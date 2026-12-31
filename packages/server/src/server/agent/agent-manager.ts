@@ -696,11 +696,19 @@ export interface AgentAttentionEvent {
 
 export type AgentAttentionCallback = (event: AgentAttentionEvent) => void;
 
+/** Lives with the managed watch, including across runtime eviction. */
+export interface ManagedTurnObserver {
+  finalizedTurnIds: Set<string>;
+  /** Only a real turn ID, never the fallback settlement token. */
+  settledTurnId?: string;
+  recheck(): void;
+}
+
 /** Which agents each agent awaits updates from. Agent subscriptions own the answer. */
 export interface AwaitedAgents {
   awaitedCount(agentId: string): number;
   localAwaitedCount?(agentId: string): number;
-  managedFinalizedTurnIds?(targetAgentId: string): Set<string> | undefined;
+  managedTurnObserver?(targetAgentId: string): ManagedTurnObserver | undefined;
   listAwaitedAgentIds(): string[];
   onAwaitedChange(listener: (agentId: string) => void): () => void;
   beginAgentArchive?(agentId: string): () => void;
@@ -6163,11 +6171,17 @@ export class AgentManager {
         const wakeFollowUp = this.finalizeForegroundTurn(agent, { type: "turn_failed" });
         if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
       } finally {
-        // A steer waiting on this start is released only once the run is cleared.
-        this.runs.settleForegroundRun(agentId, pendingRun.token);
+        this.settleRejectedStart(agentId, pendingRun);
       }
       throw error;
     }
+  }
+
+  private settleRejectedStart(agentId: string, pendingRun: PendingForegroundRun): void {
+    // Clearing the run releases any waiting steer. The rejection frames ran under
+    // that lock, so recheck synchronously before the next prompt can supersede them.
+    this.runs.settleForegroundRun(agentId, pendingRun.token);
+    this.awaitedAgents?.managedTurnObserver?.(agentId)?.recheck();
   }
 
   /** False while a prompt would first have to load the agent's stored history. */
@@ -6506,18 +6520,26 @@ export class AgentManager {
     return promptReady;
   }
 
-  private recordSettlement(agent: ActiveManagedAgent, turnId: string, foreground: boolean): void {
-    const managed = this.awaitedAgents?.managedFinalizedTurnIds?.(agent.id);
+  private recordSettlement(
+    agent: ActiveManagedAgent,
+    turnId: string | undefined,
+    foreground: boolean,
+  ): string {
+    const token = turnId ?? randomUUID();
+    const managed = this.awaitedAgents?.managedTurnObserver?.(agent.id);
     if (managed) {
+      // Error state can reach the watch before the terminal frame, even without a start.
+      managed.settledTurnId = turnId;
       // Retire autonomous IDs on advancement, not arrival: an unpaired terminal can
       // still refine the current result. Foreground IDs are final immediately.
       const previous = agent.lastSettledTurnId;
-      if (previous && previous !== turnId) managed.add(previous);
-      if (foreground) managed.add(turnId);
+      if (previous && previous !== token) managed.finalizedTurnIds.add(previous);
+      if (foreground) managed.finalizedTurnIds.add(token);
     } else if (foreground) {
-      this.runs.rememberFinalizedTurn(agent, turnId);
+      this.runs.rememberFinalizedTurn(agent, token);
     }
-    agent.lastSettledTurnId = turnId;
+    agent.lastSettledTurnId = token;
+    return token;
   }
 
   /** Returns true when a ready queued follow-up should be woken after `turn_completed` broadcasts. */
@@ -8360,7 +8382,8 @@ export class AgentManager {
       permissionCallers: new Map<string, DaemonCaller>(),
       foregroundTurnWaiters: new Set<ForegroundTurnWaiter>(),
       finalizedForegroundTurnIds:
-        this.awaitedAgents?.managedFinalizedTurnIds?.(resolvedAgentId) ?? new Set<string>(),
+        this.awaitedAgents?.managedTurnObserver?.(resolvedAgentId)?.finalizedTurnIds ??
+        new Set<string>(),
       unsubscribeSession: null,
       persistence: normalizePersistenceForConfig(
         options.persistence ?? session.describePersistence(),
@@ -8877,6 +8900,15 @@ export class AgentManager {
     const eventTurnId = identified.turnId;
     const isForegroundEvent = agent.activeForegroundTurnId === eventTurnId;
     this.traceHandleStreamEventStart(agent, event, eventTurnId, isForegroundEvent);
+    // Reopening a retired run would make the terminal replay look current.
+    if (
+      event.type === "turn_started" &&
+      eventTurnId &&
+      (eventTurnId === agent.lastSettledTurnId || this.runs.hasFinalizedTurn(agent, eventTurnId)) &&
+      this.awaitedAgents?.managedTurnObserver?.(agent.id)
+    ) {
+      return false;
+    }
     if (
       eventTurnId &&
       isTurnTerminalEvent(event) &&
@@ -9018,10 +9050,9 @@ export class AgentManager {
 
     if (options?.fromHistory) return false;
     const settledTurnId =
-      terminalDisposition !== "stale" ? (eventTurnId ?? randomUUID()) : undefined;
-    if (settledTurnId) {
-      this.recordSettlement(agent, settledTurnId, isForegroundEvent);
-    }
+      terminalDisposition !== "stale"
+        ? this.recordSettlement(agent, eventTurnId, isForegroundEvent)
+        : undefined;
     this.runs.settleTerminalRun(agent.id, eventTurnId, settledTurnId);
     const outcome = { type: event.type, turnId: eventTurnId };
     if (isForegroundEvent) {
