@@ -3954,8 +3954,8 @@ client.addAssistantSelectionAction?.({
 `onSelect` 接收 Agent 的 Command Center 回调上下文以及 `selection`。`selection.text` 是渲染后的文本，
 不是 Markdown，也不包含消息源文本中的偏移量。`selection.messageId` 标识该 Assistant 消息。
 
-除非插件只支持带有此方法的 App 版本，否则请保留可选调用（`?.`）。`requirements.paseo` 针对 daemon
-检查，因此较旧的 App 仍可能加载你的插件。调用不存在的方法会在初始化时抛出错误，并移除该插件的全部客户端贡献。
+Assistant 选区操作推出之前的应用没有 `addAssistantSelectionAction`。请把 [`requirements.app`](#requirements)
+设为包含它的版本，或保留可选调用（`?.`）。调用不存在的方法会在初始化时抛出错误，并移除该插件的全部客户端贡献。
 
 两个操作不能使用相同的标题。按稳定的目录顺序排在前面的插件保留该标题。
 

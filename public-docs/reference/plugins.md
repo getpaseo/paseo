@@ -4720,9 +4720,9 @@ client.addAssistantSelectionAction?.({
 the rendered text, not Markdown, and has no offsets into the message source. `selection.messageId`
 identifies the assistant message.
 
-Keep the optional call (`?.`) unless your plugin only supports app versions with this method.
-`requirements.paseo` is checked against the daemon, so an older app can load your plugin. Calling a
-missing method throws during setup and removes all of the plugin's client contributions.
+Apps released before assistant selection actions have no `addAssistantSelectionAction`. Set
+[`requirements.app`](#requirements) to a release that has it, or keep the optional call (`?.`).
+Calling a missing method throws during setup and removes all of the plugin's client contributions.
 
 Two actions cannot share a title. The first plugin in stable catalog order keeps it.
 
