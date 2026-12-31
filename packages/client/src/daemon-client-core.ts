@@ -198,6 +198,7 @@ import type {
   SendAgentMessageRequest,
   PaseoConfigRaw,
   PaseoConfigRevision,
+  WorkspaceChangeRequest,
   WorkspaceCreateRequest,
   WorkspaceRecoveryState,
   ArchivedWorkspacePayload,
@@ -3422,6 +3423,22 @@ export class DaemonClientCore {
     if (!response.success) {
       throw new Error(response.error ?? "Failed to mark workspace unread");
     }
+  }
+
+  async refreshWorkspaceChangeRequest(
+    workspaceId: string,
+    requestId?: string,
+    timeout?: number,
+  ): Promise<WorkspaceChangeRequest> {
+    const response =
+      await this.sendNamespacedCorrelatedSessionRequest<"workspace.change_request.refresh.response">(
+        {
+          requestId,
+          timeout,
+          message: { type: "workspace.change_request.refresh.request", workspaceId },
+        },
+      );
+    return response.changeRequest;
   }
 
   sendHeartbeat(params: {

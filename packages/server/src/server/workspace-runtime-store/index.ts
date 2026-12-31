@@ -27,11 +27,17 @@ export interface WorkspaceRuntimeStore {
  * prematurely clear staleness.
  */
 export function connectWorkspaceGitToRuntimeStore(
-  workspaceGitService: Pick<WorkspaceGitService, "onSnapshotUpdated" | "onSnapshotInvalidated">,
+  workspaceGitService: Pick<
+    WorkspaceGitService,
+    "onSnapshotUpdated" | "onSnapshotRechecked" | "onSnapshotInvalidated"
+  >,
   store: WorkspaceRuntimeStore,
 ): WorkspaceGitSubscription {
   const updatedSub = workspaceGitService.onSnapshotUpdated((snapshot, meta) => {
     store.set(snapshot, { clearStale: meta.refreshed });
+  });
+  const recheckedSub = workspaceGitService.onSnapshotRechecked((snapshot) => {
+    store.set(snapshot, { clearStale: false });
   });
   const invalidatedSub = workspaceGitService.onSnapshotInvalidated((cwd) => {
     store.markStale(cwd);
@@ -39,6 +45,7 @@ export function connectWorkspaceGitToRuntimeStore(
   return {
     unsubscribe() {
       updatedSub.unsubscribe();
+      recheckedSub.unsubscribe();
       invalidatedSub.unsubscribe();
     },
   };

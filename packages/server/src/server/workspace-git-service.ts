@@ -125,6 +125,8 @@ import {
   RemoteFetchSchedule,
   type RemoteFetchPlan,
 } from "./workspace-git-fetch-plan.js";
+import { WorkspaceForgeRefresher } from "./workspace-forge-refresh.js";
+import { snapshotHasForgeLookup } from "./workspace-forge-lookup.js";
 import { deriveProjectSlug } from "./workspace-git-metadata.js";
 import {
   type FileChange,
@@ -286,6 +288,8 @@ export interface WorkspaceGitRuntimeSnapshot {
      * correctly. The wire projection prefers this over the bare name heuristic.
      */
     forge?: string;
+    /** Set when no forge claims the remote's host, so nothing was looked up or signed in to. */
+    unrecognizedHost?: string;
     pullRequest: {
       number?: number;
       repoOwner?: string;
@@ -306,6 +310,13 @@ export interface WorkspaceGitRuntimeSnapshot {
       forgeSpecific?: ForgeSpecificStatusFacts;
     } | null;
     error: { message: string } | null;
+    /** When the forge last answered for this branch. Absent until it has. */
+    checkedAt?: string;
+    /**
+     * The latest background poll failed; `pullRequest` is what the forge said before. Kept apart
+     * from `error`, which reports the lookup that produced this state and makes it count as unloaded.
+     */
+    pollError?: { message: string };
   };
   /** Absent when the remote resolves to no forge. */
   forgeWeb?: ForgeWeb;
@@ -317,16 +328,6 @@ export type WorkspaceGitLocalSnapshot = Pick<
   WorkspaceGitRuntimeSnapshot,
   "cwd" | "git" | "forgeWeb" | "fetchState"
 >;
-
-export function snapshotHasForgeLookup(snapshot: WorkspaceGitRuntimeSnapshot): boolean {
-  const isGitRepo = snapshot.git.isGit;
-  const hasBranch = Boolean(snapshot.git.currentBranch);
-  const remoteUrl = snapshot.git.remoteUrl;
-  if (!isGitRepo || !hasBranch || !remoteUrl) {
-    return false;
-  }
-  return Boolean(parseGitRemoteLocation(remoteUrl)?.host);
-}
 
 /**
  * Returns true when `snapshot` carries an authoritative Forge result without a transient lookup
@@ -360,6 +361,10 @@ export interface WorkspaceGitService {
 
   /** Publishes computed snapshot changes independently of workspace UI subscriptions. */
   onSnapshotUpdated(listener: WorkspaceGitSnapshotUpdatedListener): WorkspaceGitSubscription;
+  /** Publishes a snapshot whose only news is that the forge confirmed it again. */
+  onSnapshotRechecked(
+    listener: (snapshot: WorkspaceGitRuntimeSnapshot) => void,
+  ): WorkspaceGitSubscription;
   /** Publishes cwd invalidations when unwatched state may have changed externally. */
   onSnapshotInvalidated(listener: (cwd: string) => void): WorkspaceGitSubscription;
   getCheckout(
@@ -376,6 +381,11 @@ export interface WorkspaceGitService {
     cwd: string,
     options: WorkspaceGitSnapshotOptions,
   ): Promise<WorkspaceGitRuntimeSnapshot>;
+  /**
+   * Asks the forge about the checked-out branch for a caller that wants current facts. Callers
+   * share lookups, and a recent answer for the same commit serves them without a new one.
+   */
+  refreshForge(cwd: string): Promise<WorkspaceGitRuntimeSnapshot>;
   resolveForge(cwd: string): Promise<ForgeResolution | null>;
   getCheckoutDiff(
     cwd: string,
@@ -1133,6 +1143,23 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly fileObserver: FileObserver;
   private readonly deps: WorkspaceGitServiceDependencies;
   private readonly forgeResolver: ForgeResolver;
+  private readonly forgeRefresher = new WorkspaceForgeRefresher({
+    lookUp: (cwd) =>
+      this.getSnapshot(cwd, {
+        force: true,
+        includeForge: true,
+        afterInFlight: true,
+        reason: "refresh-forge",
+      }),
+    readLocal: (cwd) =>
+      this.getSnapshot(cwd, {
+        force: true,
+        includeForge: false,
+        afterInFlight: true,
+        reason: "refresh-forge-local",
+      }),
+    nowMs: () => this.deps.now().getTime(),
+  });
   private readonly metadataReader: GitMetadataReader;
   private readonly checkoutReadGit: RunGitCommand;
   private readonly checkoutReadBackgroundGit: RunGitCommand;
@@ -1158,6 +1185,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly pendingCoverageProbes = new Set<Promise<void>>();
   private readonly pendingForgeWebLookups = new Set<Promise<void>>();
   private readonly snapshotUpdatedListeners = new Set<WorkspaceGitSnapshotUpdatedListener>();
+  private readonly snapshotRecheckedListeners = new Set<
+    (snapshot: WorkspaceGitRuntimeSnapshot) => void
+  >();
   private readonly snapshotInvalidatedListeners = new Set<(cwd: string) => void>();
   private readonly workspaceTargets = new Map<string, WorkspaceGitTarget>();
   private readonly repoTargets = new Map<string, RepoGitTarget>();
@@ -1329,6 +1359,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
   }
 
+  onSnapshotRechecked(
+    listener: (snapshot: WorkspaceGitRuntimeSnapshot) => void,
+  ): WorkspaceGitSubscription {
+    this.assertNotDisposed();
+    this.snapshotRecheckedListeners.add(listener);
+    return {
+      unsubscribe: () => {
+        this.snapshotRecheckedListeners.delete(listener);
+      },
+    };
+  }
+
   onSnapshotInvalidated(listener: (cwd: string) => void): WorkspaceGitSubscription {
     this.assertNotDisposed();
     this.snapshotInvalidatedListeners.add(listener);
@@ -1416,6 +1458,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     options: WorkspaceGitSnapshotOptions,
   ): Promise<WorkspaceGitRuntimeSnapshot> {
     return this.readSnapshot(cwd, this.normalizeRefreshRequest(options, "getSnapshot"));
+  }
+
+  async refreshForge(cwd: string): Promise<WorkspaceGitRuntimeSnapshot> {
+    this.assertNotDisposed();
+    const folder = resolve(cwd);
+    // Git reads a missing folder as one without a repository, which would pass for a real answer.
+    if (!(await this.deps.workspaceFolderExists(folder))) {
+      throw new Error(`Workspace folder is missing: ${folder}`);
+    }
+    return this.forgeRefresher.refresh(folder);
   }
 
   private async readSnapshot(
@@ -1986,6 +2038,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.metadataReader.clear();
     this.retainedSnapshots.clear();
     this.snapshotUpdatedListeners.clear();
+    this.snapshotRecheckedListeners.clear();
     this.snapshotInvalidatedListeners.clear();
     // Unsubscribing can remove a target while its Git command still owns the cwd.
     // Stop admission first, then drain those refreshes and the parent lookups they start.
@@ -2178,7 +2231,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       latestMergeBase: null,
       factsPromise: null,
       pendingInitialFacts: null,
-      latestFingerprint: retained ? JSON.stringify(retained.snapshot) : null,
+      latestFingerprint: retained ? snapshotFingerprint(retained.snapshot) : null,
       lastShellOutAtMs: null,
       repoGitRoot: null,
       observationSetupPromise: null,
@@ -2201,7 +2254,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target.latestForge = retained.snapshot.forge;
     target.latestForgeWeb = retained.forgeWeb;
     target.latestSnapshot = retained.snapshot;
-    target.latestFingerprint = JSON.stringify(retained.snapshot);
+    target.latestFingerprint = snapshotFingerprint(retained.snapshot);
     target.retainedPullRequestLookupTarget = retained.pullRequestLookupTarget;
     if (retained.forgeLoaded && snapshotHasLoadedForge(retained.snapshot)) {
       target.latestForgeLoadedAtMs = this.deps.now().getTime();
@@ -4634,7 +4687,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           }
           this.rememberForgePrStatusSnapshot(
             target,
-            buildForgeSnapshotFromStatus(status, resolution.forge),
+            buildForgeSnapshotFromStatus(status, resolution.forge, this.deps.now()),
             resolution,
           );
         },
@@ -4650,15 +4703,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             },
             "Failed to run forge PR status self-heal refresh",
           );
-          if (this.isActiveForgeObservedWorkspaceTarget(target) && isForgeAuthError(error)) {
-            this.rememberForgePrStatusSnapshot(
-              target,
-              {
-                ...buildForgeSnapshot(forgeAuthStateFromError(error), null, null),
-                forge: resolution.forge,
-              },
-              resolution,
-            );
+          if (this.isActiveForgeObservedWorkspaceTarget(target)) {
+            this.rememberForgePollFailure(target, error, resolution);
           }
         },
       });
@@ -4750,7 +4796,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           consecutiveErrors = 0;
           this.rememberForgePrStatusSnapshot(
             target,
-            buildForgeSnapshotFromStatus(status, forge),
+            buildForgeSnapshotFromStatus(status, forge, this.deps.now()),
             resolution,
           );
         }
@@ -4767,16 +4813,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           },
           "Failed to run forge PR status self-heal refresh",
         );
-        if (
-          !closed &&
-          this.isActiveForgeObservedWorkspaceTarget(target) &&
-          isForgeAuthError(error)
-        ) {
-          this.rememberForgePrStatusSnapshot(
-            target,
-            { ...buildForgeSnapshot(forgeAuthStateFromError(error), null, null), forge },
-            resolution,
-          );
+        if (!closed && this.isActiveForgeObservedWorkspaceTarget(target)) {
+          this.rememberForgePollFailure(target, error, resolution);
         }
       } finally {
         schedule(computeGenericForgeNextInterval(latestStatus, consecutiveErrors));
@@ -5699,6 +5737,32 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.queueForgeWebReferenceLookup(target);
   }
 
+  /** An auth failure replaces the forge state; any other failure is noted beside it. */
+  private rememberForgePollFailure(
+    target: WorkspaceGitTarget,
+    error: unknown,
+    resolution: ForgeResolution,
+  ): void {
+    const { forge } = resolution;
+    if (isForgeAuthError(error)) {
+      const authState = forgeAuthStateFromError(error);
+      this.rememberForgePrStatusSnapshot(
+        target,
+        { ...buildForgeSnapshot(authState, null, null), forge },
+        resolution,
+      );
+      return;
+    }
+    target.latestForge = {
+      ...(target.latestForge ?? { ...buildForgeUnavailableSnapshot(), forge }),
+      pollError: { message: getErrorMessage(error) },
+    };
+    this.rememberSnapshot(target, this.combineSnapshot(target), {
+      forceEmit: false,
+      partial: true,
+    });
+  }
+
   private queueForgeWebReferenceLookupIfDue(
     target: WorkspaceGitTarget,
     options?: { includeForge?: boolean },
@@ -5830,33 +5894,45 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const gitAndForgeLoaded =
       target.latestGitLoadedAtMs !== null && target.latestForgeLoadedAtMs !== null;
     const refreshed = !explicitlyPartial && !invalidatedInFlight && gitAndForgeLoaded;
+    const previousCheckedAt = target.latestSnapshot?.forge.checkedAt;
     target.latestSnapshot = snapshot;
     target.retainedSnapshot = null;
     this.retainedSnapshots.delete(target.cwd);
     if (this.hasAnyWorkspaceListeners(target)) {
       this.updateForgePrStatusPollForTarget(target);
     }
-    const fingerprint = JSON.stringify(snapshot);
+    const fingerprint = snapshotFingerprint(snapshot);
     const fingerprintMatches = target.latestFingerprint === fingerprint;
     if (fingerprintMatches && !options?.forceEmit) {
+      if (previousCheckedAt !== snapshot.forge.checkedAt) {
+        this.notifySnapshotListeners(this.snapshotRecheckedListeners, snapshot);
+      }
       return;
     }
     target.latestFingerprint = invalidatedInFlight ? null : fingerprint;
-    for (const listener of this.snapshotUpdatedListeners) {
+    this.notifySnapshotListeners(this.snapshotUpdatedListeners, snapshot, { refreshed });
+    for (const listener of Array.from(target.listeners)) {
+      listener(snapshot);
+    }
+    for (const listener of Array.from(target.forgeListeners)) {
+      listener(snapshot);
+    }
+  }
+
+  private notifySnapshotListeners<Meta extends unknown[]>(
+    listeners: Iterable<(snapshot: WorkspaceGitRuntimeSnapshot, ...meta: Meta) => void>,
+    snapshot: WorkspaceGitRuntimeSnapshot,
+    ...meta: Meta
+  ): void {
+    for (const listener of listeners) {
       try {
-        listener(snapshot, { refreshed });
+        listener(snapshot, ...meta);
       } catch (error) {
         this.logger.warn(
           { err: error, cwd: snapshot.cwd },
           "Workspace git snapshot listener threw",
         );
       }
-    }
-    for (const listener of Array.from(target.listeners)) {
-      listener(snapshot);
-    }
-    for (const listener of Array.from(target.forgeListeners)) {
-      listener(snapshot);
     }
   }
 
@@ -7132,7 +7208,10 @@ async function loadForgeSnapshot(options: {
       },
       { facts: options.facts, runGitCommand: options.runGitCommand },
     );
-    return buildForgeSnapshot(result.authState, result.status, null);
+    return {
+      ...buildForgeSnapshot(result.authState, result.status, null),
+      ...(result.authState === "authenticated" ? { checkedAt: result.checkedAt } : {}),
+    };
   } catch (error) {
     // The auth probe succeeded, so a failure here is a command error, not an
     // auth problem — surface it as an error while keeping features enabled.
@@ -7232,8 +7311,7 @@ function buildForgeUnavailableSnapshot(): WorkspaceGitRuntimeSnapshot["forge"] {
  * GitLab/Gitea becomes resolvable the moment its CLI is authenticated for
  * that host — so "authenticate" is the actionable next step. The trade-off:
  * a genuinely unsupported host (e.g. Bitbucket) also reads as a login
- * problem; clients that want to distinguish can check the id against the
- * forge registry.
+ * problem there. `unrecognizedHost` keeps the two apart for the SDK.
  */
 function buildUnresolvedRemoteForgeSnapshot(
   remoteUrl: string | null,
@@ -7242,7 +7320,11 @@ function buildUnresolvedRemoteForgeSnapshot(
   if (!host) {
     return buildForgeUnavailableSnapshot();
   }
-  return { ...buildForgeSnapshot("unauthenticated", null, null), forge: host };
+  return {
+    ...buildForgeSnapshot("unauthenticated", null, null),
+    forge: host,
+    unrecognizedHost: host,
+  };
 }
 
 function toLocalWorkspaceGitSnapshot(
@@ -7259,8 +7341,19 @@ function toLocalWorkspaceGitSnapshot(
 function buildForgeSnapshotFromStatus(
   status: WorkspaceGitRuntimeSnapshot["forge"]["pullRequest"],
   forge: string,
+  checkedAt: Date,
 ): WorkspaceGitRuntimeSnapshot["forge"] {
-  return { ...buildForgeSnapshot("authenticated", status, null), forge };
+  return {
+    ...buildForgeSnapshot("authenticated", status, null),
+    forge,
+    checkedAt: checkedAt.toISOString(),
+  };
+}
+
+/** Identifies what a snapshot says. When the forge last confirmed it is not part of that. */
+function snapshotFingerprint(snapshot: WorkspaceGitRuntimeSnapshot): string {
+  const { checkedAt: _checkedAt, ...forge } = snapshot.forge;
+  return JSON.stringify({ ...snapshot, forge });
 }
 
 function buildWorkspaceForgePrStatusPollKey({

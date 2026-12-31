@@ -24,6 +24,7 @@ import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { expandUserPath, isSameOrDescendantPath } from "./path-utils.js";
 import { CursorError } from "./pagination/cursor.js";
 import { SortablePager } from "./pagination/sortable-pager.js";
+import { projectWorkspaceChangeRequest } from "./workspace-change-request/index.js";
 import type { WorkspaceGitRuntimeSnapshot } from "./workspace-git-service.js";
 import {
   type PersistedProjectRecord,
@@ -1723,6 +1724,7 @@ export function projectWorkspaceDescriptorRecord(input: {
     createdAt: workspace.createdAt,
     diffStat: snapshot?.git.diffStat ?? null,
     scripts,
+    changeRequest: projectWorkspaceChangeRequest(workspace.kind, snapshot),
     ...resolveOptionalWorkspaceDescriptorFields({ workspace, project, branch }),
   };
 

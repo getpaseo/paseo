@@ -19,6 +19,10 @@ import {
   type PaseoWorkspaceRecoveryState,
 } from "./workspace-recovery/index.js";
 import {
+  refreshWorkspaceChangeRequest,
+  type WorkspaceChangeRequest,
+} from "./workspace-change-request/index.js";
+import {
   createWorkspaceScriptsHandle,
   type PaseoWorkspaceScriptsHandle,
 } from "./workspace-scripts/index.js";
@@ -35,6 +39,11 @@ export type {
   PaseoWorkspaceArchivedListResult,
   PaseoWorkspaceRecoveryState,
 } from "./workspace-recovery/index.js";
+export type {
+  ChangeRequest,
+  ChangeRequestCheck,
+  WorkspaceChangeRequest,
+} from "./workspace-change-request/index.js";
 export type {
   PaseoWorkspaceScript,
   PaseoWorkspaceScriptsHandle,
@@ -382,7 +391,16 @@ export interface PaseoClientConfig {
   runtimeMetricsWindowMs?: number;
 }
 
-export type PaseoWorkspace = WorkspaceDescriptorPayload;
+export interface PaseoWorkspace extends WorkspaceDescriptorPayload {
+  /**
+   * The pull or merge request of the branch checked out in this workspace. Absent when the host
+   * is too old to send it.
+   */
+  changeRequest?: WorkspaceChangeRequest;
+  // COMPAT(githubRuntimeName): replaced by changeRequest in v0.23.0, remove after 2027-06-28.
+  /** @deprecated Use changeRequest. */
+  githubRuntime?: WorkspaceDescriptorPayload["githubRuntime"];
+}
 export type PaseoAgent = AgentSnapshotPayload;
 export type PaseoAgentListOptions = FetchAgentsOptions;
 export interface PaseoAgentListResult {
@@ -478,6 +496,11 @@ export interface PaseoWorkspaceHandle {
   /** Clears the attention state of the workspace's agents. */
   clearAttention(options?: PaseoRequestOptions): Promise<void>;
   markUnread(options?: PaseoRequestOptions): Promise<void>;
+  /**
+   * Asks the forge about the branch checked out in this workspace and returns the answer.
+   * Observing clients receive it too. Calls within a few seconds share one lookup.
+   */
+  refreshChangeRequest(options?: PaseoRequestOptions): Promise<WorkspaceChangeRequest>;
   /** Says whether this archived workspace can be restored. */
   inspectRecovery(options?: PaseoRequestOptions): Promise<PaseoWorkspaceRecoveryState>;
   /** Brings an archived workspace back. Waits without a deadline unless `timeoutMs` is set. */
@@ -1701,6 +1724,11 @@ function createWorkspaceHandleFactory(
         );
         const { requestId, timeout } = toRequestOptions(options);
         await daemonClient.markWorkspaceUnread(id, requestId, timeout);
+      },
+      refreshChangeRequest: async (options) => {
+        const changeRequest = await refreshWorkspaceChangeRequest(daemonClient, id, options);
+        if (current) current = { ...current, changeRequest };
+        return changeRequest;
       },
       inspectRecovery: (options) => inspectWorkspaceRecovery(daemonClient, id, options),
       restore: async (options) => {

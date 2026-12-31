@@ -983,7 +983,7 @@ describe("checkout git utilities", () => {
 
     expect(statusWithFacts).toEqual(status);
     expect(shortstatWithFacts).toEqual(shortstat);
-    expect(prStatusWithFacts).toEqual(prStatus);
+    expect(prStatusWithFacts).toEqual({ ...prStatus, checkedAt: expect.any(String) });
     expect(commands).not.toContain("rev-parse --show-toplevel");
     expect(commands).not.toContain("rev-parse --abbrev-ref HEAD");
   });
@@ -3580,6 +3580,7 @@ const x = 1;
     );
 
     expect(status).toEqual({
+      checkedAt: expect.any(String),
       githubFeaturesEnabled: true,
       authState: "authenticated",
       status: {
@@ -4393,6 +4394,7 @@ const x = 1;
 
       expect(fresh.status?.url).toContain("/pull/123");
       expect(cleared).toEqual({
+        checkedAt: expect.any(String),
         githubFeaturesEnabled: true,
         authState: "authenticated",
         status: null,
@@ -4413,6 +4415,7 @@ const x = 1;
     };
 
     await expect(getPullRequestStatus(repoDir, service)).resolves.toEqual({
+      checkedAt: expect.any(String),
       status: null,
       authState: "cli_missing",
       githubFeaturesEnabled: false,
@@ -4429,6 +4432,7 @@ const x = 1;
     };
 
     await expect(getPullRequestStatus(repoDir, service)).resolves.toEqual({
+      checkedAt: expect.any(String),
       status: null,
       authState: "unauthenticated",
       githubFeaturesEnabled: false,
