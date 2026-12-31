@@ -72,10 +72,10 @@ function isMatchText(r: number, g: number, b: number) {
   return r < 0x50 && g < 0x50 && b < 0x50;
 }
 
-type Fill = (r: number, g: number, b: number) => boolean;
+type Color = (r: number, g: number, b: number) => boolean;
 
 /** The message's pixels, with the match fill's bounds in view coordinates. */
-async function capture(id: string, isFill: Fill = isMatch) {
+async function capture(id: string, isFill: Color = isMatch) {
   const node = await driver.nodeWithId(`${id}-md`, true);
   const image: ElementCapture = await driver.captureElement(node.tag);
   await sharp(image.data, {
@@ -96,7 +96,7 @@ async function capture(id: string, isFill: Fill = isMatch) {
 }
 
 /** The capture once the match fill is inside `rect`. */
-async function painted(id: string, rect: ActiveRect, isFill: Fill = isMatch) {
+async function painted(id: string, rect: ActiveRect, isFill: Color = isMatch) {
   await expect
     .poll(async () => {
       const { bounds } = await capture(id, isFill);
@@ -110,6 +110,24 @@ async function painted(id: string, rect: ActiveRect, isFill: Fill = isMatch) {
     })
     .toBe(true);
   return capture(id, isFill);
+}
+
+/** How many of the capture's pixels inside `rect`, clear of its edges, are `isColor`. */
+function countInside(
+  { image, width }: Awaited<ReturnType<typeof capture>>,
+  rect: ActiveRect,
+  isColor: Color,
+) {
+  const scale = image.width / width;
+  return scanPixels(
+    image,
+    (r, g, b, x, y) =>
+      x >= (rect.left + 1) * scale &&
+      x < (rect.left + rect.width - 1) * scale &&
+      y >= (rect.top + 1) * scale &&
+      y < (rect.top + rect.height - 1) * scale &&
+      isColor(r, g, b),
+  ).count;
 }
 
 const native = test.skipIf(!endpoint || !findFixture);
@@ -160,18 +178,7 @@ native("has no rectangle without an active index", async () => {
 
 native.each(["comment-light", "comment-dark"])("keeps a muted comment readable: %s", async (id) => {
   const rect = await activeRect(id);
-  const { image, width } = await painted(id, rect);
-  const scale = image.width / width;
-  const text = scanPixels(
-    image,
-    (r, g, b, x, y) =>
-      x >= (rect.left + 1) * scale &&
-      x < (rect.left + rect.width - 1) * scale &&
-      y >= (rect.top + 1) * scale &&
-      y < (rect.top + rect.height - 1) * scale &&
-      isMatchText(r, g, b),
-  );
-  expect(text.count).toBeGreaterThan(20);
+  expect(countInside(await painted(id, rect), rect, isMatchText)).toBeGreaterThan(20);
 });
 
 native.each(["wide-code", "wide-table"])("scrolls sideways to the match: %s", async (id) => {
@@ -208,23 +215,20 @@ native("scrolls to where a match wrapping onto the next code line starts", async
 });
 
 native("paints the match in the colors the app chose", async () => {
-  const chosen: Fill = (r, g, b) =>
+  const chosen: Color = (r, g, b) =>
     Math.abs(r - 0x7c) < 8 && Math.abs(g - 0x3a) < 8 && Math.abs(b - 0xed) < 8;
   const rect = await activeRect("themed");
-  const { image, width } = await painted("themed", rect, chosen);
-  const scale = image.width / width;
-  const text = scanPixels(
-    image,
-    (r, g, b, x, y) =>
-      x >= (rect.left + 1) * scale &&
-      x < (rect.left + rect.width - 1) * scale &&
-      y >= (rect.top + 1) * scale &&
-      y < (rect.top + rect.height - 1) * scale &&
-      r > 0xe0 &&
-      g > 0xe0 &&
-      b > 0xe0,
-  );
-  expect(text.count).toBeGreaterThan(20);
+  const isWhite: Color = (r, g, b) => r > 0xe0 && g > 0xe0 && b > 0xe0;
+  expect(countInside(await painted("themed", rect, chosen), rect, isWhite)).toBeGreaterThan(20);
+});
+
+native("leaves the fill clear when the app chose a transparent one", async () => {
+  const rect = await activeRect("clear-fill");
+  const isRed: Color = (r, g, b) => r > 0xb0 && g < 0x60 && b < 0x60;
+  await expect
+    .poll(async () => countInside(await capture("clear-fill"), rect, isRed))
+    .toBeGreaterThan(20);
+  expect((await capture("clear-fill")).bounds).toBeNull();
 });
 
 native("answers for a message scrolled out of sight", async () => {

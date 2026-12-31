@@ -2,7 +2,7 @@ use crate::interaction::{link_hover_payload, release_scroll, HoveredLink, Intera
 use crate::layout::{
     BulletKind, ImageAtom, InteractiveLinkRect, LaidOutDocument, LaidOutItem, LinkSpan,
 };
-use crate::model::{argb_or, hs_color, FindMatchStyle};
+use crate::model::{hs_color, FindMatchStyle};
 use crate::selection::{BlockSource, Highlights};
 use gpui::{
     canvas, div, px, AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId,
@@ -19,12 +19,6 @@ use std::ops::Range;
 
 /// The highlight of a selection the app did not give a color for.
 const DEFAULT_SELECTION_COLOR: u32 = 0x663B_82F6;
-
-/// The active find match where the app did not give colors: web's warning
-/// highlight from the dark theme. A match always sets both colors, so it reads
-/// the same on a light or a dark message.
-const FIND_MATCH_BACKGROUND: u32 = 0xFFC0_9664;
-const FIND_MATCH_TEXT: u32 = 0xFF18_1B1A;
 
 /// `paragraph` with `style` applied to the text in `ranges`, which are ascending
 /// and do not overlap. Only how text is painted may change, never its metrics.
@@ -81,11 +75,9 @@ fn paint_match<'a>(
     ranges: &[Range<usize>],
     style: FindMatchStyle,
 ) -> Cow<'a, RichParagraph> {
-    let background = argb_or(style.background_color, FIND_MATCH_BACKGROUND);
-    let color = argb_or(style.color, FIND_MATCH_TEXT);
     restyled(paragraph, ranges, |run| {
-        run.background_color = background;
-        run.color = color;
+        run.background_color = style.background_color;
+        run.color = style.color;
     })
 }
 
@@ -952,8 +944,11 @@ mod find_match_tests {
     use serde_json::{json, Value};
 
     /// `say `, a chip reading `needle here`, and ` after`, with `range` found.
+    const FILL: u32 = 0xFFC0_9664;
+    const INK: u32 = 0xFF18_1B1A;
+
     fn painted(range: Range<usize>) -> (RichParagraph, RichParagraph) {
-        painted_with(range, json!({}))
+        painted_with(range, json!({ "backgroundColor": FILL, "color": INK }))
     }
 
     fn painted_with(range: Range<usize>, find_match: Value) -> (RichParagraph, RichParagraph) {
@@ -1000,13 +995,13 @@ mod find_match_tests {
         let chip = plain.runs.iter().find(|run| run.background_color != 0);
         let chip = chip.expect("a chip").background_color;
 
-        assert_eq!(text_where(&painted, FIND_MATCH_BACKGROUND), "say needle");
+        assert_eq!(text_where(&painted, FILL), "say needle");
         assert_eq!(text_where(&painted, chip), " here");
         assert!(painted
             .runs
             .iter()
-            .filter(|run| run.background_color == FIND_MATCH_BACKGROUND)
-            .all(|run| run.color == FIND_MATCH_TEXT));
+            .filter(|run| run.background_color == FILL)
+            .all(|run| run.color == INK));
     }
 
     #[test]
@@ -1023,6 +1018,16 @@ mod find_match_tests {
             .iter()
             .filter(|run| run.background_color == background)
             .all(|run| run.color == color));
+    }
+
+    #[test]
+    fn a_transparent_fill_stays_transparent() {
+        let color = 0xFFDC_2626u32;
+        let (_, painted) = painted_with(4..10, json!({ "backgroundColor": 0, "color": color }));
+
+        let found = painted.runs.iter().find(|run| run.text == "needle");
+        let found = found.expect("the match");
+        assert_eq!((found.background_color, found.color), (0, color));
     }
 
     #[test]

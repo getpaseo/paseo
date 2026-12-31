@@ -436,7 +436,8 @@ pub struct HighlightStyle {
     pub background_color: u32,
 }
 
-/// The colors of the active find match, `0` where the app did not choose one.
+/// The colors of the active find match. The JS style normalizer fills in those
+/// the app omits, so `0` here is a transparent color the app chose.
 #[derive(Clone, Copy, Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FindMatchStyle {

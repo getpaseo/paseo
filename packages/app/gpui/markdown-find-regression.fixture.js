@@ -44,6 +44,8 @@ const DARK = {
 
 const THEMED = { ...LIGHT, findMatch: { color: "#ffffff", backgroundColor: "#7c3aed" } };
 
+const CLEAR_FILL = { ...LIGHT, findMatch: { color: "#dc2626", backgroundColor: "transparent" } };
+
 const COMMENT = "```ts\n// muted needle comment\n```";
 
 const COLUMNS = Array.from({ length: 14 }, (_, index) => index);
@@ -121,6 +123,12 @@ function MarkdownFindRegression() {
       <View style={{ gap: 8 }}>
         <FindCase id="comment-light" markdown={COMMENT} query="needle comment" />
         <FindCase id="comment-dark" markdown={COMMENT} query="needle comment" dark />
+        <FindCase
+          id="clear-fill"
+          markdown="a plain needle"
+          query="needle"
+          markdownStyle={CLEAR_FILL}
+        />
         <FindCase id="wide-code" markdown={WIDE_CODE} query="needle" />
         <FindCase id="wide-table" markdown={WIDE_TABLE} query="needle" />
       </View>
