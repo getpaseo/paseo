@@ -1,8 +1,7 @@
 import type { Page } from "@playwright/test";
 
-// Poses as the desktop app running the e2e daemon as its own managed daemon, so
-// `useIsLocalDaemon` reports the host as this machine. `directory` is where the
-// desktop bridge claims dropped files live on disk.
+// Defaults to the e2e daemon as the desktop app's managed daemon.
+// `directory` is where the desktop bridge claims dropped files live on disk.
 export async function installLocalDesktopHost(
   page: Page,
   directory: string,
@@ -10,16 +9,17 @@ export async function installLocalDesktopHost(
   // `launchFolder` is the folder the desktop app was launched with.
   // `platform` decides the window controls: "darwin" puts them over the top-left corner.
   {
+    serverId = process.env.E2E_SERVER_ID,
     fileManager = null,
     launchFolder = null,
     platform = "linux",
   }: {
+    serverId?: string;
     fileManager?: string | null;
     launchFolder?: string | null;
     platform?: "linux" | "darwin";
   } = {},
 ): Promise<void> {
-  const serverId = process.env.E2E_SERVER_ID;
   if (!serverId) {
     throw new Error("E2E_SERVER_ID is not set");
   }

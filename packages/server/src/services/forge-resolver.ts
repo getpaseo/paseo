@@ -39,8 +39,11 @@ export interface ForgeResolver {
   resolve(cwd: string): Promise<ForgeResolution | null>;
   /** Resolve from a known origin remote URL using only the name heuristic + probe cache. */
   resolveFromRemoteUrl(remoteUrl: string | null): ForgeResolution | null;
-  /** Resolve from a known origin remote URL, running the per-host probe when needed. */
-  resolveFromRemoteUrlAsync(remoteUrl: string | null): Promise<ForgeResolution | null>;
+  /** Resolve from a known origin remote URL, including SSH config. Probes unknown hosts by default. */
+  resolveFromRemoteUrlAsync(
+    remoteUrl: string | null,
+    options?: { probe?: boolean },
+  ): Promise<ForgeResolution | null>;
   /** Resolve a forge directly by hostname (cloud match first, then cached async probe). */
   resolveHost(host: string): Promise<ForgeResolution | null>;
   /** Return the shared adapter instance for a known forge id without probing the network. */
@@ -248,6 +251,7 @@ export function createForgeResolver(options: CreateForgeResolverOptions = {}): F
 
   async function resolveFromRemoteUrlAsync(
     remoteUrl: string | null,
+    resolutionOptions?: { probe?: boolean },
   ): Promise<ForgeResolution | null> {
     if (!remoteUrl) {
       return null;
@@ -267,7 +271,13 @@ export function createForgeResolver(options: CreateForgeResolverOptions = {}): F
       return buildResolution(resolved.forge, resolved.host);
     }
 
-    const forge = await probeHostForge(resolved.host);
+    const forge =
+      resolutionOptions?.probe === false
+        ? readFreshProbe(resolved.host)
+        : await probeHostForge(resolved.host);
+    if (forge === undefined) {
+      return null;
+    }
     rememberAliasForge(location.host, resolved.host, forge);
     if (!forge) {
       return null;

@@ -12,7 +12,7 @@ import type {
   ForgeWeb,
   ProjectCheckoutLitePayload,
 } from "@getpaseo/protocol/messages";
-import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
+import { forgeWebHost, parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import {
   createGitMetadataReader,
   isReftableRepository,
@@ -366,7 +366,7 @@ export interface WorkspaceGitService {
     cwd: string,
     options?: WorkspaceGitCheckoutReadOptions,
   ): Promise<ProjectCheckoutLitePayload>;
-  /** Local Git state (+ sync URL-derived forgeWeb). Never invokes forge CLIs. */
+  /** Local Git state and web host metadata. Never invokes forge CLIs. */
   getGitSnapshot(
     cwd: string,
     options?: WorkspaceGitLocalSnapshotOptions,
@@ -502,11 +502,13 @@ export type WorkspaceGitLocalSnapshotOptions =
   | {
       force?: false;
       reason?: string;
+      resolveSshForgeWeb?: boolean;
     }
   | {
       force: true;
       afterInFlight?: boolean;
       reason: string;
+      resolveSshForgeWeb?: boolean;
     };
 
 export type WorkspaceGitSnapshotOptions =
@@ -1408,7 +1410,23 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         "getGitSnapshot",
       ),
     );
-    return toLocalWorkspaceGitSnapshot(snapshot);
+    const local = toLocalWorkspaceGitSnapshot(snapshot);
+    if (!options?.resolveSshForgeWeb || local.forgeWeb || !local.git.remoteUrl) {
+      return local;
+    }
+
+    const remoteUrl = local.git.remoteUrl;
+    const transport = parseGitRemoteLocation(remoteUrl)?.transport;
+    if (transport !== "ssh" && transport !== "scp") {
+      return local;
+    }
+    // An unobserved checkout may have no forge snapshot to supply its SSH alias's web host.
+    const resolution =
+      this.forgeResolver.resolveFromRemoteUrl(remoteUrl) ??
+      (await this.forgeResolver.resolveFromRemoteUrlAsync(remoteUrl, { probe: false }));
+    return resolution
+      ? { ...local, forgeWeb: { host: forgeWebHost(resolution.forge, resolution.host) } }
+      : local;
   }
 
   async getSnapshot(
