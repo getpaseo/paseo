@@ -22,6 +22,8 @@ interface Prompt {
 
 interface OwnedPrompt extends Prompt {
   usesProviderPromptText: boolean;
+  /** True when the stored provider ID is Paseo's own clientMessageId (e.g. ACP v1). */
+  matchesClientMessageId: boolean;
 }
 
 interface ProviderPrompt extends Prompt {
@@ -135,10 +137,13 @@ function ownedPrompts(promptRows: readonly PromptTimelineRow[]): {
     const prompt = toTimelinePrompt(row);
     trailingUndeliveredPrompt = prompt.submitted && !prompt.providerMessageId;
     if (!trailingUndeliveredPrompt) {
+      const id = prompt.providerMessageId ?? prompt.messageId;
       acknowledged.push({
-        id: prompt.providerMessageId ?? prompt.messageId,
+        id,
         text: row.providerPromptText ?? row.item.text,
         usesProviderPromptText: row.providerPromptText !== undefined,
+        matchesClientMessageId:
+          row.item.clientMessageId !== undefined && id === row.item.clientMessageId,
       });
     }
   }
@@ -178,10 +183,16 @@ function providerPrompts(entries: readonly TimelineEntry[]): ProviderPrompt[] {
 }
 
 function matchesOwnedPrompt(owned: OwnedPrompt, provider: ProviderPrompt): boolean {
-  return (
-    owned.id === provider.id &&
-    owned.text === (owned.usesProviderPromptText ? provider.comparisonText : provider.text)
-  );
+  const expectedText = owned.usesProviderPromptText ? provider.comparisonText : provider.text;
+  if (owned.text !== expectedText) {
+    return false;
+  }
+  if (owned.id === provider.id) {
+    return true;
+  }
+  // ACP v1 PromptRequest has no messageId, so Paseo stores its own clientMessageId while
+  // the harness assigns and replays its own message ID (#15574).
+  return owned.matchesClientMessageId && provider.id !== undefined;
 }
 
 function samePrompt(a: Prompt, b: Prompt): boolean {

@@ -1854,6 +1854,65 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     expect(backend.appends.length).toBe(appendsBefore);
   });
 
+  it("matches an ACP prompt whose stored provider id equals clientMessageId by exact text and appends later turns", async () => {
+    const { timeline } = await owned([
+      {
+        item: {
+          type: "user_message",
+          text: "First in Paseo",
+          messageId: "client-1",
+          clientMessageId: "client-1",
+        },
+        providerMessageId: "client-1",
+      },
+      reply("Done."),
+    ]);
+
+    const appended = await timeline.reconcileProviderHistory(scope, [
+      {
+        item: {
+          type: "user_message",
+          text: "First in Paseo",
+          messageId: "harness-1",
+        },
+        providerMessageId: "harness-1",
+      },
+      reply("Done."),
+      {
+        item: {
+          type: "user_message",
+          text: "Sent outside Paseo",
+          messageId: "harness-2",
+        },
+        providerMessageId: "harness-2",
+      },
+      reply("External answer."),
+    ]);
+    expect(appended).toEqual({ kind: "appended" });
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+      "First in Paseo",
+      "Done.",
+      "Sent outside Paseo",
+      "External answer.",
+    ]);
+
+    const diverged = await timeline.reconcileProviderHistory(scope, [
+      {
+        item: {
+          type: "user_message",
+          text: "Different text",
+          messageId: "harness-1",
+        },
+        providerMessageId: "harness-1",
+      },
+      reply("Done."),
+    ]);
+    expect(diverged).toEqual({
+      kind: "diverged",
+      reason: "The provider history has different prompts",
+    });
+  });
+
   it("matches a prompt Paseo submitted to the provider's stored copy of it", async () => {
     const typed = "Fix the login bug.\n\n  Keep the API as it is.";
     const { timeline } = await owned([
