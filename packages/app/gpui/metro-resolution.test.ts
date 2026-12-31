@@ -1201,6 +1201,19 @@ describe("GPUI Metro platform rule", () => {
     expect(visited.has(path.join(APP_DIR, "src/root-app.tsx"))).toBe(true);
     expect([...specifiers].filter((name) => name.startsWith("@formatjs/"))).toEqual([]);
   }, 30_000);
+
+  test("GPUI manifest uses V8 only and omits @react-native-gpui/hermes", () => {
+    const manifest = JSON.parse(readFileSync(path.join(GPUI_DIR, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const allDeps = {
+      ...manifest.dependencies,
+      ...manifest.devDependencies,
+    };
+    expect(allDeps).not.toHaveProperty("@react-native-gpui/hermes");
+    expect(allDeps).toHaveProperty("@react-native-gpui/v8");
+  });
 });
 
 describe("GPUI Metro inline requires", () => {
