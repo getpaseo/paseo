@@ -279,6 +279,56 @@ it("settles a failed catalog request instead of loading indefinitely", async () 
   expect(h.registry.getSnapshot()).toEqual([]);
 });
 
+it("saves the fetched catalog and restores it after an offline reload", async () => {
+  let saved: Catalog = [];
+  const catalogCache = {
+    load: async () => saved,
+    save: async (entries: readonly Catalog[number][]) => {
+      saved = [...entries];
+    },
+  };
+  const h = harness();
+  const stop = h.sync({ catalogCache });
+  await expect.poll(() => h.registry.getCatalogStatus("host")).toBe("ready");
+  expect(saved).toEqual(h.client.catalog);
+  stop();
+
+  // A fresh app without a client restores the cached catalog instead of staying unavailable.
+  const offline = harness();
+  const stopOffline = offline.sync({
+    client: null,
+    connected: false,
+    supported: null,
+    catalogCache,
+  });
+  await expect
+    .poll(() => offline.registry.getSnapshot().map((plugin) => plugin.id))
+    .toEqual(["reports"]);
+  expect(offline.registry.getCatalogStatus("host")).toBe("ready");
+  expect(offline.evaluations()).toBe(1);
+  stopOffline();
+});
+
+it("restores the cached catalog offline without prompting and enforces local decisions", async () => {
+  const h = approvalHarness({ host: { alpha: "approved" } });
+  const saved = [probeEntry("alpha"), probeEntry("beta")];
+  const stop = h.sync({
+    client: null,
+    connected: false,
+    supported: null,
+    catalogCache: { load: async () => saved, save: async () => {} },
+  });
+
+  await expect.poll(() => h.running()).toEqual(["alpha"]);
+  expect(h.executed).toEqual(["host/alpha"]);
+  expect(h.approvals.getQueueState().current).toBeNull();
+
+  h.approvals.setDecision("host", "alpha", "declined");
+  expect(h.running()).toEqual([]);
+  expect(h.disposals()).toBe(1);
+  stop();
+});
+
 it("ignores an old failed request after a new connection loads its catalog", async () => {
   const h = harness();
   const pending = Promise.withResolvers<Catalog>();

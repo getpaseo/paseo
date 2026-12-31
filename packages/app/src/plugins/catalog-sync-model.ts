@@ -9,9 +9,15 @@ import { pluginSettingsKey, pluginSettingsPrefix } from "./settings/query";
 
 type CatalogPlugin = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[number];
 
+/** The last catalog this client saw for a host, so its plugins can still load offline. */
+export interface PluginCatalogCache {
+  load(): Promise<CatalogPlugin[]>;
+  save(catalog: readonly CatalogPlugin[]): Promise<void>;
+}
+
 interface CatalogSyncInput {
   serverId: string;
-  client: DaemonClient;
+  client: DaemonClient | null;
   channel?: ServerChannel;
   audio: Pick<AudioEngine, "play">;
   connected: boolean;
@@ -29,6 +35,7 @@ interface CatalogSyncInput {
     "load" | "reconcileHostPlugins" | "clearHostPending" | "subscribe"
   > &
     Partial<Pick<PluginExecutionApprovals, "getDecidedPluginIds" | "pruneHostPlugins">>;
+  catalogCache?: PluginCatalogCache;
   onCatalogChanged?: () => void;
 }
 
@@ -43,32 +50,28 @@ export function syncPluginCatalog({
   pluginManagementSupported = false,
   registry,
   approvals,
+  catalogCache,
   onCatalogChanged,
 }: CatalogSyncInput): () => void {
-  if (supported === null) {
-    // Plugin support is unknown until `server_info` arrives; keep status "loading" so cold-launch
-    // plugin notification taps wait instead of falling back prematurely.
-    return () => {};
-  }
-  if (!supported) {
+  if (supported === false) {
     approvals?.clearHostPending(serverId);
     registry.removeHost(serverId);
     registry.setCatalogStatus(serverId, "ready");
     return () => {};
   }
-  // A dropped socket reconnects or fails over to a new client, so installations and pending
-  // approvals stay intact offline. Keep enforcing local block decisions immediately.
-  if (!connected) {
-    return (
-      approvals?.subscribe(() => {
-        registry.pruneDisallowed?.(serverId);
-      }) ?? (() => {})
-    );
+  if (!connected || !client) {
+    return restoreCachedCatalog({ serverId, channel, audio, registry, approvals, catalogCache });
+  }
+  if (supported === null) {
+    // Plugin support is unknown until `server_info` arrives; keep status "loading" so cold-launch
+    // plugin notification taps wait instead of falling back prematurely.
+    return () => {};
   }
   if (registry.getCatalogStatus?.(serverId) !== "ready") {
     registry.setCatalogStatus(serverId, "loading");
   }
-  const installationOptions = { client, channel, audio };
+  const activeClient = client;
+  const installationOptions = { client: activeClient, channel, audio };
   let cancelled = false;
   const abortController = new AbortController();
   let latestCatalog: CatalogPlugin[] | null = null;
@@ -78,7 +81,7 @@ export function syncPluginCatalog({
     if (!supportsProviderSnapshots) return;
     try {
       await fetchProvidersSnapshot({
-        client,
+        client: activeClient,
         serverId,
         cwd: null,
         signal: abortController.signal,
@@ -113,7 +116,7 @@ export function syncPluginCatalog({
       await prepareProviderIcons();
       if (cancelled) return undefined;
       try {
-        const [catalog] = await Promise.all([client.getPluginCatalog(), approvals?.load()]);
+        const [catalog] = await Promise.all([activeClient.getPluginCatalog(), approvals?.load()]);
         if (cancelled) return undefined;
         if (
           approvals?.getDecidedPluginIds &&
@@ -125,7 +128,7 @@ export function syncPluginCatalog({
             .getDecidedPluginIds(serverId)
             .some((id) => !catalogIds.has(id));
           if (missingDecided) {
-            const installed = await client.listPlugins().catch(() => null);
+            const installed = await activeClient.listPlugins().catch(() => null);
             if (cancelled) return undefined;
             if (installed !== null) {
               approvals.pruneHostPlugins(
@@ -138,6 +141,7 @@ export function syncPluginCatalog({
         latestCatalog = catalog;
         applyCatalog(replacePluginId);
         registry.setCatalogStatus(serverId, "ready");
+        await saveCachedCatalog(catalogCache, serverId, catalog);
       } catch (error) {
         if (!cancelled) {
           if (registry.getCatalogStatus?.(serverId) !== "ready") {
@@ -158,7 +162,7 @@ export function syncPluginCatalog({
     }
     registry.pruneDisallowed?.(serverId);
   });
-  const observation = client.observeEvents([
+  const observation = activeClient.observeEvents([
     "status.plugin_catalog_changed",
     "status.plugin_settings_changed",
   ]);
@@ -203,4 +207,72 @@ export function syncPluginCatalog({
       .release()
       .catch((error) => console.warn("[Plugins] Failed to release catalog", error));
   };
+}
+
+interface RestoreCachedCatalogInput {
+  serverId: string;
+  channel?: ServerChannel;
+  audio: Pick<AudioEngine, "play">;
+  registry: CatalogSyncInput["registry"];
+  approvals?: CatalogSyncInput["approvals"];
+  catalogCache?: PluginCatalogCache;
+}
+
+// A dropped socket reconnects or fails over to a new client, so existing installations and
+// pending approvals stay intact offline. When nothing is installed yet (cold start offline or a
+// reload while disconnected), restore the last verified catalog so cached plugin surfaces can
+// still open. Keep enforcing local block decisions immediately.
+function restoreCachedCatalog({
+  serverId,
+  channel,
+  audio,
+  registry,
+  approvals,
+  catalogCache,
+}: RestoreCachedCatalogInput): () => void {
+  let cancelled = false;
+  let restored: CatalogPlugin[] | null = null;
+  const applyRestored = () => {
+    if (cancelled || !restored?.length) return;
+    registry.installCatalog(serverId, restored, { channel, audio });
+    registry.setCatalogStatus(serverId, "ready");
+  };
+  async function restore() {
+    if (!catalogCache) return;
+    try {
+      await approvals?.load();
+      if (cancelled) return;
+      const entries = await catalogCache.load();
+      if (cancelled || entries.length === 0) return;
+      restored = entries;
+      applyRestored();
+    } catch (error) {
+      if (!cancelled) {
+        console.warn(`[Plugins] Failed to load cached catalog for ${serverId}`, error);
+      }
+    }
+  }
+  void restore();
+  const unsubscribe = approvals?.subscribe(() => {
+    if (cancelled) return;
+    if (restored) applyRestored();
+    else registry.pruneDisallowed?.(serverId);
+  });
+  return () => {
+    cancelled = true;
+    unsubscribe?.();
+  };
+}
+
+async function saveCachedCatalog(
+  catalogCache: PluginCatalogCache | undefined,
+  serverId: string,
+  catalog: readonly CatalogPlugin[],
+): Promise<void> {
+  if (!catalogCache) return;
+  try {
+    await catalogCache.save(catalog);
+  } catch (error) {
+    console.warn(`[Plugins] Failed to cache catalog for ${serverId}`, error);
+  }
 }

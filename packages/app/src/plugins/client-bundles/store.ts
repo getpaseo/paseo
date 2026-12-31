@@ -1,7 +1,10 @@
 import type {
+  PluginCatalogEntry,
   PluginClientBundle,
   PluginClientBundleStore,
 } from "@getpaseo/client/internal/daemon-client";
+import { PluginRequirementsSchema } from "@getpaseo/protocol/plugin-config";
+import { z } from "zod";
 
 /** Each adapter is scoped to one host. Writes publish a complete file/record atomically. */
 export interface PluginBundleFiles {
@@ -11,10 +14,33 @@ export interface PluginBundleFiles {
   remove(name: string): Promise<void>;
 }
 
+/** The catalog fields that stay useful without the bundle contents stored next to them. */
+export type PluginCatalogMetadataEntry = Omit<PluginCatalogEntry, "clientBundle">;
+
+/**
+ * Bundle storage plus the metadata needed to restore the last catalog offline. A store without a
+ * catalog is still enough to reuse bundles online; with one, the app can rebuild the installed
+ * plugin surfaces before the host connects.
+ */
+export interface HostPluginClientBundleStore extends PluginClientBundleStore {
+  loadCatalogMetadata(): Promise<PluginCatalogMetadataEntry[] | null>;
+  replaceCatalogMetadata(entries: readonly PluginCatalogMetadataEntry[]): Promise<void>;
+}
+
+const CATALOG_FILE = "catalog.json";
+
+const CachedPluginCatalogSchema = z.array(
+  z.strictObject({
+    id: z.string().min(1),
+    clientBundleHash: z.string().regex(/^[a-f0-9]{64}$/),
+    requirements: PluginRequirementsSchema.optional(),
+  }),
+);
+
 export function createPluginClientBundleStore(
   files: PluginBundleFiles,
   sha256: (contents: string) => Promise<string>,
-): PluginClientBundleStore {
+): HostPluginClientBundleStore {
   const verified = new Set<string>();
   const filename = (bundle: PluginClientBundle) =>
     `${encodeURIComponent(bundle.id)}.${bundle.clientBundleHash}.js`;
@@ -48,10 +74,24 @@ export function createPluginClientBundleStore(
         verified.add(name);
       }
       for (const name of await files.list()) {
-        if (retained.has(name)) continue;
+        if (retained.has(name) || name === CATALOG_FILE) continue;
         await files.remove(name);
         verified.delete(name);
       }
+    },
+    async loadCatalogMetadata() {
+      try {
+        const parsed = CachedPluginCatalogSchema.safeParse(
+          JSON.parse(await files.read(CATALOG_FILE)),
+        );
+        // A corrupt catalog is a cache miss; the next online catalog replaces it.
+        return parsed.success ? parsed.data : null;
+      } catch {
+        return null;
+      }
+    },
+    async replaceCatalogMetadata(entries) {
+      await files.writeAtomic(CATALOG_FILE, JSON.stringify(entries));
     },
   };
 }

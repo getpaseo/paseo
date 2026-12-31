@@ -235,7 +235,10 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).toReversed()) cleanup();
 });
 
-function createHarness(initialApprovals?: Record<string, Record<string, "approved" | "declined">>) {
+function createHarness(
+  initialApprovals?: Record<string, Record<string, "approved" | "declined">>,
+  options: { catalogCache?: Parameters<typeof startPluginCatalogSync>[0]["catalogCache"] } = {},
+) {
   const hosts = new FakeHostStore();
   const features = new FakeFeatureStore();
   const audio = createPluginAudioOutput();
@@ -300,6 +303,7 @@ function createHarness(initialApprovals?: Record<string, Record<string, "approve
       audio,
       registry,
       approvals,
+      catalogCache: options.catalogCache,
       onCatalogChanged: (serverId) => catalogChanges.push(serverId),
     });
     cleanups.push(stop);
@@ -481,6 +485,21 @@ it("preserves installations, catalogStatus, and pending approvals across C1 -> n
     payload: { status: "plugin_catalog_changed", pluginId: "alpha" },
   });
   await expect.poll(() => h.registry.getSnapshot()).toEqual([]);
+});
+
+it("restores the cached catalog for a host that has no client yet", async () => {
+  const cached = probeCatalog("alpha");
+  const h = createHarness(
+    { "host-a": { alpha: "approved" } },
+    { catalogCache: () => ({ load: async () => cached, save: async () => {} }) },
+  );
+  h.hosts.setHost("host-a", { client: null, connected: false });
+  h.start();
+
+  await expect.poll(() => h.registry.getSnapshot().map((item) => item.id)).toEqual(["alpha"]);
+  expect(h.registry.getCatalogStatus("host-a")).toBe("ready");
+  expect(h.removedHosts).toEqual([]);
+  expect(h.clearedPending).toEqual([]);
 });
 
 it("removes the host and clears pending approvals synchronously when removed while client is null", async () => {

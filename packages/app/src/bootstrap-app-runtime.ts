@@ -8,6 +8,11 @@ import {
 } from "./navigation/host-runtime-bootstrap";
 import { pluginAudioOutput } from "./plugins/audio-output";
 import { startPluginCatalogSync } from "./plugins/catalog-sync";
+import { createHostPluginClientBundleStore } from "./plugins/client-bundles";
+import {
+  loadCachedPluginCatalog,
+  saveCachedPluginCatalog,
+} from "./plugins/client-bundles/catalog-cache";
 import { pluginExecutionApprovals } from "./plugins/execution-approval";
 import { invalidateHostPlugins } from "./plugins/plugin-list";
 import { pluginRegistry } from "./plugins/registry";
@@ -128,6 +133,13 @@ const defaultRuntime = createAppRuntime({
       audio: pluginAudioOutput,
       registry: pluginRegistry,
       approvals: pluginExecutionApprovals,
+      catalogCache: (serverId) => {
+        const store = createHostPluginClientBundleStore(serverId);
+        return {
+          load: () => loadCachedPluginCatalog(store),
+          save: (catalog) => saveCachedPluginCatalog(store, catalog),
+        };
+      },
       onCatalogChanged: (serverId) => invalidateHostPlugins(queryClient, serverId),
     }),
   sweepOrphanedWorkspaceDrafts,

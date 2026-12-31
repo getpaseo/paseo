@@ -3,7 +3,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { hostSupportsFeature } from "@/runtime/host-features";
 import { isHostRuntimeConnected, type HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { DaemonServerInfo } from "@/stores/session-store";
-import { syncPluginCatalog } from "./catalog-sync-model";
+import { syncPluginCatalog, type PluginCatalogCache } from "./catalog-sync-model";
 import type { PluginExecutionApprovals } from "./execution-approval/store";
 import type { PluginRegistry } from "./registry";
 import { createHostServerChannel, type ServerChannel } from "./server-channel";
@@ -31,11 +31,13 @@ export interface PluginCatalogSyncDeps {
     "load" | "reconcileHostPlugins" | "clearHostPending" | "subscribe"
   > &
     Partial<Pick<PluginExecutionApprovals, "getDecidedPluginIds" | "pruneHostPlugins">>;
+  /** Last verified catalog per host, restored while the host is unreachable. */
+  catalogCache?(serverId: string): PluginCatalogCache;
   onCatalogChanged(serverId: string): void;
 }
 
 interface HostSyncInput {
-  client: DaemonClient;
+  client: DaemonClient | null;
   connected: boolean;
   supported: boolean | null;
   supportsProviderSnapshots: boolean;
@@ -50,7 +52,7 @@ interface ActiveHostSync {
 interface HostEntry {
   channel: ServerChannel;
   sync: ActiveHostSync | null;
-  offlineApprovalsUnsub: (() => void) | null;
+  catalogCache: PluginCatalogCache | undefined;
   unsupported: boolean;
 }
 
@@ -86,7 +88,7 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
       entry = {
         channel: createHostServerChannel(deps.hosts, serverId),
         sync: null,
-        offlineApprovalsUnsub: null,
+        catalogCache: deps.catalogCache?.(serverId),
         unsupported: false,
       };
       hostEntries.set(serverId, entry);
@@ -98,13 +100,6 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
     if (entry.sync) {
       entry.sync.stop();
       entry.sync = null;
-    }
-  }
-
-  function stopOfflineApprovals(entry: HostEntry): void {
-    if (entry.offlineApprovalsUnsub) {
-      entry.offlineApprovalsUnsub();
-      entry.offlineApprovalsUnsub = null;
     }
   }
 
@@ -120,7 +115,6 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
       if (!entry.unsupported) {
         entry.unsupported = true;
         stopHostObservation(entry);
-        stopOfflineApprovals(entry);
         deps.approvals?.clearHostPending(serverId);
         deps.registry.removeHost(serverId);
         deps.registry.setCatalogStatus(serverId, "ready");
@@ -129,22 +123,11 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
     }
     entry.unsupported = false;
 
-    if (!client) {
-      // Transient null client (e.g. failover): pause catalog observation only.
-      // Never call removeHost or clearHostPending, and keep ready catalogStatus intact.
-      stopHostObservation(entry);
-      entry.offlineApprovalsUnsub ??=
-        deps.approvals?.subscribe(() => {
-          deps.registry.pruneDisallowed?.(serverId);
-        }) ?? null;
-      return;
-    }
-
-    stopOfflineApprovals(entry);
-
+    // A missing client (cold start offline or failover) only pauses catalog observation. Never
+    // call removeHost or clearHostPending, and keep the last installation and catalog status.
     const nextInput: HostSyncInput = {
       client,
-      connected: isHostRuntimeConnected(deps.hosts.getSnapshot(serverId)),
+      connected: client ? isHostRuntimeConnected(deps.hosts.getSnapshot(serverId)) : false,
       supported,
       supportsProviderSnapshots: hostSupportsFeature(serverInfo, "providersSnapshot"),
       pluginManagementSupported: hostSupportsFeature(serverInfo, "pluginManagement"),
@@ -167,6 +150,7 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
       pluginManagementSupported: nextInput.pluginManagementSupported,
       registry: deps.registry,
       approvals: deps.approvals,
+      catalogCache: entry.catalogCache,
       onCatalogChanged: () => deps.onCatalogChanged(serverId),
     });
     entry.sync = { input: nextInput, stop };
@@ -182,7 +166,6 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
       hostEntries.delete(serverId);
       lastServerInfoByHost.delete(serverId);
       stopHostObservation(entry);
-      stopOfflineApprovals(entry);
       deps.approvals?.clearHostPending(serverId);
       deps.registry.removeHost(serverId);
     }
@@ -224,7 +207,6 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
     unsubscribeFeatures();
     for (const entry of hostEntries.values()) {
       stopHostObservation(entry);
-      stopOfflineApprovals(entry);
     }
     hostEntries.clear();
     lastServerInfoByHost.clear();
