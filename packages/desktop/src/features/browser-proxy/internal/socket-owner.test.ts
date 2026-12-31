@@ -12,6 +12,7 @@ import {
   findDarwinLoopbackSocketUid,
   findLinuxLoopbackSocketUid,
   WINDOWS_OWNER_CSHARP,
+  windowsPowerShellPath,
 } from "./socket-owner.js";
 
 const execFileAsync = promisify(nodeExecFile);
@@ -132,6 +133,45 @@ describe("OS loopback socket owner verification", () => {
 
     expect(await verify({ clientPort: 50000, serverPort: 8080 })).toBe(true);
     expect(commands).toEqual(["/usr/sbin/lsof"]);
+  });
+
+  test("spawns Windows PowerShell from SystemRoot instead of PATH", async () => {
+    vi.stubEnv("SystemRoot", "D:\\Windows");
+    const commands: string[] = [];
+    const powershell = createFakePowerShell();
+    const verify = createOsSocketOwnerVerifier({
+      platform: "win32",
+      spawn: (command) => {
+        commands.push(command);
+        return powershell as unknown as ChildProcessWithoutNullStreams;
+      },
+    });
+
+    const allowed = verify({ clientPort: 50000, serverPort: 8080 });
+    powershell.stdout.write("ready\n");
+    powershell.stdout.write("1\n");
+
+    expect(await allowed).toBe(true);
+    expect(commands).toEqual(["D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]);
+    verify.dispose?.();
+  });
+
+  test("resolves Windows PowerShell path from SystemRoot, WINDIR, or default C:\\Windows", () => {
+    expect(windowsPowerShellPath({ SystemRoot: "D:\\Win", PATH: "" })).toBe(
+      "D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(windowsPowerShellPath({ SYSTEMROOT: "D:\\UpperWin" })).toBe(
+      "D:\\UpperWin\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(windowsPowerShellPath({ SystemRoot: "  ", WINDIR: "E:\\Windows" })).toBe(
+      "E:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(windowsPowerShellPath({ windir: "F:\\Windows" })).toBe(
+      "F:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(windowsPowerShellPath({})).toBe(
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
   });
 
   test.runIf(process.platform === "darwin")(
@@ -359,7 +399,7 @@ describe("OS loopback socket owner verification", () => {
       ].join(" ");
 
       const { stdout } = await execFileAsync(
-        "powershell.exe",
+        windowsPowerShellPath(),
         ["-NoProfile", "-NonInteractive", "-Command", script],
         { encoding: "utf8", timeout: 30_000, windowsHide: true },
       );

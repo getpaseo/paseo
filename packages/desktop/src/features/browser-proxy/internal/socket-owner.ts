@@ -4,6 +4,7 @@ import {
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { readFile as nodeReadFile } from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(nodeExecFile);
@@ -137,6 +138,20 @@ function formatHexPort(port: number): string {
 
 function isValidPort(port: number): boolean {
   return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+/**
+ * Windows PowerShell by its install path so socket-owner verification does not
+ * depend on or trust the caller's PATH.
+ */
+export function windowsPowerShellPath(env: NodeJS.ProcessEnv = process.env): string {
+  const systemRoot =
+    env.SystemRoot?.trim() ||
+    env.SYSTEMROOT?.trim() ||
+    env.WINDIR?.trim() ||
+    env.windir?.trim() ||
+    "C:\\Windows";
+  return path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 }
 
 export function findLinuxLoopbackSocketUid(
@@ -317,7 +332,7 @@ function createPersistentWindowsPowerShellWorker(
     }
     let proc: ChildProcessWithoutNullStreams;
     try {
-      proc = spawn("powershell.exe", [
+      proc = spawn(windowsPowerShellPath(), [
         "-NoProfile",
         "-NonInteractive",
         "-Command",
