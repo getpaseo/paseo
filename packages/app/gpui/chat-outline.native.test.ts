@@ -1,6 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import {
+  computeOutlineListScrollTop,
+  resolveChatOutlineTickRange,
+  resolveOutlineListCenterIndex,
+} from "../src/agent-stream/chat-outline/model";
 import { connectGpuiDriver, type ElementCapture, type GpuiDriver } from "./driver-client";
 
 // Runs the daemon-free chat outline scene in the compiled GPUI app. Bundle
@@ -90,15 +95,22 @@ async function moveFocusTo(prefix: string, key: "tab" | "shift-tab"): Promise<vo
   throw new Error(`Focus never reached ${prefix}, and went ${visited.join(" ")}`);
 }
 
+/**
+ * Waits until an element that just mounted has been drawn. GPUI loses the focus event of a view that
+ * Tab reaches before that, which a person cannot do and this test can.
+ */
+async function waitUntilDrawn(testID: string): Promise<void> {
+  await driver.captureElement((await driver.nodeWithId(testID, true)).tag);
+}
+
 /** Shows the long chat, whose button keeps focus, and backs from there into the last tick. */
 async function focusLastTick(): Promise<void> {
   await press("show-long");
   await expect.poll(focusedId).toBe("show-long");
+  await waitUntilDrawn(LAST_TICK);
   await moveFocusTo(LAST_TICK, "shift-tab");
   await expect.poll(() => isShown("chat-outline-list")).toBe(true);
-  // GPUI loses the focus event of a view that Tab reaches before the view was ever drawn, which a
-  // person cannot do and this test can.
-  await driver.captureElement((await driver.nodeWithId("chat-outline-list", true)).tag);
+  await waitUntilDrawn("chat-outline-list");
 }
 
 async function leaveOutline(): Promise<void> {
@@ -141,9 +153,9 @@ describe.skipIf(!enabled)("chat outline on GPUI", { timeout: 30_000 }, () => {
     const activeRow = ((await jumps()).at(-1) ?? 0) / 10 - 1;
     const ticks = [0, 23, 12, 1, 22, 6, 18, 23, 0];
     await openAtTick(0, "chat-outline-list");
-    const offsets = new Map<number, number>();
     for (const tick of ticks) {
-      offsets.set(tick, await settledOffsetAt(tick));
+      await pointAtTick(tick);
+      await expectListAt(tick);
     }
 
     // The last tick is where the pointer still is, so the first frame may show it.
@@ -153,7 +165,7 @@ describe.skipIf(!enabled)("chat outline on GPUI", { timeout: 30_000 }, () => {
       const list = await driver.nodeWithId("chat-outline-list", true);
       const frame = await driver.captureElement(list.tag);
       const shown = [previous, tick].filter((candidate) =>
-        showsTick(frame, { tick: candidate, offset: offsets.get(candidate)!, activeRow }),
+        showsTick(frame, { tick: candidate, activeRow }),
       );
       if (shown.length === 0) save(`mixed-frame-${previous}-${tick}`, frame);
       expect(shown, `frame while moving from tick ${previous} to ${tick}`).not.toEqual([]);
@@ -178,7 +190,8 @@ describe.skipIf(!enabled)("chat outline on GPUI", { timeout: 30_000 }, () => {
     await press("show-long");
     await openAtTick(12, "chat-outline-list");
     const list = await windowFrame("chat-outline-list");
-    const offset = await settledOffsetAt(12);
+    const offset = destinationOf(12);
+    await expectListAt(12);
     const x = list.x + list.width / 2;
     const y = list.y + list.height / 2;
     await driver.request("mouseMove", { x, y: y + ROW_HEIGHT });
@@ -189,6 +202,13 @@ describe.skipIf(!enabled)("chat outline on GPUI", { timeout: 30_000 }, () => {
     const row = Math.floor((offset + list.height / 2 - LIST_BORDER - LIST_PADDING) / ROW_HEIGHT);
     await expect.poll(async () => (await jumps()).at(-1)).toBe((row + 1) * 10);
     await expect.poll(() => isShown("chat-outline-list")).toBe(false);
+  });
+
+  test("Escape puts the preview away", async () => {
+    await press("show-short");
+    await openAtTick(4, "chat-outline-preview");
+    await driver.pressKey("escape");
+    await expect.poll(() => isShown("chat-outline-preview")).toBe(false);
   });
 
   test("a focused tick opens the list, Escape closes it and Enter jumps", async () => {
@@ -231,30 +251,28 @@ describe.skipIf(!enabled)("chat outline on GPUI", { timeout: 30_000 }, () => {
   });
 });
 
-/** The list's offset once it stops changing for the tick under the pointer. */
-async function settledOffsetAt(tick: number): Promise<number> {
-  await pointAtTick(tick);
-  let offset = -1;
-  await expect
-    .poll(async () => {
-      const previous = offset;
-      offset = await scrollOffset("chat-outline-list-scroll");
-      return offset === previous;
-    })
-    .toBe(true);
-  return offset;
+/** Where the list goes when the pointer is on a tick. */
+function destinationOf(tick: number): number {
+  return computeOutlineListScrollTop({
+    targetPromptIndex: resolveOutlineListCenterIndex(resolveChatOutlineTickRange(tick, LONG_COUNT)),
+    promptCount: LONG_COUNT,
+  });
+}
+
+async function expectListAt(tick: number): Promise<void> {
+  await expect.poll(() => scrollOffset("chat-outline-list-scroll")).toBe(destinationOf(tick));
 }
 
 /**
- * Whether every whole row in the frame is drawn where `offset` puts it, bright if the tick stands
+ * Whether every whole row in the frame is drawn where the tick scrolls it, bright if the tick stands
  * for it or the reader is on it, and dim otherwise. Reads the dark theme.
  */
 function showsTick(
   frame: ElementCapture,
-  { tick, offset, activeRow }: { tick: number; offset: number; activeRow: number },
+  { tick, activeRow }: { tick: number; activeRow: number },
 ): boolean {
-  const start = Math.floor((tick * LONG_COUNT) / 24);
-  const end = Math.floor(((tick + 1) * LONG_COUNT) / 24);
+  const { start, end } = resolveChatOutlineTickRange(tick, LONG_COUNT);
+  const offset = destinationOf(tick);
   const first = Math.ceil((offset - LIST_PADDING) / ROW_HEIGHT);
   const viewportHeight = LIST_HEIGHT - LIST_BORDER * 2;
   for (let row = Math.max(0, first); row < LONG_COUNT; row++) {

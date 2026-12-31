@@ -4,7 +4,6 @@ import {
   Easing,
   // oxlint-disable-next-line paseo/no-raw-pressable -- The pill is the tick's own press and hover feedback.
   Pressable,
-  Text,
   View,
   type GestureResponderEvent,
   type PointerEvent as RNPointerEvent,
@@ -13,11 +12,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { focusCameFromKeyboard } from "@/components/ui/focus-origin";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { useReducedMotion } from "@/hooks/use-reduced-motion";
-import {
-  CHAT_OUTLINE_POPOVER_GAP,
-  CHAT_OUTLINE_RAIL_WIDTH,
-  CHAT_OUTLINE_SLOT_HEIGHT,
-} from "../geometry";
+import { CHAT_OUTLINE_RAIL_WIDTH, CHAT_OUTLINE_SLOT_HEIGHT } from "../geometry";
 import {
   isTouchOutlinePress,
   OUTLINE_MAGNIFY_RADIUS,
@@ -25,6 +20,7 @@ import {
   type ActivePromptSource,
 } from "../model";
 import type { OutlineInteraction } from "./interaction";
+import { ChatOutlinePreview } from "./preview";
 import type { Outline, OutlineTick } from "./ticks";
 import { useIsReadingWithin, useOutlineInteraction } from "./use-outline-state";
 
@@ -32,8 +28,6 @@ const RESTING_PILL = { width: 10, height: 2 };
 const ACTIVE_PILL_WIDTH = 18;
 const MAGNIFIED_PILL = { width: 26, height: 4 };
 const MAGNIFY_MS = 140;
-const PREVIEW_WIDTH = 260;
-const PREVIEW_HEIGHT = 48;
 
 export interface ChatOutlineTickProps {
   outline: Outline;
@@ -108,11 +102,7 @@ export const ChatOutlineTick = memo(function ChatOutlineTick({
         />
       </Pressable>
       {hasAttention && preview !== null ? (
-        <View style={styles.preview} aria-hidden testID="chat-outline-preview">
-          <Text style={styles.previewText} numberOfLines={2}>
-            {preview}
-          </Text>
-        </View>
+        <ChatOutlinePreview text={preview} onDismiss={interaction.dismiss} />
       ) : null}
     </View>
   );
@@ -197,25 +187,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   pillAttention: {
     backgroundColor: theme.colors.foreground,
-  },
-  preview: {
-    position: "absolute",
-    left: CHAT_OUTLINE_RAIL_WIDTH + CHAT_OUTLINE_POPOVER_GAP,
-    top: "50%",
-    marginTop: -PREVIEW_HEIGHT / 2,
-    width: PREVIEW_WIDTH,
-    height: PREVIEW_HEIGHT,
-    justifyContent: "center",
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
-    pointerEvents: "none",
-    ...theme.shadow.md,
-  },
-  previewText: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.foreground,
   },
 }));

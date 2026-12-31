@@ -208,8 +208,7 @@ export function ChatOutlineList({
     interaction.blurList();
   }, [interaction]);
 
-  const focusedRow =
-    focusedSeq === null ? -1 : prompts.findIndex((prompt) => prompt.seq === focusedSeq);
+  const focusedRow = outline.indexOfSeq(focusedSeq);
   const rows = resolveRenderedRows({
     scrollTop,
     destinationTop: request?.top ?? null,

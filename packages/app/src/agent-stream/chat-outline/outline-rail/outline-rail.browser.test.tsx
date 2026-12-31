@@ -276,53 +276,45 @@ describe("shared ChatOutlineRail", () => {
       .toBeVisible();
   });
 
-  it("does not open the outline list when crossing horizontally across the rail", async () => {
+  it("does not open the outline list during a crossing slower than the hover delay", async () => {
     mountRail({ count: 150, activePromptIndex: 122 });
     await page.getByTestId("outside-transcript").hover();
 
-    const railBox = page.getByTestId("chat-outline-rail").element().getBoundingClientRect();
     const railEl = page.getByTestId("chat-outline-rail").element();
+    const railBox = railEl.getBoundingClientRect();
     const tickEl = page.getByTestId("chat-outline-range-tick-10").element().parentElement!;
     const outsideEl = page.getByTestId("outside-transcript").element();
+    const clientY = railBox.top + railBox.height / 2;
+    const dispatch = (target: Element, type: string, init: PointerEventInit) =>
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, ...init }));
+    const isListOpen = () => page.getByTestId("chat-outline-list").query() !== null;
 
-    railEl.dispatchEvent(
-      new PointerEvent("pointerover", {
-        bubbles: true,
-        relatedTarget: outsideEl,
-        clientX: railBox.right - 1,
-        clientY: railBox.top + railBox.height / 2,
-      }),
-    );
-    tickEl.dispatchEvent(
-      new PointerEvent("pointerover", {
-        bubbles: true,
-        relatedTarget: railEl,
-      }),
-    );
-    for (let step = 1; step <= 4; step += 1) {
-      railEl.dispatchEvent(
-        new PointerEvent("pointermove", {
-          bubbles: true,
-          clientX: railBox.right - 1 - step * 8,
-          clientY: railBox.top + railBox.height / 2,
-        }),
-      );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const enteredAt = railBox.right - 1;
+      // React works out who was entered from the element the pointer left.
+      const enterRail = () =>
+        dispatch(outsideEl, "pointerout", { relatedTarget: tickEl, clientX: enteredAt, clientY });
+      enterRail();
+      // 240 ms on the rail, against a hover delay of 150. An open list would outlive the 60 ms
+      // between two looks, because it stays for 160 after the pointer leaves.
+      for (let step = 1; step <= 4; step += 1) {
+        await vi.advanceTimersByTimeAsync(60);
+        expect(isListOpen(), `${step * 60} ms into the crossing`).toBe(false);
+        dispatch(railEl, "pointermove", { clientX: enteredAt - step * 8, clientY });
+      }
+      dispatch(tickEl, "pointerout", { relatedTarget: outsideEl });
+      for (let elapsed = 60; elapsed <= 240; elapsed += 60) {
+        await vi.advanceTimersByTimeAsync(60);
+        expect(isListOpen(), `${elapsed} ms after the crossing`).toBe(false);
+      }
+
+      enterRail();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(isListOpen(), "resting where the crossing began").toBe(true);
+    } finally {
+      vi.useRealTimers();
     }
-    tickEl.dispatchEvent(
-      new PointerEvent("pointerout", {
-        bubbles: true,
-        relatedTarget: outsideEl,
-      }),
-    );
-    railEl.dispatchEvent(
-      new PointerEvent("pointerout", {
-        bubbles: true,
-        relatedTarget: outsideEl,
-      }),
-    );
-
-    await new Promise((resolve) => setTimeout(resolve, 220));
-    await expect.element(page.getByTestId("chat-outline-list")).not.toBeInTheDocument();
   });
 
   it("opens the outline list when tapped with touch and dismisses on outside tap", async () => {
@@ -526,6 +518,21 @@ describe("shared ChatOutlineRail", () => {
     await userEvent.keyboard("{Enter}");
     expect(onJumpToPrompt).toHaveBeenCalledExactlyOnceWith(prompts[1]!.seq);
     await expect.element(page.getByTestId("chat-outline-preview")).not.toBeInTheDocument();
+  });
+
+  it("puts the preview card away on Escape, for the keyboard and for the pointer", async () => {
+    const { prompts } = mountRail({ count: 8 });
+    await page.getByTestId("outside-transcript").hover();
+    const preview = page.getByTestId("chat-outline-preview");
+    await userEvent.keyboard("{Tab}");
+    await expect.element(preview).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(preview).not.toBeInTheDocument();
+
+    await page.getByTestId(`chat-outline-tick-${prompts[3]!.seq}`).hover();
+    await expect.element(preview).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(preview).not.toBeInTheDocument();
   });
 
   it("opens the list from keyboard focus and closes it when focus leaves", async () => {
