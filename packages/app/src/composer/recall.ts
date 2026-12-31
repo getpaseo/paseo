@@ -27,6 +27,24 @@ export function recallArrowsFromKey(key: RecallArrowsKey): readonly RecallArrow[
 }
 
 /**
+ * Shared edge check used by both `handleKeyPress` and `reservedArrowsKey` so native interception
+ * and dispatch can never drift out of sync.
+ */
+function edgeDirection(
+  key: RecallArrow,
+  snapshot: ComposerKeyPressEvent["input"],
+  isRecalling: boolean,
+): "older" | "newer" | null {
+  const { text, selection } = snapshot;
+  if (selection.start !== selection.end) return null;
+  if (!isRecalling) {
+    return key === "ArrowUp" && text.length === 0 ? "older" : null;
+  }
+  if (key === "ArrowUp") return isCaretOnFirstLine(text, selection.start) ? "older" : null;
+  return isCaretOnLastLine(text, selection.start) ? "newer" : null;
+}
+
+/**
  * Walks the messages already sent to an agent from an empty composer, like a
  * shell's Up/Down history. A message stays recalled only while the composer
  * still holds its exact text; the first edit hands the arrows back to the caret.
@@ -41,19 +59,15 @@ export class ComposerRecall {
 
   /**
    * Compact mask of arrow keys that walk prompt history from `snapshot` instead of moving the
-   * caret. Mirrors `handleKeyPress` so callers can reserve those keys synchronously.
+   * caret. Derived from `edgeDirection`, the exact same check used by `handleKeyPress`.
    */
   reservedArrowsKey(snapshot: ComposerKeyPressEvent["input"]): RecallArrowsKey {
-    const { text, selection } = snapshot;
-    if (selection.start !== selection.end) return "none";
-    if (!this.isShowing(text)) {
-      return text.length === 0 ? "up" : "none";
-    }
-    const onFirstLine = isCaretOnFirstLine(text, selection.start);
-    const onLastLine = isCaretOnLastLine(text, selection.start);
-    if (onFirstLine && onLastLine) return "both";
-    if (onFirstLine) return "up";
-    if (onLastLine) return "down";
+    const isRecalling = this.isShowing(snapshot.text);
+    const up = edgeDirection("ArrowUp", snapshot, isRecalling) !== null;
+    const down = edgeDirection("ArrowDown", snapshot, isRecalling) !== null;
+    if (up && down) return "both";
+    if (up) return "up";
+    if (down) return "down";
     return "none";
   }
 
@@ -73,21 +87,18 @@ export class ComposerRecall {
   ): string | null {
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return null;
     if (event.hasModifier) return null;
-    const { text, selection } = event.input;
-    if (selection.start !== selection.end) return null;
 
-    const recalled = this.isShowing(text) ? this.recalled : null;
+    const recalled = this.isShowing(event.input.text) ? this.recalled : null;
+    if (!recalled) this.recalled = null;
+    const direction = edgeDirection(event.key, event.input, recalled !== null);
+    if (direction === null) return null;
+
     if (!recalled) {
-      this.recalled = null;
-      if (event.key !== "ArrowUp" || text.length > 0) return null;
       return this.show(readSentMessages(), 0);
     }
-
-    if (event.key === "ArrowUp") {
-      if (!isCaretOnFirstLine(text, selection.start)) return null;
+    if (direction === "older") {
       return this.show(readSentMessages(), recalled.index + 1);
     }
-    if (!isCaretOnLastLine(text, selection.start)) return null;
     if (recalled.index === 0) {
       this.recalled = null;
       return "";

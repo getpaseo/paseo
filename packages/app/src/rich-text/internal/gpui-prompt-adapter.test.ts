@@ -19,7 +19,6 @@ import {
 } from "./gpui-prompt-adapter";
 
 const TEST_CODEC: GpuiPromptCodec = {
-  encodeTokens: (tokens) => (tokens.length === 0 ? "[]" : JSON.stringify(tokens)),
   parseFiles: (filesJson) =>
     filesJson ? (JSON.parse(filesJson) as ReturnType<GpuiPromptCodec["parseFiles"]>) : [],
 };
@@ -40,15 +39,31 @@ const APPEARANCE = {
 };
 
 function makeCommands() {
+  const calls: string[] = [];
   return {
-    focus: vi.fn(),
-    blur: vi.fn(),
-    replaceText: vi.fn(),
-    setTokens: vi.fn(),
-    setSelection: vi.fn(),
-    reset: vi.fn(),
-    applyPaste: vi.fn(),
-  } satisfies GpuiPromptEditorCommands;
+    calls,
+    focus: vi.fn(() => {
+      calls.push("focus");
+    }),
+    blur: vi.fn(() => {
+      calls.push("blur");
+    }),
+    replaceText: vi.fn(() => {
+      calls.push("replaceText");
+    }),
+    setTokens: vi.fn(() => {
+      calls.push("setTokens");
+    }),
+    setSelection: vi.fn(() => {
+      calls.push("setSelection");
+    }),
+    reset: vi.fn(() => {
+      calls.push("reset");
+    }),
+    applyPaste: vi.fn(() => {
+      calls.push("applyPaste");
+    }),
+  } satisfies GpuiPromptEditorCommands & { calls: string[] };
 }
 
 function makeProps(overrides: Partial<PromptEditorProps> = {}): PromptEditorProps {
@@ -181,6 +196,7 @@ describe("GpuiPromptEditorController", () => {
 
     controller.attach(commands);
 
+    expect(commands.calls).toEqual(["replaceText", "setSelection", "focus"]);
     expect(commands.replaceText).toHaveBeenCalledWith(
       "/review ",
       expect.arrayContaining([expect.objectContaining({ kind: "command", label: "/review" })]),
@@ -253,24 +269,38 @@ describe("GpuiPromptEditorController", () => {
     ]);
   });
 
-  it("drops stale queued commands and clears focus state when documentKey changes", () => {
-    const controller = new GpuiPromptEditorController(
+  it("drops stale queued commands when documentKey changes while keeping actual native focus state", () => {
+    // 1. Unattached editor clears pending focus and queued commands on documentKey change.
+    const unattached = new GpuiPromptEditorController(
       makeProps({ documentKey: "a", resetKey: "a:0" }),
       TEST_CODEC,
     );
-    controller.handle.focus();
-    controller.handle.replaceText("stale");
-    controller.onFocus();
-    expect(controller.handle.isFocused()).toBe(true);
+    unattached.handle.focus();
+    unattached.handle.replaceText("stale");
+    unattached.update(makeProps({ documentKey: "b", resetKey: "b:0", initialText: "fresh draft" }));
+    const unattachedCommands = makeCommands();
+    unattached.attach(unattachedCommands);
 
-    controller.update(makeProps({ documentKey: "b", resetKey: "b:0", initialText: "fresh draft" }));
-    const commands = makeCommands();
-    controller.attach(commands);
+    expect(unattached.handle.isFocused()).toBe(false);
+    expect(unattached.handle.getText()).toBe("fresh draft");
+    expect(unattachedCommands.replaceText).not.toHaveBeenCalled();
+    expect(unattachedCommands.focus).not.toHaveBeenCalled();
 
-    expect(controller.handle.isFocused()).toBe(false);
-    expect(controller.handle.getText()).toBe("fresh draft");
-    expect(commands.replaceText).not.toHaveBeenCalled();
-    expect(commands.focus).not.toHaveBeenCalled();
+    // 2. Attached focused editor keeps isFocused() true across documentKey switch because native reset preserves focus.
+    const attached = new GpuiPromptEditorController(
+      makeProps({ documentKey: "a", resetKey: "a:0" }),
+      TEST_CODEC,
+    );
+    attached.attach(makeCommands());
+    attached.onFocus();
+    expect(attached.handle.isFocused()).toBe(true);
+
+    attached.update(makeProps({ documentKey: "b", resetKey: "b:0", initialText: "fresh draft" }));
+    expect(attached.handle.isFocused()).toBe(true);
+    expect(attached.handle.getText()).toBe("fresh draft");
+
+    attached.onBlur();
+    expect(attached.handle.isFocused()).toBe(false);
   });
 
   it("forwards UI-thread key snapshot and completes paste delegation with applyPaste", () => {

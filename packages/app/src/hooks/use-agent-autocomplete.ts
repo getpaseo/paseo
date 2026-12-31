@@ -14,7 +14,7 @@ import {
   type DraftCommandTarget,
 } from "@/agent-commands";
 import { orderAutocompleteOptions } from "@/components/ui/autocomplete-utils";
-import { useAutocomplete } from "./use-autocomplete";
+import { useAutocomplete, type AutocompleteHandledKey } from "./use-autocomplete";
 import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
@@ -70,8 +70,8 @@ interface AgentAutocompleteResult {
   isVisible: boolean;
   options: AutocompleteOption[];
   selectedIndex: number;
-  /** True when pressing Escape while open is handled by autocomplete (start slash commands). */
-  reservesEscape: boolean;
+  /** Keys `onKeyPress` handles right now, straight from `useAutocomplete`. */
+  handledKeys: readonly AutocompleteHandledKey[];
   /** Shown in place of options; set exactly when `options` is empty. */
   status: AutocompleteStatus | null;
   onSelectOption: (option: AutocompleteOption, input?: AgentAutocompleteInputSnapshot) => void;
@@ -720,21 +720,23 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     [completion, mode, onSelectOption],
   );
 
-  const reservesEscape = completion?.kind === "slash" && completion.position === "start";
-  const { selectedIndex, onKeyPress } = useAutocomplete({
+  const { selectedIndex, handledKeys, onKeyPress } = useAutocomplete({
     isVisible,
     options,
     query: completion?.query ?? "",
     scope: targetKey,
     onSelectOption: selectOptionFromKeyPress,
-    onEscape: reservesEscape ? () => setUserInput("") : undefined,
+    onEscape:
+      completion?.kind === "slash" && completion.position === "start"
+        ? () => setUserInput("")
+        : undefined,
   });
 
   return {
     isVisible,
     options,
     selectedIndex,
-    reservesEscape,
+    handledKeys,
     status,
     onSelectOption,
     onKeyPress,

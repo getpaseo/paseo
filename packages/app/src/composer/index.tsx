@@ -650,21 +650,7 @@ interface ComposerAutocompleteHandle {
   onKeyPress: (event: ComposerKeyPressEvent) => boolean;
 }
 
-type AutocompleteKeyState = "none" | "open" | "open-with-escape";
-
-const AUTOCOMPLETE_OPEN_KEYS: readonly PromptReservedKey[] = [
-  "ArrowUp",
-  "ArrowDown",
-  "Tab",
-  "Enter",
-];
-const AUTOCOMPLETE_OPEN_WITH_ESCAPE_KEYS: readonly PromptReservedKey[] = [
-  "ArrowUp",
-  "ArrowDown",
-  "Tab",
-  "Enter",
-  "Escape",
-];
+const EMPTY_AUTOCOMPLETE_KEYS: readonly PromptReservedKey[] = [];
 
 function ComposerAutocompleteBindingInner({
   text,
@@ -685,7 +671,7 @@ function ComposerAutocompleteBindingInner({
   >;
   inputRef: React.RefObject<MessageInputRef | null>;
   show: boolean;
-  onKeyReservationChange: (state: AutocompleteKeyState) => void;
+  onKeyReservationChange: (keys: readonly PromptReservedKey[]) => void;
   ref: React.Ref<ComposerAutocompleteHandle>;
 }) {
   const userInput = useSyncExternalStore(text.subscribe, text.getSnapshot, text.getSnapshot);
@@ -698,14 +684,11 @@ function ComposerAutocompleteBindingInner({
   });
   // A recalled message is sent as is; its leading `/command` must not open the picker.
   const isShown = show && !recall.isShowing(userInput);
-  let keyState: AutocompleteKeyState = "none";
-  if (autocomplete.isVisible && isShown && autocomplete.options.length > 0) {
-    keyState = autocomplete.reservesEscape ? "open-with-escape" : "open";
-  }
+  const handledKeys = isShown ? autocomplete.handledKeys : EMPTY_AUTOCOMPLETE_KEYS;
   useEffect(() => {
-    onKeyReservationChange(keyState);
-  }, [keyState, onKeyReservationChange]);
-  useEffect(() => () => onKeyReservationChange("none"), [onKeyReservationChange]);
+    onKeyReservationChange(handledKeys);
+  }, [handledKeys, onKeyReservationChange]);
+  useEffect(() => () => onKeyReservationChange(EMPTY_AUTOCOMPLETE_KEYS), [onKeyReservationChange]);
   const handleKeyPress = autocomplete.onKeyPress;
   useImperativeHandle(ref, () => ({ onKeyPress: (event) => isShown && handleKeyPress(event) }), [
     isShown,
@@ -1271,9 +1254,9 @@ function ComposerContentImpl({
   useEffect(() => () => cursorPublication.cancel(), [cursorPublication]);
   const autocompleteRef = useRef<ComposerAutocompleteHandle>(null);
   const recall = useKeyedObject(targetKey, createRecall);
-  const [autocompleteKeyState, setAutocompleteKeyState] = useKeyedState<AutocompleteKeyState>(
+  const [autocompleteKeys, setAutocompleteKeys] = useKeyedState<readonly PromptReservedKey[]>(
     targetKey,
-    "none",
+    EMPTY_AUTOCOMPLETE_KEYS,
   );
   const lastSelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const [recallArrowsKey, setRecallArrowsKey] = useKeyedState<RecallArrowsKey>(
@@ -1299,10 +1282,9 @@ function ComposerContentImpl({
     return textSource.subscribe(sync);
   }, [syncRecallArrows, textSource]);
   const reservedKeys = useMemo<readonly PromptReservedKey[]>(() => {
-    if (autocompleteKeyState === "open-with-escape") return AUTOCOMPLETE_OPEN_WITH_ESCAPE_KEYS;
-    if (autocompleteKeyState === "open") return AUTOCOMPLETE_OPEN_KEYS;
+    if (autocompleteKeys.length > 0) return autocompleteKeys;
     return recallArrowsFromKey(recallArrowsKey);
-  }, [autocompleteKeyState, recallArrowsKey]);
+  }, [autocompleteKeys, recallArrowsKey]);
   // Sends, uploads and pastes outlive a switch, so each is tracked under the target that began it.
   const [processingTargets, setProcessingTargets] = useState<ReadonlySet<string>>(() => new Set());
   const isProcessing = processingTargets.has(targetKey);
@@ -2683,7 +2665,7 @@ function ComposerContentImpl({
                   recall={recall}
                   inputRef={messageInputRef}
                   show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
-                  onKeyReservationChange={setAutocompleteKeyState}
+                  onKeyReservationChange={setAutocompleteKeys}
                   ref={autocompleteRef}
                   configuration={autocompleteConfiguration}
                 />

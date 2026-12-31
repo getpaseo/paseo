@@ -43,7 +43,8 @@ function diffPixelCount(a: ElementCapture, b: ElementCapture): number {
   return diff;
 }
 
-function countGreenAccentPixels(img: ElementCapture): number {
+// Dark theme promptAccent is #7ccba0 (bright pastel green).
+function countDarkAccentPixels(img: ElementCapture): number {
   let count = 0;
   for (let y = 0; y < img.height; y++) {
     for (let x = 0; x < img.width; x++) {
@@ -51,7 +52,7 @@ function countGreenAccentPixels(img: ElementCapture): number {
       const r = img.data[i]!;
       const g = img.data[i + 1]!;
       const b = img.data[i + 2]!;
-      if (g > r + 15 && g > b + 5) count++;
+      if (g > 155 && g > r + 30 && g > b + 10) count++;
     }
   }
   return count;
@@ -80,21 +81,30 @@ test.skipIf(!endpoint || !richPromptFixture)(
       (await nodeWithId("sent-plain-box", true)).tag,
     );
 
-    // Command/skill pills in both composer and sent prompt paint accent green pixels (dark theme).
-    expect(countGreenAccentPixels(editorImg)).toBeGreaterThan(20);
-    expect(countGreenAccentPixels(sentRichImg)).toBeGreaterThan(20);
-    expect(countGreenAccentPixels(sentPlainImg)).toBe(0);
+    // Command/skill pills in both composer and sent prompt paint dark accent green (#7ccba0).
+    expect(countDarkAccentPixels(editorImg)).toBeGreaterThan(20);
+    expect(countDarkAccentPixels(sentRichImg)).toBeGreaterThan(20);
+    expect(countDarkAccentPixels(sentPlainImg)).toBe(0);
 
-    // Theme toggle visibly updates both editor and sent prompt bubbles.
+    // Wrapper background and text color are held constant: the plain PromptText must show
+    // zero pixel diff, while both pill-bearing views must visibly change when switching to light.
     await driver.click((await nodeWithId("btn-toggle-theme", true)).tag);
     await expect.poll(() => textOf("state-theme")).toBe("light");
 
-    const editorLight = await driver.captureElement((await nodeWithId("editor-box", true)).tag);
+    await expect
+      .poll(async () => {
+        const editorLight = await driver.captureElement((await nodeWithId("editor-box", true)).tag);
+        return diffPixelCount(editorImg, editorLight);
+      })
+      .toBeGreaterThan(100);
     const sentRichLight = await driver.captureElement(
       (await nodeWithId("sent-rich-box", true)).tag,
     );
-    expect(diffPixelCount(editorImg, editorLight)).toBeGreaterThan(500);
-    expect(diffPixelCount(sentRichImg, sentRichLight)).toBeGreaterThan(500);
+    const sentPlainLight = await driver.captureElement(
+      (await nodeWithId("sent-plain-box", true)).tag,
+    );
+    expect(diffPixelCount(sentRichImg, sentRichLight)).toBeGreaterThan(100);
+    expect(diffPixelCount(sentPlainImg, sentPlainLight)).toBe(0);
 
     // Toggle back to dark for remaining assertions.
     await driver.click((await nodeWithId("btn-toggle-theme", true)).tag);
@@ -135,27 +145,31 @@ test.skipIf(!endpoint || !richPromptFixture)(
     await driver.pressKey("up");
     await expect.poll(() => textOf("state-last-key")).toContain("ArrowUp|");
 
+    const expectedModEnterPrefix = process.platform === "darwin" ? "meta+Enter|" : "ctrl+Enter|";
     await driver.pressKey("secondary-enter");
-    await expect.poll(() => textOf("state-last-key")).toContain("Enter|");
+    await expect.poll(() => textOf("state-last-key")).toContain(expectedModEnterPrefix);
 
-    // Shift+Enter inserts a newline and increments rendered lines without being reserved.
+    // Shift+Enter inserts a newline and increments rendered lines by exactly 1.
+    const linesBeforeShiftEnter = Number(await textOf("state-lines"));
     await driver.pressKey("shift-enter");
-    await expect.poll(async () => Number(await textOf("state-lines"))).toBeGreaterThanOrEqual(2);
+    await expect
+      .poll(async () => Number(await textOf("state-lines")))
+      .toBe(linesBeforeShiftEnter + 1);
 
-    // Silent handle replaceText (undoable: false & undoable: true) and reset emit no events.
+    // Silent handle replaceText (undoable: false & undoable: true) and reset emit zero change/selection events.
     const changesBeforeSilent = Number(await textOf("state-change-count"));
     const selectionsBeforeSilent = Number(await textOf("state-selection-count"));
     await driver.click((await nodeWithId("btn-replace-silent", true)).tag);
     await driver.click((await nodeWithId("btn-replace-undoable", true)).tag);
     await driver.click((await nodeWithId("btn-reset-handle", true)).tag);
+    await driver.request("waitForIdle", { timeout: 2000 });
+    expect(Number(await textOf("state-change-count"))).toBe(changesBeforeSilent);
+    expect(Number(await textOf("state-selection-count"))).toBe(selectionsBeforeSilent);
+
     await driver.click(editor.tag);
     await typeKeys("!");
     await expect.poll(() => textOf("state-last-text")).toBe(JSON.stringify("!"));
-    // Only the single real keystroke "!" should have incremented changeCount.
     expect(Number(await textOf("state-change-count"))).toBe(changesBeforeSilent + 1);
-    expect(Number(await textOf("state-selection-count"))).toBeGreaterThanOrEqual(
-      selectionsBeforeSilent,
-    );
 
     // Clear and type `/deploy ` as real keystrokes; before extending the prompt catalog it stays plain.
     await driver.pressKey("backspace");
@@ -163,14 +177,14 @@ test.skipIf(!endpoint || !richPromptFixture)(
     await typeKeys("/deploy ");
     await expect.poll(() => textOf("state-last-text")).toBe(JSON.stringify("/deploy "));
     const beforeExtend = await driver.captureElement((await nodeWithId("editor-box", true)).tag);
-    expect(countGreenAccentPixels(beforeExtend)).toBe(0);
+    expect(countDarkAccentPixels(beforeExtend)).toBe(0);
 
     // Prompt identity change re-tokenizes typed `/deploy ` into a green accent pill.
     await driver.click((await nodeWithId("btn-extend-prompt", true)).tag);
     await expect
       .poll(async () => {
         const afterExtend = await driver.captureElement((await nodeWithId("editor-box", true)).tag);
-        return countGreenAccentPixels(afterExtend);
+        return countDarkAccentPixels(afterExtend);
       })
       .toBeGreaterThan(20);
 
@@ -181,14 +195,26 @@ test.skipIf(!endpoint || !richPromptFixture)(
     await expect.poll(() => textOf("state-last-paste")).toBe("hello|files:0");
     await expect.poll(() => textOf("state-last-text")).toContain("PASTED:hello");
 
-    // Switching documentKey loads the new document cleanly with no stale pills.
-    await driver.click((await nodeWithId("btn-switch-doc", true)).tag);
+    // Switching documentKey while focused (via reserved Escape, without stealing focus) keeps
+    // native focus, focusReadout, and handle.isFocused() all true, clears stale pills, and directs
+    // subsequent keystrokes into the new draft.
+    await driver.pressKey("escape");
     await expect
       .poll(async () => {
         const img = await driver.captureElement((await nodeWithId("editor-box", true)).tag);
-        return countGreenAccentPixels(img);
+        return countDarkAccentPixels(img);
       })
       .toBe(0);
+    await driver.pressKey("tab");
+    await expect.poll(() => textOf("state-handle-focused")).toBe("true");
+    await expect.poll(() => textOf("state-focused")).toBe("true");
+    const focusAfterSwitch = await driver.request<{ focusedNode?: { testID?: string } }>(
+      "focusReadout",
+    );
+    expect(focusAfterSwitch.focusedNode?.testID).toBe("prompt-editor");
+    // gpui-base's set_value places multiline caret at 0..0; driver pressKey sends lowercase.
+    await typeKeys("z");
+    await expect.poll(() => textOf("state-last-text")).toBe(JSON.stringify("zDoc B plain text"));
   },
   40_000,
 );

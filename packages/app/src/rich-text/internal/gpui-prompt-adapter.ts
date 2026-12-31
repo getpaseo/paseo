@@ -216,7 +216,6 @@ type PendingCommand = (commands: GpuiPromptEditorCommands) => void;
  * on user typing and `prompt` identity changes, and keeps all handle calls silent.
  */
 export interface GpuiPromptCodec {
-  encodeTokens(tokens: readonly PromptTokenSpec[]): string;
   parseFiles(filesJson: string): PromptPastedLocalFile[];
 }
 
@@ -232,7 +231,7 @@ export class GpuiPromptEditorController {
   private appliedDocumentKey: string;
   private appliedResetKey: string;
   private appliedPrompt: PromptLanguage | undefined;
-  private lastTokensJson: string;
+  private hadTokens: boolean;
 
   constructor(initialProps: PromptEditorProps, codec: GpuiPromptCodec) {
     this.props = initialProps;
@@ -242,9 +241,7 @@ export class GpuiPromptEditorController {
     this.appliedDocumentKey = initialProps.documentKey;
     this.appliedResetKey = initialProps.resetKey;
     this.appliedPrompt = initialProps.prompt;
-    this.lastTokensJson = codec.encodeTokens(
-      tokenizePromptSpecs(initialProps.prompt, text, "editing"),
-    );
+    this.hadTokens = tokenizePromptSpecs(initialProps.prompt, text, "editing").length > 0;
 
     this.handle = {
       focus: () => {
@@ -274,7 +271,7 @@ export class GpuiPromptEditorController {
         const undoable = options?.undoable !== false;
         const tokens = tokenizePromptSpecs(this.props.prompt, nextText, "editing");
         this.snapshot = { text: nextText, selection };
-        this.lastTokensJson = this.codec.encodeTokens(tokens);
+        this.hadTokens = tokens.length > 0;
         this.runOrQueue((commands) => {
           commands.replaceText(nextText, tokens, selection, undoable);
         });
@@ -288,7 +285,7 @@ export class GpuiPromptEditorController {
       },
       reset: () => {
         this.snapshot = { text: "", selection: { start: 0, end: 0 } };
-        this.lastTokensJson = "[]";
+        this.hadTokens = false;
         this.runOrQueue((commands) => {
           commands.reset("", []);
         });
@@ -321,15 +318,12 @@ export class GpuiPromptEditorController {
       this.appliedPrompt = props.prompt;
       const text = normalizeLineBreaks(props.initialText);
       this.snapshot = { text, selection: endOf(text) };
-      this.lastTokensJson = this.codec.encodeTokens(
-        tokenizePromptSpecs(props.prompt, text, "editing"),
-      );
-      // Native `update_config` reloads `initialText` + `initialTokensJson` on key change.
-      // Drop queued calls targeting the previous document.
+      this.hadTokens = tokenizePromptSpecs(props.prompt, text, "editing").length > 0;
+      // Native `update_config` calls `reset()`, which preserves focus on the mounted textarea.
+      // Only discard queued commands/focus from before the native view attached.
       this.pendingCommands = [];
-      if (documentChanged) {
+      if (documentChanged && !this.commands) {
         this.pendingFocus = false;
-        this.focused = false;
       }
       return;
     }
@@ -338,7 +332,7 @@ export class GpuiPromptEditorController {
       this.appliedPrompt = props.prompt;
       const text = this.snapshot.text;
       const tokens = tokenizePromptSpecs(props.prompt, text, "editing");
-      this.lastTokensJson = this.codec.encodeTokens(tokens);
+      this.hadTokens = tokens.length > 0;
       // Always push when the language identity changes so a previous IME-dropped call recovers.
       this.runOrQueue((commands) => {
         commands.setTokens(text, tokens);
@@ -350,9 +344,9 @@ export class GpuiPromptEditorController {
     this.snapshot = { ...this.snapshot, text };
     if (this.props.prompt) {
       const tokens = tokenizePromptSpecs(this.props.prompt, text, "editing");
-      const tokensJson = this.codec.encodeTokens(tokens);
-      if (tokensJson !== "[]" || this.lastTokensJson !== "[]") {
-        this.lastTokensJson = tokensJson;
+      const hasTokens = tokens.length > 0;
+      if (hasTokens || this.hadTokens) {
+        this.hadTokens = hasTokens;
         this.commands?.setTokens(text, tokens);
       }
     }

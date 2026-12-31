@@ -71,15 +71,17 @@ function RichPromptRegression() {
   const [lastKey, setLastKey] = useState("none");
   const [lastPaste, setLastPaste] = useState("none");
   const [focused, setFocused] = useState(false);
+  const [handleFocused, setHandleFocused] = useState("unset");
   const [lines, setLines] = useState(1);
   const [consumePaste, setConsumePaste] = useState(false);
   const [highlightActive, setHighlightActive] = useState(-1);
 
-  const isDark = themeName === "dark";
-  const bg = isDark ? "#181b1a" : "#ffffff";
-  const fg = isDark ? "#fafafa" : "#1a1a1e";
-  const muted = isDark ? "#717574" : "#a1a1aa";
-  const selBg = isDark ? "rgba(255, 255, 255, 0.2)" : "rgba(0, 0, 0, 0.15)";
+  // Hold the wrapper background and text color constant so theme assertions prove
+  // the native views themselves updated their Unistyles pill colors.
+  const bg = "#1e2120";
+  const fg = "#fafafa";
+  const muted = "#717574";
+  const selBg = "rgba(255, 255, 255, 0.2)";
 
   const appearance = {
     fontFamily: "Inter",
@@ -108,20 +110,35 @@ function RichPromptRegression() {
     setSelectionCount((c) => c + 1);
   }, []);
 
-  const handleKeyPress = useCallback((event) => {
-    const mods = [
-      event.metaKey ? "meta" : "",
-      event.ctrlKey ? "ctrl" : "",
-      event.altKey ? "alt" : "",
-      event.shiftKey ? "shift" : "",
-    ]
-      .filter(Boolean)
-      .join("+");
-    setLastKey(
-      `${mods ? `${mods}+` : ""}${event.key}|${event.snapshot.text}|${event.snapshot.selection.start}-${event.snapshot.selection.end}`,
-    );
-    event.preventDefault();
+  const switchDocument = useCallback(() => {
+    setInitialText("Doc B plain text");
+    setDocKey("doc-b");
+    setResetKey("doc-b:0");
   }, []);
+
+  const handleKeyPress = useCallback(
+    (event) => {
+      const mods = [
+        event.metaKey ? "meta" : "",
+        event.ctrlKey ? "ctrl" : "",
+        event.altKey ? "alt" : "",
+        event.shiftKey ? "shift" : "",
+      ]
+        .filter(Boolean)
+        .join("+");
+      setLastKey(
+        `${mods ? `${mods}+` : ""}${event.key}|${event.snapshot.text}|${event.snapshot.selection.start}-${event.snapshot.selection.end}`,
+      );
+      if (event.key === "Escape") {
+        // Switch documents while the editor remains focused (no button focus steal).
+        switchDocument();
+      } else if (event.key === "Tab") {
+        setHandleFocused(String(editorRef.current?.isFocused() ?? false));
+      }
+      event.preventDefault();
+    },
+    [switchDocument],
+  );
 
   const handlePaste = useCallback(
     (paste) => {
@@ -166,14 +183,11 @@ function RichPromptRegression() {
               label="ExtendPrompt"
               onPress={() => setPrompt(EXTENDED_PROMPT)}
             />
+            <Button id="btn-switch-doc" label="SwitchDoc" onPress={switchDocument} />
             <Button
-              id="btn-switch-doc"
-              label="SwitchDoc"
-              onPress={() => {
-                setInitialText("Doc B plain text");
-                setDocKey("doc-b");
-                setResetKey("doc-b:0");
-              }}
+              id="btn-check-focus"
+              label="CheckFocus"
+              onPress={() => setHandleFocused(String(editorRef.current?.isFocused() ?? false))}
             />
             <Button
               id="btn-toggle-consume-paste"
@@ -207,6 +221,9 @@ function RichPromptRegression() {
           </Text>
           <Text testID="state-focused" style={{ fontSize: 11, color: fg }}>
             {String(focused)}
+          </Text>
+          <Text testID="state-handle-focused" style={{ fontSize: 11, color: fg }}>
+            {handleFocused}
           </Text>
           <Text testID="state-lines" style={{ fontSize: 11, color: fg }}>
             {String(lines)}

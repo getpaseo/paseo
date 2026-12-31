@@ -28,7 +28,6 @@ import {
 import type { PromptEditorProps } from "./types";
 
 const PROMPT_CODEC: GpuiPromptCodec = {
-  encodeTokens: encodePromptTokens,
   parseFiles: parsePasteFiles,
 };
 
