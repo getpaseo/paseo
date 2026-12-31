@@ -230,7 +230,7 @@ export function CompactHeader({
     toolbarStyle,
   });
   const usesPillRail = toolbarStyle === "pill" || actionsInBar;
-  const usesWideTouchClearance = canDockSidebars && toolbarStyle === "pill" && usesTitlebarHeight;
+  const usesWideTouchClearance = canDockSidebars && toolbarStyle === "pill";
   const titlebarHeight = toolbarStyle === "pill" ? BAR_HEIGHT.touch : BAR_HEIGHT.pointer;
   const rootStyle = useMemo(() => {
     const padding = usesWideTouchClearance
