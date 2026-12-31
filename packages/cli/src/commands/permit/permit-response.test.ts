@@ -95,7 +95,19 @@ const actions = [
 ];
 for (const action of actions) {
   describe(`permit ${action.name}`, () => {
-    it("returns success and closes only after confirmation", async () => {
+    it("requires a request ID or --all before connecting", async () => {
+      const runCommand = action.create(async () => {
+        throw new Error("Unexpected daemon connection");
+      });
+
+      await expect(runCommand(agentId, undefined, options, new Command())).rejects.toEqual({
+        code: "MISSING_ARGUMENT",
+        message: "Request ID is required unless --all is specified",
+        details: `Usage: paseo permit ${action.name} <agent> <req_id> or paseo permit ${action.name} <agent> --all`,
+      });
+    });
+
+    it("waits for confirmation when given a request ID", async () => {
       const client = new PermissionClient();
       let completed = false;
       const command = action.create(async () => client)(

@@ -81,7 +81,15 @@ export function createAllowCommand(connect: PermitClientConnector = connectToDae
     options: PermitAllowOptions,
     _command: Command,
   ): Promise<PermitAllowResult> {
-    // No validation needed - if no reqId provided, allow all by default
+    // Validate arguments
+    if (!options.all && !reqId) {
+      const error: CommandError = {
+        code: "MISSING_ARGUMENT",
+        message: "Request ID is required unless --all is specified",
+        details: "Usage: paseo permit allow <agent> <req_id> or paseo permit allow <agent> --all",
+      };
+      throw error;
+    }
 
     // Parse input JSON if provided
     let updatedInput: Record<string, unknown> | undefined;
@@ -127,13 +135,13 @@ export function createAllowCommand(connect: PermitClientConnector = connectToDae
 
       // Determine which permissions to allow
       let permissionsToAllow: AgentPermissionRequest[];
-      if (!reqId || options.all) {
-        // Default: allow all pending permissions if no req_id specified
-        // --all flag is kept as an explicit alias for clarity
+      if (options.all) {
         permissionsToAllow = pendingPermissions;
       } else {
         // Find permission by ID prefix
-        const permission = pendingPermissions.find((p) => p.id === reqId || p.id.startsWith(reqId));
+        const permission = pendingPermissions.find(
+          (p) => p.id === reqId || p.id.startsWith(reqId!),
+        );
         if (!permission) {
           await client.close();
           const error: CommandError = {
