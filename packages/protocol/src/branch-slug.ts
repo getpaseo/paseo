@@ -34,6 +34,13 @@ export function validateBranchSlug(slug: string): {
     return { valid: false, error: "Branch name cannot have consecutive hyphens" };
   }
 
+  if (slug.startsWith("/") || slug.endsWith("/") || slug.includes("//")) {
+    return {
+      valid: false,
+      error: "Branch name cannot start or end with a slash or contain consecutive slashes",
+    };
+  }
+
   return { valid: true };
 }
 
