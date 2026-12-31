@@ -183,6 +183,38 @@ pub fn minimal_text_diff<'a>(old_text: &str, new_text: &'a str) -> Option<(Range
     Some((prefix..old_end, &new_text[prefix..new_end]))
 }
 
+/// Like [`minimal_text_diff`], but expands the range to whole `old_tokens` boundaries so
+/// `gpui-base`'s atomic token expansion never discards unchanged text inside an edited pill.
+pub fn token_safe_text_diff<'a>(
+    old_text: &str,
+    old_tokens: &[ResolvedToken],
+    new_text: &'a str,
+) -> Option<(Range<usize>, &'a str)> {
+    let (mut start, mut end) = minimal_text_diff(old_text, new_text).map(|(r, _)| (r.start, r.end))?;
+    loop {
+        let mut expanded = false;
+        for tok in old_tokens {
+            let overlaps = tok.range.start < end && start < tok.range.end
+                || (start == end && tok.range.start < start && start < tok.range.end);
+            if overlaps {
+                let next_start = start.min(tok.range.start);
+                let next_end = end.max(tok.range.end);
+                if next_start != start || next_end != end {
+                    start = next_start;
+                    end = next_end;
+                    expanded = true;
+                }
+            }
+        }
+        if !expanded {
+            break;
+        }
+    }
+    let suffix_len = old_text.len() - end;
+    let new_end = new_text.len() - suffix_len;
+    Some((start..end, &new_text[start..new_end]))
+}
+
 /// Detects whether transitioning from `(old_text, old_tokens)` to `(new_text, new_tokens)`
 /// replaces a single range with exactly one new token and an optional plain suffix while
 /// leaving every surviving token's span and metadata identical to `new_tokens`.

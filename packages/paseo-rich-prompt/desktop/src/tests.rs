@@ -707,6 +707,51 @@ fn replace_text_non_undoable_rebases_prefix_and_drops_overlapping_history(cx: &m
     h_overlap.replace_text("abY", "[]", 3, 3, false);
     h_overlap.undo();
     assert_eq!(h_overlap.text(), "abY");
+
+    // 4. Multi-step undo/redo translates the silent edit through each intervening step.
+    let mut h_multi = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: "ab".into(),
+            ..Default::default()
+        },
+    );
+    h_multi.focus();
+    h_multi.set_selection_utf16(2, 2);
+    h_multi.type_text("X");
+    assert_eq!(h_multi.text(), "abX");
+    h_multi.set_selection_utf16(0, 0);
+    h_multi.type_text("Y");
+    assert_eq!(h_multi.text(), "YabX");
+    h_multi.replace_text("Yab!X", "[]", 5, 5, false);
+    assert_eq!(h_multi.text(), "Yab!X");
+    h_multi.undo();
+    assert_eq!(h_multi.text(), "ab!X", "first undo must remove Y");
+    h_multi.undo();
+    assert_eq!(h_multi.text(), "ab!", "second undo must remove X without touching !");
+    h_multi.redo();
+    assert_eq!(h_multi.text(), "ab!X", "first redo must restore X at its rebased offset");
+    h_multi.redo();
+    assert_eq!(h_multi.text(), "Yab!X", "second redo must restore Y");
+
+    // 5. Silent replacement inside an existing pill expands to the whole pill boundary.
+    let initial_pill = "@cat";
+    let initial_pill_tokens = tokens_json_for(initial_pill, &[("cat", "skill", "@cat", "@cat")]);
+    let mut h_pill = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: initial_pill.into(),
+            initial_tokens_json: initial_pill_tokens,
+            ..Default::default()
+        },
+    );
+    h_pill.focus();
+    let next_pill = "@car";
+    let next_pill_tokens = tokens_json_for(next_pill, &[("car", "skill", "@car", "@car")]);
+    h_pill.replace_text(next_pill, &next_pill_tokens, 4, 4, false);
+    assert_eq!(h_pill.text(), "@car", "unchanged prefix inside pill must be preserved");
+    assert_eq!(h_pill.token_count(), 1);
+    assert_eq!(h_pill.token_labels(), vec!["@car"]);
 }
 
 #[gpui::test]

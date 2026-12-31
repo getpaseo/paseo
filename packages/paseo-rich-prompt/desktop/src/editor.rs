@@ -25,7 +25,7 @@ use crate::core::{
     PastedLocalFile, PendingPaste, PreCompositionSnapshot, ReservedKey, byte_to_utf16,
     canonical_event_key, compute_intrinsic_height, compute_row_bounds, default_paste_temp_dir,
     detect_single_token_splice, is_ime_cancel_deletion, is_paste_key, local_file_from_path,
-    minimal_text_diff, resolve_tokens_json, should_capture_key, utf16_selection_to_bytes,
+    resolve_tokens_json, should_capture_key, token_safe_text_diff, utf16_selection_to_bytes,
     write_temp_clipboard_image,
 };
 use crate::init::ensure_initialized;
@@ -504,7 +504,9 @@ impl PromptEditorSurface {
                     state.set_readonly(false, cx);
                 }
                 state.with_undo_ignored(|s| {
-                    if let Some((diff_range, inserted)) = minimal_text_diff(&old_text, text) {
+                    if let Some((diff_range, inserted)) =
+                        token_safe_text_diff(&old_text, &old_tokens, text)
+                    {
                         let range_utf16 = byte_to_utf16(&old_text, diff_range.start)
                             ..byte_to_utf16(&old_text, diff_range.end);
                         s.replace_text_in_range(Some(range_utf16), inserted, window, cx);
