@@ -3,7 +3,7 @@ import "./bootstrap";
 import "../src/styles/unistyles";
 import React, { useCallback, useRef, useState } from "react";
 import { AppRegistry, Pressable, Text, View } from "react-native";
-import { UnistylesRuntime } from "react-native-unistyles";
+import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
 import {
   PromptTextView,
   encodePromptHighlightRanges,
@@ -40,6 +40,26 @@ const HIGHLIGHT_TOKENS = encodePromptTokens(
 const HIGHLIGHT_RANGES = encodePromptHighlightRanges([{ startUtf16: 8, endUtf16: 20 }]);
 
 const RESERVED_KEYS = ["ArrowUp", "ArrowDown", "Tab", "Enter", "Escape", "Mod+Enter"];
+
+const themedPromptStyles = StyleSheet.create((theme) => ({
+  text: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.content,
+  },
+}));
+
+// Mirrors `PromptBody` inside `message.tsx`: holds a Unistyles `style` object and does
+// not re-render when the theme flips, relying on `PromptText` to resolve live values.
+const MemoizedThemedPrompt = React.memo(function MemoizedThemedPrompt({ prompt }) {
+  return (
+    <PromptText
+      testID="sent-themed"
+      source="Theme switch text stays readable"
+      prompt={prompt}
+      style={themedPromptStyles.text}
+    />
+  );
+});
 
 function Button({ id, label, onPress }) {
   return (
@@ -286,6 +306,9 @@ function RichPromptRegression() {
                 prompt={prompt}
                 style={{ fontSize: 15, color: fg }}
               />
+            </View>
+            <View testID="sent-themed-box" style={{ width: 420, backgroundColor: "#2a2d2c" }}>
+              <MemoizedThemedPrompt prompt={prompt} />
             </View>
             <View testID="highlight-box" style={{ width: 420, backgroundColor: bg }}>
               <PromptTextView

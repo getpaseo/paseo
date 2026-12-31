@@ -58,6 +58,18 @@ function countDarkAccentPixels(img: ElementCapture): number {
   return count;
 }
 
+// Counts bright neutral glyphs (#fafafa on dark #2a2d2c background).
+function countBrightTextPixels(img: ElementCapture): number {
+  let count = 0;
+  for (let y = 0; y < img.height; y++) {
+    for (let x = 0; x < img.width; x++) {
+      const i = (y * img.width + x) * img.channels;
+      if (img.data[i]! > 180 && img.data[i + 1]! > 180 && img.data[i + 2]! > 180) count++;
+    }
+  }
+  return count;
+}
+
 async function typeKeys(text: string): Promise<void> {
   for (const ch of text) {
     await driver.pressKey(ch === " " ? "space" : ch);
@@ -80,11 +92,16 @@ test.skipIf(!endpoint || !richPromptFixture)(
     const sentPlainImg = await driver.captureElement(
       (await nodeWithId("sent-plain-box", true)).tag,
     );
+    const sentThemedDark = await driver.captureElement(
+      (await nodeWithId("sent-themed-box", true)).tag,
+    );
 
     // Command/skill pills in both composer and sent prompt paint dark accent green (#7ccba0).
     expect(countDarkAccentPixels(editorImg)).toBeGreaterThan(20);
     expect(countDarkAccentPixels(sentRichImg)).toBeGreaterThan(20);
     expect(countDarkAccentPixels(sentPlainImg)).toBe(0);
+    const themedDarkBright = countBrightTextPixels(sentThemedDark);
+    expect(themedDarkBright).toBeGreaterThan(40);
 
     // Wrapper background and text color are held constant: the plain PromptText must show
     // zero pixel diff, while both pill-bearing views must visibly change when switching to light.
@@ -103,12 +120,26 @@ test.skipIf(!endpoint || !richPromptFixture)(
     const sentPlainLight = await driver.captureElement(
       (await nodeWithId("sent-plain-box", true)).tag,
     );
+    const sentThemedLight = await driver.captureElement(
+      (await nodeWithId("sent-themed-box", true)).tag,
+    );
     expect(diffPixelCount(sentRichImg, sentRichLight)).toBeGreaterThan(100);
     expect(diffPixelCount(sentPlainImg, sentPlainLight)).toBe(0);
+    // Unistyles-styled PromptText inside React.memo must drop bright text pixels when switching to light.
+    expect(countBrightTextPixels(sentThemedLight)).toBe(0);
+    expect(diffPixelCount(sentThemedDark, sentThemedLight)).toBeGreaterThan(100);
 
-    // Toggle back to dark for remaining assertions.
+    // Toggle back to dark for remaining assertions and verify text color recovers on Light -> Dark.
     await driver.click((await nodeWithId("btn-toggle-theme", true)).tag);
     await expect.poll(() => textOf("state-theme")).toBe("dark");
+    await expect
+      .poll(async () => {
+        const sentThemedDarkAgain = await driver.captureElement(
+          (await nodeWithId("sent-themed-box", true)).tag,
+        );
+        return countBrightTextPixels(sentThemedDarkAgain);
+      })
+      .toBe(themedDarkBright);
   },
   30_000,
 );

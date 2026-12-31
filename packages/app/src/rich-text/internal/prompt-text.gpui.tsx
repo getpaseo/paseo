@@ -12,16 +12,14 @@ import {
   type GpuiPromptTextThemeProps,
 } from "./gpui-prompt-adapter";
 
-type ThemedPromptTextProps = Omit<PromptTextProps, "style"> & {
-  // Not `style`: `withUnistyles` takes a prop of that name over.
-  textStyle: PromptTextProps["style"];
+type ThemedPromptTextProps = PromptTextProps & {
   themeProps: GpuiPromptTextThemeProps;
 };
 
 function GpuiPromptText({
   source,
   prompt,
-  textStyle,
+  style,
   testID,
   themeProps,
 }: ThemedPromptTextProps): ReactElement {
@@ -29,7 +27,7 @@ function GpuiPromptText({
     () => encodePromptTokens(tokenizePromptSpecs(prompt, source, "sent")),
     [prompt, source],
   );
-  const flatStyle = useMemo(() => StyleSheet.flatten(textStyle), [textStyle]);
+  const flatStyle = useMemo(() => StyleSheet.flatten(style), [style]);
   const typography = useMemo(
     () => resolvePromptTextTypography(flatStyle, themeProps),
     [flatStyle, themeProps],
@@ -68,6 +66,8 @@ const textTheme = (theme: Parameters<typeof promptTextThemeProps>[0]) => ({
   themeProps: promptTextThemeProps(theme),
 });
 
-export function PromptText({ style, ...props }: PromptTextProps): ReactElement {
-  return <ThemedGpuiPromptText {...props} textStyle={style} uniProps={textTheme} />;
+export function PromptText(props: PromptTextProps): ReactElement {
+  // Pass `style` straight through so GPUI's `withUnistyles` resolves tagged stylesheet
+  // entries on every theme and Appearance update even when the parent does not re-render.
+  return <ThemedGpuiPromptText {...props} uniProps={textTheme} />;
 }
