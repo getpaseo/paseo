@@ -13,6 +13,7 @@ import {
   type AgentMessageDelivery,
   type AgentMessageReceipt,
 } from "./agent/agent-messages/index.js";
+import type { AgentSubscriptions } from "./agent/agent-subscriptions/index.js";
 import { AgentDirectory, type BackgroundVisibility } from "./agent/directory.js";
 import { ConnectedHostSession } from "./connected-hosts/index.js";
 import {
@@ -684,6 +685,7 @@ export interface SessionOptions {
   /** The daemon's project config store, owned by bootstrap and shared by every session. */
   projectConfigStore: ProjectConfigStore;
   creationService: Pick<CreationService, "create" | "subscribe">;
+  agentSubscriptions?: Pick<AgentSubscriptions, "subscribe">;
   projectRegistry: ProjectRegistry;
   /** Daemon-scoped project icon store shared by every session. */
   projectIconStore: ProjectIconStore;
@@ -916,6 +918,17 @@ function hasInitialCreationPrompt(
   );
 }
 
+function initialPromptText(
+  request: CreateAgentRequestMessage & Pick<AgentCreateRequest, "notifyParent">,
+  text = "",
+): string {
+  if (!request.notifyParent) return text;
+  if (!request.callerAgentId || !hasInitialCreationPrompt(request)) {
+    throw new Error("Parent notification requires a caller agent and an initial prompt");
+  }
+  return `${text}\n\nPaseo automatically reports completion to your parent. Do not send a separate completion message.`;
+}
+
 function workspaceLabelErrorCode(error: unknown): string {
   if (
     error instanceof WorkspaceLabelError ||
@@ -1134,6 +1147,7 @@ export class Session {
   private readonly projectConfigStore: ProjectConfigStore;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
+  private readonly agentSubscriptions: SessionOptions["agentSubscriptions"];
 
   constructor(options: SessionOptions) {
     const {
@@ -1244,6 +1258,7 @@ export class Session {
       });
     this.liveHeartbeats = options.liveHeartbeats;
     this.creationService = options.creationService;
+    this.agentSubscriptions = options.agentSubscriptions;
     this.worktreesRoot = worktreesRoot;
     const canAccessDaemonState = () =>
       this.authorization.allowsPermission("daemon.manage") &&
@@ -6263,7 +6278,7 @@ export class Session {
   }
 
   private async createSessionAgent(
-    msg: CreateAgentRequestMessage,
+    msg: CreateAgentRequestMessage & Pick<AgentCreateRequest, "notifyParent">,
     agentId?: string,
     onAgentReady?: (agent: AgentSnapshotPayload) => Promise<void>,
     preResolvedPrompt?: ResolvedAgentPrompt,
@@ -6304,7 +6319,7 @@ export class Session {
         preResolvedPrompt ??
         (await resolveAgentPrompt({
           paseoHome: this.paseoHome,
-          text: trimmedPrompt ?? "",
+          text: initialPromptText(msg, trimmedPrompt),
           images,
           attachments,
           logger: this.sessionLogger,
@@ -6337,6 +6352,7 @@ export class Session {
         throw new Error(`Working directory does not exist or is not a directory: ${resolvedCwd}`);
       }
 
+      let parentSubscriptionId: string | undefined;
       const { snapshot, liveSnapshot, initialPromptStarted } = await createAgentCommand(
         {
           agentManager: this.agentManager,
@@ -6350,6 +6366,22 @@ export class Session {
           kind: "session",
           onAgentReady: async (agent) => {
             createdAgentId = agent.id;
+            if (msg.notifyParent) {
+              const parent = resolvedIntent.intent.parentAgentId;
+              if (!parent || !this.agentSubscriptions) {
+                throw new Error(
+                  "Parent notification requires a local parent and agent subscriptions",
+                );
+              }
+              const subscription = await this.agentSubscriptions.subscribe({
+                subscriberAgentId: parent,
+                targetAgentId: agent.id,
+                boundToParent: true,
+                managedCompletion: true,
+                initialState: { kind: "starting" },
+              });
+              parentSubscriptionId = subscription.id;
+            }
             await onAgentReady?.(await this.buildAgentPayload(agent));
           },
           agentId: effectiveAgentId,
@@ -6403,7 +6435,11 @@ export class Session {
         { agentId: snapshot.id, provider: snapshot.provider },
         "Created agent",
       );
-      return { agent: await this.buildAgentPayload(liveSnapshot), initialPromptStarted };
+      return {
+        agent: await this.buildAgentPayload(liveSnapshot),
+        initialPromptStarted,
+        parentSubscriptionId,
+      };
     } catch (error) {
       await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({
         createdWorktree: createdWorktreeForCleanup,

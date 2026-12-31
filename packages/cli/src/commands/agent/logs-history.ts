@@ -17,6 +17,7 @@ type TimelineEntry = FetchAgentTimelinePayload["entries"][number];
 
 export interface LogHistoryQuery {
   tail: number | undefined;
+  turnId?: string;
   filter: string | undefined;
   sinceTimestampMs: number | undefined;
   view: LogView;
@@ -74,12 +75,15 @@ export async function readLogHistory(
   query: LogHistoryQuery,
   { timeoutMs, catchUp = false }: ReadLogHistoryOptions = {},
 ): Promise<AgentTimelineItem[]> {
-  const { tail, filter, sinceTimestampMs, view } = query;
+  const { tail, filter, turnId, sinceTimestampMs, view } = query;
   if (tail === 0) return [];
 
   const isRecent = (entry: TimelineEntry) =>
     sinceTimestampMs === undefined || Date.parse(entry.timestamp) >= sinceTimestampMs;
-  const matches = (entry: TimelineEntry) => isRecent(entry) && matchesFilter(entry.item, filter);
+  const matches = (entry: TimelineEntry) =>
+    (turnId === undefined || entry.turnId === turnId) &&
+    isRecent(entry) &&
+    matchesFilter(entry.item, filter);
   const pageOptions: PaseoAgentTimelinePagesOptions = { projection: "projected", timeoutMs };
   const hasEnough = createTailCheck(tail, view);
   const rows = new Map<number, TimelineEntry>();
@@ -103,7 +107,8 @@ export async function readLogHistory(
     }
   }
 
-  const forwardFrom = cutoff ?? (catchUp && pagesRead > 1 ? newest : null);
+  const forwardFrom =
+    cutoff ?? ((catchUp || turnId !== undefined) && pagesRead > 1 ? newest : null);
   if (forwardFrom) {
     for await (const page of client.fetchAgentTimelinePages(agentId, {
       ...pageOptions,
@@ -121,8 +126,14 @@ export async function readLogHistory(
 }
 
 /** Small pages only when every row counts; a selective query may have to read far back. */
-function backwardPageLimit({ tail, filter, sinceTimestampMs, view }: LogHistoryQuery): number {
-  const selective = filter !== undefined || sinceTimestampMs !== undefined;
+function backwardPageLimit({
+  tail,
+  filter,
+  turnId,
+  sinceTimestampMs,
+  view,
+}: LogHistoryQuery): number {
+  const selective = turnId !== undefined || filter !== undefined || sinceTimestampMs !== undefined;
   if (tail === undefined || selective) return DEFAULT_TIMELINE_PAGE_LIMIT;
   const lookBehind = view === "transcript" ? 1 : 0;
   return Math.min(DEFAULT_TIMELINE_PAGE_LIMIT, tail + lookBehind);

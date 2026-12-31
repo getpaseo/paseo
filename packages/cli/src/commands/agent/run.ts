@@ -3,7 +3,7 @@ import {
   getStructuredAgentResponse,
   StructuredAgentResponseError,
 } from "@getpaseo/server/agent-response";
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
 import { resolveCallerAgentId } from "../../utils/caller-agent.js";
 import { connectToDaemon } from "../../utils/client.js";
 import type {
@@ -28,6 +28,7 @@ export function addRunOptions(cmd: Command): Command {
       .description("Create and start an agent with a task")
       .argument("<prompt>", "The task/prompt for the agent")
       .option("--no-wait", "Return immediately without waiting for completion")
+      .option("--notify-parent", "Notify the calling agent when this child finishes a turn")
       // COMPAT(backgroundRunFlag): --background was the documented spelling of
       // --no-wait. Added in v0.2.0; remove after 2027-04-01.
       .addOption(new Option("-d, --background", "Legacy alias for --no-wait").hideHelp())
@@ -98,6 +99,7 @@ export function addRunOptions(cmd: Command): Command {
 /** Result type for agent run command */
 export interface AgentRunResult {
   agentId: string;
+  parentSubscriptionId?: string;
   status: "created" | "running" | "completed" | "timeout" | "permission" | "error";
   provider: string;
   cwd: string;
@@ -118,6 +120,7 @@ export const agentRunSchema: OutputSchema<AgentRunResult> = {
 
 export interface AgentRunOptions extends CommandOptions {
   wait?: boolean;
+  notifyParent?: boolean;
   background?: boolean;
   detach?: boolean;
   title?: string;
@@ -167,9 +170,11 @@ function buildRunWorkspaceSource(options: AgentRunOptions, cwd: string) {
 function toRunResult(
   agent: AgentSnapshotPayload,
   statusOverride?: AgentRunResult["status"],
+  parentSubscriptionId?: string,
 ): AgentRunResult {
   return {
     agentId: agent.id,
+    ...(parentSubscriptionId && { parentSubscriptionId }),
     status: statusOverride ?? (agent.status === "running" ? "running" : "created"),
     provider: agent.provider,
     cwd: agent.cwd,
@@ -309,6 +314,17 @@ export async function resolveStructuredResponseMessage(options: {
   }
 
   return null;
+}
+
+function runResultSchema(parentSubscriptionId?: string): OutputSchema<AgentRunResult> {
+  if (!parentSubscriptionId) return agentRunSchema;
+  return {
+    ...agentRunSchema,
+    columns: [
+      ...agentRunSchema.columns,
+      { header: "PARENT SUBSCRIPTION", field: "parentSubscriptionId" },
+    ],
+  };
 }
 
 function structuredRunSchema(output: Record<string, unknown>): OutputSchema<AgentRunResult> {
@@ -628,30 +644,51 @@ export async function runRunCommand(
     const requestEnv = Object.keys(env).length > 0 ? env : undefined;
 
     const callerAgentId = await resolveCallerAgentId(client);
+    if (options.notifyParent && !callerAgentId) {
+      throw {
+        code: "INVALID_OPTIONS",
+        message: "--notify-parent requires a calling agent on this daemon",
+      } satisfies CommandError;
+    }
     const workspace = await resolveRunWorkspace(client, options, cwd, callerAgentId);
-    const workspaceId = workspace.id;
-    const runCwd = workspace.cwd;
+    let parentSubscriptionId: string | undefined;
+    const createRunAgent = async (initialPrompt: string) => {
+      const agent = await client.createAgent({
+        provider: resolvedProviderModel.provider,
+        cwd: workspace.cwd,
+        workspaceId: workspace.id,
+        callerAgentId,
+        title: resolvedTitle,
+        modeId: options.mode,
+        model: resolvedProviderModel.model,
+        thinkingOptionId,
+        initialPrompt,
+        outputSchema,
+        images,
+        env: requestEnv,
+        labels: Object.keys(labels).length > 0 ? labels : undefined,
+        ...(options.notifyParent && {
+          notifyParent: true,
+          onEvent(snapshot: CreationSnapshot) {
+            if (snapshot.phase === "completed")
+              parentSubscriptionId = snapshot.parentSubscriptionId;
+          },
+        }),
+      });
+      if (options.notifyParent && !parentSubscriptionId) {
+        console.error(
+          `Parent notification registration unconfirmed for agent ${agent.id}. Update the host.`,
+        );
+      }
+      return agent;
+    };
 
     if (outputSchema) {
       let structuredAgent: AgentSnapshotPayload | null = null;
 
       const callStructuredTurn = async (structuredPrompt: string): Promise<string> => {
         if (!structuredAgent) {
-          structuredAgent = await client.createAgent({
-            provider: resolvedProviderModel.provider,
-            cwd: runCwd,
-            workspaceId,
-            callerAgentId,
-            title: resolvedTitle,
-            modeId: options.mode,
-            model: resolvedProviderModel.model,
-            thinkingOptionId,
-            initialPrompt: structuredPrompt,
-            outputSchema,
-            images,
-            env: requestEnv,
-            labels: Object.keys(labels).length > 0 ? labels : undefined,
-          });
+          structuredAgent = await createRunAgent(structuredPrompt);
         } else {
           await client.sendMessage(structuredAgent.id, structuredPrompt);
         }
@@ -702,26 +739,13 @@ export async function runRunCommand(
 
       return {
         type: "single",
-        data: toRunResult(structuredAgent, "completed"),
+        data: toRunResult(structuredAgent, "completed", parentSubscriptionId),
         schema: structuredRunSchema(output),
       };
     }
 
-    // Create the agent
-    const agent = await client.createAgent({
-      provider: resolvedProviderModel.provider,
-      cwd: runCwd,
-      workspaceId,
-      callerAgentId,
-      title: resolvedTitle,
-      modeId: options.mode,
-      model: resolvedProviderModel.model,
-      thinkingOptionId,
-      initialPrompt: prompt,
-      images,
-      env: requestEnv,
-      labels: Object.keys(labels).length > 0 ? labels : undefined,
-    });
+    const agent = await createRunAgent(prompt);
+    const schema = runResultSchema(parentSubscriptionId);
 
     // Default run behavior is foreground: wait for completion unless --no-wait is set.
     if (waitsForFinish(options)) {
@@ -733,8 +757,8 @@ export async function runRunCommand(
 
       return {
         type: "single",
-        data: toRunResult(finalAgent, status),
-        schema: agentRunSchema,
+        data: toRunResult(finalAgent, status, parentSubscriptionId),
+        schema,
       };
     }
 
@@ -742,8 +766,8 @@ export async function runRunCommand(
 
     return {
       type: "single",
-      data: toRunResult(agent),
-      schema: agentRunSchema,
+      data: toRunResult(agent, undefined, parentSubscriptionId),
+      schema,
     };
   } catch (err) {
     await client.close().catch(() => {});

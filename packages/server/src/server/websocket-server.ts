@@ -1144,6 +1144,7 @@ export class VoiceAssistantWebSocketServer {
     private readonly mcpServer?: PaseoMcpServer,
     private readonly createWorkspaceArchive?: WorkspaceArchiveFactory,
     projectIconStore?: ProjectIconStore,
+    private readonly agentSubscriptions?: SessionOptions["agentSubscriptions"],
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceFileObserver = wsConfig.workspaceFileObserver;
@@ -2556,6 +2557,7 @@ export class VoiceAssistantWebSocketServer {
       workspaceFileObserver: this.workspaceFileObserver,
       projectConfigStore: this.projectConfigStore,
       creationService: this.creationService,
+      agentSubscriptions: this.agentSubscriptions,
       projectRegistry: this.projectRegistry,
       projectIconStore: this.projectIconStore,
       workspaceRegistry: this.workspaceRegistry,
@@ -3677,6 +3679,7 @@ export class VoiceAssistantWebSocketServer {
         agentRequestReceipts: true,
         workspaceRequestReceipts: true,
         creationLifecycle: true,
+        managedChildCompletions: Boolean(this.agentSubscriptions),
         // COMPAT(terminalCreateWithId): added in v0.23.0, remove gate after 2027-06-26.
         terminalCreateWithId: true,
         hubAgentRpc: true,

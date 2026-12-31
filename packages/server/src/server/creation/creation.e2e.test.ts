@@ -1,4 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type { z } from "zod";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
@@ -16,6 +19,7 @@ import type { AgentClient, AgentPromptInput, AgentTimelineItem } from "../agent/
 import { MockLoadTestAgentClient } from "../agent/providers/mock-load-test-agent.js";
 import { readImageDimensions } from "../agent/image-dimensions.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { gate } from "../test-utils/gate.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import {
   LaunchWrapUnsupportedError,
@@ -404,6 +408,249 @@ test.each(["agent", "workspace"] as const)(
   },
   60000,
 );
+
+test("managed creation waits for observation and fails before readiness or a prompt if opening fails", async () => {
+  const opening = gate();
+  const prompts: AgentPromptInput[] = [];
+  const daemon = await createCreationDaemon({
+    agentClients: createTestAgentClients({
+      onStartTurn(prompt, config) {
+        if (!config.internal) prompts.push(prompt);
+      },
+    }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const db = new DatabaseSync(join(daemon.paseoHome, "paseo.db"), { readOnly: true });
+  const storage = daemon.daemon.agentStorage;
+  const get = storage.get.bind(storage);
+  try {
+    await client.connect();
+    const config = { provider: "codex", cwd: daemon.workDir };
+    const parent = await client.createAgent(config);
+    const agentId = randomUUID();
+    const edges = db.prepare("SELECT id FROM agent_subscriptions WHERE target_agent_id = ?");
+    // The local observer reads the target after installing the edge and before listening.
+    storage.get = async (id) => {
+      if (id === agentId && edges.get(id)) {
+        await opening.pass();
+        throw new Error("Cannot open child observation");
+      }
+      return get(id);
+    };
+    const snapshots: CreationSnapshot[] = [];
+    const request = {
+      ...config,
+      agentId,
+      callerAgentId: parent.id,
+      initialPrompt: "Do not run",
+      notifyParent: true,
+      idempotencyKey: "listener-failure",
+      onEvent: (snapshot: CreationSnapshot) => snapshots.push(snapshot),
+    };
+    const creation = client.createAgent(request);
+    await opening.enteredDuring(creation);
+    expect(edges.all(agentId)).toHaveLength(1);
+    expect(prompts).toEqual([]);
+    opening.release();
+    await expect(creation).rejects.toThrow("Cannot open child observation");
+    expect(snapshots.map((event) => event.phase)).toEqual(["accepted", "failed"]);
+    expect(edges.all(agentId)).toEqual([]);
+    await expect(client.createAgent(request)).rejects.toThrow("Cannot open child observation");
+    expect(prompts).toEqual([]);
+  } finally {
+    opening.release();
+    storage.get = get;
+    db.close();
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
+
+test("a refused managed prompt retains one child, proof and working watch on keyed replay", async () => {
+  const prompts: AgentPromptInput[] = [];
+  const notice = deferred<AgentPromptInput>();
+  const daemon = await createCreationDaemon({
+    agentClients: createTestAgentClients({
+      onStartTurn(prompt, config) {
+        if (config.internal) return;
+        if (config.provider === "claude") {
+          if (String(prompt).includes("finished.")) notice.resolve(prompt);
+          return;
+        }
+        prompts.push(prompt);
+        if (prompts.length === 1) throw new Error("First prompt refused");
+      },
+    }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const db = new DatabaseSync(join(daemon.paseoHome, "paseo.db"), { readOnly: true });
+  try {
+    await client.connect();
+    const parent = await client.createAgent({ provider: "claude", cwd: daemon.workDir });
+    const snapshots: CreationSnapshot[] = [];
+    const request = {
+      provider: "codex",
+      cwd: daemon.workDir,
+      callerAgentId: parent.id,
+      initialPrompt: "First request",
+      idempotencyKey: "managed-first-prompt",
+      notifyParent: true,
+      onEvent: (snapshot: CreationSnapshot) => snapshots.push(snapshot),
+    };
+    const child = await client.createAgent(request);
+    expect(child).toMatchObject({ status: "error", lastError: "First prompt refused" });
+    expect(snapshots.map((event) => event.phase)).toEqual(["accepted", "agent_ready", "completed"]);
+    expect(snapshots.slice(0, -1).map((event) => event.parentSubscriptionId)).toEqual([
+      undefined,
+      undefined,
+    ]);
+    const proof = snapshots.at(-1)!.parentSubscriptionId;
+    expect(proof).toEqual(expect.any(String));
+    expect((await client.createAgent(request)).id).toBe(child.id);
+    expect(snapshots.at(-1)).toMatchObject({ phase: "completed", parentSubscriptionId: proof });
+    await expect(client.createAgent({ ...request, notifyParent: false })).rejects.toThrow(
+      "agent_request_key_conflict",
+    );
+    expect(prompts).toHaveLength(1);
+    expect(db.prepare("SELECT id FROM agent_subscriptions").all()).toEqual([{ id: proof }]);
+    await client.sendMessage(child.id, "Try again");
+    expect(await notice.promise).toContain(`paseo logs ${child.id} --turn-id fake-turn-1 --json`);
+  } finally {
+    db.close();
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
+
+test("run --notify-parent across worktrees delivers one immediate finish and logs reads it during a later turn", async () => {
+  const notices: AgentPromptInput[] = [];
+  const childPrompts: AgentPromptInput[] = [];
+  const firstNotice = deferred<void>();
+  const daemon = await createCreationDaemon({
+    agentClients: createTestAgentClients({
+      onStartTurn(prompt, config) {
+        if (config.internal) return;
+        if (config.provider === "claude") {
+          notices.push(prompt);
+          firstNotice.resolve();
+        } else {
+          childPrompts.push(prompt);
+        }
+      },
+    }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const db = new DatabaseSync(join(daemon.paseoHome, "paseo.db"), { readOnly: true });
+  try {
+    await initializeSetupRepository(daemon.workDir);
+    await client.connect();
+    const parent = await client.createAgent({ provider: "claude", cwd: daemon.workDir });
+    const cli = (...args: string[]) =>
+      promisify(execFile)(
+        process.execPath,
+        [
+          "--conditions=source",
+          "--import",
+          "tsx",
+          fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
+          "--host",
+          `127.0.0.1:${daemon.port}`,
+          ...args,
+          "--json",
+        ],
+        { env: { ...process.env, PASEO_HOME: daemon.paseoHome, PASEO_AGENT_ID: parent.id } },
+      );
+    const launched = await cli(
+      "run",
+      "--notify-parent",
+      "--no-wait",
+      "--provider",
+      "codex",
+      "--title",
+      "Managed child",
+      "--cwd",
+      daemon.workDir,
+      "--new-workspace",
+      "worktree",
+      "--new-branch",
+      "managed-child",
+      "--base",
+      "refs/heads/main",
+      "Respond with exactly: ALPHA",
+    );
+    const { agentId, parentSubscriptionId } = JSON.parse(launched.stdout);
+    expect(parentSubscriptionId).toEqual(expect.any(String));
+    const child = (await client.fetchAgent({ agentId }))!.agent;
+    expect(child.workspaceId).not.toEqual(parent.workspaceId);
+    expect(child.cwd).not.toEqual(parent.cwd);
+    await firstNotice.promise;
+    expect(childPrompts).toEqual([expect.stringContaining("Paseo automatically")]);
+    expect(notices).toEqual([
+      expect.stringContaining(`paseo logs ${agentId} --turn-id fake-turn-0 --json`),
+    ]);
+    expect(notices[0]).toContain(`message-id="${parentSubscriptionId}:idle:fake-turn-0"`);
+    expect(notices[0]).not.toContain("ALPHA");
+    expect(
+      db
+        .prepare(
+          "SELECT id, subscriber_agent_id, target_agent_id, bound_to_parent, managed_completion, last_notified_turn_id FROM agent_subscriptions",
+        )
+        .all(),
+    ).toEqual([
+      {
+        id: parentSubscriptionId,
+        subscriber_agent_id: parent.id,
+        target_agent_id: agentId,
+        bound_to_parent: 1,
+        managed_completion: 1,
+        last_notified_turn_id: "fake-turn-0",
+      },
+    ]);
+
+    const ordinary = await cli(
+      "run",
+      "--no-wait",
+      "--provider",
+      "codex",
+      "--workspace",
+      child.workspaceId!,
+      "Normal",
+    );
+    expect(JSON.parse(ordinary.stdout)).not.toHaveProperty("parentSubscriptionId");
+    expect(childPrompts[1]).not.toContain("Paseo automatically");
+    expect(db.prepare("SELECT id FROM agent_subscriptions").all()).toEqual([
+      { id: parentSubscriptionId },
+    ]);
+
+    await client.sendMessage(agentId, "Respond with exactly: BETA");
+    expect((await client.waitForFinish(agentId)).lastMessage).toBe("BETA");
+    await client.sendMessage(agentId, "Wait until interrupted");
+    const history = await client.fetchAgentTimeline(agentId, { projection: "projected" });
+    const first = history.entries
+      .filter((entry) => entry.turnId === "fake-turn-0")
+      .map((entry) => entry.item);
+    expect(first).toContainEqual(
+      expect.objectContaining({ type: "assistant_message", text: "ALPHA" }),
+    );
+    const read = await cli("logs", agentId, "--turn-id", "fake-turn-0");
+    expect(JSON.parse(read.stdout)).toEqual({ agentId, items: first });
+    await expect(cli("logs", agentId, "--turn-id", "fake-turn")).rejects.toMatchObject({
+      stdout: "",
+      stderr: expect.stringContaining("unavailable"),
+    });
+    await expect(
+      cli("logs", agentId, "--turn-id", "fake-turn-0", "--follow"),
+    ).rejects.toMatchObject({
+      stdout: "",
+      stderr: expect.stringContaining("--follow"),
+    });
+    expect((await client.fetchAgent({ agentId }))!.agent.status).toBe("running");
+  } finally {
+    db.close();
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
 
 test("combined worktree and agent creation owns setup on the workspace and replays one identity", async () => {
   const directory = await mkdtemp(join(tmpdir(), "workspace-owned-setup-"));

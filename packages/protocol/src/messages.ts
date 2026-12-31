@@ -2287,6 +2287,7 @@ export const AgentCreateRequestSchema = CreateAgentRequestMessageSchema.extend({
   agentId: z.uuid().optional(),
   attachments: z.array(AgentAttachmentSchema).optional(),
   subscribe: z.boolean().optional(),
+  notifyParent: z.boolean().optional(),
 });
 
 export const WorkspaceInitialAgentSchema = AgentCreateRequestSchema.omit({
@@ -2294,6 +2295,7 @@ export const WorkspaceInitialAgentSchema = AgentCreateRequestSchema.omit({
   requestId: true,
   idempotencyKey: true,
   subscribe: true,
+  notifyParent: true,
   workspaceId: true,
   worktree: true,
   worktreeName: true,
@@ -4804,6 +4806,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
         workspaceRequestReceipts: z.boolean().optional(),
         creationLifecycle: z.boolean().optional(),
+        managedChildCompletions: z.boolean().optional(),
         // COMPAT(terminalCreateWithId): added in v0.23.0, remove gate after 2027-06-26.
         terminalCreateWithId: z.boolean().optional(),
         // COMPAT(hubAgentRpc): added in v0.8.0; remove gate after 2027-03-05.
@@ -6501,6 +6504,7 @@ export const CreationSnapshotSchema = z.object({
   errorCode: z.string().optional(),
   failedStage: z.enum(["workspace", "agent", "prompt"]).optional(),
   outcomeUnknown: z.boolean().optional(),
+  parentSubscriptionId: z.string().optional(),
 });
 export type CreationSnapshot = z.infer<typeof CreationSnapshotSchema>;
 export type AgentCreateRequest = z.infer<typeof AgentCreateRequestSchema>;

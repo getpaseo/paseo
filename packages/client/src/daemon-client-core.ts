@@ -994,6 +994,8 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   env?: CreateAgentRequestMessage["env"];
   workspaceId?: string;
   callerAgentId?: string;
+  /** Request automatic completion notices. Only a completed event with parentSubscriptionId confirms registration. */
+  notifyParent?: boolean;
   initialPrompt?: string;
   idempotencyKey?: string;
   clientMessageId?: string;
@@ -1026,7 +1028,14 @@ export interface CreateWorkspaceRequestOptions {
   workspaceId?: string;
   agent?: Omit<
     CreateAgentRequestOptions,
-    "workspaceId" | "onEvent" | "worktree" | "git" | "worktreeName" | "idempotencyKey" | "requestId"
+    | "workspaceId"
+    | "onEvent"
+    | "notifyParent"
+    | "worktree"
+    | "git"
+    | "worktreeName"
+    | "idempotencyKey"
+    | "requestId"
   >;
   onEvent?: (snapshot: CreationSnapshot) => void;
   firstAgentContext?: WorkspaceCreateRequest["firstAgentContext"];
@@ -4519,6 +4528,8 @@ export class DaemonClientCore {
     this.requireToolPolicyEvaluation(config.toolPolicy);
     const result = await this.creations.createAgent({
       ...options,
+      // COMPAT(managedChildCompletions): older hosts can still launch, without registration proof.
+      notifyParent: options.notifyParent && this.hostFeatures()?.managedChildCompletions,
       config: this.carriesLegacyOptions(config)
         ? await this.routeLegacyCreateConfig(config)
         : config,
@@ -11167,6 +11178,7 @@ function resolveAgentConfig(
     idempotencyKey: _idempotencyKey,
     clientMessageId: _clientMessageId,
     callerAgentId: _callerAgentId,
+    notifyParent: _notifyParent,
     outputSchema: _outputSchema,
     attachments: _attachments,
     worktree: _worktree,

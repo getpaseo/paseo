@@ -1,5 +1,5 @@
 import { parseSafeInteger } from "../../utils/integer.js";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
 import {
   awaitSubscriptionReadyOrStop,
@@ -26,6 +26,11 @@ export function addLogsOptions(cmd: Command): Command {
     .description("View agent activity/timeline")
     .argument("<id>", "Agent ID (or prefix)")
     .option("-f, --follow", "Follow log output (streaming)")
+    .addOption(
+      new Option("--turn-id <id>", "Read one exact turn using full agent and turn IDs").conflicts(
+        "follow",
+      ),
+    )
     .option("--tail <n>", "Show last n entries")
     .option("--filter <type>", "Filter by event type (tools, text, errors, permissions)")
     .option("--since <time>", "Show logs since timestamp");
@@ -33,6 +38,7 @@ export function addLogsOptions(cmd: Command): Command {
 
 export interface AgentLogsOptions extends CommandOptions {
   follow?: boolean;
+  turnId?: string;
   tail?: string;
   filter?: string;
   since?: string;
@@ -294,6 +300,9 @@ export async function runLogsCommand(
       process.exit(1);
     }
     const resolvedId = fetchResult.agent.id;
+    if (options.turnId !== undefined && (id !== resolvedId || !options.turnId.trim())) {
+      throw new Error("--turn-id requires full agent and turn IDs");
+    }
     const tailCount = parseTailCount(options.tail);
     if (options.tail !== undefined && tailCount === undefined) {
       console.error(`Error: Invalid --tail value: ${options.tail}`);
@@ -345,9 +354,13 @@ export async function runOneShotMode({
   const timelineItems = await readLogHistory(client, agentId, {
     tail: tailCount,
     filter: options.filter,
+    turnId: options.turnId,
     sinceTimestampMs,
     view: json ? "items" : "transcript",
   });
+  if (options.turnId !== undefined && timelineItems.length === 0 && tailCount !== 0) {
+    throw new Error(`History unavailable for agent ${agentId}, turn ${options.turnId}`);
+  }
 
   await client.close();
 

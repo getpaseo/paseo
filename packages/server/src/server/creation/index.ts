@@ -21,6 +21,7 @@ type Observer = (snapshot: CreationSnapshot) => void;
 export interface CreatedAgent {
   agent: AgentSnapshotPayload;
   initialPromptStarted: boolean;
+  parentSubscriptionId?: string;
 }
 interface CreationRequest {
   key: string;
@@ -216,10 +217,11 @@ export class CreationService {
           setupSkippedReason,
         });
       }
+      let parentSubscriptionId: string | undefined;
       if (input.hasAgent && input.createAgent && !record.snapshot.agent) {
         record.inFlight = "agent";
         this.table.save(identity, record);
-        const { agent, initialPromptStarted } = await input.createAgent(
+        const created = await input.createAgent(
           record.snapshot.agentId!,
           record.snapshot.workspace,
           async (readyAgent) => {
@@ -232,12 +234,17 @@ export class CreationService {
           },
         );
         record.inFlight = null;
+        const { agent, initialPromptStarted } = created;
+        parentSubscriptionId = created.parentSubscriptionId;
         if (initialPromptStarted)
           this.publish(identity, record, { phase: "prompt_started", agent });
         else record.snapshot = { ...record.snapshot, agent };
       }
       record.inFlight = null;
-      this.publish(identity, record, { phase: "completed" });
+      this.publish(identity, record, {
+        phase: "completed",
+        ...(parentSubscriptionId && { parentSubscriptionId }),
+      });
     } catch (error) {
       const stage = record.inFlight ?? "agent";
       const resourceId =

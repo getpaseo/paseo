@@ -836,6 +836,7 @@ describe("runFollowMode", () => {
 function createTimelineHistory(
   items: readonly AgentTimelineItem[],
   timestampAt: (index: number) => string = () => "2026-01-01T00:00:00Z",
+  turnAt?: (index: number) => string | undefined,
 ) {
   type Entry = FetchAgentTimelinePayload["entries"][number];
   const rows = new Map<number, Entry>();
@@ -848,7 +849,7 @@ function createTimelineHistory(
   const append = (item: AgentTimelineItem, timestamp = timestampAt(writes.length)) => {
     const seq = writes.length + 1;
     writes.push(seq);
-    rows.set(seq, { ...page(seq, false).entries[0], item, timestamp });
+    rows.set(seq, { ...page(seq, false).entries[0], item, timestamp, turnId: turnAt?.(seq - 1) });
   };
   const update = (seqStart: number, item: AgentTimelineItem, timestamp: string) => {
     writes.push(seqStart);
@@ -984,7 +985,7 @@ function directions(history: ReturnType<typeof createTimelineHistory>) {
 
 async function printOneShot(
   history: ReturnType<typeof createTimelineHistory>,
-  options: { tail?: string; filter?: string; since?: string; json?: boolean },
+  options: { tail?: string; filter?: string; since?: string; json?: boolean; turnId?: string },
 ): Promise<string> {
   const lines: string[] = [];
   vi.spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
@@ -1003,6 +1004,40 @@ async function printOneShot(
 describe("one-shot logs history", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("selects the exact turn before tailing or rendering, including older pages", async () => {
+    const history = createTimelineHistory(userRows(500), undefined, (index) => {
+      if (index < 3) return "a1";
+      return index < 300 ? undefined : "a10";
+    });
+    expect(await printOneShot(history, { turnId: "a1", tail: "2" })).toBe(userLines(2, 3));
+    expect(directions(history)).toEqual(["tail", "before", "before", "after"]);
+    expect(JSON.parse(await printOneShot(history, { turnId: "a1", json: true }))).toEqual({
+      agentId: "agent",
+      items: userRows(3),
+    });
+  });
+
+  it("retires an exact turn rewound during paging without printing replacement content", async () => {
+    const history = createTimelineHistory(userRows(500), undefined, (index) =>
+      index >= 250 && index < 260 ? "a1" : "a2",
+    );
+    changeDuringRead(history, 2, () => {
+      history.rewind(251);
+      history.append({ type: "assistant_message", text: "replacement" });
+    });
+    await expect(printOneShot(history, { turnId: "a1", json: true })).rejects.toThrow(
+      /unavailable/,
+    );
+    expect(console.log).not.toHaveBeenCalled();
+  });
+
+  it("does not publish an exact turn when the epoch resets before catch-up", async () => {
+    const history = createTimelineHistory(userRows(250), undefined, () => "a1");
+    changeDuringRead(history, 2, history.replace);
+    await expect(printOneShot(history, { turnId: "a1" })).rejects.toThrow(/Timeline changed/);
+    expect(console.log).not.toHaveBeenCalled();
   });
 
   it("reads only the newest page for --tail 10 in plain text", async () => {
