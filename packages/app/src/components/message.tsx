@@ -123,6 +123,7 @@ interface UserMessageProps {
   isFirstInGroup?: boolean;
   isLastInGroup?: boolean;
   isPending?: boolean;
+  isHighlighted?: boolean;
   disableOuterSpacing?: boolean;
 }
 
@@ -278,6 +279,11 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     flexDirection: "row",
     justifyContent: "flex-end",
     ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+  highlightedBubble: {
+    outlineStyle: "solid",
+    outlineWidth: theme.borderWidth[2],
+    outlineColor: theme.colors.accent,
   },
   content: {
     alignItems: "flex-end",
@@ -460,6 +466,7 @@ function UserMessageBody({
   isFirstInGroup,
   isLastInGroup,
   isPending,
+  isHighlighted,
   disableOuterSpacing,
   attachmentRoom,
   attachmentRulerRef,
@@ -517,7 +524,13 @@ function UserMessageBody({
       >
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
         <MessageAuthor serverId={serverId} author={author} />
-        <View style={userMessageStylesheet.bubble}>
+        <View
+          style={[
+            userMessageStylesheet.bubble,
+            isHighlighted && userMessageStylesheet.highlightedBubble,
+          ]}
+          testID={isHighlighted ? "user-message-highlight" : undefined}
+        >
           <MessagePreview itemId={itemId} text={message} hasAttachments={hasAttachments}>
             {attachmentRoom ? (
               <UserMessageAttachments

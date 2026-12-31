@@ -1,3 +1,5 @@
+import { KeyboardController } from "react-native-keyboard-controller";
+import { useMutation } from "@tanstack/react-query";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -612,6 +614,7 @@ interface ComposerProps {
   commandDraft?: DraftCommandTarget;
   /** Called when a message is about to be sent (any path: keyboard, dictation, queued). */
   onMessageSent?: () => void;
+  onViewSubmittedMessage?: (clientMessageId: string) => Promise<boolean>;
   onComposerHeightChange?: (height: number) => void;
   onAttentionInputFocus?: () => void;
   onAttentionPromptSend?: () => void;
@@ -1071,6 +1074,7 @@ function ComposerContentImpl({
   onFocusInput,
   commandDraft,
   onMessageSent,
+  onViewSubmittedMessage,
   onComposerHeightChange,
   onAttentionInputFocus,
   onAttentionPromptSend,
@@ -1090,15 +1094,46 @@ function ComposerContentImpl({
   // keyed by this, and async work started for an earlier one must not reach the current one.
   const targetKey = buildComposerTargetKey(serverId, agentId);
   const isTargetShown = useCommittedKeyGuard(targetKey);
-  const [sendError, setKeyedSendError] = useKeyedState<string | null>(targetKey, null);
   const reloadFailure = useReloadFailure(serverId, agentId);
-  // Whatever the composer reports next, a send starting included, replaces what Reload agent said.
-  const setSendError = useCallback(
-    (message: string | null) => {
-      clearReloadFailure(serverId, agentId);
-      setKeyedSendError(message);
+  const [sendError, setSendErrorState] = useKeyedState<{
+    message: string;
+    clientMessageId: string | null;
+  } | null>(targetKey, null);
+  const messageLocationVersion = useRef(0);
+  const viewSubmittedMessage = useMutation({
+    networkMode: "always",
+    mutationFn: async () => {
+      if (!sendError?.clientMessageId || !onViewSubmittedMessage) return;
+      const version = messageLocationVersion.current;
+      // The native dock translates the timeline while the keyboard is visible.
+      if (isNative) await KeyboardController.dismiss();
+      if (version !== messageLocationVersion.current || !isTargetShown()) return;
+      let found: boolean;
+      try {
+        found = await onViewSubmittedMessage(sendError.clientMessageId);
+      } catch (cause) {
+        throw new Error(t("composer.errors.messageLookupFailed"), { cause });
+      }
+      if (!found) throw new Error(t("composer.errors.messageNotFound"));
     },
-    [agentId, serverId, setKeyedSendError],
+  });
+  const { reset: resetMessageLocation, mutate: locateSubmittedMessage } = viewSubmittedMessage;
+  const updateSendError = useCallback(
+    (message: string | null, clientMessageId?: string) => {
+      messageLocationVersion.current += 1;
+      resetMessageLocation();
+      setSendErrorState(
+        message === null ? null : { message, clientMessageId: clientMessageId ?? null },
+      );
+    },
+    [resetMessageLocation, setSendErrorState],
+  );
+  const setSendError = useCallback(
+    (message: string | null, clientMessageId?: string) => {
+      clearReloadFailure(serverId, agentId);
+      updateSendError(message, clientMessageId);
+    },
+    [serverId, agentId, updateSendError],
   );
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -1152,8 +1187,8 @@ function ComposerContentImpl({
   const handleCancelStagedSwitch = useCallback(() => {
     clearStagedProviderSwitch(serverId, agentId);
     // Dropping the staged provider is not a new report, so what Reload agent said stays.
-    setKeyedSendError(null);
-  }, [agentId, serverId, setKeyedSendError]);
+    updateSendError(null);
+  }, [agentId, serverId, updateSendError]);
 
   const handleRetryFailedStartupSettings = useCallback(() => {
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "retry");
@@ -1269,6 +1304,10 @@ function ComposerContentImpl({
   const isAttachingImages = attachingImageTargets.includes(targetKey);
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
+  const handleViewSubmittedMessage = useCallback(() => {
+    editingSession.setFullscreen(false);
+    locateSubmittedMessage();
+  }, [editingSession, locateSubmittedMessage]);
   const trayOccupied = selectedAttachments.length > 0 || isUploadingFile || isAttachingImages;
   useLayoutEffect(() => {
     editingSession.setAttachmentTrayOccupied(trayOccupied);
@@ -1751,6 +1790,7 @@ function ComposerContentImpl({
         setAttachments: (nextAttachments) => {
           setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
         },
+        retainErrorOnQueue: Boolean(sendError?.clientMessageId),
         setSendError,
         setIsProcessing,
         onSubmitError: (error) => {
@@ -1777,6 +1817,7 @@ function ComposerContentImpl({
       replaceUserInput,
       setIsProcessing,
       setSendError,
+      sendError?.clientMessageId,
       stagedSwitch,
       submitBehavior,
       submitMessage,
@@ -2416,7 +2457,7 @@ function ComposerContentImpl({
   // it reveals any failed startup settings with their Retry and Dismiss.
   const commandError = useMemo<ComposerError | null>(() => {
     if (externalError) return externalError;
-    const message = reloadFailure ?? sendError;
+    const message = reloadFailure ?? sendError?.message;
     return message ? { message, dismiss: dismissSendError } : null;
   }, [dismissSendError, externalError, reloadFailure, sendError]);
   const displayError = commandError?.message ?? failedStartupSettings?.errorMessage;
@@ -2430,6 +2471,27 @@ function ComposerContentImpl({
           onDismiss={commandError?.dismiss}
           testID="composer-error"
         >
+          {!externalError &&
+          !reloadFailure &&
+          sendError?.clientMessageId &&
+          onViewSubmittedMessage ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              loading={viewSubmittedMessage.isPending}
+              onPress={handleViewSubmittedMessage}
+            >
+              {t("composer.viewMessage")}
+            </Button>
+          ) : null}
+          {!externalError &&
+          !reloadFailure &&
+          sendError?.clientMessageId &&
+          viewSubmittedMessage.error ? (
+            <Text accessibilityRole="alert" testID="view-submitted-message-error">
+              {viewSubmittedMessage.error.message}
+            </Text>
+          ) : null}
           {!commandError && failedStartupSettings ? (
             <>
               <Button
@@ -2454,6 +2516,12 @@ function ComposerContentImpl({
       ) : null,
     [
       commandError,
+      externalError,
+      reloadFailure,
+      sendError,
+      onViewSubmittedMessage,
+      viewSubmittedMessage,
+      handleViewSubmittedMessage,
       displayError,
       failedStartupSettings,
       handleDismissFailedStartupSettings,

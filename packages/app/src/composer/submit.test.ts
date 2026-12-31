@@ -1,3 +1,4 @@
+import { ComposerMessageSubmissionError } from "./submission/error";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { describe, expect, it, vi } from "vitest";
 import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
@@ -26,6 +27,38 @@ function createDeferredPromise<T>() {
 }
 
 describe("submitAgentInput", () => {
+  it("pairs the failed submission identity with its error", async () => {
+    const errors: Array<{ message: string | null; clientMessageId?: string }> = [];
+    const result = await submitAgentInput({
+      message: "Locate this message",
+      attachments: [],
+      isAgentRunning: false,
+      canSubmit: true,
+      queueMessage: vi.fn(),
+      getDraftRevision: () => 0,
+      submitMessage: async () => {
+        throw new ComposerMessageSubmissionError({
+          clientMessageId: "failed-message",
+          message: "Delivery uncertain",
+          cause: new DaemonConnectionError("Disconnected"),
+        });
+      },
+      clearDraft: () => {},
+      setUserInput: () => {},
+      setAttachments: () => {},
+      setSendError: (message, clientMessageId) => errors.push({ message, clientMessageId }),
+      setIsProcessing: () => {},
+    });
+    expect(result).toBe("failed");
+    expect(errors).toEqual([
+      { message: null, clientMessageId: undefined },
+      {
+        message: "Connection lost. Reconnect to check if your message was sent.",
+        clientMessageId: "failed-message",
+      },
+    ]);
+  });
+
   it("explains an interrupted send and restores the draft", async () => {
     let draft = "hello";
     let sendError: string | null = null;

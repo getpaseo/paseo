@@ -1,3 +1,5 @@
+import { i18n } from "@/i18n/i18next";
+import { ComposerMessageSubmissionError } from "@/composer/submission/error";
 import type { SelectedFile } from "@/attachments/selected-file";
 import {
   type ImageSendClient,
@@ -351,7 +353,13 @@ export async function dispatchComposerAgentMessage(
     if (error instanceof AgentProviderSwitchError && error.agent) {
       await input.onProviderSwitchCommitted?.(error.agent);
     }
-    throw error;
+    // A provider switch can fail before a prompt is sent. Keep the switch error intact.
+    if (input.stagedProviderSwitch) throw error;
+    throw new ComposerMessageSubmissionError({
+      clientMessageId,
+      message: error instanceof Error ? error.message : i18n.t("composer.errors.failedToSend"),
+      cause: error,
+    });
   }
 }
 

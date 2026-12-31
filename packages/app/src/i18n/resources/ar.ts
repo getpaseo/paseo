@@ -228,6 +228,7 @@ export const ar: TranslationResources = {
     },
   },
   composer: {
+    viewMessage: "البحث عن الرسالة",
     placeholders: {
       desktop: "أرسل رسالة إلى الوكيل أو ضع علامة على @files أو استخدم /commands و /skills",
       mobile: "الرسالة، @files ، /commands",
@@ -322,6 +323,9 @@ export const ar: TranslationResources = {
       untitledImage: "صورة",
     },
     errors: {
+      messageLookupFailed:
+        "تعذر تحديث المحادثة. لا يزال التسليم غير مؤكد. أعد الاتصال وحاول البحث عن الرسالة مرة أخرى.",
+      messageNotFound: "تعذر العثور على هذه الرسالة في السجل المتاح. لا يزال التسليم غير مؤكد.",
       removePluginCommandAttachments: "أزل المرفقات لتشغيل الأمر /{{command}}.",
       failedToSend: "فشل في إرسال الرسالة",
       sendConnectionLost: "انقطع الاتصال. أعد الاتصال للتحقق من إرسال رسالتك.",

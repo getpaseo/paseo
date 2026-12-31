@@ -229,6 +229,7 @@ export const es: TranslationResources = {
     },
   },
   composer: {
+    viewMessage: "Buscar mensaje",
     placeholders: {
       desktop: "Envíe un mensaje al agente, etiquete@fileso use/commandsy/skills",
       mobile: "Mensaje,@files,/commands",
@@ -315,6 +316,10 @@ export const es: TranslationResources = {
       untitledImage: "Imagen",
     },
     errors: {
+      messageLookupFailed:
+        "No se pudo actualizar la conversación. La entrega sigue sin confirmarse. Vuelve a conectarte e intenta buscar el mensaje de nuevo.",
+      messageNotFound:
+        "No se encontró este mensaje en el historial disponible. La entrega sigue sin confirmarse.",
       removePluginCommandAttachments: "Quita los archivos adjuntos para ejecutar /{{command}}.",
       failedToSend: "No se pudo enviar el mensaje",
       sendConnectionLost:

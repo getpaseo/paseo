@@ -229,6 +229,7 @@ export const ptBR: TranslationResources = {
     },
   },
   composer: {
+    viewMessage: "Buscar mensagem",
     placeholders: {
       desktop: "Envie uma mensagem ao agente, marque @files ou use /commands e /skills",
       mobile: "Mensagem, @files, /commands",
@@ -315,6 +316,10 @@ export const ptBR: TranslationResources = {
       untitledImage: "Imagem",
     },
     errors: {
+      messageLookupFailed:
+        "Não foi possível atualizar a conversa. A entrega ainda não foi confirmada. Reconecte e tente buscar a mensagem novamente.",
+      messageNotFound:
+        "Não foi possível encontrar esta mensagem no histórico disponível. A entrega ainda não foi confirmada.",
       removePluginCommandAttachments: "Remova os anexos para executar /{{command}}.",
       failedToSend: "Falha ao enviar mensagem",
       sendConnectionLost: "Conexão perdida. Reconecte para verificar se sua mensagem foi enviada.",

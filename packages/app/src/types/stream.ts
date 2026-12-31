@@ -237,6 +237,16 @@ export function isUnreconciledLocalUserMessage(message: UserMessageItem): boolea
   );
 }
 
+export function findSubmittedUserMessage(
+  tail: readonly StreamItem[],
+  head: readonly StreamItem[],
+  clientMessageId: string,
+): UserMessageItem | undefined {
+  const matches = (item: StreamItem): item is UserMessageItem =>
+    item.kind === "user_message" && item.clientMessageId === clientMessageId;
+  return tail.find(matches) ?? head.find(matches);
+}
+
 /** Shown ahead of the daemon: a sent prompt, or the provider switch that goes with it. */
 export function isAwaitingDaemonRow(item: StreamItem): boolean {
   if (item.kind === "user_message") return isUnreconciledLocalUserMessage(item);

@@ -229,6 +229,7 @@ export const ru: TranslationResources = {
     },
   },
   composer: {
+    viewMessage: "Найти сообщение",
     placeholders: {
       desktop: "Напишите агенту сообщение, отметьте @files или используйте /commands и /skills.",
       mobile: "Сообщение,@files,/commands",
@@ -319,6 +320,10 @@ export const ru: TranslationResources = {
       untitledImage: "Изображение",
     },
     errors: {
+      messageLookupFailed:
+        "Не удалось обновить разговор. Доставка ещё не подтверждена. Подключитесь снова и повторите поиск сообщения.",
+      messageNotFound:
+        "Не удалось найти сообщение в доступной истории. Доставка ещё не подтверждена.",
       removePluginCommandAttachments: "Чтобы выполнить /{{command}}, удалите вложения.",
       failedToSend: "Не удалось отправить сообщение",
       sendConnectionLost:

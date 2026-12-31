@@ -27,7 +27,7 @@ import {
 } from "@legendapp/list/react-native";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useNativeSplashHold } from "@/native-splash";
-import type { StreamItem } from "@/types/stream";
+import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { afterPaintScheduler, type AfterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
@@ -625,8 +625,24 @@ function NativeStreamViewport(
     };
   }, [clearPendingUserScrollEnd, disposeHistoryStart, evaluateHistoryStart]);
 
+  const scrollToMessage = useStableEvent((messageId: string) => {
+    const index = rows.findIndex((item) => getStreamItemMessageId(item) === messageId);
+    if (index < 0) return;
+    cancelDisclosureHold();
+    bottomAnchorController.detachByUser();
+    listRef.current?.cancelScroll();
+    void listRef.current?.scrollToIndex({
+      index,
+      animated: false,
+      viewPosition: 0,
+      viewOffset: topOverlayInset,
+    });
+    onNearBottomChange(false);
+  });
+
   useEffect(() => {
     const handle: StreamViewportHandle = {
+      scrollToMessage,
       scrollToBottom: (reason = "jump-to-bottom") => {
         bottomAnchorController.requestLocalAnchor({
           agentId,
@@ -644,7 +660,7 @@ function NativeStreamViewport(
         viewportRef.current = null;
       }
     };
-  }, [agentId, bottomAnchorController, holdRow, viewportRef]);
+  }, [agentId, bottomAnchorController, holdRow, viewportRef, scrollToMessage]);
 
   // The scroll-to-bottom button shows whenever following would not resume on its own. A detached
   // list resumes only from the end, so the button shows anywhere short of it. While following, the

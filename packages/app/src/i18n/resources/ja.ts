@@ -229,6 +229,7 @@ export const ja: TranslationResources = {
     },
   },
   composer: {
+    viewMessage: "メッセージを探す",
     placeholders: {
       desktop: "エージェントにメッセージ、@ファイル、/コマンドや/スキルを入力",
       mobile: "メッセージ、@ファイル、/コマンド",
@@ -315,6 +316,10 @@ export const ja: TranslationResources = {
       untitledImage: "画像",
     },
     errors: {
+      messageLookupFailed:
+        "会話を更新できませんでした。配信はまだ確認できていません。再接続してメッセージをもう一度探してください。",
+      messageNotFound:
+        "利用可能な履歴でこのメッセージを見つけられませんでした。配信はまだ確認できていません。",
       removePluginCommandAttachments: "/{{command}} を実行するには添付ファイルを削除してください。",
       failedToSend: "メッセージの送信に失敗しました",
       sendConnectionLost: "接続が切れました。再接続してメッセージが送信されたか確認してください。",

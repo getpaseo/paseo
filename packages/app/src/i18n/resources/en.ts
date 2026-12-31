@@ -226,6 +226,7 @@ export const en = {
     },
   },
   composer: {
+    viewMessage: "Find message",
     placeholders: {
       desktop: "Message the agent, tag @files, or use /commands and /skills",
       mobile: "Message, @files, /commands",
@@ -312,6 +313,10 @@ export const en = {
       untitledImage: "Image",
     },
     errors: {
+      messageLookupFailed:
+        "Could not refresh the conversation. Delivery is still unconfirmed. Reconnect and try finding the message again.",
+      messageNotFound:
+        "Could not find this message in the available history. Delivery is still unconfirmed.",
       removePluginCommandAttachments: "Remove attachments to run /{{command}}.",
       failedToSend: "Failed to send message",
       sendConnectionLost: "Connection lost. Reconnect to check if your message was sent.",

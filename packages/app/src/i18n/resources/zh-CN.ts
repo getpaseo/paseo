@@ -228,6 +228,7 @@ export const zhCN: TranslationResources = {
     },
   },
   composer: {
+    viewMessage: "查找消息",
     placeholders: {
       desktop: "给智能体发消息，标记 @files，或使用 /commands 和 /skills",
       mobile: "发消息，@files，/commands",
@@ -314,6 +315,8 @@ export const zhCN: TranslationResources = {
       untitledImage: "图片",
     },
     errors: {
+      messageLookupFailed: "无法刷新对话。仍无法确认是否已送达。请重新连接后再次查找消息。",
+      messageNotFound: "在可用历史记录中未找到此消息。仍无法确认是否已送达。",
       removePluginCommandAttachments: "请先移除附件，再运行 /{{command}}。",
       failedToSend: "发送消息失败",
       sendConnectionLost: "连接已断开。重新连接后可检查消息是否已发送。",
