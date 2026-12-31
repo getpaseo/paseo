@@ -176,8 +176,24 @@ function SidebarView({
     () => ({ installation: entry.plugin, state: source, toast }),
     [entry.plugin, toast],
   );
-  const navigation = useMemo<PluginSidebarViewProps["navigation"]>(
-    () => ({
+  const navigation = useMemo<PluginSidebarViewProps["navigation"]>(() => {
+    const openProject: PluginSidebarViewProps["navigation"]["openProject"] = (ref) => {
+      const project = source.getProject(ref);
+      if (!project) {
+        toast.error(t("sidebar.view.projectUnavailable"));
+        return;
+      }
+      router.push(
+        buildNewWorkspaceRoute({
+          serverId: ref.hostId,
+          projectId: ref.id,
+          sourceDirectory: project.rootPath,
+          displayName: project.displayName,
+        }),
+      );
+      dismiss();
+    };
+    return {
       openWorkspace(ref) {
         navigateToWorkspace({ serverId: ref.hostId, workspaceId: ref.id });
         dismiss();
@@ -208,25 +224,22 @@ function SidebarView({
         });
         dismiss();
       },
-      openProject(ref) {
-        const project = source.getProject(ref);
-        if (!project) {
-          toast.error(t("sidebar.view.projectUnavailable"));
+      openProject,
+      openNewWorkspace(options) {
+        if (options?.project) {
+          openProject(options.project);
           return;
         }
         router.push(
           buildNewWorkspaceRoute({
-            serverId: ref.hostId,
-            projectId: ref.id,
-            sourceDirectory: project.rootPath,
-            displayName: project.displayName,
+            serverId: options?.hostId,
+            noProject: options?.project === null,
           }),
         );
         dismiss();
       },
-    }),
-    [dismiss, toast, t],
-  );
+    };
+  }, [dismiss, toast, t]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const active = useMemo(
     () => ({ workspace: activeWorkspace, agent: activeAgent }),

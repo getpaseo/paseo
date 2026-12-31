@@ -18,6 +18,7 @@ export type {
   PluginOpenScreenInput,
   PluginScreenLocation,
   PluginSidebarItemProps,
+  PluginOpenNewWorkspaceOptions,
   PluginSidebarViewController,
   PluginSidebarViewProps,
   PluginSidebarViewContribution,

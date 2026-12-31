@@ -67,8 +67,10 @@ the callout and footer stay visible. A missing or disabled view falls back to De
 A view that throws shows a placeholder with **Use default view**.
 
 The view renders once across connected hosts. `active.workspace` and `active.agent` are refs or
-`null`. Use `navigation.openWorkspace`, `openAgent`, `openTerminal` or `openProject` with a ref;
-`openProject` starts the new workspace flow. Navigation closes the compact sidebar. Call
+`null`. Use `navigation.openWorkspace`, `openAgent`, `openTerminal`, `openProject` or
+`openNewWorkspace` to navigate; `openProject` starts the new workspace flow for a project, and
+`openNewWorkspace({ hostId, project })` starts it with an optional host, a project ref, or
+`project: null` for "No project". Navigation closes the compact sidebar. Call
 `dismiss()` after navigation you implement yourself.
 
 ## Query refs, read each row
