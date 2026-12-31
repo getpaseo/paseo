@@ -254,7 +254,7 @@ function linksFor(token: string, endpoints: InviteEndpoints): Links {
   const tailscale = composeInviteLinks({
     token,
     relayPairingUrl: null,
-    directEndpoint: endpoints.tailscaleEndpoint,
+    directEndpoints: endpoints.tailscaleEndpoint ? [endpoints.tailscaleEndpoint] : [],
   });
   const paste = (url: string | undefined): ShareableLink | undefined =>
     url === undefined ? undefined : { url, kind: "paste" };

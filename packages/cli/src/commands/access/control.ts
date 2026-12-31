@@ -6,7 +6,7 @@ import type {
   AccessPolicy,
 } from "@getpaseo/protocol/access";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
-import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
+import { extractDaemonDirectEndpoints, type DirectEndpoint } from "@getpaseo/protocol/invite-links";
 import { DaemonRpcError } from "@getpaseo/client";
 import type { DaemonClientCore } from "@getpaseo/client/node/lean";
 import {
@@ -122,11 +122,13 @@ export async function openAccessControl(target: DaemonTarget): Promise<AccessCon
       const status = await client
         .getDaemonStatus({ includeProviders: false, timeout: ACCESS_RPC_TIMEOUT_MS })
         .catch(() => null);
-      const addresses = instance.listen ? [instance.listen] : [];
-      for (const listener of status?.extraListeners ?? []) {
-        if (listener.state === "listening") addresses.push(listener.address);
-      }
-      return addresses.map(plainEndpoint);
+      // Prefer the local instance record's listen address so a failed status call still falls back to it.
+      const { directEndpoints, tailscaleEndpoint } = extractDaemonDirectEndpoints({
+        listen: instance.listen ?? status?.listen ?? null,
+        extraListeners: status?.extraListeners,
+        tailscale: status?.tailscale,
+      });
+      return tailscaleEndpoint ? [...directEndpoints, tailscaleEndpoint] : directEndpoints;
     });
   }
   const client = await connectToDaemon({ target });
