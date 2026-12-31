@@ -8,7 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { View, Text } from "react-native";
+import { View, Text, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { PaneFind, findShortcutPlatform, isFindShortcut, type PaneFindHandle } from "@/pane-find";
@@ -19,6 +19,7 @@ import { hasActiveOverlay } from "@/keyboard";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelinePromptJump } from "@/timeline/timeline-sync-plan";
+import { StreamTopOverlayProvider, useStreamTopOverlayInset } from "@/agent-stream/top-overlay";
 import { ChatFindModel, type ChatFindFailure } from "./model";
 import { createFindViewport } from "./viewport.web";
 import type { ChatFindProps, ChatFindExpansionProps } from "./types";
@@ -29,7 +30,6 @@ const FAILURE_TEXT: Record<ChatFindFailure, string> = {
   historyChanged: "paneFind.historyChangedFailure",
   reveal: "paneFind.revealFailure",
 };
-const WIDGET_DATASET = { chatFindWidget: "true" };
 const ROOT_STYLE = {
   display: "flex",
   flex: 1,
@@ -95,6 +95,13 @@ export function ChatFind({
     [agentId, serverId, highlightName],
   );
   const state = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
+  // The find bar floats over the timeline, which keeps its jumps clear of it.
+  const inheritedTopInset = useStreamTopOverlayInset();
+  const [barHeight, setBarHeight] = useState(0);
+  const measureBar = useCallback((event: LayoutChangeEvent) => {
+    setBarHeight(event.nativeEvent.layout.height);
+  }, []);
+  const topInset = inheritedTopInset + (state.open ? styles.overlay.top + barHeight : 0);
   useEffect(() => {
     model.updateHistory(epoch, items, rewindSeq);
   }, [model, epoch, items, rewindSeq]);
@@ -132,9 +139,11 @@ export function ChatFind({
   return (
     <div ref={root} tabIndex={-1} style={ROOT_STYLE}>
       <style>{`::highlight(${highlightName}) { background-color: ${styles.highlight.backgroundColor}; color: ${styles.highlight.color}; }`}</style>
-      <SelectedMessage.Provider value={state.selectedItemId}>{children}</SelectedMessage.Provider>
+      <StreamTopOverlayProvider value={topInset}>
+        <SelectedMessage.Provider value={state.selectedItemId}>{children}</SelectedMessage.Provider>
+      </StreamTopOverlayProvider>
       {state.open && (
-        <View style={styles.overlay} dataSet={WIDGET_DATASET}>
+        <View style={styles.overlay} onLayout={measureBar}>
           <PaneFind
             ref={widget}
             query={state.query}

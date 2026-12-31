@@ -31,6 +31,7 @@ import {
   chatFindQuery,
   chatFindStatus,
   expectChatFindHighlight,
+  expectChatFindHighlightBelowBar,
   openChatFind,
 } from "../support/helpers/chat-find";
 
@@ -420,6 +421,7 @@ test("counts every occurrence of a virtualized message and steps between them", 
     await expectFindStatus(page, "span-needle", `1 of ${VIRTUALIZED_TURN_COUNT * 2}`);
     await expectChatFindHighlight(page, "span-needle");
     await expectNextMatch(page, `2 of ${VIRTUALIZED_TURN_COUNT * 2}`, "span-needle");
+    await expectChatFindHighlightBelowBar(page);
     await closeFind(page);
   } finally {
     await chat.cleanup();

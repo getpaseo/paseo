@@ -27,7 +27,7 @@ import {
 } from "@legendapp/list/react-native";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useNativeSplashHold } from "@/native-splash";
-import type { StreamItem } from "@/types/stream";
+import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { afterPaintScheduler, type AfterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
@@ -57,6 +57,7 @@ import {
 } from "./initial-draw-distance";
 import type {
   DisclosureTriggerEdge,
+  ScrollToMessageOptions,
   StreamRenderInput,
   StreamStrategy,
   StreamViewportHandle,
@@ -68,9 +69,14 @@ import {
   isNativeHistoryVisible,
   type HistoryStartPaginationInput,
 } from "./history-start-pagination";
-import { HistoryStartSlot } from "./history-start-slot";
+import { HISTORY_START_SLOT_HEIGHT_PX, HistoryStartSlot } from "./history-start-slot";
 import { useHistoryStartPagination } from "./use-history-start-pagination";
 import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
+import {
+  createNativeMessageJump,
+  readNativeReadingRowId,
+  type NativeTimelineGeometry,
+} from "./native-timeline-position";
 import { useStreamTopOverlayInset } from "./top-overlay";
 import {
   createHistoryStartSettleScheduler,
@@ -238,6 +244,7 @@ function NativeStreamViewport(
     suppressInitialHide,
     onInitialHistoryVisibilityChange,
     onNearBottomChange,
+    onReadingPositionChange,
     onNearHistoryStart,
     isLoadingOlderHistory,
     hasOlderHistory,
@@ -421,6 +428,25 @@ function NativeStreamViewport(
 
   const getBottomAnchorTransportBehavior = useCallback(() => BOTTOM_ANCHOR_TRANSPORT_BEHAVIOR, []);
 
+  const getRows = useStableEvent(() => rows);
+  const getPositionGeometry = useStableEvent(
+    (): NativeTimelineGeometry => ({
+      headerHeight: HISTORY_START_SLOT_HEIGHT_PX,
+      topOverlayInset,
+      bottomOverlayInset,
+    }),
+  );
+  const [messageJump] = useState(() =>
+    createNativeMessageJump({
+      getList: () => listRef.current,
+      getRows,
+      getGeometry: getPositionGeometry,
+      requestFrame: (callback) => requestAnimationFrame(callback),
+      cancelFrame: (frameId) => cancelAnimationFrame(frameId),
+    }),
+  );
+  useEffect(() => () => messageJump.cancel(), [agentId, messageJump]);
+
   const scrollToBottom = useCallback(
     (animated: boolean) => {
       programmaticScrollEventBudgetRef.current = 3;
@@ -429,6 +455,7 @@ function NativeStreamViewport(
       // it from there. LegendList's own scrollToEnd keeps re-aiming at the end its JS sizes predict
       // until it lands, which runs ahead of the mount and scrolls the end out of view.
       const list = listRef.current;
+      messageJump.cancel();
       list?.cancelScroll();
       // The scroll component is `EndPinnedScrollView`, a ScrollView.
       (list?.getNativeScrollRef() as ScrollView | undefined)?.scrollToEnd({
@@ -444,7 +471,7 @@ function NativeStreamViewport(
       streamViewportMetricsRef.current = { ...metrics, offsetY: endOffsetY };
       onNearBottomChange(true);
     },
-    [onNearBottomChange],
+    [messageJump, onNearBottomChange],
   );
 
   const bottomAnchorController = useBottomAnchorController({
@@ -516,6 +543,7 @@ function NativeStreamViewport(
         return;
       }
       const anchor = disclosureAnchor(rows, rowId, triggerEdge);
+      messageJump.cancel();
       bottomAnchorController.holdForDisclosure();
       if (anchor.kind === "row" || !isListPlacedRef.current) {
         setEndHold(null);
@@ -625,9 +653,23 @@ function NativeStreamViewport(
     };
   }, [clearPendingUserScrollEnd, disposeHistoryStart, evaluateHistoryStart]);
 
+  const scrollToMessage = useStableEvent((messageId: string, options?: ScrollToMessageOptions) => {
+    if (!messageJump.start(messageId, options)) return;
+    // The jump owns the offset now: no disclosure holds a row and nothing follows the end.
+    cancelDisclosureHold();
+    bottomAnchorController.detachByUser();
+  });
+  const [keptMessageId, setKeptMessageId] = useState<string | null>(null);
+  const alwaysRender = useMemo(() => {
+    if (keptMessageId === null) return undefined;
+    const kept = rows.filter((row) => getStreamItemMessageId(row) === keptMessageId);
+    return { keys: kept.map((row) => row.id) };
+  }, [keptMessageId, rows]);
+
   useEffect(() => {
     const handle: StreamViewportHandle = {
       scrollToBottom: (reason = "jump-to-bottom") => {
+        messageJump.cancel();
         bottomAnchorController.requestLocalAnchor({
           agentId,
           reason,
@@ -637,6 +679,8 @@ function NativeStreamViewport(
         bottomAnchorController.prepareForStickyViewportChange();
       },
       holdRow,
+      scrollToMessage,
+      keepMounted: setKeptMessageId,
     };
     viewportRef.current = handle;
     return () => {
@@ -644,7 +688,7 @@ function NativeStreamViewport(
         viewportRef.current = null;
       }
     };
-  }, [agentId, bottomAnchorController, holdRow, viewportRef]);
+  }, [agentId, bottomAnchorController, holdRow, messageJump, scrollToMessage, viewportRef]);
 
   // The scroll-to-bottom button shows whenever following would not resume on its own. A detached
   // list resumes only from the end, so the button shows anywhere short of it. While following, the
@@ -667,6 +711,18 @@ function NativeStreamViewport(
           }),
     );
   });
+
+  const publishReadingPosition = useStableEvent(() => {
+    const list = listRef.current;
+    // Until the list has placed its rows, its offset is not where the reader is.
+    if (!onReadingPositionChange || !isActive || !isListPlacedRef.current || !list) return;
+    onReadingPositionChange(
+      readNativeReadingRowId({ list, rows, geometry: getPositionGeometry() }),
+    );
+  });
+  useEffect(() => {
+    publishReadingPosition();
+  }, [isActive, rows, publishReadingPosition]);
 
   // Following starts and stops without a scroll, for example when a disclosure hold begins short of
   // the end, and the button follows it.
@@ -739,6 +795,7 @@ function NativeStreamViewport(
 
     const nearBottom = isScrollEventNearBottom(event);
     publishNearBottom();
+    publishReadingPosition();
     if (!isEndPinnedRef.current && isListPlacedRef.current) {
       lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
     }
@@ -774,6 +831,8 @@ function NativeStreamViewport(
   const handleScrollBeginDrag = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     finishInitialFill();
     clearPendingUserScrollEnd();
+    // A jump still landing would pull the list back from under the finger or wheel.
+    messageJump.cancel();
     isUserScrollActiveRef.current = true;
     scrollKeyboardDismiss.onScrollBeginDrag(event);
     // The gesture takes the viewport from a disclosure hold. Size changes from a streaming row can
@@ -868,6 +927,7 @@ function NativeStreamViewport(
     ) {
       publishNearBottom();
     }
+    publishReadingPosition();
     evaluateHistoryStart();
     if (isHistoryStartSettling()) {
       scheduleHistoryStartSettle();
@@ -908,6 +968,7 @@ function NativeStreamViewport(
     ) {
       reportInitialHistoryVisibility(true);
     }
+    publishReadingPosition();
   });
 
   useEffect(() => {
@@ -1006,6 +1067,7 @@ function NativeStreamViewport(
         onContentSizeChange={handleContentSizeChange}
         onItemSizeChanged={handleItemSizeChanged}
         onReady={handleListPlaced}
+        alwaysRender={alwaysRender}
         maintainVisibleContentPosition={maintainVisibleContentPosition}
         // EndPinnedScrollView pins the native scroll offset on the UI thread; project LegendList's
         // virtual window to the new end in the same commit so bottom rows mount before teleport.

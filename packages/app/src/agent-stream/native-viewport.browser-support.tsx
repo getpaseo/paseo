@@ -63,6 +63,7 @@ export function renderNativeViewport(options: {
   suppressInitialHide?: boolean;
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   onNearBottomChange?: (nearBottom: boolean) => void;
+  onReadingPositionChange?: (rowId: string | null) => void;
   onRenderRow?: (item: StreamItem) => void;
 }) {
   const rowTestIdPrefix = options.rowTestIdPrefix ?? "native-row-";
@@ -89,6 +90,7 @@ export function renderNativeViewport(options: {
     suppressInitialHide: options.suppressInitialHide,
     onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
     onNearBottomChange: options.onNearBottomChange ?? (() => {}),
+    onReadingPositionChange: options.onReadingPositionChange,
     onNearHistoryStart: loadNoHistory,
     isLoadingOlderHistory: false,
     hasOlderHistory: false,

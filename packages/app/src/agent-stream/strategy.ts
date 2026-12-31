@@ -36,14 +36,21 @@ export interface StreamEdgeSlotProps {
   ListFooterComponentStyle?: StyleProp<ViewStyle>;
 }
 
-/**
- * A caller that landed on one occurrence inside the message owns where the viewport
- * settles. It resolved the occurrence against a specific row already, so it takes no
- * row here and returns null once that row is gone.
- */
-export interface ScrollToMessageOccurrence {
-  signal: AbortSignal;
-  targetTop(): number | null;
+/** A spot inside a message, measured from the top of one of the rows that draw it. */
+export interface MessageRegion {
+  rowId: string;
+  top: number;
+  height: number;
+}
+
+export interface ScrollToMessageOptions {
+  /**
+   * Narrows the jump to a spot inside the message. The timeline re-reads it while the jump settles
+   * and keeps it clear of its own overlays; null means the spot cannot be measured right now.
+   */
+  region?: () => MessageRegion | null;
+  /** Stops a jump that is still settling. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -63,7 +70,12 @@ export interface StreamViewportHandle {
    * sits on in place. Following output stops; it resumes if the change leaves the list at its end.
    */
   holdRow: (rowId: string, apply: () => void, triggerEdge: DisclosureTriggerEdge) => void;
-  scrollToMessage?: (messageId: string, occurrence?: ScrollToMessageOccurrence) => void;
+  scrollToMessage: (messageId: string, options?: ScrollToMessageOptions) => void;
+  /**
+   * Keep a message's rows mounted while the reader scrolls away from them, until called with null.
+   * The web viewport does this from chat find's selection instead.
+   */
+  keepMounted?: (messageId: string | null) => void;
 }
 
 export interface StreamSegmentRenderers {
@@ -101,7 +113,7 @@ export interface StreamRenderInput {
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   onNearBottomChange: (value: boolean) => void;
   // The history row under the top of the viewport, for surfaces that mark where the reader
-  // is in the transcript. Only the web viewport measures it today.
+  // is in the transcript.
   onReadingPositionChange?: (rowId: string | null) => void;
   onNearHistoryStart: () => Promise<boolean>;
   isLoadingOlderHistory: boolean;

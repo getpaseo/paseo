@@ -50,3 +50,23 @@ export async function expectChatFindHighlight(page: Page, text: string) {
     )
     .toBe(true);
 }
+
+/** The find bar floats over the chat, so a match it scrolls to lands below it. */
+export async function expectChatFindHighlightBelowBar(page: Page) {
+  const barBottom = async () => {
+    const box = await chatFindQuery(page).boundingBox();
+    return box ? box.y + box.height : Number.POSITIVE_INFINITY;
+  };
+  await expect
+    .poll(async () => {
+      const matchTop = await page.evaluate(() => {
+        const entry = Array.from(CSS.highlights.entries()).find(([name]) =>
+          name.startsWith("paseo-chat-find-"),
+        );
+        const range = entry && Array.from(entry[1])[0];
+        return range instanceof Range ? range.getBoundingClientRect().top : 0;
+      });
+      return matchTop - (await barBottom());
+    })
+    .toBeGreaterThan(0);
+}

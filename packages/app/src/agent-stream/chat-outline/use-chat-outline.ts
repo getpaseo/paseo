@@ -170,7 +170,7 @@ export function useChatOutline({
         revealLoadedMessage?.(target.id);
         return;
       }
-      viewportRef.current?.scrollToMessage?.(target.id);
+      viewportRef.current?.scrollToMessage(target.id);
       setPendingJump((current) => {
         if (current?.requestId !== pendingJump.requestId) return current;
         return { ...current, hasScrolled: true };
@@ -201,7 +201,7 @@ export function useChatOutline({
         setPendingJump({ requestId, seq, fetchSettled: true, hasScrolled: false });
         return;
       }
-      viewportRef.current?.scrollToMessage?.(loaded.id);
+      viewportRef.current?.scrollToMessage(loaded.id);
       return;
     }
     if (!index) return;
