@@ -48,7 +48,7 @@ export {
   type RelayLocks,
   type RelaySettingsChange,
 } from "./relay-settings.js";
-export { getMainListenAddress } from "./listeners.js";
+export { getMainListenAddress, splitListen } from "./listeners.js";
 
 const DEFAULT_APP_BASE_URL = "https://app.paseo.sh";
 const DEFAULT_TRUSTED_PROXIES = ["loopback"];

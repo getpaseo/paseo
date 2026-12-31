@@ -24,6 +24,53 @@ export interface InviteLinks {
   direct?: string;
 }
 
+/** A TCP listener is a single `host:port`; paths, commas, and whitespace are not shareable. */
+const TCP_ADDRESS = /^[^\s/,\\]+:\d+$/;
+
+export interface DaemonEndpointStatus {
+  /** The daemon's single bound main listener address, never a comma-separated config list. */
+  listen: string | null;
+  extraListeners?: readonly { address: string; state: string }[];
+  tailscale?: { address: string | null; state: string } | null;
+}
+
+export interface DaemonDirectEndpoints {
+  /** Every TCP address the host serves except Tailscale's, in preference order. */
+  directEndpoints: DirectEndpoint[];
+  /** The host's address on the tailnet, when Tailscale is on. */
+  tailscaleEndpoint: DirectEndpoint | null;
+}
+
+/**
+ * Extracts the direct TCP addresses a daemon reports: its single bound main listener (`listen`)
+ * and active extra listeners. The active Tailscale address is kept separate so callers can show
+ * it as its own option or fall back to it after LAN addresses.
+ */
+export function extractDaemonDirectEndpoints(
+  status: DaemonEndpointStatus | undefined,
+): DaemonDirectEndpoints {
+  if (!status) {
+    return { directEndpoints: [], tailscaleEndpoint: null };
+  }
+  const rawTailscale =
+    status.tailscale?.state === "on" && status.tailscale.address
+      ? status.tailscale.address.trim()
+      : null;
+  const tailscaleAddress = rawTailscale && TCP_ADDRESS.test(rawTailscale) ? rawTailscale : null;
+  const addresses = [
+    ...(status.listen ? [status.listen] : []),
+    ...(status.extraListeners ?? [])
+      .filter((listener) => listener.state === "listening")
+      .map((listener) => listener.address),
+  ]
+    .map((address) => address.trim())
+    .filter((address) => TCP_ADDRESS.test(address) && address !== tailscaleAddress);
+  return {
+    directEndpoints: [...new Set(addresses)].map((hostPort) => ({ hostPort, useTls: false })),
+    tailscaleEndpoint: tailscaleAddress ? { hostPort: tailscaleAddress, useTls: false } : null,
+  };
+}
+
 /**
  * Turns an invite token into the links a teammate can use, from whichever addresses the daemon
  * can be reached at. An address the teammate could not reach (this machine's loopback) gets no link.
@@ -32,13 +79,15 @@ export function composeInviteLinks(input: {
   token: string;
   /** The relay pairing URL the daemon offers, when relay is enabled. */
   relayPairingUrl: string | null;
-  /** Where the daemon accepts a direct connection, as the teammate would dial it. */
-  directEndpoint: DirectEndpoint | null;
+  /** Candidate direct addresses in preference order. The first shareable address wins. */
+  directEndpoints: readonly DirectEndpoint[];
 }): InviteLinks {
-  return {
-    ...composeRelayLinks(input.token, input.relayPairingUrl),
-    ...composeDirectLink(input.token, input.directEndpoint),
-  };
+  const links = composeRelayLinks(input.token, input.relayPairingUrl);
+  for (const endpoint of input.directEndpoints) {
+    const { direct } = composeDirectLink(input.token, endpoint);
+    if (direct) return { ...links, direct };
+  }
+  return links;
 }
 
 function composeRelayLinks(token: string, pairingUrl: string | null): InviteLinks {
@@ -58,10 +107,7 @@ function composeRelayLinks(token: string, pairingUrl: string | null): InviteLink
   };
 }
 
-function composeDirectLink(token: string, endpoint: DirectEndpoint | null): InviteLinks {
-  if (!endpoint) {
-    return {};
-  }
+function composeDirectLink(token: string, endpoint: DirectEndpoint): InviteLinks {
   try {
     const parts = parseHostPort(endpoint.hostPort);
     const host = parts.isIpv6 ? `[${parts.host}]` : parts.host;
