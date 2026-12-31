@@ -1,5 +1,7 @@
 import type { ChatFindProps, ChatFindExpansionProps } from "./types";
 
+export { ChatFindRow } from "./surface";
+
 export function ChatFind({ children }: ChatFindProps) {
   return children;
 }

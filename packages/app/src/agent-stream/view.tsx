@@ -1,4 +1,4 @@
-import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
+import { ChatFind, ChatFindExpansion, ChatFindRow } from "@/agent-stream/chat-find";
 import { permissionRequestTitle } from "@/agent-stream/permission-title";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useRetainedValue } from "@/hooks/use-retained-value";
@@ -1165,7 +1165,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const renderStreamItem = useCallback<RenderStreamItem>(
       (item, layoutItem) => {
         const content = renderStreamItemContent(item, layoutItem);
-        return renderStreamItemWithTurnFooter({
+        const row = renderStreamItemWithTurnFooter({
           content,
           layoutItem,
           turnIndent: getTurnIndent(layoutItem),
@@ -1173,6 +1173,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           supportsTimelineCursor: supportsAgentForkContextCursor,
           onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
         });
+        if (!row) return row;
+        return (
+          <ChatFindRow rowId={item.id} messageId={getStreamItemMessageId(item)}>
+            {row}
+          </ChatFindRow>
+        );
       },
       [
         getTurnIndent,

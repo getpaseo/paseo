@@ -16,6 +16,7 @@ import { TaskListRow } from "@/components/task-list-row";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { FindableText } from "@/agent-stream/chat-find/surface";
 import { MESSAGE_TEXT_DATASET } from "@/constants/message-text";
 import { isNative, isWeb } from "@/constants/platform";
 import {
@@ -529,7 +530,11 @@ function UserMessageBody({
                 room={attachmentRoom}
               />
             ) : null}
-            {hasText ? <UserMessageText text={message} isFromAgent={Boolean(sender)} /> : null}
+            {hasText ? (
+              <FindableText text={message} style={userMessageStylesheet.text}>
+                <UserMessageText text={message} isFromAgent={Boolean(sender)} />
+              </FindableText>
+            ) : null}
           </MessagePreview>
         </View>
         <View

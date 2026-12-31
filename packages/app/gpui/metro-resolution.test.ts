@@ -351,6 +351,22 @@ const CASES = [
     web: path.join(APP_DIR, "src/pane-find/escape-key.web.ts"),
   },
   {
+    label: "chat find",
+    origin: path.join(APP_DIR, "src/agent-stream/view.tsx"),
+    specifier: "./chat-find",
+    gpui: path.join(APP_DIR, "src/agent-stream/chat-find/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/agent-stream/chat-find/index.tsx"),
+    web: path.join(APP_DIR, "src/agent-stream/chat-find/index.web.tsx"),
+  },
+  {
+    label: "chat find surface",
+    origin: path.join(APP_DIR, "src/components/markdown/renderer.tsx"),
+    specifier: "../../agent-stream/chat-find/surface",
+    gpui: path.join(APP_DIR, "src/agent-stream/chat-find/surface/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/agent-stream/chat-find/surface/index.tsx"),
+    web: path.join(APP_DIR, "src/agent-stream/chat-find/surface/index.tsx"),
+  },
+  {
     label: "startup splash logo",
     origin: path.join(APP_DIR, "src/screens/startup-splash-screen.tsx"),
     specifier: "./startup-splash-logo",

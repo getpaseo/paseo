@@ -1,5 +1,6 @@
 import type { MarkdownRenderers } from './MarkdownRenderers';
-import type { ColorValue, ViewProps, ViewStyle, TextStyle } from 'react-native';
+import type { Ref } from 'react';
+import type { ColorValue, View, ViewProps, ViewStyle, TextStyle } from 'react-native';
 import type { MarkdownStyle, Md4cFlags } from './MarkdownStyle';
 import type { AccessibilityLabels } from './AccessibilityLabels';
 import type {
@@ -154,6 +155,8 @@ export interface StreamingConfig {
 }
 
 export interface EnrichedMarkdownTextProps extends Omit<ViewProps, 'style'> {
+  /** The native view drawing the Markdown. */
+  ref?: Ref<View>;
   /**
    * Markdown content to render.
    * @platform ios, android, web
