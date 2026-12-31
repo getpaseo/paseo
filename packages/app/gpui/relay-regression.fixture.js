@@ -1,8 +1,9 @@
 /* oxlint-disable import/no-unassigned-import -- Install runtime globals before app modules evaluate. */
 import "./bootstrap";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { AppRegistry } from "react-native";
+import { AppRegistry, DeviceEventEmitter } from "react-native";
 import { HostRuntimeStore } from "../src/runtime/host-runtime";
+import { subscribeToNetworkRecovery } from "../src/runtime/network-change-listener";
 
 AppRegistry.registerComponent("Paseo", () => () => null);
 
@@ -51,6 +52,48 @@ async function roundTripCompressedPayload(store, serverId) {
   }
 }
 
+async function roundTripLargeCompressedPayload(store, serverId) {
+  const client = await waitFor(() => store.getClient(serverId), "a connected relay client");
+  // ~5.7 MiB raw (matching the real active-directory snapshot size); compresses via deflate-raw
+  // and crosses FrameTransport chunking + ProtectedChannel + direct ArrayBuffer delivery.
+  const requestId = `large-${'{"agent":"demo","text":"large relay payload verification"},'.repeat(100_000)}`;
+  const pong = await client.ping({ requestId, timeoutMs: 30_000 });
+  if (pong.requestId !== requestId) {
+    throw new Error(`large compressed ping mismatch: got ${pong.requestId.length} chars`);
+  }
+}
+
+async function verifyNetworkDidChangeRecovery() {
+  let calls = 0;
+  const unsubscribe = subscribeToNetworkRecovery(() => {
+    calls += 1;
+  });
+  try {
+    DeviceEventEmitter.emit("networkDidChange");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (calls !== 0) {
+      throw new Error(`expected networkDidChange debounce to hold before settle, got ${calls}`);
+    }
+    // Second event inside the 500 ms settle window must coalesce into one callback.
+    DeviceEventEmitter.emit("networkDidChange");
+    await waitFor(() => calls >= 1, "debounced networkDidChange recovery callback");
+    // Give any uncancelled first timer time to fire if coalescing regressed.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    if (calls !== 1) {
+      throw new Error(`expected coalesced recovery count of 1, got ${calls}`);
+    }
+    unsubscribe();
+    DeviceEventEmitter.emit("networkDidChange");
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    if (calls !== 1) {
+      throw new Error(`expected no callbacks after unsubscribe, got ${calls}`);
+    }
+  } finally {
+    unsubscribe();
+  }
+  console.log("RELAY_REGRESSION_PASS network-did-change-recovery");
+}
+
 // The app's own E2E switch: boot() loads the saved hosts and stops, instead of
 // also probing localhost:6767 (or EXPO_PUBLIC_LOCAL_DAEMON), so the run reaches
 // only its fixture daemons whatever is running on the developer's machine.
@@ -70,6 +113,8 @@ async function verify(name, { link, hostLabel, expectCompression }) {
   if (expectCompression) {
     await roundTripCompressedPayload(store, outcome.serverId);
     console.log(`RELAY_REGRESSION_PASS ${name} deflate-raw-round-trip`);
+    await roundTripLargeCompressedPayload(store, outcome.serverId);
+    console.log(`RELAY_REGRESSION_PASS ${name} large-payload-round-trip`);
   }
 
   // A second store reads the saved registry, the way the app does after a restart.
@@ -85,6 +130,7 @@ async function verify(name, { link, hostLabel, expectCompression }) {
 
 async function run() {
   for (const [name, target] of Object.entries(targets)) await verify(name, target);
+  await verifyNetworkDidChangeRecovery();
   console.log("RELAY_REGRESSION_COMPLETE");
 }
 

@@ -47,11 +47,13 @@ test.skipIf(!binary)(
         }
       }
       expect(output).toContain("RELAY_REGRESSION_PASS protected deflate-raw-round-trip");
+      expect(output).toContain("RELAY_REGRESSION_PASS protected large-payload-round-trip");
+      expect(output).toContain("RELAY_REGRESSION_PASS network-did-change-recovery");
       expect(daemons.protected.clientAdvertisedCodecs).toContainEqual(
         expect.arrayContaining(["deflate-raw"]),
       );
-      expect(daemons.protected.stats.receivedCompressedFrames).toBeGreaterThanOrEqual(1);
-      expect(daemons.protected.stats.sentCompressedFrames).toBeGreaterThanOrEqual(1);
+      expect(daemons.protected.stats.receivedCompressedFrames).toBeGreaterThanOrEqual(2);
+      expect(daemons.protected.stats.sentCompressedFrames).toBeGreaterThanOrEqual(2);
       for (const daemon of Object.values(daemons)) {
         expect(daemon.decryptedFromClient).toContainEqual(
           expect.objectContaining({
