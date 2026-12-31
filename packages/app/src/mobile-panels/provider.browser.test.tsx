@@ -343,6 +343,70 @@ it("accepts an immediate second swipe in both directions before the first swipe 
   }
 });
 
+it("puts the dimmed backdrop under a touch beside the wide drawer", async () => {
+  const initial = usePanelStore.getState();
+  const host = document.createElement("div");
+  host.style.position = "fixed";
+  host.style.inset = "0";
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const touchCapabilities = createNativePointerCapabilitiesSource();
+  let latestSettled = usePanelStore.getState().mobilePanel;
+
+  function SidebarSurface() {
+    const { gesture: closeGesture } = useCloseAgentListGesture(true);
+    latestSettled = useSettledMobilePanel();
+    return (
+      <MobilePanelOverlay panel="agent-list" presentation="overlay" closeGesture={closeGesture}>
+        <View style={SIDEBAR_CONTENT_STYLE} testID="sidebar-pane" />
+      </MobilePanelOverlay>
+    );
+  }
+
+  try {
+    await page.viewport(800, 1100);
+    await expect.poll(() => Dimensions.get("window").width).toBe(800);
+    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
+    await act(async () => {
+      root.render(
+        <GestureHandlerRootView style={FILL}>
+          <PointerCapabilitiesProvider value={touchCapabilities}>
+            <ViewportProvider>
+              <ShellLayoutProvider intent={COMPACT_INTENT} reconcileOverlayStore={false}>
+                <MobilePanelsProvider>
+                  <SidebarSurface />
+                </MobilePanelsProvider>
+              </ShellLayoutProvider>
+            </ViewportProvider>
+          </PointerCapabilitiesProvider>
+        </GestureHandlerRootView>,
+      );
+    });
+    await act(async () => {
+      usePanelStore.getState().snapMobileAgentList();
+    });
+    await expect.poll(() => latestSettled.target).toBe("agent-list");
+    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBeLessThan(700);
+
+    // Android's Gesture Handler only counts a container as touched when it has a background, which
+    // the browser does not require. A transparent target here is a dead zone for the close pan.
+    const touched = document.elementFromPoint(750, 600) as HTMLElement;
+    const backdrop = host.querySelector('[data-testid="agent-list-backdrop"]');
+    expect(backdrop!.contains(touched)).toBe(true);
+    expect(getComputedStyle(touched).backgroundColor).toBe("rgba(0, 0, 0, 0.5)");
+
+    // The press still bubbles to the Pressable around it.
+    const closed = waitForPanelTarget("agent");
+    await act(async () => touched.click());
+    await closed;
+    await expect.poll(() => latestSettled.target).toBe("agent");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    usePanelStore.setState(initial, true);
+  }
+});
+
 it("recovers when an active gesture finalizes without onEnd so subsequent swipes still work", async () => {
   const initial = usePanelStore.getState();
   const host = document.createElement("div");
