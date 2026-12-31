@@ -2463,6 +2463,8 @@ export class PiRpcAgentSession implements AgentSession {
         this.handleMessageUpdate(event, turnId);
         return;
       case "tool_execution_start": {
+        // A lone "." / "·" parked before a tool call is placeholder narration, not real prose.
+        this.activeAssistantContent.dropPlaceholders();
         this.flushActiveAssistantContent(turnId);
         this.turnMeter.toolStarted(event.toolCallId, Date.now());
         const call = this.openToolCall(event, event.args);

@@ -82,4 +82,55 @@ describe("MessageContentStream", () => {
       { type: "thinking", text: "late" },
     ]);
   });
+
+  test("holds back a placeholder-only text block and drops it before a tool call", () => {
+    const stream = new MessageContentStream();
+
+    expect(stream.update({ type: "text_start", contentIndex: 0 })).toEqual([]);
+    // The lone "." must not stream live.
+    expect(stream.update({ type: "text_delta", contentIndex: 0, delta: "." })).toEqual([]);
+    expect(stream.update({ type: "text_end", contentIndex: 0 })).toEqual([]);
+
+    // Agent drops placeholders right before a tool call.
+    stream.dropPlaceholders();
+    expect(stream.finish()).toEqual([]);
+  });
+
+  test("releases a placeholder-only block on finish when no tool call follows", () => {
+    const stream = new MessageContentStream();
+
+    expect(stream.update({ type: "text_start", contentIndex: 0 })).toEqual([]);
+    expect(stream.update({ type: "text_delta", contentIndex: 0, delta: "…" })).toEqual([]);
+    expect(stream.update({ type: "text_end", contentIndex: 0 })).toEqual([]);
+
+    // Message ended without a tool call: the intentional placeholder is preserved.
+    expect(stream.finish()).toEqual([{ type: "text", text: "…" }]);
+  });
+
+  test("does not hold back a placeholder block once real prose arrives", () => {
+    const stream = new MessageContentStream();
+
+    expect(stream.update({ type: "text_start", contentIndex: 0 })).toEqual([]);
+    expect(stream.update({ type: "text_delta", contentIndex: 0, delta: "." })).toEqual([]);
+    // Real prose cancels the placeholder hold and flushes everything.
+    expect(stream.update({ type: "text_delta", contentIndex: 0, delta: "备份后再改" })).toEqual([
+      { type: "text", text: "." },
+      { type: "text", text: "备份后再改" },
+    ]);
+    expect(stream.update({ type: "text_end", contentIndex: 0 })).toEqual([]);
+    stream.dropPlaceholders();
+    expect(stream.finish()).toEqual([]);
+  });
+
+  test("keeps real narration before a tool call untouched by dropPlaceholders", () => {
+    const stream = new MessageContentStream();
+
+    expect(stream.update({ type: "text_start", contentIndex: 0 })).toEqual([]);
+    expect(stream.update({ type: "text_delta", contentIndex: 0, delta: "先备份再改" })).toEqual([
+      { type: "text", text: "先备份再改" },
+    ]);
+    expect(stream.update({ type: "text_end", contentIndex: 0 })).toEqual([]);
+    stream.dropPlaceholders();
+    expect(stream.finish()).toEqual([]);
+  });
 });
