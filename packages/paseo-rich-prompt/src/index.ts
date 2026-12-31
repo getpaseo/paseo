@@ -1,9 +1,11 @@
 import { Commands } from "./PromptEditorViewNativeComponent";
 import type { NativeProps } from "./PromptEditorViewNativeComponent";
 import type PromptEditorViewType from "./PromptEditorViewNativeComponent";
+import type { NativeProps as PromptTextViewProps } from "./PromptTextViewNativeComponent";
 
 export { default as PromptEditorView } from "./PromptEditorViewNativeComponent";
-export type { NativeProps };
+export { default as PromptTextView } from "./PromptTextViewNativeComponent";
+export type { NativeProps, PromptTextViewProps };
 
 /** File metadata emitted by `onPaste`, matching `PromptLocalFile`. */
 export interface PromptPastedLocalFile {
@@ -24,6 +26,14 @@ export interface PromptTokenSpec {
   readonly kind: PromptTokenKind;
   readonly label: string;
   readonly text: string;
+  /** Optional full value (such as the relative file path) shown in hover tooltips. */
+  readonly title?: string;
+  readonly startUtf16: number;
+  readonly endUtf16: number;
+}
+
+/** Chat Find match range expressed as UTF-16 offsets into raw `source`. */
+export interface PromptHighlightRange {
   readonly startUtf16: number;
   readonly endUtf16: number;
 }
@@ -36,6 +46,12 @@ export type PromptEditorViewRef = React.ElementRef<typeof PromptEditorViewType>;
 export function encodePromptTokens(tokens: readonly PromptTokenSpec[]): string {
   if (tokens.length === 0) return "[]";
   return JSON.stringify(tokens);
+}
+
+/** Encodes Chat Find highlight ranges for `PromptTextView`'s `highlightRangesJson` prop. */
+export function encodePromptHighlightRanges(ranges: readonly PromptHighlightRange[]): string {
+  if (ranges.length === 0) return "[]";
+  return JSON.stringify(ranges);
 }
 
 /** Decodes `onPaste`'s `filesJson` payload into typed local file descriptors. */

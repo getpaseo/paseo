@@ -14,12 +14,17 @@ pub const DEFAULT_PAD_Y: f32 = 6.0;
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;
 pub const DEFAULT_LINE_HEIGHT: f32 = 20.0;
 pub const MAX_PILL_WIDTH: f32 = 220.0;
-pub const MIN_PILL_WIDTH: f32 = 48.0;
 pub const MIN_PILL_HEIGHT: f32 = 14.0;
 pub const PILL_ICON_SIZE: f32 = 12.0;
 pub const PILL_PADDING_X: f32 = 4.0;
 pub const PILL_GAP: f32 = 4.0;
 pub const PILL_RADIUS: f32 = 4.0;
+
+/// Single source of truth for maximum pill width shared by layout and rendering.
+/// Caps pills at `MAX_PILL_WIDTH` while never exceeding a narrower container.
+pub fn clamp_pill_max_width(available_width: f32) -> f32 {
+    available_width.max(0.0).min(MAX_PILL_WIDTH)
+}
 
 static PASTE_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -72,6 +77,8 @@ pub struct PromptTokenSpec {
     pub kind: String,
     pub label: String,
     pub text: String,
+    #[serde(default)]
+    pub title: Option<String>,
     pub start_utf16: usize,
     pub end_utf16: usize,
 }
@@ -84,6 +91,38 @@ pub struct ResolvedToken {
     pub kind: PillKind,
     pub label: String,
     pub text: String,
+    pub title: Option<String>,
+}
+
+impl ResolvedToken {
+    /// Full path / tooltip label for this token.
+    ///
+    /// Uses the explicit `title` when provided. Otherwise unwraps file mentions
+    /// (`@"dir/file.ts"` -> `dir/file.ts`) and falls back to `label`.
+    pub fn display_title(&self) -> &str {
+        if let Some(title) = self.title.as_deref() {
+            if !title.is_empty() {
+                return title;
+            }
+        }
+        if self.kind == PillKind::File {
+            if let Some(unquoted) = self
+                .text
+                .strip_prefix("@\"")
+                .and_then(|rest| rest.strip_suffix('"'))
+            {
+                if !unquoted.is_empty() {
+                    return unquoted;
+                }
+            }
+            if let Some(unprefixed) = self.text.strip_prefix('@') {
+                if !unprefixed.is_empty() {
+                    return unprefixed;
+                }
+            }
+        }
+        &self.label
+    }
 }
 
 /// Converts a UTF-16 code-unit offset to a UTF-8 byte boundary clamped to `text.len()`.
@@ -143,6 +182,7 @@ pub fn resolve_tokens_json(text: &str, tokens_json: &str) -> Vec<ResolvedToken> 
             kind,
             label: spec.label,
             text: spec.text,
+            title: spec.title,
         });
     }
     resolved.sort_by_key(|token| (token.range.start, token.range.end));
@@ -284,6 +324,7 @@ pub fn detect_single_token_splice(
                 kind: old_tok.kind,
                 label: old_tok.label.clone(),
                 text: old_tok.text.clone(),
+                title: old_tok.title.clone(),
             });
         }
     }
