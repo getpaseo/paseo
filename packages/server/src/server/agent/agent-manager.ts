@@ -5610,12 +5610,11 @@ export class AgentManager {
       return;
     }
     if (labels) {
-      const merged = applyRecordPatch(agent.labels, labels);
-      if (this.registry && !agent.internal) {
-        await this.persistAndEmitState(agent, { title, pendingFields: { labels: merged } });
-        return;
-      }
-      agent.labels = merged;
+      await this.persistAndEmitState(agent, {
+        title,
+        pendingFields: { labels: applyRecordPatch(agent.labels, labels) },
+      });
+      return;
     }
     this.touchUpdatedAt(agent);
     await this.persistAndEmitState(agent, { title });

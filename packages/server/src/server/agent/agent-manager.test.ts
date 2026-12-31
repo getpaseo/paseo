@@ -24385,6 +24385,35 @@ test("updateAgentMetadata publishes a live rename and merged labels in one write
   expect(states).toEqual([["Renamed", labels]]);
 });
 
+test.each(["internal", "without storage"])(
+  "updateAgentMetadata merges live labels during a rename (%s)",
+  async (mode) => {
+    const cwd = mkdtempSync(join(tmpdir(), "agent-memory-rename-"));
+    const internal = mode === "internal";
+    const storage = new AgentStorage(join(cwd, "agents"), logger);
+    const manager = new AgentManager({
+      clients: { codex: new TestAgentClient() },
+      registry: internal ? storage : undefined,
+      logger,
+    });
+    try {
+      const { id } = await manager.createAgent({ provider: "codex", cwd, internal }, undefined, {
+        workspaceId: undefined,
+        labels: { surface: "mobile" },
+      });
+      const before = manager.getAgent(id)!;
+      await manager.updateAgentMetadata(id, { title: "Renamed", labels: { role: "lead" } });
+      const after = manager.getAgent(id)!;
+      expect(after.labels).toEqual({ surface: "mobile", role: "lead" });
+      expect(after.updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
+      expect(await storage.get(id)).toBeNull();
+    } finally {
+      await manager.flushForShutdown();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
 test("a rejected label write leaves no rename for the next queued update", async () => {
   const { manager, storage, agentId } = await createPersistenceHarness();
   await manager.setTitle(agentId, "Original");
