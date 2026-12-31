@@ -54,7 +54,8 @@ function pluginKey(serverId: string, pluginId: string): string {
  * Owns per-host client plugin execution consent and the sequential review queue.
  *
  * Decisions persist across reloads and reconnects keyed by `(serverId, pluginId)`. An approval
- * can be bound to one client bundle; a block applies to every bundle of the plugin.
+ * can be bound to one client bundle, and then covers that bundle on every host where the plugin
+ * is not blocked; a block applies to every bundle of the plugin on its own host.
  * Unreviewed and unhydrated entries fail closed so no client bundle can execute
  * before explicit user approval.
  */
@@ -181,7 +182,8 @@ export class PluginExecutionApprovals {
 
   /**
    * Answers whether this exact client bundle may run. An approval with no recorded code is bound
-   * to `clientBundleHash` here, so call this only for a bundle that runs when approved. Reads
+   * to `clientBundleHash` here, and one given for the same bundle on another host is recorded for
+   * this host, so call this only for a bundle that runs when approved. Reads
    * `"unreviewed"` before storage hydrates unless the plugin was decided locally.
    */
   admitCode(
@@ -193,14 +195,16 @@ export class PluginExecutionApprovals {
       return "approved";
     }
     const approval = this.getApproval(serverId, pluginId);
-    if (approval === undefined) return "unreviewed";
     if (approval === "declined") return "declined";
-    if (approval === "approved") {
+    if (typeof approval === "object" && approval.clientBundleHash === clientBundleHash) {
+      return "approved";
+    }
+    if (approval === "approved" || this.isCodeApprovedOnAnyHost(pluginId, clientBundleHash)) {
       this.recordApproval(serverId, pluginId, { decision: "approved", clientBundleHash });
       this.schedulePersist();
       return "approved";
     }
-    return approval.clientBundleHash === clientBundleHash ? "approved" : "changed";
+    return approval === undefined ? "unreviewed" : "changed";
   }
 
   /**
@@ -234,17 +238,25 @@ export class PluginExecutionApprovals {
     }
   }
 
-  /** Answers the active prompt with `requestId`; answers for any other ID are ignored. */
+  /**
+   * Answers the active prompt with `requestId`; answers for any other ID are ignored. An approval
+   * also settles queued prompts for the same code on other hosts.
+   */
   answer(requestId: number, decision: PluginExecutionDecision): void {
     const current = this.queue[0];
     if (!current || current.id !== requestId) return;
     this.queue.shift();
+    const { serverId, pluginId, clientBundleHash } = current;
+    if (decision === "approved") {
+      this.pruneQueue(
+        (item) => item.pluginId === pluginId && item.clientBundleHash === clientBundleHash,
+      );
+    }
     if (this.queue.length > 0) {
       this.completedInBatch += 1;
     } else {
       this.completedInBatch = 0;
     }
-    const { serverId, pluginId, clientBundleHash } = current;
     this.recordApproval(
       serverId,
       pluginId,
@@ -383,6 +395,18 @@ export class PluginExecutionApprovals {
     pluginId: string,
   ): StoredPluginExecutionApproval | undefined {
     return this.approvals.get(serverId)?.get(pluginId);
+  }
+
+  /** Needs hydrated decisions: before that, a saved block on the asking host is not known yet. */
+  private isCodeApprovedOnAnyHost(pluginId: string, clientBundleHash: string): boolean {
+    if (!this.hydrated) return false;
+    for (const hostMap of this.approvals.values()) {
+      const approval = hostMap.get(pluginId);
+      if (typeof approval === "object" && approval.clientBundleHash === clientBundleHash) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private recordApproval(
