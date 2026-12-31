@@ -1,11 +1,13 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
 import { AgentManager, type AgentManagerEvent } from "../agent-manager.js";
+import { createIdleRuntimeCleanup } from "../idle-runtime-cleanup/index.js";
 import {
   RewindNotAppliedError,
   type AgentClient,
@@ -781,5 +783,85 @@ describe("AgentManager rewind run ownership", () => {
 
     release();
     await rewind;
+  });
+});
+
+describe("AgentManager rewind after idle runtime collection", () => {
+  /** Sweeps the manager's runtimes after advancing the idle clock past the collection hour. */
+  function collectIdleRuntimes(manager: AgentManager) {
+    let now = Date.now();
+    const cleanup = createIdleRuntimeCleanup({
+      enabled: true,
+      runtimes: () => manager.getRuntimeCleanupCandidates(),
+      logger: createTestLogger(),
+      now: () => now,
+      schedule: () => () => {},
+    });
+    onTestFinished(() => cleanup.close());
+    return async () => {
+      now = Date.now() + 61 * 60_000;
+      const swept = await cleanup.sweep();
+      expect(swept.failures).toEqual([]);
+      return swept;
+    };
+  }
+
+  test("rewinds a conversation whose runtime idle cleanup collected", async () => {
+    const registry = await createFlakyStorage();
+    const harness = await createConversationHarness({ registry });
+    const { manager, agentId, session, client } = harness;
+    await harness.prompt("A");
+    await harness.prompt("B");
+    const before = await manager.fetchTimeline(agentId, { limit: 0 });
+
+    const swept = await collectIdleRuntimes(manager)();
+    expect(swept.collected.map((entry) => entry.agentId)).toEqual([agentId]);
+    expect(manager.getAgent(agentId)).toBeNull();
+
+    // Reading the stored history alone leaves the runtime asleep.
+    expect(await manager.fetchTimeline(agentId, { limit: 0 })).toEqual(before);
+    expect(
+      await loadAgentHistory(agentId, {
+        agentManager: manager,
+        agentStorage: registry,
+        logger: createTestLogger(),
+      }),
+    ).toMatchObject({ kind: "stored" });
+    expect(manager.getAgent(agentId)).toBeNull();
+    expect(client.resumedSessionIds).toEqual([]);
+
+    await manager.rewind(agentId, "B", "conversation");
+    await harness.prompt("C");
+
+    expect(session.recordedRewinds).toEqual([{ mode: "conversation", messageId: "provider-2" }]);
+    expect(client.resumedSessionIds).toEqual(["fake-rewind-session"]);
+    expect(await harness.activeTexts()).toEqual(["A", "reply to A", "C", "reply to C"]);
+    expect(harness.retirements()).toEqual([
+      expect.objectContaining({ epoch: before.epoch, retireFromSeq: before.rows[2]!.seqStart }),
+    ]);
+  });
+
+  test("rewinding an agent that does not exist still reports Unknown agent", async () => {
+    const registry = await createFlakyStorage();
+    const harness = await createConversationHarness({ registry });
+    const missing = randomUUID();
+
+    await expect(harness.manager.rewind(missing, "B", "conversation")).rejects.toThrow(
+      `Unknown agent '${missing}'`,
+    );
+  });
+
+  test("rewinding an archived agent refuses without resuming its provider", async () => {
+    const registry = await createFlakyStorage();
+    const harness = await createConversationHarness({ registry });
+    const { manager, agentId, client } = harness;
+    await harness.prompt("A");
+    await manager.archiveAgent(agentId);
+    expect(manager.getAgent(agentId)).toBeNull();
+
+    await expect(manager.rewind(agentId, "A", "conversation")).rejects.toThrow(
+      `Agent is archived: ${agentId}`,
+    );
+    expect(client.resumedSessionIds).toEqual([]);
   });
 });

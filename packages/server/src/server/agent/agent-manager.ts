@@ -7404,6 +7404,20 @@ export class AgentManager {
   }
 
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
+    // A prompt after runtime collection resumes the stored record on demand; rewind must too.
+    // History reads keep taking the stored path below without resuming the provider.
+    const registry = this.registry;
+    if ((this.collectingRuntimes.has(agentId) || !this.agents.has(agentId)) && registry) {
+      const record = await registry.get(agentId);
+      if (!record) throw new Error(`Unknown agent '${agentId}'`);
+      if (record.archivedAt) throw new Error(`Agent is archived: ${agentId}`);
+      await ensureAgentLoaded(agentId, {
+        agentManager: this,
+        agentStorage: registry,
+        purpose: "interactive",
+        logger: this.logger,
+      });
+    }
     let agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       await this.ensureInteractiveSession(agentId);

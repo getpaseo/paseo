@@ -21,6 +21,7 @@ import type {
   AgentStreamEvent,
   AgentSlashCommand,
   AgentUsage,
+  ConversationRewindResult,
   FetchCatalogOptions,
 } from "../agent/agent-sdk-types.js";
 import type { AgentPermissionRequest, AgentPermissionResponse } from "../agent/agent-sdk-types.js";
@@ -1082,6 +1083,24 @@ class FakeAgentSession implements AgentSession {
 
   async close(): Promise<void> {
     await this.closeSession?.();
+  }
+
+  /** Rewind support, unused unless the client's capabilities enable it. */
+  readonly recordedRewinds: Array<{ mode: "conversation" | "files" | "both"; messageId: string }> =
+    [];
+
+  async revertConversation(input: { messageId: string }): Promise<ConversationRewindResult> {
+    this.recordedRewinds.push({ mode: "conversation", messageId: input.messageId });
+    return { kind: "at_target" };
+  }
+
+  async revertFiles(input: { messageId: string }): Promise<void> {
+    this.recordedRewinds.push({ mode: "files", messageId: input.messageId });
+  }
+
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindResult> {
+    this.recordedRewinds.push({ mode: "both", messageId: input.messageId });
+    return { kind: "at_target" };
   }
 
   listCommands?: () => Promise<AgentSlashCommand[]> = async () => {
