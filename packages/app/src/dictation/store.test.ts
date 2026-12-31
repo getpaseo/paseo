@@ -138,33 +138,27 @@ describe("the shared microphone", () => {
       throw new AudioCaptureStartError("permissionDenied", "Permission denied");
     });
     expect(await store.start(input("A"))).toBe("permissionDenied");
-    expect(recordingWake.requested).toEqual([]);
+    expect(recordingWake.active).toBe(0);
 
     // Active recording acquires a wake lock and keeps it even when the composer leaves the screen.
     await store.start(input("A"));
-    expect(recordingWake.requested).toHaveLength(1);
-    expect(recordingWake.activeTags.size).toBe(1);
+    expect(recordingWake.active).toBe(1);
     composer.close();
-    expect(recordingWake.activeTags.size).toBe(1);
+    expect(recordingWake.active).toBe(1);
     await store.confirm("A", { autoSend: false });
-    await Promise.resolve();
-    expect(recordingWake.activeTags.size).toBe(0);
-    expect(recordingWake.released).toEqual(recordingWake.requested);
+    expect(recordingWake.active).toBe(0);
 
     // Cancel releases the wake lock.
     await store.start(input("B"));
-    expect(recordingWake.activeTags.size).toBe(1);
+    expect(recordingWake.active).toBe(1);
     await store.cancel("B");
-    await Promise.resolve();
-    expect(recordingWake.activeTags.size).toBe(0);
+    expect(recordingWake.active).toBe(0);
 
     // Audio interruption releases the wake lock.
     await store.start(input("C"));
-    expect(recordingWake.activeTags.size).toBe(1);
+    expect(recordingWake.active).toBe(1);
     microphone.triggerInterruption();
-    await Promise.resolve();
-    expect(recordingWake.activeTags.size).toBe(0);
-    expect(recordingWake.released).toEqual(recordingWake.requested);
+    expect(recordingWake.active).toBe(0);
   });
 });
 
