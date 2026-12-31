@@ -7043,6 +7043,7 @@ dependencies = [
  "gpui",
  "log",
  "react-native-gpui",
+ "regex",
  "serde",
  "serde_json",
  "url",

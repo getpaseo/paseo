@@ -1,4 +1,5 @@
 mod document_cache;
+mod find;
 pub mod image_source;
 pub mod interaction;
 pub mod layout;
@@ -7,6 +8,7 @@ pub mod render;
 pub mod selection;
 
 use crate::document_cache::{width_key, Document, DocumentCache};
+use crate::find::{FindState, Reveal};
 use crate::interaction::{link_hover_payload, ContextMenuAction, InteractionState};
 use crate::layout::LaidOutDocument;
 use crate::model::MarkdownSnapshot;
@@ -17,7 +19,8 @@ use react_native_gpui::extensions::input::{
     MouseEvent, Propagation,
 };
 use react_native_gpui::extensions::{
-    register_component_renderer, ComponentNode, ComponentRenderer,
+    register_component_renderer, register_store_observer, ComponentNode, ComponentRenderer,
+    StoreHandle, StoreObserver,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -149,6 +152,7 @@ struct MarkdownRenderer {
     selection: Arc<SelectionState>,
     documents: Arc<DocumentCache>,
     mounted: Mutex<HashMap<i32, MountedView>>,
+    find: FindState,
 }
 
 impl MarkdownRenderer {
@@ -158,6 +162,7 @@ impl MarkdownRenderer {
             selection: Arc::new(SelectionState::default()),
             documents,
             mounted: Mutex::default(),
+            find: FindState::default(),
         }
     }
 
@@ -213,6 +218,42 @@ impl MarkdownRenderer {
         move |item| self.interaction.scroll_x(tag, item)
     }
 
+    /// Scrolls a table or code block sideways to the active match.
+    fn reveal(&self, tag: i32, reveal: Reveal) {
+        let (scroller, generation) = self.interaction.acquire_scroll(tag, reveal.scroller.item);
+        if !self.find.reveal_due(tag, generation) {
+            return;
+        }
+        let offset = scroller.offset();
+        if let Some(x) = reveal.scroll_from(-f32::from(offset.x)) {
+            scroller.set_offset(gpui::point(gpui::px(-x), offset.y));
+        }
+    }
+
+    /// The `onFindResult` payload `node` owes, if any. A view off screen is
+    /// searched too: its count is part of its message's.
+    fn find_report(&self, node: &ComponentNode) -> Option<Value> {
+        if !find::is_searching(&node.props) {
+            self.find.forget(node.tag);
+            return None;
+        }
+        // Not laid out yet; the frame arrives as an update.
+        if node.frame.w <= 0.0 {
+            return None;
+        }
+        let doc = self.layout_for_node(node)?;
+        self.find.report(node.tag, &node.props, &doc, &ShapedText)
+    }
+
+    fn emit_find_result(&self, node: &ComponentNode, handle: &StoreHandle, cx: &mut App) {
+        if !MARKDOWN_COMPONENTS.contains(&node.component.as_str()) {
+            return;
+        }
+        if let Some(payload) = self.find_report(node) {
+            handle.dispatch_event(node.tag, "topFindResult", &payload, cx);
+        }
+    }
+
     /// The document of a view that can be selected from.
     fn selectable_layout(&self, node: &ComponentNode) -> Option<Arc<LaidOutDocument>> {
         self.layout_for_node(node).filter(|doc| doc.selectable)
@@ -236,11 +277,18 @@ impl ComponentRenderer for MarkdownRenderer {
         _cx: &mut App,
     ) -> Option<AnyElement> {
         let doc = self.layout_for_node(node)?;
-        let highlights = if doc.selectable {
+        let mut highlights = if doc.selectable {
             self.selection.highlights(node.tag, &doc, &ShapedText)
         } else {
             Highlights::default()
         };
+        let found = self.find.result(node.tag, &node.props, &doc, &ShapedText);
+        if let Some(active) = found.and_then(|result| result.active.clone()) {
+            if let Some(reveal) = active.reveal {
+                self.reveal(node.tag, reveal);
+            }
+            highlights = highlights.with_match(active.found);
+        }
         Some(render::render_document(
             &doc,
             node.tag,
@@ -435,6 +483,33 @@ impl ComponentRenderer for MarkdownRenderer {
     }
 }
 
+/// Results are sent as the tree changes rather than as it paints, which covers
+/// the views a scroll view culls.
+impl StoreObserver for MarkdownRenderer {
+    fn on_mount(&self, node: &ComponentNode, handle: &StoreHandle, cx: &mut App) {
+        self.emit_find_result(node, handle, cx);
+    }
+
+    fn on_update(
+        &self,
+        node: &ComponentNode,
+        _previous: &ComponentNode,
+        handle: &StoreHandle,
+        cx: &mut App,
+    ) {
+        self.emit_find_result(node, handle, cx);
+    }
+
+    fn on_remove(&self, tag: i32, _handle: &StoreHandle, _cx: &mut App) {
+        self.find.forget(tag);
+    }
+
+    fn observed_components(&self) -> Option<&'static [&'static str]> {
+        Some(&MARKDOWN_COMPONENTS)
+    }
+}
+
+const MARKDOWN_COMPONENTS: [&str; 2] = ["EnrichedMarkdown", "EnrichedMarkdownText"];
 const MENU_COPY: &str = "copy";
 const MENU_SELECT_ALL: &str = "selectAll";
 
@@ -450,8 +525,10 @@ pub fn rn_gpui_register() {
         rn_gpui_markdown_set_measure_fn(markdown_measure_cb);
     }
     let renderer = Arc::new(MarkdownRenderer::new(shared_documents().clone()));
-    register_component_renderer("EnrichedMarkdown", renderer.clone());
-    register_component_renderer("EnrichedMarkdownText", renderer);
+    for component in MARKDOWN_COMPONENTS {
+        register_component_renderer(component, renderer.clone());
+    }
+    register_store_observer(renderer);
 }
 
 #[cfg(test)]
@@ -558,6 +635,38 @@ mod tests {
             f32::INFINITY,
         )
         .expect("measured")
+    }
+
+    /// `node` again with the props the app sends while searching.
+    fn searching(node: &ComponentNode, query: &str, active: i64) -> ComponentNode {
+        let mut props = (*node.props).clone();
+        props["findQuery"] = query.into();
+        props["findActiveIndex"] = active.into();
+        ComponentNode {
+            component: node.component.clone(),
+            tag: node.tag,
+            frame: node.frame,
+            scale: node.scale,
+            props: Arc::new(props),
+            parent: node.parent,
+            children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn searching_a_shown_message_neither_parses_nor_lays_it_out_again() {
+        let renderer = renderer();
+        let node = mounted(1, &bridge_json(1), 400.0);
+        renderer.layout_for_node(&node).expect("layout");
+        SNAPSHOT_PARSES.set(0);
+        LAYOUT_PASSES.set(0);
+
+        for (query, active) in [("a", -1), ("a", 0), ("zzz", 0)] {
+            let node = searching(&node, query, active);
+            renderer.layout_for_node(&node).expect("layout");
+        }
+
+        assert_eq!((SNAPSHOT_PARSES.get(), LAYOUT_PASSES.get()), (0, 0));
     }
 
     #[test]

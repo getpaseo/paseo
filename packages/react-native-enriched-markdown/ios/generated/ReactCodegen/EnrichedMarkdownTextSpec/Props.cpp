@@ -21,6 +21,8 @@ EnrichedMarkdownProps::EnrichedMarkdownProps(
 
     markdown(convertRawProp(context, rawProps, "markdown", sourceProps.markdown, {})),
     markdownStyle(convertRawProp(context, rawProps, "markdownStyle", sourceProps.markdownStyle, {})),
+    findQuery(convertRawProp(context, rawProps, "findQuery", sourceProps.findQuery, {})),
+    findActiveIndex(convertRawProp(context, rawProps, "findActiveIndex", sourceProps.findActiveIndex, {-1})),
     enableImagePress(convertRawProp(context, rawProps, "enableImagePress", sourceProps.enableImagePress, {false})),
     enableImageContextMenu(convertRawProp(context, rawProps, "enableImageContextMenu", sourceProps.enableImageContextMenu, {false})),
     enableTaskListItemToggle(convertRawProp(context, rawProps, "enableTaskListItemToggle", sourceProps.enableTaskListItemToggle, {true})),
@@ -73,6 +75,14 @@ folly::dynamic EnrichedMarkdownProps::getDiffProps(
     
   if (markdownStyle != oldProps->markdownStyle) {
     result["markdownStyle"] = toDynamic(markdownStyle);
+  }
+    
+  if (findQuery != oldProps->findQuery) {
+    result["findQuery"] = findQuery;
+  }
+    
+  if (findActiveIndex != oldProps->findActiveIndex) {
+    result["findActiveIndex"] = findActiveIndex;
   }
     
   if (enableImagePress != oldProps->enableImagePress) {
@@ -344,6 +354,8 @@ EnrichedMarkdownTextProps::EnrichedMarkdownTextProps(
 
     markdown(convertRawProp(context, rawProps, "markdown", sourceProps.markdown, {})),
     markdownStyle(convertRawProp(context, rawProps, "markdownStyle", sourceProps.markdownStyle, {})),
+    findQuery(convertRawProp(context, rawProps, "findQuery", sourceProps.findQuery, {})),
+    findActiveIndex(convertRawProp(context, rawProps, "findActiveIndex", sourceProps.findActiveIndex, {-1})),
     enableImagePress(convertRawProp(context, rawProps, "enableImagePress", sourceProps.enableImagePress, {false})),
     enableImageContextMenu(convertRawProp(context, rawProps, "enableImageContextMenu", sourceProps.enableImageContextMenu, {false})),
     enableTaskListItemToggle(convertRawProp(context, rawProps, "enableTaskListItemToggle", sourceProps.enableTaskListItemToggle, {true})),
@@ -396,6 +408,14 @@ folly::dynamic EnrichedMarkdownTextProps::getDiffProps(
     
   if (markdownStyle != oldProps->markdownStyle) {
     result["markdownStyle"] = toDynamic(markdownStyle);
+  }
+    
+  if (findQuery != oldProps->findQuery) {
+    result["findQuery"] = findQuery;
+  }
+    
+  if (findActiveIndex != oldProps->findActiveIndex) {
+    result["findActiveIndex"] = findActiveIndex;
   }
     
   if (enableImagePress != oldProps->enableImagePress) {

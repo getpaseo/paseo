@@ -7,6 +7,7 @@ import type {
   LinkLongPressEvent,
   LinkContextMenuEvent,
   LinkHoverEvent,
+  FindResultEvent,
   ImagePressEvent,
   ImageContextMenuEvent,
   TaskListItemPressEvent,
@@ -206,6 +207,23 @@ export interface EnrichedMarkdownTextProps extends Omit<ViewProps, 'style'> {
    * @platform gpui
    */
   onLinkHover?: (event: LinkHoverEvent) => void;
+  /**
+   * Text to find in the rendered Markdown. Words match literally, ignore case,
+   * and may be separated by any run of whitespace. Matches never span blocks.
+   * @platform gpui
+   */
+  findQuery?: string;
+  /**
+   * Zero-based index of the match to highlight. -1 or unset highlights none.
+   * @platform gpui
+   */
+  findActiveIndex?: number;
+  /**
+   * Callback fired while `findQuery` is set, with the match count and the
+   * highlighted match's bounds. Only the GPUI desktop renderer fires it.
+   * @platform gpui
+   */
+  onFindResult?: (event: FindResultEvent) => void;
   /**
    * Callback fired when a rendered image is tapped or clicked.
    *

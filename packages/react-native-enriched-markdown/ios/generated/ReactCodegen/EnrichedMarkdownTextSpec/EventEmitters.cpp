@@ -61,6 +61,26 @@ payload.setProperty(runtime, "height", event.height);
 }
 
 
+void EnrichedMarkdownEventEmitter::onFindResult(OnFindResult event) const {
+  dispatchEvent("findResult", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "count", event.count);
+payload.setProperty(runtime, "query", event.query);
+payload.setProperty(runtime, "activeIndex", event.activeIndex);
+{
+  auto activeRect = jsi::Object(runtime);
+  activeRect.setProperty(runtime, "top", event.activeRect.top);
+  activeRect.setProperty(runtime, "left", event.activeRect.left);
+  activeRect.setProperty(runtime, "width", event.activeRect.width);
+  activeRect.setProperty(runtime, "height", event.activeRect.height);
+  activeRect.setProperty(runtime, "inScroller", event.activeRect.inScroller);
+  payload.setProperty(runtime, "activeRect", activeRect);
+}
+    return payload;
+  });
+}
+
+
 void EnrichedMarkdownEventEmitter::onImagePress(OnImagePress event) const {
   dispatchEvent("imagePress", [event=std::move(event)](jsi::Runtime &runtime) {
     auto payload = jsi::Object(runtime);
@@ -443,6 +463,26 @@ payload.setProperty(runtime, "x", event.x);
 payload.setProperty(runtime, "y", event.y);
 payload.setProperty(runtime, "width", event.width);
 payload.setProperty(runtime, "height", event.height);
+    return payload;
+  });
+}
+
+
+void EnrichedMarkdownTextEventEmitter::onFindResult(OnFindResult event) const {
+  dispatchEvent("findResult", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "count", event.count);
+payload.setProperty(runtime, "query", event.query);
+payload.setProperty(runtime, "activeIndex", event.activeIndex);
+{
+  auto activeRect = jsi::Object(runtime);
+  activeRect.setProperty(runtime, "top", event.activeRect.top);
+  activeRect.setProperty(runtime, "left", event.activeRect.left);
+  activeRect.setProperty(runtime, "width", event.activeRect.width);
+  activeRect.setProperty(runtime, "height", event.activeRect.height);
+  activeRect.setProperty(runtime, "inScroller", event.activeRect.inScroller);
+  payload.setProperty(runtime, "activeRect", activeRect);
+}
     return payload;
   });
 }
