@@ -566,6 +566,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/plugins/lucide-catalog/catalog.ts"),
     web: path.join(APP_DIR, "src/plugins/lucide-catalog/catalog.ts"),
   },
+  {
+    label: "chat column rail",
+    origin: path.join(APP_DIR, "src/agent-stream/view.tsx"),
+    specifier: "../chat-rail",
+    gpui: path.join(APP_DIR, "src/chat-rail/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/chat-rail/index.native.tsx"),
+    web: path.join(APP_DIR, "src/chat-rail/index.web.tsx"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's

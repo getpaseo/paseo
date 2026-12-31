@@ -4,7 +4,7 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { Keyboard, StyleSheet as RNStyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
-import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
+import { useChatColumnRailPadding } from "@/chat-rail";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import invariant from "tiny-invariant";
 import { Composer } from "@/composer";
@@ -395,6 +395,7 @@ export function WorkspaceDraftComposer({
   }, [pendingCreateAttempt]);
   const allowsEmptyAutoSubmit = pendingAutoSubmit?.allowEmptyText === true;
   const isCompactFormFactor = useIsCompactFormFactor();
+  const railPadding = useChatColumnRailPadding();
   const isComposerFullscreen = useComposerFullscreen(editingSession);
   const { onLayout: onInputAreaLayout, isBelow: isCompactComposerLayout } = useContainerWidthBelow(
     COMPACT_CONTENT_WIDTH,
@@ -583,8 +584,8 @@ export function WorkspaceDraftComposer({
           style={[
             styles.importPillRow,
             isCompactFormFactor ? styles.importPillRowCompact : styles.importPillRowWide,
+            railPadding,
           ]}
-          dataSet={CHAT_COLUMN_RAIL_DATASET}
         >
           <View style={styles.importPillContent}>
             <ComposerImportPill onPress={importPillPress} />
