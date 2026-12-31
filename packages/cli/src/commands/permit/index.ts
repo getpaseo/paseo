@@ -9,7 +9,10 @@ export function createPermitCommand(): Command {
   const permit = new Command("permit").description("Manage permission requests");
 
   addJsonAndDaemonHostOptions(
-    permit.command("ls").description("List all pending permissions"),
+    permit
+      .command("ls")
+      .description("List all pending permissions")
+      .option("--all-hosts", "List on this host and online connected hosts, omitting descriptions"),
   ).action(withOutput(runLsCommand));
 
   addJsonAndDaemonHostOptions(

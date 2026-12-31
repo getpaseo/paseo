@@ -2,12 +2,14 @@ import type { Command } from "commander";
 import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { connectToDaemon } from "../../utils/client.js";
+import { listAcrossHosts } from "../../utils/list-hosts.js";
 import { fetchAllAgents, type AgentDirectoryClient } from "../../utils/agent-directory.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
 
 /** Permission list item for display */
 export interface PermissionListItem {
   id: string;
+  serverId?: string;
   agentId: string;
   agentShortId: string;
   name: string;
@@ -42,11 +44,16 @@ function toListItem(
 export type PermitLsResult = ListResult<PermissionListItem>;
 
 /** Collect the pending permissions of every agent */
-export function listPendingPermissions(agents: AgentSnapshotPayload[]): PermitLsResult {
+export function listPendingPermissions(
+  agents: AgentSnapshotPayload[],
+  includeDescriptions = true,
+): PermitLsResult {
   const items: PermissionListItem[] = [];
   for (const agent of agents) {
     for (const permission of agent.pendingPermissions ?? []) {
-      items.push(toListItem(agent, permission));
+      const item = toListItem(agent, permission);
+      if (!includeDescriptions) item.description = "-";
+      items.push(item);
     }
   }
 
@@ -76,12 +83,19 @@ export function fetchPermitAgents(client: PermitAgentsClient): Promise<AgentSnap
 
 export interface PermitLsOptions extends CommandOptions {
   host?: string;
+  allHosts?: boolean;
 }
 
 export async function runLsCommand(
   options: PermitLsOptions,
   _command: Command,
 ): Promise<PermitLsResult> {
+  if (options.allHosts) {
+    // Descriptions can contain arbitrary tool inputs from another host.
+    return listAcrossHosts(options, async (client) =>
+      listPendingPermissions(await fetchPermitAgents(client), false),
+    );
+  }
   const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {

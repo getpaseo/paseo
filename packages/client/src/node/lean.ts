@@ -5,6 +5,7 @@ import { leanProtocolCodec } from "../daemon-protocol-codec-lean.js";
 import { HostTransportBudget } from "./buffering.js";
 import { createHostTransportFactory, type HostTransportOptions } from "./transport.js";
 
+export { createHostChannelTransport } from "../hosts/channel.js";
 export { parseHostTarget };
 export { HostTransportBudget } from "./buffering.js";
 export { createHostTransportFactory, type HostTransportOptions } from "./transport.js";

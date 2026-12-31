@@ -57,12 +57,17 @@ Alias: `paseo agent ls`. Lists active, non-archived agents in active workspaces 
 | --------------------- | --------------------------------------------------------------------------------- |
 | `-a, --all`           | Include archived and background agents. Adds `BACKGROUND` and `ARCHIVED` columns. |
 | `-g, --global`        | List agents across all directories and workspaces.                                |
+| `--attention`         | Show agents with pending requests or unread results.                              |
+| `--all-hosts`         | List across all directories on this host and its online connected hosts.          |
 | `--background`        | Include background agents and agents in background workspaces.                    |
 | `--label <key=value>` | Filter by exact label match (repeatable).                                         |
 | `--thinking <id>`     | Filter by thinking option ID.                                                     |
 
+JSON includes the daemon’s `requiresAttention`, `attentionReason` and `attentionTimestamp` when available. `pendingRequestIds` lists outstanding requests. With `--all-hosts`, each row includes `serverId` and unavailable hosts are reported on stderr.
+
 ```bash
 paseo ls
+paseo ls --attention --all-hosts --json
 paseo ls -a -g --json
 paseo ls --background --label team=core
 ```
@@ -520,8 +525,11 @@ Lists, approves, or denies pending tool-permission requests from agents.
 | `paseo permit allow <agent> [req_id]` | Approve a request. `--all` approves all pending requests for `<agent>`; `--input <json>` passes modified tool input parameters.                            |
 | `paseo permit deny <agent> [req_id]`  | Deny a request. `--all` denies all pending requests for `<agent>`; `--message <msg>` provides a denial reason; `--interrupt` stops the agent after denial. |
 
+Use `--all-hosts` to include online connected hosts. Each row includes `serverId` and omits the request description.
+
 ```bash
 paseo permit ls
+paseo permit ls --all-hosts --json
 paseo permit allow abc123 --all
 paseo permit deny abc123 req_456 --message "Do not push directly" --interrupt
 ```

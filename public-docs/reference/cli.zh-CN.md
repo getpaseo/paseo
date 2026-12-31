@@ -57,12 +57,17 @@ paseo run --output-schema schema.json "extract release notes"
 | --------------------- | -------------------------------------------------------------- |
 | `-a, --all`           | 包含已归档和后台 Agent，并增加 `BACKGROUND` 与 `ARCHIVED` 列。 |
 | `-g, --global`        | 列出所有目录与工作区中的 Agent。                               |
+| `--attention`         | 只列出有待处理请求或未读结果的 Agent。                         |
+| `--all-hosts`         | 查询当前主机和在线已连接主机上的所有目录。                     |
 | `--background`        | 包含后台 Agent 以及后台工作区中的 Agent。                      |
 | `--label <key=value>` | 按精确标签键值对筛选（可重复使用）。                           |
 | `--thinking <id>`     | 按思考选项 ID 筛选。                                           |
 
+JSON 中的 `requiresAttention`、`attentionReason` 和 `attentionTimestamp` 反映守护进程的未读状态。`pendingRequestIds` 列出尚未处理的请求。使用 `--all-hosts` 时，每行包含 `serverId`，不可用的主机会报告到标准错误。
+
 ```bash
 paseo ls
+paseo ls --attention --all-hosts --json
 paseo ls -a -g --json
 paseo ls --background --label team=core
 ```
@@ -520,8 +525,11 @@ paseo access revoke cred_123
 | `paseo permit allow <agent> [req_id]` | 批准请求。`--all` 批准 `<agent>` 的全部待处理请求；`--input <json>` 传入修改后的工具输入参数。                        |
 | `paseo permit deny <agent> [req_id]`  | 拒绝请求。`--all` 拒绝 `<agent>` 的全部待处理请求；`--message <msg>` 提供拒绝原因；`--interrupt` 在拒绝后停止 Agent。 |
 
+使用 `--all-hosts` 可包含在线已连接主机。每行带有 `serverId`，省略请求描述。
+
 ```bash
 paseo permit ls
+paseo permit ls --all-hosts --json
 paseo permit allow abc123 --all
 paseo permit deny abc123 req_456 --message "Do not push directly" --interrupt
 ```

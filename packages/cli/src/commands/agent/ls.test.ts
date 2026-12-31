@@ -30,7 +30,22 @@ function createPagingClient() {
     waitingOn: waitingOnByAgent.get(n),
     currentModeId: null,
     availableModes: [],
-    pendingPermissions: [],
+    pendingPermissions:
+      n === 1
+        ? [
+            {
+              id: "request-1",
+              provider: "codex",
+              kind: "tool",
+              name: "Bash",
+              description: "private fixture",
+              input: { secret: "private fixture" },
+            },
+          ]
+        : [],
+    requiresAttention: n === 3,
+    attentionReason: n === 3 ? "finished" : null,
+    attentionTimestamp: n === 3 ? "2026-10-03T02:00:00.000Z" : null,
     persistence: null,
     capabilities: {
       supportsStreaming: true,
@@ -149,6 +164,31 @@ describe("runLsCommand", () => {
       ).rejects.toMatchObject({ code: "INVALID_LABEL", message: `Invalid label format: ${label}` });
     },
   );
+
+  it("filters unread results and pending requests across pages, excluding cleared errors", async () => {
+    const client = createPagingClient();
+    const result = await listAgents({ daemonTarget, attention: true }, async () => ({
+      ...client,
+      async fetchAgents(options) {
+        const page = await client.fetchAgents(options);
+        for (const { agent } of page.entries) if (agent.title === "agent 2") agent.status = "error";
+        return page;
+      },
+    }));
+    const json = render(result, { format: "json" });
+    expect(JSON.parse(json)).toMatchObject([
+      {
+        name: "agent 3",
+        requiresAttention: true,
+        attentionReason: "finished",
+        attentionTimestamp: "2026-10-03T02:00:00.000Z",
+        pendingRequestIds: [],
+      },
+      { name: "agent 1", requiresAttention: false, pendingRequestIds: ["request-1"] },
+    ]);
+    expect(json).not.toContain("private fixture");
+    expect(render(result, { noColor: true })).toMatch(/ATTENTION[\s\S]*finished[\s\S]*permission/);
+  });
 
   it("includes agent snapshot metadata in JSON listings", async () => {
     const result = await listAgents({ daemonTarget, global: true }, async () =>
