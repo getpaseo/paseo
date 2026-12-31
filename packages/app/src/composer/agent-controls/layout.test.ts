@@ -3,6 +3,7 @@ import {
   composerToolbarGeometry,
   resolveComposerControlDensity,
   resolveComposerControlPresentation,
+  resolveHasAnyControl,
   resolveModelTriggerLabels,
 } from "./layout";
 
@@ -429,5 +430,63 @@ describe("folded model control labels", () => {
     expect(
       resolveModelTriggerLabels({ hasThinking: false, availableWidth: null, fullWidth: null }),
     ).toBe("model");
+  });
+});
+
+describe("resolveHasAnyControl", () => {
+  it("omits the compact toolbar container when no model selector exists, even with plugin items", () => {
+    expect(
+      resolveHasAnyControl({
+        canSelectModel: false,
+        hasThinking: false,
+        hasFeatureControls: false,
+        hasMode: false,
+        pluginItemCount: 2,
+        isCompact: true,
+      }),
+    ).toBe(false);
+    expect(
+      resolveHasAnyControl({
+        canSelectModel: false,
+        hasThinking: true,
+        hasFeatureControls: true,
+        hasMode: true,
+        pluginItemCount: 1,
+        isCompact: true,
+      }),
+    ).toBe(false);
+    expect(
+      resolveHasAnyControl({
+        canSelectModel: true,
+        hasThinking: false,
+        hasFeatureControls: false,
+        hasMode: false,
+        pluginItemCount: 0,
+        isCompact: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps the wide toolbar container mounted when plugin items or non-model controls exist", () => {
+    expect(
+      resolveHasAnyControl({
+        canSelectModel: false,
+        hasThinking: false,
+        hasFeatureControls: false,
+        hasMode: false,
+        pluginItemCount: 1,
+        isCompact: false,
+      }),
+    ).toBe(true);
+    expect(
+      resolveHasAnyControl({
+        canSelectModel: false,
+        hasThinking: false,
+        hasFeatureControls: false,
+        hasMode: false,
+        pluginItemCount: 0,
+        isCompact: false,
+      }),
+    ).toBe(false);
   });
 });

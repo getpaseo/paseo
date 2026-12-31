@@ -289,3 +289,27 @@ export function resolveModelTriggerLabels(input: {
   if (availableWidth === null || fullWidth === null) return "modelAndThinking";
   return fullWidth < availableWidth ? "modelAndThinking" : "model";
 }
+
+/**
+ * Whether the agent controls container renders anything at all.
+ *
+ * On compact layouts the container only renders the model sheet trigger, so non-model controls
+ * and plugin composer items (including invisible observers that return `null`) must not keep an
+ * empty toolbar row mounted when no model selector is available. On wide layouts, keeping the
+ * container mounted while `pluginItemCount > 0` lets `PluginToolbarSlot` mount and measure its
+ * width; zero-width items stay out of the row and out of the features overflow button.
+ */
+export function resolveHasAnyControl(input: {
+  canSelectModel: boolean;
+  hasThinking: boolean;
+  hasFeatureControls: boolean;
+  hasMode: boolean;
+  pluginItemCount: number;
+  isCompact: boolean;
+}): boolean {
+  if (input.canSelectModel) return true;
+  if (input.isCompact) return false;
+  return (
+    input.hasThinking || input.hasFeatureControls || input.hasMode || input.pluginItemCount > 0
+  );
+}

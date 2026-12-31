@@ -90,6 +90,7 @@ import {
   composerToolbarGeometry,
   resolveComposerControlDensity,
   resolveComposerControlPresentation,
+  resolveHasAnyControl,
   type ComposerControlDensity,
   type ComposerControlPresentation,
 } from "@/composer/agent-controls/layout";
@@ -263,28 +264,6 @@ function getModeProviderDefinitions(modeControl: AgentModeControlValue | null) {
 }
 
 type ActiveSheet = "features" | null;
-
-function resolveHasAnyControl({
-  canSelectModel,
-  thinkingOptions,
-  controls,
-  hasMode,
-  pluginItemCount,
-}: {
-  canSelectModel: boolean;
-  thinkingOptions: AgentControlOption[] | undefined;
-  controls: readonly AgentOptionControl[] | undefined;
-  hasMode: boolean;
-  pluginItemCount: number;
-}) {
-  return (
-    canSelectModel ||
-    Boolean(thinkingOptions?.length) ||
-    Boolean(controls?.length) ||
-    hasMode ||
-    pluginItemCount > 0
-  );
-}
 
 function toThinkingControlOptions(options: AgentControlOption[] | undefined): AgentControlOption[] {
   return (options ?? []).map((option) => ({
@@ -696,10 +675,11 @@ function ControlledAgentControls({
 
   const hasAnyControl = resolveHasAnyControl({
     canSelectModel,
-    thinkingOptions,
-    controls: optionControls?.controls,
+    hasThinking: Boolean(thinkingOptions?.length),
+    hasFeatureControls: Boolean(optionControls?.controls?.length),
     hasMode: modeControl !== null && modeControl !== undefined,
     pluginItemCount,
+    isCompact,
   });
   const featureControls = useMemo(
     () =>
