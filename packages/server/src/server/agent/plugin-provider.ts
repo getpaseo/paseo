@@ -891,6 +891,7 @@ class ProviderRuntimeSession {
   config: ProviderConfigState = { models: [], modes: [], thinkingOptions: [] };
   commands: ProviderCommand[] = [];
   persistence: ProviderPersistence | null = null;
+  title: string | null = null;
 
   constructor(
     private readonly runtime: ProviderRuntime,
@@ -1064,13 +1065,17 @@ class ProviderRuntimeSession {
     }
   }
 
+  private recordTitle(title: string | undefined): void {
+    const trimmed = title?.trim();
+    if (trimmed) this.title = trimmed;
+  }
+
   accept(event: ProviderEvent): void {
     if (event.type === "session.opened") {
-      event = { ...event, capabilities: this.normalizeSessionCapabilities(event.capabilities) };
-    }
-    if (event.type === "session.opened") {
-      this.capabilities = [...event.capabilities];
+      const normalized = this.normalizeSessionCapabilities(event.capabilities);
+      this.capabilities = [...normalized];
       this.persistence = this.restoration === "core" ? (event.persistence ?? null) : null;
+      this.recordTitle(event.title);
       return;
     }
     const openRequest = this.openRequest;
@@ -1079,6 +1084,7 @@ class ProviderRuntimeSession {
       openRequest &&
       openRequest.requestId === event.requestId
     ) {
+      this.recordTitle(event.title);
       this.openRequest = null;
       this.runtime.releasePendingOpenDescendants(this);
       openRequest.deferred.resolve();
@@ -1484,9 +1490,15 @@ class PluginAgentClient implements AgentClient {
     });
     const persistence = session.describePersistence();
     if (!persistence) throw new Error(`Plugin provider '${this.provider}' did not persist import`);
+    const importedTitle = context.storedConfig.title ?? session.nativeTitle;
     return {
       session,
-      config: { ...context.storedConfig, provider: this.provider, cwd: input.cwd },
+      config: {
+        ...context.storedConfig,
+        provider: this.provider,
+        cwd: input.cwd,
+        ...(importedTitle ? { title: importedTitle } : {}),
+      },
       persistence,
       ...session.importedHistory(),
     };
@@ -1719,6 +1731,10 @@ class PluginAgentSession implements AgentSession {
 
   get id(): string {
     return this.describePersistence()?.sessionId ?? this.bridge.id;
+  }
+
+  get nativeTitle(): string | null {
+    return this.bridge.title;
   }
 
   get capabilities(): AgentCapabilityFlags {
