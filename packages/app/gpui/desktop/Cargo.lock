@@ -699,7 +699,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 [[package]]
 name = "bench_metrics"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "anyhow",
  "criterion",
@@ -1215,7 +1215,7 @@ dependencies = [
 [[package]]
 name = "collections"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "gpui_util",
  "indexmap",
@@ -1770,7 +1770,7 @@ dependencies = [
 [[package]]
 name = "derive_refineable"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2845,7 +2845,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.2.2"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -3067,7 +3067,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.12"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "gpui",
 ]
@@ -3075,7 +3075,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-macros"
 version = "0.3.12"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "gpui_macros",
 ]
@@ -3133,7 +3133,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-sum-tree"
 version = "0.3.12"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "sum_tree",
 ]
@@ -3141,7 +3141,7 @@ dependencies = [
 [[package]]
 name = "gpui_apple"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "anyhow",
  "async-task",
@@ -3180,7 +3180,7 @@ dependencies = [
 [[package]]
 name = "gpui_cpu_renderer"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "anyhow",
  "gpui",
@@ -3193,7 +3193,7 @@ dependencies = [
 [[package]]
 name = "gpui_ios"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -3214,7 +3214,7 @@ dependencies = [
 [[package]]
 name = "gpui_linux"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -3259,7 +3259,7 @@ dependencies = [
 [[package]]
 name = "gpui_macos"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -3298,7 +3298,7 @@ dependencies = [
 [[package]]
 name = "gpui_macros"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "heck 0.5.0",
  "proc-macro-crate 3.5.0",
@@ -3310,7 +3310,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -3329,7 +3329,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "schemars",
  "serde",
@@ -3339,7 +3339,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "anyhow",
  "log",
@@ -3349,7 +3349,7 @@ dependencies = [
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3378,7 +3378,7 @@ dependencies = [
 [[package]]
 name = "gpui_wgpu"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "anyhow",
  "ash",
@@ -3406,7 +3406,7 @@ dependencies = [
 [[package]]
 name = "gpui_windows"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -3705,7 +3705,7 @@ dependencies = [
 [[package]]
 name = "http_client"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "anyhow",
  "bytes",
@@ -6854,7 +6854,7 @@ dependencies = [
 [[package]]
 name = "refineable"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "derive_refineable",
 ]
@@ -7484,7 +7484,7 @@ dependencies = [
 [[package]]
 name = "scheduler"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "async-task",
  "backtrace",
@@ -8081,7 +8081,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "sum_tree"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "heapless",
  "rayon",
@@ -11188,7 +11188,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "ztracing"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 dependencies = [
  "tracing",
  "ztracing_macro",
@@ -11197,7 +11197,7 @@ dependencies = [
 [[package]]
 name = "ztracing_macro"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=f72505606347ca12952472cb988493397978d737#f72505606347ca12952472cb988493397978d737"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=e55daac540b79c118f418c9c57892ed49bc5e649#e55daac540b79c118f418c9c57892ed49bc5e649"
 
 [[package]]
 name = "zune-core"
