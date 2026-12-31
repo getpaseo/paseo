@@ -1,7 +1,7 @@
 import { DeviceEventEmitter } from "react-native";
 
-export const NETWORK_RECOVERY_EVENT = "networkDidChange";
-export const NETWORK_RECOVERY_SETTLE_MS = 500;
+const NETWORK_RECOVERY_EVENT = "networkDidChange";
+const NETWORK_RECOVERY_SETTLE_MS = 500;
 
 /**
  * Subscribes to GPUI native `networkDidChange` events (OS interface changes and system wake),

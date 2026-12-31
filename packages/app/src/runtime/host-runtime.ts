@@ -1413,6 +1413,16 @@ export class HostRuntimeController {
     return this.runProbeCycleNow({ clearRefusals: true });
   }
 
+  private resetUnrefusedProbeTimestamps(): boolean {
+    let hasUnrefused = false;
+    for (const connection of this.host.connections) {
+      if (this.refusedConnectionIds.has(connection.id)) continue;
+      this.connectionLastProbedAt.delete(connection.id);
+      hasUnrefused = true;
+    }
+    return hasUnrefused;
+  }
+
   /**
    * Re-probes non-refused connections for a host with no active client yet, without clearing
    * refused connections or `helloRejection` state (e.g. sign-in required or version mismatch).
@@ -1423,13 +1433,7 @@ export class HostRuntimeController {
       await this.probeCycleInFlight;
       if (this.activeClient || !this.started) return;
     }
-    let hasNonRefused = false;
-    for (const connection of this.host.connections) {
-      if (this.refusedConnectionIds.has(connection.id)) continue;
-      this.connectionLastProbedAt.delete(connection.id);
-      hasNonRefused = true;
-    }
-    if (!hasNonRefused) return;
+    if (!this.resetUnrefusedProbeTimestamps()) return;
     await this.runProbeCycleNow();
   }
 
@@ -2259,15 +2263,12 @@ export class HostRuntimeController {
       client: null,
       helloRejection: rejection,
     });
+    let shouldProbeAlternatives = false;
     if (rejection) {
       const probes = new Map(this.snapshot.probeByConnectionId);
       probes.set(connection.id, { status: "unavailable", latencyMs: null });
       this.updateSnapshot({ probeByConnectionId: probes });
-      for (const candidate of this.host.connections) {
-        if (!this.refusedConnectionIds.has(candidate.id)) {
-          this.connectionLastProbedAt.delete(candidate.id);
-        }
-      }
+      shouldProbeAlternatives = this.resetUnrefusedProbeTimestamps();
     }
     try {
       await client.close();
@@ -2275,7 +2276,7 @@ export class HostRuntimeController {
       /* Preserve the compatibility/connection error. */
     }
     if (
-      rejection &&
+      shouldProbeAlternatives &&
       this.host.connections.some((candidate) => !this.refusedConnectionIds.has(candidate.id))
     ) {
       void this.runProbeCycleNow();
@@ -3970,7 +3971,8 @@ export class HostRuntimeStore {
     return this.controllers.get(serverId)?.probeNowIfUnconnected() ?? Promise.resolve();
   }
 
-  kickProbeForUnconnectedWithoutClearingRefusals(): Promise<void> {
+  recoverFromNetworkChange(): Promise<void> {
+    this.ensureConnectedAll({ verify: true });
     return Promise.all(
       Array.from(this.controllers.values(), (controller) =>
         controller.kickProbeIfUnconnectedWithoutClearingRefusals(),

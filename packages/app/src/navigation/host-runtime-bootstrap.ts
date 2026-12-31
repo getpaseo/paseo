@@ -328,14 +328,10 @@ export function bindHostRuntimeAppState(
 }
 
 export function bindHostRuntimeNetworkRecovery(
-  store: {
-    ensureConnectedAll: (options?: { verify?: boolean }) => void;
-    kickProbeForUnconnectedWithoutClearingRefusals: () => Promise<void>;
-  },
+  store: { recoverFromNetworkChange: () => unknown },
   subscribe: (onRecovery: () => void) => () => void = subscribeToNetworkRecovery,
 ): () => void {
   return subscribe(() => {
-    store.ensureConnectedAll({ verify: true });
-    void store.kickProbeForUnconnectedWithoutClearingRefusals();
+    void store.recoverFromNetworkChange();
   });
 }

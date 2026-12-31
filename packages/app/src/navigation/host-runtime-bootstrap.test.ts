@@ -508,17 +508,14 @@ describe("host runtime app lifecycle", () => {
     },
   );
 
-  it("verifies connected hosts and kicks unconnected probes on network recovery", () => {
-    const calls: string[] = [];
+  it("forwards network recovery to the store and unsubscribes on dispose", () => {
+    let recoveries = 0;
     let emitRecovery: (() => void) | undefined;
     let subscribed = true;
     const dispose = bindHostRuntimeNetworkRecovery(
       {
-        ensureConnectedAll: (options) => {
-          calls.push(`ensure:${Boolean(options?.verify)}`);
-        },
-        kickProbeForUnconnectedWithoutClearingRefusals: async () => {
-          calls.push("kick");
+        recoverFromNetworkChange: () => {
+          recoveries += 1;
         },
       },
       (onRecovery) => {
@@ -529,9 +526,9 @@ describe("host runtime app lifecycle", () => {
       },
     );
 
-    expect(calls).toEqual([]);
+    expect(recoveries).toBe(0);
     emitRecovery?.();
-    expect(calls).toEqual(["ensure:true", "kick"]);
+    expect(recoveries).toBe(1);
 
     dispose();
     expect(subscribed).toBe(false);

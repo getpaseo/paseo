@@ -1,23 +1,26 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeviceEventEmitter } from "react-native";
-import { subscribeToNetworkRecovery as subscribeDefault } from "./network-change-listener";
+import { subscribeToNetworkRecovery as subscribeDefault } from "./network-change-listener.ts";
 import { subscribeToNetworkRecovery as subscribeWeb } from "./network-change-listener.web";
-import {
-  NETWORK_RECOVERY_EVENT,
-  NETWORK_RECOVERY_SETTLE_MS,
-  subscribeToNetworkRecovery as subscribeGpui,
-} from "./network-change-listener.gpui";
+import { subscribeToNetworkRecovery as subscribeGpui } from "./network-change-listener.gpui";
 
 afterEach(() => {
   vi.useRealTimers();
-  DeviceEventEmitter.removeAllListeners(NETWORK_RECOVERY_EVENT);
+  DeviceEventEmitter.removeAllListeners("networkDidChange");
 });
 
 describe("subscribeToNetworkRecovery", () => {
-  it("is a clean no-op on mobile default", () => {
+  it("is a clean no-op on mobile default while active", () => {
+    vi.useFakeTimers();
     const onRecovery = vi.fn();
     const unsubscribe = subscribeDefault(onRecovery);
+
+    window.dispatchEvent(new Event("online"));
+    DeviceEventEmitter.emit("networkDidChange");
+    vi.advanceTimersByTime(1000);
+    expect(onRecovery).not.toHaveBeenCalled();
+
     unsubscribe();
     expect(onRecovery).not.toHaveBeenCalled();
   });
@@ -37,26 +40,26 @@ describe("subscribeToNetworkRecovery", () => {
     expect(onRecovery).toHaveBeenCalledTimes(1);
   });
 
-  it("coalesces rapid networkDidChange bursts into one callback after settle delay on GPUI", () => {
+  it("coalesces rapid networkDidChange bursts into one callback after 500 ms on GPUI", () => {
     vi.useFakeTimers();
     const onRecovery = vi.fn();
     const unsubscribe = subscribeGpui(onRecovery);
 
-    DeviceEventEmitter.emit(NETWORK_RECOVERY_EVENT);
-    vi.advanceTimersByTime(NETWORK_RECOVERY_SETTLE_MS - 100);
+    DeviceEventEmitter.emit("networkDidChange");
+    vi.advanceTimersByTime(400);
     expect(onRecovery).not.toHaveBeenCalled();
 
-    // A second burst restarts the settle timer.
-    DeviceEventEmitter.emit(NETWORK_RECOVERY_EVENT);
-    vi.advanceTimersByTime(NETWORK_RECOVERY_SETTLE_MS - 1);
+    // A second burst restarts the 500 ms settle timer.
+    DeviceEventEmitter.emit("networkDidChange");
+    vi.advanceTimersByTime(499);
     expect(onRecovery).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(1);
     expect(onRecovery).toHaveBeenCalledTimes(1);
 
-    // Subsequent isolated burst fires again after settle delay.
-    DeviceEventEmitter.emit(NETWORK_RECOVERY_EVENT);
-    vi.advanceTimersByTime(NETWORK_RECOVERY_SETTLE_MS);
+    // Subsequent isolated burst fires again after 500 ms.
+    DeviceEventEmitter.emit("networkDidChange");
+    vi.advanceTimersByTime(500);
     expect(onRecovery).toHaveBeenCalledTimes(2);
 
     unsubscribe();
@@ -67,13 +70,13 @@ describe("subscribeToNetworkRecovery", () => {
     const onRecovery = vi.fn();
     const unsubscribe = subscribeGpui(onRecovery);
 
-    DeviceEventEmitter.emit(NETWORK_RECOVERY_EVENT);
-    vi.advanceTimersByTime(NETWORK_RECOVERY_SETTLE_MS - 1);
+    DeviceEventEmitter.emit("networkDidChange");
+    vi.advanceTimersByTime(499);
     unsubscribe();
 
-    vi.advanceTimersByTime(NETWORK_RECOVERY_SETTLE_MS * 2);
-    DeviceEventEmitter.emit(NETWORK_RECOVERY_EVENT);
-    vi.advanceTimersByTime(NETWORK_RECOVERY_SETTLE_MS * 2);
+    vi.advanceTimersByTime(1000);
+    DeviceEventEmitter.emit("networkDidChange");
+    vi.advanceTimersByTime(1000);
     expect(onRecovery).not.toHaveBeenCalled();
   });
 });

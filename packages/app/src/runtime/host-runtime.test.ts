@@ -4162,7 +4162,7 @@ describe("HostRuntimeStore", () => {
         expect(store.getSnapshot(host.serverId)?.helloRejection?.reason).toBe("password_required");
       });
 
-      await store.kickProbeForUnconnectedWithoutClearingRefusals();
+      await store.recoverFromNetworkChange();
 
       expect(probeCounts.get(refusedConn.id)).toBe(1);
       expect(probeCounts.get(fallbackConn.id)).toBe(2);
