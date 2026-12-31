@@ -162,7 +162,7 @@ jobs:
           NODE
 
       - name: Setup Expo and EAS
-        uses: expo/expo-github-action@c7b66a9c327a43a8fa7c0158e7f30d6040d2481e # v8
+        uses: expo/expo-github-action@fff17c9d151baaa36bea7a3c408ba2345fd38b7e # v9.0.3
         with:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
