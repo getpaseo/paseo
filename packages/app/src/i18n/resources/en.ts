@@ -455,6 +455,7 @@ export const en = {
       copyCode: "Copy code",
       copyTurn: "Copy turn",
       copyMessage: "Copy message",
+      retryMessage: "Retry message",
       forkMenu: "Fork chat from here",
       turnStats: "Turn stats",
       forkInNewTab: "Fork in a new tab",

@@ -1,5 +1,6 @@
 import { usePromptLanguage } from "@/agent-commands";
 import { AppearanceText } from "@/appearance/text";
+import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
@@ -18,6 +19,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { MESSAGE_TEXT_DATASET } from "@/constants/message-text";
 import { isNative, isWeb } from "@/constants/platform";
+import { useOptionalToast } from "@/contexts/toast-context";
 import {
   useMeasuredWidth,
   type MeasuredWidth,
@@ -66,6 +68,7 @@ import FileSymlink from "lucide-react-native/icons/file-symlink";
 import Info from "lucide-react-native/icons/info";
 import MicVocal from "lucide-react-native/icons/mic-vocal";
 import Plus from "lucide-react-native/icons/plus";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Scissors from "lucide-react-native/icons/scissors";
 import TriangleAlertIcon from "lucide-react-native/icons/triangle-alert";
 import XCircle from "lucide-react-native/icons/circle-x";
@@ -334,6 +337,10 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     marginTop: 0,
     marginRight: -theme.spacing[1],
   },
+  retryButton: {
+    alignSelf: "center",
+    padding: theme.spacing[1],
+  },
   trailingRow: {
     alignSelf: "flex-end",
     flexDirection: "row",
@@ -552,6 +559,19 @@ function UserMessageBody({
               rewoundText={message}
             />
           ) : null}
+          {!isPending &&
+          !sender &&
+          client &&
+          agentId &&
+          (hasText || images.length > 0 || attachments.length > 0) ? (
+            <RetryUserMessageButton
+              client={client}
+              agentId={agentId}
+              message={message}
+              images={images}
+              attachments={attachments}
+            />
+          ) : null}
           {hasText ? (
             <TurnCopyButton
               getContent={getMessageContent}
@@ -636,6 +656,81 @@ export const UserMessage = memo(function UserMessage({
     />
   );
 });
+
+function RetryUserMessageButton({
+  client,
+  agentId,
+  message,
+  images,
+  attachments,
+}: {
+  client: DaemonClient;
+  agentId: string;
+  message: string;
+  images: UserMessageImageAttachment[];
+  attachments: AgentAttachment[];
+}) {
+  const { t } = useTranslation();
+  const toast = useOptionalToast();
+  const sending = useRef(false);
+  const [disabled, setDisabled] = useState(false);
+
+  const retry = useCallback(async () => {
+    if (sending.current) return;
+    sending.current = true;
+    setDisabled(true);
+    try {
+      const localImages = images.filter((image) => image.storageType !== "daemon-upload");
+      const prepared = await prepareImageAttachmentsForSend({ client, images: localImages });
+      if ((prepared.images?.length ?? prepared.attachments?.length ?? 0) !== localImages.length) {
+        throw new Error("The original image is unavailable.");
+      }
+      const uploadedImages = images.flatMap((image): AgentAttachment[] => {
+        if (image.storageType !== "daemon-upload") return [];
+        if (
+          !image.path ||
+          client.getLastServerInfoMessage()?.features?.uploadedImageAttachments !== true
+        ) {
+          throw new Error("The original image is unavailable for retry.");
+        }
+        const { id, fileName, mimeType, size, path } = image;
+        return [{ type: "uploaded_file", role: "image", id, fileName, mimeType, size, path }];
+      });
+      await client.sendAgentMessage(agentId, message, {
+        activeTurnBehavior: "queue",
+        ...(prepared.images ? { images: prepared.images } : {}),
+        attachments: [...attachments, ...uploadedImages, ...(prepared.attachments ?? [])],
+      });
+    } catch {
+      toast?.error(t("composer.errors.failedToSend"));
+    } finally {
+      sending.current = false;
+      setDisabled(false);
+    }
+  }, [agentId, attachments, client, images, message, t, toast]);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t("message.actions.retryMessage")}
+      disabled={disabled}
+      onPress={retry}
+      style={userMessageStylesheet.retryButton}
+      testID="retry-user-message"
+    >
+      {({ hovered }) => (
+        <RotateCw
+          size={ICON_SIZE.sm}
+          color={
+            hovered && !disabled
+              ? turnCopyButtonStylesheet.iconHoveredColor.color
+              : turnCopyButtonStylesheet.iconColor.color
+          }
+        />
+      )}
+    </Pressable>
+  );
+}
 
 interface AssistantTurnFooterProps {
   getContent?: () => string;

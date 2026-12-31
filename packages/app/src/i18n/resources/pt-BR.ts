@@ -458,6 +458,7 @@ export const ptBR: TranslationResources = {
       copyCode: "Copiar código",
       copyTurn: "Copiar turno",
       copyMessage: "Copiar mensagem",
+      retryMessage: "Reenviar mensagem",
       forkMenu: "Bifurcar mensagem",
       turnStats: "Estatísticas do turno",
       forkInNewTab: "Bifurcar em uma nova aba",

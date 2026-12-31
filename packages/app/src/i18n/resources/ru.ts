@@ -464,6 +464,7 @@ export const ru: TranslationResources = {
       copyCode: "Скопировать код",
       copyTurn: "Скопировать ответ",
       copyMessage: "Копировать сообщение",
+      retryMessage: "Отправить сообщение повторно",
       forkMenu: "Форкнуть чат отсюда",
       turnStats: "Статистика ответа",
       forkInNewTab: "Создать форк в новой вкладке",
