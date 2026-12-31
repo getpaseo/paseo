@@ -1,6 +1,6 @@
 import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
 import type { DisclosureTriggerEdge, StreamRenderInput, StreamViewportHandle } from "./strategy";
@@ -218,6 +218,8 @@ function mountTimeline(
   };
 
   return {
+    rowElement,
+    scrollContainer,
     render: (
       segments: Partial<StreamRenderInput["segments"]>,
       overrides?: Partial<Omit<StreamRenderInput, "segments">>,
@@ -259,6 +261,52 @@ function mountTimeline(
       }),
   };
 }
+
+it("follows new output and reports the visible row without reading offscreen row positions", async () => {
+  const history = Array.from({ length: 32 }, (_, index) => row(index));
+  const onReadingPositionChange = vi.fn();
+  const timeline = mountTimeline(history, { onReadingPositionChange });
+  await timeline.settle();
+  expect(onReadingPositionChange).toHaveBeenLastCalledWith("message-30");
+
+  const offscreenMeasurement = vi.spyOn(timeline.rowElement("message-0"), "getBoundingClientRect");
+  timeline.render({ liveHead: [row(32)] });
+  await timeline.settle();
+
+  expect(timeline.distanceFromEnd()).toBe(0);
+  expect(onReadingPositionChange).toHaveBeenLastCalledWith("message-31");
+  expect(offscreenMeasurement).not.toHaveBeenCalled();
+});
+
+it("waits for layout before following a mutation inside a message", async () => {
+  const timeline = mountTimeline(Array.from({ length: 8 }, (_, index) => row(index)));
+  await timeline.settle();
+  const scrollTo = vi.spyOn(timeline.scrollContainer, "scrollTo");
+  const extraContent = document.createElement("div");
+  extraContent.style.height = "40px";
+
+  const content = timeline.scrollContainer.firstElementChild!;
+  const gaps: number[] = [];
+  const observer = new ResizeObserver(() => gaps.push(timeline.distanceFromEnd()));
+  observer.observe(content);
+
+  try {
+    await act(async () => {
+      timeline.rowElement("message-7").append(extraContent);
+      // MutationObserver runs at the microtask checkpoint, before layout.
+      await Promise.resolve();
+      expect(scrollTo).not.toHaveBeenCalled();
+    });
+    await timeline.settle();
+
+    expect(gaps.length).toBeGreaterThan(0);
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(1);
+    expect(timeline.distanceFromEnd()).toBe(0);
+    expect(scrollTo).toHaveBeenCalled();
+  } finally {
+    observer.disconnect();
+  }
+});
 
 describe("web disclosure hold", () => {
   it.each([{ isMobileBreakpoint: true }, { isMobileBreakpoint: false }])(
