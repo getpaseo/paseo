@@ -481,8 +481,8 @@ function executeGitCommand<Output>(
         }
       };
 
-      const rejectSpawnFailure = (error: unknown) => {
-        processError = sanitizeGitProcessError(error);
+      const rejectSpawnFailure = (error: Error) => {
+        processError = error;
         markProcessExited(null, null);
         const suspend = sharedSuspendGapDetector.measureOverlap(
           submittedMonotonicMs,
@@ -500,7 +500,9 @@ function executeGitCommand<Output>(
       };
 
       if (options.signal?.aborted) {
-        rejectSpawnFailure(options.signal.reason);
+        // The caller owns the cancellation reason and can use its identity to recognize it.
+        const { reason } = options.signal;
+        rejectSpawnFailure(reason instanceof Error ? reason : new Error(String(reason)));
         return;
       }
 
@@ -519,7 +521,7 @@ function executeGitCommand<Output>(
           child.once("spawn", () => spawnGitCommandTrace(commandTrace, child.pid));
         }
       } catch (error) {
-        rejectSpawnFailure(error);
+        rejectSpawnFailure(sanitizeGitProcessError(error));
         return;
       }
 
