@@ -1,4 +1,4 @@
-import { execFile as nodeExecFile, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile as nodeExecFile } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import net, { type AddressInfo, type Socket } from "node:net";
@@ -13,19 +13,30 @@ import {
   findLinuxLoopbackSocketUid,
   WINDOWS_OWNER_CSHARP,
   windowsPowerShellPath,
+  type WindowsWorkerProcess,
 } from "./socket-owner.js";
 
 const execFileAsync = promisify(nodeExecFile);
 
-function createFakePowerShell() {
+function createFakePowerShell(): EventEmitter &
+  WindowsWorkerProcess & {
+    stdin: PassThrough;
+    stdout: PassThrough;
+    stderr: PassThrough;
+    killed: boolean;
+    exitCode: number | null;
+    killCount: number;
+  } {
   const process = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
     stdout: new PassThrough(),
     stderr: new PassThrough(),
     killed: false,
     exitCode: null as number | null,
+    killCount: 0,
     kill: () => {
       process.killed = true;
+      process.killCount += 1;
       return true;
     },
   });
@@ -35,7 +46,7 @@ function createFakePowerShell() {
 function verifyThrough(powershell: ReturnType<typeof createFakePowerShell>) {
   return createOsSocketOwnerVerifier({
     platform: "win32",
-    spawn: () => powershell as unknown as ChildProcessWithoutNullStreams,
+    spawn: () => powershell,
   });
 }
 
@@ -94,27 +105,38 @@ describe("OS loopback socket owner verification", () => {
   });
 
   test("reuses one persistent worker across lookups on Windows and disposes cleanly", async () => {
-    let workersCreated = 0;
-    let disposedCount = 0;
+    const children: ReturnType<typeof createFakePowerShell>[] = [];
+    const receivedLines: string[] = [];
     const verify = createOsSocketOwnerVerifier({
       platform: "win32",
-      createWindowsWorker: () => {
-        workersCreated += 1;
-        return {
-          lookup: async ({ clientPort }) => clientPort === 50000,
-          dispose: () => {
-            disposedCount += 1;
-          },
-        };
+      spawn: () => {
+        const proc = createFakePowerShell();
+        children.push(proc);
+        let stdinBuffer = "";
+        proc.stdin.on("data", (chunk: Buffer | string) => {
+          stdinBuffer += chunk.toString();
+          let newlineIndex = stdinBuffer.indexOf("\n");
+          while (newlineIndex >= 0) {
+            const line = stdinBuffer.slice(0, newlineIndex).trim();
+            stdinBuffer = stdinBuffer.slice(newlineIndex + 1);
+            receivedLines.push(line);
+            proc.stdout.write(line === "50000 8080" ? "1\n" : "0\n");
+            newlineIndex = stdinBuffer.indexOf("\n");
+          }
+        });
+        proc.stdout.write("ready\n");
+        return proc;
       },
     });
 
     expect(await verify({ clientPort: 50000, serverPort: 8080 })).toBe(true);
     expect(await verify({ clientPort: 50001, serverPort: 8080 })).toBe(false);
-    expect(workersCreated).toBe(1);
+    expect(children).toHaveLength(1);
+    expect(receivedLines).toEqual(["50000 8080", "50001 8080"]);
 
     verify.dispose?.();
-    expect(disposedCount).toBe(1);
+    expect(children[0]!.killed).toBe(true);
+    expect(children[0]!.killCount).toBe(1);
   });
 
   test("looks up macOS socket owners with the system lsof instead of PATH", async () => {
@@ -143,7 +165,7 @@ describe("OS loopback socket owner verification", () => {
       platform: "win32",
       spawn: (command) => {
         commands.push(command);
-        return powershell as unknown as ChildProcessWithoutNullStreams;
+        return powershell;
       },
     });
 
@@ -230,7 +252,7 @@ describe("OS loopback socket owner verification", () => {
     const warn = vi.fn();
     const verify = createOsSocketOwnerVerifier({
       platform: "win32",
-      spawn: () => powershell as unknown as ChildProcessWithoutNullStreams,
+      spawn: () => powershell,
       log: { warn },
     });
 
@@ -260,7 +282,7 @@ describe("OS loopback socket owner verification", () => {
       spawn: () => {
         const proc = createFakePowerShell();
         children.push(proc);
-        return proc as unknown as ChildProcessWithoutNullStreams;
+        return proc;
       },
       log: { warn },
     });
@@ -313,7 +335,7 @@ describe("OS loopback socket owner verification", () => {
       spawn: () => {
         const proc = createFakePowerShell();
         children.push(proc);
-        return proc as unknown as ChildProcessWithoutNullStreams;
+        return proc;
       },
       log: { warn },
     });
@@ -347,7 +369,7 @@ describe("OS loopback socket owner verification", () => {
     const warn = vi.fn();
     const verify = createOsSocketOwnerVerifier({
       platform: "win32",
-      spawn: () => powershell as unknown as ChildProcessWithoutNullStreams,
+      spawn: () => powershell,
       log: { warn },
     });
 
@@ -394,6 +416,7 @@ describe("OS loopback socket owner verification", () => {
         "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 200, 42, $true, $false));",
         "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 0, 42, $true, $false));",
         "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 100, 42, $true, $false));",
+        "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 100, 42, $false, $false));",
         "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 100, 0, $true, $false));",
         "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 100, 42, $false, $true));",
       ].join(" ");
@@ -408,6 +431,7 @@ describe("OS loopback socket owner verification", () => {
         "deny|find,open:100,find,close:42",
         "deny|find,open:100,find,close:42",
         "allow|find,open:100,find,token:42,close:42",
+        "deny|find,open:100,find,token:42,close:42",
         "deny|find,open:100",
         "error|find,open:100,find,token:42,close:42",
       ]);

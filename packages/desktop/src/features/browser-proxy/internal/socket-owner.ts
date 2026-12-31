@@ -1,8 +1,4 @@
-import {
-  execFile as nodeExecFile,
-  spawn as nodeSpawn,
-  type ChildProcessWithoutNullStreams,
-} from "node:child_process";
+import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
 import { readFile as nodeReadFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -19,9 +15,32 @@ export interface SocketOwnerVerifier {
   dispose?: () => void;
 }
 
-export interface WindowsSocketOwnerWorker {
+interface WindowsSocketOwnerWorker {
   lookup: (input: SocketOwnerCheckInput) => Promise<boolean>;
   dispose: () => void;
+}
+
+export interface WindowsWorkerProcess {
+  readonly stdin: {
+    write: (chunk: string) => unknown;
+    on: (event: "error", listener: (error: Error) => void) => unknown;
+  };
+  readonly stdout: {
+    on: (event: "data", listener: (chunk: Buffer | string) => void) => unknown;
+  };
+  readonly stderr: {
+    on: (event: "data", listener: (chunk: Buffer | string) => void) => unknown;
+  };
+  readonly killed: boolean;
+  readonly exitCode: number | null;
+  kill: () => boolean;
+  on: {
+    (event: "error", listener: (error: Error) => void): unknown;
+    (
+      event: "close",
+      listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+    ): unknown;
+  };
 }
 
 export interface SocketOwnerLogger {
@@ -37,8 +56,7 @@ export interface OsSocketOwnerVerifierDeps {
     args: string[],
     options?: { timeout?: number; windowsHide?: boolean },
   ) => Promise<{ stdout: string }>;
-  createWindowsWorker?: () => WindowsSocketOwnerWorker;
-  spawn?: (command: string, args: string[]) => ChildProcessWithoutNullStreams;
+  spawn?: (command: string, args: string[]) => WindowsWorkerProcess;
   log?: SocketOwnerLogger;
 }
 
@@ -221,7 +239,7 @@ function formatExitReason(code: number | null, signal: NodeJS.Signals | null): s
   return "exited unexpectedly";
 }
 
-function killProcess(proc: ChildProcessWithoutNullStreams | null): void {
+function killProcess(proc: WindowsWorkerProcess | null): void {
   if (!proc || proc.killed) return;
   try {
     proc.kill();
@@ -240,7 +258,7 @@ function createPersistentWindowsPowerShellWorker(
   spawn: NonNullable<OsSocketOwnerVerifierDeps["spawn"]>,
   log?: SocketOwnerLogger,
 ): WindowsSocketOwnerWorker {
-  let child: ChildProcessWithoutNullStreams | null = null;
+  let child: WindowsWorkerProcess | null = null;
   let stdoutBuffer = "";
   let stderrBuffer = "";
   let ready = false;
@@ -325,12 +343,12 @@ function createPersistentWindowsPowerShellWorker(
     pumpQueue();
   };
 
-  const ensureChild = (): ChildProcessWithoutNullStreams | null => {
+  const ensureChild = (): WindowsWorkerProcess | null => {
     if (disposed) return null;
     if (child && !child.killed && child.exitCode === null) {
       return child;
     }
-    let proc: ChildProcessWithoutNullStreams;
+    let proc: WindowsWorkerProcess;
     try {
       proc = spawn(windowsPowerShellPath(), [
         "-NoProfile",
@@ -453,8 +471,7 @@ export function createOsSocketOwnerVerifier(
   let windowsWorker: WindowsSocketOwnerWorker | null = null;
   const getWindowsWorker = (): WindowsSocketOwnerWorker => {
     if (!windowsWorker) {
-      windowsWorker =
-        deps.createWindowsWorker?.() ?? createPersistentWindowsPowerShellWorker(spawn, deps.log);
+      windowsWorker = createPersistentWindowsPowerShellWorker(spawn, deps.log);
     }
     return windowsWorker;
   };
