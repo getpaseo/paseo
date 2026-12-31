@@ -60,6 +60,24 @@ export interface ScrollToMessageOptions {
  */
 export type DisclosureTriggerEdge = "top" | "bottom";
 
+/**
+ * Where a viewport leaves the reader before it shrinks a row, or null to leave the scroll alone:
+ * only a reader who stopped following and reads from inside the row would lose their place.
+ * `row` holds the row's edges measured from the reading line, the first point nothing covers.
+ */
+export function findRowCollapseTarget({
+  rowId,
+  following,
+  row,
+}: {
+  rowId: string;
+  following: boolean;
+  row: { top: number; bottom: number } | null;
+}): MessageRegion | null {
+  if (following || !row || row.top >= 0 || row.bottom <= 0) return null;
+  return { rowId, top: 0, height: 0 };
+}
+
 export interface StreamViewportHandle {
   /** Give keyboard navigation back to the scrolling surface on web. */
   focus?: () => void;
@@ -70,6 +88,11 @@ export interface StreamViewportHandle {
    * sits on in place. Following output stops; it resumes if the change leaves the list at its end.
    */
   holdRow: (rowId: string, apply: () => void, triggerEdge: DisclosureTriggerEdge) => void;
+  /**
+   * Run a change that shrinks a row without the reader asking. A reader whose viewport starts
+   * inside the row is left at the row's start, not past the end of what remains of it.
+   */
+  collapseRow: (rowId: string, apply: () => void) => void;
   scrollToMessage: (messageId: string, options?: ScrollToMessageOptions) => void;
 }
 
@@ -124,6 +147,8 @@ export interface StreamRenderInput {
   contentMaxWidth: number | undefined;
   /** Room kept under the last content so bottom overlays do not cover it. */
   bottomOverlayInset?: number;
+  /** How far up from the bottom of the viewport floating controls can hide content. */
+  bottomControlCover?: number;
 }
 
 export interface ResolveStreamRenderStrategyInput {

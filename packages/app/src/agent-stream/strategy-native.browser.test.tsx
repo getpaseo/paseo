@@ -661,6 +661,34 @@ describe("NativeStreamViewport", () => {
     await expect.poll(() => findRow("msg-2")).toBeNull();
   });
 
+  it("leaves a reader inside a collapsing row at its start, and one past it alone", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-collapse" });
+    await act(async () => timeline.handle().scrollToMessage("msg-5"));
+    await expect.poll(() => rowTop("msg-5")).toBe(8);
+    await passFrames(30);
+    const collapse = async (scrollBy: number) => {
+      await act(async () => {
+        timeline.scroller.scrollTop += scrollBy;
+      });
+      await passFrames(5);
+      let applied = false;
+      const apply = () => {
+        applied = true;
+      };
+      await act(async () => timeline.handle().collapseRow("msg-5", apply));
+      await passFrames(30);
+      expect(applied).toBe(true);
+    };
+
+    // 30 px into the row.
+    await collapse(38);
+    expect(rowTop("msg-5")).toBe(8);
+
+    // The whole row is above the viewport.
+    await collapse(ESTIMATED_ROW_HEIGHT + 20);
+    expect(rowTop("msg-5")).toBe(8 - ESTIMATED_ROW_HEIGHT - 20);
+  });
+
   it("reports the first row whose bottom is more than 8 px below the top", async () => {
     const timeline = await renderTimeline({ agentId: "agent-reading" });
     // The 32 px history header sits above the first row.

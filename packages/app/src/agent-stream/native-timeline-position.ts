@@ -6,7 +6,7 @@ import type { ScrollToMessageOptions } from "./strategy";
 // Both answers come from the list's own positions: native row frames trail a programmatic scroll
 // by several frames.
 
-// A region that had to scroll up into view stops this far above the bottom.
+// A region that had to scroll up into view stops this far above whatever covers the bottom.
 const REGION_END_CLEARANCE_PX = 24;
 
 /** The slice of LegendList's ref that placing and reading rows needs. */
@@ -34,6 +34,8 @@ export interface NativeTimelineGeometry {
   /** How far down from its top the viewport is hidden. */
   topClearance: number;
   bottomOverlayInset: number;
+  /** How far up from its bottom floating controls can hide the viewport. */
+  bottomControlCover: number;
 }
 
 /** A row's top, measured from the top of the list's viewport. */
@@ -99,7 +101,9 @@ export function createNativeMessageJump(input: {
     const { state, geometry, index, region, rowTop } = target;
     const margin = {
       start: geometry.topClearance + PROMPT_JUMP_TOP_INSET_PX,
-      end: geometry.bottomOverlayInset + REGION_END_CLEARANCE_PX,
+      end:
+        Math.max(geometry.bottomOverlayInset, geometry.bottomControlCover) +
+        REGION_END_CLEARANCE_PX,
     };
     let distance = rowTop - margin.start;
     if (region) {
@@ -190,4 +194,21 @@ export function readNativeReadingRowId(input: {
     }
   }
   return rows[first]?.id ?? null;
+}
+
+/** The row's edges measured from the reading line, or null before the list has placed it. */
+export function nativeRowFromReadingLine(input: {
+  list: NativeTimelineList;
+  rows: readonly StreamItem[];
+  geometry: NativeTimelineGeometry;
+  rowId: string;
+}): { top: number; bottom: number } | null {
+  const { list, rows, geometry, rowId } = input;
+  const index = rows.findIndex((row) => row.id === rowId);
+  if (index < 0) return null;
+  const state = list.getState();
+  const top = rowTopInViewport(state, geometry, index);
+  if (top === undefined) return null;
+  const bottom = rowTopInViewport(state, geometry, index + 1) ?? Number.POSITIVE_INFINITY;
+  return { top: top - geometry.topClearance, bottom: bottom - geometry.topClearance };
 }

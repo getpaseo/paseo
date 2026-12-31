@@ -33,8 +33,11 @@ import {
   chatFindStatus,
   expectChatFindHighlight,
   expectChatFindHighlightBelowBar,
+  expectChatFindHighlightUncovered,
   openChatFind,
 } from "../support/helpers/chat-find";
+import { clickNewChat } from "../support/helpers/launcher";
+import { openAgentTab } from "../support/helpers/chat-outline";
 
 const MAC_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
@@ -442,6 +445,89 @@ test("finds text beyond the normal render cap and restores the cap when Find clo
   } finally {
     await agent.cleanup();
   }
+});
+
+test("shows a match below a long prompt's preview and collapses it again when Find closes", async ({
+  page,
+}) => {
+  const tail = "prompt-tail-needle";
+  const lines = Array.from({ length: 40 }, (_, index) => `Prompt line ${index}.`);
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "chat-find-preview-",
+    title: "Chat Find long prompt",
+    initialPrompt: [...lines, tail].join("\n"),
+    featureValues: { mockAssistantResponse: "Read it." },
+  });
+  try {
+    await agent.client.waitForFinish(agent.agentId, 15_000);
+    await openAgentRoute(page, agent);
+    const collapsed = page.getByRole("button", { name: "Show more", exact: true });
+    await expect(collapsed).toBeVisible();
+    await searchChat(page, tail);
+    await expectChatFindHighlight(page, tail);
+    await expectChatFindHighlightUncovered(page);
+    await closeChatFind(page);
+    await expect(collapsed).toBeVisible();
+  } finally {
+    await agent.cleanup();
+  }
+});
+
+/** Find is deep inside a huge prompt it holds open, with enough chat below to scroll into. */
+async function withMatchDeepInHugePrompt(
+  page: Page,
+  run: (agent: MockAgentWorkspace) => Promise<void>,
+) {
+  const match = "prompt-middle-needle";
+  const lines = Array.from({ length: 1300 }, (_, index) => `Prompt line ${index}.`);
+  lines[650] = match;
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "chat-find-huge-prompt-",
+    title: "Chat Find huge prompt",
+    initialPrompt: lines.join("\n"),
+    featureValues: {
+      // Tall enough that the chat still scrolls past where the prompt was held open.
+      mockAssistantResponse: Array.from({ length: 30 }, (_, index) => `Reply ${index}.`).join(
+        "\n\n",
+      ),
+    },
+  });
+  try {
+    await agent.client.waitForFinish(agent.agentId, 15_000);
+    for (const followUp of ["Second turn", "Third turn"]) {
+      await agent.client.sendAgentMessage(agent.agentId, followUp);
+      await agent.client.waitForFinish(agent.agentId, 15_000);
+    }
+    await openAgentRoute(page, agent);
+    await searchChat(page, match);
+    await expectChatFindHighlight(page, match);
+    await expectChatFindHighlightUncovered(page);
+    await run(agent);
+  } finally {
+    await agent.cleanup();
+  }
+}
+
+function collapsedPrompt(page: Page) {
+  return page.getByRole("button", { name: "Show more", exact: true });
+}
+
+test("stays with a huge prompt when Find lets go of it from deep inside", async ({ page }) => {
+  await withMatchDeepInHugePrompt(page, async () => {
+    await closeChatFind(page);
+    await expect(collapsedPrompt(page)).toBeInViewport();
+  });
+});
+
+test("stays with a huge prompt when the reader leaves the tab Find is in and returns", async ({
+  page,
+}) => {
+  await withMatchDeepInHugePrompt(page, async (agent) => {
+    await clickNewChat(page);
+    await expect(chatFindQuery(page)).toHaveCount(0);
+    await openAgentTab(page, agent.agentId);
+    await expect(collapsedPrompt(page)).toBeInViewport();
+  });
 });
 
 async function withFindComposer(page: Page, run: () => Promise<void>) {

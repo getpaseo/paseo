@@ -26,7 +26,7 @@ import { createReadingAnchor } from "./reading-anchor";
 import { useStreamTopClearance } from "./top-overlay";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
 import { useRevisedHistoryRows } from "./history-row-revision";
-import { createStreamStrategy } from "./strategy";
+import { createStreamStrategy, findRowCollapseTarget } from "./strategy";
 import {
   canManuallyLoadOlderHistory,
   type HistoryStartPaginationInput,
@@ -1618,6 +1618,24 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         }
         if (row && scrollTop !== undefined) readingAnchor.pin(row, triggerEdge, scrollTop);
         disclosurePendingRef.current = true;
+        apply();
+      },
+      collapseRow: (rowId, apply) => {
+        const container = scrollContainerRef.current;
+        const row = container?.querySelector<HTMLElement>(
+          `[data-history-row-id="${CSS.escape(rowId)}"]`,
+        );
+        const messageId = row?.dataset.messageId;
+        if (container && row && messageId) {
+          const line = container.getBoundingClientRect().top + topClearanceRef.current;
+          const { top, bottom } = row.getBoundingClientRect();
+          const target = findRowCollapseTarget({
+            rowId,
+            following: followOutputRef.current,
+            row: { top: top - line, bottom: bottom - line },
+          });
+          if (target) scrollToMessage(messageId, { region: () => target });
+        }
         apply();
       },
       scrollToMessage,
