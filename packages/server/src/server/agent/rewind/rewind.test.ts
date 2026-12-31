@@ -7,7 +7,7 @@ import { afterEach, describe, expect, onTestFinished, test } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
 import { AgentManager, type AgentManagerEvent } from "../agent-manager.js";
-import { createIdleRuntimeCleanup } from "../idle-runtime-cleanup/index.js";
+import { createIdleRuntimeSweep } from "../../test-utils/idle-runtime-sweep.js";
 import {
   RewindNotAppliedError,
   type AgentClient,
@@ -789,18 +789,10 @@ describe("AgentManager rewind run ownership", () => {
 describe("AgentManager rewind after idle runtime collection", () => {
   /** Sweeps the manager's runtimes after advancing the idle clock past the collection hour. */
   function collectIdleRuntimes(manager: AgentManager) {
-    let now = Date.now();
-    const cleanup = createIdleRuntimeCleanup({
-      enabled: true,
-      runtimes: () => manager.getRuntimeCleanupCandidates(),
-      logger: createTestLogger(),
-      now: () => now,
-      schedule: () => () => {},
-    });
-    onTestFinished(() => cleanup.close());
+    const sweep = createIdleRuntimeSweep(manager, createTestLogger());
+    onTestFinished(() => sweep.close());
     return async () => {
-      now = Date.now() + 61 * 60_000;
-      const swept = await cleanup.sweep();
+      const swept = await sweep.sweep();
       expect(swept.failures).toEqual([]);
       return swept;
     };
@@ -863,5 +855,37 @@ describe("AgentManager rewind after idle runtime collection", () => {
       `Agent is archived: ${agentId}`,
     );
     expect(client.resumedSessionIds).toEqual([]);
+  });
+
+  test("rewind queues behind a runtime collection that is closing the resident session", async () => {
+    const registry = await createFlakyStorage();
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    const harness = await createConversationHarness({ registry });
+    const { manager, agentId, session, client } = harness;
+    const baseClose = session.close.bind(session);
+    session.close = async () => {
+      await closeGate;
+      await baseClose();
+    };
+    await harness.prompt("A");
+    await harness.prompt("B");
+
+    // The sweep keeps the agent in the live map while the gated close is in flight.
+    const candidate = manager.getRuntimeCleanupCandidates().find((c) => c.agentId === agentId);
+    expect(candidate).toBeDefined();
+    const closing = candidate!.closeIfEligible(() => true);
+    const rewinding = manager.rewind(agentId, "B", "conversation");
+
+    releaseClose();
+    await expect(closing).resolves.toBe(true);
+    await rewinding;
+    await harness.prompt("C");
+
+    expect(session.recordedRewinds).toEqual([{ mode: "conversation", messageId: "provider-2" }]);
+    expect(client.resumedSessionIds).toEqual(["fake-rewind-session"]);
+    expect(await harness.activeTexts()).toEqual(["A", "reply to A", "C", "reply to C"]);
   });
 });

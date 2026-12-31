@@ -2,18 +2,14 @@ import { randomUUID } from "node:crypto";
 import pino from "pino";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
-import { createIdleRuntimeCleanup } from "../agent/idle-runtime-cleanup/index.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { createIdleRuntimeSweep } from "../test-utils/idle-runtime-sweep.js";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { fetchTimelineItems, userMessageIdForToken } from "./test-utils/rewind-helpers.js";
 
-const REWIND_CAPABILITIES = {
-  supportsRewindConversation: true,
-  supportsRewindFiles: true,
-  supportsRewindBoth: true,
-};
+const REWIND_CAPABILITIES = { supportsRewindConversation: true };
 
 describe("daemon E2E - rewind after idle runtime collection", () => {
   let daemon: TestPaseoDaemon;
@@ -58,17 +54,15 @@ describe("daemon E2E - rewind after idle runtime collection", () => {
     await daemon?.close().catch(() => undefined);
   });
 
-  /** The daemon's own idle sweep with the idle clock advanced past the collection hour. */
+  /**
+   * The daemon's idle runtime cleanup, wired as bootstrap does it except `isProtected`: no
+   * pending agent messages exist in this suite to protect. The sweep advances the idle clock
+   * past the collection hour.
+   */
   async function collectIdleRuntime(): Promise<void> {
-    const cleanup = createIdleRuntimeCleanup({
-      enabled: true,
-      runtimes: () => daemon.daemon.agentManager.getRuntimeCleanupCandidates(),
-      logger: pino({ level: "silent" }),
-      now: () => Date.now() + 61 * 60_000,
-      schedule: () => () => {},
-    });
-    const swept = await cleanup.sweep();
-    await cleanup.close();
+    const sweep = createIdleRuntimeSweep(daemon.daemon.agentManager, pino({ level: "silent" }));
+    const swept = await sweep.sweep();
+    await sweep.close();
     expect(swept.failures).toEqual([]);
   }
 
