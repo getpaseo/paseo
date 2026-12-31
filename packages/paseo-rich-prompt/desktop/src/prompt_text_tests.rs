@@ -9,11 +9,12 @@ use react_native_gpui::extensions::input::{ButtonSet, CursorStyle, EditCommand};
 use react_native_gpui::extensions::{ComponentNode, ComponentRenderer};
 
 use crate::core::{
-    MAX_PILL_WIDTH, PILL_GAP, PILL_ICON_SIZE, PILL_PADDING_X, byte_to_utf16, resolve_tokens_json,
+    MAX_PILL_WIDTH, PILL_GAP, PILL_ICON_SIZE, PILL_PADDING_X, byte_to_utf16, clamp_pill_max_width,
+    resolve_tokens_json,
 };
 use crate::prompt_text::{
     GpuiTextSystemMeasurer, PromptTextElement, PromptTextRegistry, PromptTextRenderer,
-    PromptTextStyle, render_laid_out_prompt,
+    PromptTextStyle,
 };
 use crate::text_core::{
     HighlightSpan, LaidOutRun, PromptSegment, RunHighlight, SelectionState, TextMeasurer,
@@ -185,7 +186,7 @@ fn layout_preserves_exact_line_height_for_single_multiline_and_wrapped_prompts()
     let lh = 20.0;
 
     // Empty source has zero height.
-    let empty = layout_prompt_text("", &[], Vec::new(), 14.0, lh, Some(300.0), &grid);
+    let empty = layout_prompt_text("", &[], Vec::new(), lh, Some(300.0), &grid);
     assert_eq!(empty.height, 0.0);
     assert!(empty.lines.is_empty());
 
@@ -202,14 +203,14 @@ fn layout_preserves_exact_line_height_for_single_multiline_and_wrapped_prompts()
             ],
         ),
     );
-    let laid_single = layout_prompt_text(single, &single_tokens, Vec::new(), 14.0, lh, Some(600.0), &grid);
+    let laid_single = layout_prompt_text(single, &single_tokens, Vec::new(), lh, Some(600.0), &grid);
     assert_eq!(laid_single.lines.len(), 1);
     assert_eq!(laid_single.height, lh);
     assert_eq!(laid_single.lines[0].height, lh);
 
     // Trailing newline adds an extra empty line.
     let trailing = "one\ntwo\n";
-    let laid_trailing = layout_prompt_text(trailing, &[], Vec::new(), 14.0, lh, Some(400.0), &grid);
+    let laid_trailing = layout_prompt_text(trailing, &[], Vec::new(), lh, Some(400.0), &grid);
     assert_eq!(laid_trailing.lines.len(), 3);
     assert_eq!(laid_trailing.height, 3.0 * lh);
 
@@ -229,7 +230,7 @@ fn layout_preserves_exact_line_height_for_single_multiline_and_wrapped_prompts()
         ),
     );
     let laid_long =
-        layout_prompt_text(long_pill_source, &long_tokens, Vec::new(), 14.0, lh, Some(500.0), &grid);
+        layout_prompt_text(long_pill_source, &long_tokens, Vec::new(), lh, Some(500.0), &grid);
     let expected_unclamped = PILL_PADDING_X * 2.0
         + PILL_ICON_SIZE
         + PILL_GAP
@@ -249,7 +250,7 @@ fn layout_preserves_exact_line_height_for_single_multiline_and_wrapped_prompts()
         ),
     );
     let laid_wrapped =
-        layout_prompt_text(wrapped, &wrapped_tokens, Vec::new(), 14.0, lh, Some(180.0), &grid);
+        layout_prompt_text(wrapped, &wrapped_tokens, Vec::new(), lh, Some(180.0), &grid);
     assert!(laid_wrapped.lines.len() >= 3);
     assert_eq!(laid_wrapped.height, laid_wrapped.lines.len() as f32 * lh);
     for (idx, line) in laid_wrapped.lines.iter().enumerate() {
@@ -304,7 +305,7 @@ fn chat_find_expands_hidden_directory_match_to_entire_pill_and_distinguishes_act
     assert!(!highlights[1].active);
 
     let grid = FixedGrid(10.0);
-    let doc = layout_prompt_text(source, &tokens, highlights, 14.0, 20.0, Some(800.0), &grid);
+    let doc = layout_prompt_text(source, &tokens, highlights, 20.0, Some(800.0), &grid);
     assert_eq!(pill_match_highlight(&doc, 0), RunHighlight::ActiveMatch);
     assert_eq!(pill_match_highlight(&doc, 1), RunHighlight::Match);
 
@@ -323,7 +324,7 @@ fn chat_find_expands_hidden_directory_match_to_entire_pill_and_distinguishes_act
             },
         ],
     );
-    let doc_overlap = layout_prompt_text(source, &tokens, overlapping, 14.0, 20.0, Some(800.0), &grid);
+    let doc_overlap = layout_prompt_text(source, &tokens, overlapping, 20.0, Some(800.0), &grid);
     assert_eq!(pill_match_highlight(&doc_overlap, 0), RunHighlight::ActiveMatch);
 
     // Text run highlight slice distinguishes active vs inactive matches.
@@ -394,7 +395,7 @@ fn drag_double_triple_click_copy_and_collapsed_edge_semantics() {
         ),
     );
     let grid = FixedGrid(10.0);
-    let doc = layout_prompt_text(source, &tokens, Vec::new(), 14.0, 20.0, Some(800.0), &grid);
+    let doc = layout_prompt_text(source, &tokens, Vec::new(), 20.0, Some(800.0), &grid);
     let sel = SelectionState::default();
 
     let (pill_x, pill_y, pill_w, pill_h) = pill_bounds(&doc, 0);
@@ -464,54 +465,154 @@ fn drag_double_triple_click_copy_and_collapsed_edge_semantics() {
 
     // 10. Stale content_hash clears selection safely.
     let updated_source = "short";
-    let updated_doc = layout_prompt_text(updated_source, &[], Vec::new(), 14.0, 20.0, Some(800.0), &grid);
+    let updated_doc = layout_prompt_text(updated_source, &[], Vec::new(), 20.0, Some(800.0), &grid);
     assert_eq!(sel.selected_text(2, &updated_doc), None);
+}
+
+#[test]
+fn dragging_across_consecutive_and_leading_blank_lines_preserves_exact_newlines() {
+    let grid = FixedGrid(10.0);
+    let lh = 20.0;
+    let sel = SelectionState::default();
+
+    // Consecutive blank lines in the middle: "a\n\n\nb"
+    // row 0: "a" (0..1), row 1: "" (offset 2), row 2: "" (offset 3), row 3: "b" (4..5)
+    let mid_blank = "a\n\n\nb";
+    let mid_doc = layout_prompt_text(mid_blank, &[], Vec::new(), lh, Some(400.0), &grid);
+    assert_eq!(mid_doc.lines.len(), 4);
+    assert_eq!(mid_doc.lines[1].start_offset, 2);
+    assert_eq!(mid_doc.lines[2].start_offset, 3);
+
+    sel.press(1, &mid_doc, &grid, (0.0, 10.0), 1);
+    sel.extend(1, &mid_doc, &grid, (0.0, 2.0 * lh + 10.0));
+    sel.finish(1);
+    assert_eq!(sel.selected_text(1, &mid_doc).as_deref(), Some("a\n\n"));
+
+    // Leading blank lines: "\n\na"
+    // row 0: "" (offset 0), row 1: "" (offset 1), row 2: "a" (2..3)
+    let lead_blank = "\n\na";
+    let lead_doc = layout_prompt_text(lead_blank, &[], Vec::new(), lh, Some(400.0), &grid);
+    assert_eq!(lead_doc.lines.len(), 3);
+    assert_eq!(lead_doc.lines[0].start_offset, 0);
+    assert_eq!(lead_doc.lines[1].start_offset, 1);
+
+    sel.press(2, &lead_doc, &grid, (0.0, 10.0), 1);
+    sel.extend(2, &lead_doc, &grid, (0.0, lh + 10.0));
+    sel.finish(2);
+    assert_eq!(sel.selected_text(2, &lead_doc).as_deref(), Some("\n"));
+}
+
+#[test]
+fn pill_max_width_clamps_consistently_below_48px() {
+    assert_eq!(clamp_pill_max_width(30.0), 30.0);
+    assert_eq!(clamp_pill_max_width(120.0), 120.0);
+    assert_eq!(clamp_pill_max_width(500.0), MAX_PILL_WIDTH);
+    assert_eq!(clamp_pill_max_width(-5.0), 0.0);
+
+    let grid = FixedGrid(10.0);
+    let source = "@\"dir/filename.ts\"";
+    let tokens = resolve_tokens_json(
+        source,
+        &tokens_json_for(
+            source,
+            &[("dir/filename.ts", "file", "filename.ts", source, Some("dir/filename.ts"))],
+        ),
+    );
+    let laid = layout_prompt_text(source, &tokens, Vec::new(), 20.0, Some(30.0), &grid);
+    let (_, _, pill_w, _) = pill_bounds(&laid, 0);
+    assert!(pill_w <= 30.0, "expected pill width <= 30px, got {pill_w}");
 }
 
 // ---------- Headless #[gpui::test] integration tests ----------
 
 #[gpui::test]
-fn real_text_system_matches_line_height_with_zero_pill_inflation(cx: &mut TestAppContext) {
-    let ts = cx.update(|app| app.text_system().clone());
-    let style = PromptTextStyle::default();
+fn live_prompt_text_element_matches_non_default_font_pill_geometry_and_selection(
+    cx: &mut TestAppContext,
+) {
+    let style = PromptTextStyle {
+        font_size: 24.0,
+        line_height: 32.0,
+        ..Default::default()
+    };
     let lh = style.effective_line_height();
-    let font_size = style.effective_font_size();
-    let measurer = GpuiTextSystemMeasurer::new(&ts, &style.font_family, font_size, style.text_color);
-
-    let plain = "Line one\nLine two\nLine three";
-    let rich = "/plan *markdown* @\"packages/app/src/very-long-component-filename-for-truncation.tsx\"\nLine two @\"src/main.rs\"\nLine three /gpui";
-    let rich_tokens = resolve_tokens_json(
-        rich,
+    let source = "/plan *markdown* @\"packages/app/src/editor.tsx\" after";
+    let tokens = resolve_tokens_json(
+        source,
         &tokens_json_for(
-            rich,
+            source,
             &[
                 ("plan", "command", "/plan", "/plan", None),
                 (
-                    "packages/app/src/very-long-component-filename-for-truncation.tsx",
+                    "packages/app/src/editor.tsx",
                     "file",
-                    "very-long-component-filename-for-truncation.tsx",
-                    "@\"packages/app/src/very-long-component-filename-for-truncation.tsx\"",
-                    Some("packages/app/src/very-long-component-filename-for-truncation.tsx"),
+                    "editor.tsx",
+                    "@\"packages/app/src/editor.tsx\"",
+                    Some("packages/app/src/editor.tsx"),
                 ),
-                ("src/main.rs", "file", "main.rs", "@\"src/main.rs\"", Some("src/main.rs")),
-                ("gpui", "skill", "/gpui", "/gpui", None),
             ],
         ),
     );
 
-    let laid_plain = layout_prompt_text(plain, &[], Vec::new(), font_size, lh, Some(600.0), &measurer);
-    let laid_rich = layout_prompt_text(rich, &rich_tokens, Vec::new(), font_size, lh, Some(600.0), &measurer);
+    let registry = Arc::new(PromptTextRegistry::default());
+    let reg_for_window = registry.clone();
+    let src: Arc<str> = Arc::from(source);
+    let toks = Arc::new(tokens);
+    let style_for_window = style.clone();
+    let window_handle = cx.add_window(move |_window, _cx| NarrowPromptHost {
+        tag: 42,
+        width: 800.0,
+        source: src,
+        tokens: toks,
+        highlights_json: Arc::from("[]"),
+        active_index: -1,
+        style: style_for_window,
+        registry: reg_for_window,
+        layout_cache: Rc::new(RefCell::new(None)),
+    });
+    let visual = VisualTestContext::from_window(window_handle.into(), cx);
+    visual.run_until_parked();
 
-    assert_eq!(laid_plain.lines.len(), 3);
-    assert_eq!(laid_rich.lines.len(), 3);
-    assert_eq!(laid_plain.height, 3.0 * lh);
-    assert_eq!(laid_rich.height, laid_plain.height);
+    let laid = registry
+        .layout_of(42)
+        .expect("PromptTextElement prepaint must populate registry");
+    assert_eq!(laid.lines.len(), 1);
+    assert_eq!(laid.height, lh);
     assert_eq!(crate::pills::pill_height(px(lh)), px(lh - 2.0));
 
-    // Building the full element tree with pills, tooltip metadata, highlights, and selection works cleanly.
-    let sel = SelectionState::default();
-    sel.select_all(42, &laid_rich);
-    let _ = render_laid_out_prompt(42, &Arc::new(laid_rich), &style, &sel, &ts);
+    let rendered = registry.rendered_pills_of(42);
+    assert_eq!(rendered.len(), 2, "live element must lay out and paint both pills");
+    for (token_idx, pill_info) in rendered.iter().enumerate() {
+        let (expected_x, _, expected_w, _) = pill_bounds(&laid, token_idx);
+        assert!(
+            (pill_info.x - expected_x).abs() < 0.01,
+            "pill {token_idx} x mismatch: rendered {} vs laid {}",
+            pill_info.x,
+            expected_x
+        );
+        assert!(
+            (pill_info.width - expected_w).abs() < 2.0,
+            "pill {token_idx} rendered width {} diverged from measured width {} at 24px font",
+            pill_info.width,
+            expected_w
+        );
+        assert_eq!(pill_info.height, lh - 2.0);
+        assert_eq!(pill_info.highlight, RunHighlight::None);
+    }
+
+    // Select all and re-render: live production pills must receive RunHighlight::Selected.
+    registry.selection().select_all(42, &laid);
+    window_handle
+        .update(cx, |_, window, cx| {
+            cx.notify();
+            window.refresh();
+        })
+        .unwrap();
+    visual.run_until_parked();
+
+    let selected_pills = registry.rendered_pills_of(42);
+    assert_eq!(selected_pills.len(), 2);
+    assert_eq!(selected_pills[0].highlight, RunHighlight::Selected);
+    assert_eq!(selected_pills[1].highlight, RunHighlight::Selected);
 }
 
 #[gpui::test]
@@ -539,7 +640,6 @@ fn component_renderer_wires_cursor_copy_select_all_and_clear(cx: &mut TestAppCon
         source,
         &tokens,
         Vec::new(),
-        style.effective_font_size(),
         style.effective_line_height(),
         Some(600.0),
         &measurer,
@@ -599,6 +699,7 @@ fn component_renderer_wires_cursor_copy_select_all_and_clear(cx: &mut TestAppCon
 
 struct NarrowPromptHost {
     tag: i32,
+    width: f32,
     source: Arc<str>,
     tokens: Arc<Vec<crate::core::ResolvedToken>>,
     highlights_json: Arc<str>,
@@ -612,7 +713,7 @@ impl Render for NarrowPromptHost {
     fn render(&mut self, _window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let ts = cx.text_system().clone();
         div()
-            .w(px(200.0))
+            .w(px(self.width))
             .h(px(200.0))
             .child(PromptTextElement {
                 tag: self.tag,
@@ -650,6 +751,7 @@ fn prompt_text_element_wraps_to_container_bounds_not_window_viewport(cx: &mut Te
     let toks = Arc::new(tokens);
     let window_handle = cx.add_window(move |_window, _cx| NarrowPromptHost {
         tag: 99,
+        width: 200.0,
         source: src,
         tokens: toks,
         highlights_json: Arc::from("[]"),

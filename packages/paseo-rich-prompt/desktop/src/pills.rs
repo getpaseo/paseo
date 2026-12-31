@@ -14,8 +14,8 @@ use gpui::{
 use gpui_base::input::{InlineToken, InlineTokenContext, InlineTokenSpan, InputContent};
 
 use crate::core::{
-    MAX_PILL_WIDTH, MIN_PILL_HEIGHT, MIN_PILL_WIDTH, PILL_GAP, PILL_ICON_SIZE, PILL_PADDING_X,
-    PILL_RADIUS, PillKind, ResolvedToken, parse_css_color,
+    MIN_PILL_HEIGHT, PILL_GAP, PILL_ICON_SIZE, PILL_PADDING_X, PILL_RADIUS, PillKind,
+    ResolvedToken, clamp_pill_max_width, parse_css_color,
 };
 use crate::file_icons::file_icon_svg;
 
@@ -155,7 +155,7 @@ pub fn render_paseo_pill_with_highlight(
         PillKind::File => (theme.file_bg, theme.file_fg),
         PillKind::Command | PillKind::Skill => (theme.accent_bg, theme.accent_fg),
     };
-    let max_pill_w = max_width.min(px(MAX_PILL_WIDTH)).max(px(MIN_PILL_WIDTH));
+    let max_pill_w = px(clamp_pill_max_width(f32::from(max_width)));
 
     let label_el = div()
         .min_w_0()

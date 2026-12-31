@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::core::{
-    MAX_PILL_WIDTH, MIN_PILL_WIDTH, PILL_GAP, PILL_ICON_SIZE, PILL_PADDING_X, PillKind,
-    ResolvedToken, utf16_to_byte,
+    MAX_PILL_WIDTH, PILL_GAP, PILL_ICON_SIZE, PILL_PADDING_X, PillKind, ResolvedToken,
+    clamp_pill_max_width, utf16_to_byte,
 };
 
 /// JSON highlight range passed from JS Chat Find using UTF-16 offsets into raw `source`.
@@ -110,6 +110,7 @@ impl LaidOutRun {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaidOutLine {
     pub runs: Vec<LaidOutRun>,
+    pub start_offset: usize,
     pub width: f32,
     pub y: f32,
     pub height: f32,
@@ -121,8 +122,6 @@ pub struct LaidOutPrompt {
     pub source: Arc<str>,
     pub tokens: Vec<ResolvedToken>,
     pub content_hash: u64,
-    pub font_size: f32,
-    pub line_height: f32,
     pub lines: Vec<LaidOutLine>,
     pub width: f32,
     pub height: f32,
@@ -268,7 +267,6 @@ pub fn layout_prompt_text(
     source: &str,
     tokens: &[ResolvedToken],
     highlights: Vec<HighlightSpan>,
-    font_size: f32,
     line_height: f32,
     max_width: Option<f32>,
     measurer: &dyn TextMeasurer,
@@ -279,8 +277,6 @@ pub fn layout_prompt_text(
             source: Arc::from(source),
             tokens: tokens.to_vec(),
             content_hash: prompt_content_hash(source, tokens),
-            font_size,
-            line_height: lh,
             lines: Vec::new(),
             width: 0.0,
             height: 0.0,
@@ -290,13 +286,14 @@ pub fn layout_prompt_text(
 
     let wrap_width = max_width.filter(|w| w.is_finite() && *w > 0.0);
     let max_pill_w = match wrap_width {
-        Some(mw) => mw.min(MAX_PILL_WIDTH).max(MIN_PILL_WIDTH.min(mw)),
+        Some(mw) => clamp_pill_max_width(mw),
         None => MAX_PILL_WIDTH,
     };
 
     let mut lines: Vec<LaidOutLine> = Vec::new();
     let mut current_runs: Vec<LaidOutRun> = Vec::new();
     let mut cursor_x = 0.0f32;
+    let mut line_start_offset = 0usize;
 
     for segment in build_segments(source, tokens) {
         match segment {
@@ -310,6 +307,7 @@ pub fn layout_prompt_text(
                     &mut lines,
                     &mut current_runs,
                     &mut cursor_x,
+                    &mut line_start_offset,
                 );
             }
             PromptSegment::Pill { token_index, range } => {
@@ -323,7 +321,15 @@ pub fn layout_prompt_text(
                 let pill_w = (PILL_PADDING_X * 2.0 + icon_w + label_w).min(max_pill_w);
                 if let Some(mw) = wrap_width {
                     if !current_runs.is_empty() && cursor_x + pill_w > mw {
-                        finish_line(&mut lines, &mut current_runs, &mut cursor_x, lh);
+                        let next_start = range.start;
+                        finish_line(
+                            &mut lines,
+                            &mut current_runs,
+                            &mut cursor_x,
+                            &mut line_start_offset,
+                            next_start,
+                            lh,
+                        );
                     }
                 }
                 current_runs.push(LaidOutRun::Pill {
@@ -337,7 +343,14 @@ pub fn layout_prompt_text(
             }
         }
     }
-    finish_line(&mut lines, &mut current_runs, &mut cursor_x, lh);
+    finish_line(
+        &mut lines,
+        &mut current_runs,
+        &mut cursor_x,
+        &mut line_start_offset,
+        source.len(),
+        lh,
+    );
 
     let max_line_w = lines.iter().map(|line| line.width).fold(0.0f32, f32::max);
     let width = match wrap_width {
@@ -350,8 +363,6 @@ pub fn layout_prompt_text(
         source: Arc::from(source),
         tokens: tokens.to_vec(),
         content_hash: prompt_content_hash(source, tokens),
-        font_size,
-        line_height: lh,
         lines,
         width,
         height,
@@ -369,6 +380,7 @@ fn layout_text_segment(
     lines: &mut Vec<LaidOutLine>,
     current_runs: &mut Vec<LaidOutRun>,
     cursor_x: &mut f32,
+    line_start_offset: &mut usize,
 ) {
     let mut part_start = range.start;
     while part_start < range.end {
@@ -387,11 +399,20 @@ fn layout_text_segment(
                 lines,
                 current_runs,
                 cursor_x,
+                line_start_offset,
             );
         }
         if has_newline {
-            finish_line(lines, current_runs, cursor_x, line_height);
-            part_start = part_end + 1;
+            let next_start = part_end + 1;
+            finish_line(
+                lines,
+                current_runs,
+                cursor_x,
+                line_start_offset,
+                next_start,
+                line_height,
+            );
+            part_start = next_start;
         } else {
             break;
         }
@@ -408,6 +429,7 @@ fn layout_inline_text(
     lines: &mut Vec<LaidOutLine>,
     current_runs: &mut Vec<LaidOutRun>,
     cursor_x: &mut f32,
+    line_start_offset: &mut usize,
 ) {
     let slice = &source[range.clone()];
     let mut pos = 0usize;
@@ -431,7 +453,14 @@ fn layout_inline_text(
             push_text_run(source, current_runs, cursor_x, chunk_range, chunk_w, measurer);
         } else if let Some(mw) = wrap_width {
             if !current_runs.is_empty() && *cursor_x + chunk_w > mw {
-                finish_line(lines, current_runs, cursor_x, line_height);
+                finish_line(
+                    lines,
+                    current_runs,
+                    cursor_x,
+                    line_start_offset,
+                    chunk_range.start,
+                    line_height,
+                );
             }
             if chunk_w > mw {
                 // Single word exceeds container width: hard-wrap at char boundaries.
@@ -444,6 +473,7 @@ fn layout_inline_text(
                     lines,
                     current_runs,
                     cursor_x,
+                    line_start_offset,
                 );
             } else {
                 push_text_run(source, current_runs, cursor_x, chunk_range, chunk_w, measurer);
@@ -465,6 +495,7 @@ fn layout_oversized_word(
     lines: &mut Vec<LaidOutLine>,
     current_runs: &mut Vec<LaidOutRun>,
     cursor_x: &mut f32,
+    line_start_offset: &mut usize,
 ) {
     let mut seg_start = range.start;
     while seg_start < range.end {
@@ -485,7 +516,14 @@ fn layout_oversized_word(
         push_text_run(source, current_runs, cursor_x, seg_range, seg_w, measurer);
         seg_start = seg_end;
         if seg_start < range.end {
-            finish_line(lines, current_runs, cursor_x, line_height);
+            finish_line(
+                lines,
+                current_runs,
+                cursor_x,
+                line_start_offset,
+                seg_start,
+                line_height,
+            );
         }
     }
 }
@@ -528,6 +566,8 @@ fn finish_line(
     lines: &mut Vec<LaidOutLine>,
     current_runs: &mut Vec<LaidOutRun>,
     cursor_x: &mut f32,
+    line_start_offset: &mut usize,
+    next_line_start: usize,
     line_height: f32,
 ) {
     let runs = std::mem::take(current_runs);
@@ -537,10 +577,12 @@ fn finish_line(
     let y = lines.len() as f32 * line_height;
     lines.push(LaidOutLine {
         runs,
+        start_offset: *line_start_offset,
         width,
         y,
         height: line_height,
     });
+    *line_start_offset = next_line_start;
     *cursor_x = 0.0;
 }
 
@@ -807,20 +849,6 @@ impl SelectionState {
         });
     }
 
-    #[cfg(test)]
-    pub(crate) fn select_range_for_paint(&self, tag: i32, doc: &LaidOutPrompt, range: Range<usize>) {
-        if range.start >= range.end {
-            return;
-        }
-        *self.lock() = Some(HeldSelection {
-            tag,
-            content_hash: doc.content_hash,
-            start: range.start,
-            end: range.end,
-            gesture: None,
-        });
-    }
-
     pub fn selected_range(&self, tag: i32, doc: &LaidOutPrompt) -> Option<Range<usize>> {
         let mut held = self.lock();
         let current = held.as_ref().filter(|held| held.tag == tag)?;
@@ -919,8 +947,9 @@ fn hit_test(doc: &LaidOutPrompt, measurer: &dyn TextMeasurer, point: (f32, f32))
         .unwrap_or(doc.lines.len() - 1);
     let line = &doc.lines[line_idx];
     if line.runs.is_empty() {
-        let offset = empty_line_offset(doc, line_idx);
-        return Some(HitPoint::Text { offset });
+        return Some(HitPoint::Text {
+            offset: line.start_offset,
+        });
     }
     let first = &line.runs[0];
     if x <= first.x() {
@@ -977,15 +1006,6 @@ fn hit_test(doc: &LaidOutPrompt, measurer: &dyn TextMeasurer, point: (f32, f32))
     Some(HitPoint::Text {
         offset: last.range().end,
     })
-}
-
-fn empty_line_offset(doc: &LaidOutPrompt, line_idx: usize) -> usize {
-    for prev in doc.lines[..line_idx].iter().rev() {
-        if let Some(last) = prev.runs.last() {
-            return (last.range().end + 1).min(doc.source.len());
-        }
-    }
-    0
 }
 
 fn snap_range_out_of_pills(tokens: &[ResolvedToken], mut start: usize, mut end: usize) -> (usize, usize) {

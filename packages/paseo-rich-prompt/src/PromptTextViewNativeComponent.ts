@@ -9,7 +9,7 @@ export interface NativeProps extends ViewProps {
   /** JSON-encoded array of `{ startUtf16, endUtf16 }` Chat Find match ranges in raw `source`. */
   highlightRangesJson?: string;
   /** Index of the active Chat Find match inside `highlightRangesJson`, or `-1` when none. */
-  activeHighlightIndex?: CodegenTypes.Int32;
+  activeHighlightIndex?: CodegenTypes.WithDefault<CodegenTypes.Int32, -1>;
   fontFamily: string;
   fontSize: CodegenTypes.Double;
   lineHeight: CodegenTypes.Double;

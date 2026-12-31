@@ -14,12 +14,17 @@ pub const DEFAULT_PAD_Y: f32 = 6.0;
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;
 pub const DEFAULT_LINE_HEIGHT: f32 = 20.0;
 pub const MAX_PILL_WIDTH: f32 = 220.0;
-pub const MIN_PILL_WIDTH: f32 = 48.0;
 pub const MIN_PILL_HEIGHT: f32 = 14.0;
 pub const PILL_ICON_SIZE: f32 = 12.0;
 pub const PILL_PADDING_X: f32 = 4.0;
 pub const PILL_GAP: f32 = 4.0;
 pub const PILL_RADIUS: f32 = 4.0;
+
+/// Single source of truth for maximum pill width shared by layout and rendering.
+/// Caps pills at `MAX_PILL_WIDTH` while never exceeding a narrower container.
+pub fn clamp_pill_max_width(available_width: f32) -> f32 {
+    available_width.max(0.0).min(MAX_PILL_WIDTH)
+}
 
 static PASTE_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 

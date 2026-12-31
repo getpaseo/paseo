@@ -34,7 +34,8 @@ use react_native_gpui::host_component::{
 };
 
 use crate::core::{
-    DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, ResolvedToken, resolve_tokens_json,
+    DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, ResolvedToken, clamp_pill_max_width,
+    resolve_tokens_json,
 };
 use crate::pills::{PillHighlight, PillTheme, hsla_from_css, pill_height, render_paseo_pill_with_highlight};
 use crate::text_core::{
@@ -287,6 +288,18 @@ impl TextMeasurer for HostTextMeasurer {
 pub struct PromptTextRegistry {
     selection: Arc<SelectionState>,
     mounted: Mutex<HashMap<i32, MountedPrompt>>,
+    #[cfg(test)]
+    rendered_pills: Mutex<HashMap<i32, Vec<RenderedPillInfo>>>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RenderedPillInfo {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) highlight: RunHighlight,
 }
 
 struct MountedPrompt {
@@ -300,6 +313,8 @@ impl Default for PromptTextRegistry {
         Self {
             selection: Arc::new(SelectionState::default()),
             mounted: Mutex::default(),
+            #[cfg(test)]
+            rendered_pills: Mutex::default(),
         }
     }
 }
@@ -321,6 +336,11 @@ impl PromptTextRegistry {
 
     pub fn remove(&self, tag: i32) {
         self.mounted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tag);
+        #[cfg(test)]
+        self.rendered_pills
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&tag);
@@ -346,6 +366,24 @@ impl PromptTextRegistry {
             .unwrap_or_else(|e| e.into_inner())
             .get(&tag)
             .map(|entry| entry.layout.clone())
+    }
+
+    #[cfg(test)]
+    fn store_rendered_pills(&self, tag: i32, pills: Vec<RenderedPillInfo>) {
+        self.rendered_pills
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(tag, pills);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rendered_pills_of(&self, tag: i32) -> Vec<RenderedPillInfo> {
+        self.rendered_pills
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&tag)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -376,18 +414,24 @@ impl Render for PillTooltip {
     }
 }
 
-/// Renders one positioned pill wrapper with highlight overlay and optional full-path tooltip.
+/// Renders one positioned pill wrapper with matching typography, highlight overlay, and optional
+/// full-path tooltip.
 fn build_pill_wrapper(
     tag: i32,
     doc: &LaidOutPrompt,
     style: &PromptTextStyle,
     selection: &SelectionState,
     token_index: usize,
+    pill_width: f32,
     max_width: f32,
-) -> Option<AnyElement> {
+) -> Option<(AnyElement, RunHighlight)> {
     let tok = doc.tokens.get(token_index)?;
     let lh = style.effective_line_height();
-    let highlight = match selection.pill_highlight(tag, doc, token_index) {
+    let font_size = style.effective_font_size();
+    let clamped_max_w = clamp_pill_max_width(max_width);
+    let clamped_w = pill_width.max(0.0).min(clamped_max_w);
+    let run_highlight = selection.pill_highlight(tag, doc, token_index);
+    let highlight = match run_highlight {
         RunHighlight::None => PillHighlight::None,
         RunHighlight::Match => PillHighlight::Match,
         RunHighlight::ActiveMatch => PillHighlight::ActiveMatch,
@@ -398,7 +442,7 @@ fn build_pill_wrapper(
         &tok.label,
         highlight,
         px(lh),
-        px(max_width),
+        px(clamped_max_w),
         &style.pill_theme,
     );
     let title = tok.display_title().to_string();
@@ -407,23 +451,27 @@ fn build_pill_wrapper(
     let tooltip_fg = style.tooltip_fg;
     let tooltip_border = style.tooltip_border;
     let id = ElementId::Name(SharedString::from(format!("paseo-pill-{tag}-{token_index}")));
-    Some(
-        div()
-            .id(id)
-            .child(pill_el)
-            .when(show_tooltip, |this| {
-                this.tooltip(move |_window, cx| {
-                    cx.new(|_| PillTooltip {
-                        text: title.clone(),
-                        bg: tooltip_bg,
-                        fg: tooltip_fg,
-                        border: tooltip_border,
-                    })
-                    .into()
+    let wrapper = div()
+        .id(id)
+        .w(px(clamped_w))
+        .h(pill_height(px(lh)))
+        .font_family(style.font_family.clone())
+        .text_size(px(font_size))
+        .line_height(px(lh))
+        .child(pill_el)
+        .when(show_tooltip, |this| {
+            this.tooltip(move |_window, cx| {
+                cx.new(|_| PillTooltip {
+                    text: title.clone(),
+                    bg: tooltip_bg,
+                    fg: tooltip_fg,
+                    border: tooltip_border,
                 })
+                .into()
             })
-            .into_any_element(),
-    )
+        })
+        .into_any_element();
+    Some((wrapper, run_highlight))
 }
 
 /// Paints all highlight backgrounds and shaped text runs of `doc` inside `bounds`.
@@ -496,85 +544,6 @@ fn paint_prompt_text_runs(
             );
         }
     }
-}
-
-/// Renders a laid-out prompt with verbatim text, inline pills, Chat Find match highlights,
-/// selection highlights, `IBeam` cursor, and file-pill hover tooltips.
-#[cfg(test)]
-pub fn render_laid_out_prompt(
-    tag: i32,
-    doc: &Arc<LaidOutPrompt>,
-    style: &PromptTextStyle,
-    selection: &SelectionState,
-    text_system: &Arc<TextSystem>,
-) -> AnyElement {
-    let lh = style.effective_line_height();
-    let font_size = style.effective_font_size();
-    let pill_h = pill_height(px(lh));
-    let pill_offset_y = ((lh - f32::from(pill_h)) * 0.5).max(0.0);
-
-    let mut root = div()
-        .relative()
-        .w_full()
-        .h(px(doc.height))
-        .cursor(CursorStyle::IBeam)
-        .font_family(style.font_family.clone())
-        .text_size(px(font_size))
-        .line_height(px(lh));
-
-    let doc_for_canvas = doc.clone();
-    let style_for_canvas = style.clone();
-    let ts_for_canvas = text_system.clone();
-    let selected_range = selection.selected_range(tag, doc);
-    let text_canvas = gpui::canvas(
-        |_bounds, _window, _cx| (),
-        move |bounds, (), window, cx| {
-            let paint_sel = SelectionState::default();
-            if let Some(range) = &selected_range {
-                paint_sel.select_range_for_paint(tag, &doc_for_canvas, range.clone());
-            }
-            paint_prompt_text_runs(
-                tag,
-                &doc_for_canvas,
-                &style_for_canvas,
-                &paint_sel,
-                &ts_for_canvas,
-                bounds,
-                window,
-                cx,
-            );
-        },
-    )
-    .absolute()
-    .inset_0();
-    root = root.child(text_canvas);
-
-    for line in &doc.lines {
-        for run in &line.runs {
-            let LaidOutRun::Pill {
-                token_index,
-                x,
-                max_width,
-                ..
-            } = run
-            else {
-                continue;
-            };
-            let Some(pill_el) =
-                build_pill_wrapper(tag, doc, style, selection, *token_index, *max_width)
-            else {
-                continue;
-            };
-            root = root.child(
-                div()
-                    .absolute()
-                    .left(px(*x))
-                    .top(px(line.y + pill_offset_y))
-                    .child(pill_el),
-            );
-        }
-    }
-    root.into_any_element()
 }
 
 /// `ComponentRenderer` wiring `PaseoPromptTextView` into `rn-gpui`'s window-wide
@@ -849,7 +818,6 @@ impl Element for PromptTextElement {
                 &self.source,
                 &self.tokens,
                 highlights,
-                font_size,
                 lh,
                 (width_px > 0.0).then_some(width_px),
                 &measurer,
@@ -873,6 +841,8 @@ impl Element for PromptTextElement {
         let pill_h = pill_height(px(lh));
         let pill_offset_y = ((lh - f32::from(pill_h)) * 0.5).max(0.0);
         let mut pills = Vec::new();
+        #[cfg(test)]
+        let mut rendered_info = Vec::new();
         for line in &doc.lines {
             for run in &line.runs {
                 let LaidOutRun::Pill {
@@ -885,29 +855,41 @@ impl Element for PromptTextElement {
                 else {
                     continue;
                 };
-                let Some(mut wrapper) = build_pill_wrapper(
+                let Some((mut wrapper, highlight)) = build_pill_wrapper(
                     self.tag,
                     &doc,
                     &self.style,
                     self.registry.selection(),
                     *token_index,
+                    *width,
                     *max_width,
                 ) else {
                     continue;
                 };
                 let available = size(
-                    AvailableSpace::Definite(px((*max_width).max(*width))),
+                    AvailableSpace::Definite(px((*width).min(*max_width))),
                     AvailableSpace::Definite(pill_h),
                 );
-                let _ = wrapper.layout_as_root(available, window, cx);
+                let measured_pill = wrapper.layout_as_root(available, window, cx);
                 let origin = point(
                     bounds.origin.x + px(*x),
                     bounds.origin.y + px(line.y + pill_offset_y),
                 );
                 wrapper.prepaint_at(origin, window, cx);
+                #[cfg(test)]
+                rendered_info.push(RenderedPillInfo {
+                    x: *x,
+                    y: line.y + pill_offset_y,
+                    width: f32::from(measured_pill.width),
+                    height: f32::from(measured_pill.height),
+                    highlight,
+                });
+                let _ = (measured_pill, highlight);
                 pills.push(wrapper);
             }
         }
+        #[cfg(test)]
+        self.registry.store_rendered_pills(self.tag, rendered_info);
         PromptTextPrepaintState { doc, pills }
     }
 
@@ -966,7 +948,6 @@ impl PaseoPromptTextViewSpec for PromptTextView {
             source,
             &tokens,
             Vec::new(),
-            font_size,
             lh,
             constraint.text_width(),
             &measurer,

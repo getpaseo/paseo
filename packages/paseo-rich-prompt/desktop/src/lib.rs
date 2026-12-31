@@ -9,7 +9,7 @@ mod init;
 mod input_init;
 pub mod pills;
 mod prompt_text;
-pub mod text_core;
+mod text_core;
 mod view;
 
 #[cfg(test)]
