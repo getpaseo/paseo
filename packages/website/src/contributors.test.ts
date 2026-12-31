@@ -1,57 +1,54 @@
 import { describe, expect, it } from "vitest";
 import {
-  type GitHubContributor,
-  SHOWN_CONTRIBUTOR_LIMIT,
+  CONTRIBUTORS_CACHE_KEY,
   isContributors,
-  summarizeContributors,
+  loadContributors,
+  sizedAvatarUrl,
 } from "./contributors";
+import { memoryKv } from "./memory-kv.fixture";
 
-function contributor(login: string, type = "User"): GitHubContributor {
-  return {
-    login,
-    type,
-    avatar_url: `https://avatars.githubusercontent.com/u/${login.length}?v=4`,
-    html_url: `https://github.com/${login}`,
-  };
-}
+const SAMPLE = {
+  total: 612,
+  shown: [
+    {
+      login: "luoph",
+      avatarUrl: "https://avatars.githubusercontent.com/u/100?v=4&s=96",
+      htmlUrl: "https://github.com/luoph",
+    },
+  ],
+};
 
-describe("summarizeContributors", () => {
-  it("counts and shows human contributors, without bots or the maintainer", () => {
-    const summary = summarizeContributors([
-      contributor("boudra"),
-      contributor("cleiter"),
-      contributor("github-actions[bot]", "Bot"),
-      contributor("mcowger"),
-    ]);
-
-    expect(summary).toEqual({
-      total: 2,
-      shown: [
-        {
-          login: "cleiter",
-          avatarUrl: "https://avatars.githubusercontent.com/u/7?v=4&s=96",
-          htmlUrl: "https://github.com/cleiter",
-        },
-        {
-          login: "mcowger",
-          avatarUrl: "https://avatars.githubusercontent.com/u/7?v=4&s=96",
-          htmlUrl: "https://github.com/mcowger",
-        },
-      ],
-    });
+describe("contributors", () => {
+  it("validates contributor payloads", () => {
+    expect(isContributors(SAMPLE)).toBe(true);
+    expect(isContributors({ total: 1, shown: [{ login: "luoph" }] })).toBe(false);
+    expect(isContributors(null)).toBe(false);
   });
 
-  it("keeps the full count while showing only the top contributors", () => {
-    const list = Array.from({ length: 150 }, (_, index) => contributor(`person-${index}`));
-    const summary = summarizeContributors(list);
-
-    expect(summary.total).toBe(150);
-    expect(summary.shown).toHaveLength(SHOWN_CONTRIBUTOR_LIMIT);
-    expect(summary.shown[0].login).toBe("person-0");
+  it("sizes avatar URLs to 96px while preserving existing params", () => {
+    expect(sizedAvatarUrl("https://avatars.githubusercontent.com/u/100?v=4")).toBe(
+      "https://avatars.githubusercontent.com/u/100?v=4&s=96",
+    );
+    expect(sizedAvatarUrl("https://avatars.githubusercontent.com/u/100?v=4&s=400")).toBe(
+      "https://avatars.githubusercontent.com/u/100?v=4&s=96",
+    );
   });
 
-  it("produces a value the cache accepts", () => {
-    expect(isContributors(summarizeContributors([contributor("cleiter")]))).toBe(true);
-    expect(isContributors({ total: 1, shown: [{ login: "cleiter" }] })).toBe(false);
+  it("serves the KV snapshot regardless of age without calling GitHub", async () => {
+    const kv = memoryKv();
+    await kv.put(CONTRIBUTORS_CACHE_KEY, JSON.stringify({ fetchedAt: 1, value: SAMPLE }));
+
+    const result = await loadContributors({ cache: kv, waitUntil: () => undefined });
+    expect(result).toEqual(SAMPLE);
+  });
+
+  it("returns null when KV is missing, empty, or malformed", async () => {
+    expect(await loadContributors({ cache: null, waitUntil: () => undefined })).toBeNull();
+
+    const kv = memoryKv();
+    expect(await loadContributors({ cache: kv, waitUntil: () => undefined })).toBeNull();
+
+    await kv.put(CONTRIBUTORS_CACHE_KEY, JSON.stringify({ fetchedAt: Date.now(), value: {} }));
+    expect(await loadContributors({ cache: kv, waitUntil: () => undefined })).toBeNull();
   });
 });

@@ -9,7 +9,7 @@ I started working on Paseo in September 2025, back then it was just a mobile app
 
 At some point around New Year's, after seeing most apps were either closed source or not flexible enough, I figured it was worth sharing, so I open-sourced it.
 
-Today Paseo has over 29,000 GitHub stars, over 360 contributors, and more than 1,200 community plugins. The hosted relay holds ~38,000 concurrent daemons, and mobile is at ~35,000 monthly active users across Android and iOS. The releases on GitHub have ~2 million downloads and `@getpaseo/cli` has over 700,000 downloads on npm.
+Today Paseo has over 29,000 GitHub stars, over 600 contributors, and more than 1,200 community plugins. The hosted relay holds ~38,000 concurrent daemons, and mobile is at ~35,000 monthly active users across Android and iOS. The releases on GitHub have ~2 million downloads and `@getpaseo/cli` has over 700,000 downloads on npm.
 
 It's been a wild year. A big community has grown around Paseo, and thanks to sponsors I get to work on it full time.
 
