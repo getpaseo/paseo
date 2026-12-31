@@ -237,6 +237,16 @@ export function isUnreconciledLocalUserMessage(message: UserMessageItem): boolea
   );
 }
 
+export function findSubmittedUserMessage(
+  tail: readonly StreamItem[],
+  head: readonly StreamItem[],
+  clientMessageId: string,
+): UserMessageItem | undefined {
+  const matches = (item: StreamItem): item is UserMessageItem =>
+    item.kind === "user_message" && item.clientMessageId === clientMessageId;
+  return tail.find(matches) ?? head.find(matches);
+}
+
 /** Shown ahead of the daemon: a sent prompt, or the provider switch that goes with it. */
 export function isAwaitingDaemonRow(item: StreamItem): boolean {
   if (item.kind === "user_message") return isUnreconciledLocalUserMessage(item);
@@ -261,7 +271,7 @@ export function appendSubmittedUserMessage(input: {
     (item) => item.kind === "user_message" && item.clientMessageId === clientMessageId,
   );
   if (alreadyExists) {
-    throw new Error(`Submitted user message already exists: ${clientMessageId}`);
+    return { tail: input.tail, head: input.head };
   }
   const appended: StreamItem[] = input.providerSwitch
     ? [input.providerSwitch, input.message]

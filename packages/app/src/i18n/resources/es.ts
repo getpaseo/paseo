@@ -229,6 +229,20 @@ export const es: TranslationResources = {
     },
   },
   composer: {
+    outbox: {
+      pending: "Guardado en este dispositivo. Esperando al host o al agente.",
+      sending: "Enviando…",
+      needsReview: "Entrega sin confirmar. Comprueba el estado antes de otra acción.",
+      retry: "Reintentar envío",
+      discard: "Descartar mensaje guardado",
+      attachmentMessage: "Mensaje con archivos adjuntos",
+
+      failed: "No entregado. Reintenta este mensaje guardado.",
+      inFlight: "El host sigue procesando el mensaje. Comprobando automáticamente…",
+      checking: "Comprobando la entrega…",
+      check: "Comprobar la entrega",
+    },
+    viewMessage: "Buscar mensaje",
     placeholders: {
       desktop: "Envíe un mensaje al agente, etiquete@fileso use/commandsy/skills",
       mobile: "Mensaje,@files,/commands",
@@ -316,6 +330,10 @@ export const es: TranslationResources = {
     },
     errors: {
       removePluginCommandAttachments: "Quita los archivos adjuntos para ejecutar /{{command}}.",
+      messageLookupFailed:
+        "No se pudo actualizar la conversación. La entrega sigue sin confirmarse. Vuelve a conectarte e intenta buscar el mensaje de nuevo.",
+      messageNotFound:
+        "No se encontró este mensaje en el historial disponible. La entrega sigue sin confirmarse.",
       failedToSend: "No se pudo enviar el mensaje",
       sendConnectionLost:
         "Se perdió la conexión. Vuelve a conectarte para comprobar si se envió tu mensaje.",

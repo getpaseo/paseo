@@ -1,3 +1,4 @@
+import { MessageDeliveryError } from "./outcome.js";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -16,6 +17,37 @@ import { fingerprintRequest, MessageReceipts } from "./index.js";
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+test("status reconciles a host queue entry and completed receipt without dispatch", async () => {
+  const directory = await createTempDir("status-recovery-");
+  const { requests, shutDown } = startDaemon(directory);
+  const request = { prompt: "queued" };
+  const fingerprint = fingerprintRequest(request);
+  let queued: string | undefined;
+  const input = {
+    agentId: "agent",
+    messageId: "status",
+    request,
+    queuedFingerprint: async () => queued,
+  };
+  expect(await requests.getStatus(input)).toEqual({ status: "unknown" });
+  queued = "different";
+  await expect(requests.getStatus(input)).rejects.toThrow("agent_request_key_conflict");
+  queued = fingerprint;
+  expect(await requests.getStatus(input)).toEqual({ status: "accepted", deliveryStatus: "queued" });
+  queued = undefined;
+  expect(await requests.getStatus(input)).toEqual({ status: "unknown" });
+  await requests.complete({ ...input, fingerprint });
+  shutDown();
+  expect(
+    await startDaemon(directory).requests.getStatus({
+      ...input,
+      queuedFingerprint: async () => {
+        throw Error("must not inspect queue");
+      },
+    }),
+  ).toEqual({ status: "accepted" });
 });
 async function fixture() {
   const directory = await createTempDir("agent-requests-");
@@ -221,4 +253,118 @@ test("receipt lookups and pruning use their indexes", async () => {
   expect(planFor(database, queries, "DELETE", "message_receipts")).toContain(
     "idx_message_receipts_prune",
   );
+});
+
+test("a refused start remains retryable after restart and newer evidence takes precedence", async () => {
+  const directory = await createTempDir("refused-start-");
+  const first = startDaemon(directory);
+  const input = {
+    agentId: "agent",
+    messageId: "refused",
+    request: { prompt: "first" },
+    queuedFingerprint: async () => undefined,
+  };
+  await expect(
+    first.requests.send({
+      ...input,
+      send: async () => {
+        throw new MessageDeliveryError({ outcome: "not_submitted", message: "Not ready" });
+      },
+    }),
+  ).rejects.toThrow("Not ready");
+  first.shutDown();
+  const second = startDaemon(directory);
+  expect(await second.requests.getStatus(input)).toMatchObject({
+    status: "rejected",
+    failure: { outcome: "not_submitted" },
+  });
+  await expect(
+    second.requests.getStatus({ ...input, request: { prompt: "different" } }),
+  ).rejects.toThrow("agent_request_key_conflict");
+  await second.requests.send({
+    ...input,
+    send: async (before) => {
+      await before();
+    },
+  });
+  expect(await second.requests.getStatus(input)).toEqual({ status: "accepted" });
+});
+
+test("status rechecks the identity of any receipt stored during a queue lookup", async () => {
+  const { requests } = await fixture();
+  const input = { agentId: "agent", messageId: "concurrent", request: { prompt: "first" } };
+  await expect(
+    requests.getStatus({
+      ...input,
+      queuedFingerprint: async () => {
+        await requests.complete({ ...input, fingerprint: "different" });
+        return undefined;
+      },
+    }),
+  ).rejects.toThrow("agent_request_key_conflict");
+});
+
+test("late provider admission confirms the original request across a restart", async () => {
+  const directory = await createTempDir("late-start-");
+  const first = startDaemon(directory);
+  const input = {
+    agentId: "agent",
+    messageId: "late",
+    request: { prompt: "first" },
+    queuedFingerprint: async () => undefined,
+  };
+  let accepted!: () => void;
+  await expect(
+    first.requests.send({
+      ...input,
+      send: async (before, confirm) => {
+        await before();
+        accepted = confirm;
+        throw new Error("disconnected");
+      },
+    }),
+  ).rejects.toThrow("disconnected");
+  expect(await first.requests.getStatus(input)).toEqual({ status: "unknown" });
+  accepted();
+  first.shutDown();
+  const second = startDaemon(directory);
+  expect(await second.requests.getStatus(input)).toEqual({ status: "accepted" });
+  await second.requests.send({
+    ...input,
+    send: async () => {
+      throw new Error("duplicate");
+    },
+  });
+});
+
+test("a refused attempt cannot acknowledge a later pending retry", async () => {
+  const { requests } = await fixture();
+  const input = {
+    agentId: "agent",
+    messageId: "same-id",
+    request: { prompt: "first" },
+    queuedFingerprint: async () => undefined,
+  };
+  let stale!: () => void;
+  await expect(
+    requests.send({
+      ...input,
+      send: async (before, confirm) => {
+        await before();
+        stale = confirm;
+        throw new MessageDeliveryError({ outcome: "not_submitted", message: "Refused" });
+      },
+    }),
+  ).rejects.toThrow("Refused");
+  await expect(
+    requests.send({
+      ...input,
+      send: async (before) => {
+        await before();
+        throw new Error("disconnected");
+      },
+    }),
+  ).rejects.toThrow("disconnected");
+  stale();
+  expect(await requests.getStatus(input)).toEqual({ status: "unknown" });
 });

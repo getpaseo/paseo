@@ -1,3 +1,4 @@
+import { ComposerMessageSubmissionError } from "@/composer/submission/error";
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { i18n } from "@/i18n/i18next";
 import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
@@ -54,7 +55,7 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
   getDraftRevision: () => number;
-  setSendError: (message: string | null) => void;
+  setSendError: (message: string | null, clientMessageId?: string) => void;
   setIsProcessing: (isProcessing: boolean) => void;
   onSubmitError?: (error: unknown) => void;
   failedToSendMessage?: string;
@@ -114,7 +115,11 @@ export async function submitAgentInput<TAttachment>(
         input.setAttachments(attachments);
       }
       if (!(error instanceof SubmitErrorShownByCaller)) {
-        input.setSendError(describeSendError(error, input.failedToSendMessage));
+        if (error instanceof ComposerMessageSubmissionError) {
+          input.setSendError(describeSendError(error.cause, error.message), error.clientMessageId);
+        } else {
+          input.setSendError(describeSendError(error, input.failedToSendMessage));
+        }
       }
       input.setIsProcessing(false);
       return "failed";

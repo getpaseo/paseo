@@ -1864,6 +1864,11 @@ export const SendAgentMessageRequestSchema = z.object({
   attachments: AgentAttachmentsSchema,
 });
 
+export const GetAgentMessageDeliveryStatusRequestSchema = SendAgentMessageRequestSchema.extend({
+  type: z.literal("agent.message.get_delivery_status.request"),
+  messageId: z.string(),
+});
+
 export const WaitForFinishRequestSchema = z.object({
   type: z.literal("wait_for_finish_request"),
   requestId: z.string(),
@@ -4406,6 +4411,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SetVoiceModeMessageSchema,
   SendAgentMessageRequestSchema,
   AgentProviderSwitchRequestSchema,
+  GetAgentMessageDeliveryStatusRequestSchema,
   WaitForFinishRequestSchema,
   DaemonGetStatusRequestSchema,
   DaemonTailscaleSetRequestSchema,
@@ -5086,6 +5092,7 @@ export const ServerInfoStatusPayloadSchema = z
         nonAgentMessageQueue: z.boolean().optional(),
         // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
         agentMessageQueue: z.boolean().optional(),
+        messageDeliveryStatus: z.boolean().optional(),
         // COMPAT(agentTurnIdentity): accept peers that observed pre-release v0.2.6 through 2027-01-31.
         agentTurnIdentity: z.boolean().optional(),
         // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
@@ -6576,6 +6583,23 @@ export const WorkspaceMarkUnreadResponseSchema = z.object({
   }),
 });
 
+export const MessageDeliveryFailureOutcomeSchema = z.enum(["not_submitted", "rejected", "unknown"]);
+
+export const GetAgentMessageDeliveryStatusResponseSchema = z.object({
+  type: z.literal("agent.message.get_delivery_status.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    messageId: z.string(),
+    status: z.enum(["accepted", "rejected", "in_flight", "unknown"]).nullable(),
+    deliveryStatus: z.literal("queued").optional(),
+    failure: z
+      .object({ outcome: z.enum(["not_submitted", "rejected"]), message: z.string() })
+      .optional(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const AgentMessageDispositionSchema = z.enum(["turn_started", "out_of_band", "steered"]);
 export type AgentMessageDisposition = z.infer<typeof AgentMessageDispositionSchema>;
 
@@ -6595,6 +6619,7 @@ export const SendAgentMessageResponseMessageSchema = z.object({
     /** What happened to the message, and how the sender can change it. */
     guidance: z.string().optional(),
     error: z.string().nullable(),
+    deliveryOutcome: MessageDeliveryFailureOutcomeSchema.optional(),
   }),
 });
 
@@ -9194,6 +9219,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceMarkUnreadResponseSchema,
   SendAgentMessageResponseMessageSchema,
   AgentProviderSwitchResponseMessageSchema,
+  GetAgentMessageDeliveryStatusResponseSchema,
   SetVoiceModeResponseMessageSchema,
   DaemonGetStatusResponseSchema,
   DaemonTailscaleSetResponseSchema,
