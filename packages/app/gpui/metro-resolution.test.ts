@@ -559,7 +559,6 @@ const CASES = [
     web: path.join(APP_DIR, "src/components/ui/combobox-placement-policy.web.ts"),
   },
   {
-  {
     label: "paseo-compression",
     origin: path.join(APP_DIR, "src/runtime/frame-codecs.ts"),
     specifier: "../../modules/paseo-compression",
