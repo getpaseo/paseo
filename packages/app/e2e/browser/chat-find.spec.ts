@@ -459,13 +459,13 @@ test("shows a match below a long prompt's preview and collapses it again when Fi
   try {
     await agent.client.waitForFinish(agent.agentId, 15_000);
     await openAgentRoute(page, agent);
-    const preview = page.getByTestId("user-message-preview-control");
-    await expect(preview).toBeVisible();
+    const collapsed = page.getByRole("button", { name: "Show more", exact: true });
+    await expect(collapsed).toBeVisible();
     await searchChat(page, tail);
     await expectChatFindHighlight(page, tail);
     await expectChatFindHighlightUncovered(page);
     await closeChatFind(page);
-    await expect(preview).toBeVisible();
+    await expect(collapsed).toBeVisible();
   } finally {
     await agent.cleanup();
   }
