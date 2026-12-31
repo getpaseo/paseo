@@ -1,0 +1,12 @@
+{
+  "name": "@paseo/gpui-lucide-icon",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Single-node native GPUI host component for Lucide icons",
+  "main": "src/index.ts",
+  "codegenConfig": {
+    "name": "PaseoLucideIconSpec",
+    "type": "components",
+    "jsSrcsDir": "src"
+  }
+}
