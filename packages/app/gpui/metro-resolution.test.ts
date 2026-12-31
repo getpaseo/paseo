@@ -550,6 +550,14 @@ const CASES = [
     native: path.join(APP_DIR, "modules/paseo-compression/index.ts"),
     web: path.join(APP_DIR, "modules/paseo-compression/index.ts"),
   },
+  {
+    label: "network change listener",
+    origin: path.join(APP_DIR, "src/navigation/host-runtime-bootstrap.ts"),
+    specifier: "../runtime/network-change-listener",
+    gpui: path.join(APP_DIR, "src/runtime/network-change-listener.gpui.ts"),
+    native: path.join(APP_DIR, "src/runtime/network-change-listener.ts"),
+    web: path.join(APP_DIR, "src/runtime/network-change-listener.web.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
