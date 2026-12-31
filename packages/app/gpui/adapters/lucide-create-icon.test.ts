@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
 import React, { createRef, forwardRef } from "react";
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { LucideProvider, useLucideContext } from "lucide-react-native/context";
 import { afterEach, describe, expect, test } from "vitest";
 import { createLucideIconFactory } from "../lucide-icon/src/create-icon";
+import {
+  StyleSheet as GpuiUnistylesStyleSheet,
+  UnistylesProvider,
+  UnistylesRuntime,
+  withUnistyles,
+} from "./unistyles.js";
 
 afterEach(cleanup);
 
@@ -164,45 +170,73 @@ describe("GPUI lucide-create-icon adapter", () => {
     });
   });
 
-  test("works cleanly with withUnistyles wrappers", () => {
+  test("works cleanly with GPUI's real withUnistyles wrapper across theme switches", () => {
+    GpuiUnistylesStyleSheet.configure({
+      themes: {
+        dark: { surface0: "#111315", amber: "#f59e0b" },
+        light: { surface0: "#ffffff", amber: "#d97706" },
+      },
+      settings: { initialTheme: "dark", adaptiveThemes: false },
+    });
+
     const { calls, createIcon } = createHarness();
     const CircleAlert = createIcon({ name: "circle-alert" });
+    const ThemedCircleAlert = withUnistyles(CircleAlert);
 
-    // Simulate GPUI's withUnistyles wrapper calling the icon component with theme-derived props.
-    function FakeWithUnistyles(props: {
-      size?: number;
-      uniProps?: (theme: { surface0: string; amber: string }) => Record<string, unknown>;
-    }) {
-      const theme = { surface0: "#111315", amber: "#f59e0b" };
-      const { uniProps, ...rest } = props;
-      const mapped = uniProps ? uniProps(theme) : {};
-      return React.createElement(CircleAlert, { ...mapped, ...rest });
-    }
-    FakeWithUnistyles.displayName = CircleAlert.displayName;
-
-    expect(FakeWithUnistyles.displayName).toBe("CircleAlert");
+    expect(ThemedCircleAlert.displayName).toBe("CircleAlert");
     render(
-      React.createElement(FakeWithUnistyles, {
-        size: 12,
-        uniProps: (t) => ({ color: t.surface0, fill: t.amber }),
-      }),
+      React.createElement(
+        UnistylesProvider,
+        null,
+        React.createElement(ThemedCircleAlert, {
+          size: 12,
+          uniProps: (t: { surface0: string; amber: string }) => ({
+            color: t.surface0,
+            fill: t.amber,
+          }),
+        }),
+      ),
     );
 
-    expect(calls[0].props).toMatchObject({
+    expect(calls[calls.length - 1].props).toMatchObject({
       iconName: "circle-alert",
       size: 12,
       strokeColor: "#111315",
       fillColor: "#f59e0b",
     });
+
+    act(() => {
+      UnistylesRuntime.setTheme("light");
+    });
+
+    expect(calls[calls.length - 1].props).toMatchObject({
+      iconName: "circle-alert",
+      size: 12,
+      strokeColor: "#ffffff",
+      fillColor: "#d97706",
+    });
   });
 
-  test("normalizes string icon names and defaults unset colors to black", () => {
+  test("preserves canonical kebab-case slugs with digits and normalizes PascalCase names", () => {
     const { calls, createIcon } = createHarness();
+    const Grid3x3FromString = createIcon("grid-3x3");
+    const Grid3x3FromObj = createIcon({ name: "grid-3x3" });
     const CircleAlert = createIcon("CircleAlert");
     expect(CircleAlert.displayName).toBe("CircleAlert");
+    expect(Grid3x3FromString.displayName).toBe("Grid3x3");
 
-    render(React.createElement(CircleAlert, {}));
-    expect(calls[0].props).toMatchObject({
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(Grid3x3FromString, {}),
+        React.createElement(Grid3x3FromObj, {}),
+        React.createElement(CircleAlert, {}),
+      ),
+    );
+    expect(calls[0].props.iconName).toBe("grid-3x3");
+    expect(calls[1].props.iconName).toBe("grid-3x3");
+    expect(calls[2].props).toMatchObject({
       iconName: "circle-alert",
       size: 24,
       strokeColor: "#000000",

@@ -4,8 +4,8 @@
 //! `gpui::Window::paint_svg`, sharing GPUI's `A8Unorm` monochrome glyph atlas
 //! across colors, hover states, and themes.
 
-pub mod icons;
-pub mod svg;
+mod icons;
+mod svg;
 mod view;
 
 #[cfg(test)]

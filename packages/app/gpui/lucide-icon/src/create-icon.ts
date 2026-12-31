@@ -23,6 +23,7 @@ type IconInput = string | { name?: string };
 const DEFAULT_SIZE = 24;
 const DEFAULT_STROKE_WIDTH = 2;
 const DEFAULT_COLOR = "#000000";
+const CANONICAL_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 function toKebabCase(value: string): string {
   return value
@@ -82,7 +83,7 @@ function resolveColorValue(
 
 function resolveIconSlug(iconDataOrName: IconInput): string {
   if (typeof iconDataOrName === "string") {
-    return toKebabCase(iconDataOrName);
+    return CANONICAL_SLUG.test(iconDataOrName) ? iconDataOrName : toKebabCase(iconDataOrName);
   }
   if (iconDataOrName && typeof iconDataOrName.name === "string") {
     return iconDataOrName.name;

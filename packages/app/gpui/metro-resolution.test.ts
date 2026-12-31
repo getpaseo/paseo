@@ -682,13 +682,44 @@ describe("GPUI Metro platform rule", () => {
     }
   });
 
-  function createDesktopResolver() {
+  function createDesktopResolver(options?: { enablePackageExports?: boolean }) {
     const config = require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig;
     const resolver = require(require.resolve("metro-resolver", { paths: [GPUI_DIR] })) as {
       resolve: (...args: unknown[]) => unknown;
     };
+    const readPkg = (pkgJsonPath: string) => {
+      try {
+        return JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+      } catch {
+        return null;
+      }
+    };
     return (origin: string, specifier: string) => {
-      const ctx = createResolutionContext(origin, config.resolver.sourceExts, true, resolver);
+      const baseCtx = createResolutionContext(origin, config.resolver.sourceExts, true, resolver);
+      const ctx = options?.enablePackageExports
+        ? {
+            ...baseCtx,
+            unstable_enablePackageExports: true,
+            getPackage: readPkg,
+            getPackageForModule: (modulePath: string) => {
+              let dir = path.dirname(modulePath);
+              while (true) {
+                const candidate = path.join(dir, "package.json");
+                const packageJson = readPkg(candidate);
+                if (packageJson) {
+                  return {
+                    rootPath: dir,
+                    packageJson,
+                    packageRelativePath: path.relative(dir, modulePath),
+                  };
+                }
+                const parent = path.dirname(dir);
+                if (parent === dir) return null;
+                dir = parent;
+              }
+            },
+          }
+        : baseCtx;
       return config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
     };
   }
@@ -1006,43 +1037,15 @@ describe("GPUI Metro platform rule", () => {
       ),
     ).toBe(expectedAdapter);
 
+    expect(
+      resolve(
+        path.join(APP_DIR, "src/plugins/lucide-catalog/catalog.gpui.ts"),
+        "@paseo/gpui-lucide-icon",
+      ),
+    ).toBe(path.join(GPUI_DIR, "lucide-icon/src/index.ts"));
+
     // LucideProvider in _layout.tsx and useLucideContext in PaseoLucideIconView must share one module.
-    const config = require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig;
-    const resolver = require(require.resolve("metro-resolver", { paths: [GPUI_DIR, APP_DIR] })) as {
-      resolve: (...args: unknown[]) => unknown;
-    };
-    const resolveWithExports = (origin: string, specifier: string) => {
-      const readPkg = (pkgJsonPath: string) => {
-        try {
-          return JSON.parse(readFileSync(pkgJsonPath, "utf8"));
-        } catch {
-          return null;
-        }
-      };
-      const ctx = {
-        ...createResolutionContext(origin, config.resolver.sourceExts, true, resolver),
-        unstable_enablePackageExports: true,
-        getPackage: readPkg,
-        getPackageForModule: (modulePath: string) => {
-          let dir = path.dirname(modulePath);
-          while (true) {
-            const candidate = path.join(dir, "package.json");
-            const packageJson = readPkg(candidate);
-            if (packageJson) {
-              return {
-                rootPath: dir,
-                packageJson,
-                packageRelativePath: path.relative(dir, modulePath),
-              };
-            }
-            const parent = path.dirname(dir);
-            if (parent === dir) return null;
-            dir = parent;
-          }
-        },
-      };
-      return config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
-    };
+    const resolveWithExports = createDesktopResolver({ enablePackageExports: true });
     const layoutContext = resolveWithExports(
       path.join(APP_DIR, "src/app/_layout.tsx"),
       "lucide-react-native/context",

@@ -4,7 +4,7 @@
 import type { LucideIcon } from "lucide-react-native";
 import { LUCIDE_BASE_NAMES } from "./names";
 
-type NativeIconCreator = (slug: string) => LucideIcon;
+type NativeIconCreator = (icon: { name: string }) => LucideIcon;
 
 const BASE_NAMES = new Set(LUCIDE_BASE_NAMES.split(" "));
 
@@ -290,10 +290,10 @@ let createIcon: NativeIconCreator | null = null;
 
 function getNativeIconCreator(): NativeIconCreator {
   if (!createIcon) {
-    const mod = require("@paseo/gpui-lucide-icon") as
-      | NativeIconCreator
-      | { default: NativeIconCreator };
-    createIcon = typeof mod === "function" ? mod : mod.default;
+    const { createGpuiLucideIcon } = require("@paseo/gpui-lucide-icon") as {
+      createGpuiLucideIcon: NativeIconCreator;
+    };
+    createIcon = createGpuiLucideIcon;
   }
   return createIcon;
 }
@@ -316,7 +316,7 @@ export function loadLucideIcon(baseName: string): LucideIcon | null {
   if (!slug) return null;
   let icon = ICON_CACHE.get(slug);
   if (!icon) {
-    icon = getNativeIconCreator()(slug);
+    icon = getNativeIconCreator()({ name: slug });
     ICON_CACHE.set(slug, icon);
   }
   return icon;

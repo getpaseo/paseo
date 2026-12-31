@@ -42,7 +42,6 @@ const adapters = {
   "expo-file-system/legacy": "file-system.js",
   "react-native-keyboard-controller": "keyboard.jsx",
   "@react-native-masked-view/masked-view": "masked-view.jsx",
-  "@paseo/gpui-lucide-icon": "lucide-create-icon.js",
   crypto: "node-crypto.js",
   "node:crypto": "node-crypto.js",
   "expo-sqlite": "sqlite.js",
@@ -67,6 +66,9 @@ config.resolver.resolveRequest = (context, name, platform) => {
     name = path.resolve(projectRoot, "adapters/expo-install.js");
   if (name === "./ExpoLinking" && context.originModulePath.includes("expo-linking"))
     name = path.resolve(projectRoot, "adapters/expo-linking.js");
+  if (name === "@paseo/gpui-lucide-icon") {
+    name = path.resolve(projectRoot, "lucide-icon/src/index.ts");
+  }
   if (isLucideCreateIconRequest(context.originModulePath, name)) {
     name = path.resolve(projectRoot, "adapters/lucide-create-icon.js");
   }

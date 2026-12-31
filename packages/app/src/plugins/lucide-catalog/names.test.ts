@@ -74,9 +74,11 @@ describe("Lucide icon names", () => {
     const module = { exports };
     const fakeRequire = (id: string) => {
       if (id === "@paseo/gpui-lucide-icon") {
-        return (slug: string) => {
-          createdSlugs.push(slug);
-          return () => slug;
+        return {
+          createGpuiLucideIcon: (data: { name: string }) => {
+            createdSlugs.push(data.name);
+            return () => data.name;
+          },
         };
       }
       if (id === "./names") {
@@ -99,7 +101,75 @@ describe("Lucide icon names", () => {
     expect(alertCircle?.()).toBe("circle-alert");
     expect(circleAlert).toBe(alertCircle);
     expect(load("Loader2")?.()).toBe("loader-circle");
-    expect(createdSlugs).toEqual(["settings", "circle-alert", "loader-circle"]);
+    expect(load("Grid")?.()).toBe("grid-3x3");
+    expect(load("Grid2x2")?.()).toBe("grid-2x2");
+    expect(createdSlugs).toEqual([
+      "settings",
+      "circle-alert",
+      "loader-circle",
+      "grid-3x3",
+      "grid-2x2",
+    ]);
+  });
+
+  it("resolves every Lucide base name through catalog.gpui.ts and the real factory to a valid icon in lucide-icons.zlib", async () => {
+    const React = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { useLucideContext } = await import("lucide-react-native/context");
+    const { createLucideIconFactory } = await import("../../../gpui/lucide-icon/src/create-icon");
+
+    const tableNames = new Set(
+      inflateSync(readFileSync(RUST_ICON_TABLE_PATH))
+        .toString("utf8")
+        .trimEnd()
+        .split("\n")
+        .map((line) => line.split("\t")[0]),
+    );
+
+    const renderedIconNames: string[] = [];
+    const NativeIconView = (props: { iconName: string }) => {
+      renderedIconNames.push(props.iconName);
+      return null;
+    };
+    const createGpuiLucideIcon = createLucideIconFactory({
+      NativeIconView: NativeIconView as never,
+      useLucideContext,
+      flattenStyle: () => undefined,
+    });
+
+    const source = readFileSync(GPUI_CATALOG_PATH, "utf8");
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+      },
+    });
+    const exports: Record<string, unknown> = {};
+    const module = { exports };
+    const fakeRequire = (id: string) => {
+      if (id === "@paseo/gpui-lucide-icon") return { createGpuiLucideIcon };
+      if (id === "./names") return { LUCIDE_BASE_NAMES };
+      return require(id);
+    };
+    new Function("exports", "require", "module", outputText)(exports, fakeRequire, module);
+    const load = exports.loadLucideIcon as (name: string) => React.ComponentType | null;
+
+    const allBaseNames = LUCIDE_BASE_NAMES.split(" ");
+    const misses: Array<[string, string | null]> = [];
+    for (const baseName of allBaseNames) {
+      const IconComponent = load(baseName);
+      if (!IconComponent) {
+        misses.push([baseName, null]);
+        continue;
+      }
+      renderedIconNames.length = 0;
+      renderToStaticMarkup(React.createElement(IconComponent));
+      const finalSlug = renderedIconNames[0] ?? null;
+      if (!finalSlug || !tableNames.has(finalSlug)) {
+        misses.push([baseName, finalSlug]);
+      }
+    }
+    expect(misses).toEqual([]);
   });
 
   it("keep the compressed GPUI Rust Lucide icon table in sync with lucide-react-native", () => {

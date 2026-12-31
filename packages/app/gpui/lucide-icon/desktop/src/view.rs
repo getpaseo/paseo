@@ -76,15 +76,41 @@ impl IntoElement for LucideIconElement {
     }
 }
 
-fn paint_pass(pass: &PaintPass, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
-    let _ = window.paint_svg(
+fn paint_pass(
+    pass: &PaintPass,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &App,
+) -> gpui::Result<()> {
+    window.paint_svg(
         bounds,
         pass.svg.path.clone(),
         Some(&pass.svg.bytes),
         TransformationMatrix::unit(),
         pass.color,
         cx,
-    );
+    )
+}
+
+pub(crate) fn paint_plan(
+    plan: &RenderPlan,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &App,
+) -> gpui::Result<usize> {
+    if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
+        return Ok(0);
+    }
+    let mut painted = 0;
+    if let Some(pass1) = &plan.pass1 {
+        paint_pass(pass1, bounds, window, cx)?;
+        painted += 1;
+    }
+    if let Some(pass2) = &plan.pass2 {
+        paint_pass(pass2, bounds, window, cx)?;
+        painted += 1;
+    }
+    Ok(painted)
 }
 
 impl Element for LucideIconElement {
@@ -133,14 +159,6 @@ impl Element for LucideIconElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
-            return;
-        }
-        if let Some(pass1) = &self.plan.pass1 {
-            paint_pass(pass1, bounds, window, cx);
-        }
-        if let Some(pass2) = &self.plan.pass2 {
-            paint_pass(pass2, bounds, window, cx);
-        }
+        let _ = paint_plan(&self.plan, bounds, window, cx);
     }
 }

@@ -1,13 +1,18 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, px};
+use gpui::{
+    AvailableSpace, Bounds, Context, IntoElement, ParentElement as _, Render, RenderImage, Styled as _,
+    TestAppContext, Window, canvas, div, point, px, size,
+};
 
 use crate::icons::{icon_count, lookup_icon_body};
 use crate::svg::{
     PassKind, argb_to_hsla, build_svg_document, cache_key, format_stroke_width,
     quantize_stroke_width, resolve_render_plan,
 };
-use crate::view::LucideIconElement;
+use crate::view::{LucideIconElement, paint_plan};
 
 const WHITE: u32 = 0xffff_ffff;
 const SURFACE0: u32 = 0xff11_1315;
@@ -173,13 +178,118 @@ impl Render for TestIconHost {
     }
 }
 
-#[gpui::test]
-fn paints_single_and_dual_pass_lucide_icons_in_gpui_window(cx: &mut TestAppContext) {
-    let dual_plan = resolve_render_plan("circle-alert", Some(SURFACE0), Some(AMBER), 1.5);
-    let (_, visual_cx) = cx.add_window_view(|_, _| TestIconHost { plan: dual_plan });
-    visual_cx.run_until_parked();
+fn opaque_pixel_count(image: &RenderImage) -> usize {
+    image
+        .as_bytes(0)
+        .expect("rendered frame 0 exists")
+        .chunks_exact(4)
+        .filter(|px| px[3] > 0)
+        .count()
+}
 
+fn pixel_alpha_at(image: &RenderImage, viewbox_x: f32, viewbox_y: f32) -> u8 {
+    let size = image.size(0);
+    let w = size.width.0 as u32;
+    let h = size.height.0 as u32;
+    let x = ((viewbox_x / 24.0) * w as f32).round().clamp(0.0, (w - 1) as f32) as usize;
+    let y = ((viewbox_y / 24.0) * h as f32).round().clamp(0.0, (h - 1) as f32) as usize;
+    let bytes = image.as_bytes(0).expect("rendered frame 0 exists");
+    bytes[(y * w as usize + x) * 4 + 3]
+}
+
+#[gpui::test]
+fn paints_single_and_dual_pass_lucide_icons_with_verified_raster_output(cx: &mut TestAppContext) {
+    let dual_plan = resolve_render_plan("circle-alert", Some(SURFACE0), Some(AMBER), 1.5);
     let palette_plan = resolve_render_plan("palette", Some(WHITE), None, 1.5);
-    let (_, visual_cx2) = cx.add_window_view(|_, _| TestIconHost { plan: palette_plan });
-    visual_cx2.run_until_parked();
+    let dual_palette_plan = resolve_render_plan("palette", Some(SURFACE0), Some(AMBER), 1.5);
+    let square_plan = resolve_render_plan("square", Some(WHITE), Some(WHITE), 2.5);
+    let empty_plan = resolve_render_plan("does-not-exist", Some(WHITE), None, 1.5);
+
+    // 1. Verify actual SVG mask rasterization through GPUI's SvgRenderer (same usvg/resvg engine
+    //    used by Window::paint_svg).
+    cx.read(|app| {
+        let renderer = app.svg_renderer();
+
+        let fill_img = renderer
+            .render_single_frame(&dual_plan.pass1.as_ref().unwrap().svg.bytes, 2.0)
+            .expect("circle-alert fill pass rasterizes");
+        let stroke_img = renderer
+            .render_single_frame(&dual_plan.pass2.as_ref().unwrap().svg.bytes, 2.0)
+            .expect("circle-alert stroke pass rasterizes");
+        assert!(
+            opaque_pixel_count(&fill_img) > opaque_pixel_count(&stroke_img),
+            "solid circle fill mask should cover more pixels than hollow stroke mask"
+        );
+        assert!(
+            opaque_pixel_count(&stroke_img) > 50,
+            "circle-alert stroke mask should paint visible ring and exclamation pixels"
+        );
+        // Interior off-center inside circle is solid in fill pass, transparent in stroke pass.
+        assert_eq!(pixel_alpha_at(&fill_img, 8.0, 12.0), 255);
+        assert_eq!(pixel_alpha_at(&stroke_img, 8.0, 12.0), 0);
+        // Exterior corner is transparent in both passes.
+        assert_eq!(pixel_alpha_at(&fill_img, 0.5, 0.5), 0);
+        assert_eq!(pixel_alpha_at(&stroke_img, 0.5, 0.5), 0);
+
+        // Palette internal `fill="currentColor"` dot at (13.5, 6.5) is opaque in stroke pass
+        // and suppressed from dual-color fill pass.
+        let palette_outline = renderer
+            .render_single_frame(&palette_plan.pass1.as_ref().unwrap().svg.bytes, 2.0)
+            .expect("palette outline rasterizes");
+        let palette_dual_fill = renderer
+            .render_single_frame(&dual_palette_plan.pass1.as_ref().unwrap().svg.bytes, 2.0)
+            .expect("palette dual-color fill rasterizes");
+        assert_eq!(pixel_alpha_at(&palette_outline, 13.5, 6.5), 255);
+        assert!(opaque_pixel_count(&palette_dual_fill) > opaque_pixel_count(&palette_outline));
+
+        let square_img = renderer
+            .render_single_frame(&square_plan.pass1.as_ref().unwrap().svg.bytes, 2.0)
+            .expect("monochrome filled square rasterizes");
+        assert_eq!(pixel_alpha_at(&square_img, 12.0, 12.0), 255);
+    });
+
+    // 2. Verify LucideIconElement layout and real Window::paint_svg pass execution with zero errors.
+    let (_, visual_cx) = cx.add_window_view(|_, _| TestIconHost {
+        plan: dual_plan.clone(),
+    });
+    let painted_counts: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+    let counts_ref = painted_counts.clone();
+    let dual_for_paint = dual_plan.clone();
+    let palette_for_paint = palette_plan.clone();
+    let empty_for_paint = empty_plan.clone();
+
+    visual_cx.draw(
+        point(px(0.0), px(0.0)),
+        size(AvailableSpace::Definite(px(16.0)), AvailableSpace::Definite(px(16.0))),
+        move |_window, _cx| {
+            let counts = counts_ref.clone();
+            let dual = dual_for_paint.clone();
+            let palette = palette_for_paint.clone();
+            let empty = empty_for_paint.clone();
+            canvas(
+                move |_bounds, _window, _cx| (),
+                move |bounds, (), window, cx| {
+                    assert_eq!(bounds.size.width, px(16.0));
+                    assert_eq!(bounds.size.height, px(16.0));
+                    counts.borrow_mut().push(
+                        paint_plan(&dual, bounds, window, cx).expect("dual-color paint_svg succeeds"),
+                    );
+                    counts.borrow_mut().push(
+                        paint_plan(&palette, bounds, window, cx).expect("outline paint_svg succeeds"),
+                    );
+                    counts.borrow_mut().push(
+                        paint_plan(&empty, bounds, window, cx).expect("empty plan succeeds"),
+                    );
+                    counts.borrow_mut().push(
+                        paint_plan(&dual, Bounds::new(bounds.origin, size(px(0.0), px(0.0))), window, cx)
+                            .expect("zero-size bounds no-op succeeds"),
+                    );
+                },
+            )
+            .w(px(16.0))
+            .h(px(16.0))
+        },
+    );
+
+    assert_eq!(*painted_counts.borrow(), vec![2, 1, 0, 0]);
 }
