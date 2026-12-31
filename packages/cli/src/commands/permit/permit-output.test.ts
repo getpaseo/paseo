@@ -57,6 +57,7 @@ describe("permit allow and deny output", () => {
       schema: permitResponseSchema,
     };
 
+    expect(render(result, { format: "table" })).toContain(writeRequest.id);
     const answered = JSON.parse(render(result, { format: "json" })) as Array<{
       requestId: string;
     }>;
