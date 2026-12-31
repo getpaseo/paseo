@@ -25,6 +25,7 @@ import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
 import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
 import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
+import { ChatFindSelectionProvider } from "@/agent-stream/chat-find";
 import { StreamTopOverlayProvider } from "./top-overlay";
 import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
 
@@ -219,6 +220,7 @@ describe("NativeStreamViewport", () => {
     onRenderRow?: (item: StreamItem) => void;
     viewportRef?: RefObject<StreamViewportHandle | null>;
     topOverlayInset?: number;
+    findSelectedMessageId?: string | null;
   }) {
     const viewportRef = options.viewportRef ?? createRef<StreamViewportHandle | null>();
     const rowStyle = options.rowStyle ?? ROW_STYLE;
@@ -228,17 +230,19 @@ describe("NativeStreamViewport", () => {
           <Profiler id="timeline" onRender={countCommit}>
             <View style={FILL}>
               <StreamTopOverlayProvider value={options.topOverlayInset ?? 0}>
-                {renderNativeViewport({
-                  strategy: options.strategy,
-                  viewportRef,
-                  agentId: options.agentId,
-                  rows: options.rows,
-                  rowStyle,
-                  onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
-                  onNearBottomChange: options.onNearBottomChange,
-                  onReadingPositionChange: options.onReadingPositionChange,
-                  onRenderRow: options.onRenderRow,
-                })}
+                <ChatFindSelectionProvider value={options.findSelectedMessageId ?? null}>
+                  {renderNativeViewport({
+                    strategy: options.strategy,
+                    viewportRef,
+                    agentId: options.agentId,
+                    rows: options.rows,
+                    rowStyle,
+                    onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
+                    onNearBottomChange: options.onNearBottomChange,
+                    onReadingPositionChange: options.onReadingPositionChange,
+                    onRenderRow: options.onRenderRow,
+                  })}
+                </ChatFindSelectionProvider>
               </StreamTopOverlayProvider>
             </View>
           </Profiler>
@@ -414,9 +418,11 @@ describe("NativeStreamViewport", () => {
     const readingRowIds: (string | null)[] = [];
     let isNearBottom = true;
     let rows = makeRows(ROW_COUNT);
+    let findSelectedMessageId: string | null = null;
     const render = (nextRows: StreamItem[] = rows) => {
       rows = nextRows;
       return renderMountedHistory({
+        findSelectedMessageId,
         strategy,
         viewportRef,
         agentId: options.agentId,
@@ -437,8 +443,13 @@ describe("NativeStreamViewport", () => {
       if (!viewportRef.current) throw new Error("Expected a viewport handle");
       return viewportRef.current;
     };
+    const selectInFind = (messageId: string | null) => {
+      findSelectedMessageId = messageId;
+      return render();
+    };
     return {
       render,
+      selectInFind,
       scroller,
       handle,
       isNearBottom: () => isNearBottom,
@@ -559,11 +570,11 @@ describe("NativeStreamViewport", () => {
     }
   });
 
-  it("keeps a message mounted while it is off screen until released", async () => {
+  it("keeps the message selected by find mounted while it is off screen", async () => {
     const timeline = await renderTimeline({ agentId: "agent-keep-mounted" });
     expect(findRow("msg-2")).toBeNull();
 
-    await act(async () => timeline.handle().keepMounted?.("msg-2"));
+    await timeline.selectInFind("msg-2");
     await expect.poll(() => findRow("msg-2")).not.toBeNull();
 
     // Opening the sidebar makes the list drop the rows it holds off screen.
@@ -573,7 +584,7 @@ describe("NativeStreamViewport", () => {
 
     await closeMobileSidebar();
     await waitForCommitsToStop();
-    await act(async () => timeline.handle().keepMounted?.(null));
+    await timeline.selectInFind(null);
     await openMobileSidebar();
     await expect.poll(() => findRow("msg-2")).toBeNull();
   });

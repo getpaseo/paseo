@@ -139,28 +139,11 @@ export function createNativeMessageJump(input: {
     void list.scrollToIndex({ index, animated: false, viewPosition: 0, viewOffset: margin.start });
   }
 
-  let activeMessageId = "";
   const settle = createPromptJumpSettleController({
     viewport: {
-      // The controller compares a target top with the container's. Here the container is at 0 and
-      // the target sits at the landing inset plus whatever is left to scroll.
-      findTargetTop(messageId) {
-        const distance = distanceToTarget(messageId);
-        return distance === null ? null : PROMPT_JUMP_TOP_INSET_PX + distance;
-      },
-      getContainerTop: () => 0,
-      getScrollMetrics() {
-        const state = input.getList()?.getState();
-        return {
-          clientHeight: state?.scrollLength ?? 0,
-          scrollHeight: state?.contentLength ?? 0,
-          scrollTop: state?.scroll ?? 0,
-        };
-      },
-      // The list owns the offset, so the target is handed to it rather than a pixel position.
-      setScrollTop: () => aim(activeMessageId),
-      // A drag is reported to the list's owner, which cancels the jump.
-      subscribeToUserIntent: () => () => undefined,
+      measureDistance: distanceToTarget,
+      // The list owns the offset, so it is handed the target rather than a distance.
+      scrollTowardTarget: aim,
     },
     requestFrame: input.requestFrame,
     cancelFrame: input.cancelFrame,
@@ -182,7 +165,6 @@ export function createNativeMessageJump(input: {
       if (signal?.aborted) return false;
       if (!input.getRows().some((row) => getStreamItemMessageId(row) === messageId)) return false;
       options = nextOptions;
-      activeMessageId = messageId;
       if (signal) {
         signal.addEventListener("abort", cancel, { once: true });
         removeAbortListener = () => signal.removeEventListener("abort", cancel);

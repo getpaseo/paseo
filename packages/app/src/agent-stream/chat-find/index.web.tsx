@@ -1,13 +1,4 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { View, Text, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -21,10 +12,10 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelinePromptJump } from "@/timeline/timeline-sync-plan";
 import { StreamTopOverlayProvider, useStreamTopOverlayInset } from "@/agent-stream/top-overlay";
 import { ChatFindModel, type ChatFindFailure } from "./model";
+import { ChatFindSelectionProvider, useChatFindSelectedMessageId } from "./selection";
 import { createFindViewport } from "./viewport.web";
 import type { ChatFindProps, ChatFindExpansionProps } from "./types";
 
-const SelectedMessage = createContext<string | null>(null);
 const FAILURE_TEXT: Record<ChatFindFailure, string> = {
   connection: "paneFind.connectionFailure",
   historyChanged: "paneFind.historyChangedFailure",
@@ -39,14 +30,7 @@ const ROOT_STYLE = {
 } as const;
 let nextHighlightId = 0;
 
-/**
- * The message chat find has landed on, for surfaces that must keep it addressable:
- * the row that lifts its render cap, and the web virtualizer that has to mount every
- * block row of it so the whole message can be counted and highlighted.
- */
-export function useChatFindSelectedMessageId(): string | null {
-  return useContext(SelectedMessage);
-}
+export { ChatFindSelectionProvider, useChatFindSelectedMessageId };
 
 export function ChatFindExpansion({ messageId, children }: ChatFindExpansionProps) {
   return children(useChatFindSelectedMessageId() === messageId);
@@ -140,7 +124,9 @@ export function ChatFind({
     <div ref={root} tabIndex={-1} style={ROOT_STYLE}>
       <style>{`::highlight(${highlightName}) { background-color: ${styles.highlight.backgroundColor}; color: ${styles.highlight.color}; }`}</style>
       <StreamTopOverlayProvider value={topInset}>
-        <SelectedMessage.Provider value={state.selectedItemId}>{children}</SelectedMessage.Provider>
+        <ChatFindSelectionProvider value={state.selectedItemId}>
+          {children}
+        </ChatFindSelectionProvider>
       </StreamTopOverlayProvider>
       {state.open && (
         <View style={styles.overlay} onLayout={measureBar}>

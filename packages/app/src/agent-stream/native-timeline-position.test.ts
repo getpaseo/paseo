@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createFakeFrames } from "@/test-utils/fake-frames";
 import type { StreamItem } from "@/types/stream";
 import {
   createNativeMessageJump,
@@ -29,8 +30,7 @@ function createTimeline(initialRows: StreamItem[], geometry: Partial<NativeTimel
   let data = initialRows;
   let scroll = 0;
   let cancelledScrolls = 0;
-  const frames = new Map<number, () => void>();
-  let nextFrameId = 1;
+  const frames = createFakeFrames();
   const contentLength = () =>
     insets.headerHeight + insets.topOverlayInset + insets.bottomOverlayInset + data.length * ROW;
   const maxScroll = () => Math.max(0, contentLength() - VIEWPORT);
@@ -67,13 +67,8 @@ function createTimeline(initialRows: StreamItem[], geometry: Partial<NativeTimel
     getList: () => list,
     getRows: () => data,
     getGeometry: () => insets,
-    requestFrame: (callback) => {
-      const id = nextFrameId;
-      nextFrameId += 1;
-      frames.set(id, callback);
-      return id;
-    },
-    cancelFrame: (id) => frames.delete(id),
+    requestFrame: frames.requestFrame,
+    cancelFrame: frames.cancelFrame,
   });
   return {
     jump,
@@ -88,23 +83,9 @@ function createTimeline(initialRows: StreamItem[], geometry: Partial<NativeTimel
       data = [...older, ...data];
     },
     cancelledScrolls: () => cancelledScrolls,
-    isSettling: () => frames.size > 0,
-    runFrame: () => {
-      const [id, callback] = frames.entries().next().value ?? [];
-      if (id === undefined || !callback) throw new Error("No settle frame pending");
-      frames.delete(id);
-      callback();
-    },
-    runToRest: () => {
-      let count = 0;
-      while (frames.size > 0) {
-        const [id, callback] = frames.entries().next().value!;
-        frames.delete(id);
-        callback();
-        count += 1;
-      }
-      return count;
-    },
+    isSettling: () => frames.pendingCount() > 0,
+    runFrame: frames.runNextFrame,
+    runToRest: frames.runToRest,
   };
 }
 

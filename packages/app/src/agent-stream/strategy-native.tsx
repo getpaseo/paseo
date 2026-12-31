@@ -26,6 +26,7 @@ import {
   useSyncLayout,
 } from "@legendapp/list/react-native";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { useChatFindSelectedMessageId } from "@/agent-stream/chat-find";
 import { useNativeSplashHold } from "@/native-splash";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import { useStableEvent } from "@/hooks/use-stable-event";
@@ -659,12 +660,14 @@ function NativeStreamViewport(
     cancelDisclosureHold();
     bottomAnchorController.detachByUser();
   });
-  const [keptMessageId, setKeptMessageId] = useState<string | null>(null);
+  // Every row of the message chat find landed on stays mounted, so it can be counted and
+  // highlighted wherever the list is scrolled.
+  const chatFindMessageId = useChatFindSelectedMessageId();
   const alwaysRender = useMemo(() => {
-    if (keptMessageId === null) return undefined;
-    const kept = rows.filter((row) => getStreamItemMessageId(row) === keptMessageId);
-    return { keys: kept.map((row) => row.id) };
-  }, [keptMessageId, rows]);
+    if (chatFindMessageId === null) return undefined;
+    const selected = rows.filter((row) => getStreamItemMessageId(row) === chatFindMessageId);
+    return { keys: selected.map((row) => row.id) };
+  }, [chatFindMessageId, rows]);
 
   useEffect(() => {
     const handle: StreamViewportHandle = {
@@ -680,7 +683,6 @@ function NativeStreamViewport(
       },
       holdRow,
       scrollToMessage,
-      keepMounted: setKeptMessageId,
     };
     viewportRef.current = handle;
     return () => {

@@ -65,26 +65,27 @@ export function useScrollToMessage({
     () =>
       createPromptJumpSettleController({
         viewport: {
-          findTargetTop(messageId) {
+          measureDistance(messageId) {
             const container = scrollContainerRef.current;
             if (!container || optionsRef.current.signal?.aborted) return null;
             const top = findJumpTop(container, messageId, optionsRef.current);
-            return top === null ? null : top - topOverlayInsetRef.current;
+            if (top === null) return null;
+            return (
+              top -
+              container.getBoundingClientRect().top -
+              topOverlayInsetRef.current -
+              PROMPT_JUMP_TOP_INSET_PX
+            );
           },
-          getContainerTop() {
-            return scrollContainerRef.current?.getBoundingClientRect().top ?? 0;
-          },
-          getScrollMetrics() {
+          scrollTowardTarget(_messageId, distance) {
             const container = scrollContainerRef.current;
-            return {
-              clientHeight: container?.clientHeight ?? 0,
-              scrollHeight: container?.scrollHeight ?? 0,
-              scrollTop: container?.scrollTop ?? 0,
-            };
+            if (container) container.scrollTop += distance;
           },
-          setScrollTop(scrollTop) {
+          isAtScrollEnd() {
             const container = scrollContainerRef.current;
-            if (container) container.scrollTop = scrollTop;
+            if (!container) return false;
+            const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+            return container.scrollTop >= maxScrollTop - 1;
           },
           subscribeToUserIntent(listener) {
             const container = scrollContainerRef.current;

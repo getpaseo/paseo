@@ -71,11 +71,6 @@ export interface StreamViewportHandle {
    */
   holdRow: (rowId: string, apply: () => void, triggerEdge: DisclosureTriggerEdge) => void;
   scrollToMessage: (messageId: string, options?: ScrollToMessageOptions) => void;
-  /**
-   * Keep a message's rows mounted while the reader scrolls away from them, until called with null.
-   * The web viewport does this from chat find's selection instead.
-   */
-  keepMounted?: (messageId: string | null) => void;
 }
 
 export interface StreamSegmentRenderers {
