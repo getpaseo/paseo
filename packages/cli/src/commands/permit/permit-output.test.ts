@@ -40,6 +40,9 @@ describe("permit ls output", () => {
   it("emits full request ids that permit allow accepts", () => {
     const result = listPendingPermissions([agent]);
 
+    const table = render(result, { format: "table" });
+    expect(table).toContain(writeRequest.id);
+    expect(table).toContain(editRequest.id);
     const listed = JSON.parse(render(result, { format: "json" })) as Array<{ id: string }>;
     expect(listed.map((item) => item.id)).toEqual([writeRequest.id, editRequest.id]);
     expect(render(result, { quiet: true }).split("\n")).toEqual([writeRequest.id, editRequest.id]);

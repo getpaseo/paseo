@@ -1,5 +1,5 @@
+import { resolvePermission } from "./resolve-permission.js";
 import type { Command } from "commander";
-import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import { connectToDaemon } from "../../utils/client.js";
 import type { CommandOptions, ListResult, CommandError } from "../../output/index.js";
 import {
@@ -62,26 +62,9 @@ export function createDenyCommand(connect: PermitClientConnector = connectToDaem
         throw error;
       }
 
-      // Determine which permissions to deny
-      let permissionsToDeny: AgentPermissionRequest[];
-      if (options.all) {
-        permissionsToDeny = pendingPermissions;
-      } else {
-        // Find permission by ID prefix
-        const permission = pendingPermissions.find(
-          (p) => p.id === reqId || p.id.startsWith(reqId!),
-        );
-        if (!permission) {
-          await client.close();
-          const error: CommandError = {
-            code: "PERMISSION_NOT_FOUND",
-            message: `Permission request not found: ${reqId}`,
-            details: `Available requests: ${pendingPermissions.map((p) => p.id.slice(0, 8)).join(", ")}`,
-          };
-          throw error;
-        }
-        permissionsToDeny = [permission];
-      }
+      const permissionsToDeny = options.all
+        ? pendingPermissions
+        : [resolvePermission(pendingPermissions, reqId!)];
 
       // Deny permissions
       const results: PermissionResponseItem[] = await Promise.all(

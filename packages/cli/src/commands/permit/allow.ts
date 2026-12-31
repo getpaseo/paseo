@@ -1,3 +1,4 @@
+import { resolvePermission } from "./resolve-permission.js";
 import type { Command } from "commander";
 import type {
   AgentPermissionRequest,
@@ -19,7 +20,7 @@ export interface PermissionResponseItem {
 export const permitResponseSchema: OutputSchema<PermissionResponseItem> = {
   idField: "requestId",
   columns: [
-    { header: "REQUEST ID", field: (item) => item.requestId.slice(0, 8), width: 12 },
+    { header: "REQUEST ID", field: "requestId", width: 12 },
     { header: "AGENT", field: "agentShortId", width: 10 },
     { header: "TOOL", field: "name", width: 20 },
     {
@@ -125,26 +126,8 @@ export function createAllowCommand(connect: PermitClientConnector = connectToDae
         throw error;
       }
 
-      // Determine which permissions to allow
-      let permissionsToAllow: AgentPermissionRequest[];
-      if (!reqId || options.all) {
-        // Default: allow all pending permissions if no req_id specified
-        // --all flag is kept as an explicit alias for clarity
-        permissionsToAllow = pendingPermissions;
-      } else {
-        // Find permission by ID prefix
-        const permission = pendingPermissions.find((p) => p.id === reqId || p.id.startsWith(reqId));
-        if (!permission) {
-          await client.close();
-          const error: CommandError = {
-            code: "PERMISSION_NOT_FOUND",
-            message: `Permission request not found: ${reqId}`,
-            details: `Available requests: ${pendingPermissions.map((p) => p.id.slice(0, 8)).join(", ")}`,
-          };
-          throw error;
-        }
-        permissionsToAllow = [permission];
-      }
+      const permissionsToAllow =
+        !reqId || options.all ? pendingPermissions : [resolvePermission(pendingPermissions, reqId)];
 
       // Allow permissions
       const results: PermissionResponseItem[] = await Promise.all(

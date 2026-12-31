@@ -95,6 +95,33 @@ const actions = [
 ];
 for (const action of actions) {
   describe(`permit ${action.name}`, () => {
+    it("rejects a shared request prefix without answering either request", async () => {
+      const client = new PermissionClient();
+      const command = action.create(async () => client)(
+        agentId,
+        "permissi",
+        options,
+        new Command(),
+      );
+      const failure = expect(command).rejects.toMatchObject({ code: "AMBIGUOUS_PERMISSION" });
+      await waitForCommandContinuations();
+      expect(client.responses.size).toBe(0);
+      await failure;
+    });
+
+    it.each([
+      ["permission-w", requests[0].id],
+      ["permission-edit", requests[1].id],
+    ])("answers only the requested row for %s", async (id, target) => {
+      const client = new PermissionClient();
+      client.pending.unshift({ ...requests[1], id: "permission-edit-more" });
+      const command = action.create(async () => client)(agentId, id, options, new Command());
+      await client.waitForResponses(1);
+      expect([...client.responses.keys()]).toEqual([target]);
+      client.confirm(target);
+      await command;
+    });
+
     it("returns success and closes only after confirmation", async () => {
       const client = new PermissionClient();
       let completed = false;
