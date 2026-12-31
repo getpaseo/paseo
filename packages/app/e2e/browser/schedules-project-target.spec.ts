@@ -232,9 +232,8 @@ test.describe("Schedules project target", () => {
         kind: "worktree",
         cwd: subject.repoPath,
         projectId: subject.projectId,
-        action: "branch-off",
         baseBranch: "main",
-        refName: "schedule-reports",
+        worktreeSlug: "schedule-reports",
       },
       title: "Reports worktree",
     });
@@ -267,10 +266,7 @@ test.describe("Schedules project target", () => {
     await page.getByLabel("Schedule name").fill(name);
     await page.getByLabel("Prompt").fill("Summarize the project status.");
     await expect(submit).toBeEnabled();
-    await testInfo.attach("create-in-existing-workspace", {
-      body: await page.screenshot(),
-      contentType: "image/png",
-    });
+    await page.screenshot({ path: testInfo.outputPath("create-in-existing-workspace.png") });
     await submit.click();
     await expect(form).toHaveCount(0);
     expect(await config()).toMatchObject({
@@ -291,10 +287,7 @@ test.describe("Schedules project target", () => {
     await row.click();
     await chooseWorkspace(subject.workspaceId);
     await expect(workspace).toContainText("Reports home");
-    await testInfo.attach("rebind-existing-workspace", {
-      body: await page.screenshot(),
-      contentType: "image/png",
-    });
+    await page.screenshot({ path: testInfo.outputPath("rebind-existing-workspace.png") });
     await submit.click();
     await expect(form).toHaveCount(0);
     expect(await config()).toMatchObject({
@@ -307,10 +300,7 @@ test.describe("Schedules project target", () => {
     await expect(workspace).toContainText("New workspace each run");
     await expect(archive).toBeChecked();
     await expect(page.getByTestId("schedule-isolation-trigger")).toBeVisible();
-    await testInfo.attach("clear-existing-workspace", {
-      body: await page.screenshot(),
-      contentType: "image/png",
-    });
+    await page.screenshot({ path: testInfo.outputPath("clear-existing-workspace.png") });
     await submit.click();
     await expect(form).toHaveCount(0);
     const cleared = await config();
