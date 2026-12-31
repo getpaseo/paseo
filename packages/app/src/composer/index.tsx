@@ -157,7 +157,7 @@ import { resolveAgentControlsMode } from "@/composer/agent-controls/mode";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { useIsInputLive } from "./input/use-input-live";
 import type { MessageInputKeyboardActionKind } from "./input/state";
-import { resolveActiveSendBehavior } from "./input/state";
+import { blocksQueuedMessages, resolveActiveSendBehavior } from "./input/state";
 import type { ActionDeclined, ActionInvocation } from "@/actions";
 import { submitAgentInput } from "@/composer/submit";
 import { ComposerRecall } from "@/composer/recall";
@@ -1670,13 +1670,14 @@ function ComposerContentImpl({
     (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isCancelling,
   );
   const isAgentRunning = hasActiveTurn;
-  // Queueing behind a permission prompt would strand the message: the turn is
-  // parked until the request is answered.
-  const hasPendingPermission = useSessionStore((state) => {
+  // Queueing behind an approval would strand the message: the turn is parked until the
+  // request is answered, and the message is often that answer. A question is not one of
+  // these: sending past it would dismiss the question the person still has to answer.
+  const hasBlockingPermission = useSessionStore((state) => {
     const pendingPermissions = state.sessions[serverId]?.pendingPermissions;
     if (!pendingPermissions) return false;
     for (const permission of pendingPermissions.values()) {
-      if (permission.agentId === agentId) return true;
+      if (permission.agentId === agentId && blocksQueuedMessages(permission.request)) return true;
     }
     return false;
   });
@@ -1684,7 +1685,7 @@ function ComposerContentImpl({
   const supportsQueue = useHostFeature(serverId, "agentMessageQueue");
   const activeSendBehavior = resolveActiveSendBehavior(
     appSettings.sendBehavior,
-    hasPendingPermission,
+    hasBlockingPermission,
     supportsQueue,
   );
   const hasAgent = agentState.status !== null;

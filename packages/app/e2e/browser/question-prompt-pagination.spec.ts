@@ -4,6 +4,12 @@ import { expect, type BrowserContext, type Locator, type Page } from "@playwrigh
 import { z } from "zod";
 import { test } from "../support/fixtures";
 import { expectVisibleAgentSurfacesIdle } from "../support/helpers/agent-stream";
+import {
+  configureComposerQueueSend,
+  expectComposerText,
+  expectQueuedMessageButton,
+  submitMessage,
+} from "../support/helpers/composer";
 import { buildSeededHost } from "../support/helpers/daemon-registry";
 import { killProcessTree } from "../support/helpers/spawn-node";
 import {
@@ -554,3 +560,40 @@ retryTest(
     await page.screenshot({ path: testInfo.outputPath("dismissal-retried.png") });
   },
 );
+
+test("a queued message waits behind an open question instead of dismissing it", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await configureComposerQueueSend(page);
+  const session = await seedMockAgentWorkspace({
+    repoPrefix: "question-queued-message-",
+    title: "Queue behind a question e2e",
+    initialPrompt: "Emit synthetic questions: two free-write questions.",
+  });
+  try {
+    await openAgentChat(page, session);
+    await waitForQuestionPrompt(page, 120_000);
+    const followUp = "Also update the changelog.";
+    const sentFollowUp = page.getByTestId("user-message").filter({ hasText: followUp });
+
+    await submitMessage(page, followUp);
+
+    await expectQueuedMessageButton(page);
+    await expectComposerText(page, "");
+    await expectCurrentQuestion(page, { index: 1, total: 2, question: REPO_URL_QUESTION });
+
+    await fillQuestionAnswer(page, {
+      question: REPO_URL_QUESTION,
+      answer: "git@example.com:app.git",
+    });
+    await continueToNextQuestion(page);
+    await fillQuestionAnswer(page, { question: COMMIT_MESSAGE_QUESTION, answer: "Initial commit" });
+    await expect(sentFollowUp).toHaveCount(0);
+    await submitQuestionAnswers(page);
+
+    await expect(sentFollowUp).toBeVisible({ timeout: 30_000 });
+  } finally {
+    await session.cleanup();
+  }
+});

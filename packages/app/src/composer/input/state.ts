@@ -1,17 +1,23 @@
 import { appendTranscript } from "@/utils/append-transcript";
 import type { SendShortcut } from "@/hooks/use-settings";
+import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
 
 export type SendBehavior = ActiveTurnBehavior | "queue";
 
+/** A question waits for its own answer, so a queued message can wait with it. */
+export function blocksQueuedMessages(request: Pick<AgentPermissionRequest, "kind">): boolean {
+  return request.kind !== "question";
+}
+
 export function resolveActiveSendBehavior(
   sendBehavior: SendBehavior,
-  hasPendingPermission: boolean,
+  hasBlockingPermission: boolean,
   hostHasMessageQueue: boolean,
 ): SendBehavior {
   if (sendBehavior !== "queue") return sendBehavior;
-  if (hasPendingPermission) return "interrupt";
+  if (hasBlockingPermission) return "interrupt";
   // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
   // Steering keeps the running turn alive on a host that cannot hold the message.
   return hostHasMessageQueue ? "queue" : "steer";

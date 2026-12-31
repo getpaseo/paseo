@@ -4,6 +4,7 @@ import {
   computeCanStartDictation,
   type MessageInputEnterContext,
   type MessageInputKeyboardActionKind,
+  blocksQueuedMessages,
   resolveActiveSendBehavior,
   resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
@@ -232,6 +233,12 @@ describe("composer send behavior", () => {
     expect(resolveActiveSendBehavior("queue", true, true)).toBe("interrupt");
     expect(resolveActiveSendBehavior("queue", false, true)).toBe("queue");
     expect(resolveActiveSendBehavior("steer", true, true)).toBe("steer");
+  });
+
+  it("queues behind a question but not behind an approval", () => {
+    expect(blocksQueuedMessages({ kind: "question" })).toBe(false);
+    expect(blocksQueuedMessages({ kind: "tool" })).toBe(true);
+    expect(blocksQueuedMessages({ kind: "plan" })).toBe(true);
   });
 
   it("steers instead of queueing on a host without a message queue, keeping the turn", () => {
