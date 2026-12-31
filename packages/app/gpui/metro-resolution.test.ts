@@ -542,6 +542,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/components/ui/combobox-placement-policy.ts"),
     web: path.join(APP_DIR, "src/components/ui/combobox-placement-policy.web.ts"),
   },
+  {
+    label: "paseo-compression",
+    origin: path.join(APP_DIR, "src/runtime/frame-codecs.ts"),
+    specifier: "../../modules/paseo-compression",
+    gpui: path.join(APP_DIR, "modules/paseo-compression/index.gpui.ts"),
+    native: path.join(APP_DIR, "modules/paseo-compression/index.ts"),
+    web: path.join(APP_DIR, "modules/paseo-compression/index.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
