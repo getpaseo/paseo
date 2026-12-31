@@ -117,17 +117,28 @@ export interface PluginTerminalCreateRequest {
   wrap?: PluginLaunchWrap;
 }
 
-/** A `paseo.json` worktree setup or teardown command Paseo is about to run. */
+/**
+ * A command Paseo is about to run outside a terminal: a `paseo.json` worktree setup or teardown
+ * command, or the `servicePorts.portScript` that picks a service's port (from `paseo.json` or the
+ * daemon config).
+ */
 export interface PluginCommandRunRequest {
   /** Null when a worktree is archived by path and no workspace record remains. */
   readonly workspaceId: string | null;
   readonly cwd: string;
-  readonly purpose: "setup" | "teardown";
-  /** The command as written in `paseo.json`. Paseo runs it through a shell. */
+  /** `port` is the port script. Later releases can add values, so handle one you do not know. */
+  readonly purpose: "setup" | "teardown" | "port";
+  /**
+   * The command as configured. Paseo runs setup and teardown through a shell, and `portScript` as
+   * an executable without a shell.
+   */
   readonly command: string;
   /** Environment overrides for the command; excludes the daemon's inherited environment. */
   env: Record<string, string>;
-  /** Start the command's shell as `[...wrap, shell, ...shellArgs]`. */
+  /**
+   * Start setup and teardown's shell as `[...wrap, shell, ...shellArgs]`, and `portScript` as
+   * `[...wrap, command, ...args]`.
+   */
   wrap?: PluginLaunchWrap;
 }
 
@@ -238,10 +249,12 @@ export interface PluginHookEvents {
     agent: PluginHookAgent;
     turnId: string | null;
     /**
-     * The payload carries no history. Read the turn with
+     * The payload carries no history. Read the end of the latest turn with
      * `paseo.agents.ref(agent.id).timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true })`
      * and keep the entries whose `turnId` equals this `turnId`. The result is empty when a newer turn
-     * started before the read, or when `turnId` is `null`.
+     * started before the read, or when `turnId` is `null`. The page holds as much of the turn as fits
+     * the host's page budget (200 rows / 512 KiB), so a large turn can start on an earlier page. For
+     * the entire turn, walk `timeline.pages({ wholeTurns: true })` until an entry has another `turnId`.
      */
     outcome: PluginTurnOutcome;
   };

@@ -1,22 +1,18 @@
-import { isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import type { ArchivedAgentHeadItem, ArchiveHeadMeta } from "../../messages.js";
-import type {
-  AgentRecordChange,
-  AgentStorage,
-  StoredAgentRecord,
+import {
+  MAX_AGENT_QUERY_LIMIT,
+  type AgentQueryPosition,
+  type AgentQueryRow,
+  type AgentRecordChange,
+  type AgentStorage,
+  type StoredAgentRecord,
 } from "../../agent/agent-storage.js";
 import type { WorkspaceRegistry } from "../../workspace-registry.js";
 import type { CollectionSourceState } from "../../sync/index.js";
 
 export interface AgentHeadSource {
   workspaceRegistry: Pick<WorkspaceRegistry, "get">;
-  agentStorage: Pick<AgentStorage, "listByWorkspaces">;
-}
-
-type ArchivedAgentRecord = StoredAgentRecord & { archivedAt: string };
-
-function latestArchiveFirst(left: ArchivedAgentRecord, right: ArchivedAgentRecord): number {
-  return right.archivedAt.localeCompare(left.archivedAt) || left.id.localeCompare(right.id);
+  agentStorage: Pick<AgentStorage, "queryRows">;
 }
 
 /**
@@ -31,26 +27,41 @@ export function createAgentHeadReader(options: { source: AgentHeadSource; limit:
     workspaceId: string;
   }): Promise<CollectionSourceState<ArchivedAgentHeadItem, ArchiveHeadMeta>> {
     const workspace = await source.workspaceRegistry.get(workspaceId);
-    const records = await source.agentStorage.listByWorkspaces([workspaceId], {
-      includeArchived: true,
-    });
-    const archived = records
-      .filter(
-        (record): record is ArchivedAgentRecord =>
-          Boolean(record.archivedAt) &&
-          !record.internal &&
-          !isDelegatedAgent(record) &&
-          (!record.background || workspace?.background === true),
-      )
-      .sort(latestArchiveFirst);
-    const hasOlder = archived.length > limit;
+    const excludeBackgroundAgents = workspace?.background !== true;
+    const rows: AgentQueryRow[] = [];
+    const target = limit + 1;
+    let after: AgentQueryPosition | undefined;
+
+    while (rows.length < target) {
+      const batch = await source.agentStorage.queryRows({
+        filter: {
+          workspaceIds: [workspaceId],
+          archived: "only",
+          excludeSubagents: true,
+          excludeBackgroundAgents,
+        },
+        order: { kind: "sort", specs: [{ key: "archived_at", direction: "desc" }] },
+        ...(after ? { after } : {}),
+        limit: Math.min(MAX_AGENT_QUERY_LIMIT, target - rows.length),
+      });
+      rows.push(...batch.rows);
+      if (!batch.endPosition) break;
+      after = batch.endPosition;
+    }
+
+    const hasOlder = rows.length > limit;
+    const items: ArchivedAgentHeadItem[] = [];
+    for (const row of rows.slice(0, limit)) {
+      if (!row.archivedAt) continue;
+      items.push({
+        id: row.id,
+        title: row.title ?? null,
+        provider: row.provider,
+        archivedAt: row.archivedAt,
+      });
+    }
     return {
-      items: archived.slice(0, limit).map((record) => ({
-        id: record.id,
-        title: record.title ?? null,
-        provider: record.provider,
-        archivedAt: record.archivedAt,
-      })),
+      items,
       meta: { hasOlder, complete: !hasOlder },
     };
   };

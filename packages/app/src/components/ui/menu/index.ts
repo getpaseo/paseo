@@ -5,14 +5,16 @@
  * wide screens, a bottom sheet on compact ones — and two trigger shapes, which live in the
  * `dropdown-menu` and `context-menu` wrappers.
  *
- * See docs/menus.md.
+ * See docs/design.md §6.
  */
 
 export {
   MenuRoot,
   MenuTrigger,
+  MenuTriggerButton,
   useMenuTrigger,
   type MenuTriggerBinding,
+  type MenuTriggerButtonProps,
   type MenuTriggerProps,
   type MenuTriggerState,
 } from "./menu-root";
@@ -25,6 +27,7 @@ export {
   type MenuSurfaceProps,
 } from "./menu-surface";
 export { MenuSubTrigger, useMenuSubTrigger, type MenuSubTriggerBinding } from "./menu-sub";
+export type { MenuSubMenuBinding } from "./menu-keyboard";
 export {
   MenuCheckboxItem,
   MenuHint,
@@ -32,9 +35,12 @@ export {
   MenuLabel,
   MenuSeparator,
   MenuTextField,
+  menuRowBlockInset,
   menuRowContentInset,
+  useMenuItemBinding,
   type ActionStatus,
   type MenuCheckboxItemProps,
+  type MenuItemBinding,
   type MenuItemProps,
 } from "./menu-item";
 export { MENU_ITEM_HEIGHT } from "./menu-geometry";

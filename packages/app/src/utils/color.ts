@@ -67,15 +67,19 @@ export function parseHexColor(hex: string): [number, number, number] | null {
   ];
 }
 
-/** Adds alpha to a theme-owned hex color in a format accepted by Canvas and Skia. */
+/**
+ * Adds or scales alpha on a theme-owned hex color (`#rgb`, `#rrggbb`, `#rgba`, `#rrggbbaa`)
+ * in a format accepted by Canvas, Skia, and GPUI gradients.
+ */
 export function hexColorWithAlpha(hex: string, alpha: number): string {
-  const rgb = parseHexColor(hex);
-  if (!rgb) throw new TypeError(`Expected a hex color, received ${hex}`);
+  const rgb = requireRgb(hex);
   if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
     throw new RangeError(`Color alpha must be between 0 and 1, received ${alpha}`);
   }
+  const baseAlpha = hexAlpha(hex);
+  const combinedAlpha = baseAlpha < 1 ? Number((baseAlpha * alpha).toFixed(3)) : alpha;
   const [r, g, b] = rgb.map((channel) => Math.round(channel * 255));
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  return `rgba(${r}, ${g}, ${b}, ${combinedAlpha})`;
 }
 
 function toHexChannel(channel: number): string {
@@ -157,6 +161,68 @@ export function stepContrast(hex: string, toward: string, ratio: number): string
     return toHexChannel(linearToSrgb(start + (end - start) * amount));
   });
   return `#${channels.join("")}`;
+}
+
+function inLinearSrgbGamut([r, g, b]: readonly [number, number, number]): boolean {
+  const epsilon = 1e-6;
+  return (
+    r >= -epsilon &&
+    r <= 1 + epsilon &&
+    g >= -epsilon &&
+    g <= 1 + epsilon &&
+    b >= -epsilon &&
+    b <= 1 + epsilon
+  );
+}
+
+function oklabToGamutMappedHex({ L, a, b }: Oklab): string {
+  let linear = oklabToLinearRgb({ L, a, b });
+  if (!inLinearSrgbGamut(linear)) {
+    // Binary-search chroma inward along constant OKLab lightness and hue until sRGB-valid.
+    let low = 0;
+    let high = 1;
+    for (let step = 0; step < 12; step += 1) {
+      const mid = (low + high) / 2;
+      const candidate = oklabToLinearRgb({ L, a: a * mid, b: b * mid });
+      if (inLinearSrgbGamut(candidate)) {
+        low = mid;
+        linear = candidate;
+      } else {
+        high = mid;
+      }
+    }
+  }
+  return `#${toHexChannel(linearToSrgb(Math.max(0, linear[0])))}${toHexChannel(
+    linearToSrgb(Math.max(0, linear[1])),
+  )}${toHexChannel(linearToSrgb(Math.max(0, linear[2])))}`;
+}
+
+/**
+ * Moves `hex` lighter or darker in OKLab lightness until it sits at `ratio` WCAG contrast from
+ * where it started, preserving hue and chroma instead of washing saturated colors toward white.
+ */
+export function stepOklabContrast(
+  hex: string,
+  direction: "lighter" | "darker",
+  ratio: number,
+): string {
+  const [r, g, b] = requireRgb(hex);
+  const lab = linearRgbToOklab(srgbToLinear(r), srgbToLinear(g), srgbToLinear(b));
+  const maxDelta = direction === "lighter" ? 1 - lab.L : lab.L;
+  if (maxDelta <= 0) return `#${toHexChannel(r)}${toHexChannel(g)}${toHexChannel(b)}`;
+
+  let low = 0;
+  let high = maxDelta;
+  let best = `#${toHexChannel(r)}${toHexChannel(g)}${toHexChannel(b)}`;
+  for (let step = 0; step < 16; step += 1) {
+    const mid = (low + high) / 2;
+    const nextL = direction === "lighter" ? lab.L + mid : lab.L - mid;
+    const candidate = oklabToGamutMappedHex({ L: nextL, a: lab.a, b: lab.b });
+    best = candidate;
+    if (contrastRatio(hex, candidate) < ratio) low = mid;
+    else high = mid;
+  }
+  return best;
 }
 
 /**

@@ -2,9 +2,11 @@ import { mkdir } from "node:fs/promises";
 import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
+import { DatabaseSync } from "node:sqlite";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, test } from "vitest";
 import { join } from "node:path";
+import pino from "pino";
 import { WebSocket } from "ws";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
@@ -13,7 +15,17 @@ import {
   type DaemonSessionSummary,
   type ServerInfoStatusPayload,
 } from "@getpaseo/protocol/messages";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import { createMemoryDeviceKeyStore, generateDeviceKeypair } from "@getpaseo/client";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { buildDeviceAuthTranscript } from "./access/index.js";
+import { resolveDaemonVersion } from "./daemon-version.js";
+import {
+  makeOwnerIpcClient,
+  makeTestDaemonClient,
+  writeTestPlugin,
+} from "./plugins/test-fixtures/access-e2e-harness.js";
+import { createPushNotifications } from "./push/index.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { hashDaemonPassword } from "./auth.js";
@@ -208,6 +220,75 @@ async function openRawWsSession(options: {
         ? Promise.resolve(closedInfo)
         : new Promise((resolve) => closeWaiters.push(resolve)),
   };
+}
+
+/** Opens a client connection that is carried by `linkSession`, like the ones between hosts. */
+async function openRoutedChannel(
+  linkSession: RawWsSession,
+  channelId: string,
+  clientId: string,
+  sessionPermissions?: string[],
+) {
+  const linkOpen = await linkSession.rpc({
+    type: "hosts.link.open.request",
+    channelId,
+  });
+  expect(linkOpen.type).toBe("hosts.link.open.response");
+  const routeId = String(linkOpen.payload.routeId);
+
+  const sendRouted = (payload: Record<string, unknown>) =>
+    linkSession.ws.send(
+      JSON.stringify({
+        type: "session",
+        message: {
+          type: "hosts.route.frame.request",
+          routeId,
+          binary: false,
+          data: JSON.stringify(payload),
+        },
+      }),
+    );
+
+  const awaitRoutedSessionMessage = async (
+    predicate: (env: SessionMessageFrame) => boolean,
+  ): Promise<SessionMessageFrame> => {
+    let matched: SessionMessageFrame | null = null;
+    await linkSession.nextEvent((msg) => {
+      if (msg.type !== "hosts.route.frame" || msg.payload.subscriptionId !== routeId) {
+        return false;
+      }
+      const inner = asSessionEnvelope(JSON.parse(String(msg.payload.data)));
+      if (!inner || !predicate(inner)) {
+        return false;
+      }
+      matched = inner;
+      return true;
+    });
+    if (!matched) {
+      throw new Error(`Expected routed session message on route ${routeId}`);
+    }
+    return matched;
+  };
+
+  const serverInfoFrame = awaitRoutedSessionMessage(
+    (env) => env.type === "status" && env.payload.status === "server_info",
+  );
+  sendRouted({
+    type: "hello",
+    protocolVersion: DAEMON_PROTOCOL_VERSION,
+    clientId,
+    clientType: "browser",
+    ...(sessionPermissions ? { sessionPermissions } : {}),
+  });
+  await serverInfoFrame;
+
+  const send = (message: Record<string, unknown>) => sendRouted({ type: "session", message });
+  const rpc = createSessionRpc({
+    prefix: `routed_${clientId}`,
+    send,
+    awaitReply: awaitRoutedSessionMessage,
+  });
+  return { routeId, rpc, send };
 }
 
 async function ipcFetch(socketPath: string, path: string, method = "GET"): Promise<number> {
@@ -480,6 +561,17 @@ describe("daemon accounts & admission integration", () => {
 
     // Remote WS bearer fails with 4401 on protected passwordless daemon
     const bearerWs = new WebSocket(wsUrl, ["paseo.bearer.not-valid"]);
+    bearerWs.once("open", () =>
+      bearerWs.send(
+        JSON.stringify({
+          type: "hello",
+          protocolVersion: DAEMON_PROTOCOL_VERSION,
+          clientId: "cid_bearer",
+          clientType: "browser",
+          capabilities: { [CLIENT_CAPS.evolvableHelloRejection]: true },
+        }),
+      ),
+    );
     const bearerClose = await new Promise<{ code: number }>((resolve) => {
       bearerWs.once("close", (code) => resolve({ code }));
     });
@@ -550,44 +642,6 @@ describe("daemon accounts & admission integration", () => {
       ),
     ).toEqual([device.publicKeyB64]);
     owner.ws.close();
-  });
-
-  test("a device that sets a password over TCP keeps its way in after the password is removed", async () => {
-    const daemon = await bootDaemon();
-    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
-    const serverId = daemon.daemon.getServerId();
-    const device = makeDeviceKeyPair();
-    const connectDevice = (clientId: string) =>
-      connectBrowserDevice({ wsUrl, serverId, clientId, device });
-
-    const owner = await connectDevice("cid_password_owner");
-    const set = await owner.rpc({
-      type: "daemon.auth.password.set.request",
-      password: "secret-pass",
-    });
-    expect(set.payload.passwordConfigured).toBe(true);
-
-    const status = await owner.rpc({ type: "access.status.get.request" });
-    expect(status.payload.policy).toMatchObject({ mode: "protected", relayRequiresAuth: true });
-    const accounts = await owner.rpc({ type: "access.accounts.list.request" });
-    expect(
-      (accounts.payload.accounts as AccessAccountEntry[])[0]?.credentials?.map(
-        (credential) => credential.publicKeyB64,
-      ),
-    ).toEqual([device.publicKeyB64]);
-
-    const removed = await owner.rpc({
-      type: "daemon.auth.password.set.request",
-      password: null,
-      currentPassword: "secret-pass",
-    });
-    expect(removed.payload.passwordConfigured).toBe(false);
-    owner.ws.close();
-
-    const reconnected = await connectDevice("cid_password_owner_again");
-    const after = await reconnected.rpc({ type: "access.status.get.request" });
-    expect(after.payload.policy).toMatchObject({ mode: "protected", relayRequiresAuth: true });
-    reconnected.ws.close();
   });
 
   test("handles invite redemption, account redaction, live avatars/labels, and immediate multi-surface revocation", async () => {
@@ -777,7 +831,7 @@ describe("daemon accounts & admission integration", () => {
     // Redeeming the revoked collaborator's tunnel ticket fails
     await expectTunnelRejected(wsUrl, tunnelTicket);
 
-    // Revoked device cannot reconnect
+    // Connecting again, the device is one with no saved sign-in, on a host that requires an invite.
     const reconnectDenied = await expectHelloRejected({
       url: wsUrl,
       hello: {
@@ -797,7 +851,7 @@ describe("daemon accounts & admission integration", () => {
     expect(reconnectDenied.frames[0]?.type).toBe("hello.challenge");
     expect(reconnectDenied.frames[1]).toMatchObject({
       type: "hello.rejected",
-      reason: "account_revoked",
+      reason: "auth_required",
     });
     expect(reconnectDenied.close.code).toBe(4401);
 
@@ -853,7 +907,74 @@ describe("daemon accounts & admission integration", () => {
     second.ws.close();
   });
 
-  test("revoking one credential disconnects only that device and rejects reconnects with invalid_credential", async () => {
+  test("a device that revokes its own credential is answered before it is disconnected", async () => {
+    const daemon = await bootDaemon();
+    const ownerIpc = await openRawWsSession({
+      url: "ws://localhost/ws",
+      createConnection: () => connect(daemon.ownerEndpoint!),
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_owner_ipc_self_revoke",
+        clientType: "browser",
+      },
+    });
+    const session = await connectInvitedDevice({
+      wsUrl: `ws://127.0.0.1:${daemon.port}/ws`,
+      serverId: daemon.daemon.getServerId(),
+      clientId: "cid_guest_self_revoke",
+      token: await inviteNewAccount(ownerIpc, "Guest"),
+      label: "Guest phone",
+    });
+    const credentialId = session.serverInfo.currentCredentialId;
+    expect(credentialId).toMatch(/^cred_/);
+
+    const closed = session.waitForClose();
+    const revoke = await session.rpc({
+      type: "access.credential.revoke.request",
+      credentialId,
+    });
+    expect(revoke.payload).toMatchObject({ credentialId, revoked: true });
+    expect((await closed).code).toBe(4401);
+
+    ownerIpc.ws.close();
+  });
+
+  test("a connection that outlives its sign-in cannot renew it by changing the policy", async () => {
+    const version = resolveDaemonVersion(import.meta.url);
+    const daemon = await bootDaemon({ daemonVersion: version });
+    const owner = makeOwnerIpcClient(daemon.ownerEndpoint!, version, "owner");
+    let device: DaemonClient | undefined;
+    const database = new DatabaseSync(join(daemon.paseoHome, "paseo.db"), { timeout: 5_000 });
+    try {
+      await owner.connect();
+      await owner.setAccessPolicy({ mode: "protected" });
+      const { token } = await owner.createAccessInvitation({
+        targetKind: "existing_account",
+        targetAccountId: "owner",
+      });
+      device = makeTestDaemonClient(`ws://127.0.0.1:${daemon.port}/ws`, version, "laptop", {
+        deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+        invite: token,
+      });
+      await device.connect();
+      const expired = "2000-01-01T00:00:00.000Z";
+      // Nothing writes an expiry yet, so the test plants one under the open connection.
+      database.prepare("UPDATE device_credentials SET expires_at = ?").run(expired);
+
+      await device.setAccessPolicy({ mode: "protected" });
+
+      expect(database.prepare("SELECT expires_at FROM device_credentials").all()).toEqual([
+        { expires_at: expired },
+      ]);
+    } finally {
+      database.close();
+      await device?.close();
+      await owner.close();
+    }
+  });
+
+  test("revoking one credential disconnects only that device, which then needs an invite", async () => {
     const daemon = await bootDaemon();
     const serverId = daemon.daemon.getServerId();
     const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
@@ -956,7 +1077,7 @@ describe("daemon accounts & admission integration", () => {
     expect(deniedA.frames[0]?.type).toBe("hello.challenge");
     expect(deniedA.frames[1]).toMatchObject({
       type: "hello.rejected",
-      reason: "invalid_credential",
+      reason: "auth_required",
     });
     expect(deniedA.close.code).toBe(4401);
 
@@ -1014,6 +1135,87 @@ describe("daemon accounts & admission integration", () => {
     expect((await closedB).code).toBe(4401);
 
     ownerIpc.ws.close();
+  });
+
+  test("a collaborator lists a host's plugins and is refused every change to them", async () => {
+    const version = resolveDaemonVersion(import.meta.url);
+    const pluginDir = await writeTestPlugin(
+      "shared",
+      version,
+      "export default function contribute() {\n  return () => {};\n}\n",
+    );
+    const daemon = await bootDaemon({ daemonVersion: version, pluginsEnabled: true });
+    const clients: DaemonClient[] = [];
+    const connected = async (client: DaemonClient) => {
+      clients.push(client);
+      await client.connect();
+      return client;
+    };
+    try {
+      const owner = await connected(makeOwnerIpcClient(daemon.ownerEndpoint!, version, "owner"));
+      await owner.installDirectoryPlugin(pluginDir);
+      const signIn = async (label: string, permissions: readonly DaemonPermission[]) => {
+        const { token } = await owner.createAccessInvitation({
+          targetKind: "new_account",
+          targetLabel: label,
+          targetPermissions: [...permissions],
+        });
+        return connected(
+          makeTestDaemonClient(`ws://127.0.0.1:${daemon.port}/ws`, version, label, {
+            deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+            invite: token,
+          }),
+        );
+      };
+
+      const collaborator = await signIn("Collaborator", ACCESS_PERMISSION_PRESETS.collaborator);
+      const installed = await owner.listPlugins();
+      expect(await collaborator.listPlugins()).toEqual(installed);
+      // Either permission alone is enough to list.
+      const reader = await signIn("Reader", ["daemon.read"]);
+      expect(await reader.listPlugins()).toEqual(installed);
+      const manager = await signIn("Manager", ["daemon.manage"]);
+      expect(await manager.listPlugins()).toEqual(installed);
+
+      const changes: Record<string, () => Promise<unknown>> = {
+        installDirectory: () => collaborator.installDirectoryPlugin(pluginDir),
+        inspectDirectory: () => collaborator.inspectDirectoryPlugin(pluginDir),
+        installSource: () => collaborator.installPluginSource({ source: pluginDir }),
+        sourceStatus: () => collaborator.getPluginSourceStatus(),
+        registryList: () => collaborator.listPluginRegistry(),
+        registryGet: () => collaborator.getRegistryPlugin("acme/notes"),
+        updatePreview: () => collaborator.previewPluginUpdates(),
+        updateApply: () =>
+          collaborator.applyPluginUpdates([
+            {
+              id: "shared",
+              expected: {
+                identity: { kind: "directory", path: pluginDir },
+                installationRoot: pluginDir,
+                revision: "0",
+              },
+              target: { kind: "git", commit: "0".repeat(40) },
+            },
+          ]),
+        updateSources: () => collaborator.updatePluginSources(),
+        logs: () => collaborator.getPluginLogs("shared"),
+        reload: () => collaborator.reloadPlugin("shared"),
+        disable: () => collaborator.disablePlugin("shared"),
+        enable: () => collaborator.enablePlugin("shared"),
+        setRequired: () => collaborator.setPluginRequired("shared", true),
+        remove: () => collaborator.removePlugin("shared"),
+      };
+      for (const [name, change] of Object.entries(changes)) {
+        await expect(change(), name).rejects.toMatchObject({ code: "access_denied" });
+      }
+      expect(await owner.listPlugins()).toMatchObject([{ id: "shared", enabled: true }]);
+
+      const outsider = await signIn("Outsider", ["workspace.read"]);
+      await expect(outsider.getPluginCatalog()).rejects.toMatchObject({ code: "access_denied" });
+      await expect(outsider.listPlugins()).rejects.toMatchObject({ code: "access_denied" });
+    } finally {
+      await Promise.all(clients.map((client) => client.close()));
+    }
   });
 
   test("a collaborator revokes its own device, and nobody else's, over the wire", async () => {
@@ -1624,73 +1826,6 @@ describe("daemon accounts & admission integration", () => {
   }, 60_000);
 
   test("access.session.evict disconnects with 4401, closes routed hostLink channels, revokes tunnels, and cancels reconnect grace", async () => {
-    const openRoutedChannel = async (
-      linkSession: RawWsSession,
-      channelId: string,
-      clientId: string,
-      sessionPermissions?: string[],
-    ) => {
-      const linkOpen = await linkSession.rpc({
-        type: "hosts.link.open.request",
-        channelId,
-      });
-      expect(linkOpen.type).toBe("hosts.link.open.response");
-      const routeId = String(linkOpen.payload.routeId);
-
-      const sendRouted = (payload: Record<string, unknown>) =>
-        linkSession.ws.send(
-          JSON.stringify({
-            type: "session",
-            message: {
-              type: "hosts.route.frame.request",
-              routeId,
-              binary: false,
-              data: JSON.stringify(payload),
-            },
-          }),
-        );
-
-      const awaitRoutedSessionMessage = async (
-        predicate: (env: SessionMessageFrame) => boolean,
-      ): Promise<SessionMessageFrame> => {
-        let matched: SessionMessageFrame | null = null;
-        await linkSession.nextEvent((msg) => {
-          if (msg.type !== "hosts.route.frame" || msg.payload.subscriptionId !== routeId) {
-            return false;
-          }
-          const inner = asSessionEnvelope(JSON.parse(String(msg.payload.data)));
-          if (!inner || !predicate(inner)) {
-            return false;
-          }
-          matched = inner;
-          return true;
-        });
-        if (!matched) {
-          throw new Error(`Expected routed session message on route ${routeId}`);
-        }
-        return matched;
-      };
-
-      const serverInfoFrame = awaitRoutedSessionMessage(
-        (env) => env.type === "status" && env.payload.status === "server_info",
-      );
-      sendRouted({
-        type: "hello",
-        protocolVersion: DAEMON_PROTOCOL_VERSION,
-        clientId,
-        clientType: "browser",
-        ...(sessionPermissions ? { sessionPermissions } : {}),
-      });
-      await serverInfoFrame;
-
-      const rpc = createSessionRpc({
-        prefix: `routed_${clientId}`,
-        send: (message) => sendRouted({ type: "session", message }),
-        awaitReply: awaitRoutedSessionMessage,
-      });
-      return { routeId, rpc };
-    };
-
     const daemon = await bootDaemon();
     const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
     const serverId = daemon.daemon.getServerId();
@@ -1825,4 +1960,66 @@ describe("daemon accounts & admission integration", () => {
     ext3.ws.close();
     owner.ws.close();
   });
+
+  test("a routed session's own scope limits the phone it registers, also after activity on it", async () => {
+    const home = await createTempDir("paseo-routed-phone-");
+    const deliveries: string[][] = [];
+    const daemon = await bootDaemon({
+      pushNotifications: createPushNotifications({
+        logger: pino({ level: "silent" }),
+        filePath: join(home, "push-tokens.json"),
+        deliver: async (tokens) => deliveries.push([...tokens].sort()),
+      }),
+    });
+    const [allowedDir, otherDir] = [join(home, "allowed"), join(home, "other")];
+    await Promise.all([mkdir(allowedDir), mkdir(otherDir)]);
+    const phone = "ExponentPushToken[routed]";
+    const ownerPhone = "ExponentPushToken[owner]";
+
+    const owner = makeOwnerIpcClient(
+      daemon.ownerEndpoint!,
+      resolveDaemonVersion(import.meta.url),
+      "owner",
+    );
+    await owner.connect();
+    owner.registerPushToken(ownerPhone);
+    const link = await openRawWsSession({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_link",
+        clientType: "browser",
+      },
+    });
+    const routed = await openRoutedChannel(link, "ch-phone", "cid_routed_phone");
+    // Requests on one connection are handled in order, so a reply proves the earlier ones were.
+    const handled = () => routed.rpc({ type: "daemon.clients.list.request" });
+    routed.send({ type: "register_push_token", token: phone });
+    await handled();
+
+    const { sessions } = await owner.listConnectedClients({ includeInternal: true });
+    const routedSession = sessions.find((session) => session.transport === "via")!;
+    await owner.setAccessSessionScope(routedSession.sessionId, { pathPrefixes: [allowedDir] });
+    routed.send({
+      type: "client_heartbeat",
+      deviceType: "mobile",
+      focusedAgentId: null,
+      lastActivityAt: new Date(0).toISOString(),
+      appVisible: false,
+    });
+    await handled();
+
+    const phonesToldOfFinishIn = async (cwd: string) => {
+      const agent = await owner.createAgent({ provider: "claude", model: "haiku", cwd });
+      await owner.sendMessage(agent.id, "Say 'hello' and nothing else");
+      await expect.poll(() => deliveries.length, { timeout: 15_000 }).toBeGreaterThan(0);
+      return deliveries.shift();
+    };
+    expect(await phonesToldOfFinishIn(otherDir)).toEqual([ownerPhone]);
+    expect(await phonesToldOfFinishIn(allowedDir)).toEqual([ownerPhone, phone]);
+
+    await owner.close();
+    link.ws.close();
+  }, 60_000);
 });

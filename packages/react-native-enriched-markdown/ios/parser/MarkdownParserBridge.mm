@@ -5,6 +5,7 @@
 #include "MarkdownASTNode.hpp"
 #include "TextLinkRecognizer.hpp"
 #import <React/RCTLog.h>
+#include <algorithm>
 
 // Convert C++ AST node to Objective-C AST node
 static MarkdownASTNode *convertCppASTToObjC(std::shared_ptr<Markdown::MarkdownASTNode> cppNode)
@@ -143,9 +144,18 @@ static MarkdownASTNode *convertCppASTToObjC(std::shared_ptr<Markdown::MarkdownAS
   return objcNode;
 }
 
+// The matchers need 16-bit storage: over the 8-bit storage Foundation picks for ASCII, NSRegularExpression
+// runs a lookbehind many times slower. Only the no-copy initializer keeps ASCII in 16 bits.
 static NSString *ENRMStringFromUTF8(std::string_view utf8)
 {
-  return [[NSString alloc] initWithBytes:utf8.data() length:utf8.size() encoding:NSUTF8StringEncoding] ?: @"";
+  bool isASCII = std::all_of(utf8.begin(), utf8.end(), [](unsigned char byte) { return byte < 0x80; });
+  if (utf8.empty() || !isASCII) {
+    // Foundation already stores non-ASCII text in 16 bits. It returns nil for malformed UTF-8.
+    return [[NSString alloc] initWithBytes:utf8.data() length:utf8.size() encoding:NSUTF8StringEncoding] ?: @"";
+  }
+  unichar *units = static_cast<unichar *>(malloc(utf8.size() * sizeof(unichar)));
+  std::copy(utf8.begin(), utf8.end(), units);
+  return [[NSString alloc] initWithCharactersNoCopy:units length:utf8.size() freeWhenDone:YES];
 }
 
 // Host matchers for the core recognizer: NSRanges are UTF-16 units, which is what the core expects.

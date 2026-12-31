@@ -6,7 +6,7 @@ nav: 插件快速上手
 
 # 插件快速上手 {#plugin-quickstart}
 
-插件是安装到某个 Paseo daemon 中的 TypeScript 项目。它可以添加[界面和侧边栏项](/docs/reference/plugins#screens-and-sidebar-items)、[工作区面板](/docs/reference/plugins#workspace-panels)、[文件面板](/docs/reference/plugins#file-panels)、[Command Center 项](/docs/reference/plugins#command-center-items)、[斜杠命令](/docs/reference/plugins#slash-commands)、[Composer 项](/docs/reference/plugins#composer-items)、[新建工作区项](/docs/reference/plugins#new-workspace-items)、[Composer 标签](/docs/reference/plugins#composer-pills)、[时间线条目](/docs/reference/plugins#timeline-items)、[主题](/docs/reference/plugins#contribute-a-theme)、[附件来源](/docs/reference/plugins#add-a-composer-attachment-source)、[生命周期钩子](/docs/reference/plugins#hooks)和 [daemon 端 RPC](/docs/reference/plugins#add-plugin-specific-backend-behavior)。它还可以[把编程 Agent 接入为 Provider](/docs/plugins/providers)，或用[自定义侧边栏视图](/docs/plugins/sidebar-views)替换侧边栏内容。客户端贡献会在连接到该 daemon 的每个 Paseo 客户端上运行，包括移动端。
+插件是安装到某个 Paseo daemon 中的 TypeScript 项目。它可以添加[界面和侧边栏项](/docs/reference/plugins#screens-and-sidebar-items)、[工作区面板](/docs/reference/plugins#workspace-panels)、[文件面板](/docs/reference/plugins#file-panels)、[Command Center 项](/docs/reference/plugins#command-center-items)、[斜杠命令](/docs/reference/plugins#slash-commands)、[Markdown 匹配器](/docs/reference/plugins#markdown-matchers)、[Composer 项](/docs/reference/plugins#composer-items)、[新建工作区项](/docs/reference/plugins#new-workspace-items)、[Composer 标签](/docs/reference/plugins#composer-pills)、[时间线条目](/docs/reference/plugins#timeline-items)、[主题](/docs/reference/plugins#contribute-a-theme)、[附件来源](/docs/reference/plugins#add-a-composer-attachment-source)、[生命周期钩子](/docs/reference/plugins#hooks)和 [daemon 端 RPC](/docs/reference/plugins#add-plugin-specific-backend-behavior)。它还可以[把编程 Agent 接入为 Provider](/docs/plugins/providers)，或用[自定义侧边栏视图](/docs/plugins/sidebar-views)替换侧边栏内容。客户端贡献会在连接到该 daemon 的每个 Paseo 客户端上运行，包括移动端。
 
 浏览[已发布的插件](https://paseo.sh/plugins)，然后在你的 daemon 上安装一个：
 
@@ -79,6 +79,8 @@ export default function contribute(server: PluginServerContext) {
   return () => {};
 }
 ```
+
+> **插件 RPC 和订阅默认仅限所有者调用。** 任何省略 `permissions` 的 `defineRpc` 或 `defineSubscription` 都需要 `["daemon.manage"]`。`collaborator` 账号仍能看到插件界面，但每次调用都会被拒绝，除非你显式声明它们拥有的权限（例如 `permissions: ["workspace.read"]` 或 `["workspace.write"]`）。在处理函数中使用 `context.paseo` 让 Paseo 执行调用方的实时权限，而不要使用所有者级别的 `server.paseo` 服务账户。详见 [daemon 端 RPC](/docs/reference/plugins#add-plugin-specific-backend-behavior)。
 
 目录就是边界。`client/` 下的代码只编译进应用的包，`server/` 下的代码只编译进 daemon 的包，`shared/` 则编译进两者。跨越这条边界导入、在根目录添加代码文件，或在客户端代码中导入 `node:` 模块，都会导致编译错误。没有 daemon 端工作的插件可以省略 `index.server.ts`；没有 UI 的插件可以省略 `index.client.tsx`。
 

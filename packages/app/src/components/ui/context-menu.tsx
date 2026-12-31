@@ -41,7 +41,7 @@ import type { PressHighlightProps } from "@/components/ui/press-highlight.types"
  * than to a trigger box.
  *
  * Everything below the trigger is the shared menu engine — see `@/components/ui/menu` and
- * docs/menus.md. Only the way it opens is different from `dropdown-menu.tsx`.
+ * docs/design.md §6. Only the way it opens is different from `dropdown-menu.tsx`.
  */
 
 export { MenuItem as ContextMenuItem };
@@ -222,10 +222,11 @@ export function ContextMenuTrigger({
     },
     [propsOnLongPress, openAtEvent],
   );
-  // The web menu opens on right-click, not long press. Any onLongPress makes react-native-web cancel
-  // the click that ends a held press, and only a later press-in clears that, which Ctrl+click never
-  // gets. So on web, pass the caller's onLongPress through and nothing else.
-  const handleLongPress = isWeb ? propsOnLongPress : handleNativeLongPress;
+  // Web (including touch browsers) and fine-pointer desktops (GPUI) open context menus on
+  // right-click, not long press. On web, any onLongPress makes react-native-web suppress the
+  // release click on a held press even when enabledOnMobile is false; on GPUI desktop, holding
+  // left-click should stay click/drag-only.
+  const handleLongPress = isWeb || finePointer ? propsOnLongPress : handleNativeLongPress;
 
   const handleContextMenu = useCallback(
     (event: unknown) => {

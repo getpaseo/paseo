@@ -3,23 +3,23 @@ import type { ManagedAgent } from "./agent/agent-manager.js";
 import { Session as InspectorSession } from "node:inspector/promises";
 import type { HeapProfiler } from "node:inspector";
 import {
-  FileBackedWorkspaceRegistry,
   createPersistedWorkspaceRecord,
   resolveWorkspaceDisplayName,
 } from "./workspace-registry.js";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentStorage } from "./agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "./test-utils/agent-storage.js";
 import { AgentDirectory } from "./agent/directory.js";
 import { describe, expect, test } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "./messages.js";
-import { WorkspaceDirectory } from "./workspace-directory.js";
+import { createWorkspaceRootResolver, WorkspaceDirectory } from "./workspace-directory.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import type { ProviderSubagentWorkspaceActivity } from "./workspace-directory.js";
+import { createTestWorkspaceRegistry } from "./test-utils/workspace-registry.js";
 
 const NOW = "2026-03-01T12:00:00.000Z";
 
@@ -98,6 +98,7 @@ class WorkspaceStatus {
       get: async (id) => this.workspaces.find((w) => w.workspaceId === id) ?? null,
     },
     listAgentPayloads: async () => this.agents,
+    archivedAgentUpdates: async () => [],
     workspaceLastUserMessageTimes: async () => {
       const times = new Map<string, string>();
       for (const agent of this.agents) {
@@ -862,6 +863,7 @@ describe("WorkspaceDirectory empty projects", () => {
         get: async (id) => input.workspaces.find((w) => w.workspaceId === id) ?? null,
       },
       listAgentPayloads: async () => [],
+      archivedAgentUpdates: async () => [],
       workspaceLastUserMessageTimes: async () => new Map(),
       listProviderSubagentActivity: async () => [],
       listTerminalActivityContributions: async () => [],
@@ -1050,6 +1052,7 @@ describe("WorkspaceDirectory empty projects", () => {
         agentQueryWorkspaceIds.push(workspaceIds ? Array.from(workspaceIds) : undefined);
         return [];
       },
+      archivedAgentUpdates: async () => [],
       workspaceLastUserMessageTimes: async (workspaceIds) => {
         promptQueryWorkspaceIds.push(workspaceIds ? Array.from(workspaceIds) : undefined);
         return new Map();
@@ -1219,6 +1222,7 @@ test("Git observation targets exclude archived records without hydrating app des
       ],
     },
     listAgentPayloads: unexpectedHydration,
+    archivedAgentUpdates: async () => [],
     workspaceLastUserMessageTimes: unexpectedHydration,
     listProviderSubagentActivity: unexpectedHydration,
     listTerminalActivityContributions: unexpectedHydration,
@@ -1310,6 +1314,7 @@ test("listObservationTargets orders non-background, pinned, and most recently up
       ],
     },
     listAgentPayloads: unexpectedHydration,
+    archivedAgentUpdates: async () => [],
     workspaceLastUserMessageTimes: unexpectedHydration,
     listProviderSubagentActivity: unexpectedHydration,
     listTerminalActivityContributions: unexpectedHydration,
@@ -1388,12 +1393,17 @@ test("prompt recency reads archived records without projecting agents or exposin
             lastUserMessageAt: new Date("2026-03-02T00:00:00.000Z"),
           } as ManagedAgent,
         ],
+        listBusyAgentIds: () => [],
       },
-      workspaces: { get: async () => null },
+      workspaces: {
+        get: async () => null,
+        listMetadataByIds: async () => new Map(),
+        listWorkspaceIdsByFilter: async () => [],
+      },
       projectLive: unexpectedProjection,
       projectStored: unexpectedProjection,
       isProviderVisible: () => false,
-      isStoredProviderAvailable: () => false,
+      registeredProviders: () => [],
     });
     expect(await directory.workspaceLastUserMessageTimes()).toEqual(
       new Map([["w", "2026-03-04T00:00:00.000Z"]]),
@@ -1421,7 +1431,8 @@ test("scoped descriptor builds allocate independently of archived history", asyn
         archivedAt: i ? NOW : null,
       }),
     );
-    await writeFile(join(home, "workspaces.json"), JSON.stringify(records));
+    await mkdir(join(home, "projects"));
+    await writeFile(join(home, "projects", "workspaces.json"), JSON.stringify(records));
     for (let offset = 0; offset < 10000; offset += 100)
       await Promise.all(
         Array.from({ length: 100 }, (_, i) => {
@@ -1443,7 +1454,7 @@ test("scoped descriptor builds allocate independently of archived history", asyn
         }),
       );
     const storage = new AgentStorage(agentsPath, logger);
-    const registry = new FileBackedWorkspaceRegistry(join(home, "workspaces.json"), logger);
+    const registry = createTestWorkspaceRegistry({ paseoHome: home, logger });
     await storage.initialize();
     await storage.upsert({
       id: "parent",
@@ -1467,13 +1478,13 @@ test("scoped descriptor builds allocate independently of archived history", asyn
     const agents = new AgentDirectory({
       storage,
       workspaces: registry,
-      manager: { listAgents: () => [] },
+      manager: { listAgents: () => [], listBusyAgentIds: () => [] },
       projectLive: async () => {
         throw new Error("Unexpected live projection");
       },
       projectStored: (record) => projectTestStoredAgent(record, { validProviders: ["codex"] }),
       isProviderVisible: () => true,
-      isStoredProviderAvailable: () => true,
+      registeredProviders: () => ["codex"],
     });
     const directory = new WorkspaceDirectory({
       getArchivingAt: () => null,
@@ -1492,6 +1503,7 @@ test("scoped descriptor builds allocate independently of archived history", asyn
       ]),
       listAgentPayloads: (workspaceIds) =>
         agents.list({ workspaceIds, includeBackground: true, includeAncestors: true }),
+      archivedAgentUpdates: async () => [],
       workspaceLastUserMessageTimes: (workspaceIds) =>
         agents.workspaceLastUserMessageTimes(workspaceIds),
       listProviderSubagentActivity: async () => [],
@@ -1577,6 +1589,7 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
           (agent) => !allowed || (agent.workspaceId != null && allowed.has(agent.workspaceId)),
         );
       },
+      archivedAgentUpdates: async () => [],
       workspaceLastUserMessageTimes: async (workspaceIds) => {
         const result = new Map<string, string>();
         const allowed = workspaceIds ? new Set(workspaceIds) : null;
@@ -2074,4 +2087,53 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     expect(page2.pageInfo).toMatchObject({ hasMore: true, totalCount: 3 });
     expect(builtIds).toEqual(["wks_running"]);
   });
+});
+
+function ancestryAgent(id: string, parent?: string) {
+  return createAgent({
+    id,
+    cwd: "/repo",
+    workspaceId: "workspace",
+    status: "idle",
+    labels: parent ? { [PARENT_AGENT_ID_LABEL]: parent } : {},
+  });
+}
+
+test("memoized workspace ancestry keeps cycles unresolved", () => {
+  const first = ancestryAgent("first", "second");
+  const second = ancestryAgent("second", "first");
+  const descendant = ancestryAgent("descendant", "second");
+  const agents = new Map([first, second, descendant].map((agent) => [agent.id, agent]));
+  const resolve = createWorkspaceRootResolver((id) => agents.get(id));
+  expect(resolve(first)).toBeNull();
+  expect(resolve(second)).toBeNull();
+  expect(resolve(descendant)).toBeNull();
+});
+
+test("resolving a deep workspace chain reads each parent once", () => {
+  const agents = Array.from({ length: 64 }, (_, index) =>
+    ancestryAgent(String(index), index ? String(index - 1) : undefined),
+  );
+  const byId = new Map(agents.map((agent) => [agent.id, agent]));
+  let reads = 0;
+  const resolve = createWorkspaceRootResolver((id) => {
+    reads++;
+    return byId.get(id);
+  });
+  for (const agent of agents.toReversed()) {
+    expect(resolve(agent)).toBe(agents[0]);
+  }
+  expect(reads).toBe(agents.length - 1);
+});
+
+test("a new snapshot follows a changed parent", () => {
+  const a = ancestryAgent("a");
+  const b = ancestryAgent("b");
+  function resolveChild(parent: string) {
+    const child = ancestryAgent("child", parent);
+    const agents = new Map([a, b, child].map((agent) => [agent.id, agent]));
+    return createWorkspaceRootResolver((id) => agents.get(id))(child);
+  }
+  expect(resolveChild("a")).toBe(a);
+  expect(resolveChild("b")).toBe(b);
 });

@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useLocalQuery } from "@/data/query";
 import { queryClient as appQueryClient } from "@/data/query-client";
 import type { AppLanguage } from "@/i18n/locales";
 import {
@@ -10,16 +11,15 @@ import {
   useDesktopSettings,
 } from "@/desktop/settings/desktop-settings";
 import { isElectronRuntime } from "@/desktop/host";
+import { getInitialAppSettings } from "./initial-settings";
 import {
   APP_SETTINGS_KEY,
-  APP_SETTINGS_QUERY_KEY,
   DEFAULT_APP_SETTINGS,
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_CODE_FONT_SIZE,
   DEFAULT_CONTENT_FONT_SIZE,
   DEFAULT_CONTENT_MAX_WIDTH,
   DEFAULT_TERMINAL_SCROLLBACK_LINES,
-  DEFAULT_THEME_PREFERENCE,
   DEFAULT_UI_BASE_FONT_SIZE,
   MAX_CODE_FONT_SIZE,
   MAX_CONTENT_FONT_SIZE,
@@ -29,11 +29,13 @@ import {
   MIN_CONTENT_FONT_SIZE,
   MIN_TERMINAL_SCROLLBACK_LINES,
   MIN_UI_BASE_FONT_SIZE,
+  createAppSettingsQueryOptions,
   loadAppSettingsFromStorage as loadAppSettingsFromStoragePure,
   loadSettingsFromStorage as loadSettingsFromStoragePure,
   normalizeAppSettings,
   parseClampedFontSize,
   parseTerminalScrollbackLines,
+  resetAppSettings as resetAppSettingsPure,
   resolveContentMaxWidth,
   sanitizeFontFamily,
   saveAppSettings as saveAppSettingsPure,
@@ -67,7 +69,6 @@ export {
   DEFAULT_CONTENT_FONT_SIZE,
   DEFAULT_CONTENT_MAX_WIDTH,
   DEFAULT_TERMINAL_SCROLLBACK_LINES,
-  DEFAULT_THEME_PREFERENCE,
   DEFAULT_UI_BASE_FONT_SIZE,
   MAX_CODE_FONT_SIZE,
   MAX_CONTENT_FONT_SIZE,
@@ -148,12 +149,16 @@ type SettingsSelector<TSelected> = (settings: Settings) => TSelected;
 
 export function useAppSettings(): UseAppSettingsReturn {
   const queryClient = useQueryClient();
-  const { data, isPending, error } = useQuery({
-    queryKey: APP_SETTINGS_QUERY_KEY,
-    queryFn: () => loadAppSettingsFromStorage(),
-    staleTime: Infinity,
-    gcTime: Infinity,
-  });
+  const initialSettings = getInitialAppSettings();
+  const queryOptions = useMemo(
+    () =>
+      createAppSettingsQueryOptions({
+        initialSettings,
+        queryFn: ({ signal }) => loadAppSettingsFromStorage(undefined, { signal }),
+      }),
+    [initialSettings],
+  );
+  const { data, isPending, error } = useLocalQuery(queryOptions);
 
   const updateSettings = useCallback(
     async (updates: AppSettingsUpdate) => {
@@ -169,9 +174,7 @@ export function useAppSettings(): UseAppSettingsReturn {
 
   const resetSettings = useCallback(async () => {
     try {
-      const next = { ...DEFAULT_CLIENT_SETTINGS };
-      queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, next);
-      await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(next));
+      await resetAppSettingsPure({ queryClient, deps: productionDeps });
     } catch (err) {
       console.error("[AppSettings] Failed to reset settings:", err);
       throw err;
@@ -268,8 +271,11 @@ export async function saveAppSettings(input: {
   });
 }
 
-export async function loadAppSettingsFromStorage(deps?: SettingsDeps): Promise<AppSettings> {
-  return loadAppSettingsFromStoragePure(deps ?? productionDeps);
+export async function loadAppSettingsFromStorage(
+  deps?: SettingsDeps,
+  options?: { signal?: AbortSignal },
+): Promise<AppSettings> {
+  return loadAppSettingsFromStoragePure(deps ?? productionDeps, options);
 }
 
 export async function loadSettingsFromStorage(deps?: SettingsDeps): Promise<Settings> {

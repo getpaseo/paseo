@@ -1,7 +1,12 @@
 import { expect, test, type Page } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { expectNoSheetOpen, expectOneSheetOpen, tapSheetBackdrop } from "../support/helpers/sheet";
+import {
+  expectNoSheetOpen,
+  expectOneSheetOpen,
+  openTabSwitcher as openSettledTabSwitcher,
+  tapSheetBackdrop,
+} from "../support/helpers/sheet";
 
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
 
@@ -31,8 +36,7 @@ async function closeBottomSheetWithBackdrop(page: Page) {
 
 // Exactly one backdrop: a dismissed sheet that re-presented would add a second one.
 async function openTabSwitcher(page: Page) {
-  await page.getByRole("button", { name: /Switch tabs/ }).click();
-  await expect(page.getByText("Workspace tabs", { exact: true })).toBeVisible();
+  await openSettledTabSwitcher(page);
   await expectOneSheetOpen(page);
 }
 
@@ -67,12 +71,24 @@ async function openAndCloseModelSelectorTwice(page: Page) {
   await closeBottomSheetWithBackdrop(page);
 }
 
+async function scrollNewTerminalIntoView(page: Page) {
+  await page
+    .getByRole("button", { name: "New terminal", exact: true })
+    .evaluate((element) => element.scrollIntoView({ block: "start" }));
+}
+
 test.describe("mobile bottom sheet reopen", () => {
   test("sheets reopen and a model pick returns to Home", async ({ page }) => {
     const session = await openMockAgentAtMobileBreakpoint(page);
     try {
       await test.step("tab switcher opens, closes, and reopens", async () => {
         await openAndCloseTabSwitcherTwice(page);
+      });
+
+      await test.step("scrolling a sheet control into view does not shift the sheet over its backdrop", async () => {
+        await openTabSwitcher(page);
+        await scrollNewTerminalIntoView(page);
+        await closeBottomSheetWithBackdrop(page);
       });
 
       await test.step("model selector opens, closes, and reopens", async () => {

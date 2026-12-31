@@ -155,8 +155,13 @@ export interface ProviderSnapshotEntry {
   launchWrap?: boolean;
   /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */
   shownModels?: string[];
-  /** Absent when the provider declares no instance settings. */
+  /**
+   * Settings schema, non-secret values and secret presence for provider instances.
+   * Absent when the provider declares no instance settings.
+   */
   instanceSettings?: ProviderInstanceSettingsSnapshot;
+  /** A line to paste into a terminal on the host to sign this instance in. Holds no secret. */
+  signInCommand?: string;
 }
 
 export interface AgentFeatureToggle {
@@ -344,6 +349,8 @@ export type ToolCallDetail =
       subAgentType?: string;
       description?: string;
       childSessionId?: string;
+      // COMPAT(subagent-log): added in v0.14.1, remove after 2027-04-30. Apps before v0.14.1
+      // require `log`; every producer sends it empty and carries the same tag.
       log?: string;
       actions?: Array<{
         index: number;
@@ -368,6 +375,7 @@ export type ToolCallDetail =
     };
 
 interface ToolCallBase {
+  /** Set when the row is a delivered agent message rather than a provider tool call. */
   agentMessage?: AgentMessage;
   [key: string]: unknown;
   type: "tool_call";
@@ -467,6 +475,7 @@ export type AgentTimelineItem =
       messageId?: string;
       clientMessageId?: string;
       images?: UploadedImage[];
+      /** The account that sent it, stamped by the daemon and never taken from a client. */
       author?: UserMessageAuthor;
     }
   | { type: "assistant_message"; text: string; messageId?: string }

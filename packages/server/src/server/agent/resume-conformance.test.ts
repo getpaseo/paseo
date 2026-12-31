@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import type {
   AgentClient,
   AgentPersistenceHandle,
@@ -599,10 +599,10 @@ describe("Provider disk round-trip resume conformance", () => {
         );
 
         await manager.runAgent(agentId, "hi");
-        await manager.setAgentThinkingOption(agentId, "low");
+        await manager.applyAgentConfig(agentId, { thinkingOptionId: "low" });
         expect(manager.getAgent(agentId)?.persistence?.metadata?.thinkingOptionId).toBe("low");
 
-        await manager.setAgentModel(agentId, null);
+        await manager.applyAgentConfig(agentId, { modelId: null });
         expect(manager.getAgent(agentId)?.runtimeInfo?.model).toBeNull();
 
         await manager.closeAgent(agentId);
@@ -669,8 +669,8 @@ describe("Provider disk round-trip resume conformance", () => {
             ),
           }),
         );
-        await recoveryManager.setAgentModel(agentId, "claude-sonnet-4-5");
-        await recoveryManager.setAgentThinkingOption(agentId, "medium");
+        await recoveryManager.applyAgentConfig(agentId, { modelId: "claude-sonnet-4-5" });
+        await recoveryManager.applyAgentConfig(agentId, { thinkingOptionId: "medium" });
         await recoveryManager.runAgent(agentId, "recovered from thinking");
         await recoveryManager.closeAgent(agentId);
 
@@ -704,7 +704,7 @@ describe("Provider disk round-trip resume conformance", () => {
             error: expect.stringContaining("Invalid mode 'obsolete-mode' for Claude provider"),
           }),
         );
-        await modeRecoveryManager.setAgentMode(agentId, "plan");
+        await modeRecoveryManager.applyAgentConfig(agentId, { modeId: "plan" });
         await modeRecoveryManager.runAgent(agentId, "recovered from mode");
         expect(modeRecoveryManager.getAgent(agentId)?.config.modeId).toBe("plan");
         await modeRecoveryManager.closeAgent(agentId);
@@ -832,8 +832,8 @@ describe("Provider disk round-trip resume conformance", () => {
           },
         });
 
-        await reloadedManager.setAgentModel(agentId, null);
-        await reloadedManager.setAgentThinkingOption(agentId, null);
+        await reloadedManager.applyAgentConfig(agentId, { modelId: null });
+        await reloadedManager.applyAgentConfig(agentId, { thinkingOptionId: null });
         const secondRun = reloadedManager.runAgent(agentId, "after mid-session clear");
         const afterClear = await resumeAppServer.waitForTurnStart(2);
         resumeAppServer.completeTurn({ threadId: "codex-thread-1", status: "completed" });
@@ -1044,14 +1044,14 @@ describe("Provider disk round-trip resume conformance", () => {
         ]);
 
         // Build -> Plan must append Plan's rules last so edit denies win over Build's allow.
-        await manager.setAgentMode(resumed.id, "plan");
+        await manager.applyAgentConfig(resumed.id, { modeId: "plan" });
         expect(resumeClient.calls.sessionUpdate.at(-1)).toMatchObject({
           sessionID: "ses_oc1",
           permission: planRules,
         });
 
         // Plan -> Build must append Build's rules last so Plan's denies do not stick in Build.
-        await manager.setAgentMode(resumed.id, "build");
+        await manager.applyAgentConfig(resumed.id, { modeId: "build" });
         expect(resumeClient.calls.sessionUpdate.at(-1)).toMatchObject({
           sessionID: "ses_oc1",
           permission: buildRules,
@@ -1269,8 +1269,6 @@ describe("Provider disk round-trip resume conformance", () => {
 
   test("OpenCode v2: set -> close -> clear -> reload storage -> resume replaces permissions with [], resets agent to build, resets model to default, and clears variant", async () => {
     const harness = new V2Harness();
-    const agentSwitches: Array<{ sessionID: string; agent: string }> = [];
-    const modelSwitches: Array<{ sessionID: string; model: unknown }> = [];
 
     await runStoredClearResumeJourney({
       prefix: "resume-conformance-opencode-v2-",
@@ -1286,12 +1284,6 @@ describe("Provider disk round-trip resume conformance", () => {
         harness.info.location.directory = root;
         harness.info.agent = "plan";
         harness.info.model = { providerID: "test", id: "old", variant: "high" };
-        harness.api.session.switchAgent = async (input) => {
-          agentSwitches.push(input);
-        };
-        harness.api.session.switchModel = async (input) => {
-          modelSwitches.push(input);
-        };
         harness.api.model.default = async () => ({
           location: harness.info.location,
           data: { providerID: "test", id: "default" },
@@ -1305,8 +1297,8 @@ describe("Provider disk round-trip resume conformance", () => {
       clearOptions: { clearModeId: true },
       verify: async ({ resumed }) => {
         expect(harness.updates).toEqual([{ sessionID: "session", permissions: [] }]);
-        expect(agentSwitches).toEqual([{ sessionID: "session", agent: "build" }]);
-        expect(modelSwitches).toEqual([
+        expect(harness.agentSwitches).toEqual([{ sessionID: "session", agent: "build" }]);
+        expect(harness.modelSwitches).toEqual([
           { sessionID: "session", model: { providerID: "test", id: "default" } },
         ]);
         expect(resumed.config.modeId).toBe("build");

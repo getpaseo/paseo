@@ -5,10 +5,13 @@ import {
 import pino from "pino";
 import { randomUUID } from "node:crypto";
 import { afterEach, vi } from "vitest";
-import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AccessService } from "../access/index.js";
+import type { ResolvedDaemonAuthConfig } from "../auth.js";
+import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { CreationService } from "../creation/index.js";
+import { closeAfterTest, openTestReceiptDatabase } from "./receipt-stores.js";
 import { FileObserver } from "../file-explorer/observer.js";
 import { ProjectConfigStore } from "../../utils/paseo-config-file.js";
 
@@ -30,6 +33,15 @@ import {
   GLOBAL_PROVIDER_SNAPSHOT_KEY,
   ProviderSnapshotManager,
 } from "../agent/provider-snapshot-manager.js";
+import {
+  agentStorageSchema,
+  parseStoredAgentRecord,
+  type AgentQueryFilter,
+  type AgentRowQuery,
+  type StoredAgentRecord,
+} from "../agent/agent-storage.js";
+import { AgentStorageTable } from "../agent/agent-storage-table.js";
+import { openDaemonDatabase } from "../database/index.js";
 import type { SessionOptions } from "../session.js";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { asInternals, createStub } from "./class-mocks.js";
@@ -50,6 +62,7 @@ export function asAgentManager(stub: {
   [K in keyof SessionOptions["agentManager"]]?: unknown;
 }): SessionOptions["agentManager"] {
   return createStub<SessionOptions["agentManager"]>({
+    listBusyAgentIds: () => [],
     listProviderSubagentActivity: () => [],
     getRetiredInternalAgent: () => null,
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
@@ -67,27 +80,66 @@ export function asAgentManager(stub: {
   });
 }
 
-export function asAgentStorage(stub: {
+export async function queryStubAgents<T>(
+  readRecords: () => Promise<StoredAgentRecord[]> | StoredAgentRecord[],
+  run: (table: AgentStorageTable) => T,
+): Promise<T> {
+  const records = await readRecords();
+  const database = openDaemonDatabase({
+    path: ":memory:",
+    modules: [agentStorageSchema],
+    logger: pino({ level: "silent" }),
+  });
+  try {
+    const table = new AgentStorageTable(database, (json) =>
+      parseStoredAgentRecord(JSON.parse(json)),
+    );
+    for (const record of records) {
+      table.writeIfChanged(record);
+    }
+    return run(table);
+  } finally {
+    database.close();
+  }
+}
+
+export type AgentStorageStub = {
   [K in keyof SessionOptions["agentStorage"]]?: unknown;
-}): SessionOptions["agentStorage"] {
+} & {
+  /** Test-only backing record source for stubbed storage reads. */
+  records?: () => Promise<StoredAgentRecord[]> | StoredAgentRecord[];
+};
+
+export function asAgentStorage(stub: AgentStorageStub): SessionOptions["agentStorage"] {
+  const { records, ...overrides } = stub;
+  const readRecords = async (): Promise<StoredAgentRecord[]> => (records ? await records() : []);
   return createStub<SessionOptions["agentStorage"]>({
-    listAll: async () => [],
-    listActive: async function (options) {
-      return (await this.listAll()).filter(
-        (record) => options?.includeArchived || !record.archivedAt,
-      );
+    listActive: async function () {
+      return (await readRecords()).filter((record) => !record.archivedAt);
     },
     listByWorkspaces: async function (ids, options) {
       const selected = new Set(ids);
-      return (await this.listActive(options)).filter((record) =>
-        selected.has(record.workspaceId ?? ""),
-      );
+      const source = options?.includeArchived ? await readRecords() : await this.listActive();
+      return source.filter((record) => selected.has(record.workspaceId ?? ""));
     },
+    queryRows: async function (query: AgentRowQuery) {
+      return queryStubAgents(readRecords, (table) => table.queryRows(query));
+    },
+    countByWorkspace: async function (filter: AgentQueryFilter) {
+      return queryStubAgents(readRecords, (table) => table.countByWorkspace(filter));
+    },
+    getMany: async function (agentIds: readonly string[]) {
+      return queryStubAgents(readRecords, (table) => table.getMany(agentIds));
+    },
+    archivedAgentUpdates: async () => [],
     lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
+    listIdsByPrefix: async () => [],
+    listIdsByTitle: async () => [],
     listByProviderSession: async () => [],
+    readImportHoldings: async () => ({ sessions: [], restorableAgentIds: new Set<string>() }),
     listByWorkspace: async () => [],
     onRecordChange: () => () => {},
-    ...stub,
+    ...overrides,
   });
 }
 
@@ -103,8 +155,32 @@ export function asPushNotifications(
   return createStub<SessionOptions["pushNotifications"]>(stub);
 }
 
-export function asScheduleService(): SessionOptions["scheduleService"] {
-  return createStub<SessionOptions["scheduleService"]>({});
+export function asScheduleService(
+  stub: Partial<SessionOptions["scheduleService"]> = {},
+): SessionOptions["scheduleService"] {
+  return createStub<SessionOptions["scheduleService"]>({
+    listLiveAgentHeartbeats: async () => [],
+    onLiveHeartbeatsChanged: () => () => {},
+    ...stub,
+  });
+}
+
+export function asLiveHeartbeats(
+  stub: Partial<SessionOptions["liveHeartbeats"]> = {},
+): SessionOptions["liveHeartbeats"] {
+  return createStub<SessionOptions["liveHeartbeats"]>({
+    read: async () => ({
+      mode: "snapshot",
+      epoch: "test-epoch",
+      headSeq: 0,
+      reason: "no_cursor",
+      snapshot: { items: [], meta: null },
+    }),
+    subscribe: () => () => {},
+    flush: async () => {},
+    close: () => {},
+    ...stub,
+  });
 }
 
 export function asCheckoutDiffManager(stub: {
@@ -374,7 +450,6 @@ export function createProviderSnapshot(
   };
 }
 
-const creationDirectories: string[] = [];
 const projectConfigResources: Array<{
   workspaceFileObserver: FileObserver;
   projectConfigStore: ProjectConfigStore;
@@ -384,11 +459,6 @@ afterEach(async () => {
     resource.projectConfigStore.dispose();
     resource.workspaceFileObserver.dispose();
   }
-  await Promise.all(
-    creationDirectories
-      .splice(0)
-      .map((directory) => rm(directory, { recursive: true, force: true })),
-  );
 });
 
 export function createTestProjectConfigResources(): {
@@ -402,9 +472,48 @@ export function createTestProjectConfigResources(): {
   return resource;
 }
 export function createTestCreationService(): SessionOptions["creationService"] {
-  const directory = join(tmpdir(), `session-creation-${randomUUID()}`);
-  creationDirectories.push(directory);
-  return new CreationService(directory, pino({ level: "silent" }));
+  return closeAfterTest(
+    new CreationService({
+      database: openTestReceiptDatabase(),
+      // Never created: a fresh home has no JSON receipts to import.
+      legacyDirectory: join(tmpdir(), `session-creation-${randomUUID()}`),
+      logger: pino({ level: "silent" }),
+      findLegacyAgentCreation: async () => null,
+    }),
+  );
+}
+
+/** The host resources `VoiceAssistantWebSocketServer` takes in its config. */
+export function createTestServerResources() {
+  return { ...createTestProjectConfigResources(), database: openTestReceiptDatabase() };
+}
+
+/** A real `AccessService` + `DaemonPasswordStore` backed by the test database. */
+export function createTestServerAuth(options?: {
+  database?: ReturnType<typeof openTestReceiptDatabase>;
+  password?: string;
+  passwordStore?: DaemonPasswordStore;
+  paseoHome?: string;
+  serverId?: string;
+}): ResolvedDaemonAuthConfig {
+  const database = options?.database ?? openTestReceiptDatabase();
+  const passwordStore =
+    options?.passwordStore ??
+    new DaemonPasswordStore({
+      initialHash: options?.password || undefined,
+    });
+  const accessService = new AccessService({
+    database,
+    paseoHome: options?.paseoHome ?? "/tmp/paseo-test",
+    serverId: options?.serverId ?? "srv-test",
+    daemonPublicKeyB64: Buffer.alloc(32, 1).toString("base64"),
+    passwordStore,
+  });
+  return {
+    ...(options?.password ? { password: options.password } : {}),
+    passwordStore,
+    accessService,
+  };
 }
 
 /** Session fixtures without agent-originated sends still own the delivery lifetime. */

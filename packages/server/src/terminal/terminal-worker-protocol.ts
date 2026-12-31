@@ -33,8 +33,6 @@ export interface WorkerCreateTerminalOptions {
   args?: string[];
   rows?: number;
   cols?: number;
-  activityToken?: string;
-  activityUrl?: string | null;
   // The worker outlives the daemon that started it, so the controlling daemon
   // sends its own environment and Paseo CLI path with every create instead of
   // letting the worker reuse whatever it inherited at launch.
@@ -42,12 +40,14 @@ export interface WorkerCreateTerminalOptions {
   paseoCliPath?: string | null;
 }
 
-// Bumped when a request, response or event changes shape. The frozen envelope never changes
-// across versions: the frame format, `hello`/`helloAck`, the `listTerminals` info fields, and
-// `shutdown`. A daemon drives a worker of its own version, drains one a version older (no new
-// terminals; it exits after its last terminal), shuts down anything older, and leaves a newer
-// worker running untouched. See docs/terminal-worker.md.
-export const TERMINAL_WORKER_PROTOCOL_VERSION = 8;
+// Bumped when a request, response, event, or wire framing changes shape. The frozen envelope
+// never changes across versions: the 4-byte length prefix, `hello`/`helloAck`, the
+// `listTerminals` info fields, and `shutdown` (with `v10+` freezing the runtime-neutral tagged
+// binary frame format and `<= v9` using the legacy node:v8 codec). A daemon drives a worker of
+// its own version, drains one a version older (no new terminals; it exits after its last
+// terminal), shuts down anything older, and leaves a newer worker running untouched. See
+// docs/terminal.md.
+export const TERMINAL_WORKER_PROTOCOL_VERSION = 10;
 
 // Test-only: the protocol version a worker reports, so tests can stand up older and newer
 // workers from one build.
@@ -65,6 +65,10 @@ export function classifyTerminalWorkerProtocol(
   if (reported === current) return "current";
   // Protocols 1 through 4 were unreleased; they have no draining adapter.
   if (reported === current - 1 && reported >= 5) return "previous";
+  // COMPAT(terminal-worker-v8-drain): v9 (#15358) and v10 (neutral frames) both landed after
+  // v0.23.0 (v8), so keep draining v8 workers until v11 once v0.23.x is no longer one release
+  // behind.
+  if (current === 10 && reported === 8) return "previous";
   return reported < current ? "obsolete" : "newer";
 }
 
@@ -83,7 +87,6 @@ export interface TerminalWorkerHelloAck {
 export interface WorkerListedTerminal {
   terminal: WorkerTerminalInfo;
   state: WorkerTerminalState;
-  activityToken: string | null;
   replayPreamble: string;
 }
 

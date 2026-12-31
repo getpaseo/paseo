@@ -132,6 +132,12 @@ impl NativePaseoDesktopSpec for PaseoDesktop {
             .map_err(|error| ModuleError::new(error.to_string()))?;
         Ok(bytes.into_iter().map(f64::from).collect())
     }
+    fn set_startup_window_chrome(&self, json: String) -> Result<bool, ModuleError> {
+        let path = crate::startup_chrome::chrome_file_path();
+        crate::startup_chrome::save_startup_chrome(&path, &json)
+            .map(|()| true)
+            .map_err(|error| ModuleError::new(error.to_string()))
+    }
 }
 
 fn zoneinfo_name(path: &std::path::Path) -> Option<String> {

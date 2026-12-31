@@ -3,7 +3,6 @@ import { useCallback, useMemo } from "react";
 import { useArchivedWorkspace, type ArchivedWorkspaceLookup } from "@/archived-workspaces";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { getHostRuntimeStore, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
-import type { PostUnarchiveRevealHolds } from "@/screens/workspace/post-unarchive-reveal-holds";
 import {
   canSyncVisibleAgents,
   usePostUnarchiveWorkspaceRouteState,
@@ -30,7 +29,7 @@ import {
   useWorkspaceLayoutStore,
   useWorkspaceLayoutStoreHydrated,
 } from "@/stores/workspace-layout-store";
-import { buildHostRootRoute, buildSettingsHostRoute } from "@/utils/host-routes";
+import { buildHostRootRoute, buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { useWorkspaceRecovery } from "@/workspace-recovery/use-workspace-recovery";
 import type { WorkspaceRecoveryModel } from "@/workspace-recovery/model";
 import type { WorkspaceAgentVisibility } from "@/workspace-tabs/agent-visibility";
@@ -65,7 +64,6 @@ export function coverWorkspace(input: {
 
 /** Whether a workspace can be shown, and what of it is on screen while the answer changes. */
 export interface WorkspaceGateState extends WorkspaceGateCover {
-  revealHolds: PostUnarchiveRevealHolds;
   /** The screen is focused and its panes are not hidden behind the gate. */
   isPaneRouteFocused: boolean;
   paneFocusSuspended: boolean;
@@ -225,7 +223,7 @@ export function useWorkspaceGate(
     void getHostRuntimeStore().runProbeCycleNow(serverId, { clearRefusals: true });
   }, [serverId]);
   const onManageHost = useCallback(() => {
-    router.push(buildSettingsHostRoute(serverId) as Href);
+    router.push(buildSettingsHostSectionRoute(serverId, "connection"));
   }, [serverId, router]);
   const onDismissMissingWorkspace = useCallback(() => {
     if (router.canGoBack()) {
@@ -240,7 +238,6 @@ export function useWorkspaceGate(
       routeState: handoff.displayedRouteState,
       isHoldingHandoff: handoff.isHoldingHandoff,
     }),
-    revealHolds: handoff.revealHolds,
     isPaneRouteFocused: handoff.isPaneRouteFocused,
     paneFocusSuspended: handoff.effectivePaneFocusSuspended,
     visibleAgentIds,

@@ -71,7 +71,7 @@ describe("daemon E2E - persistence", () => {
     await ctx.client.deleteAgent(resumed.id);
   }, 30_000);
 
-  test("timeline survives daemon restart", async () => {
+  test("timeline and usage remain readable after daemon restart", async () => {
     const cwd = tmpCwd();
     const paseoHomeRoot = createTempDirSync("paseo-home-root-");
     const workDir = createTempDirSync("paseo-home-work-");
@@ -119,6 +119,7 @@ describe("daemon E2E - persistence", () => {
       );
       expect(assistantMessages.length).toBeGreaterThan(0);
       expect(assistantMessages.map((item) => item.text).join("")).toBe("timeline test");
+      expect((await ctx.client.listUsageReports({ agentId })).reports).toEqual([]);
     } finally {
       await ctx.cleanup();
       cleaned = true;

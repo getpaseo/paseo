@@ -5,7 +5,6 @@ import {
   default as React,
   useCallback,
   useMemo,
-  useState,
   type ComponentType,
   type PropsWithChildren,
   type ReactElement,
@@ -127,21 +126,40 @@ const styles = StyleSheet.create((theme) => {
       backgroundColor: theme.colors.accent,
       borderColor: theme.colors.accent,
     },
+    defaultHovered: {
+      backgroundColor: theme.colors.accentHover,
+      borderColor: theme.colors.accentHover,
+    },
     secondary: {
       backgroundColor: theme.colors.surface3,
       borderColor: theme.colors.surface3,
+    },
+    secondaryHovered: {
+      backgroundColor: theme.colors.surface4,
+      borderColor: theme.colors.surface4,
     },
     outline: {
       backgroundColor: "transparent",
       borderColor: theme.colors.borderAccent,
     },
+    outlineHovered: {
+      backgroundColor: theme.colors.interactionHighlight,
+      borderColor: theme.colors.borderFocus,
+    },
     ghost: {
       backgroundColor: "transparent",
       borderColor: "transparent",
     },
+    ghostHovered: {
+      backgroundColor: theme.colors.interactionHighlight,
+    },
     destructive: {
       backgroundColor: theme.colors.destructive,
       borderColor: theme.colors.destructive,
+    },
+    destructiveHovered: {
+      backgroundColor: theme.colors.destructiveHover,
+      borderColor: theme.colors.destructiveHover,
     },
     pressed: {
       opacity: 0.85,
@@ -178,6 +196,19 @@ function shortcutToneFor(variant: ButtonVariant): ShortcutTone {
   return "neutral";
 }
 
+function resolveIconMapping(variant: ButtonVariant, isGhostHovered: boolean) {
+  if (variant === "default") {
+    return accentForegroundIconMapping;
+  }
+  if (variant === "destructive") {
+    return destructiveForegroundIconMapping;
+  }
+  if (variant === "ghost") {
+    return isGhostHovered ? foregroundIconMapping : foregroundMutedIconMapping;
+  }
+  return foregroundIconMapping;
+}
+
 export function Button({
   children,
   variant = "secondary",
@@ -205,43 +236,48 @@ export function Button({
     loading?: boolean;
   }
 >) {
-  const [hovered, setHovered] = useState(false);
   const containedSize = useContainedControlSize();
   const size = sizeProp ?? containedSize ?? "md";
   const isDisabled = disabled || loading;
 
   let variantStyle: ViewStyle;
+  let hoverVariantStyle: ViewStyle;
   if (variant === "default") {
     variantStyle = styles.default;
+    hoverVariantStyle = styles.defaultHovered;
   } else if (variant === "secondary") {
     variantStyle = styles.secondary;
+    hoverVariantStyle = styles.secondaryHovered;
   } else if (variant === "outline") {
     variantStyle = styles.outline;
+    hoverVariantStyle = styles.outlineHovered;
   } else if (variant === "ghost") {
     variantStyle = styles.ghost;
+    hoverVariantStyle = styles.ghostHovered;
   } else {
     variantStyle = styles.destructive;
+    hoverVariantStyle = styles.destructiveHovered;
   }
 
   const isIconOnly = children == null && leftIcon != null;
   const sizeStyle = size === "sm" ? styles.sm : styles.md;
   const iconOnlyStyle = size === "sm" ? styles.iconOnlySm : styles.iconOnlyMd;
-  const isGhostHovered = hovered && variant === "ghost";
-
-  const handleHoverIn = useCallback(() => setHovered(true), []);
-  const handleHoverOut = useCallback(() => setHovered(false), []);
 
   const pressableStyle = useCallback(
-    ({ pressed }: PressableStateCallbackType): StyleProp<ViewStyle> => [
+    ({
+      pressed,
+      hovered = false,
+    }: PressableStateCallbackType & { hovered?: boolean }): StyleProp<ViewStyle> => [
       styles.base,
       sizeStyle,
       isIconOnly ? iconOnlyStyle : null,
       variantStyle,
-      pressed ? styles.pressed : null,
+      !isDisabled && hovered ? hoverVariantStyle : null,
+      !isDisabled && pressed ? styles.pressed : null,
       isDisabled ? styles.disabled : null,
       style,
     ],
-    [sizeStyle, isIconOnly, iconOnlyStyle, variantStyle, isDisabled, style],
+    [sizeStyle, isIconOnly, iconOnlyStyle, variantStyle, hoverVariantStyle, isDisabled, style],
   );
 
   const resolvedTextStyle = useMemo(
@@ -252,9 +288,12 @@ export function Button({
       variant === "destructive" ? styles.textDestructive : null,
       variant === "ghost" ? styles.textGhost : null,
       textStyle,
-      isGhostHovered ? styles.textGhostHovered : null,
     ],
-    [size, variant, textStyle, isGhostHovered],
+    [size, variant, textStyle],
+  );
+  const hoveredGhostTextStyle = useMemo(
+    () => [...resolvedTextStyle, styles.textGhostHovered],
+    [resolvedTextStyle],
   );
 
   const accessibilityState = useMemo(
@@ -264,18 +303,43 @@ export function Button({
 
   const shortcutTone = shortcutToneFor(variant);
 
-  function resolveIconMapping() {
-    if (variant === "default") {
-      return accentForegroundIconMapping;
-    }
-    if (variant === "destructive") {
-      return destructiveForegroundIconMapping;
-    }
-    if (variant === "ghost") {
-      return isGhostHovered ? foregroundIconMapping : foregroundMutedIconMapping;
-    }
-    return foregroundIconMapping;
-  }
+  const renderChildren = useCallback(
+    ({ hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => {
+      const isGhostHovered = !isDisabled && hovered && variant === "ghost";
+      return (
+        <ShortcutToneProvider tone={shortcutTone}>
+          <ThemedButtonIcon
+            loading={loading}
+            leftIcon={leftIcon}
+            iconSize={controlIconSize[size]}
+            uniProps={resolveIconMapping(variant, isGhostHovered)}
+          />
+          {children != null ? (
+            <Text
+              numberOfLines={numberOfLines}
+              style={isGhostHovered ? hoveredGhostTextStyle : resolvedTextStyle}
+            >
+              {children}
+            </Text>
+          ) : null}
+          {trailing}
+        </ShortcutToneProvider>
+      );
+    },
+    [
+      children,
+      hoveredGhostTextStyle,
+      isDisabled,
+      leftIcon,
+      loading,
+      numberOfLines,
+      resolvedTextStyle,
+      shortcutTone,
+      size,
+      trailing,
+      variant,
+    ],
+  );
 
   return (
     <Pressable
@@ -283,24 +347,9 @@ export function Button({
       accessibilityRole={accessibilityRole ?? "button"}
       accessibilityState={accessibilityState}
       disabled={isDisabled}
-      onHoverIn={handleHoverIn}
-      onHoverOut={handleHoverOut}
       style={pressableStyle}
     >
-      <ShortcutToneProvider tone={shortcutTone}>
-        <ThemedButtonIcon
-          loading={loading}
-          leftIcon={leftIcon}
-          iconSize={controlIconSize[size]}
-          uniProps={resolveIconMapping()}
-        />
-        {children != null ? (
-          <Text numberOfLines={numberOfLines} style={resolvedTextStyle}>
-            {children}
-          </Text>
-        ) : null}
-        {trailing}
-      </ShortcutToneProvider>
+      {renderChildren}
     </Pressable>
   );
 }

@@ -13,7 +13,7 @@ import { Alert as InlineAlert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { AccessSection } from "./access-section";
 import { ConnectAppSheet } from "./connect-app-sheet";
-import { mcpServerModelFor, useMcpServer } from "./host";
+import { useMcpServer, useMcpServerModel } from "./host";
 import type { McpServerModel } from "./model";
 import { ServerSection, UrlsSection } from "./server-section";
 
@@ -25,11 +25,28 @@ export function McpServerSettings({
   serverId: string;
   model?: McpServerModel;
 }) {
-  const { t } = useTranslation();
-  const resolvedModel = model ?? mcpServerModelFor(serverId);
-  const state = useMcpServer(resolvedModel);
+  if (model) {
+    return <McpServerSettingsContent serverId={serverId} model={model} />;
+  }
+  return <McpServerSettingsForHost serverId={serverId} />;
+}
 
-  if (state.host === "offline" || state.host === "unsupported") {
+function McpServerSettingsForHost({ serverId }: { serverId: string }) {
+  const model = useMcpServerModel(serverId);
+  return <McpServerSettingsContent serverId={serverId} model={model} />;
+}
+
+function McpServerSettingsContent({
+  serverId,
+  model,
+}: {
+  serverId: string;
+  model: McpServerModel;
+}) {
+  const { t } = useTranslation();
+  const state = useMcpServer(model);
+
+  if (state.host === "unsupported" || (state.host === "offline" && !state.retained)) {
     return (
       <SettingsCard>
         <SettingsRow
@@ -39,34 +56,47 @@ export function McpServerSettings({
       </SettingsCard>
     );
   }
-  if (state.status.kind === "error") {
+  const offline = state.host !== "online";
+  const view = state.host === "online" ? state : state.retained;
+  if (!view) return null;
+  if (view.status.kind === "error") {
     return (
       <InlineAlert
         size="sm"
         variant="error"
-        title={t("mcpServer.loadFailed", { message: state.status.message })}
+        title={t("mcpServer.loadFailed", { message: view.status.message })}
       />
     );
   }
-  if (state.status.kind === "loading") {
+  if (view.status.kind === "loading") {
     return (
       <View style={styles.loading} testID="mcp-server-loading">
         <LoadingSpinner size="large" color={styles.spinnerColor.color} />
       </View>
     );
   }
-  const status = state.status.value;
+  const status = view.status.value;
   return (
     <View>
-      <ServerSection model={resolvedModel} status={status} />
-      <UrlsSection serverId={serverId} model={resolvedModel} status={status} />
+      {offline ? (
+        <View style={styles.offlineBanner}>
+          <InlineAlert
+            size="sm"
+            variant="warning"
+            title={t("mcpServer.unavailable")}
+            testID="mcp-server-offline"
+          />
+        </View>
+      ) : null}
+      <ServerSection model={model} status={status} />
+      <UrlsSection serverId={serverId} model={model} status={status} />
       <AccessSection
-        model={resolvedModel}
+        model={model}
         status={status}
-        signInSupported={state.signIn}
-        access={state.access}
+        signInSupported={view.signIn}
+        access={view.access}
       />
-      <SetupGuidesSection model={resolvedModel} status={status} signInSupported={state.signIn} />
+      <SetupGuidesSection model={model} status={status} signInSupported={view.signIn} />
     </View>
   );
 }
@@ -114,6 +144,9 @@ const styles = StyleSheet.create((theme) => ({
   loading: {
     paddingVertical: theme.spacing[8],
     alignItems: "center",
+  },
+  offlineBanner: {
+    marginBottom: theme.spacing[4],
   },
   spinnerColor: {
     color: theme.colors.foregroundMuted,

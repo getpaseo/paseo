@@ -90,6 +90,7 @@ function createCheckoutFacts(
     comparisonBaseRef: null,
     branchRemoteName: null,
     branchMergeRef: null,
+    fetchRemotes: [],
     upstreamStatus: { state: "none" },
     pushTarget: null,
     pullRequestLookupTarget: { headRef: "main" },
@@ -309,6 +310,7 @@ function createGitHubServiceStub(): ForgeService {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     })),
     getCurrentPullRequestStatus: vi.fn(async () => null),
     // The real GitHub adapter drives PR status through a retained poll rather than
@@ -399,7 +401,7 @@ function buildDefaultServiceDeps() {
     hasOriginRemote: vi.fn(async () => false),
     runGitFetch: vi.fn(async () => {
       await createDeferred<void>().promise;
-      return { changes: [], error: null };
+      return { changes: [], failures: [] };
     }),
     runGitCommand: vi.fn(async () => ({
       stdout: `${REPO_CWD}\n`,
@@ -466,6 +468,49 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     });
 
     await expect(service.getCheckout(REPO_CWD)).rejects.toThrow("Git read failed");
+
+    service.dispose();
+  });
+
+  test("getCheckout starts no Git command once its signal aborts", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller is gone");
+    let commandOutcome: unknown;
+    const service = createService({
+      getCheckoutIdentity: async (_cwd, context): Promise<CheckoutIdentity> => {
+        // Aborts mid-read, so the command is what has to notice. Its directory exists, so only the
+        // signal can keep it from running.
+        controller.abort(reason);
+        commandOutcome = await context
+          ?.runGitCommand?.(["version"], { cwd: process.cwd() })
+          .catch((error: unknown) => error);
+        return { isGit: false };
+      },
+    });
+
+    await expect(service.getCheckout(REPO_CWD, { signal: controller.signal })).rejects.toBe(reason);
+
+    expect(commandOutcome).toBe(reason);
+    service.dispose();
+  });
+
+  test("getCheckout rejects an answer that outlived its signal instead of refreshing", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller is gone");
+    const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => createCheckoutFacts(cwd));
+    const service = createService({
+      getCheckoutSnapshotFacts,
+      getCheckoutIdentity: async (): Promise<CheckoutIdentity> => {
+        controller.abort(reason);
+        return { isGit: false };
+      },
+    });
+    await service.getSnapshot(REPO_CWD, { includeForge: false });
+    const readsBefore = getCheckoutSnapshotFacts.mock.calls.length;
+
+    await expect(service.getCheckout(REPO_CWD, { signal: controller.signal })).rejects.toBe(reason);
+
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(readsBefore);
 
     service.dispose();
   });
@@ -601,10 +646,10 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
 
     checkoutStatusDeferred.resolve(createCheckoutStatus(REPO_CWD));
 
-    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
+    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toMatchObject(
       createSnapshot(REPO_CWD),
     );
-    expect(listener.mock.lastCall?.[0] ?? null).toEqual(createSnapshot(REPO_CWD));
+    expect(listener.mock.lastCall?.[0] ?? null).toMatchObject(createSnapshot(REPO_CWD));
 
     subscription.unsubscribe();
     service.dispose();

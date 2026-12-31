@@ -1,6 +1,6 @@
 import { hasFocusedTextInput } from "./focused-text-input";
 import type { KeyboardFocusScope } from "./key-event";
-export type KeyboardFocusSurface = "message-input" | "terminal";
+export type KeyboardFocusSurface = "message-input" | "terminal" | "editable";
 
 export function createKeyboardFocusScope(hasEditableFocus: () => boolean = () => false) {
   const surfaces = new Map<symbol, KeyboardFocusSurface>();

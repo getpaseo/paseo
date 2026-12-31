@@ -8,7 +8,7 @@ import {
 
 describe("settings sidebar presentation", () => {
   afterEach(() => {
-    settingsPresentation.enterRoute({ key: "reset", pathname: "/new" }, null);
+    settingsPresentation.enterRoute("/new");
     settingsPresentation.clearSidebarVisit();
   });
 
@@ -52,17 +52,14 @@ describe("settings sidebar presentation", () => {
   it("tracks sidebar visit selection across Settings routes until leaving", () => {
     const origin = { serverId: "host-a", workspaceId: "ws-origin" };
     settingsPresentation.beginSidebarVisit(origin);
-    settingsPresentation.enterRoute({ key: "settings-root", pathname: "/settings" }, "host-a");
+    settingsPresentation.enterRoute("/settings");
 
     expect(selectSettingsSidebarWorkspace(settingsPresentation.store.getState())).toEqual(origin);
 
-    settingsPresentation.enterRoute(
-      { key: "settings-appearance", pathname: "/settings/appearance" },
-      "host-a",
-    );
+    settingsPresentation.enterRoute("/settings/appearance");
     expect(selectSettingsSidebarWorkspace(settingsPresentation.store.getState())).toEqual(origin);
 
-    settingsPresentation.enterRoute({ key: "new-workspace", pathname: "/new" }, null);
+    settingsPresentation.enterRoute("/new");
     expect(selectSettingsSidebarWorkspace(settingsPresentation.store.getState())).toBeNull();
   });
 

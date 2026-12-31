@@ -23,7 +23,10 @@ import {
   type GitMutationService,
 } from "../git-mutation/git-mutation-service.js";
 import { WorkspaceGitServiceImpl } from "../../workspace-git-service.js";
+import { GitCommandError } from "../../../utils/run-git-command.js";
 import {
+  CheckoutConflictError,
+  RemoteFetchError,
   getCheckoutShortstat,
   getCheckoutSnapshotFacts,
   renameCurrentBranch,
@@ -347,15 +350,15 @@ describe("CheckoutSession", () => {
   });
 
   describe("validate branch", () => {
-    it("validates an existing local branch", async () => {
+    it.each(["feature", "fix/#123-login"])("validates local branch %s", async (name) => {
       const { checkout, emitted } = makeCheckoutSession({
-        git: { validateBranchRef: async () => ({ kind: "local", name: "feature" }) },
+        git: { validateBranchRef: async () => ({ kind: "local", name: name }) },
       });
 
       await checkout.handleValidateBranchRequest({
         type: "validate_branch_request",
         cwd: "/repo",
-        branchName: "feature",
+        branchName: name,
         requestId: "r3",
       });
 
@@ -364,7 +367,7 @@ describe("CheckoutSession", () => {
           type: "validate_branch_response",
           payload: {
             exists: true,
-            resolvedRef: "feature",
+            resolvedRef: name,
             isRemote: false,
             error: null,
             requestId: "r3",
@@ -399,13 +402,11 @@ describe("CheckoutSession", () => {
       ]);
     });
 
-    it("rejects an unsafe branch ref before touching git", async () => {
-      let validateCalls = 0;
+    it("reports an invalid branch from the Git service", async () => {
       const { checkout, emitted } = makeCheckoutSession({
         git: {
           validateBranchRef: async () => {
-            validateCalls += 1;
-            return { kind: "not-found" };
+            throw new Error("Invalid branch: bad ref!");
           },
         },
       });
@@ -417,7 +418,6 @@ describe("CheckoutSession", () => {
         requestId: "r5",
       });
 
-      expect(validateCalls).toBe(0);
       expect(emitted).toEqual([
         {
           type: "validate_branch_response",
@@ -690,6 +690,83 @@ describe("CheckoutSession", () => {
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe("fetch and sync", () => {
+    const summary = { summary: "Fetched new changes.", output: "main -> origin/main" };
+
+    /** Sends the request to a checkout whose Git operation resolves or rejects as given. */
+    async function runOperation(
+      operation: "fetch" | "sync",
+      outcome: typeof summary | Error,
+    ): Promise<{ payload: unknown; refreshed: unknown[]; refreshedDiffs: string[] }> {
+      const { subscriber, refreshedCwds } = createFakeDiffSubscriber({
+        cwd: "",
+        files: [],
+        error: null,
+      });
+      const run = async () => {
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      };
+      const { checkout, emitted, gitMutationCalls } = makeCheckoutSession({
+        diff: subscriber,
+        git: { fetchRemotes: run, syncCurrentBranch: run },
+      });
+      const request = { cwd: "/repo", requestId: "remote-1" };
+      if (operation === "fetch") {
+        await checkout.handleCheckoutFetchRequest({ type: "checkout.fetch.request", ...request });
+      } else {
+        await checkout.handleCheckoutSyncRequest({ type: "checkout.sync.request", ...request });
+      }
+      expect(emitted.map((message) => message.type)).toEqual([`checkout.${operation}.response`]);
+      return {
+        payload: (emitted[0] as { payload: unknown }).payload,
+        refreshed: gitMutationCalls.notifyGitMutation,
+        refreshedDiffs: refreshedCwds,
+      };
+    }
+
+    it.each(["fetch", "sync"] as const)("%s refreshes the checkout and reports", async (reason) => {
+      expect(await runOperation(reason, summary)).toEqual({
+        payload: { cwd: "/repo", success: true, ...summary, error: null, requestId: "remote-1" },
+        refreshed: [{ cwd: "/repo", reason, options: { invalidateForge: true } }],
+        refreshedDiffs: ["/repo"],
+      });
+    });
+
+    it("sends the Git output of a fetch that failed, leaving any refresh to the Git service", async () => {
+      const cause = new GitCommandError("git fetch failed", {
+        stdout: "",
+        stderr: "\u001b[31mfatal: Could not resolve host\u001b[0m\n",
+      });
+
+      const result = await runOperation(
+        "fetch",
+        new RemoteFetchError("Could not fetch 'origin'.", { cause }),
+      );
+
+      expect(result).toEqual({
+        payload: {
+          cwd: "/repo",
+          success: false,
+          error: {
+            code: "UNKNOWN",
+            message: "Could not fetch 'origin'.",
+            output: "fatal: Could not resolve host",
+          },
+          requestId: "remote-1",
+        },
+        refreshed: [],
+        refreshedDiffs: [],
+      });
+    });
+
+    it("reports a sync that stopped on a conflict", async () => {
+      expect(await runOperation("sync", new CheckoutConflictError("Sync stopped."))).toMatchObject({
+        payload: { success: false, error: { code: "MERGE_CONFLICT", message: "Sync stopped." } },
+      });
     });
   });
 
