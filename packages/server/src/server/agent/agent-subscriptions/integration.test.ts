@@ -8,6 +8,8 @@ import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { openDaemonDatabase } from "../../database/index.js";
 import { gate } from "../../test-utils/gate.js";
 import { AgentManager } from "../agent-manager.js";
+import { ForegroundPromptStart } from "../agent-run-state.js";
+import { StaleProviderSessionError } from "../stale-provider-session-error.js";
 import { AgentProjector } from "../agent-projections.js";
 import {
   agentMessageQueueSchema,
@@ -16,12 +18,13 @@ import {
   parseAgentMessages,
   prepareAgentMessage,
 } from "../agent-messages/index.js";
-import type {
-  AgentClient,
-  AgentPromptInput,
-  AgentSession,
-  AgentSessionConfig,
-  AgentStreamEvent,
+import {
+  AgentTurnStartCanceledError,
+  type AgentClient,
+  type AgentPromptInput,
+  type AgentSession,
+  type AgentSessionConfig,
+  type AgentStreamEvent,
 } from "../agent-sdk-types.js";
 import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { createAgentCommand } from "../create-agent/create.js";
@@ -80,6 +83,7 @@ class ControllableSession implements AgentSession {
   readonly steers: string[] = [];
   pendingWakeup = false;
   startError?: Error;
+  pendingStart?: ReturnType<typeof gate>;
   canSteer: boolean;
   readonly provider: string;
   readonly config: AgentSessionConfig;
@@ -120,6 +124,10 @@ class ControllableSession implements AgentSession {
 
   async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
     if (this.startError) throw this.startError;
+    if (this.pendingStart) {
+      await this.pendingStart.pass();
+      throw new AgentTurnStartCanceledError();
+    }
     const turnId = `turn-${++this.turnSeq}`;
     this.activeTurnId = turnId;
     const text = typeof prompt === "string" ? prompt : JSON.stringify(prompt);
@@ -191,6 +199,8 @@ class ControllableSession implements AgentSession {
     return { provider: this.provider, sessionId: this.id };
   }
   async interrupt(): Promise<void> {
+    this.pendingStart?.release();
+    this.pendingStart = undefined;
     const turnId = this.activeTurnId;
     this.activeTurnId = null;
     if (turnId) {
@@ -678,6 +688,89 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       await daemon.close();
     }
   });
+
+  test("Stop during startup freezes cancellation before an immediate successful retry", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-stop-start-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { manualTimers: true });
+    try {
+      const { delivery, manager, store } = daemon;
+      const parent = await daemon.createAgent("Parent");
+      const child = await daemon.managedChild(parent.id, "Child");
+      child.session.pendingStart = gate();
+      const first = manager.runAgent(child.id, "first");
+      await child.session.pendingStart.enteredDuring(first);
+      expect(delivery.pendingMessageIds(parent.id)).toEqual([]);
+      expect(await manager.cancelAgentRun(child.id)).toEqual({ status: "settled" });
+      expect((await first).canceled).toBe(true);
+      const token = manager.getAgent(child.id)!.lastSettledTurnId;
+      child.session.onTurnStart = () => "done";
+      await manager.runAgent(child.id, "retry");
+      const success = `${child.edge.id}:idle:turn-1`;
+      await until(() => delivery.pendingMessageIds(parent.id).includes(success));
+      const { items } = await delivery.list(parent.id);
+      expect(items.map(({ id }) => id)).toEqual([
+        `${child.edge.id}:was canceled:${token}`,
+        success,
+      ]);
+      expect(items[0]!.text).toContain("was canceled.");
+      expect(items[0]!.text).not.toContain("--turn-id");
+      expect(items[1]!.text).toContain("--turn-id turn-1 --json");
+      expect((await store.get(parent.id, child.id, null))?.lastNotifiedTurnId).toBe("turn-1");
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test.each([
+    { reason: "withdrawn", error: undefined },
+    { reason: "stale", error: new StaleProviderSessionError("session") },
+  ])(
+    "a $reason start releases an already completed command without another frame",
+    async ({ error }) => {
+      const home = await mkdtemp(join(tmpdir(), "subs-command-start-"));
+      homes.push(home);
+      const daemon = await openIntegratedDaemon(home, { manualTimers: true });
+      try {
+        const { delivery, manager, store } = daemon;
+        const parent = await daemon.createAgent("Parent");
+        const child = await daemon.managedChild(parent.id, "Child");
+        const notices: string[] = [];
+        delivery.onEnqueued(({ id }) => notices.push(id));
+        const command = deferred<string>();
+        const off = manager.subscribe(
+          (event) => {
+            if (event.type === "out_of_band_completed") command.resolve(event.commandId);
+          },
+          { agentId: child.id, replayState: false },
+        );
+        // streamAgent reserves the run immediately, but checks admission on the first pull.
+        child.session.startError = error;
+        const start = new ForegroundPromptStart(child.id, () => error !== undefined);
+        const stream = manager.streamAgent(child.id, "pending", undefined, start);
+        const compact = prepareAgentMessage("/compact", {
+          kind: "agent-message",
+          agentId: parent.id,
+        });
+        expect(await manager.tryRunOutOfBand(child.id, compact.prompt)).toBe(true);
+        const commandId = await command.promise;
+        off();
+        expect(notices).toEqual([]);
+        expect(await stream.next().catch((cause: unknown) => cause)).toEqual(
+          error ?? {
+            done: false,
+            value: { type: "turn_canceled", provider: "codex", reason: "interrupted" },
+          },
+        );
+        await until(() => notices.length > 0);
+        expect(notices).toEqual([`${child.edge.id}:command:${commandId}`]);
+        expect((await store.get(parent.id, child.id, null))?.lastNotifiedTurnId).toBeNull();
+        expect(child.session.turns).toEqual([]);
+      } finally {
+        await daemon.close();
+      }
+    },
+  );
 
   test.each(["withdraw", "start"] as const)(
     "managed foreground settlement waits for a claimed follow-up to %s",

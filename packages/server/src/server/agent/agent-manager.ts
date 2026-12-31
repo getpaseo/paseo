@@ -6086,7 +6086,7 @@ export class AgentManager {
   }): Promise<{ turnId: string; effectivePrompt: AgentPromptInput } | null> {
     const { agent, agentId, pendingRun, prompt, options, promptStart } = params;
     if (promptStart?.admit?.() === false) {
-      this.runs.settleForegroundRun(agentId, pendingRun.token);
+      this.settlePendingStart(agentId, pendingRun);
       return null;
     }
     let effectivePrompt = prompt;
@@ -6125,7 +6125,7 @@ export class AgentManager {
             reason: "interrupted",
           });
           const wakeFollowUp = this.finalizeForegroundTurn(agent, { type: "turn_canceled" });
-          this.runs.settleForegroundRun(agentId, pendingRun.token);
+          this.settlePendingStart(agentId, pendingRun);
           if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
         }
         return null;
@@ -6141,7 +6141,7 @@ export class AgentManager {
         });
         agent.pendingTurnClaim = null;
         if (!agent.activeForegroundTurnId) agent.lifecycle = "idle";
-        this.runs.settleForegroundRun(agentId, pendingRun.token);
+        this.settlePendingStart(agentId, pendingRun);
         throw error;
       }
       agent.pendingTurnClaim = null;
@@ -6171,15 +6171,15 @@ export class AgentManager {
         const wakeFollowUp = this.finalizeForegroundTurn(agent, { type: "turn_failed" });
         if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
       } finally {
-        this.settleRejectedStart(agentId, pendingRun);
+        this.settlePendingStart(agentId, pendingRun);
       }
       throw error;
     }
   }
 
-  private settleRejectedStart(agentId: string, pendingRun: PendingForegroundRun): void {
-    // Clearing the run releases any waiting steer. The rejection frames ran under
-    // that lock, so recheck synchronously before the next prompt can supersede them.
+  private settlePendingStart(agentId: string, pendingRun: PendingForegroundRun): void {
+    // The pending run can hold back a terminal frame or a completed command.
+    // Recheck before a waiting prompt can supersede that outcome.
     this.runs.settleForegroundRun(agentId, pendingRun.token);
     this.awaitedAgents?.managedTurnObserver?.(agentId)?.recheck();
   }
