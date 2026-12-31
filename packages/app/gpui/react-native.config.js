@@ -17,6 +17,9 @@ module.exports = {
     "@paseo/gpui-code-editor": {
       root: path.resolve(__dirname, "../../paseo-code-editor"),
     },
+    "@paseo/gpui-rich-prompt": {
+      root: path.resolve(__dirname, "../../paseo-rich-prompt"),
+    },
     "@paseo/gpui-ghostty-terminal": {
       root: path.resolve(__dirname, "../../paseo-ghostty-terminal"),
     },
