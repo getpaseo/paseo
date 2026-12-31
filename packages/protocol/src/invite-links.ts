@@ -24,10 +24,11 @@ export interface InviteLinks {
   direct?: string;
 }
 
-/** A TCP listener is `host:port`; anything else (a socket path) has no address to share. */
-const TCP_ADDRESS = /^[^\s/]+:\d+$/;
+/** A TCP listener is a single `host:port`; paths, commas, and whitespace are not shareable. */
+const TCP_ADDRESS = /^[^\s/,\\]+:\d+$/;
 
 export interface DaemonEndpointStatus {
+  /** The daemon's single bound main listener address, never a comma-separated config list. */
   listen: string | null;
   extraListeners?: readonly { address: string; state: string }[];
   tailscale?: { address: string | null; state: string } | null;
@@ -40,28 +41,10 @@ export interface DaemonDirectEndpoints {
   tailscaleEndpoint: DirectEndpoint | null;
 }
 
-function splitMainListenAddresses(listen: string | null): string[] {
-  if (!listen) {
-    return [];
-  }
-  const trimmed = listen.trim();
-  // Socket and pipe paths may contain commas, so treat the whole string as one non-TCP listener.
-  if (
-    trimmed.startsWith("\\\\.\\pipe\\") ||
-    trimmed.startsWith("pipe://") ||
-    trimmed.startsWith("unix://") ||
-    trimmed.startsWith("/") ||
-    trimmed.startsWith("~")
-  ) {
-    return [];
-  }
-  return trimmed.split(",");
-}
-
 /**
- * Extracts the direct TCP addresses a daemon reports: its main listener(s) (`listen` is comma
- * separated) and active extra listeners. The active Tailscale address is kept separate so callers
- * can show it as its own option or fall back to it after LAN addresses.
+ * Extracts the direct TCP addresses a daemon reports: its single bound main listener (`listen`)
+ * and active extra listeners. The active Tailscale address is kept separate so callers can show
+ * it as its own option or fall back to it after LAN addresses.
  */
 export function extractDaemonDirectEndpoints(
   status: DaemonEndpointStatus | undefined,
@@ -75,7 +58,7 @@ export function extractDaemonDirectEndpoints(
       : null;
   const tailscaleAddress = rawTailscale && TCP_ADDRESS.test(rawTailscale) ? rawTailscale : null;
   const addresses = [
-    ...splitMainListenAddresses(status.listen),
+    ...(status.listen ? [status.listen] : []),
     ...(status.extraListeners ?? [])
       .filter((listener) => listener.state === "listening")
       .map((listener) => listener.address),

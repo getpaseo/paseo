@@ -22,9 +22,10 @@ describe("extractDaemonDirectEndpoints", () => {
   it("extracts main and listening extra addresses, skips waiting listeners, and keeps Tailscale separate", () => {
     expect(
       extractDaemonDirectEndpoints({
-        listen: "127.0.0.1:6767, 192.0.2.10:6767, /run/paseo.sock",
+        listen: "127.0.0.1:6767",
         extraListeners: [
           { address: "192.0.2.11:6767", state: "waiting" },
+          { address: "192.0.2.10:6767", state: "listening" },
           { address: "192.0.2.10:6767", state: "listening" },
           { address: "192.0.2.12:6767", state: "listening" },
           { address: "100.64.0.7:6767", state: "listening" },
@@ -56,11 +57,13 @@ describe("extractDaemonDirectEndpoints", () => {
 
   it.each([
     "/tmp/paseo.sock,192.0.2.10:6797",
+    "paseo.sock,192.0.2.10:6797",
     "unix:///tmp/paseo.sock,192.0.2.10:6797",
+    "unix://paseo.sock,192.0.2.10:6797",
     "~/paseo.sock,192.0.2.10:6797",
     "\\\\.\\pipe\\paseo,192.0.2.10:6797",
     "pipe://paseo,192.0.2.10:6797",
-  ])("does not split socket or pipe path %s on commas", (listen) => {
+  ])("treats %s as a non-TCP socket or pipe path", (listen) => {
     expect(extractDaemonDirectEndpoints({ listen })).toEqual({
       directEndpoints: [],
       tailscaleEndpoint: null,
