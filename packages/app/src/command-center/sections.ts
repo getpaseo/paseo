@@ -1,3 +1,4 @@
+import { createNameTypoMatcher } from "./name-typo";
 import { ARCHIVED_AGENTS_PREVIEW_LIMIT } from "@/archived-agents/limits";
 import type { PlacedRow } from "@/search";
 import type { CommandCenterContribution, CommandCenterSublist } from "./contributions";
@@ -224,6 +225,25 @@ function present(section: CommandCenterResultSection | null): CommandCenterResul
 export function buildCommandCenterSections(
   input: CommandCenterSectionsInput,
 ): CommandCenterResultSection[] {
+  const sections = buildStrongSections(input);
+  if (input.sublist || (input.tab !== "all" && input.tab !== "workspaces")) return sections;
+  const matchesName = createNameTypoMatcher(input.query);
+  if (!matchesName) return sections;
+
+  const strongIds = new Set(sections.flatMap((section) => section.results.map((row) => row.id)));
+  const results = input.rankWorkspaces.typos(
+    input.workspaces,
+    strongIds,
+    matchesName,
+    input.visitOrder,
+  );
+  if (results.length === 0) return sections;
+
+  // The fallback comes after all existing sections, including archived matches.
+  return [...sections, { id: "name-typos", band: REMOTE_SECTION_BAND + 1, rank: 0, results }];
+}
+
+function buildStrongSections(input: CommandCenterSectionsInput): CommandCenterResultSection[] {
   if (input.sublist) {
     if (input.sublist.kind === "workspace-files") {
       return [filesSection(input, { hideTitle: true })];
