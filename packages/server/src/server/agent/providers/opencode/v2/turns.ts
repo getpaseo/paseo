@@ -1,3 +1,4 @@
+import { AgentTurnStartCanceledError } from "../../../agent-sdk-types.js";
 import { structuredOutput } from "./structured-output.js";
 import type { OpenCodeEvent, SessionInfo, SessionMessageInfo } from "@opencode/client";
 import type { Logger } from "pino";
@@ -252,7 +253,7 @@ export class SessionTurns {
     const output =
       options?.outputSchema === undefined ? undefined : structuredOutput(options.outputSchema);
     const turn = this.createTurn(submitted, false, output);
-    void this.submit(turn, prompt, accept, options);
+    await this.submit(turn, prompt, accept, options);
     return { turnId: turn.id };
   }
   private async submit(
@@ -266,11 +267,11 @@ export class SessionTurns {
       // was idle cannot falsely satisfy `time.idle > baselineIdleTime` on OpenCode < 2.2.2.
       try {
         const info = await this.options.refreshInfo(() => this.turn === turn);
-        if (this.turn !== turn) return;
-        turn.baselineIdleTime = info.time.idle;
+        if (this.turn === turn) turn.baselineIdleTime = info.time.idle;
       } catch {
         // Keep the cached baselineIdleTime if the pre-dispatch read fails transiently.
       }
+      if (this.turn !== turn) throw new AgentTurnStartCanceledError();
       await this.dispatch(turn, prompt, options, turn.output);
       if (this.turn !== turn) return;
       turn.accepted = true;
@@ -279,6 +280,7 @@ export class SessionTurns {
       this.requestReconciliation();
     } catch (error) {
       if (this.turn === turn) this.fail(new Error(toDiagnosticErrorMessage(error)));
+      throw error;
     } finally {
       accept();
     }

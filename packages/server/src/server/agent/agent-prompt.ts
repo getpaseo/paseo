@@ -1,3 +1,4 @@
+import { MessageDeliveryError } from "../message-receipts/outcome.js";
 import { resolveAgentTitle } from "./agent-projections.js";
 import {
   prepareAuthoredMessage,
@@ -52,6 +53,7 @@ export interface StartAgentRunOptions {
   idleOnly?: boolean;
   admit?: () => boolean;
   /** Called after selecting the run, before consuming its events. */
+  onProviderAccepted?: () => void;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
   replaceRunning?: boolean;
   activeTurnBehavior?: ActiveTurnBehavior;
@@ -71,12 +73,17 @@ export interface StartAgentRunOptions {
 /** What the daemon records about a prompt's rows in the timeline; never forwarded to providers. */
 type TimelineMetadataOptions = Pick<
   StartAgentRunOptions,
-  "uploadedImages" | "uploadedImagesByMessageId" | "authorsByMessageId" | "caller"
+  | "onProviderAccepted"
+  | "uploadedImages"
+  | "uploadedImagesByMessageId"
+  | "authorsByMessageId"
+  | "caller"
 >;
 
 function toSubmissionOptions(
   runOptions: AgentRunOptions | undefined,
   {
+    onProviderAccepted,
     uploadedImages,
     uploadedImagesByMessageId,
     authorsByMessageId,
@@ -88,11 +95,12 @@ function toSubmissionOptions(
     uploadedImagesByMessageId && uploadedImagesByMessageId.size > 0,
   );
   const hasAuthors = Boolean(authorsByMessageId && authorsByMessageId.size > 0);
-  if (!hasImages && !hasPerMessageImages && !hasAuthors && !caller) {
+  if (!hasImages && !hasPerMessageImages && !hasAuthors && !caller && !onProviderAccepted) {
     return runOptions;
   }
   return {
     ...runOptions,
+    ...(onProviderAccepted ? { onProviderAccepted } : {}),
     ...(hasImages ? { uploadedImages } : {}),
     ...(hasPerMessageImages ? { uploadedImagesByMessageId } : {}),
     ...(hasAuthors ? { authorsByMessageId } : {}),
@@ -394,6 +402,7 @@ export interface SendPromptToAgentParams {
   admit?: StartAgentRunOptions["admit"];
   /** Awaited after the agent is loaded and its mode is set, before the prompt is handed to a run. */
   beforeDispatch?: () => Promise<void>;
+  onProviderAccepted?: () => void;
   onDispatch?: StartAgentRunOptions["onDispatch"];
   agentManager: AgentManager;
   agentStorage: AgentStorage;
@@ -624,6 +633,8 @@ export async function sendPreparedPromptToAgent(
       await params.agentManager.applyAgentConfig(params.agentId, { modeId: params.sessionMode });
     } catch (error) {
       // The provider refused the mode. If the session does not list it, no retry can succeed.
+      if (params.beforeDispatch)
+        throw new MessageDeliveryError({ outcome: "not_submitted", cause: error });
       params.agentManager.assertModeAvailable(params.agentId, params.sessionMode);
       throw error;
     }
@@ -637,6 +648,7 @@ export async function sendPreparedPromptToAgent(
     replaceRunning: params.replaceRunning ?? !params.idleOnly,
     idleOnly: params.idleOnly,
     admit: params.admit,
+    onProviderAccepted: params.onProviderAccepted,
     onDispatch: params.onDispatch,
     activeTurnBehavior: params.activeTurnBehavior,
     clearPendingPermissions: params.clearPendingPermissions,

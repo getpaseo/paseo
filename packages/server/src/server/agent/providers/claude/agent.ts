@@ -1,3 +1,4 @@
+import { MessageDeliveryError } from "../../../message-receipts/outcome.js";
 import { setImmediate } from "node:timers/promises";
 import { readFileStamp } from "../../../../utils/file-stamp.js";
 import {
@@ -3133,11 +3134,20 @@ class ClaudeAgentSession implements AgentSession {
         // Subscribers saw the attempted turn, but no prompt reached Claude.
         throw new Error(failure.error, { cause: error });
       }
+      if (options?.clientMessageId)
+        throw new MessageDeliveryError({ outcome: "not_submitted", cause: error });
       return { turnId };
     }
     if (startCanceled) throw new AgentTurnStartCanceledError();
     // The session closed, or Claude died while starting up and the query pump has reported why.
-    if (this.activeForegroundTurnId !== turnId) return { turnId };
+    if (this.activeForegroundTurnId !== turnId) {
+      if (options?.clientMessageId)
+        throw new MessageDeliveryError({
+          outcome: "not_submitted",
+          message: "Claude closed before receiving the prompt",
+        });
+      return { turnId };
+    }
 
     this.sendForegroundPrompt(message, turnId, options?.clientMessageId);
     return { turnId };
@@ -3168,6 +3178,11 @@ class ClaudeAgentSession implements AgentSession {
       this.finishForegroundTurn(
         this.buildTurnFailedEvent("Claude session input stream not initialized"),
       );
+      if (clientMessageId)
+        throw new MessageDeliveryError({
+          outcome: "not_submitted",
+          message: "Claude session input stream not initialized",
+        });
       return;
     }
     this.rememberRewindUserAnchor(message.uuid);

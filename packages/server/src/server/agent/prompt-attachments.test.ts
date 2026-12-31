@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import photon from "@silvia-odwyer/photon-node";
@@ -170,6 +179,37 @@ describe("resolveAgentPrompt uploaded images", () => {
 
     expect(resolved.uploadedImages).toHaveLength(2);
     expect(resolved.clientUploadedImages.map((image) => image.id)).toEqual(["upload_1"]);
+  });
+
+  it("repeated delivery fingerprints match a mixed image send without creating uploads", async () => {
+    const home = await makeHome();
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const path = join(home, "uploads", "upload_1", "photo.png");
+    await writeFile(path, bytes);
+    const input = {
+      paseoHome: home,
+      text: "status",
+      images: [{ data: bytes.toString("base64"), mimeType: "image/jpeg" }],
+      attachments: [
+        {
+          type: "uploaded_file" as const,
+          role: "image" as const,
+          id: "upload_1",
+          fileName: "photo.png",
+          path,
+          mimeType: "image/png",
+          size: bytes.byteLength,
+        },
+      ],
+    };
+    const sent = await resolveAgentPrompt(input);
+    const files = await readdir(join(home, "uploads"));
+    for (let index = 0; index < 2; index++) {
+      const lookup = await resolveAgentPrompt({ ...input, inlineImageMode: "fingerprint" });
+      expect(lookup.prompt).toEqual(sent.prompt);
+      expect(lookup.clientUploadedImages).toEqual(sent.clientUploadedImages);
+      expect(await readdir(join(home, "uploads"))).toEqual(files);
+    }
   });
 
   it("saves inline images as uploaded files so history can show them", async () => {

@@ -23,7 +23,21 @@ CREATE INDEX IF NOT EXISTS idx_message_receipts_prune
 
 export const messageReceiptsSchema: SchemaModule = {
   name: "message_receipts",
-  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }],
+  migrations: [
+    { up: (sql) => sql.exec(SCHEMA_V1) },
+    {
+      up: (sql) =>
+        sql.exec(`
+    CREATE TABLE message_receipts_failures (
+      receipt_key TEXT PRIMARY KEY,
+      fingerprint TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX idx_message_receipts_failure_prune ON message_receipts_failures (updated_at_ms);
+  `),
+    },
+  ],
 };
 
 /** Also the shape of the JSON file each receipt had before `paseo.db`. */
@@ -61,8 +75,47 @@ export class MessageReceiptsTable {
     return row ? MessageReceiptSchema.parse(row) : null;
   }
 
+  // Keep negative evidence separate so an older daemon can still read every receipt.
+  failure(key: string) {
+    return this.database.read((sql) =>
+      sql.get<{ fingerprint: string; outcome: "not_submitted" | "rejected" }>(
+        "SELECT fingerprint, outcome FROM message_receipts_failures WHERE receipt_key = ?",
+        key,
+      ),
+    );
+  }
+
+  confirmPending(key: string, fingerprint: string) {
+    this.database.write((sql) => {
+      sql.run(
+        "UPDATE message_receipts SET state = 'completed', updated_at_ms = ? WHERE receipt_key = ? AND fingerprint = ? AND state = 'pending'",
+        Date.now(),
+        key,
+        fingerprint,
+      );
+    });
+  }
+
+  fail(key: string, fingerprint: string, outcome: "not_submitted" | "rejected"): void {
+    this.database.write((sql) => {
+      sql.run(
+        "DELETE FROM message_receipts WHERE receipt_key = ? AND fingerprint = ? AND state = 'pending'",
+        key,
+        fingerprint,
+      );
+      sql.run(
+        "INSERT OR REPLACE INTO message_receipts_failures (receipt_key, fingerprint, outcome, updated_at_ms) VALUES (?, ?, ?, ?)",
+        key,
+        fingerprint,
+        outcome,
+        Date.now(),
+      );
+    });
+  }
+
   save(key: string, receipt: MessageReceipt): void {
     this.database.write((sql) => {
+      sql.run("DELETE FROM message_receipts_failures WHERE receipt_key = ?", key);
       insertReceipt(
         sql,
         { key, receipt, updatedAtMs: Date.now() },
@@ -99,15 +152,24 @@ export class MessageReceiptsTable {
 
   /** Deletes what `isFinishedReceipt` accepts. */
   pruneCompleted(beforeMs: number, limit: number): number {
-    return this.database.write(
-      (sql) =>
+    return this.database.write((sql) => {
+      const removed = sql.run(
+        "DELETE FROM message_receipts WHERE receipt_key IN (SELECT receipt_key " +
+          "FROM message_receipts WHERE state = 'completed' AND updated_at_ms < ? LIMIT ?)",
+        beforeMs,
+        limit,
+      ).changes;
+      if (removed === limit) return removed;
+      return (
+        removed +
         sql.run(
-          "DELETE FROM message_receipts WHERE receipt_key IN (SELECT receipt_key " +
-            "FROM message_receipts WHERE state = 'completed' AND updated_at_ms < ? LIMIT ?)",
+          "DELETE FROM message_receipts_failures WHERE receipt_key IN (SELECT receipt_key " +
+            "FROM message_receipts_failures WHERE updated_at_ms < ? LIMIT ?)",
           beforeMs,
-          limit,
-        ).changes,
-    );
+          limit - removed,
+        ).changes
+      );
+    });
   }
 }
 
