@@ -37,6 +37,7 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useKeyedState } from "@/hooks/use-keyed-state";
 import { useShortcutKeys } from "@/keyboard";
 import { useWorkspaceArchiveAction } from "@/workspace/use-workspace-archive-action";
+import { reopenClosedWorkspaceTab, useCanReopenClosedWorkspaceTab } from "@/workspace-tabs/close";
 import type { WorkspaceRef } from "@/workspace/ref";
 import {
   getTerminalProfileIcon,
@@ -175,6 +176,29 @@ export interface WorkspaceHeaderCollapsedAccessories {
   scripts: UseWorkspaceScriptsMenuPagesInput;
 }
 
+function useReopenClosedTabItem(canReopenClosedTab: boolean, onReopenClosedTab: () => void) {
+  const { t } = useTranslation();
+  const reopenShortcutKeys = useShortcutKeys("paseo.workspace.tab.reopen-closed");
+  const reopenShortcut = useMemo(
+    () => (reopenShortcutKeys ? <Shortcut chord={reopenShortcutKeys} /> : undefined),
+    [reopenShortcutKeys],
+  );
+  return useMemo(
+    () => (
+      <DropdownMenuItem
+        testID="workspace-header-reopen-closed-tab"
+        leading={MENU_REOPEN_CLOSED_ICON}
+        trailing={reopenShortcut}
+        disabled={!canReopenClosedTab}
+        onSelect={onReopenClosedTab}
+      >
+        {t("workspace.tabs.actions.reopenClosedTab")}
+      </DropdownMenuItem>
+    ),
+    [canReopenClosedTab, onReopenClosedTab, reopenShortcut, t],
+  );
+}
+
 /**
  * Wide layouts make tabs from the tab strip's `+` menu, so this one carries workspace actions only,
  * plus any labelled workspace accessories folded in on narrow wide-touch top rows.
@@ -214,6 +238,11 @@ function WorkspaceHeaderMenuDesktopFrame({
   const chromeScope = useIconButtonChromeScope();
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
   const chromeHitSlop = useIconButtonChromeHitSlop("large");
+  const canReopenClosedTab = useCanReopenClosedWorkspaceTab(workspace.key);
+  const onReopenClosedTab = useCallback(() => {
+    void reopenClosedWorkspaceTab(workspace.key);
+  }, [workspace.key]);
+  const reopenClosedTabItem = useReopenClosedTabItem(canReopenClosedTab, onReopenClosedTab);
   const archivedAgents = useArchivedAgentsMenu(workspace);
   const pages = useMemo(
     () => (extraPages ? [...extraPages, ...archivedAgents.pages] : archivedAgents.pages),
@@ -240,7 +269,7 @@ function WorkspaceHeaderMenuDesktopFrame({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align={chromeScope === "pill" ? "end" : "start"}
-        width={220}
+        width={284}
         testID="workspace-header-menu"
         pages={pages}
       >
@@ -248,6 +277,7 @@ function WorkspaceHeaderMenuDesktopFrame({
         {extraItems}
         <WorkspaceHeaderWorkspaceActionItems
           {...workspaceActions}
+          reopenClosedTabItem={reopenClosedTabItem}
           archivedAgentsTrigger={archivedAgents.trigger}
         />
       </DropdownMenuContent>
@@ -471,30 +501,11 @@ export function WorkspaceHeaderMenuMobileContent({
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
   const pluginMenu = usePluginWorkspaceMenu(serverId, workspaceId);
   const archivedAgents = useArchivedAgentsMenu(workspace);
-  const reopenShortcutKeys = useShortcutKeys("paseo.workspace.tab.reopen-closed");
-  const reopenShortcut = useMemo(
-    () => (reopenShortcutKeys ? <Shortcut chord={reopenShortcutKeys} /> : undefined),
-    [reopenShortcutKeys],
-  );
   const pages = useMemo(
     () => [...scriptsMenu.pages, ...pluginMenu.pages, ...archivedAgents.pages],
     [scriptsMenu.pages, pluginMenu.pages, archivedAgents.pages],
   );
-  const reopenClosedTabItem = useMemo(
-    () => (
-      <DropdownMenuItem
-        testID="workspace-header-reopen-closed-tab"
-        leading={MENU_REOPEN_CLOSED_ICON}
-        trailing={reopenShortcut}
-        disabled={!canReopenClosedTab}
-        onSelect={onReopenClosedTab}
-      >
-        {t("workspace.tabs.actions.reopenClosedTab")}
-      </DropdownMenuItem>
-    ),
-    [canReopenClosedTab, onReopenClosedTab, reopenShortcut, t],
-  );
-
+  const reopenClosedTabItem = useReopenClosedTabItem(canReopenClosedTab, onReopenClosedTab);
   return (
     <DropdownMenuContent
       align="start"
