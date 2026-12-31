@@ -669,12 +669,13 @@ describe("GPUI Metro platform rule", () => {
     };
   }
 
-  function walkGpuiImportGraph(entry: string) {
+  function walkGpuiImportGraph(entry: string, extraSourceRoots: string[] = []) {
     const resolve = createDesktopResolver();
     const sourceRoots = [
       path.join(APP_DIR, "src") + path.sep,
       path.join(APP_DIR, "../paseo-code-editor/src") + path.sep,
       path.join(APP_DIR, "../paseo-ghostty-terminal/src") + path.sep,
+      ...extraSourceRoots,
     ];
     const visited = new Set<string>();
     const specifiers = new Set<string>();
@@ -1018,6 +1019,16 @@ describe("GPUI Metro platform rule", () => {
     },
     30_000,
   );
+
+  test("local GPUI bootstrap and app sources never directly import @formatjs/*", () => {
+    const { visited, specifiers } = walkGpuiImportGraph(path.join(GPUI_DIR, "index.js"), [
+      GPUI_DIR + path.sep,
+    ]);
+    expect(visited.has(path.join(GPUI_DIR, "bootstrap.js"))).toBe(true);
+    expect(visited.has(path.join(APP_DIR, "src/bootstrap-app-runtime.ts"))).toBe(true);
+    expect(visited.has(path.join(APP_DIR, "src/root-app.tsx"))).toBe(true);
+    expect([...specifiers].filter((name) => name.startsWith("@formatjs/"))).toEqual([]);
+  }, 30_000);
 });
 
 describe("GPUI Metro inline requires", () => {
