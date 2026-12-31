@@ -8110,6 +8110,143 @@ test("provider-side model switch survives reload and is stored on disk", async (
   rmSync(workdir, { recursive: true, force: true });
 });
 
+test.each(["metadata", "labels"] as const)(
+  "a rejected %s patch stays out of live reads, queued writes and close snapshots",
+  async (field) => {
+    const cwd = mkdtempSync(join(tmpdir(), "agent-rejected-patch-"));
+    const database = openDaemonDatabase({
+      path: ":memory:",
+      modules: [agentStorageSchema],
+      logger,
+    });
+    onTestFinished(() => database.close());
+    let observeWrite: (() => void) | undefined;
+    const storage = new AgentStorage(join(cwd, "agents"), logger, {
+      database: interceptDatabase(database, { beforeWrite: () => observeWrite?.() }),
+    });
+    const manager = new AgentManager({
+      clients: { codex: new TestAgentClient() },
+      registry: storage,
+      logger,
+    });
+    const { id } = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+      metadata: { probe: "base" },
+      labels: { probe: "base" },
+    });
+    await storage.flush();
+    const before = manager.getAgent(id)!;
+    const other = field === "metadata" ? "labels" : "metadata";
+    const changes: unknown[] = [];
+    const unsubscribe = storage.onRecordChange(({ next }) => {
+      changes.push([next?.[field].probe, manager.getAgent(id)?.[field].probe]);
+    });
+    try {
+      const condition =
+        field === "metadata"
+          ? "json_type(NEW.record_json, '$.metadata.probe') IS NULL"
+          : "json_extract(NEW.record_json, '$.labels.probe') = 'rejected'";
+      database.write((sql) =>
+        sql.exec(`CREATE TRIGGER reject_patch BEFORE UPDATE ON agents
+          WHEN NEW.id = '${id}' AND ${condition}
+          BEGIN SELECT RAISE(ABORT, 'patch rejected'); END`),
+      );
+      const patch = () =>
+        field === "metadata"
+          ? manager.setMetadata(id, { probe: null })
+          : manager.setLabels(id, { probe: "rejected" });
+      let liveAtWrite: [unknown, Date] | undefined;
+      observeWrite = () => {
+        const live = manager.getAgent(id)!;
+        liveAtWrite = [live[field].probe, live.updatedAt];
+      };
+      await expect(patch()).rejects.toThrow("patch rejected");
+      observeWrite = undefined;
+      expect(liveAtWrite).toEqual(["base", before.updatedAt]);
+      expect(manager.getAgent(id)?.[field].probe).toBe("base");
+      expect(manager.getAgent(id)?.updatedAt).toEqual(before.updatedAt);
+      expect(changes).toEqual([]);
+
+      const rejected = patch();
+      const queued =
+        field === "metadata"
+          ? manager.setLabels(id, { other: "accepted" })
+          : manager.setMetadata(id, { other: "accepted" });
+      await Promise.all([expect(rejected).rejects.toThrow("patch rejected"), queued]);
+      expect(changes).toEqual([["base", "base"]]);
+      expect((await storage.get(id))?.[field].probe).toBe("base");
+      expect(manager.getAgent(id)?.[other].other).toBe("accepted");
+      await manager.closeAgent(id);
+      const stored = await storage.get(id);
+      expect(stored?.[field].probe).toBe("base");
+      expect(stored?.[other].other).toBe("accepted");
+    } finally {
+      unsubscribe();
+      await manager.flushForShutdown();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a canceled deletion allows retry without publishing the rejected patch", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-delete-retry-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const { id } = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    await storage.flush();
+    const before = await storage.get(id);
+    storage.beginDelete(id);
+    await storage.applySnapshot(manager.getAgent(id)!, { title: "Ignored during deletion" });
+    expect(await storage.get(id)).toEqual(before);
+    await expect(manager.setLabels(id, { stale: "rejected" })).rejects.toThrow("being deleted");
+    storage.abandonDelete(id);
+    await manager.setLabels(id, { fresh: "accepted" });
+    expect(manager.getAgent(id)?.labels).toEqual({ fresh: "accepted" });
+    expect((await storage.get(id))?.labels).toEqual({ fresh: "accepted" });
+  } finally {
+    await manager.flushForShutdown();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test.each(["no registry", "internal agent"] as const)(
+  "live patches advance updatedAt without a stored snapshot (%s)",
+  async (scenario) => {
+    const cwd = mkdtempSync(join(tmpdir(), "agent-live-patch-"));
+    const internal = scenario === "internal agent";
+    const manager = new AgentManager({
+      clients: { codex: new TestAgentClient() },
+      registry: internal ? new AgentStorage(join(cwd, "agents"), logger) : undefined,
+      logger,
+    });
+    try {
+      const { id, updatedAt } = await manager.createAgent(
+        { provider: "codex", cwd, internal },
+        undefined,
+        { workspaceId: undefined },
+      );
+      await manager.setMetadata(id, { probe: "live" });
+      const patched = manager.getAgent(id)!;
+      expect(patched.metadata.probe).toBe("live");
+      expect(patched.updatedAt.getTime()).toBeGreaterThan(updatedAt.getTime());
+      await manager.setLabels(id, { surface: "mobile" });
+      const labeled = manager.getAgent(id)!;
+      expect(labeled.labels.surface).toBe("mobile");
+      expect(labeled.updatedAt.getTime()).toBeGreaterThan(patched.updatedAt.getTime());
+    } finally {
+      await manager.flushForShutdown();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
 test("setLabels merges and persists labels", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-set-labels-"));
   const storagePath = join(workdir, "agents");
@@ -13407,9 +13544,15 @@ test("archiveAgent cannot overtake a received child open-tab update", async () =
 
     override async applySnapshot(
       agent: ManagedAgent,
-      options?: { title?: string | null; internal?: boolean },
+      options?: Parameters<AgentStorage["applySnapshot"]>[1],
     ): Promise<void> {
-      if (agent.id === this.childId && agent.labels[MOBILE_OPEN_AGENT_TAB_LABEL] === "true") {
+      const fields = options?.pendingFields;
+      if (
+        agent.id === this.childId &&
+        fields &&
+        "labels" in fields &&
+        fields.labels[MOBILE_OPEN_AGENT_TAB_LABEL] === "true"
+      ) {
         markerWriteStarted.resolve();
         await releaseMarkerWrite.promise;
       }
@@ -13441,9 +13584,19 @@ test("archiveAgent cannot overtake a received child open-tab update", async () =
   const markOpen = manager.updateAgentMetadata(child.id, {
     labels: { [MOBILE_OPEN_AGENT_TAB_LABEL]: "true" },
   });
-  await markerWriteStarted.promise;
-  const archiveParent = manager.archiveAgent(parent.id);
-  releaseMarkerWrite.resolve();
+  let archiveParent: ReturnType<AgentManager["archiveAgent"]>;
+  try {
+    await Promise.race([
+      markerWriteStarted.promise,
+      markOpen.then(() => {
+        throw new Error("Open-tab update completed without reaching the blocked write");
+      }),
+    ]);
+    expect(manager.getAgent(child.id)!.labels[MOBILE_OPEN_AGENT_TAB_LABEL]).toBeUndefined();
+    archiveParent = manager.archiveAgent(parent.id);
+  } finally {
+    releaseMarkerWrite.resolve();
+  }
   await Promise.all([markOpen, archiveParent]);
 
   const storedChild = await storage.get(child.id);
