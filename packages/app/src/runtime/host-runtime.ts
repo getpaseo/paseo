@@ -1413,6 +1413,26 @@ export class HostRuntimeController {
     return this.runProbeCycleNow({ clearRefusals: true });
   }
 
+  /**
+   * Re-probes non-refused connections for a host with no active client yet, without clearing
+   * refused connections or `helloRejection` state (e.g. sign-in required or version mismatch).
+   */
+  async kickProbeIfUnconnectedWithoutClearingRefusals(): Promise<void> {
+    if (this.activeClient || !this.started) return;
+    if (this.probeCycleInFlight) {
+      await this.probeCycleInFlight;
+      if (this.activeClient || !this.started) return;
+    }
+    let hasNonRefused = false;
+    for (const connection of this.host.connections) {
+      if (this.refusedConnectionIds.has(connection.id)) continue;
+      this.connectionLastProbedAt.delete(connection.id);
+      hasNonRefused = true;
+    }
+    if (!hasNonRefused) return;
+    await this.runProbeCycleNow();
+  }
+
   private async runProbeCycle(): Promise<void> {
     const requestVersion = ++this.probeRequestVersion;
     if (this.host.connections.length === 0) {
@@ -3948,6 +3968,14 @@ export class HostRuntimeStore {
 
   probeNowIfUnconnected(serverId: string): Promise<void> {
     return this.controllers.get(serverId)?.probeNowIfUnconnected() ?? Promise.resolve();
+  }
+
+  kickProbeForUnconnectedWithoutClearingRefusals(): Promise<void> {
+    return Promise.all(
+      Array.from(this.controllers.values(), (controller) =>
+        controller.kickProbeIfUnconnectedWithoutClearingRefusals(),
+      ),
+    ).then(() => undefined);
   }
 
   async refreshAgentDirectory(

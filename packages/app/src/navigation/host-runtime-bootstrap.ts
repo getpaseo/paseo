@@ -11,6 +11,7 @@ import {
   buildHostWorkspaceRoute,
   buildNewWorkspaceRoute,
 } from "@/utils/host-routes";
+import { subscribeToNetworkRecovery } from "@/runtime/network-change-listener";
 
 export interface HostRuntimeBootstrapStore {
   boot: () => Promise<void>;
@@ -324,4 +325,17 @@ export function bindHostRuntimeAppState(
   });
   store.setAppVisible(appState.currentState === "active");
   return () => subscription.remove();
+}
+
+export function bindHostRuntimeNetworkRecovery(
+  store: {
+    ensureConnectedAll: (options?: { verify?: boolean }) => void;
+    kickProbeForUnconnectedWithoutClearingRefusals: () => Promise<void>;
+  },
+  subscribe: (onRecovery: () => void) => () => void = subscribeToNetworkRecovery,
+): () => void {
+  return subscribe(() => {
+    store.ensureConnectedAll({ verify: true });
+    void store.kickProbeForUnconnectedWithoutClearingRefusals();
+  });
 }

@@ -7,6 +7,7 @@ import {
   resolveStartupRoute,
   startHostRuntimeBootstrap,
   bindHostRuntimeAppState,
+  bindHostRuntimeNetworkRecovery,
 } from "./host-runtime-bootstrap";
 import type { DaemonStartResult, StartDaemonIfEnabledInput } from "@/runtime/daemon-start-service";
 
@@ -506,4 +507,33 @@ describe("host runtime app lifecycle", () => {
       expect(subscribed).toBe(false);
     },
   );
+
+  it("verifies connected hosts and kicks unconnected probes on network recovery", () => {
+    const calls: string[] = [];
+    let emitRecovery: (() => void) | undefined;
+    let subscribed = true;
+    const dispose = bindHostRuntimeNetworkRecovery(
+      {
+        ensureConnectedAll: (options) => {
+          calls.push(`ensure:${Boolean(options?.verify)}`);
+        },
+        kickProbeForUnconnectedWithoutClearingRefusals: async () => {
+          calls.push("kick");
+        },
+      },
+      (onRecovery) => {
+        emitRecovery = onRecovery;
+        return () => {
+          subscribed = false;
+        };
+      },
+    );
+
+    expect(calls).toEqual([]);
+    emitRecovery?.();
+    expect(calls).toEqual(["ensure:true", "kick"]);
+
+    dispose();
+    expect(subscribed).toBe(false);
+  });
 });
