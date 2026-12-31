@@ -11,6 +11,7 @@ The host owns the workflow. The plugin owns its contribution.
 - Layout and router mechanics never enter SDK types. Expose behavior through a facade over the module that owns it.
 - To add a composer or New workspace capability, extend the owning model. Never branch on the kind of composer in the host.
 - Built-in and plugin file panels share one path for reading, watching and writing. Fix it there. Do not add a host-side loading gate for one panel.
+- Mount inline plugin sections between the transcript and the active composer. Anchor floating tracks to the transcript so they cannot cover section controls. Read-only sheets keep their tracks without mounting sections.
 
 ## SDK import boundaries
 

@@ -11,6 +11,7 @@ export function emptyPluginContributions(): Omit<EvaluatedPlugin, "id" | "cleanu
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerSections: [],
     composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],

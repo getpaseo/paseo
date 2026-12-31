@@ -16,6 +16,7 @@ import type {
   PluginCommandCenterItemContribution as SDKPluginCommandCenterItemContribution,
   PluginClientSlashCommandContribution as SDKPluginClientSlashCommandContribution,
   PluginComposerItemContribution,
+  PluginComposerSectionContribution,
   PluginNewWorkspaceItemContribution,
   PluginComposerPillContribution as SDKPluginComposerPillContribution,
   PluginComposerPillItemContribution as SDKPluginComposerPillItemContribution,
@@ -111,6 +112,7 @@ export interface EvaluatedPlugin {
   workspaceRowBadgeItems: PluginWorkspaceRowBadgeItemContribution[];
   filePanels: PluginFilePanelContribution[];
   composerItems: PluginComposerItemContribution[];
+  composerSections: PluginComposerSectionContribution[];
   composerPillItems: PluginComposerPillItemContribution[];
   newWorkspaceItems: PluginNewWorkspaceItemContribution[];
   workspacePanels: EvaluatedPluginWorkspacePanelContribution[];
@@ -151,6 +153,7 @@ export type {
   PluginCommandCenterItemContribution,
   PluginClientSlashCommandContribution,
   PluginComposerItemContribution,
+  PluginComposerSectionContribution,
   PluginNewWorkspaceItemContribution,
   PluginComposerPillContribution,
   PluginComposerPillItemContribution,
