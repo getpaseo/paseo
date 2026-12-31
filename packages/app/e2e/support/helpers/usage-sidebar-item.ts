@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { expect, type Locator, type Page } from "@playwright/test";
+import { dragGripAboveTarget } from "./drag-reorder";
 import { chooseFromPhoneMore } from "./phone-sidebar";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { pluginRequirements } from "./plugin-fixture";
@@ -313,16 +314,13 @@ export async function dragUsageCardAbove(
 ): Promise<void> {
   const card = usageModal(page).getByTestId(`usage-report-${reportId}`);
   const target = usageModal(page).getByTestId(`usage-report-${targetReportId}`);
-  await card.hover();
-  const handle = await card.getByTestId("usage-card-drag-handle").boundingBox();
-  const targetBox = await target.boundingBox();
-  if (!handle || !targetBox) throw new Error("Both cards must be on screen to drag.");
-  const x = handle.x + handle.width / 2;
-  await page.mouse.move(x, handle.y + handle.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(x, handle.y + handle.height / 2 - 10, { steps: 3 });
-  await page.mouse.move(x, targetBox.y + 4, { steps: 12 });
-  await page.mouse.up();
+  await dragGripAboveTarget(
+    page,
+    card,
+    card.getByTestId("usage-card-drag-handle"),
+    target,
+    "Both cards must be on screen to drag.",
+  );
 }
 
 /** Each pinned value as it reads: a percent or amount and its short label, "31% 5h". */
@@ -592,27 +590,4 @@ export async function openUsageFromEntryRow(page: Page): Promise<void> {
   await expectUsageEntryRow(page);
   await usageItem(page).click();
   await expect(usageModal(page)).toBeVisible();
-}
-
-/**
- * Presses the last pixel inside the sidebar handle, next to the workspace. A drag from the handle
- * center cannot catch a handle that is clipped at the sidebar edge, because the center already
- * sits inside the sidebar. Returns the pointer position to move from, and releases with
- * `page.mouse.up()`.
- */
-async function pressSidebarOuterEdge(page: Page): Promise<{ x: number; y: number }> {
-  const handle = page.getByTestId("left-sidebar-resize-handle");
-  await expect(handle).toBeVisible();
-  const box = await handle.boundingBox();
-  if (!box) throw new Error("Sidebar resize handle is not laid out");
-  const start = { x: Math.ceil(box.x + box.width) - 1, y: box.y + box.height / 2 };
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  return start;
-}
-
-export async function dragSidebarOuterEdgeTo(page: Page, targetX: number): Promise<void> {
-  const start = await pressSidebarOuterEdge(page);
-  await page.mouse.move(targetX, start.y, { steps: 10 });
-  await page.mouse.up();
 }

@@ -134,11 +134,10 @@ agent-device replay packages/app/e2e/mobile/modal-sheet/stacked-pairing.ad \
   --env OUT="$SHEET_QA_OUTPUT"
 ```
 
-For Settings, first open Settings with Add host visible. With a saved host, open Switch host
-first. Use a second loopback spelling
+For Settings, first open Settings with Add host visible. Use a second loopback spelling
 (`localhost` instead of `127.0.0.1`) for the same local relay so the saved host asks for confirmation
 of its changed connection. Pass that link to `stacked-settings.ad` with the same arguments.
-For an app with no saved hosts, use the original link; Add host is visible directly in Settings.
+For an app with no saved hosts, use the original link.
 
 Android uses the same journeys: copy each script outside the repository, change its context's
 `platform=ios` to `platform=android`, and pass `--serial` instead of `--udid`. Reverse both Metro

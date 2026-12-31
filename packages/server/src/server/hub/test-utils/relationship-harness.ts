@@ -64,7 +64,12 @@ import type {
 import type { DaemonPermission } from "../../authorization/index.js";
 import { HubEnrollmentRejectedError } from "../relationship-remote.js";
 import { readStoredWorkspaces } from "../../test-utils/workspace-registry.js";
-import { withHomeAgentStorage } from "../../test-utils/agent-storage.js";
+import {
+  readAllHomeAgentRecords,
+  readAllTestAgentRecords,
+  withHomeAgentStorage,
+} from "../../test-utils/agent-storage.js";
+import { readAllAgentTimelineItems } from "../../agent/timeline/testing.js";
 
 const execFileAsync = promisify(execFile);
 const HUB_ORIGIN = "https://hub.test";
@@ -947,13 +952,12 @@ export class HubRelationshipHarness {
   }
 
   async durableOwnedAgentIds(): Promise<string[]> {
-    return (await this.daemon!.agentStorage.listAll())
-      .filter((record) => record.owner?.kind === "daemon")
-      .map((record) => record.id);
+    await this.daemon!.agentStorage.flush();
+    return this.durableOwnedAgentIdsOnDisk();
   }
 
   async durableOwnedAgentIdsOnDisk(): Promise<string[]> {
-    const records = await withHomeAgentStorage(this.paseoHome, (storage) => storage.listAll());
+    const records = await readAllHomeAgentRecords(this.paseoHome);
     return records.filter((record) => record.owner?.kind === "daemon").map((record) => record.id);
   }
 
@@ -1144,7 +1148,7 @@ export class HubRelationshipHarness {
   }> {
     const agent = this.daemon!.agentManager.getAgent(agentId);
     if (!agent) throw new Error(`Owned agent ${agentId} does not exist`);
-    const timeline = await this.daemon!.agentManager.getTimeline(agentId);
+    const timeline = await readAllAgentTimelineItems(this.daemon!.agentManager, agentId);
     const assistantText = timeline
       .flatMap((item) => (item.type === "assistant_message" ? [item.text] : []))
       .join("");
@@ -1369,7 +1373,7 @@ export class HubRelationshipHarness {
       });
       const executions = this.executionsForReconstruction(manager, storage);
       const replay = await executions.create(this.ownedCreateInput(executionId));
-      const durableAgentCount = (await storage.listAll()).filter(
+      const durableAgentCount = (await readAllTestAgentRecords(storage)).filter(
         (record) => record.owner?.kind === "daemon",
       ).length;
       return { replay, durableAgentCount };
@@ -1378,7 +1382,7 @@ export class HubRelationshipHarness {
 
   async removeOwnedAgent(agentId: string) {
     await this.daemon!.agentStorage.remove(agentId);
-    const records = await withHomeAgentStorage(this.paseoHome, (storage) => storage.listAll());
+    const records = await readAllHomeAgentRecords(this.paseoHome);
     return {
       durableAgentCount: records.filter((record) => record.owner?.kind === "daemon").length,
     };

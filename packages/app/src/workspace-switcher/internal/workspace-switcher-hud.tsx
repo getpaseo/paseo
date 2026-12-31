@@ -246,6 +246,8 @@ export function WorkspaceSwitcherHud() {
           <PressHighlight
             accessibilityRole="button"
             accessibilityLabel={t("common.actions.close")}
+            focusable={false}
+            tabIndex={isWeb ? -1 : undefined}
             style={styles.backdrop}
             onPress={handleCancel}
             testID="workspace-switcher-backdrop"

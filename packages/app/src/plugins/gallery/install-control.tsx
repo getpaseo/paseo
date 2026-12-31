@@ -8,7 +8,7 @@ import { listingText } from "./listing";
 import type { PluginHost } from "./plugin-hosts";
 import type { PluginGallery } from "./use-plugin-gallery";
 
-/** What is happening to a listing on the shown hosts. */
+/** What is happening to a listing across the hosts. */
 export function useListingActivity(gallery: PluginGallery, listing: PluginListing | undefined) {
   const entry = listing && gallery.byListing.get(listing.id);
   return usePluginActivity(gallery, { listingId: listing?.id, pluginId: entry?.id }, entry);
@@ -16,8 +16,8 @@ export function useListingActivity(gallery: PluginGallery, listing: PluginListin
 
 /**
  * A listing's install state where the user is looking: Install, its progress while it runs, Retry
- * after a failure (the row or page shows why), and once it is installed Uninstall for one host or
- * the host menu for all of them. Everything but the menu's switches asks before it acts.
+ * after a failure (the row or page shows why), and once it is installed Uninstall with one
+ * configured host or the host menu with several.
  */
 export function ListingInstallControl({
   gallery,
@@ -33,22 +33,19 @@ export function ListingInstallControl({
   primary?: boolean;
 }) {
   const { t, i18n } = useTranslation();
-  const { commands, scope } = gallery;
+  const { commands, hosts } = gallery;
   const { progress, installError } = useListingActivity(gallery, listing);
   const entry = gallery.byListing.get(listing.id);
-  const copies = entry?.copies.filter(
-    (copy) => scope.kind === "all" || copy.host.serverId === scope.host.serverId,
-  );
   const install = useCallback(() => onInstall(listing), [listing, onInstall]);
   const installOn = useCallback(
-    (hosts: readonly PluginHost[]) => onInstall(listing, hosts),
+    (targets: readonly PluginHost[]) => onInstall(listing, targets),
     [listing, onInstall],
   );
   const uninstall = useCallback(() => {
-    if (copies) void commands.remove(copies);
-  }, [commands, copies]);
+    if (entry) void commands.remove(entry.copies);
+  }, [commands, entry]);
 
-  if (entry && scope.kind === "all")
+  if (entry && hosts.length > 1)
     return (
       <PluginHostMenu
         gallery={gallery}
@@ -57,7 +54,7 @@ export function ListingInstallControl({
         onInstall={installOn}
       />
     );
-  if (copies?.length) {
+  if (entry) {
     const label = progress ?? t("settings.plugins.actions.remove");
     return (
       <Button

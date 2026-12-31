@@ -163,6 +163,68 @@ export function stepContrast(hex: string, toward: string, ratio: number): string
   return `#${channels.join("")}`;
 }
 
+function inLinearSrgbGamut([r, g, b]: readonly [number, number, number]): boolean {
+  const epsilon = 1e-6;
+  return (
+    r >= -epsilon &&
+    r <= 1 + epsilon &&
+    g >= -epsilon &&
+    g <= 1 + epsilon &&
+    b >= -epsilon &&
+    b <= 1 + epsilon
+  );
+}
+
+function oklabToGamutMappedHex({ L, a, b }: Oklab): string {
+  let linear = oklabToLinearRgb({ L, a, b });
+  if (!inLinearSrgbGamut(linear)) {
+    // Binary-search chroma inward along constant OKLab lightness and hue until sRGB-valid.
+    let low = 0;
+    let high = 1;
+    for (let step = 0; step < 12; step += 1) {
+      const mid = (low + high) / 2;
+      const candidate = oklabToLinearRgb({ L, a: a * mid, b: b * mid });
+      if (inLinearSrgbGamut(candidate)) {
+        low = mid;
+        linear = candidate;
+      } else {
+        high = mid;
+      }
+    }
+  }
+  return `#${toHexChannel(linearToSrgb(Math.max(0, linear[0])))}${toHexChannel(
+    linearToSrgb(Math.max(0, linear[1])),
+  )}${toHexChannel(linearToSrgb(Math.max(0, linear[2])))}`;
+}
+
+/**
+ * Moves `hex` lighter or darker in OKLab lightness until it sits at `ratio` WCAG contrast from
+ * where it started, preserving hue and chroma instead of washing saturated colors toward white.
+ */
+export function stepOklabContrast(
+  hex: string,
+  direction: "lighter" | "darker",
+  ratio: number,
+): string {
+  const [r, g, b] = requireRgb(hex);
+  const lab = linearRgbToOklab(srgbToLinear(r), srgbToLinear(g), srgbToLinear(b));
+  const maxDelta = direction === "lighter" ? 1 - lab.L : lab.L;
+  if (maxDelta <= 0) return `#${toHexChannel(r)}${toHexChannel(g)}${toHexChannel(b)}`;
+
+  let low = 0;
+  let high = maxDelta;
+  let best = `#${toHexChannel(r)}${toHexChannel(g)}${toHexChannel(b)}`;
+  for (let step = 0; step < 16; step += 1) {
+    const mid = (low + high) / 2;
+    const nextL = direction === "lighter" ? lab.L + mid : lab.L - mid;
+    const candidate = oklabToGamutMappedHex({ L: nextL, a: lab.a, b: lab.b });
+    best = candidate;
+    if (contrastRatio(hex, candidate) < ratio) low = mid;
+    else high = mid;
+  }
+  return best;
+}
+
 /**
  * `ink` made translucent enough to sit at `ratio` WCAG contrast from `surface` once painted on it.
  * Unlike `stepContrast`, the result follows whatever it is painted over, so it keeps its weight on

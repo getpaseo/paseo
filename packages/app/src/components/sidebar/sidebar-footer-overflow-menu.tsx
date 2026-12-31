@@ -5,7 +5,6 @@ import type { PluginSidebarNavItem } from "@/sidebar-nav";
 import { useTranslation } from "react-i18next";
 import Archive from "lucide-react-native/icons/archive";
 import Blocks from "lucide-react-native/icons/blocks";
-import ChevronUp from "lucide-react-native/icons/chevron-up";
 import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Plus from "lucide-react-native/icons/plus";
@@ -31,13 +30,14 @@ import { orderHostsLocalFirst } from "@/types/host-connection";
 import { useOpenSidebarUsage } from "@/usage";
 import { SidebarFooterMenuTrigger } from "./sidebar-footer-menu-trigger";
 import { SidebarHelpMenuItems } from "./sidebar-help-menu";
+import { lucideIcon } from "@/components/ui/icon";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedFolderPlus = withUnistyles(FolderPlus);
-const ThemedUsageIcon = withUnistyles(builtinSidebarNavIcon("usage"));
+const ThemedUsageIcon = withUnistyles(lucideIcon(builtinSidebarNavIcon("usage")));
 const ThemedServer = withUnistyles(Server);
-const ThemedSchedulesIcon = withUnistyles(builtinSidebarNavIcon("schedules"));
+const ThemedSchedulesIcon = withUnistyles(lucideIcon(builtinSidebarNavIcon("schedules")));
 const ThemedArchive = withUnistyles(Archive);
 const ThemedBlocks = withUnistyles(Blocks);
 const ThemedCircleHelp = withUnistyles(CircleHelp);
@@ -109,8 +109,8 @@ export function SidebarFooterOverflowMenu({
     onBeforePluginNavigate?.();
   }, [onBeforePluginNavigate]);
   const openUsage = useOpenSidebarUsage();
-  const newAgentKeys = useShortcutKeys("paseo/project.open");
-  const settingsKeys = useShortcutKeys("paseo/settings.toggle");
+  const newAgentKeys = useShortcutKeys("paseo.project.open");
+  const settingsKeys = useShortcutKeys("paseo.settings.toggle");
   const helpLabel = t("sidebar.help.trigger");
   const addProjectTrailing = useMemo(
     () => (newAgentKeys ? <Shortcut chord={newAgentKeys} /> : null),
@@ -241,7 +241,7 @@ export function SidebarFooterOverflowMenu({
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <SidebarFooterMenuTrigger
         buttonRef={triggerRef}
-        icon={ChevronUp}
+        icon="chevron-up"
         label={t("sidebar.actions.moreActions")}
         menuOpen={open}
         testID="sidebar-footer-overflow"

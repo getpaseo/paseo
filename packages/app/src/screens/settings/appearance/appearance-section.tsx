@@ -30,15 +30,15 @@ import {
   type ContentWidthPreset,
 } from "@/hooks/use-settings";
 import { DEFAULT_MONO_FONT_STACK, DEFAULT_UI_FONT_STACK } from "@/styles/theme";
-import { isNative } from "@/constants/platform";
+import { showsInterfaceFontFamilySetting } from "@/constants/presentation";
 import { settingsStyles } from "@/styles/settings";
 import { AppearancePreview } from "./appearance-preview";
 
-// Platform default stacks can be the bare native tokens ("normal"/"monospace");
+// Platform default stacks can be bare native tokens ("normal"/"monospace"/".SystemUIFont");
 // those read as a bug, so show a human label in the placeholder instead.
-const BARE_DEFAULT_STACKS: ReadonlySet<string> = new Set(["normal", "monospace"]);
+const BARE_DEFAULT_STACKS: ReadonlySet<string> = new Set(["normal", "monospace", ".SystemUIFont"]);
 
-function resolveDefaultStackPlaceholder(t: TFunction, stack: string): string {
+export function resolveDefaultStackPlaceholder(t: TFunction, stack: string): string {
   return BARE_DEFAULT_STACKS.has(stack) ? t("settings.appearance.fonts.systemDefault") : stack;
 }
 
@@ -259,7 +259,6 @@ function SyntaxRow({ value, onChange }: SyntaxRowProps) {
 export function AppearanceSection() {
   const { t } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
-  const showInterfaceFontFamilyRow = !isNative;
   const uiFontPlaceholder = resolveDefaultStackPlaceholder(t, DEFAULT_UI_FONT_STACK);
   const monoFontPlaceholder = resolveDefaultStackPlaceholder(t, DEFAULT_MONO_FONT_STACK);
 
@@ -398,7 +397,7 @@ export function AppearanceSection() {
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.fonts.title")}>
         <SettingsCard>
-          {showInterfaceFontFamilyRow ? (
+          {showsInterfaceFontFamilySetting ? (
             <FontFamilyRow
               title={t("settings.appearance.fonts.interfaceFont")}
               hint={t("settings.appearance.fonts.interfaceFontHint")}

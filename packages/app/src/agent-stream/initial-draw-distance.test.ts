@@ -1,11 +1,14 @@
 import { expect, it } from "vitest";
-import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
+import {
+  createInitialDrawDistanceExpansion,
+  type DrawDistanceStage,
+} from "./initial-draw-distance";
 
-function mountInitialBuffer() {
+function mountDrawDistanceController() {
   let nextId = 0;
   const pending = new Map<number, () => void>();
-  const expansions: string[] = [];
-  const buffer = createInitialDrawDistanceExpansion(
+  const stages: DrawDistanceStage[] = [];
+  const controller = createInitialDrawDistanceExpansion(
     {
       requestFrame(callback) {
         const id = ++nextId;
@@ -16,70 +19,135 @@ function mountInitialBuffer() {
         pending.delete(id);
       },
     },
-    () => expansions.push("full draw distance"),
+    (stage) => stages.push(stage),
   );
   function advanceFrame() {
     const callbacks = [...pending.values()];
     pending.clear();
     for (const callback of callbacks) callback();
   }
-  return { buffer, expansions, advanceFrame };
+  return { controller, stages, advanceFrame };
 }
 
-it("requests the full draw distance after two frame callbacks once the reveal is eligible", () => {
-  const { buffer, expansions, advanceFrame } = mountInitialBuffer();
-  buffer.schedule();
+it("expands from initial to idle after two frame callbacks once eligible", () => {
+  const { controller, stages, advanceFrame } = mountDrawDistanceController();
+  controller.schedule();
   advanceFrame();
-  expect(expansions).toEqual([]);
+  expect(stages).toEqual([]);
   advanceFrame();
-  expect(expansions).toEqual(["full draw distance"]);
+  expect(stages).toEqual(["idle"]);
+});
+
+it("promotes immediately to scroll on drag from idle and stays in scroll after drag ends", () => {
+  const { controller, stages, advanceFrame } = mountDrawDistanceController();
+  controller.schedule();
+  advanceFrame();
+  advanceFrame();
+  expect(stages).toEqual(["idle"]);
+
+  controller.beginScroll();
+  expect(stages).toEqual(["idle", "scroll"]);
+
+  controller.endScroll();
+  advanceFrame();
+  advanceFrame();
+  expect(stages).toEqual(["idle", "scroll"]);
 });
 
 it.each([0, 1])(
-  "leaves initial draw distance in place during a gesture after %i frames",
+  "promotes directly from initial to scroll on drag after %i idle frames without emitting idle",
   (elapsed) => {
-    const { buffer, expansions, advanceFrame } = mountInitialBuffer();
-    buffer.schedule();
+    const { controller, stages, advanceFrame } = mountDrawDistanceController();
+    controller.schedule();
     if (elapsed === 1) advanceFrame();
 
-    buffer.pauseForScroll();
-    advanceFrame();
-    advanceFrame();
-    expect(expansions).toEqual([]);
+    controller.beginScroll();
+    expect(stages).toEqual(["scroll"]);
 
-    buffer.resumeAfterScroll();
     advanceFrame();
-    expect(expansions).toEqual([]);
     advanceFrame();
-    expect(expansions).toEqual(["full draw distance"]);
+    expect(stages).toEqual(["scroll"]);
+
+    controller.endScroll();
+    advanceFrame();
+    advanceFrame();
+    expect(stages).toEqual(["scroll"]);
   },
 );
 
-it("cancels a covered reveal and schedules again when it is eligible", () => {
-  const { buffer, expansions, advanceFrame } = mountInitialBuffer();
-  const cancel = buffer.schedule();
+it("collapses idle reserve to initial when sidebar opens and restores idle when it closes", () => {
+  const { controller, stages, advanceFrame } = mountDrawDistanceController();
+  const stop = controller.schedule();
   advanceFrame();
-  cancel();
   advanceFrame();
-  expect(expansions).toEqual([]);
+  expect(stages).toEqual(["idle"]);
 
-  buffer.schedule();
+  stop();
+  controller.collapse();
+  expect(stages).toEqual(["idle", "initial"]);
+
+  // Stays collapsed while sidebar remains open.
   advanceFrame();
   advanceFrame();
-  expect(expansions).toEqual(["full draw distance"]);
+  expect(stages).toEqual(["idle", "initial"]);
+
+  // Sidebar closes without switching: restores idle reserve after two frames.
+  controller.schedule();
+  advanceFrame();
+  expect(stages).toEqual(["idle", "initial"]);
+  advanceFrame();
+  expect(stages).toEqual(["idle", "initial", "idle"]);
 });
 
-it("keeps a covered list at its initial draw distance when a gesture ends", () => {
-  const { buffer, expansions, advanceFrame } = mountInitialBuffer();
-  buffer.pauseForScroll();
-  const cover = buffer.schedule();
+it("collapses scroll reserve to initial when sidebar opens and restores idle when it closes", () => {
+  const { controller, stages, advanceFrame } = mountDrawDistanceController();
+  const stop = controller.schedule();
   advanceFrame();
   advanceFrame();
-  expect(expansions).toEqual([]);
+  controller.beginScroll();
+  controller.endScroll();
+  expect(stages).toEqual(["idle", "scroll"]);
 
-  cover();
-  buffer.resumeAfterScroll();
+  stop();
+  controller.collapse();
+  expect(stages).toEqual(["idle", "scroll", "initial"]);
+
+  controller.schedule();
   advanceFrame();
   advanceFrame();
-  expect(expansions).toEqual([]);
+  expect(stages).toEqual(["idle", "scroll", "initial", "idle"]);
+});
+
+it("cancels a pending idle expansion when collapsing before it fires without emitting a redundant stage", () => {
+  const { controller, stages, advanceFrame } = mountDrawDistanceController();
+  const stop = controller.schedule();
+  advanceFrame();
+  stop();
+  controller.collapse();
+  advanceFrame();
+  expect(stages).toEqual([]);
+
+  controller.schedule();
+  advanceFrame();
+  advanceFrame();
+  expect(stages).toEqual(["idle"]);
+});
+
+it("keeps an ineligible list at initial during a scroll and promotes once it becomes eligible while scrolling", () => {
+  const { controller, stages, advanceFrame } = mountDrawDistanceController();
+  controller.beginScroll();
+  expect(stages).toEqual([]);
+  advanceFrame();
+  advanceFrame();
+  expect(stages).toEqual([]);
+
+  const stop = controller.schedule();
+  expect(stages).toEqual(["scroll"]);
+
+  stop();
+  controller.collapse();
+  controller.endScroll();
+  advanceFrame();
+  advanceFrame();
+  expect(stages).toEqual(["scroll", "initial"]);
 });

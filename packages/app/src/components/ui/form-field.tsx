@@ -58,6 +58,8 @@ export interface FieldProps {
   children: ReactNode;
   trailing?: ReactNode;
   hint?: string;
+  /** `warning` is for a value that is accepted and easy to regret. */
+  hintTone?: "default" | "warning";
   error?: string | null;
   testID?: string;
   errorTestID?: string;
@@ -68,6 +70,7 @@ export function Field({
   children,
   trailing,
   hint,
+  hintTone = "default",
   error,
   testID,
   errorTestID: errorTestIDProp,
@@ -87,13 +90,16 @@ export function Field({
     }
     if (hint) {
       return (
-        <Text style={styles.hintText} testID={hintTestID}>
+        <Text
+          style={hintTone === "warning" ? styles.hintWarningText : styles.hintText}
+          testID={hintTestID}
+        >
           {hint}
         </Text>
       );
     }
     return null;
-  }, [error, hint, errorTestID, hintTestID]);
+  }, [error, hint, hintTone, errorTestID, hintTestID]);
 
   return (
     <View style={styles.container} testID={testID}>
@@ -656,8 +662,13 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     lineHeight: Math.round(theme.fontSize.sm * 1.4),
   },
+  hintWarningText: {
+    color: theme.colors.statusWarning,
+    fontSize: theme.fontSize.sm,
+    lineHeight: Math.round(theme.fontSize.sm * 1.4),
+  },
   errorText: {
-    color: theme.colors.palette.red[300],
+    color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
     lineHeight: Math.round(theme.fontSize.sm * 1.4),
   },
@@ -722,8 +733,8 @@ const formInputStyles = StyleSheet.create((theme) => {
     },
     // Matches the inline error under the field (docs/design.md, Errors).
     controlInvalid: {
-      borderColor: theme.colors.palette.red[300],
-      outlineColor: theme.colors.palette.red[300],
+      borderColor: theme.colors.statusDanger,
+      outlineColor: theme.colors.statusDanger,
     },
     inlineAction: {
       alignItems: "center",

@@ -1,5 +1,3 @@
-import { stickyHeaderOffsetY } from "./header-layout";
-
 /**
  * Vertical windowing for a diff laid out as ordinary views: which files and rows to mount, and how
  * much empty space stands in for the rest. A document is a list of files, each a header followed by
@@ -37,15 +35,9 @@ export interface RowAnchor {
   into: number;
 }
 
-export interface StickyFileHeader {
-  fileIndex: number;
-  /** Vertical offset from the viewport's top edge: 0 while pinned, negative while pushed out. */
-  offsetY: number;
-}
-
 export interface RowLocation {
   anchor: RowAnchor | null;
-  sticky: StickyFileHeader | null;
+  stickyFileIndex: number | null;
 }
 
 function sum(heights: readonly number[], start: number, end: number): number {
@@ -126,32 +118,23 @@ export function locateRowAt(geometry: RowWindowGeometry, offset: number): RowLoc
     const fileBottom = fileTop + height;
     if (fileBottom > offset) {
       // Only stick once the inline header has passed the viewport top, and only over a body.
-      const sticky =
-        offset > fileTop && rows.length > 0 && geometry.headerHeight > 0
-          ? {
-              fileIndex,
-              offsetY: stickyHeaderOffsetY({
-                fileBottom,
-                scrollOffset: offset,
-                headerHeight: geometry.headerHeight,
-              }),
-            }
-          : null;
+      const stickyFileIndex =
+        offset > fileTop && rows.length > 0 && geometry.headerHeight > 0 ? fileIndex : null;
       let rowTop = fileTop + geometry.headerHeight + geometry.bodyBorderHeight;
       if (offset < rowTop) {
-        return { anchor: { fileIndex, rowIndex: -1, into: offset - fileTop }, sticky };
+        return { anchor: { fileIndex, rowIndex: -1, into: offset - fileTop }, stickyFileIndex };
       }
       for (const [rowIndex, rowHeight] of rows.entries()) {
         if (rowTop + rowHeight > offset) {
-          return { anchor: { fileIndex, rowIndex, into: offset - rowTop }, sticky };
+          return { anchor: { fileIndex, rowIndex, into: offset - rowTop }, stickyFileIndex };
         }
         rowTop += rowHeight;
       }
-      return { anchor: null, sticky };
+      return { anchor: null, stickyFileIndex };
     }
     fileTop = fileBottom;
   }
-  return { anchor: null, sticky: null };
+  return { anchor: null, stickyFileIndex: null };
 }
 
 /** The row or header at a scroll offset, or null past the end of the document. */
@@ -171,22 +154,11 @@ export function rowAnchorOffset(geometry: RowWindowGeometry, anchor: RowAnchor):
   return bodyTop + sum(rows, 0, anchor.rowIndex) + anchor.into;
 }
 
-/** The file header pinned at the top of the viewport, or null when none is sticking. */
-export function resolveStickyFileHeader(
+/** The file index whose header is pinned at the top of the viewport, or null when none is sticking. */
+export function resolveStickyFileIndex(
   geometry: RowWindowGeometry,
   scrollOffset: number,
-): StickyFileHeader | null {
+): number | null {
   if (scrollOffset <= 0) return null;
-  return locateRowAt(geometry, scrollOffset).sticky;
-}
-
-export function stickyHeadersEqual(
-  left: StickyFileHeader | null,
-  right: StickyFileHeader | null,
-): boolean {
-  if (left === right) return true;
-  if (!left || !right) return false;
-  return (
-    left.fileIndex === right.fileIndex && Math.round(left.offsetY) === Math.round(right.offsetY)
-  );
+  return locateRowAt(geometry, scrollOffset).stickyFileIndex;
 }

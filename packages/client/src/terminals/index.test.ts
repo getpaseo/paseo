@@ -8,18 +8,14 @@ test("an older host rejects terminal operations before sending requests", async 
   const terminals = createTerminalActions(
     {
       ensureConnected: () => {},
-      getLastServerInfoMessage: () => ({
-        status: "server_info",
-        serverId: "older-host",
-        hostname: null,
-        version: null,
-        features: {},
-      }),
+      hostFeatures: () => ({}),
       createTerminal: unexpectedRequest,
       listTerminals: unexpectedRequest,
       sendTerminalInput: unexpectedRequest,
       captureTerminal: unexpectedRequest,
       killTerminal: unexpectedRequest,
+      renameTerminal: unexpectedRequest,
+      observeTerminal: unexpectedRequest,
     },
     unexpectedRequest,
   );
@@ -34,4 +30,6 @@ test("an older host rejects terminal operations before sending requests", async 
   expect(() => terminal.sendKeys(["Enter"])).toThrow("Update the host");
   expect(() => terminal.capture()).toThrow("Update the host");
   await expect(terminal.kill()).rejects.toThrow("Update the host");
+  await expect(terminal.rename("title")).rejects.toThrow("Update the host");
+  expect(() => terminal.subscribe(() => {})).toThrow("Update the host");
 });

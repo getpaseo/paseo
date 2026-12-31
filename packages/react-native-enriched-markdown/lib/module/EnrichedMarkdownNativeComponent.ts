@@ -297,9 +297,28 @@ export interface LinkContextMenuEvent {
   pageY: CodegenTypes.Double;
 }
 
+export interface LinkHoverEvent {
+  hovered: boolean;
+  url: string;
+  sourceType: string;
+  title: string;
+  text: string;
+  x: CodegenTypes.Double;
+  y: CodegenTypes.Double;
+  width: CodegenTypes.Double;
+  height: CodegenTypes.Double;
+}
+
 export interface ImagePressEvent {
   url: string;
   altText: string;
+}
+
+export interface ImageContextMenuEvent {
+  url: string;
+  altText: string;
+  pageX: CodegenTypes.Double;
+  pageY: CodegenTypes.Double;
 }
 
 export interface TaskListItemPressEvent {
@@ -500,6 +519,11 @@ export interface NativeProps extends ViewProps {
    */
   onLinkContextMenu?: CodegenTypes.BubblingEventHandler<LinkContextMenuEvent>;
   /**
+   * Fired when the pointer enters or leaves a link, with its metadata and
+   * window-coordinate bounds. Only the GPUI desktop renderer emits it.
+   */
+  onLinkHover?: CodegenTypes.BubblingEventHandler<LinkHoverEvent>;
+  /**
    * Callback fired when a rendered image is tapped.
    * Receives the image URL and its alt text (empty string when the image has
    * no alt text). Images that are also links keep link behavior and emit
@@ -515,6 +539,18 @@ export interface NativeProps extends ViewProps {
    * @default false
    */
   enableImagePress?: CodegenTypes.WithDefault<boolean, false>;
+  /**
+   * Fired when an image is right-clicked, with the pointer in window coordinates.
+   * Only the GPUI desktop renderer emits it.
+   */
+  onImageContextMenu?: CodegenTypes.BubblingEventHandler<ImageContextMenuEvent>;
+  /**
+   * Gates native image context-menu hit testing. Set automatically to `true`
+   * by the JS wrapper when `onImageContextMenu` is provided.
+   *
+   * @default false
+   */
+  enableImageContextMenu?: CodegenTypes.WithDefault<boolean, false>;
   /**
    * Callback fired when a task list checkbox is tapped.
    * Receives the 0-based task index, current checked state, and the item's plain text.

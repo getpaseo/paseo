@@ -12,6 +12,7 @@ import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type AgentFileExplorerState } from "@/stores/session-store";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
+import { parentExplorerPath } from "@/utils/explorer-paths";
 import { isAbsolutePath } from "@/utils/path";
 import { isWorkspaceRootPath, resolveWorkspaceFilePaths } from "@/workspace/file-open";
 import type { WorkspaceRef } from "@/workspace/ref";
@@ -73,7 +74,17 @@ async function fetchWorkspaceDirectory(tree: WorkspaceFileTree, path: string) {
   }
   const client = useSessionStore.getState().sessions[tree.workspace.serverId]?.client;
   if (!client) throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
-  return client.listDirectory(workspaceRoot, path);
+  const directory = await client.listDirectory(workspaceRoot, path);
+  // COMPAT(explorerTrimmedNames): added in v0.22.5, remove after 2027-06-25 once daemon floor >= v0.22.2.
+  // Older daemons trim names, so "\r" is listed as its parent and "..\r" as its grandparent. Such an
+  // entry loops the tree, and deleting it deletes that folder.
+  const childPrefix = directory.path === "." ? "" : `${directory.path}/`;
+  return {
+    ...directory,
+    entries: directory.entries.filter(
+      (entry) => entry.path !== "." && entry.path.startsWith(childPrefix),
+    ),
+  };
 }
 
 export function reloadWorkspaceExplorerDirectoryBatch(
@@ -88,6 +99,16 @@ export function reloadWorkspaceExplorerDirectoryBatch(
         .sessions[tree.workspace.serverId]?.fileExplorer.get(tree.workspace.key),
     updateState: (updater) => updateWorkspaceExplorerState(tree.workspace, updater),
     listDirectory: (path) => fetchWorkspaceDirectory(tree, path),
+    onMissingDirectories: (missing) => {
+      usePanelStore.getState().setExpandedPathsForWorkspace(tree.workspace, (current) =>
+        current.filter((path) => {
+          for (let dir = path; dir !== "."; dir = parentExplorerPath(dir)) {
+            if (missing.has(dir)) return false;
+          }
+          return true;
+        }),
+      );
+    },
     fallbackError: i18n.t("workspace.fileExplorer.errors.failedToListDirectory"),
   });
 }

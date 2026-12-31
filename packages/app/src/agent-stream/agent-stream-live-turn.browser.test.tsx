@@ -34,6 +34,7 @@ import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { DEFAULT_APP_SETTINGS, type ChatDisplay } from "@/hooks/use-settings";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
+import { releasable } from "@/test/releasable";
 
 void testI18n;
 
@@ -327,6 +328,78 @@ describe("AgentStreamView flat live turn", () => {
 
     for (const sample of samples) expect(sample).toEqual(baseline);
     expect(container.querySelector('[data-testid="turn-summary"]')).toBeNull();
+  });
+
+  it("keeps a running segment unfolded when steered in the same runtime turn with a tool open", async () => {
+    const agentId = "agent-flat-open-steer";
+    const prompt = userPrompt("u1", "Fix webhook timeout");
+    const call1 = shellTool("c1", "cat src/webhooks.ts", "WEBHOOK_RETRY_LIMIT=5");
+    const lead = assistantReply("a1", "Checking the webhook config first.");
+    const steer: StreamItem = {
+      ...userPrompt("u2", "Also check the retry limit"),
+      timestamp: new Date("2026-04-20T00:00:04.000Z"),
+    };
+    const call2 = shellTool("c2", "rg retry src", "retry=3");
+
+    mountStream(<AgentStreamView {...baseProps(agentId, [prompt, call1, lead], [], true)} />);
+    const toolButton = container.querySelector(
+      '[data-testid="tool-call-badge"] [role="button"]',
+    ) as HTMLElement;
+    expect(toolButton).not.toBeNull();
+    act(() => toolButton.click());
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("WEBHOOK_RETRY_LIMIT=5");
+    });
+
+    // Steer with a second prompt sharing turn-1: segment 1 must stay unfolded with call1 open.
+    renderLive(baseProps(agentId, [prompt, call1, lead, steer, call2], [], true));
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("Also check the retry limit");
+    });
+    expect(container.textContent).toContain("WEBHOOK_RETRY_LIMIT=5");
+    expect(container.querySelector('[data-testid="turn-summary"]')).toBeNull();
+  });
+
+  it("keeps a promptless steered segment unfolded after loading its original prompt, and folds the steered segment on finish", async () => {
+    const agentId = "agent-flat-open-promptless-steer";
+    const prompt = userPrompt("u1", "Fix webhook timeout");
+    const call1 = shellTool("c1", "cat src/webhooks.ts", "WEBHOOK_RETRY_LIMIT=5");
+    const lead = assistantReply("a1", "Checking the webhook config first.");
+    const steer: StreamItem = {
+      ...userPrompt("u2", "Also check the retry limit"),
+      timestamp: new Date("2026-04-20T00:00:04.000Z"),
+    };
+    const call2 = shellTool("c2", "rg retry src", "retry=3");
+    const finalReply = assistantReply("a2", "Verified both settings.");
+
+    // Start without the opening prompt (split live turn) and open call1.
+    mountStream(<AgentStreamView {...baseProps(agentId, [call1, lead], [], true)} />);
+    const toolButton = container.querySelector(
+      '[data-testid="tool-call-badge"] [role="button"]',
+    ) as HTMLElement;
+    expect(toolButton).not.toBeNull();
+    act(() => toolButton.click());
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("WEBHOOK_RETRY_LIMIT=5");
+    });
+
+    // Steer within the same runtime turn while the opening prompt is still off-page.
+    renderLive(baseProps(agentId, [call1, lead, steer, call2], [], true));
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("Also check the retry limit");
+    });
+    expect(container.textContent).toContain("WEBHOOK_RETRY_LIMIT=5");
+    expect(container.querySelector('[data-testid="turn-summary"]')).toBeNull();
+
+    // Load the original prompt and finish the turn: segment 1 stays unfolded with call1 open,
+    // while steered segment 2 folds cleanly behind its summary.
+    renderLive(baseProps(agentId, [prompt, call1, lead, steer, call2, finalReply], [], false));
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("Fix webhook timeout");
+      expect(container.textContent).toContain("Verified both settings.");
+    });
+    expect(container.textContent).toContain("WEBHOOK_RETRY_LIMIT=5");
+    expect(container.querySelectorAll('[data-testid="turn-summary"]').length).toBe(1);
   });
 
   it("leaves a turn as it ran when the reader had a tool group open at turn end", async () => {
@@ -745,6 +818,93 @@ describe("AgentStreamView completed turn collapse with a scrolled reader", () =>
     await nextFrames();
     expect(container.textContent).not.toContain(SHELL_COMMAND);
   });
+
+  it("holds each per-stretch summary trigger in place when expanded and collapsed independently", async () => {
+    const history = historyTurns(10);
+    const prompt = userPrompt("u-multi", "Audit the failure and update the plan file");
+    const stretchOneCall = shellTool("c-stretch-1", "git log -n 3", "commit 1\ncommit 2\ncommit 3");
+    const stretchOneNarration = assistantReply("a-narration", "Checking the config first.");
+    const stretchOneCall2 = shellTool("c-stretch-1b", "cat package.json", '{"name":"paseo"}');
+    const substantiveReply = assistantReply(
+      "a-substantive",
+      "## Root Cause Analysis\n\n" +
+        "Confirmed the collapse root cause and listed every step needed to fix it cleanly. ".repeat(
+          8,
+        ),
+    );
+    const stretchTwoCall = shellTool("c-stretch-2", "echo updated > plan.txt", "updated");
+    const closingLine = assistantReply(
+      "a-closing",
+      "The plan file now records the work list above.",
+    );
+    const items = [
+      ...history,
+      prompt,
+      stretchOneCall,
+      stretchOneNarration,
+      stretchOneCall2,
+      substantiveReply,
+      stretchTwoCall,
+      closingLine,
+    ];
+
+    mountScrollable(baseProps("agent-multi-stretch-hold", items, [], false));
+    await nextFrames();
+
+    const scroll = chatScroll();
+    // Scroll slightly above the bottom so both per-stretch summary buttons are inside the viewport.
+    scrollUpBy(scroll, 40);
+    await nextFrames();
+
+    const summaryButtons = () =>
+      Array.from(
+        container.querySelectorAll('[data-testid="turn-summary"] [role="button"]'),
+      ) as HTMLElement[];
+    expect(summaryButtons()).toHaveLength(2);
+    expect(container.textContent).toContain("Root Cause Analysis");
+    expect(container.textContent).toContain("The plan file now records the work list above.");
+    expect(container.textContent).not.toContain("git log -n 3");
+    expect(container.textContent).not.toContain("echo updated > plan.txt");
+
+    const topInViewport = (el: HTMLElement) =>
+      el.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    const clickSummary = (index: number) => () => {
+      act(() => {
+        summaryButtons()[index]!.click();
+      });
+    };
+
+    // Expand stretch 1 independently: stretch 1 trigger stays anchored, stretch 2 stays collapsed.
+    const firstTopBefore = topInViewport(summaryButtons()[0]!);
+    const firstExpandSamples = await sampleFrames(clickSummary(0), () =>
+      topInViewport(summaryButtons()[0]!),
+    );
+    expect(container.textContent).toContain("git log -n 3");
+    expect(container.textContent).toContain("Checking the config first.");
+    expect(container.textContent).not.toContain("echo updated > plan.txt");
+    for (const sample of firstExpandSamples) {
+      expect(Math.abs(sample - firstTopBefore)).toBeLessThanOrEqual(1);
+    }
+
+    // Collapse stretch 1 and expand stretch 2 independently: stretch 2 trigger stays anchored.
+    const firstCollapseSamples = await sampleFrames(clickSummary(0), () =>
+      topInViewport(summaryButtons()[0]!),
+    );
+    expect(container.textContent).not.toContain("git log -n 3");
+    for (const sample of firstCollapseSamples) {
+      expect(Math.abs(sample - firstTopBefore)).toBeLessThanOrEqual(1);
+    }
+
+    const secondTopBefore = topInViewport(summaryButtons()[1]!);
+    const secondExpandSamples = await sampleFrames(clickSummary(1), () =>
+      topInViewport(summaryButtons()[1]!),
+    );
+    expect(container.textContent).toContain("echo updated > plan.txt");
+    expect(container.textContent).not.toContain("git log -n 3");
+    for (const sample of secondExpandSamples) {
+      expect(Math.abs(sample - secondTopBefore)).toBeLessThanOrEqual(1);
+    }
+  });
 });
 
 describe("AgentStreamView optimistic steer footer geometry", () => {
@@ -800,6 +960,10 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
           rejectSend = reject;
         });
       },
+      switchAgentProvider: () => Promise.reject(new Error("Unexpected provider switch")),
+      switchAgentProviderAndSendLegacy: () =>
+        Promise.reject(new Error("Unexpected provider switch")),
+      listAgentQueue: async () => ({ items: [] }),
       uploadFile: async () => ({ requestId: "req-1", file: null, error: null }),
       getLastServerInfoMessage: () => null,
     };
@@ -1303,9 +1467,9 @@ describe("AgentStreamView history row renders", () => {
         subscriptionId,
         ready,
         subscribe: () => () => {},
-        release: async () => {
+        ...releasable(() => {
           publishAccounts = null;
-        },
+        }),
       };
     };
     hostRuntime = await connectHostRuntime({

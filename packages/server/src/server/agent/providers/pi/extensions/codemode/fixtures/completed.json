@@ -1,0 +1,474 @@
+{
+  "provenance": {
+    "package": "@earendil-works/pi-codemode",
+    "version": "1.10.0",
+    "sourceCommit": "23b38e60d3506a7fefc2b31db65e680f4d7a8350",
+    "piVersion": "1.10.0",
+    "captureDate": "2026-12-26",
+    "mode": "pi --mode rpc; offline scripted model with a local `shot` image tool"
+  },
+  "events": [
+    {
+      "type": "tool_execution_start",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "args": {
+        "code": "await tools.bash({ command: \"echo gh pr create\" });\nawait tools.shot({});\ntry {\n  await tools.read({ path: \"missing.txt\" });\n} catch (error) {\n  text(\"No notes file\");\n}\nreturn \"ok\";"
+      }
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "args": {
+        "code": "await tools.bash({ command: \"echo gh pr create\" });\nawait tools.shot({});\ntry {\n  await tools.read({ path: \"missing.txt\" });\n} catch (error) {\n  text(\"No notes file\");\n}\nreturn \"ok\";"
+      },
+      "partialResult": {
+        "content": [],
+        "details": {
+          "calls": []
+        }
+      }
+    },
+    {
+      "type": "tool_execution_start",
+      "toolCallId": "call_parent/1",
+      "toolName": "bash",
+      "args": {
+        "command": "echo gh pr create"
+      },
+      "parentToolCallId": "call_parent"
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "args": {
+        "code": "await tools.bash({ command: \"echo gh pr create\" });\nawait tools.shot({});\ntry {\n  await tools.read({ path: \"missing.txt\" });\n} catch (error) {\n  text(\"No notes file\");\n}\nreturn \"ok\";"
+      },
+      "partialResult": {
+        "content": [],
+        "details": {
+          "calls": [
+            {
+              "id": "call_parent/?",
+              "name": "bash",
+              "args": "{\"command\":\"echo gh pr create\"}",
+              "status": "running"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent/1",
+      "toolName": "bash",
+      "args": {
+        "command": "echo gh pr create"
+      },
+      "partialResult": {
+        "content": []
+      },
+      "parentToolCallId": "call_parent"
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent/1",
+      "toolName": "bash",
+      "args": {
+        "command": "echo gh pr create"
+      },
+      "partialResult": {
+        "content": [
+          {
+            "type": "text",
+            "text": "gh pr create\n"
+          }
+        ],
+        "details": {}
+      },
+      "parentToolCallId": "call_parent"
+    },
+    {
+      "type": "tool_execution_end",
+      "toolCallId": "call_parent/1",
+      "toolName": "bash",
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "gh pr create\n"
+          }
+        ],
+        "structuredContent": {
+          "output": "gh pr create\n",
+          "truncated": false,
+          "exit_code": 0,
+          "wall_time_seconds": 0
+        }
+      },
+      "isError": false,
+      "durationMs": 18,
+      "parentToolCallId": "call_parent"
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "args": {
+        "code": "await tools.bash({ command: \"echo gh pr create\" });\nawait tools.shot({});\ntry {\n  await tools.read({ path: \"missing.txt\" });\n} catch (error) {\n  text(\"No notes file\");\n}\nreturn \"ok\";"
+      },
+      "partialResult": {
+        "content": [],
+        "details": {
+          "calls": [
+            {
+              "id": "call_parent/1",
+              "name": "bash",
+              "args": "{\"command\":\"echo gh pr create\"}",
+              "status": "ok",
+              "durationMs": 20.065910999999915
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "tool_execution_start",
+      "toolCallId": "call_parent/2",
+      "toolName": "shot",
+      "args": {},
+      "parentToolCallId": "call_parent"
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "args": {
+        "code": "await tools.bash({ command: \"echo gh pr create\" });\nawait tools.shot({});\ntry {\n  await tools.read({ path: \"missing.txt\" });\n} catch (error) {\n  text(\"No notes file\");\n}\nreturn \"ok\";"
+      },
+      "partialResult": {
+        "content": [],
+        "details": {
+          "calls": [
+            {
+              "id": "call_parent/1",
+              "name": "bash",
+              "args": "{\"command\":\"echo gh pr create\"}",
+              "status": "ok",
+              "durationMs": 20.065910999999915
+            },
+            {
+              "id": "call_parent/?",
+              "name": "shot",
+              "args": "{}",
+              "status": "running"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "tool_execution_end",
+      "toolCallId": "call_parent/2",
+      "toolName": "shot",
+      "result": {
+        "content": [
+          {
+            "type": "image",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+            "mimeType": "image/png"
+          }
+        ],
+        "details": {}
+      },
+      "isError": false,
+      "durationMs": 0,
+      "parentToolCallId": "call_parent"
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "args": {
+        "code": "await tools.bash({ command: \"echo gh pr create\" });\nawait tools.shot({});\ntry {\n  await tools.read({ path: \"missing.txt\" });\n} catch (error) {\n  text(\"No notes file\");\n}\nreturn \"ok\";"
+      },
+      "partialResult": {
+        "content": [],
+        "details": {
+          "calls": [
+            {
+              "id": "call_parent/1",
+              "name": "bash",
+              "args": "{\"command\":\"echo gh pr create\"}",
+              "status": "ok",
+              "durationMs": 20.065910999999915
+            },
+            {
+              "id": "call_parent/2",
+              "name": "shot",
+              "args": "{}",
+              "status": "ok",
+              "durationMs": 137.42235300000004
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "tool_execution_start",
+      "toolCallId": "call_parent/3",
+      "toolName": "read",
+      "args": {
+        "path": "missing.txt"
+      },
+      "parentToolCallId": "call_parent"
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "args": {
+        "code": "await tools.bash({ command: \"echo gh pr create\" });\nawait tools.shot({});\ntry {\n  await tools.read({ path: \"missing.txt\" });\n} catch (error) {\n  text(\"No notes file\");\n}\nreturn \"ok\";"
+      },
+      "partialResult": {
+        "content": [],
+        "details": {
+          "calls": [
+            {
+              "id": "call_parent/1",
+              "name": "bash",
+              "args": "{\"command\":\"echo gh pr create\"}",
+              "status": "ok",
+              "durationMs": 20.065910999999915
+            },
+            {
+              "id": "call_parent/2",
+              "name": "shot",
+              "args": "{}",
+              "status": "ok",
+              "durationMs": 137.42235300000004
+            },
+            {
+              "id": "call_parent/?",
+              "name": "read",
+              "args": "{\"path\":\"missing.txt\"}",
+              "status": "running"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "tool_execution_end",
+      "toolCallId": "call_parent/3",
+      "toolName": "read",
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "ENOENT: no such file or directory, access '/workspace/missing.txt'"
+          }
+        ],
+        "details": {}
+      },
+      "isError": true,
+      "durationMs": 1,
+      "parentToolCallId": "call_parent"
+    },
+    {
+      "type": "tool_execution_update",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "args": {
+        "code": "await tools.bash({ command: \"echo gh pr create\" });\nawait tools.shot({});\ntry {\n  await tools.read({ path: \"missing.txt\" });\n} catch (error) {\n  text(\"No notes file\");\n}\nreturn \"ok\";"
+      },
+      "partialResult": {
+        "content": [],
+        "details": {
+          "calls": [
+            {
+              "id": "call_parent/1",
+              "name": "bash",
+              "args": "{\"command\":\"echo gh pr create\"}",
+              "status": "ok",
+              "durationMs": 20.065910999999915
+            },
+            {
+              "id": "call_parent/2",
+              "name": "shot",
+              "args": "{}",
+              "status": "ok",
+              "durationMs": 137.42235300000004
+            },
+            {
+              "id": "call_parent/3",
+              "name": "read",
+              "args": "{\"path\":\"missing.txt\"}",
+              "status": "error",
+              "durationMs": 1.8114990000001399,
+              "error": "ENOENT: no such file or directory, access '/workspace/missing.txt'"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "tool_execution_end",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "Script completed\nWall time 0.4 seconds\nOutput:\n"
+          },
+          {
+            "type": "text",
+            "text": "==> text 1/2 <==\nNo notes file\n==> text 2/2 <==\nok"
+          }
+        ],
+        "details": {
+          "calls": [
+            {
+              "id": "call_parent/1",
+              "name": "bash",
+              "args": "{\"command\":\"echo gh pr create\"}",
+              "status": "ok",
+              "durationMs": 20.065910999999915
+            },
+            {
+              "id": "call_parent/2",
+              "name": "shot",
+              "args": "{}",
+              "status": "ok",
+              "durationMs": 137.42235300000004
+            },
+            {
+              "id": "call_parent/3",
+              "name": "read",
+              "args": "{\"path\":\"missing.txt\"}",
+              "status": "error",
+              "durationMs": 1.8114990000001399,
+              "error": "ENOENT: no such file or directory, access '/workspace/missing.txt'"
+            }
+          ]
+        }
+      },
+      "isError": false,
+      "durationMs": 358
+    }
+  ],
+  "messages": [
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "toolCall",
+          "id": "call_parent",
+          "name": "codemode",
+          "arguments": {
+            "code": "await tools.bash({ command: \"echo gh pr create\" });\nawait tools.shot({});\ntry {\n  await tools.read({ path: \"missing.txt\" });\n} catch (error) {\n  text(\"No notes file\");\n}\nreturn \"ok\";"
+          }
+        }
+      ],
+      "api": "scripted-api",
+      "provider": "scripted",
+      "model": "scripted",
+      "usage": {
+        "input": 1,
+        "output": 1,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 2,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0
+        }
+      },
+      "stopReason": "toolUse",
+      "timestamp": 1798257947846,
+      "durationMs": 0,
+      "thinkingLevel": "off"
+    },
+    {
+      "role": "toolResult",
+      "toolCallId": "call_parent",
+      "toolName": "codemode",
+      "content": [
+        {
+          "type": "text",
+          "text": "Script completed\nWall time 0.4 seconds\nOutput:\n"
+        },
+        {
+          "type": "text",
+          "text": "==> text 1/2 <==\nNo notes file\n==> text 2/2 <==\nok"
+        }
+      ],
+      "details": {
+        "calls": [
+          {
+            "id": "call_parent/1",
+            "name": "bash",
+            "args": "{\"command\":\"echo gh pr create\"}",
+            "status": "ok",
+            "durationMs": 20.065910999999915
+          },
+          {
+            "id": "call_parent/2",
+            "name": "shot",
+            "args": "{}",
+            "status": "ok",
+            "durationMs": 137.42235300000004
+          },
+          {
+            "id": "call_parent/3",
+            "name": "read",
+            "args": "{\"path\":\"missing.txt\"}",
+            "status": "error",
+            "durationMs": 1.8114990000001399,
+            "error": "ENOENT: no such file or directory, access '/workspace/missing.txt'"
+          }
+        ]
+      },
+      "isError": false,
+      "durationMs": 358,
+      "timestamp": 1798257948214,
+      "nestedCalls": {
+        "calls": [
+          {
+            "id": "call_parent/1",
+            "name": "bash",
+            "status": "ok",
+            "arguments": {
+              "command": "echo gh pr create"
+            },
+            "durationMs": 19
+          },
+          {
+            "id": "call_parent/2",
+            "name": "shot",
+            "status": "ok",
+            "arguments": {},
+            "durationMs": 137
+          },
+          {
+            "id": "call_parent/3",
+            "name": "read",
+            "status": "error",
+            "arguments": {
+              "path": "missing.txt"
+            },
+            "durationMs": 2,
+            "error": "ENOENT: no such file or directory, access '/workspace/missing.txt'"
+          }
+        ],
+        "complete": true
+      }
+    }
+  ]
+}
