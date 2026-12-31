@@ -42,6 +42,13 @@ function drawnText(node: Node): string | null {
   return node instanceof HTMLBRElement ? "\n" : null;
 }
 
+/** Whether a plugin row shows what a node draws. */
+function isDrawn(node: Node): boolean {
+  // A line break breaks the line as long as it has a box, even an invisible one.
+  if (node instanceof HTMLBRElement) return node.checkVisibility();
+  return !!node.parentElement?.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+}
+
 function renderedTextGroups(content: HTMLElement, pluginRow: boolean): TextRun[][] {
   const groups: TextRun[][] = [];
   // In a plugin row each div (a React Native View or Text) bounds a match.
@@ -57,11 +64,7 @@ function renderedTextGroups(content: HTMLElement, pluginRow: boolean): TextRun[]
     }
     const text = drawnText(node);
     if (text === null || node.parentElement?.closest(IGNORED)) continue;
-    if (
-      pluginRow &&
-      !node.parentElement?.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-    )
-      continue;
+    if (pluginRow && !isDrawn(node)) continue;
     const block = node.parentElement?.closest(blocks) ?? content;
     if (group?.block !== block) {
       group = { block, runs: [] };

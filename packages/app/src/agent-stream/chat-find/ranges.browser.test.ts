@@ -119,6 +119,13 @@ describe("line breaks inside a block", () => {
 
     expect(findRenderedMatches(row, "render")).toHaveLength(1);
   });
+
+  it("reads through a line break that a plugin row hides", () => {
+    const row = pluginRow("<div>ren<br hidden>der</div><div>render<br>pass</div>");
+
+    expect(findRenderedMatches(row, "render")).toHaveLength(2);
+    expect(findRenderedMatches(row, "render pass")).toHaveLength(1);
+  });
 });
 
 function pluginRow(html: string) {
