@@ -1,4 +1,5 @@
 import { Modal } from "@/components/ui/modal";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { View } from "react-native";
 import X from "lucide-react-native/icons/x";
@@ -6,6 +7,8 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ZoomableViewport } from "@/components/zoomable-viewport";
+import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
+import { useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { SPACING } from "@/styles/theme";
 import { WindowChromeRootRegion } from "@/utils/desktop-window";
 import { WindowSafeArea } from "@/window-layout";
@@ -25,6 +28,17 @@ const FALLBACK_SIZE = { width: 240, height: 240 };
 const VIEWER_FIT = { padding: SPACING[6] };
 
 export function MermaidFullscreenViewer(props: MermaidFullscreenViewerProps) {
+  const panelActive = useRetainedPanelActive();
+  const { onClose } = props;
+
+  // Same contract as AttachmentLightbox: the diagram closes for good when its chat leaves the
+  // screen, and unmounts in this inactive commit so its overlay stops claiming Escape.
+  useEffect(() => {
+    if (!panelActive) onClose();
+  }, [onClose, panelActive]);
+
+  if (!panelActive) return null;
+
   return (
     <Modal
       transparent
@@ -62,13 +76,18 @@ function MermaidFullscreenContent({ source, colorScheme, onClose }: MermaidFulls
     [rendered],
   );
 
-  useEffect(() => {
-    function handleKeydown(event: KeyboardEvent): void {
-      if (event.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", handleKeydown);
-    return () => window.removeEventListener("keydown", handleKeydown);
-  }, [onClose]);
+  const modalLayer = useGlobalOverlayLayer("modal", true);
+  const overlay = useOverlayRegistration({
+    active: true,
+    keys: ["Escape"],
+    layer: modalLayer,
+    onKeyDown(event: KeyboardInputEvent) {
+      if (event.key !== "Escape") return false;
+      event.preventDefault();
+      onClose();
+      return true;
+    },
+  });
 
   // The Modal focus trap walks descendants and focuses the first one that takes it. Focus the
   // content layer ourselves (this effect runs after the trap's) so keystrokes stay in this
@@ -109,7 +128,7 @@ function MermaidFullscreenContent({ source, colorScheme, onClose }: MermaidFulls
 
   return (
     <WindowChromeRootRegion corners="both">
-      <View style={styles.root}>
+      <View ref={overlay.ref} tabIndex={-1} style={styles.root}>
         <View style={styles.backdrop} />
         <View style={contentLayerStyle}>
           {/* biome-ignore lint/a11y/noNoninteractiveTabindex: focus holder for the Escape shortcut */}
