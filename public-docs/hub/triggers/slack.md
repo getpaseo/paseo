@@ -60,7 +60,7 @@ Slack filters use IDs, not display names or connection slugs. All filters compos
 @Paseo repo=project investigate the failed sync
 ```
 
-Include `${{ paseo.context }}` in `run.prompt` to pass the Slack thread history and execution-scoped attachment descriptors as JSON.
+Include `${{ paseo.context }}` in `run.prompt` to pass the Slack thread history and execution-scoped attachment descriptors as JSON. Slack context also contains the workspace ID in `slack.team.id` and the sender in `slack.trigger_message.author`. Hub includes names returned under the existing `users:read` scope.
 
 ## Replies and continuation
 
@@ -69,6 +69,46 @@ Hub posts replies in the triggering Slack thread. A channel message starts a thr
 Slack triggers automatically grant the `reply` tool (`slack.reply`). Declare `run.outputs.slack.reply` when you want to cap `max` replies or set `required: true`. When Hub runs over HTTPS, replies include an **Open in Paseo** link.
 
 To read or post to Slack channels from a schedule, webhook, or another trigger, use [Integration tools](/docs/hub/tools). To give the agent repository access, add a [`run.github` block](/docs/hub/github).
+
+## Follow a thread opened by a manual or scheduled run
+
+A manual run can start a Slack check-in and let people reply to the same agent for the next 24 hours.
+Add both events to one trigger and opt in through the Slack tool grant:
+
+```yaml
+name: slack-check-in
+on:
+  manual.run: {}
+  slack.mention:
+    connection: acme-slack
+    filters:
+      channels: [C01234567]
+      from_users: [U01234567]
+run:
+  target: { daemon: devbox, cwd: /workspace/project }
+  agent: { provider: codex }
+  continuation: { mode: conversation }
+  tools:
+    slack:
+      connection: acme-slack
+      actions: [post]
+      channels: [C01234567]
+      follow_posted_threads: true
+  prompt: |
+    On manual kickoff, post the check-in with slack_post and follow_thread: true.
+    For a Slack reply, answer using slack_post with the triggering thread timestamp.
+    Call finish_execution when the turn is complete.
+
+    Incoming message: ${{ paseo.prompt }}
+    Context: ${{ paseo.context }}
+```
+
+For a scheduled check-in, replace `manual.run` with `schedule.tick` and its [recurrence](/docs/hub/triggers/schedules). Keep the Slack event to receive replies.
+
+Set `follow_thread: true` only when opening the thread. The Slack event in this trigger accepts
+replies to its registered threads from the configured channels and senders. Use `slack_post` with
+`thread_ts` for subsequent posts. For replies without a mention, the Slack app needs the
+`message.channels` subscription in public channels or `message.groups` in private channels.
 
 ## Find your Slack IDs
 
