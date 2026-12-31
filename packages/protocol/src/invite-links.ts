@@ -40,6 +40,24 @@ export interface DaemonDirectEndpoints {
   tailscaleEndpoint: DirectEndpoint | null;
 }
 
+function splitMainListenAddresses(listen: string | null): string[] {
+  if (!listen) {
+    return [];
+  }
+  const trimmed = listen.trim();
+  // Socket and pipe paths may contain commas, so treat the whole string as one non-TCP listener.
+  if (
+    trimmed.startsWith("\\\\.\\pipe\\") ||
+    trimmed.startsWith("pipe://") ||
+    trimmed.startsWith("unix://") ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("~")
+  ) {
+    return [];
+  }
+  return trimmed.split(",");
+}
+
 /**
  * Extracts the direct TCP addresses a daemon reports: its main listener(s) (`listen` is comma
  * separated) and active extra listeners. The active Tailscale address is kept separate so callers
@@ -57,7 +75,7 @@ export function extractDaemonDirectEndpoints(
       : null;
   const tailscaleAddress = rawTailscale && TCP_ADDRESS.test(rawTailscale) ? rawTailscale : null;
   const addresses = [
-    ...(status.listen?.split(",") ?? []),
+    ...splitMainListenAddresses(status.listen),
     ...(status.extraListeners ?? [])
       .filter((listener) => listener.state === "listening")
       .map((listener) => listener.address),

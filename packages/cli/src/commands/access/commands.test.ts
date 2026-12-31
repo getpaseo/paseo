@@ -40,7 +40,7 @@ interface HostState {
   /** What the host answers a policy change with, and reports from then on. */
   policyAfterChange?: Policy;
   disconnectedSessionCount?: number;
-  /** When set, answers `daemon.get_status.request` with this payload (or closes without replying if `"fail"`). */
+  /** When set, answers `daemon.get_status.request` with this payload (or replies with an RPC error if `"fail"`). */
   daemonStatus?: DaemonStatusReply | "fail";
   /** Server features reported during hello. */
   daemonStatusRpc?: boolean;
@@ -505,110 +505,73 @@ describe("access policy commands", () => {
     });
   });
 
-  async function writeInstancePidLock(instanceHome: string, listen: string, ownerEndpoint: string) {
+  async function inviteFromLocalDaemon(listen: string, daemonStatus: HostState["daemonStatus"]) {
+    fakeHost = await startFakeHost({
+      independentHostPassword: true,
+      passwordConfigured: false,
+      policy: PROTECTED,
+      daemonStatusRpc: true,
+      daemonStatus,
+    });
     await writeFile(
-      path.join(instanceHome, "paseo.pid"),
+      path.join(home, "paseo.pid"),
       JSON.stringify({
         pid: process.pid,
         startedAt: new Date().toISOString(),
         hostname: hostname(),
         uid: typeof process.getuid === "function" ? process.getuid() : 0,
         listen,
-        ownerEndpoint,
+        ownerEndpoint: fakeHost.host,
       }),
+    );
+    return runInviteCommand(
+      { daemonTarget: { kind: "instance", home }, addDevice: "owner" },
+      new Command(),
     );
   }
 
   test("invite falls back to Tailscale when main listen is 0.0.0.0", async () => {
-    fakeHost = await startFakeHost({
-      independentHostPassword: true,
-      passwordConfigured: false,
-      policy: PROTECTED,
-      daemonStatusRpc: true,
-      daemonStatus: {
-        listen: "0.0.0.0:6767",
-        extraListeners: [],
-        tailscale: {
-          ip: "100.64.0.7",
-          address: "100.64.0.7:6767",
-          state: "on",
-          lockedBy: "main",
-        },
+    const result = await inviteFromLocalDaemon("0.0.0.0:6767", {
+      listen: "0.0.0.0:6767",
+      extraListeners: [],
+      tailscale: {
+        ip: "100.64.0.7",
+        address: "100.64.0.7:6767",
+        state: "on",
+        lockedBy: "main",
       },
     });
-    await writeInstancePidLock(home, "0.0.0.0:6767", fakeHost.host);
-
-    const result = await runInviteCommand(
-      { daemonTarget: { kind: "instance", home }, addDevice: "owner" },
-      new Command(),
-    );
     expect(result.data.links.direct).toBe(`tcp://100.64.0.7:6767?invite=${result.data.token}`);
   });
 
   test("invite prefers an active LAN extra listener over Tailscale", async () => {
-    fakeHost = await startFakeHost({
-      independentHostPassword: true,
-      passwordConfigured: false,
-      policy: PROTECTED,
-      daemonStatusRpc: true,
-      daemonStatus: {
-        listen: "127.0.0.1:6767",
-        extraListeners: [{ address: "192.0.2.10:6767", state: "listening" }],
-        tailscale: {
-          ip: "100.64.0.7",
-          address: "100.64.0.7:6767",
-          state: "on",
-        },
+    const result = await inviteFromLocalDaemon("127.0.0.1:6767", {
+      listen: "127.0.0.1:6767",
+      extraListeners: [{ address: "192.0.2.10:6767", state: "listening" }],
+      tailscale: {
+        ip: "100.64.0.7",
+        address: "100.64.0.7:6767",
+        state: "on",
       },
     });
-    await writeInstancePidLock(home, "127.0.0.1:6767", fakeHost.host);
-
-    const result = await runInviteCommand(
-      { daemonTarget: { kind: "instance", home }, addDevice: "owner" },
-      new Command(),
-    );
     expect(result.data.links.direct).toBe(`tcp://192.0.2.10:6767?invite=${result.data.token}`);
   });
 
   test("invite skips a waiting extra listener and uses Tailscale", async () => {
-    fakeHost = await startFakeHost({
-      independentHostPassword: true,
-      passwordConfigured: false,
-      policy: PROTECTED,
-      daemonStatusRpc: true,
-      daemonStatus: {
-        listen: "127.0.0.1:6767",
-        extraListeners: [{ address: "192.0.2.10:6767", state: "waiting" }],
-        tailscale: {
-          ip: "100.64.0.7",
-          address: "100.64.0.7:6767",
-          state: "on",
-        },
+    const result = await inviteFromLocalDaemon("127.0.0.1:6767", {
+      listen: "127.0.0.1:6767",
+      extraListeners: [{ address: "192.0.2.10:6767", state: "waiting" }],
+      tailscale: {
+        ip: "100.64.0.7",
+        address: "100.64.0.7:6767",
+        state: "on",
       },
     });
-    await writeInstancePidLock(home, "127.0.0.1:6767", fakeHost.host);
-
-    const result = await runInviteCommand(
-      { daemonTarget: { kind: "instance", home }, addDevice: "owner" },
-      new Command(),
-    );
     expect(result.data.links.direct).toBe(`tcp://100.64.0.7:6767?invite=${result.data.token}`);
   });
 
   test("invite falls back to instance listen address when daemon status fails", async () => {
-    fakeHost = await startFakeHost({
-      independentHostPassword: true,
-      passwordConfigured: false,
-      policy: PROTECTED,
-      daemonStatusRpc: true,
-      daemonStatus: "fail",
-    });
-    await writeInstancePidLock(home, "192.0.2.10:6767", fakeHost.host);
-
-    const result = await runInviteCommand(
-      { daemonTarget: { kind: "instance", home }, addDevice: "owner" },
-      new Command(),
-    );
+    const result = await inviteFromLocalDaemon("192.0.2.10:6767", "fail");
     expect(result.data.links.direct).toBe(`tcp://192.0.2.10:6767?invite=${result.data.token}`);
   });
 

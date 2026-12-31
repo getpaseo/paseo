@@ -54,6 +54,19 @@ describe("extractDaemonDirectEndpoints", () => {
     });
   });
 
+  it.each([
+    "/tmp/paseo.sock,192.0.2.10:6797",
+    "unix:///tmp/paseo.sock,192.0.2.10:6797",
+    "~/paseo.sock,192.0.2.10:6797",
+    "\\\\.\\pipe\\paseo,192.0.2.10:6797",
+    "pipe://paseo,192.0.2.10:6797",
+  ])("does not split socket or pipe path %s on commas", (listen) => {
+    expect(extractDaemonDirectEndpoints({ listen })).toEqual({
+      directEndpoints: [],
+      tailscaleEndpoint: null,
+    });
+  });
+
   it.each(["unavailable", "off", "waiting"])("omits Tailscale while its state is %s", (state) => {
     expect(
       extractDaemonDirectEndpoints({
