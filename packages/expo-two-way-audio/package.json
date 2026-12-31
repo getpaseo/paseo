@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/expo-two-way-audio",
-  "version": "0.22.4",
+  "version": "0.23.2",
   "description": "Native module for two way audio streaming",
   "keywords": [
     "ExpoTwoWayAudio",
@@ -16,7 +16,7 @@
   "author": "Speechmatics <devrel@speechmatics.com> (https://github.com/speechmatics)",
   "repository": "https://github.com/boudra/expo-two-way-audio",
   "main": "build/index.js",
-  "types": "build/index.d.ts",
+  "types": "src/index.ts",
   "scripts": {
     "build": "tsc",
     "clean": "expo-module clean",

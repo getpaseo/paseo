@@ -124,6 +124,16 @@ export function usePaneHost(): PaneHost | null {
   return useContext(PaneContext)?.host ?? null;
 }
 
+/** The pane tab around this component, or null on a screen with no panes. */
+export function useEnclosingPaneTab(): {
+  workspace: WorkspaceRef;
+  target: WorkspaceTabTarget;
+} | null {
+  const pane = useContext(PaneContext);
+  const target = useContext(PaneTargetContext);
+  return pane && target ? { workspace: pane.workspace, target } : null;
+}
+
 export function usePaneFocus(): PaneFocusContextValue {
   const value = useContext(PaneFocusContext);
   invariant(value, "PaneFocusContext is required");

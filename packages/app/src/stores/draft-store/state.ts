@@ -58,6 +58,11 @@ export function keepsEmptiedDraftBound(record: DraftRecord | undefined): boolean
   return record?.agentLaunch !== undefined;
 }
 
+/** A sent or abandoned draft keeps its record, and its text must not come back. */
+export function activeDraftText(record: DraftRecord | undefined): string {
+  return record?.lifecycle === "active" ? record.input.text : "";
+}
+
 export function editDraftRecordText(
   record: DraftRecord | undefined,
   text: string,

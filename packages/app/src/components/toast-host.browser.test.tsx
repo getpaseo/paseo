@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  AppShellTopSlot,
   TOAST_FADE_MS,
   ToastViewport,
   useRegisterAppShellToastChrome,
@@ -300,6 +301,49 @@ describe("ToastViewport", () => {
     const resetRect = alert.getBoundingClientRect();
     expect(resetRect.top).toBe(defaultRect.top);
     expect(resetRect.left).toBe(defaultRect.left);
+  });
+
+  it("moves app-shell toasts below the top slot while it is mounted", () => {
+    let api: ToastApi | null = null;
+    let setSlotShown: ((shown: boolean) => void) | null = null;
+    function SlotHost() {
+      const host = useToastHost();
+      const [isSlotShown, setShown] = useState(false);
+      api = host.api;
+      setSlotShown = setShown;
+      return (
+        <>
+          {isSlotShown ? (
+            <AppShellTopSlot height={44}>
+              <div data-testid="slot-content">Recording</div>
+            </AppShellTopSlot>
+          ) : null}
+          <ToastViewport toast={host.toast} onDismiss={host.dismiss} placement="app-shell" />
+        </>
+      );
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() =>
+      root?.render(
+        <SafeAreaProvider>
+          <SlotHost />
+        </SafeAreaProvider>,
+      ),
+    );
+    act(() => {
+      api!.show("Agent archived", { durationMs: null, testID: "slot-toast" });
+    });
+    const alert = document.querySelector<HTMLElement>('[data-testid="slot-toast"]')!;
+    const topWithoutSlot = alert.getBoundingClientRect().top;
+
+    act(() => setSlotShown!(true));
+    const slot = document.querySelector<HTMLElement>('[data-testid="slot-content"]')!;
+    expect(alert.getBoundingClientRect().top).toBeGreaterThan(slot.getBoundingClientRect().bottom);
+
+    act(() => setSlotShown!(false));
+    expect(alert.getBoundingClientRect().top).toBe(topWithoutSlot);
   });
 
   it("updates a toast in place with the same updateKey without resetting its dismiss timer", () => {

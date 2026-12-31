@@ -16,6 +16,7 @@ import { PluginInstallationProvider } from "../installation-provider";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
 import { usePluginLayout } from "../layout";
+import { usePluginOpenScreen } from "../navigation";
 
 const pluginThemeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 
@@ -45,11 +46,13 @@ function parseRendererData(
 
 function PluginTimelineItemBody({
   agentId,
+  workspaceId,
   item,
   serverId,
   theme,
 }: {
   agentId: string;
+  workspaceId?: string;
   item: PluginTimelineStreamItem;
   serverId: string;
   theme: PluginTheme;
@@ -60,11 +63,12 @@ function PluginTimelineItemBody({
   );
   const parsed = parseRendererData(renderer, item.data);
   const compact = useIsCompactFormFactor();
-  const navigation = usePluginHostNavigation(serverId, item.pluginId);
+  const navigation = usePluginHostNavigation(serverId, { pluginId: item.pluginId });
   const hosts = useHosts();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const layout = usePluginLayout(compact);
+  const openScreen = usePluginOpenScreen(plugin);
   const itemTimestampMs = item.timestamp.getTime();
   const occurrenceContext = useMemo(
     () => ({
@@ -81,6 +85,8 @@ function PluginTimelineItemBody({
   const Component = renderer.Component as ComponentType<PluginTimelineItemProps>;
   const props: PluginTimelineItemProps = {
     agentId,
+    workspaceId,
+    openScreen,
     theme,
     host,
     layout,
@@ -109,6 +115,7 @@ const ThemedPluginTimelineItemBody = withUnistyles(PluginTimelineItemBody);
 
 export function PluginTimelineItemView(props: {
   agentId: string;
+  workspaceId?: string;
   item: PluginTimelineStreamItem;
   serverId: string;
 }) {

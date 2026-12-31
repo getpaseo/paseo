@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createActionRegistry, createActionScopeStore } from "@/actions";
 import { createKeybindingRegistry } from "@/keyboard";
+import { ShortcutOverridesSchema } from "@/keyboard/shortcut-override-store";
 import type { PluginActionEntry, PluginKeybindingEntry } from "../types";
 import { connectPluginShortcuts, type PluginShortcutInstallation } from "./connect";
 
@@ -51,17 +52,17 @@ describe("connectPluginShortcuts", () => {
   it("registers a plugin's actions and keybindings under its namespace, owned by its host", () => {
     const { actions, keybindings, ran } = setup([installation("laptop")]);
 
-    expect(actions.getAction("plugin-inbox/open")).toMatchObject({
+    expect(actions.getAction("inbox.open")).toMatchObject({
       title: "Open Inbox",
       context: "global",
       owners: ["laptop"],
     });
-    expect(keybindings.getBinding("plugin-inbox/open")).toMatchObject({
-      actionId: "plugin-inbox/open",
+    expect(keybindings.getBinding("inbox.open")).toMatchObject({
+      actionId: "inbox.open",
       combo: "Mod+Shift+I",
       owner: "laptop",
     });
-    actions.dispatch("plugin-inbox/open");
+    actions.dispatch("inbox.open");
     expect(ran).toEqual(["laptop:open"]);
   });
 
@@ -75,9 +76,20 @@ describe("connectPluginShortcuts", () => {
     ]);
     keybindings.setOverrides({ "plugin:inbox:review": "Alt+R" });
     expect(keybindings.getBinding("plugin:inbox:review")).toMatchObject({
-      actionId: "plugin-inbox/open",
+      actionId: "inbox.open",
       defaultCombo: "Mod+Shift+I",
       combo: "Alt+R",
+    });
+  });
+
+  it("applies a rebind saved before ids were dot-only", () => {
+    const { keybindings } = setup([installation("laptop")]);
+
+    keybindings.setOverrides(ShortcutOverridesSchema.parse({ "plugin-inbox/open": "Mod+Shift+U" }));
+
+    expect(keybindings.getBinding("inbox.open")).toMatchObject({
+      combo: "Mod+Shift+U",
+      isOverridden: true,
     });
   });
 
@@ -93,8 +105,8 @@ describe("connectPluginShortcuts", () => {
       installation("laptop", { actions: [list], keybindings: [next] }),
     ]);
 
-    expect(keybindings.getBinding("plugin-inbox/list.next")?.when).toMatchObject({
-      scope: "plugin-inbox/list",
+    expect(keybindings.getBinding("inbox.list.next")?.when).toMatchObject({
+      scope: "inbox.list",
     });
   });
 
@@ -103,14 +115,14 @@ describe("connectPluginShortcuts", () => {
     const desktop = installation("desktop");
     const { actions, keybindings, publish } = setup([laptop, desktop]);
 
-    expect(actions.getAction("plugin-inbox/open")?.owners).toEqual(["laptop", "desktop"]);
-    expect(
-      keybindings.getBindings().filter((binding) => binding.id === "plugin-inbox/open"),
-    ).toHaveLength(1);
+    expect(actions.getAction("inbox.open")?.owners).toEqual(["laptop", "desktop"]);
+    expect(keybindings.getBindings().filter((binding) => binding.id === "inbox.open")).toHaveLength(
+      1,
+    );
 
     publish([desktop]);
-    expect(actions.getAction("plugin-inbox/open")?.owners).toEqual(["desktop"]);
-    expect(keybindings.getBinding("plugin-inbox/open")?.owner).toBe("desktop");
+    expect(actions.getAction("inbox.open")?.owners).toEqual(["desktop"]);
+    expect(keybindings.getBinding("inbox.open")?.owner).toBe("desktop");
   });
 
   it("follows a contribution's removal and the plugin's locale", () => {
@@ -118,11 +130,11 @@ describe("connectPluginShortcuts", () => {
     const { actions, keybindings, publish } = setup([plugin]);
 
     publish([{ ...plugin, locale: "fr", i18n: { resolve: () => "Ouvrir" } }]);
-    expect(actions.getAction("plugin-inbox/open")?.title).toBe("Ouvrir");
+    expect(actions.getAction("inbox.open")?.title).toBe("Ouvrir");
 
     publish([{ ...plugin, actions: [], keybindings: [] }]);
-    expect(actions.getAction("plugin-inbox/open")).toBeNull();
-    expect(keybindings.getBinding("plugin-inbox/open")).toBeNull();
+    expect(actions.getAction("inbox.open")).toBeNull();
+    expect(keybindings.getBinding("inbox.open")).toBeNull();
   });
 
   it("removes everything on disconnect", () => {

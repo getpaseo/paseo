@@ -4,6 +4,7 @@ import type { PickerItem } from "../new-workspace-picker-item";
 import {
   BranchInWorktreeError,
   createNewWorkspaceSetup,
+  placementKeyOf,
   setupTargetOf,
   type NewWorkspaceSetup,
   type SetupEffects,
@@ -364,5 +365,61 @@ describe("New workspace isolation and ref actions", () => {
     });
 
     expect(setup.getSnapshot().existingWorktreePath).toBeNull();
+  });
+});
+
+describe("placement key", () => {
+  const NEW_WORKTREE = {
+    createsWorktree: true,
+    workingDirectory: "/repo",
+    baseItem: branchItem("refs/remotes/origin/main"),
+    supportsRefActions: true,
+  };
+  const IN_PLACE = { ...NEW_WORKTREE, createsWorktree: false };
+
+  function newSetup() {
+    return createNewWorkspaceSetup(READY, recordingEffects().effects);
+  }
+
+  it("changes with the directory the workspace works in", () => {
+    const state = newSetup().getSnapshot();
+    const keyIn = (workingDirectory: string) =>
+      placementKeyOf(state, { ...IN_PLACE, workingDirectory });
+
+    expect(keyIn("/worktrees/a")).not.toBe(keyIn("/worktrees/b"));
+    expect(keyIn("/worktrees/a")).toBe(keyIn("/worktrees/a"));
+  });
+
+  it("changes with what a new worktree starts from", () => {
+    const state = newSetup().getSnapshot();
+    const keyFrom = (baseItem: PickerItem) => placementKeyOf(state, { ...NEW_WORKTREE, baseItem });
+
+    expect(keyFrom(branchItem("refs/heads/dev"))).not.toBe(keyFrom(PULL_REQUEST));
+  });
+
+  it("changes when the default base is checked out instead of branched off", () => {
+    const setup = newSetup();
+    const branchedOff = placementKeyOf(setup.getSnapshot(), NEW_WORKTREE);
+
+    setup.chooseRefAction("branch", "checkout");
+
+    expect(placementKeyOf(setup.getSnapshot(), NEW_WORKTREE)).not.toBe(branchedOff);
+  });
+
+  it("changes with the new branch's name", async () => {
+    const setup = newSetup();
+    const unnamed = placementKeyOf(setup.getSnapshot(), NEW_WORKTREE);
+
+    await commandsOf(setup).setBranch("spoken");
+
+    expect(placementKeyOf(setup.getSnapshot(), NEW_WORKTREE)).not.toBe(unnamed);
+  });
+
+  it("ignores the starting ref when no worktree is created", () => {
+    const state = newSetup().getSnapshot();
+
+    expect(placementKeyOf(state, { ...IN_PLACE, baseItem: PULL_REQUEST })).toBe(
+      placementKeyOf(state, IN_PLACE),
+    );
   });
 });

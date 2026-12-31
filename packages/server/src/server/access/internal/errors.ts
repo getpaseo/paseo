@@ -18,7 +18,8 @@ export type AccessErrorCode =
   | "cannot_revoke_owner"
   | "account_revoked"
   | "invalid_avatar"
-  | "device_key_conflict";
+  | "device_key_conflict"
+  | "not_saved";
 
 export class AccessError extends Error {
   readonly code: AccessErrorCode;

@@ -2,7 +2,11 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { addConnectedHostAndReload } from "../support/helpers/hosts";
-import { openHostSection, selectSettingsHost } from "../support/helpers/settings";
+import {
+  expectHostConnectionPage,
+  openHostSection,
+  selectSettingsHost,
+} from "../support/helpers/settings";
 import { getServerId } from "../support/helpers/server-id";
 import {
   startRestartableHostDaemon,
@@ -47,10 +51,14 @@ test("host page shows the restarted daemon's version without reloading", async (
       return version;
     });
 
-  await test.step("the last known version remains on the host page when the host stops", async () => {
+  await test.step("the last known version remains on the host page and help menu when the host stops", async () => {
     await host.stop();
     await expect(hostIdentity(page)).toContainText("Error");
     await expect(hostVersionBadge(page, PREVIOUS_VERSION)).toBeVisible();
+    await page.getByRole("button", { name: "Back" }).click();
+    await expectHelpHostVersion(page, host.serverId, PREVIOUS_VERSION);
+    await openSettings(page);
+    await expectHostConnectionPage(page, host.serverId);
   });
 
   await test.step("the host daemon restarts on the new version", async () => {
@@ -58,6 +66,8 @@ test("host page shows the restarted daemon's version without reloading", async (
   });
 
   await test.step("the host page badge follows the new version", async () => {
+    await expect(page.getByTestId("settings-host-section-daemon")).toBeEnabled({ timeout: 30_000 });
+    await openHostSection(page, host.serverId, "daemon");
     await expect(hostVersionBadge(page, UPDATED_VERSION)).toBeVisible({ timeout: 30_000 });
     await expect(hostVersionBadge(page, PREVIOUS_VERSION)).toHaveCount(0);
     await page.getByRole("button", { name: "Back" }).click();

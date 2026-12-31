@@ -27,6 +27,26 @@ describe("desktop attachment files", () => {
     }
   });
 
+  it("keeps a referenced file when its window asks to delete a same-named file elsewhere", async () => {
+    const paseoHome = await useTempPaseoHome();
+    const manager = createDesktopAttachmentManager();
+    const file = await manager.writeAttachmentBytes(
+      { attachmentId: "photo", bytes: new Uint8Array([1]), extension: ".png" },
+      1,
+    );
+    manager.registerWindow(2);
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: ["photo"] }, 1);
+
+    await expect(
+      manager.deleteManagedAttachmentFile({ path: path.join(paseoHome, "old", "photo.png") }, 1),
+    ).rejects.toThrow("must stay within desktop-managed storage");
+    await expect(
+      manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2),
+    ).resolves.toBe(0);
+
+    await expect(stat(file.path)).resolves.toMatchObject({ size: 1 });
+  });
+
   it("accepts dot-prefixed picker extensions for managed copies", async () => {
     const paseoHome = await useTempPaseoHome();
     const sourcePath = path.join(paseoHome, "report.md");

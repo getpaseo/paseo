@@ -14,11 +14,15 @@ export interface GitStatusPorcelainV2 {
   upstreamAheadBehind: { ahead: number; behind: number } | null;
   isDirty: boolean;
   hasUntracked: boolean;
+  /** Paths with unresolved merge conflicts. They also count as dirty. */
+  conflictedCount: number;
 }
 
 export interface GitWorktreeDirtyState {
   isDirty: boolean;
   hasUntracked: boolean;
+  /** Paths with unresolved merge conflicts. They also count as dirty. */
+  conflictedCount: number;
   /** Current `HEAD` commit OID from `# branch.oid`, or `null` when unborn/missing. */
   headOid: string | null;
 }
@@ -28,11 +32,14 @@ const BRANCH_HEAD_PREFIX = "# branch.head ";
 const BRANCH_UPSTREAM_PREFIX = "# branch.upstream ";
 const BRANCH_AB_PREFIX = "# branch.ab ";
 
-function classifyPorcelainV2EntryLine(line: string): "dirty" | "untracked" | null {
+function classifyPorcelainV2EntryLine(line: string): "dirty" | "conflicted" | "untracked" | null {
   if (line.startsWith("? ")) {
     return "untracked";
   }
-  if (line.startsWith("1 ") || line.startsWith("2 ") || line.startsWith("u ")) {
+  if (line.startsWith("u ")) {
+    return "conflicted";
+  }
+  if (line.startsWith("1 ") || line.startsWith("2 ")) {
     return "dirty";
   }
   return null;
@@ -96,6 +103,7 @@ export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 
   };
   let isDirty = false;
   let hasUntracked = false;
+  let conflictedCount = 0;
 
   for (const line of stdout.split(/\r?\n/)) {
     if (!line) {
@@ -110,6 +118,9 @@ export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 
     if (kind === "untracked") {
       isDirty = true;
       hasUntracked = true;
+    } else if (kind === "conflicted") {
+      isDirty = true;
+      conflictedCount += 1;
     } else if (kind === "dirty") {
       isDirty = true;
     }
@@ -138,6 +149,7 @@ export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 
     upstreamAheadBehind: header.upstreamAheadBehind,
     isDirty,
     hasUntracked,
+    conflictedCount,
   };
 }
 
@@ -151,6 +163,7 @@ export function parseGitWorktreePorcelainV2(stdout: string): GitWorktreeDirtySta
   };
   let isDirty = false;
   let hasUntracked = false;
+  let conflictedCount = 0;
   for (const line of stdout.split(/\r?\n/)) {
     if (!line) {
       continue;
@@ -163,13 +176,23 @@ export function parseGitWorktreePorcelainV2(stdout: string): GitWorktreeDirtySta
     if (kind === "untracked") {
       isDirty = true;
       hasUntracked = true;
+      // Git prints untracked entries last, so every conflict has been counted.
       break;
+    }
+    if (kind === "conflicted") {
+      isDirty = true;
+      conflictedCount += 1;
     }
     if (kind === "dirty") {
       isDirty = true;
     }
   }
-  return { isDirty, hasUntracked, headOid: parsePorcelainV2HeadOid(header.rawOid) };
+  return {
+    isDirty,
+    hasUntracked,
+    conflictedCount,
+    headOid: parsePorcelainV2HeadOid(header.rawOid),
+  };
 }
 
 export async function readGitStatusPorcelainV2(

@@ -46,6 +46,7 @@ import {
   type ParsedPluginPanelParams,
 } from "./resolution";
 import { usePluginLayout } from "../layout";
+import { PluginMarkdownSurface } from "../markdown-surface";
 
 const pluginThemeMapping = (theme: Theme) => ({
   theme: toPluginTheme(theme),
@@ -193,7 +194,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const layout = usePluginLayout(compact);
-  const navigation = usePluginHostNavigation(serverId, target.pluginId);
+  const navigation = usePluginHostNavigation(serverId, { pluginId: target.pluginId });
   const openScreen = usePluginOpenScreen(plugin);
   const decision = usePluginExecutionDecision(serverId, target.pluginId);
   const targetIdentity = target.context === "agent" ? target.agentId : workspaceId;
@@ -222,23 +223,29 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
         Surface={contribution.Component}
         key={`${serverId}/${target.pluginId}/${target.panelId}/${target.context}`}
       >
-        <PluginInstallationProvider plugin={plugin}>
-          <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
-            <PluginSurfaceScope active={isInteractive}>
-              <ValidatedPluginPanel
-                contribution={contribution}
-                target={target}
-                theme={theme}
-                host={host}
-                layout={layout}
-                navigation={navigation}
-                openScreen={openScreen}
-                workspaceId={workspaceId}
-                revision={panelRevision ?? 0}
-              />
-            </PluginSurfaceScope>
-          </MarkdownOccurrenceContext.Provider>
-        </PluginInstallationProvider>
+        <PluginMarkdownSurface
+          serverId={serverId}
+          workspaceId={workspaceId}
+          agentId={target.context === "agent" ? target.agentId : undefined}
+        >
+          <PluginInstallationProvider plugin={plugin}>
+            <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+              <PluginSurfaceScope active={isInteractive}>
+                <ValidatedPluginPanel
+                  contribution={contribution}
+                  target={target}
+                  theme={theme}
+                  host={host}
+                  layout={layout}
+                  navigation={navigation}
+                  openScreen={openScreen}
+                  workspaceId={workspaceId}
+                  revision={panelRevision ?? 0}
+                />
+              </PluginSurfaceScope>
+            </MarkdownOccurrenceContext.Provider>
+          </PluginInstallationProvider>
+        </PluginMarkdownSurface>
       </SurfaceErrorBoundary>
     </BottomSafeAreaInset>
   );

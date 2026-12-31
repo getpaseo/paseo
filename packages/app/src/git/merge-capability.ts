@@ -1,8 +1,4 @@
-import {
-  type ForgeSpecificEnvelope,
-  type LegacyGithubMergeFacts,
-  type MergeCapability,
-} from "@/git/client-forge-module";
+import { type ForgeSpecificEnvelope, type MergeCapability } from "@/git/client-forge-module";
 import {
   BUILTIN_CLIENT_FORGE_HOST,
   deriveHostMergeCapability,
@@ -11,7 +7,7 @@ import {
 
 export type ForgeSpecificStatusFacts = ForgeSpecificEnvelope;
 
-export type { LegacyGithubMergeFacts, MergeCapability };
+export type { MergeCapability };
 
 /**
  * Build the neutral merge capability from a forge's PR status facts. Returns
@@ -27,7 +23,7 @@ export type { LegacyGithubMergeFacts, MergeCapability };
  */
 export function deriveMergeCapability(
   forgeSpecific: unknown,
-  legacyGithubFacts?: LegacyGithubMergeFacts | null,
+  legacyGithubFacts?: object | null,
   host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): MergeCapability | null {
   if (forgeSpecific === null || forgeSpecific === undefined) {

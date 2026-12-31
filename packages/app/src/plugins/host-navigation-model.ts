@@ -23,6 +23,11 @@ interface HostNavigationOwner {
   /** Whether the navigating plugin currently registers this surface. */
   hasSurface(surfaceId: string): boolean;
   openSurface(surfaceId: string): void;
+  /**
+   * Runs after each navigation that succeeds, so the caller can dismiss what covers the
+   * destination. A rejected target throws first, and the plugin can show the error where it is.
+   */
+  onNavigate?(): void;
 }
 
 export function createPluginHostNavigation(
@@ -45,6 +50,7 @@ export function createPluginHostNavigation(
         ...(pendingMessage ? { pendingMessage } : {}),
       });
       if (focusHost) focusRouteHost(route);
+      owner.onNavigate?.();
     },
     withdrawPendingAgentMessage: ({ agentId, clientMessageId, serverId: targetServerId }) =>
       owner.withdrawPendingAgentMessage({
@@ -55,11 +61,13 @@ export function createPluginHostNavigation(
     openWorkspace: ({ workspaceId, serverId: targetServerId, focusHost }) => {
       const route = owner.openWorkspace({ serverId: targetServerId ?? serverId, workspaceId });
       if (focusHost) focusRouteHost(route);
+      owner.onNavigate?.();
     },
     openSurface: (id) => {
       const surfaceId = id.trim();
       if (!owner.hasSurface(surfaceId)) throw new Error(`Plugin surface is unavailable: ${id}`);
       owner.openSurface(surfaceId);
+      owner.onNavigate?.();
     },
     openBrowser: owner.browserAvailable
       ? ({ url, workspaceId, serverId: targetServerId }) => {
@@ -78,6 +86,7 @@ export function createPluginHostNavigation(
             workspaceId: destinationWorkspaceId,
             target: { kind: "browser", browserId },
           });
+          owner.onNavigate?.();
         }
       : undefined,
   };

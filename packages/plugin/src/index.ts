@@ -71,6 +71,13 @@ export {
   type PluginForgeUrlGrammar,
 } from "./forge.js";
 export type { SessionScope } from "@getpaseo/protocol/session-scope";
+export type {
+  AgentMetric,
+  AgentMetricTone,
+  AgentPermissionRequest,
+  AgentPermissionResponse,
+  AgentUsage,
+} from "@getpaseo/protocol/agent-types";
 
 export {
   DirectoryFieldValueSchema,

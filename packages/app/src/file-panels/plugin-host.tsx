@@ -37,7 +37,7 @@ export function PluginFilePanelHost({
 }: PluginFilePanelHostProps) {
   const { plugin, contribution } = panel;
   const openScreen = usePluginOpenScreen(plugin);
-  const navigation = usePluginHostNavigation(plugin.serverId, plugin.id);
+  const navigation = usePluginHostNavigation(plugin.serverId, { pluginId: plugin.id });
   const { isInteractive } = usePaneFocus();
   const Component = contribution.Component;
   const occurrenceContext = useMemo(

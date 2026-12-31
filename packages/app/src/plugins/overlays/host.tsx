@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "../client-state/source";
 import { PluginInstallationProvider } from "../installation-provider";
@@ -31,11 +31,10 @@ function DetachedOverlay({ entry, theme }: { entry: PluginOverlayEntry; theme: P
   const plugin = useInstalledPlugin(serverId, pluginId);
   const [openedBy] = useState(plugin?.lifetime);
   const isStale = !plugin || plugin.lifetime !== openedBy;
-  const client = useHostRuntimeClient(serverId);
   const hostLabel = useHosts().find((h) => h.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const layout = usePluginLayout(useIsCompactFormFactor());
-  const navigation = usePluginHostNavigation(serverId, pluginId);
+  const navigation = usePluginHostNavigation(serverId, { pluginId });
   const state = useMemo(() => createPluginClientStateSource(serverId), [serverId]);
   const renderError = useCallback(
     (error: string) => <OverlayFailed error={error} close={close} />,
@@ -46,7 +45,7 @@ function DetachedOverlay({ entry, theme }: { entry: PluginOverlayEntry; theme: P
     if (isStale) close();
   }, [close, isStale]);
 
-  if (isStale || !client) return null;
+  if (isStale) return null;
   return (
     <SurfaceErrorBoundary installation={plugin} Surface={Component} renderError={renderError}>
       <PluginInstallationProvider plugin={plugin}>

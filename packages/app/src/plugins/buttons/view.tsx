@@ -7,6 +7,7 @@ import type { PluginButtonIcon, PluginNavigableHostProps } from "@getpaseo/plugi
 import type { PluginTheme } from "@getpaseo/plugin";
 import {
   useCallback,
+  useId,
   useMemo,
   useSyncExternalStore,
   type ReactElement,
@@ -33,6 +34,12 @@ import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { HEADER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
 import {
+  measureWidePluginHeaderButtonsMaxWidth,
+  partitionPluginHeaderButtons,
+  PLUGIN_HEADER_BUTTON_MAX_WIDTH,
+  PLUGIN_HEADER_WIDE_GAP,
+} from "./layout";
+import {
   iconButtonChromeStyle,
   type IconButtonChromeState,
 } from "@/components/ui/icon-button-chrome";
@@ -43,7 +50,6 @@ import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "../client-state/source";
 import { pluginIconComponent } from "../icons";
-import { buildPluginHostNavigation } from "../host-navigation";
 import { usePluginLayout } from "../layout";
 import {
   PluginEnvironmentProvider,
@@ -55,6 +61,8 @@ import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
 import { buttonMatches, type RegisteredPluginButton } from "./model";
 import { pluginButtonStore } from "./store";
+import { PluginMarkdownSurface } from "../markdown-surface";
+import { buildPluginHostNavigation, usePluginHostNavigation } from "../host-navigation";
 
 interface ButtonView {
   entry: RegisteredPluginButton;
@@ -193,6 +201,26 @@ function ButtonMenuItem({
   );
 }
 
+function ButtonPopoverBody({
+  view,
+  Content,
+}: {
+  view: ButtonView;
+  Content: Extract<PluginButtonBehavior, { kind: "popover" }>["Content"];
+}) {
+  const menu = useMenuContext("PluginButton");
+  const close = useCallback(() => menu.setOpen(false), [menu]);
+  const navigation = usePluginHostNavigation(view.entry.installation.serverId, {
+    pluginId: view.entry.installation.id,
+    onNavigate: close,
+  });
+  return (
+    <PluginPopoverContent leave={close}>
+      <Content {...view.props} navigation={navigation} close={close} />
+    </PluginPopoverContent>
+  );
+}
+
 function ButtonBody({
   view,
   behavior,
@@ -202,15 +230,8 @@ function ButtonBody({
   behavior: PluginButtonBehavior;
   path: readonly string[];
 }) {
-  const menu = useMenuContext("PluginButton");
-  const close = useCallback(() => menu.setOpen(false), [menu]);
   if (behavior.kind === "popover") {
-    const Content = behavior.Content;
-    return (
-      <PluginPopoverContent>
-        <Content {...view.props} close={close} />
-      </PluginPopoverContent>
-    );
+    return <ButtonPopoverBody view={view} Content={behavior.Content} />;
   }
   if (behavior.kind !== "menu") return null;
   return visibleMenuItems(behavior.items).map((item) => {
@@ -242,9 +263,11 @@ function ButtonSurfaceBody({
 }) {
   return (
     <SurfaceErrorBoundary installation={view.entry.installation} Surface={behavior}>
-      <ButtonEnvironment view={view}>
-        <ButtonBody view={view} behavior={behavior} path={path} />
-      </ButtonEnvironment>
+      <PluginMarkdownSurface serverId={view.entry.installation.serverId} {...view.entry.context}>
+        <ButtonEnvironment view={view}>
+          <ButtonBody view={view} behavior={behavior} path={path} />
+        </ButtonEnvironment>
+      </PluginMarkdownSurface>
     </SurfaceErrorBoundary>
   );
 }
@@ -302,14 +325,16 @@ function ButtonControl({ view }: { view: ButtonView }) {
   if (composer) label = button.label ?? button.title;
   else if (props.layout.compact) label = undefined;
   const press = useCallback(() => pressButton(view, []), [view]);
+  const control = useId();
+  const open = entry.openIn === control;
   const setOpen = useCallback(
-    (open: boolean) => pluginButtonStore.setOpen(entry.key, open),
-    [entry.key],
+    (next: boolean) => pluginButtonStore.setOpen(entry.key, control, next),
+    [entry.key, control],
   );
   const headerStyle = useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) =>
-      headerButtonStyle(props.layout.compact, { hovered, pressed, open: entry.open }, disabled),
-    [disabled, entry.open, props.layout.compact],
+      headerButtonStyle(props.layout.compact, { hovered, pressed, open }, disabled),
+    [disabled, open, props.layout.compact],
   );
   const accessibilityState = useMemo(
     () => ({ busy: entry.pending, disabled }),
@@ -347,7 +372,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
       accessibilityLabel: button.title,
       accessibilityState,
       disabled,
-      raised: entry.open,
+      raised: open,
       icon: pillIcon,
       label,
       trailing: pillChevron,
@@ -412,8 +437,8 @@ function ButtonControl({ view }: { view: ButtonView }) {
   );
   const frame = useSurfaceFrame(button.behavior, button.title);
   return (
-    <MenuRoot compactMode="sheet" open={entry.open} onOpenChange={setOpen}>
-      <Tooltip enabledOnDesktop={!entry.open} enabledOnMobile={false}>
+    <MenuRoot compactMode="sheet" open={open} onOpenChange={setOpen}>
+      <Tooltip enabledOnDesktop={!open} enabledOnMobile={false}>
         <TooltipTrigger asChild>{trigger}</TooltipTrigger>
         <TooltipContent>
           <Text style={styles.tooltipLabel}>{button.title}</Text>
@@ -648,6 +673,22 @@ function useButtons(serverId: string, workspaceId: string, agentId: string | nul
   );
 }
 
+/** Lightweight presence check for `PluginComposerPills` on one agent tab. */
+export function useHasPluginComposerPills(
+  serverId: string,
+  workspaceId: string,
+  agentId: string,
+): boolean {
+  const getSnapshot = useCallback(
+    () =>
+      pluginButtonStore
+        .getSnapshot()
+        .some((entry) => buttonMatches(entry, serverId, workspaceId, agentId)),
+    [agentId, serverId, workspaceId],
+  );
+  return useSyncExternalStore(pluginButtonStore.subscribe, getSnapshot, getSnapshot);
+}
+
 export function PluginComposerPills({
   serverId,
   workspaceId,
@@ -682,6 +723,13 @@ export function usePluginWorkspaceMenu(serverId: string, workspaceId: string): P
   return useMemo(() => buttonsMenu(entries), [entries]);
 }
 
+/** Worst-case inline width of `PluginHeaderButtons` for this workspace on wide layouts. */
+export function useWidePluginHeaderButtonsMaxWidth(serverId: string, workspaceId: string): number {
+  const count = useButtons(serverId, workspaceId, null).length;
+  const { width } = useWindowDimensions();
+  return measureWidePluginHeaderButtonsMaxWidth(count, width);
+}
+
 export function PluginHeaderButtons({
   serverId,
   workspaceId,
@@ -695,9 +743,7 @@ export function PluginHeaderButtons({
   const hosts = useHosts();
   const { t } = useTranslation();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
-  const limit = compact || width < 1100 ? 1 : 3;
-  const visible = entries.slice(0, limit);
-  const overflow = entries.slice(limit);
+  const { visible, overflow } = partitionPluginHeaderButtons(entries, compact, width);
   const overflowStyle = useCallback(
     (state: IconButtonChromeState) => headerButtonStyle(compact, state),
     [compact],
@@ -746,7 +792,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
   headerButtonsWide: {
-    gap: theme.spacing[2],
+    gap: PLUGIN_HEADER_WIDE_GAP,
   },
   headerButton: {
     height: HEADER_CONTROL_HEIGHT,
@@ -760,7 +806,7 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,
   },
-  button: { flexShrink: 1, minWidth: 0, maxWidth: 160 },
+  button: { flexShrink: 1, minWidth: 0, maxWidth: PLUGIN_HEADER_BUTTON_MAX_WIDTH },
   active: { backgroundColor: theme.colors.surface2 },
   disabled: { opacity: theme.opacity[50] },
   tooltipLabel: { fontSize: theme.fontSize.sm, color: theme.colors.foreground },

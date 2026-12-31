@@ -19,16 +19,42 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
 
   struct OnLinkPress {
       std::string url;
-      std::string sourceType;
+    std::string sourceType;
     };
 
   struct OnLinkLongPress {
       std::string url;
     };
 
+  struct OnLinkContextMenu {
+      std::string url;
+    std::string sourceType;
+    double pageX;
+    double pageY;
+    };
+
+  struct OnLinkHover {
+      bool hovered;
+    std::string url;
+    std::string sourceType;
+    std::string title;
+    std::string text;
+    double x;
+    double y;
+    double width;
+    double height;
+    };
+
   struct OnImagePress {
       std::string url;
     std::string altText;
+    };
+
+  struct OnImageContextMenu {
+      std::string url;
+    std::string altText;
+    double pageX;
+    double pageY;
     };
 
   struct OnTaskListItemPress {
@@ -69,7 +95,13 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
 
   void onLinkLongPress(OnLinkLongPress value) const;
 
+  void onLinkContextMenu(OnLinkContextMenu value) const;
+
+  void onLinkHover(OnLinkHover value) const;
+
   void onImagePress(OnImagePress value) const;
+
+  void onImageContextMenu(OnImageContextMenu value) const;
 
   void onTaskListItemPress(OnTaskListItemPress value) const;
 
@@ -299,16 +331,42 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
 
   struct OnLinkPress {
       std::string url;
-      std::string sourceType;
+    std::string sourceType;
     };
 
   struct OnLinkLongPress {
       std::string url;
     };
 
+  struct OnLinkContextMenu {
+      std::string url;
+    std::string sourceType;
+    double pageX;
+    double pageY;
+    };
+
+  struct OnLinkHover {
+      bool hovered;
+    std::string url;
+    std::string sourceType;
+    std::string title;
+    std::string text;
+    double x;
+    double y;
+    double width;
+    double height;
+    };
+
   struct OnImagePress {
       std::string url;
     std::string altText;
+    };
+
+  struct OnImageContextMenu {
+      std::string url;
+    std::string altText;
+    double pageX;
+    double pageY;
     };
 
   struct OnTaskListItemPress {
@@ -349,7 +407,13 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
 
   void onLinkLongPress(OnLinkLongPress value) const;
 
+  void onLinkContextMenu(OnLinkContextMenu value) const;
+
+  void onLinkHover(OnLinkHover value) const;
+
   void onImagePress(OnImagePress value) const;
+
+  void onImageContextMenu(OnImageContextMenu value) const;
 
   void onTaskListItemPress(OnTaskListItemPress value) const;
 

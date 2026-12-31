@@ -15,6 +15,7 @@ export interface ObservedAgent {
 }
 
 export type AgentFrame =
+  | { kind: "out_of_band_completed"; commandId: string; agent: ObservedAgent }
   /** The agent changed state. It is null once the agent is gone. */
   | { kind: "state"; agent: ObservedAgent | null }
   /** What the agent waits for after its turn changed. */

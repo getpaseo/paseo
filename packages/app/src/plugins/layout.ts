@@ -1,6 +1,7 @@
 import type { PluginHostProps, PluginSafeAreaInsets } from "@getpaseo/plugin/client";
 import { useMemo } from "react";
 import { Platform } from "react-native";
+import { useContentAreaPadding } from "@/shell-layout";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 type PluginLayout = PluginHostProps["layout"];
@@ -18,7 +19,8 @@ export function createPluginLayout(input: {
 
 /** The `layout` every plugin component receives. `compact` is the caller's form factor. */
 export function usePluginLayout(compact: boolean): PluginLayout {
-  const { top, bottom, left, right } = useSafeAreaInsets();
+  const { top, bottom } = useSafeAreaInsets();
+  const { left, right } = useContentAreaPadding();
   return useMemo(
     () => createPluginLayout({ compact, os: Platform.OS, insets: { top, bottom, left, right } }),
     [bottom, compact, left, right, top],

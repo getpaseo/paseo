@@ -76,13 +76,11 @@ export function WorkspaceTimestamp({
   backdrop: SidebarSurfaceBackdrop;
 }) {
   const label = useCompactTimeAgo(enteredAt);
+  const isHovered = backdrop === "surfaceSidebarHover" || backdrop === "surfaceHover";
+  const isSelected = backdrop === "surfaceSidebarSelected" || backdrop === "surfaceSelected";
   return (
     <Text
-      style={[
-        styles.timestamp,
-        backdrop === "surfaceSidebarHover" && styles.hovered,
-        backdrop === "surfaceSidebarSelected" && styles.selected,
-      ]}
+      style={[styles.timestamp, isHovered && styles.hovered, isSelected && styles.selected]}
       numberOfLines={1}
       testID="sidebar-workspace-timestamp"
     >

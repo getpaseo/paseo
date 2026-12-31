@@ -837,6 +837,16 @@ describe.runIf(isLinux)("ProcessLauncher Linux proxy-specific guarantees", () =>
     expect(helperFd2).toBe("/dev/null");
   });
 
+  test("keeps the worker source out of the helper's command line", async () => {
+    const launcher = createProcessLauncher({ mode: "proxy" });
+    launchers.push(launcher);
+    await launcher.start();
+
+    const argv = fs.readFileSync(`/proc/${launcher.helperPid}/cmdline`, "utf8").split("\0");
+    expect(argv).toEqual([process.execPath, expect.stringMatching(/^\//), ""]);
+    expect(fs.statSync(argv[1]!).isFile()).toBe(true);
+  });
+
   test("supports multiple independent instances concurrently without interference", async () => {
     const baseA = fs.mkdtempSync(path.join(os.tmpdir(), "pl-a-"));
     const baseB = fs.mkdtempSync(path.join(os.tmpdir(), "pl-b-"));
@@ -889,9 +899,12 @@ describe.runIf(isLinux)("ProcessLauncher Linux proxy-specific guarantees", () =>
   });
 
   test("supports SEA-style helperCommand invoking runProcessLauncherWorker()", async () => {
+    const socketBaseDir = fs.mkdtempSync(path.join(os.tmpdir(), "pl-sea-"));
+    tempDirs.push(socketBaseDir);
     const indexUrl = pathToFileURL(path.resolve(import.meta.dirname, "index.ts")).href;
     const launcher = createProcessLauncher({
       mode: "proxy",
+      socketBaseDir,
       helperCommand: {
         executable: process.execPath,
         args: [
@@ -908,6 +921,9 @@ describe.runIf(isLinux)("ProcessLauncher Linux proxy-specific guarantees", () =>
     await launcher.start();
     expect(launcher.helperPid).not.toBeNull();
 
+    const [dir] = fs.readdirSync(socketBaseDir);
+    const entries = fs.readdirSync(path.join(socketBaseDir, dir!), { withFileTypes: true });
+    expect(entries.map((entry) => entry.isSocket())).toEqual([true]);
     const { stdout } = await launcher.execFile("sh", ["-c", "echo sea:$PPID"]);
     expect(stdout.trim()).toBe(`sea:${launcher.helperPid}`);
   });

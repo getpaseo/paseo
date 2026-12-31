@@ -1,4 +1,5 @@
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import { useSessionStore } from "@/stores/session-store";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import { useMemo } from "react";
@@ -21,10 +22,12 @@ import { pluginRegistry } from "./registry";
 export function buildPluginHostNavigation(
   serverId: string,
   pluginId?: string,
+  onNavigate?: () => void,
 ): NonNullable<PluginSurfaceProps["navigation"]> {
   return {
     ...createPluginHostNavigation(serverId, {
       browserAvailable: getIsElectron(),
+      onNavigate,
       isHostRegistered: (targetServerId) =>
         getHostRuntimeStore()
           .getHosts()
@@ -74,7 +77,12 @@ export function buildPluginHostNavigation(
 
 export function usePluginHostNavigation(
   serverId: string,
-  pluginId?: string,
+  options?: { pluginId?: string; onNavigate?: () => void },
 ): NonNullable<PluginSurfaceProps["navigation"]> {
-  return useMemo(() => buildPluginHostNavigation(serverId, pluginId), [pluginId, serverId]);
+  const pluginId = options?.pluginId;
+  const onNavigate = useStableEvent(() => options?.onNavigate?.());
+  return useMemo(
+    () => buildPluginHostNavigation(serverId, pluginId, onNavigate),
+    [pluginId, serverId, onNavigate],
+  );
 }

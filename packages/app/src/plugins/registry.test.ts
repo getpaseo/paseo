@@ -4,6 +4,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry as registry } from "./registry";
 import { clientForgeRegistry, getClientForgeDefinition } from "@/git/client-forge-registry";
+import { catalogFixture } from "./catalog-fixture";
 
 const audio = { play: async () => 0 };
 
@@ -29,7 +30,7 @@ const pluginRegistry = {
   removeHost: registry.removeHost.bind(registry),
   installCatalog(
     serverId: string,
-    catalog: Parameters<typeof registry.installCatalog>[1],
+    catalog: Omit<Parameters<typeof registry.installCatalog>[1][number], "clientBundleHash">[],
     options: { replacePluginId?: string; client?: DaemonClient } = {},
   ) {
     for (const entry of catalog) {
@@ -37,7 +38,9 @@ const pluginRegistry = {
     }
     return registry.installCatalog(
       serverId,
-      catalog.map((entry) => ({ ...entry, requirements: { paseo: `>=${appPackage.version}` } })),
+      catalog.map((entry) =>
+        catalogFixture({ ...entry, requirements: { paseo: `>=${appPackage.version}` } }),
+      ),
       { client: daemonClient, ...options, audio },
     );
   },

@@ -4,6 +4,8 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
+import { useOverlayRegistration } from "@/keyboard";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
@@ -22,9 +24,12 @@ import { workspaceRef } from "@/workspace/ref";
 import { newTabPanelRegistration } from "./new-tab-panel";
 import { testPane } from "@/test/pane";
 import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
+import { catalogFixture } from "@/plugins/catalog-fixture";
+
+const routerPushSpy = vi.hoisted(() => vi.fn());
 
 vi.mock("expo-router", () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: routerPushSpy }),
 }));
 
 ensurePanelsRegistered();
@@ -76,9 +81,39 @@ const LAUNCHER_VALUE = {
   showChanges: true,
   showPullRequest: false,
   showBrowser: true,
-  terminalDisabled: false,
   launch: noop,
 };
+
+function NewTabKeyboardHarness({
+  queryClient,
+  onFocusPane,
+  onLaunch,
+}: {
+  queryClient: QueryClient;
+  onFocusPane: () => void;
+  onLaunch: (request: unknown, intent: unknown) => void;
+}) {
+  const paneFocusValue = React.useMemo(
+    () => ({ ...PANE_FOCUS_VALUE, focusPane: onFocusPane }),
+    [onFocusPane],
+  );
+  const launcherValue = React.useMemo(() => ({ ...LAUNCHER_VALUE, launch: onLaunch }), [onLaunch]);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <I18nextProvider i18n={i18n}>
+        <CoreRegistriesProvider>
+          <PaneFocusProvider value={paneFocusValue}>
+            <PaneProvider {...PANE}>
+              <NewTabLauncherProvider value={launcherValue}>
+                <NewTabPanel />
+              </NewTabLauncherProvider>
+            </PaneProvider>
+          </PaneFocusProvider>
+        </CoreRegistriesProvider>
+      </I18nextProvider>
+    </QueryClientProvider>
+  );
+}
 
 describe("NewTabPanel spacing and plugin panel grouping", () => {
   let root: Root;
@@ -86,6 +121,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
   const createdRuntimeStores: HostRuntimeStore[] = [];
 
   beforeEach(() => {
+    routerPushSpy.mockClear();
     vi.stubGlobal("React", React);
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     host = document.createElement("div");
@@ -99,7 +135,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
     pluginRegistry.installCatalog(
       SERVER_ID,
       [
-        {
+        catalogFixture({
           id: "launcher-plugin",
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function() {
@@ -114,7 +150,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
               return function() {};
             }};
           })`,
-        },
+        }),
       ],
       { client: fakeDaemon, audio: { play: async () => 0 } },
     );
@@ -201,7 +237,30 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
     );
   }
 
-  async function renderPanel(queryClient: QueryClient, daemonClient = fakeDaemon) {
+  function PassiveHoverOverlay({ active, onEscape }: { active: boolean; onEscape: () => void }) {
+    useOverlayRegistration({
+      name: "test.hover-card",
+      keys: ["Escape"],
+      active,
+      layer: 1000,
+      manageFocus: false,
+      onKeyDown: (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onEscape();
+          return true;
+        }
+        return false;
+      },
+    });
+    return null;
+  }
+
+  async function renderPanel(
+    queryClient: QueryClient,
+    daemonClient = fakeDaemon,
+    extra: React.ReactNode = null,
+  ) {
     renderIteration += 1;
     const runtimeStore = await connectHostRuntime({ serverId: SERVER_ID, client: daemonClient });
     createdRuntimeStores.push(runtimeStore);
@@ -213,6 +272,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
             <I18nextProvider i18n={i18n}>
               <CoreRegistriesProvider>
                 <PaneProviders>
+                  {extra}
                   <NewTabPanel />
                 </PaneProviders>
               </CoreRegistriesProvider>
@@ -335,5 +395,133 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
     expect(document.activeElement).toBe(
       host.querySelector('[data-testid="workspace-new-tab-archived-many-0"]'),
     );
+  });
+
+  it("auto-selects item 0, supports Arrow/Home/End/Enter, coordinates hover without fighting, and respects non-row focus", async () => {
+    const onLaunch = vi.fn();
+    const focusPane = vi.fn();
+    const queryClient = new QueryClient();
+
+    act(() => {
+      root.render(
+        <NewTabKeyboardHarness
+          queryClient={queryClient}
+          onFocusPane={focusPane}
+          onLaunch={onLaunch}
+        />,
+      );
+    });
+
+    const allRows = Array.from(
+      host.querySelectorAll('[data-new-tab-launcher-row="true"]'),
+    ) as HTMLElement[];
+    expect(allRows.length).toBeGreaterThanOrEqual(4);
+    const firstRow = allRows[0]!;
+    const secondRow = allRows[1]!;
+    const thirdRow = allRows[2]!;
+    const lastRow = allRows[allRows.length - 1]!;
+
+    // Auto-selects and focuses item 0 on mount.
+    await expect.poll(() => document.activeElement).toBe(firstRow);
+
+    // ArrowUp wraps to the last row; ArrowDown wraps back to the first row.
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(lastRow);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(firstRow);
+
+    // End jumps to last row; Home jumps back to first row.
+    await userEvent.keyboard("{End}");
+    expect(document.activeElement).toBe(lastRow);
+    await userEvent.keyboard("{Home}");
+    expect(document.activeElement).toBe(firstRow);
+
+    // Pointer hover moves active selection, and ArrowDown continues from the hovered row.
+    const secondRect = secondRow.getBoundingClientRect();
+    act(() => {
+      secondRow.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerType: "mouse",
+          clientX: secondRect.left + 10,
+          clientY: secondRect.top + 10,
+        }),
+      );
+    });
+    await expect.poll(() => document.activeElement).toBe(secondRow);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(thirdRow);
+
+    // Enter launches the active third row ("Diff") exactly once with replace intent.
+    await userEvent.keyboard("{Enter}");
+    expect(onLaunch).toHaveBeenCalledTimes(1);
+    expect(onLaunch.mock.calls[0]?.[0]).toMatchObject({
+      kind: "target",
+      target: { kind: "working_diff" },
+    });
+    expect(onLaunch.mock.calls[0]?.[1]).toEqual({ kind: "replace", tabId: TAB_ID });
+
+    // Focusing an accessory button lets Enter activate Edit Profiles instead of launching a row.
+    const editProfiles = host.querySelector(
+      '[data-testid="workspace-new-tab-edit-terminal-profiles"]',
+    ) as HTMLElement | null;
+    expect(editProfiles).not.toBeNull();
+    routerPushSpy.mockClear();
+    act(() => {
+      editProfiles!.focus();
+    });
+    await userEvent.keyboard("{Enter}");
+    expect(onLaunch).toHaveBeenCalledTimes(1);
+    expect(routerPushSpy).toHaveBeenCalledTimes(1);
+    expect(routerPushSpy).toHaveBeenCalledWith(expect.stringContaining("/settings/hosts/"));
+
+    // Clicking empty panel background calls focusPane and restores focus to row 0.
+    focusPane.mockClear();
+    const panel = host.querySelector('[data-testid="workspace-new-tab-panel"]') as HTMLElement;
+    act(() => {
+      panel.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerType: "mouse",
+          clientX: 4,
+          clientY: 4,
+        }),
+      );
+    });
+    expect(focusPane).toHaveBeenCalledTimes(1);
+    await expect.poll(() => document.activeElement).toBe(firstRow);
+  });
+
+  it("navigates with arrows while a passive HoverCard overlay is open and still lets Escape dismiss the HoverCard", async () => {
+    const onEscape = vi.fn();
+    const emptyClient = createFakeClient(
+      vi.fn().mockResolvedValue({
+        entries: [],
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
+    );
+
+    await renderPanel(
+      new QueryClient(),
+      emptyClient,
+      <PassiveHoverOverlay active onEscape={onEscape} />,
+    );
+
+    const firstRow = host.querySelector('[data-testid="workspace-new-tab-agent"]') as HTMLElement;
+    const secondRow = host.querySelector(
+      '[data-testid="workspace-new-tab-terminal"]',
+    ) as HTMLElement;
+    const thirdRow = host.querySelector('[data-testid="workspace-new-tab-diff"]') as HTMLElement;
+
+    await expect.poll(() => document.activeElement).toBe(firstRow);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(secondRow);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(thirdRow);
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(secondRow);
+
+    await userEvent.keyboard("{Escape}");
+    expect(onEscape).toHaveBeenCalledTimes(1);
   });
 });

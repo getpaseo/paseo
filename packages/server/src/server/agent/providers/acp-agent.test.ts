@@ -2464,6 +2464,57 @@ describe("deriveModelDefinitionsFromACP", () => {
     });
   });
 
+  test("keeps thinking_levels when effortOptions is malformed", () => {
+    const [model] = deriveModelDefinitionsFromACP("acp", {
+      currentModelId: "other",
+      availableModels: [
+        {
+          modelId: "other",
+          name: "Other",
+          _meta: { thinking_levels: ["low"], effortOptions: null },
+        },
+      ],
+    });
+
+    expect(model.thinkingOptions).toMatchObject([{ id: "low", label: "Low" }]);
+  });
+
+  test.each(["enabled", "high"])(
+    "keeps On in effortOptions with %s selected at startup",
+    (selected) => {
+      const defaultId = selected === "enabled" ? "enabled" : undefined;
+      const models = deriveModelDefinitionsFromACP(
+        "acp",
+        {
+          currentModelId: "startup",
+          availableModels: [
+            { modelId: "startup", name: "Startup" },
+            {
+              modelId: "other",
+              name: "Other",
+              _meta: {
+                effortOptions: [
+                  { value: "low", name: "Low" },
+                  { value: "xhigh", name: "X-High" },
+                ],
+              },
+            },
+          ],
+        },
+        [selectConfigOption("thought_level", ["high", "enabled"], selected)],
+      );
+
+      expect(models[1]).toMatchObject({
+        thinkingOptions: [
+          { id: "low", label: "Low" },
+          { id: "xhigh", label: "X-High" },
+          { id: "enabled", isDefault: selected === "enabled" },
+        ],
+        defaultThinkingOptionId: defaultId,
+      });
+    },
+  );
+
   test("uses the wire value and a model's marked default when no reasoningEffort is provided", () => {
     const models = deriveModelDefinitionsFromACP("acp", {
       currentModelId: "current",
@@ -2510,6 +2561,7 @@ describe("deriveModelDefinitionsFromACP", () => {
 
   test.each([
     { supportsReasoningEffort: true },
+    { effortOptions: [{ value: "high", name: 42 }] },
     { reasoningEfforts: [{ id: "high", label: "High", description: 42 }] },
     {
       reasoningEfforts: [
@@ -6956,6 +7008,10 @@ describe("ACPAgentSession MCP tool identity", () => {
 
   test.each([
     { source: "name", toolCall: { title: "Ping", name: "mcp__test_mcp__echo_ping" } },
+    {
+      source: "name before metadata",
+      toolCall: { title: "Ping", name: "mcp__test_mcp__echo_ping", _meta: { tool_name: "other" } },
+    },
     // Zed's convention for agents built before ACP had `name`.
     {
       source: "_meta",
@@ -7328,6 +7384,7 @@ rl.on("line", (line) => {
         providerHandleId: sessionId,
         cwd: dir,
         workspaceId: "wks-acp-import-title",
+        assertWorkspaceActive: async () => {},
       });
       expect((await storage.get(imported.id))?.title).toBe(expectedTitle);
     } finally {
@@ -7553,4 +7610,66 @@ rl.on("line", (line) => {
       );
     },
   );
+});
+
+describe("ACPAgentSession.readTextFile", () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(path.join(tmpdir(), "paseo-acp-read-"));
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  function referenceRead(raw: string, line?: number | null, limit?: number | null): string {
+    if (!line && !limit) return raw;
+    const lines = raw.split(/\r?\n/);
+    const start = Math.max((line ?? 1) - 1, 0);
+    const end = limit ? start + limit : undefined;
+    return lines.slice(start, end).join("\n");
+  }
+
+  test("matches split(/\\r?\\n/) across CRLF and multi-byte UTF-8 64 KiB chunk boundaries", async () => {
+    const session = createSession();
+    const chunkSize = 64 * 1024;
+    // Place \r at byte 65535 and \n at byte 65536 (exact 64 KiB chunk boundary).
+    const crlfBoundary = `${"a".repeat(chunkSize - 1)}\r\nline-after-crlf\r\nthird-line\n`;
+    // Place a 4-byte UTF-8 emoji straddling byte 65536 (2 bytes before, 2 bytes after).
+    const utf8Boundary = `${"b".repeat(chunkSize - 2)}🚀\nnext-utf8-line\r\nlast-line`;
+    const trickyControls = "first\r\rsecond\r\n\r\nthird\r\r\nfourth\n";
+
+    const cases = [
+      { name: "crlf-boundary", raw: crlfBoundary },
+      { name: "utf8-boundary", raw: utf8Boundary },
+      { name: "tricky-controls", raw: trickyControls },
+      { name: "empty", raw: "" },
+      { name: "trailing-nl", raw: "one\ntwo\n" },
+    ];
+
+    const windows: Array<{ line?: number; limit?: number }> = [
+      {},
+      { line: 1, limit: 1 },
+      { line: 1, limit: 2 },
+      { line: 1, limit: 3 },
+      { line: 2, limit: 1 },
+      { line: 2, limit: 5 },
+      { line: 3, limit: 2 },
+      { line: 10, limit: 2 },
+      { line: 0, limit: 2 },
+      { line: 2 },
+      { line: 1, limit: 0 },
+      { line: 1, limit: -1 },
+    ];
+
+    for (const { name, raw } of cases) {
+      const filePath = path.join(tempDir, `${name}.txt`);
+      await writeFile(filePath, raw, "utf8");
+      for (const win of windows) {
+        const actual = await session.readTextFile({ path: filePath, ...win });
+        expect(actual).toEqual({ content: referenceRead(raw, win.line, win.limit) });
+      }
+    }
+  });
 });

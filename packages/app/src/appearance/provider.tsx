@@ -4,16 +4,12 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
 } from "react";
 import { UnistylesRuntime } from "react-native-unistyles";
-import {
-  DEFAULT_THEME_PREFERENCE,
-  resolveContentMaxWidth,
-  useAppSettings,
-  type AppSettings,
-} from "@/hooks/use-settings";
+import { useAppSettings, type AppSettings } from "@/hooks/use-settings";
 import { usePluginCatalogStatus } from "@/plugins/registry";
 import {
   pluginThemeOption,
@@ -24,9 +20,10 @@ import {
   type PluginThemeOption,
 } from "@/plugins/themes";
 import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
-import { PLUGIN_THEME_NAMES, PLUGIN_THEME_PREFERENCE, THEME_TO_UNISTYLES } from "@/styles/theme";
+import { PLUGIN_THEME_PREFERENCE } from "@/styles/theme";
 import { applyAppearance } from "./apply";
 import { AppearanceSystemBars } from "./system-bars";
+import { resolveThemeSelection, selectAppearanceInput } from "./theme-selection";
 
 interface ContributedThemes {
   options: PluginThemeOption[];
@@ -42,28 +39,29 @@ interface ApplyThemeInput {
 const ContributedThemesContext = createContext<ContributedThemes | null>(null);
 
 function applyTheme({ preference, contributedTheme }: ApplyThemeInput): void {
-  if (contributedTheme) {
-    const themeName = PLUGIN_THEME_NAMES[contributedTheme.theme.colorScheme];
-    UnistylesRuntime.updateTheme(themeName, () => contributedTheme.theme);
+  const selection = resolveThemeSelection({
+    preference,
+    contributedTheme: contributedTheme?.theme ?? null,
+  });
+  if (selection.mode === "plugin") {
+    UnistylesRuntime.updateTheme(selection.themeName, () => selection.theme);
     UnistylesRuntime.setAdaptiveThemes(false);
-    UnistylesRuntime.setTheme(themeName);
+    UnistylesRuntime.setTheme(selection.themeName);
     return;
   }
-
-  const builtInPreference =
-    preference === PLUGIN_THEME_PREFERENCE ? DEFAULT_THEME_PREFERENCE : preference;
-  if (builtInPreference === "auto") {
+  if (selection.mode === "system") {
+    UnistylesRuntime.updateTheme("dark", () => selection.darkTheme);
     UnistylesRuntime.setAdaptiveThemes(true);
     return;
   }
 
   UnistylesRuntime.setAdaptiveThemes(false);
-  UnistylesRuntime.setTheme(THEME_TO_UNISTYLES[builtInPreference]);
+  UnistylesRuntime.setTheme(selection.themeName);
 }
 
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const { settings, updateSettings, isLoading } = useAppSettings();
-  const [hasAppliedAppearance, setHasAppliedAppearance] = useState(false);
+  const [hasAppliedAppearance, setHasAppliedAppearance] = useState(() => !isLoading);
   const usesPluginTheme = settings.theme === PLUGIN_THEME_PREFERENCE;
   const storedSnapshot = usesPluginTheme ? settings.pluginThemeSnapshot : null;
   const options = usePluginThemeCatalog(storedSnapshot);
@@ -109,32 +107,42 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     void updateSettings({ pluginThemeSnapshot: snapshot });
   }, [isLoading, snapshot, settings.pluginThemeSnapshot, updateSettings]);
 
-  const contentMaxWidth = resolveContentMaxWidth(settings);
-  useEffect(() => {
+  const {
+    uiFontFamily,
+    monoFontFamily,
+    uiBaseFontSize,
+    contentFontSize,
+    codeFontSize,
+    contentWidth,
+    syntaxTheme,
+  } = settings;
+  const appearanceInput = useMemo(
+    () =>
+      selectAppearanceInput({
+        uiFontFamily,
+        monoFontFamily,
+        uiBaseFontSize,
+        contentFontSize,
+        codeFontSize,
+        contentWidth,
+        syntaxTheme,
+      }),
+    [
+      uiFontFamily,
+      monoFontFamily,
+      uiBaseFontSize,
+      contentFontSize,
+      codeFontSize,
+      contentWidth,
+      syntaxTheme,
+    ],
+  );
+  useLayoutEffect(() => {
     if (isLoading) return;
     applyTheme({ preference: settings.theme, contributedTheme: selected });
-    applyAppearance({
-      uiFontFamily: settings.uiFontFamily,
-      monoFontFamily: settings.monoFontFamily,
-      uiBaseFontSize: settings.uiBaseFontSize,
-      contentFontSize: settings.contentFontSize,
-      codeFontSize: settings.codeFontSize,
-      contentMaxWidth,
-      syntaxTheme: settings.syntaxTheme,
-    });
+    applyAppearance(appearanceInput);
     setHasAppliedAppearance(true);
-  }, [
-    isLoading,
-    selected,
-    settings.theme,
-    settings.uiFontFamily,
-    settings.monoFontFamily,
-    settings.uiBaseFontSize,
-    settings.contentFontSize,
-    settings.codeFontSize,
-    contentMaxWidth,
-    settings.syntaxTheme,
-  ]);
+  }, [isLoading, selected, settings.theme, appearanceInput]);
 
   const select = useCallback(
     (option: PluginThemeOption) => {

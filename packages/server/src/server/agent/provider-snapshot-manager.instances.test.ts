@@ -9,15 +9,39 @@ import type { ProviderInstanceHooks, ProviderRegistration } from "@getpaseo/plug
 import { isPlatform } from "../../test-utils/platform.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import type { DaemonDatabase } from "../database/index.js";
+import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { selectProviderUsageEnv } from "../plugins/usage-sources/provider-env.js";
+import { SIGN_IN_COMMAND_HOLD_MS } from "./first-status-hold.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createClaudeInstanceHooks } from "./providers/claude/instance-hooks.js";
 import { codexInstanceHooks } from "./providers/codex/instance-hooks.js";
 import { catalogConnection } from "./test-utils/catalog-connection.js";
 
+const NOT_LISTED = "not listed";
+const NO_COMMAND = "no command";
+
+/**
+ * From here on: what each published status says about `provider`'s sign-in command, and the
+ * providers each invalidation named.
+ */
+function recordStatuses(manager: ProviderSnapshotManager, provider: string) {
+  const statuses: string[] = [];
+  const invalidated: string[][] = [];
+  manager.on("change", ({ current, invalidatedProviders }) => {
+    const entry = current.records.find((record) => record.entry.provider === provider)?.entry;
+    const status = entry ? (entry.signInCommand ?? NO_COMMAND) : NOT_LISTED;
+    // The provider's models arrive in their own time, in a status that repeats the command.
+    if (statuses.at(-1) !== status) statuses.push(status);
+    if (invalidatedProviders) invalidated.push([...invalidatedProviders]);
+  });
+  return { statuses, invalidated };
+}
+
 describe("provider snapshot manager instances", () => {
   let home: string;
+  let database: DaemonDatabase;
   let manager: ProviderSnapshotManager;
   let cleaned: string[];
 
@@ -44,7 +68,10 @@ describe("provider snapshot manager instances", () => {
   function plugin(
     id: string,
     instance: ProviderInstanceHooks,
-    extra: Pick<ProviderRegistration, "getCatalogCacheKey" | "requiresConfiguration"> = {},
+    extra: Pick<
+      ProviderRegistration,
+      "getCatalogCacheKey" | "installation" | "requiresConfiguration"
+    > = {},
   ): ProviderRegistration {
     return {
       id,
@@ -76,16 +103,19 @@ describe("provider snapshot manager instances", () => {
   beforeEach(async () => {
     vi.stubEnv("INSTANCE_AMBIENT", "ambient-login");
     home = await createTempDir("snapshot-instances-");
+    database = openProviderInstanceTestDatabase(path.join(home, "paseo.db"));
     cleaned = [];
     manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
-      instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
+      instanceStorage: createProviderInstanceStorage({ paseoHome: home, database }),
     });
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     manager.destroy();
+    database.close();
   });
 
   test("a provider that fails closed on a missing secret still tells the client what to ask for, even when it declares a catalog key", async () => {
@@ -98,10 +128,65 @@ describe("provider snapshot manager instances", () => {
 
     expect(entry).toMatchObject({
       status: "error",
-      error: expect.stringContaining("apiKey"),
+      error: "Work is missing its API key. Add it in the provider's settings.",
       instanceSettings: { secretStatus: { apiKey: false } },
     });
     expect(entry?.instanceSettings?.fields.map((field) => field.key)).toEqual(["config", "apiKey"]);
+  });
+
+  const refusedWithoutKey = {
+    status: "error",
+    message: "Work is missing its API key. Add it in the provider's settings.",
+  };
+
+  test("saving or clearing a secret drops the inspection read before it", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", hooks(), {
+        installation: {
+          inspect: async ({ launch }) => ({
+            status: "installed",
+            version: launch?.env.INSTANCE_KEY,
+          }),
+        },
+      }),
+    ]);
+    useInstance();
+    const inspection = async () => (await manager.installations.inspect("work"))?.inspection;
+    await expect(inspection()).resolves.toEqual(refusedWithoutKey);
+
+    for (const apiKey of ["sk-first", "sk-replaced"]) {
+      await manager.setInstanceSecrets("work", { apiKey });
+      await expect(inspection()).resolves.toEqual({ status: "installed", version: apiKey });
+    }
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+    await expect(inspection()).resolves.toEqual(refusedWithoutKey);
+  });
+
+  // The installed version stays put, so only dropping the answer makes the host ask again.
+  test("saving or clearing a secret drops the update check read before it", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", hooks(), {
+        installation: {
+          inspect: async () => ({ status: "installed", version: "1.0.0" }),
+          checkForUpdates: async ({ launch }) => ({
+            status: "unknown",
+            message: launch?.env.INSTANCE_KEY,
+          }),
+        },
+      }),
+    ]);
+    useInstance();
+    const updateCheck = () => manager.installations.checkForUpdates("work");
+    await expect(updateCheck()).resolves.toEqual(refusedWithoutKey);
+
+    for (const apiKey of ["sk-first", "sk-replaced"]) {
+      await manager.setInstanceSecrets("work", { apiKey });
+      await expect(updateCheck()).resolves.toEqual({ status: "unknown", message: apiKey });
+    }
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+    await expect(updateCheck()).resolves.toEqual(refusedWithoutKey);
   });
 
   test("usage discovery sees the instance's env, and skips an instance that cannot resolve", async () => {
@@ -360,7 +445,7 @@ describe("provider snapshot manager instances", () => {
       .clients.work.checkAvailability?.();
     expect(availability).toMatchObject({
       status: "error",
-      message: expect.stringContaining("apiKey"),
+      message: "Work is missing its API key. Add it in the provider's settings.",
     });
   });
 
@@ -375,7 +460,23 @@ describe("provider snapshot manager instances", () => {
     await manager.setInstanceSecrets("work", { apiKey: null });
 
     expect(manager.getAgentManagerProviderState().clients.work).toBe(client);
-    await expect(client.fetchCatalog({ scope: "global" })).rejects.toThrow(/apiKey/);
+    await expect(client.fetchCatalog({ scope: "global" })).rejects.toThrow(
+      "Renamed is missing its API key.",
+    );
+  });
+
+  test("renaming a provider in error renames it in the error too", async () => {
+    const refusal = "Claude Work is missing its API key. Add it in the provider's settings.";
+    manager.replacePluginProviders([plugin("inst", hooks())]);
+    useInstance("inst", "Claude 2");
+    await workEntry();
+
+    useInstance("inst", "Claude Work");
+
+    expect(await workEntry()).toMatchObject({ label: "Claude Work", error: refusal });
+    await expect(manager.resolveCreateConfig({ provider: "work", cwd: home })).rejects.toThrow(
+      refusal,
+    );
   });
 
   test("a plugin that goes away does not clean up the instances derived from it", async () => {
@@ -455,7 +556,7 @@ describe("provider snapshot manager instances", () => {
     beforeStatus?: (id: string) => Promise<void>;
     afterSecrets?: (id: string) => void;
   }) {
-    const storage = createProviderInstanceStorage({ paseoHome: home });
+    const storage = createProviderInstanceStorage({ paseoHome: home, database });
     manager.destroy();
     manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
@@ -643,7 +744,7 @@ describe("provider snapshot manager instances", () => {
     manager.destroy();
     manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
-      instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
+      instanceStorage: createProviderInstanceStorage({ paseoHome: home, database }),
       builtinInstanceHooks: { codex: hooks() },
     });
     manager.applyMutableProviderConfig({ codex: { enabled: false } });
@@ -674,6 +775,187 @@ describe("provider snapshot manager instances", () => {
     expect(entry?.signInCommand).toContain(path.join(home, "providers", "work"));
     expect(entry?.signInCommand).toContain("tool login");
     expect(JSON.stringify(entry)).not.toContain("sk-secret");
+  });
+
+  test("the first status after a required key is cleared has no sign-in command", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", hooks({ signInCommand: () => ["tool", "login"] })),
+    ]);
+    useInstance();
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+    expect((await workEntry())?.signInCommand).toBe("tool login");
+    const { statuses } = recordStatuses(manager, "work");
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+    await workEntry();
+
+    expect(statuses.length).toBeGreaterThan(0);
+    expect(statuses).toEqual(statuses.map(() => NO_COMMAND));
+  });
+
+  type SignInAnswer = () => readonly string[] | Promise<readonly string[]>;
+
+  /**
+   * Instances `ids`, settled and offering `tool login`, on faked timers from here on. The statuses
+   * recorded are `work`'s. `rebuild` returns once the rebuilt instance's hook has been asked.
+   */
+  async function offeringSignIn(ids: readonly string[] = ["work"]) {
+    const answers = new Map<string, SignInAnswer>(ids.map((id) => [id, () => ["tool", "login"]]));
+    manager.replacePluginProviders([
+      plugin("inst", hooks({ signInCommand: async (ctx) => await answers.get(ctx.id)!() })),
+    ]);
+    // The config is applied whole, so every instance is named each time.
+    const envs = new Map<string, Record<string, string>>(ids.map((id) => [id, {}]));
+    const configure = () =>
+      manager.applyMutableProviderConfig(
+        Object.fromEntries(
+          Array.from(envs, ([id, env]) => [
+            id,
+            {
+              extends: "inst",
+              label: id,
+              env,
+              instanceSettings: { config: { mode: "managed" } },
+            },
+          ]),
+        ),
+      );
+    configure();
+    for (const id of ids) await manager.setInstanceSecrets(id, { apiKey: "sk" });
+    await manager.refreshSettingsSnapshot({ providers: [...ids] });
+    const recorded = recordStatuses(manager, "work");
+    // Only timers: the instance's files and database still answer in their own time.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    async function rebuild(edit: string, next: SignInAnswer, id = "work") {
+      const asked = Promise.withResolvers<void>();
+      answers.set(id, () => {
+        asked.resolve();
+        return next();
+      });
+      envs.set(id, { EDIT: edit });
+      configure();
+      await asked.promise;
+    }
+
+    return { ...recorded, rebuild };
+  }
+
+  /** Let whatever has answered run, without any time passing. */
+  const runAnswered = () => vi.advanceTimersByTimeAsync(0);
+
+  test("subscribers hear nothing until a rebuilt instance's command is read, then at once", async () => {
+    const { statuses, invalidated, rebuild } = await offeringSignIn();
+    const command = Promise.withResolvers<string[]>();
+    await rebuild("1", () => command.promise);
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS - 1);
+    expect(statuses).toEqual([]);
+
+    command.resolve(["tool", "login", "--again"]);
+    await runAnswered();
+
+    expect(statuses).toEqual(["tool login --again"]);
+    expect(invalidated).toEqual([expect.arrayContaining(["work"])]);
+  });
+
+  test("a command slower than the bound follows the status that stopped waiting for it", async () => {
+    const { statuses, rebuild } = await offeringSignIn();
+    const command = Promise.withResolvers<string[]>();
+    await rebuild("1", () => command.promise);
+
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS);
+    expect(statuses).toEqual([NO_COMMAND]);
+
+    command.resolve(["tool", "login"]);
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS);
+    expect(statuses.at(-1)).toBe("tool login");
+  });
+
+  test("instances held together are released in one status once both are read", async () => {
+    const { statuses, invalidated, rebuild } = await offeringSignIn(["work", "other"]);
+    const other = recordStatuses(manager, "other");
+    const first = Promise.withResolvers<string[]>();
+    const second = Promise.withResolvers<string[]>();
+    await rebuild("1", () => first.promise);
+    await rebuild("1", () => second.promise, "other");
+
+    first.resolve(["tool", "login", "--work"]);
+    await runAnswered();
+    expect(statuses).toEqual([]);
+
+    second.resolve(["tool", "login", "--other"]);
+    await runAnswered();
+
+    expect(statuses).toEqual(["tool login --work"]);
+    expect(other.statuses).toEqual(["tool login --other"]);
+    expect(invalidated).toEqual([expect.arrayContaining(["work", "other"])]);
+  });
+
+  test("an instance that joins a hold waits only until its deadline", async () => {
+    const { rebuild } = await offeringSignIn(["work", "other"]);
+    const other = recordStatuses(manager, "other");
+    const slow = Promise.withResolvers<string[]>();
+    await rebuild("1", () => slow.promise);
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS - 1);
+    await rebuild("1", () => slow.promise, "other");
+
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(other.statuses).toEqual([NO_COMMAND]);
+    expect(other.invalidated).toEqual([expect.arrayContaining(["work", "other"])]);
+    slow.resolve(["tool", "login"]);
+  });
+
+  test("a sign-in command read that throws releases the status without it", async () => {
+    const { statuses, rebuild } = await offeringSignIn();
+
+    await rebuild("1", () => {
+      throw new Error("no command");
+    });
+    await runAnswered();
+
+    expect(statuses).toEqual([NO_COMMAND]);
+  });
+
+  test("removing an instance whose command is being read releases the status at once", async () => {
+    const { statuses, invalidated, rebuild } = await offeringSignIn();
+    const command = Promise.withResolvers<string[]>();
+    await rebuild("1", () => command.promise);
+
+    manager.applyMutableProviderConfig({}, { removeProviders: ["work"] });
+    await runAnswered();
+
+    expect(statuses).toEqual([NOT_LISTED]);
+    expect(invalidated).toEqual([expect.arrayContaining(["work"])]);
+    command.resolve(["tool", "login"]);
+  });
+
+  test("an instance rebuilt while its command is being read publishes only the newest", async () => {
+    const { statuses, rebuild } = await offeringSignIn();
+    const first = Promise.withResolvers<string[]>();
+    await rebuild("1", () => first.promise);
+    const second = rebuild("2", () => ["tool", "login", "--second"]);
+    expect(statuses).toEqual([]);
+
+    // The replacement takes over the instance's files once the first read is done with them.
+    first.resolve(["tool", "login", "--first"]);
+    await second;
+    await runAnswered();
+
+    expect(statuses).toEqual(["tool login --second"]);
+  });
+
+  test("stopping the daemon while a command is being read publishes nothing", async () => {
+    const { statuses, rebuild } = await offeringSignIn();
+    const command = Promise.withResolvers<string[]>();
+    await rebuild("1", () => command.promise);
+
+    const stopped = manager.shutdown();
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS);
+    command.resolve(["tool", "login"]);
+    await stopped;
+
+    expect(statuses).toEqual([]);
   });
 
   test("a change to an instance's secrets names the providers whose usage is now stale", async () => {
@@ -714,7 +996,7 @@ describe("provider snapshot manager instances", () => {
       manager.destroy();
       manager = new ProviderSnapshotManager({
         logger: createTestLogger(),
-        instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
+        instanceStorage: createProviderInstanceStorage({ paseoHome: home, database }),
         catalogCachePath,
       });
       manager.replacePluginProviders([keyed]);
@@ -758,6 +1040,7 @@ describe("provider snapshot manager instances", () => {
 describe("built-in Claude and Codex instances", () => {
   const SECRET = "sk-zai-only-in-the-secrets-file";
   let home: string;
+  let database: DaemonDatabase;
   let manager: ProviderSnapshotManager;
 
   // No CLI is installed for these providers, so listing them starts no process.
@@ -812,9 +1095,10 @@ describe("built-in Claude and Codex instances", () => {
 
   beforeEach(async () => {
     home = await createTempDir("snapshot-builtin-instances-");
+    database = openProviderInstanceTestDatabase(path.join(home, "paseo.db"));
     manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
-      instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
+      instanceStorage: createProviderInstanceStorage({ paseoHome: home, database }),
       builtinInstanceHooks: {
         // Removing an instance on macOS would otherwise reach the developer's Keychain.
         claude: createClaudeInstanceHooks({ runSecurity: async () => {} }),
@@ -826,9 +1110,10 @@ describe("built-in Claude and Codex instances", () => {
 
   afterEach(async () => {
     await manager.shutdown();
+    database.close();
   });
 
-  test("the default providers offer their settings and nothing to sign in", async () => {
+  test("the default providers offer their settings and their terminal sign-in command", async () => {
     const { claude, codex } = await entries();
 
     expect(claude.instanceSettings).toMatchObject({
@@ -851,18 +1136,26 @@ describe("built-in Claude and Codex instances", () => {
       "apiKey",
       "baseUrl",
     ]);
-    expect(claude.signInCommand).toBeUndefined();
-    expect(codex.signInCommand).toBeUndefined();
+    await expect
+      .poll(async () => (await entries()).claude.signInCommand, settles)
+      .toBe("claude auth login");
+    await expect
+      .poll(async () => (await entries()).codex.signInCommand, settles)
+      .toBe("codex login");
   });
 
   test("accounts with their own directories run side by side, each with its own sign-in", async () => {
     await entries();
     await expect
       .poll(async () => (await entries())["claude-work"].signInCommand, settles)
-      .toContain(createProviderInstanceStorage({ paseoHome: home }).directoryPath("claude-work"));
+      .toContain(
+        createProviderInstanceStorage({ paseoHome: home, database }).directoryPath("claude-work"),
+      );
     await expect
       .poll(async () => (await entries())["codex-work"].signInCommand, settles)
-      .toContain(createProviderInstanceStorage({ paseoHome: home }).directoryPath("codex-work"));
+      .toContain(
+        createProviderInstanceStorage({ paseoHome: home, database }).directoryPath("codex-work"),
+      );
 
     const { clients } = manager.getAgentManagerProviderState();
     const workStore = clients["codex-work"].nativeSessionStoreKey?.();
@@ -871,6 +1164,43 @@ describe("built-in Claude and Codex instances", () => {
     expect(defaultStore).toEqual(expect.any(String));
     expect(workStore).not.toBe(defaultStore);
   });
+
+  /** What every status published after `provider`'s settings change says about its command. */
+  async function statusesAfter(provider: "claude-work" | "codex-work", settings: object) {
+    const signInCommand = async () => (await entries())[provider].signInCommand;
+    await expect.poll(signInCommand, settles).toEqual(expect.any(String));
+    const { statuses } = recordStatuses(manager, provider);
+    const saved = instances()[provider];
+    manager.applyMutableProviderConfig({
+      [provider]: { ...saved, instanceSettings: { ...saved.instanceSettings, ...settings } },
+    });
+    await entries();
+    expect(statuses.length).toBeGreaterThan(0);
+    return statuses;
+  }
+
+  test.each([
+    ["claude-work", "a toggle", { shareStaticConfig: true }],
+    ["claude-work", "the Base URL", { baseUrl: "https://llm.example.test" }],
+    ["codex-work", "a toggle", { shareStaticConfig: true }],
+    ["codex-work", "the Base URL", { baseUrl: "https://llm.example.test/v1" }],
+  ] as const)(
+    "%s keeps its sign-in command in every status after %s changes",
+    async (provider, _field, settings) => {
+      const statuses = await statusesAfter(provider, settings);
+
+      expect(statuses).toEqual(statuses.map(() => expect.stringContaining("login")));
+    },
+  );
+
+  test.each(["claude-work", "codex-work"] as const)(
+    "%s drops its sign-in command in the first status after it moves to an API key",
+    async (provider) => {
+      const statuses = await statusesAfter(provider, { credentialSource: "api_key" });
+
+      expect(statuses).toEqual(statuses.map(() => NO_COMMAND));
+    },
+  );
 
   test("a gateway key lives in the secrets file and nowhere a client can read", async () => {
     await manager.setInstanceSecrets("claude-zai", { apiKey: SECRET });
@@ -885,7 +1215,10 @@ describe("built-in Claude and Codex instances", () => {
       env: { ANTHROPIC_API_KEY: SECRET, ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic" },
     });
     expect(JSON.stringify([listed, manager.getSnapshot()])).not.toContain(SECRET);
-    await expect(filesHoldingSecret()).resolves.toEqual(["provider-secrets.json"]);
+    const files = await filesHoldingSecret();
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.every((file) => file === "paseo.db" || file === "paseo.db-wal")).toBe(true);
+    expect(existsSync(path.join(home, "provider-secrets.json"))).toBe(false);
   });
 
   test("deleting instances removes their directories and keys", async () => {
@@ -893,7 +1226,7 @@ describe("built-in Claude and Codex instances", () => {
     const { clients } = manager.getAgentManagerProviderState();
     await clients["codex-work"].resolveUsageLaunch?.();
     await clients["claude-work"].resolveUsageLaunch?.();
-    const storage = createProviderInstanceStorage({ paseoHome: home });
+    const storage = createProviderInstanceStorage({ paseoHome: home, database });
     const directories = ["claude-work", "codex-work"].map((id) => storage.directoryPath(id));
     const existing = () => directories.filter((directory) => existsSync(directory));
     expect(existing()).toEqual(directories);
@@ -902,7 +1235,9 @@ describe("built-in Claude and Codex instances", () => {
       removeProviders: ["claude-work", "claude-zai", "codex-work"],
     });
 
+    const hasZaiSecret = async () =>
+      (await storage.forInstance("claude-zai", "claude").secretStatus(["apiKey"])).apiKey;
     await expect.poll(existing, settles).toEqual([]);
-    await expect.poll(filesHoldingSecret, settles).toEqual([]);
+    await expect.poll(hasZaiSecret, settles).toBe(false);
   });
 });

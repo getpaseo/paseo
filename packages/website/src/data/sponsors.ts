@@ -8,8 +8,9 @@
  * 1. Add the entry below and drop both logo inks in `public/sponsors/`.
  * 2. In the sponsors table after the intro of `README.md`, `README.zh-CN.md`,
  *    `README.ja.md` and `README.ko.md`, put the logo and its description in
- *    a "become a sponsor" cell, or a new cell once none is left, two cells to a
- *    row and in this same order. Link it to `sponsorHref(sponsor, "readme")`
+ *    the "become a sponsor" cell, or in a new row when there is none, two cells
+ *    to a row and in this same order. A "become a sponsor" cell fills a row left
+ *    with one sponsor. Link the logo to `sponsorHref(sponsor, "readme")`
  *    with both inks referenced from `packages/website/public`, so the README
  *    renders from the repository and never waits on a site deploy.
  *    `sponsors.test.ts` fails until they match.
@@ -68,6 +69,16 @@ export const SPONSORS: ReadonlyArray<Sponsor> = [
     },
     description: "my.host offers fast, affordable VPS servers, ready for your AI agents via MCP.",
   },
+  {
+    name: "Coreload",
+    url: "https://coreload.com",
+    logo: {
+      onDark: "/sponsors/coreload-on-dark.svg",
+      onLight: "/sponsors/coreload-on-light.svg",
+    },
+    description:
+      "Agent-scale CI. 2× faster & 14× cheaper than GitHub. Independently verified #1 on runnersbench.com.",
+  },
 ];
 
 /** Where on the website a sponsor link is shown. Becomes the link's `utm_content`. */
@@ -93,7 +104,7 @@ export const SPONSOR_SPOT_COUNT = 8;
 export const SPONSOR_SPOT_PRICE = "$500";
 
 /** Stripe Payment Link for the monthly spot subscription. */
-export const SPONSOR_SPOT_CHECKOUT_URL = "https://buy.stripe.com/8x24gBczR7LNaokcve2sM00";
+export const SPONSOR_SPOT_CHECKOUT_URL = "https://buy.stripe.com/7sYcMYdU5f2H7e1gik0Fi00";
 
 export const SPONSOR_CONTACT_EMAIL = "mo@paseo.sh";
 export const SPONSOR_CONTACT_HREF = `mailto:${SPONSOR_CONTACT_EMAIL}?subject=Paseo%20sponsorship`;

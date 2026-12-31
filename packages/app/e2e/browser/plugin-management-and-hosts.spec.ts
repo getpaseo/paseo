@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Locator } from "@playwright/test";
+import type { Dialog, Locator } from "@playwright/test";
 import {
   npmPluginPackages,
   startNpmRegistry,
@@ -21,6 +21,7 @@ import {
   confirmPluginExecutionBypass,
   declinePluginExecution,
   expectExecutedPluginMarkers,
+  expectChangedPluginCodePrompt,
   expectExecutedPluginMarkersContain,
   expectPluginApprovalPrompt,
   expectPluginExecutionBypass,
@@ -75,7 +76,8 @@ import {
   selectInstalledTab,
   selectPluginPageAction,
   submitSourceInstall,
-  togglePluginRequiredFromPage,
+  changePluginRequiredFromPage,
+  pluginSwitch,
   turnOffPluginsFromMenu,
   turnOnPluginsFromAlert,
   turnOnPluginsFromMenu,
@@ -83,6 +85,7 @@ import {
   turnPluginOn,
   updatePlugin,
 } from "../support/helpers/plugin-gallery";
+import { answerDialog } from "../support/helpers/dialog";
 import { readHost, withHostClientsScenario } from "../support/helpers/plugin-hosts";
 import { expectProviderIcon, readIconPaths } from "../support/helpers/plugin-provider-icons";
 import {
@@ -307,6 +310,7 @@ async function reloadActiveContribution(
   expectedBody: string,
 ): Promise<void> {
   await client.reloadPlugin("e2e-plugin");
+  await approveClientPluginsInUi(page, ["e2e-plugin"]);
   await expectContributionBody(page, expectedBody);
 }
 
@@ -757,6 +761,7 @@ managementTest(
       await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v2"));
       await openPluginPageFromPlugins(page, "e2e-plugin");
       await reloadPluginFromPage(page, "e2e-plugin");
+      await approveClientPluginsInUi(page, ["e2e-plugin"]);
       await openContribution(page, "Plugin v2", "Plugin v2 cleanup 2");
       await expect(page.getByRole("button", { name: "Plugin v1", exact: true })).not.toBeVisible();
 
@@ -766,6 +771,7 @@ managementTest(
       );
       await openPluginPageFromPlugins(page, "e2e-plugin");
       await reloadPluginFromPage(page, "e2e-plugin");
+      await approveClientPluginsInUi(page, ["e2e-plugin"]);
       await openContribution(page, "Broken surface", "Plugin failed: render exploded");
       await openContribution(page, "Healthy surface", "Healthy contribution");
       await openContribution(page, "Broken surface", "Plugin failed: render exploded");
@@ -787,6 +793,7 @@ managementTest(
       await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v3"));
       await openPluginPageFromPlugins(page, "e2e-plugin");
       await reloadPluginFromPage(page, "e2e-plugin");
+      await approveClientPluginsInUi(page, ["e2e-plugin"]);
       await backToPlugins(page, "e2e-plugin");
       await expectPluginHealthy(page, "e2e-plugin");
       await openContribution(page, "Plugin v3", "Plugin v3 cleanup 5");
@@ -876,6 +883,7 @@ managementTest(
       await page.reload();
       await expectUpdateAvailable(page, "git-e2e-plugin");
       await updatePlugin(page, "git-e2e-plugin");
+      await approveClientPluginsInUi(page, ["git-e2e-plugin"]);
       await expectPluginOn(page, "git-e2e-plugin");
 
       await openPluginPage(page, "git-e2e-plugin");
@@ -1060,7 +1068,7 @@ managementTest(
     await expectNoPluginRequiredBadge(page, "required-e2e");
 
     await openPluginPage(page, "required-e2e");
-    await togglePluginRequiredFromPage(page, "required-e2e", false);
+    await changePluginRequiredFromPage(page, "required-e2e", "Mark required");
     await expectToast(page, "Marked required-e2e as required");
     await expect(
       page.getByText("required", { exact: true }).filter({ visible: true }),
@@ -1070,7 +1078,7 @@ managementTest(
     await expectPluginRequiredBadge(page, "required-e2e");
 
     await openPluginPage(page, "required-e2e");
-    await togglePluginRequiredFromPage(page, "required-e2e", true);
+    await changePluginRequiredFromPage(page, "required-e2e", "Unmark required");
     await expectToast(page, "required-e2e is no longer required");
     await backToPlugins(page, "required-e2e");
     await expectNoPluginRequiredBadge(page, "required-e2e");
@@ -1081,8 +1089,92 @@ managementTest(
     await openPlugins(page);
     await openPluginPage(page, "required-e2e");
     await openPluginPageActions(page, "required-e2e");
-    await expect(page.getByRole("checkbox", { name: /Required/ })).toHaveCount(0);
+    await expect(page.getByRole("menuitem", { name: /required/ })).toHaveCount(0);
     await expect(page.getByRole("menuitem", { name: "Reload", exact: true })).toBeVisible();
+  },
+);
+
+managementTest(
+  "asks before disabling or uninstalling a required plugin",
+  async ({ page, pluginEnvironment }) => {
+    const { client, directory } = pluginEnvironment;
+    const id = "required-e2e";
+    const pluginDirectory = await createDirectoryPlugin(
+      directory,
+      id,
+      "Required plugin confirmation test",
+      "Required v1",
+    );
+    const question =
+      `Disable ${id}?\n\n${id} is marked as required. Disabling it removes that mark, ` +
+      "so new and reopened agents can run without it.";
+    const stored = async () => (await client.listPlugins()).find((plugin) => plugin.id === id);
+    const disable = () => pluginSwitch(page, id, "Disable").click();
+
+    await gotoAppShell(page);
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installPluginSource({ source: pluginDirectory });
+    await client.setPluginRequired(id, true);
+    await approveClientPluginsInUi(page, [id]);
+    await openPlugins(page);
+    await expectPluginRequiredBadge(page, id);
+
+    await test.step("cancelling on the list leaves it enabled and required", async () => {
+      expect(await answerDialog(page, "dismiss", disable)).toBe(question);
+      await expectPluginOn(page, id);
+      await expectPluginRequiredBadge(page, id);
+      expect(await stored()).toMatchObject({ enabled: true, required: true });
+    });
+
+    await test.step("confirming on the list disables it", async () => {
+      await answerDialog(page, "accept", disable);
+      await expectPluginOff(page, id);
+      await expectNoPluginRequiredBadge(page, id);
+      expect(await stored()).toMatchObject({ enabled: false });
+    });
+
+    await test.step("its page asks the same way", async () => {
+      await turnPluginOn(page, id);
+      await client.setPluginRequired(id, true);
+      await expectPluginRequiredBadge(page, id);
+      await openPluginPage(page, id);
+      expect(await answerDialog(page, "dismiss", disable)).toBe(question);
+      await expectPluginOn(page, id);
+      expect(await stored()).toMatchObject({ enabled: true, required: true });
+      await answerDialog(page, "accept", disable);
+      await expectPluginOff(page, id);
+      expect(await stored()).toMatchObject({ enabled: false });
+    });
+
+    await test.step("a plugin that is not required disables at once", async () => {
+      await turnPluginOn(page, id);
+      const unprompted: string[] = [];
+      const record = (dialog: Dialog) => {
+        unprompted.push(dialog.message());
+        void dialog.dismiss();
+      };
+      page.on("dialog", record);
+      try {
+        await turnPluginOff(page, id);
+        expect(unprompted).toEqual([]);
+      } finally {
+        page.off("dialog", record);
+      }
+    });
+
+    await test.step("uninstalling says that it is required", async () => {
+      await turnPluginOn(page, id);
+      await client.setPluginRequired(id, true);
+      await expect(
+        page.getByText("required", { exact: true }).filter({ visible: true }),
+      ).toBeVisible();
+      const uninstall = () => selectPluginPageAction(page, id, "Uninstall");
+      expect(await answerDialog(page, "dismiss", uninstall)).toBe(
+        `Uninstall ${id}?\n\nIts download and settings on this host are deleted.\n\n` +
+          `${id} is marked as required. New and reopened agents can run without it.`,
+      );
+      expect(await stored()).toMatchObject({ enabled: true, required: true });
+    });
   },
 );
 
@@ -1178,9 +1270,9 @@ test("shows which runtime is incompatible and recovers after the requirement is 
   await withRequirementHost(async (requirementHost) => {
     await openRequirementHost(page, requirementHost);
     await expectAppMismatch(page);
-    await correctRequirementAndReload(page, requirementHost.directory, { approvePrompt: true });
-    await rejectDaemonMismatch(page, requirementHost.directory);
-    await correctRequirementAndReload(page, requirementHost.directory);
+    await correctRequirementAndReload(page, requirementHost, { approvePrompt: true });
+    await rejectDaemonMismatch(page, requirementHost);
+    await correctRequirementAndReload(page, requirementHost);
   });
 });
 
@@ -1188,13 +1280,13 @@ test("shows which runtime is incompatible and recovers after the requirement is 
 // Plugin execution approval tests
 // ---------------------------------------------------------------------------
 
-test("prompts sequentially before evaluating stacked client plugins, persists decisions, and lets settings allow or block them", async ({
+test("prompts before running new or changed client plugin code, persists decisions, and lets settings allow or block it", async ({
   page,
 }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  await withInstalledClientPlugins([ALPHA, BETA, GAMMA], async () => {
+  await withInstalledClientPlugins([ALPHA, BETA, GAMMA], async ({ changeCode }) => {
     await gotoAppShell(page);
 
     await test.step("no client plugin executes before user approval", async () => {
@@ -1235,6 +1327,28 @@ test("prompts sequentially before evaluating stacked client plugins, persists de
       await expect(pluginApprovalSheet(page)).toHaveCount(0);
       expect(await getExecutedPluginMarkers(page)).toEqual([ALPHA.markerKey, GAMMA.markerKey]);
       await expect(page.getByText(BETA.sidebarTitle, { exact: true })).toHaveCount(0);
+    });
+
+    await test.step("changed code stops the plugin and runs only once it is allowed", async () => {
+      await changeCode({ ...ALPHA, markerKey: "alpha-probe-v2" });
+      await expectChangedPluginCodePrompt(page, { pluginId: ALPHA.id });
+      await expect(page.getByText(ALPHA.sidebarTitle, { exact: true })).toHaveCount(0);
+      expect(await getExecutedPluginMarkers(page)).toEqual([ALPHA.markerKey, GAMMA.markerKey]);
+
+      await allowPluginExecution(page);
+      await expect(pluginApprovalSheet(page)).toHaveCount(0);
+      await expectExecutedPluginMarkers(page, [ALPHA.markerKey, GAMMA.markerKey, "alpha-probe-v2"]);
+      await expect(page.getByText(ALPHA.sidebarTitle, { exact: true })).toBeVisible();
+    });
+
+    await test.step("declining changed code blocks the plugin", async () => {
+      await changeCode({ ...GAMMA, markerKey: "gamma-probe-v2" });
+      await expectChangedPluginCodePrompt(page, { pluginId: GAMMA.id });
+
+      await declinePluginExecution(page);
+      await expect(pluginApprovalSheet(page)).toHaveCount(0);
+      await expect(page.getByText(GAMMA.sidebarTitle, { exact: true })).toHaveCount(0);
+      expect(await getExecutedPluginMarkers(page)).not.toContain("gamma-probe-v2");
     });
 
     await test.step("settings surfaces the declined plugin and lets the user allow or block it", async () => {
@@ -1539,6 +1653,7 @@ test("retains plugin state offline and reconciles settings, changed code and rem
       await probe.changeCode();
       await expectRetainedDraft(page, "Offline draft", 2);
       await probe.reconnect();
+      await approveClientPluginsInUi(page, ["retained-plugin-e2e"]);
       await expectChangedPlugin(page);
       await editRetainedDraft(page, "New code draft", 0);
     });

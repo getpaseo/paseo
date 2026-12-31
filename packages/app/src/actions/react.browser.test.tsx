@@ -12,7 +12,7 @@ import {
   useActionScope,
 } from "@/actions";
 
-const NEXT = "inbox/item.next";
+const NEXT = "inbox.item.next";
 
 function createRegistries() {
   const scopes = createActionScopeStore();
@@ -22,7 +22,7 @@ function createRegistries() {
 }
 
 function List({ name, ran }: { name: string; ran: string[] }) {
-  const scope = useActionScope("inbox/list", { active: true });
+  const scope = useActionScope("inbox.list", { active: true });
   useActionHandler(
     NEXT,
     () => {
@@ -34,12 +34,12 @@ function List({ name, ran }: { name: string; ran: string[] }) {
 }
 
 function Surface({ active, children }: { active: boolean; children: React.ReactNode }) {
-  const activation = useActionScope("inbox/surface", { active });
+  const activation = useActionScope("inbox.surface", { active });
   return <ActionScope activation={activation}>{children}</ActionScope>;
 }
 
 function Dialog({ open, children }: { open: boolean; children: React.ReactNode }) {
-  const cover = useActionScope("paseo/dialog", { active: open, covers: true });
+  const cover = useActionScope("paseo.dialog", { active: open, covers: true });
   return open ? <ActionScope activation={cover}>{children}</ActionScope> : null;
 }
 
@@ -62,7 +62,7 @@ describe("useActionScope", () => {
     expect(registries.actions.dispatch(NEXT)).toBe(false);
 
     view.rerender(app(true));
-    expect(registries.scopes.getActiveScopes()).toEqual(["inbox/surface", "inbox/list"]);
+    expect(registries.scopes.getActiveScopes()).toEqual(["inbox.surface", "inbox.list"]);
     act(() => {
       registries.actions.dispatch(NEXT);
     });
@@ -84,7 +84,7 @@ describe("useActionScope", () => {
     );
     const view = render(app(true));
 
-    expect(registries.scopes.getActiveScopes()).toEqual(["paseo/dialog", "inbox/list"]);
+    expect(registries.scopes.getActiveScopes()).toEqual(["paseo.dialog", "inbox.list"]);
     registries.actions.dispatch(NEXT);
 
     view.rerender(app(false));
@@ -133,7 +133,7 @@ describe("useActionScope", () => {
 });
 
 function ActiveList({ active, ran }: { active: boolean; ran: string[] }) {
-  const scope = useActionScope("inbox/list", { active });
+  const scope = useActionScope("inbox.list", { active });
   useActionHandler(
     NEXT,
     () => {

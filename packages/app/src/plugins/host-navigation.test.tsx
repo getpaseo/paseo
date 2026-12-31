@@ -49,7 +49,9 @@ describe("usePluginHostNavigation", () => {
       journalVersion: 1,
       submissionState: "editable",
     });
-    const { result } = renderHook(() => usePluginHostNavigation("host-1", "plugin-1"));
+    const { result } = renderHook(() =>
+      usePluginHostNavigation("host-1", { pluginId: "plugin-1" }),
+    );
     const request = {
       launchId: "attempt-1",
       documentIncarnationId: "incarnation-1",
@@ -101,7 +103,7 @@ describe("usePluginHostNavigation", () => {
 
   it("keeps the capability stable until the rendering host changes", () => {
     const { result, rerender } = renderHook(
-      ({ serverId }) => usePluginHostNavigation(serverId, "plugin-1"),
+      ({ serverId }) => usePluginHostNavigation(serverId, { pluginId: "plugin-1" }),
       {
         initialProps: { serverId: "host-1" },
       },
@@ -125,5 +127,22 @@ describe("usePluginHostNavigation", () => {
       serverId: "host-2",
       workspaceId: "workspace-2",
     });
+  });
+
+  it("keeps the capability stable while running the latest completion callback", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ onNavigate }) => usePluginHostNavigation("host-1", { onNavigate }),
+      { initialProps: { onNavigate: first } },
+    );
+    const initialNavigation = result.current;
+
+    rerender({ onNavigate: second });
+    expect(result.current).toBe(initialNavigation);
+
+    act(() => result.current.openAgent({ agentId: "agent-1" }));
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
   });
 });

@@ -20,51 +20,52 @@ import { expectAppRoute } from "../support/helpers/route-assertions";
 import { getServerId } from "../support/helpers/server-id";
 import {
   expectNoHostRefusalSheet,
-  openClientHostSettings,
+  expectNoSettingsHost,
+  expectSettingsHeader,
+  openHostConnectionPage,
+  selectSettingsHost,
   seedSavedSettingsHosts,
   submitHostRefusalPassword,
 } from "../support/helpers/settings";
 
-test("a revoked device removes the host from the refusal sheet and can join it again", async ({
+test("a device that lost its access removes the host from the refusal sheet and can join it again", async ({
   page,
 }) => {
   const daemon = await startIsolatedHostDaemon("refusal-remove-host");
   try {
     const owner = await connectHostOwner(daemon);
     try {
-      const savedHost = page.getByTestId(`client-host-row-${daemon.serverId}`);
-
       await test.step("joins the host by invite, then has its access revoked", async () => {
         await gotoAppShell(page);
         await openSettings(page);
         await joinHostWithInviteLink(page, await owner.inviteMember("Teammate"));
-        await openClientHostSettings(page, daemon.serverId);
+        await openHostConnectionPage(page, daemon.serverId);
         await owner.revokeMember("Teammate");
-        await expectRefusedAs(page, "Access revoked");
+        await expectRefusedAs(page, "Invite required");
         await expectNoRetryOffered(page);
       });
 
       await test.step("keeps the host when the removal is cancelled", async () => {
         await cancelRemovingRefusedHost(page);
-        await expectRefusedAs(page, "Access revoked");
+        await expectRefusedAs(page, "Invite required");
       });
 
       // A fresh load is refused before this run ever connected to the host.
       await test.step("removes a host that refused it at startup", async () => {
         await reloadPreservingHostRegistry(page);
-        await expectRefusedAs(page, "Access revoked");
+        await expectRefusedAs(page, "Invite required");
         await removeRefusedHost(page);
 
-        await expectAppRoute(page, buildSettingsSectionRoute("hosts"));
+        await expectAppRoute(page, buildSettingsSectionRoute("general"));
         await expectNoHostRefusalSheet(page);
-        await expect(savedHost).toHaveCount(0);
+        await expectNoSettingsHost(page, daemon.serverId);
         await expect(page.getByText("Host not found", { exact: true })).toHaveCount(0);
       });
 
       await test.step("stays removed after a reload", async () => {
         await reloadPreservingHostRegistry(page);
-        await expect(page.getByTestId("page-title")).toBeVisible();
-        await expect(savedHost).toHaveCount(0);
+        await expectSettingsHeader(page, "General");
+        await expectNoSettingsHost(page, daemon.serverId);
         await expectNoHostRefusalSheet(page);
       });
 
@@ -75,10 +76,10 @@ test("a revoked device removes the host from the refusal sheet and can join it a
         await expectNoHostRefusalSheet(page);
       });
 
-      await test.step("is offered no retry once only this device is revoked", async () => {
-        await openClientHostSettings(page, daemon.serverId);
+      await test.step("is offered no retry once only this device is signed out", async () => {
+        await openHostConnectionPage(page, daemon.serverId);
         await owner.revokeMemberDevice("Returning teammate");
-        await expectRefusedAs(page, "Device access revoked");
+        await expectRefusedAs(page, "Invite required");
         await expectNoRetryOffered(page);
       });
     } finally {
@@ -95,7 +96,7 @@ test("removes a host that never connected and became unreachable during sign-in"
 }) => {
   const password = "refusal remove password";
   const daemon = await startIsolatedHostDaemon("refusal-remove-unreachable", {
-    environment: { ...process.env, PASEO_PASSWORD: password },
+    environment: { PASEO_PASSWORD: password },
   });
   try {
     const network = await installDaemonWebSocketGate(page, { port: daemon.port });
@@ -109,7 +110,7 @@ test("removes a host that never connected and became unreachable during sign-in"
     ]);
     await page.reload();
     await openSettings(page);
-    await openClientHostSettings(page, daemon.serverId);
+    await selectSettingsHost(page, daemon.serverId);
     await expectRefusedAs(page, "Password required");
 
     await network.drop();
@@ -117,9 +118,50 @@ test("removes a host that never connected and became unreachable during sign-in"
     await expect(page.getByTestId("host-password-field-error")).toBeVisible({ timeout: 30_000 });
     await removeRefusedHost(page);
 
-    await expectAppRoute(page, buildSettingsSectionRoute("hosts"));
-    await expect(page.getByTestId(`client-host-row-${daemon.serverId}`)).toHaveCount(0);
+    await expectAppRoute(page, buildSettingsSectionRoute("general"));
+    await expectNoSettingsHost(page, daemon.serverId);
     await expectNoHostRefusalSheet(page);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("a removed person on a password host redeems a fresh invite right from the password prompt", async ({
+  page,
+}) => {
+  const password = "host-secret-password";
+  const daemon = await startIsolatedHostDaemon("refusal-password-paste-invite", {
+    environment: { PASEO_PASSWORD: password },
+  });
+  try {
+    const owner = await connectHostOwner(daemon);
+    try {
+      await gotoAppShell(page);
+      await openSettings(page);
+      await joinHostWithInviteLink(page, await owner.inviteMember("Teammate"));
+      await openHostDevices(page, daemon);
+      await expectSignedInAs(page, "Teammate");
+
+      await owner.revokeMember("Teammate");
+      await expectRefusedAs(page, "Password required");
+
+      const freshInvite = await owner.inviteMember("Returning teammate");
+      const pasteButton = page.getByTestId("host-refusal-sheet-secondary-pair_link");
+      await expect(pasteButton).toBeVisible();
+      await expect(pasteButton).toHaveText("Paste invite link");
+      await pasteButton.click();
+
+      await expect(page.getByTestId("pair-link-modal")).toBeVisible();
+      await page.getByTestId("pair-link-input").fill(freshInvite);
+      await page.getByTestId("pair-link-submit").click();
+      await expect(page.getByTestId("pair-link-modal")).toHaveCount(0, { timeout: 30_000 });
+
+      await openHostDevices(page, daemon);
+      await expectSignedInAs(page, "Returning teammate");
+      await expectNoHostRefusalSheet(page);
+    } finally {
+      await owner.close();
+    }
   } finally {
     await daemon.close();
   }

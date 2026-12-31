@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { Pressable, Text, View } from "react-native";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import {
@@ -13,6 +14,8 @@ import {
 } from "./tracks";
 
 const SUBAGENT_SEGMENTS: ComposerTrackPillSegment[] = [{ bucket: null, text: "3 subagents" }];
+const ACTION_VISIBLE = { opacity: 1 } as const;
+const ACTION_HIDDEN = { opacity: 0 } as const;
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
@@ -196,6 +199,91 @@ describe("composer track panel", () => {
     });
     expect(select).toHaveBeenCalledTimes(1);
     expect(isPanelOpen()).toBe(false);
+  });
+
+  it("keeps hover-revealed row actions visible on Tab and lets Enter activate the focused action button instead of the parent track row", async () => {
+    const onRowPress = vi.fn();
+    const onAction = vi.fn();
+    mount(
+      <ComposerTrackPill testID="pill" segments={SUBAGENT_SEGMENTS} panelTitle="Subagents">
+        <ComposerTrackRow accessibilityLabel="Subagent one" testID="row" onPress={onRowPress}>
+          {({ active }) => (
+            <>
+              <Text>Subagent one</Text>
+              <Pressable
+                accessibilityRole="button"
+                testID="row-archive"
+                onPress={onAction}
+                style={active ? ACTION_VISIBLE : ACTION_HIDDEN}
+              >
+                <Text>Archive</Text>
+              </Pressable>
+            </>
+          )}
+        </ComposerTrackRow>
+        <ComposerTrackRow accessibilityLabel="Subagent two" testID="row-two" onPress={vi.fn()}>
+          <Text>Subagent two</Text>
+        </ComposerTrackRow>
+      </ComposerTrackPill>,
+    );
+
+    openPanel();
+    await expect.poll(() => document.activeElement?.getAttribute("data-testid")).toBe("row");
+    const actionButton = row("row-archive") as HTMLElement;
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(actionButton);
+    expect(getComputedStyle(actionButton).opacity).toBe("1");
+    await userEvent.keyboard("{Enter}");
+    expect(onAction).toHaveBeenCalledTimes(1);
+    expect(onRowPress).not.toHaveBeenCalled();
+    expect(isPanelOpen()).toBe(true);
+
+    // ArrowDown re-enters the item list at row, then advances to row-two, hiding row's action.
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("row");
+    expect(getComputedStyle(actionButton).opacity).toBe("1");
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("row-two");
+    expect(getComputedStyle(actionButton).opacity).toBe("0");
+  });
+
+  it("closes an open panel on targetKey switch while keeping the pill trigger mounted", () => {
+    function SwitchablePill() {
+      const [targetKey, setTargetKey] = useState("srv:ws:agent-1");
+      const switchTarget = useCallback(() => setTargetKey("srv:ws:agent-2"), []);
+      return (
+        <>
+          <Pressable accessibilityRole="button" testID="switch-target" onPress={switchTarget} />
+          <ComposerTrackPill
+            targetKey={targetKey}
+            testID="pill"
+            segments={SUBAGENT_SEGMENTS}
+            panelTitle="Subagents"
+          >
+            <ComposerTrackRow
+              accessibilityLabel="Row"
+              testID="row"
+              closeOnSelect={false}
+              onPress={vi.fn()}
+            >
+              <Text>{targetKey}</Text>
+            </ComposerTrackRow>
+          </ComposerTrackPill>
+        </>
+      );
+    }
+
+    mount(<SwitchablePill />);
+    const initialTrigger = pill();
+    openPanel();
+    expect(isPanelOpen()).toBe(true);
+    expect(row("row")).not.toBeNull();
+
+    click(row("switch-target") as Element);
+
+    expect(isPanelOpen()).toBe(false);
+    expect(row("row")).toBeNull();
+    expect(pill()).toBe(initialTrigger);
   });
 });
 

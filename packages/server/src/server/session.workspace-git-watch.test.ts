@@ -1,6 +1,7 @@
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
+  asLiveHeartbeats,
   createMessageReceiptsStub,
   createTestCreationService,
   createTestProjectConfigResources,
@@ -255,6 +256,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     logger: createStub<pino.Logger>(logger),
     downloadTokenStore: createStub<SessionOptions["downloadTokenStore"]>({}),
     pushNotifications: createStub<SessionOptions["pushNotifications"]>({}),
+    liveHeartbeats: asLiveHeartbeats(),
     paseoHome: "/tmp/paseo-test",
     projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
     agentManager: createStub<SessionOptions["agentManager"]>({
@@ -268,6 +270,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
       listAll: async () => [],
       listActive: async () => [],
       listByWorkspaces: async () => [],
+      archivedAgentUpdates: async () => [],
       lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
       get: async (agentId: string) => options?.storedAgents?.get(agentId) ?? null,
     }),

@@ -52,8 +52,26 @@ const PersistedProjectRecordSchema = z.object({
   archivedAt: z.string().nullable(),
 });
 
+// Persisted JSON records treat `null` and omission identically for optional and defaulted fields.
+function nullishOptional<TSchema extends z.ZodType>(schema: TSchema) {
+  return schema
+    .nullable()
+    .transform((value): z.output<TSchema> | undefined => value ?? undefined)
+    .optional();
+}
+
+function nullishDefault<TSchema extends z.ZodType>(
+  schema: TSchema,
+  fallback: () => z.output<TSchema>,
+) {
+  return schema
+    .nullable()
+    .optional()
+    .transform((value): z.output<TSchema> => value ?? fallback());
+}
+
 export const PersistedWorkspaceRecordSchema = z.object({
-  parentWorkspaceId: z.string().optional(),
+  parentWorkspaceId: nullishOptional(z.string()),
   workspaceId: z.string(),
   projectId: z.string().nullable(),
   cwd: z.string(),
@@ -75,7 +93,7 @@ export const PersistedWorkspaceRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
-  head: z.string().optional(),
+  head: nullishOptional(z.string()),
   // Exact checkout/worktree root backing cwd. This differs from cwd when the
   // selected project is a subdirectory inside a repository. Persist it so
   // archive and recovery do not need the directory to still exist in order to
@@ -89,10 +107,10 @@ export const PersistedWorkspaceRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
-  isPaseoOwnedWorktree: z.boolean().default(false),
-  isPaseoOwnedDirectory: z.boolean().default(false),
+  isPaseoOwnedWorktree: nullishDefault(z.boolean(), () => false),
+  isPaseoOwnedDirectory: nullishDefault(z.boolean(), () => false),
   mainRepoRoot: z.string().nullable().default(null),
-  worktreeManagerPluginId: z.string().min(1).optional(),
+  worktreeManagerPluginId: nullishOptional(z.string().min(1)),
   createdAt: z.string(),
   updatedAt: z.string(),
   archivedAt: z.string().nullable(),
@@ -108,12 +126,12 @@ export const PersistedWorkspaceRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
-  labels: z.array(z.string()).optional(),
+  labels: nullishOptional(z.array(z.string())),
   // Plugin-owned data. Paseo stores it and never reads a key.
-  metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
-  untrustedSource: UntrustedWorkspaceSourceSchema.optional(),
+  metadata: nullishDefault(z.record(z.string(), z.custom<JsonValue>()), () => ({})),
+  untrustedSource: nullishOptional(UntrustedWorkspaceSourceSchema),
   // Public discovery visibility. Contents retain their ordinary lifecycle.
-  background: z.boolean().optional().default(false),
+  background: nullishDefault(z.boolean(), () => false),
 });
 
 export type PersistedProjectRecord = z.infer<typeof PersistedProjectRecordSchema>;
@@ -137,6 +155,20 @@ export interface WorkspaceArchiveContext {
   autoArchivedChangeRequestUrl?: string;
   head?: string;
   caller?: DaemonCaller;
+}
+
+/** Column-only workspace metadata needed for agent listing without reading `record_json`. */
+export interface WorkspaceListMetadata {
+  workspaceId: string;
+  projectId: string | null;
+  background: boolean;
+  archivedAt: string | null;
+}
+
+export interface WorkspaceIdFilter {
+  projectIds?: readonly string[];
+  backgroundOnly?: boolean;
+  projectlessOnly?: boolean;
 }
 
 /** What an archive listing shows and searches, read without the rest of the record. */
@@ -247,6 +279,10 @@ export interface WorkspaceRegistry {
   countAll(): Promise<number>;
   /** Archived records, latest archive first, then by workspace ID. */
   listArchived(query: ArchivedWorkspaceQuery): Promise<ArchivedWorkspaceRecord[]>;
+  /** Column-only metadata for `workspaceIds`, without reading `record_json`. */
+  listMetadataByIds(workspaceIds: readonly string[]): Promise<Map<string, WorkspaceListMetadata>>;
+  /** Workspace IDs matching column-only filters, without reading `record_json`. */
+  listWorkspaceIdsByFilter(filter: WorkspaceIdFilter): Promise<string[]>;
   /**
    * Records whose `cwd` or `worktreeRoot` spells the same path as one of `directories`. Symlinks
    * are not resolved, so pass the resolved spelling too.

@@ -21,7 +21,11 @@ import {
   type TimelineScope,
 } from "./index.js";
 import { SqliteTimelineBackend } from "./internal/sqlite-backend.js";
-import { openTestTimelineDatabase, TIMELINE_CONTRACT_BACKENDS } from "./testing.js";
+import {
+  openTestTimelineDatabase,
+  TIMELINE_CONTRACT_BACKENDS,
+  readAllTimelineRows,
+} from "./testing.js";
 
 const scope: TimelineScope = { agentId: "agent-switch" };
 const TS = "2026-11-25T10:00:00.000Z";
@@ -195,7 +199,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       if (completion.kind !== "retired") return;
       expect(completion.retirement.retireFromSeq).toBeGreaterThan(markerSeq);
 
-      const remaining = await timeline.readRows(scope);
+      const remaining = await readAllTimelineRows(timeline, scope);
       expect(remaining.map((r) => r.item.type)).toEqual([
         "user_message",
         "assistant_message",
@@ -372,7 +376,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       expect(stamped?.item).toEqual({ type: "assistant_message", text: "Codex reply" });
 
       // Both Claude's and Codex's call_shared rows exist separately
-      const rows = await timeline.readRows(scope);
+      const rows = await readAllTimelineRows(timeline, scope);
       const sharedTools = rows.filter(
         (row) => row.item.type === "tool_call" && row.item.callId === "call_shared",
       );

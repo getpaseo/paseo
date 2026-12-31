@@ -105,6 +105,19 @@ export const ACCESS_PERMISSION_PRESETS = {
 
 export type AccessPermissionPreset = keyof typeof ACCESS_PERMISSION_PRESETS;
 
+/** The built-in owner is the root of trust on a host. */
+export const BUILT_IN_OWNER_ACCOUNT_ID = "owner";
+
+/** Classifies a non-service account into the role shown in the app and CLI. */
+export function classifyHumanAccountRole(account: {
+  id: string;
+  permissions?: readonly DaemonPermission[];
+}): AccessPermissionPreset {
+  return account.id === BUILT_IN_OWNER_ACCOUNT_ID || account.permissions?.includes("access.manage")
+    ? "owner"
+    : "collaborator";
+}
+
 export const AccessStatusGetRequestSchema = z.object({
   type: z.literal("access.status.get.request"),
   requestId: z.string(),
@@ -387,10 +400,6 @@ export const HelloRejectedOpenUrlActionSchema = z.object({
   url: z.string().min(1).max(HELLO_REJECTED_ACTION_URL_MAX),
   label: z.string().min(1).max(HELLO_REJECTED_ACTION_LABEL_MAX).optional(),
 });
-
-export const HelloRejectedActionSchema = z.discriminatedUnion("type", [
-  HelloRejectedOpenUrlActionSchema,
-]);
 
 export type AccessSessionEvictResponse = z.infer<typeof AccessSessionEvictResponseSchema>;
 export type AccessSessionSetScopeRequest = z.infer<typeof AccessSessionSetScopeRequestSchema>;
