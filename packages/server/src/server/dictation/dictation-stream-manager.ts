@@ -19,6 +19,10 @@ const PCM_CHANNELS = 1;
 const PCM_BITS_PER_SAMPLE = 16;
 const DEFAULT_DICTATION_FINAL_TIMEOUT_MS = 10000;
 const DEFAULT_DICTATION_AUTO_COMMIT_SECONDS = 15;
+// Once the auto-commit time is reached the segment ends at the next pause rather than in the middle of a
+// word. Speech without any pause is still committed at HARD_FACTOR times the auto-commit time.
+const DICTATION_PAUSE_SECONDS = 0.35;
+const DICTATION_AUTO_COMMIT_HARD_FACTOR = 4;
 const DEFAULT_DICTATION_FINAL_IDLE_TIMEOUT_MS = 90 * 1000;
 const DEFAULT_DICTATION_FINAL_HARD_CEILING_MS = 30 * 60 * 1000;
 const DICTATION_FINAL_TIMEOUT_PER_PENDING_SEGMENT_MS = 15 * 1000;
@@ -104,6 +108,7 @@ interface DictationStreamState {
   resolveConnectSettled: () => void;
   failed: boolean;
   autoCommitBytes: number;
+  quietBytes: number;
   bytesSinceCommit: number;
   peakSinceCommit: number;
   committedSegmentIds: string[];
@@ -150,6 +155,15 @@ export type DictationStreamOutboundMessage =
         metadata: Record<string, unknown>;
       };
     };
+
+// Length of the run of samples below `peak` at the end of the buffer, so a pause inside a chunk counts.
+function pcm16leTrailingQuietBytes(pcm16: Buffer, peak: number): number {
+  let start = pcm16.length - (pcm16.length % 2);
+  while (start >= 2 && Math.abs(pcm16.readInt16LE(start - 2)) < peak) {
+    start -= 2;
+  }
+  return pcm16.length - start;
+}
 
 export class DictationStreamManager {
   private readonly logger: pino.Logger;
@@ -271,6 +285,7 @@ export class DictationStreamManager {
       resolveConnectSettled,
       failed: false,
       autoCommitBytes: 0,
+      quietBytes: 0,
       bytesSinceCommit: 0,
       peakSinceCommit: 0,
       committedSegmentIds: [],
@@ -419,7 +434,15 @@ export class DictationStreamManager {
             state.debugAudioChunks.push(resampled);
           }
           state.bytesSinceCommit += resampled.length;
-          state.peakSinceCommit = Math.max(state.peakSinceCommit, pcm16lePeakAbs(resampled));
+          const chunkPeak = pcm16lePeakAbs(resampled);
+          state.peakSinceCommit = Math.max(state.peakSinceCommit, chunkPeak);
+          const quietPeak = Math.max(
+            DICTATION_SILENCE_PEAK_THRESHOLD,
+            state.peakSinceCommit * 0.08,
+          );
+          const trailingQuiet = pcm16leTrailingQuietBytes(resampled, quietPeak);
+          state.quietBytes =
+            trailingQuiet === resampled.length ? state.quietBytes + trailingQuiet : trailingQuiet;
           this.maybeAutoCommitDictationSegment(state);
         }
       } catch (error) {
@@ -796,6 +819,12 @@ export class DictationStreamManager {
       state.stt.clear();
       state.bytesSinceCommit = 0;
       state.peakSinceCommit = 0;
+      return;
+    }
+    // autoCommitBytes is set from the same output rate once the provider is connected.
+    const pauseBytes = state.stt.requiredSampleRate * 2 * DICTATION_PAUSE_SECONDS;
+    const hardLimitBytes = state.autoCommitBytes * DICTATION_AUTO_COMMIT_HARD_FACTOR;
+    if (state.quietBytes < pauseBytes && state.bytesSinceCommit < hardLimitBytes) {
       return;
     }
 
