@@ -5,8 +5,10 @@
 //! whitespace between them, inside one block of rendered text. Both sides run
 //! `find-vectors.json`.
 
-use crate::layout::{LaidOutDocument, LaidOutItem};
-use crate::selection::{paragraph_text, text_blocks, BlockSource, TextBlock, TextGeometry};
+use crate::layout::LaidOutDocument;
+use crate::selection::{
+    paragraph_text, text_blocks, BlockSource, TextBlock, TextGeometry, TextScroller,
+};
 use regex::{Regex, RegexBuilder};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -101,23 +103,24 @@ pub(crate) struct MatchRect {
 /// Where the active match is inside the table or code block that scrolls it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Reveal {
-    /// The item that scrolls.
-    pub(crate) item: usize,
+    pub(crate) scroller: TextScroller,
+    /// From the start of the scrolled content.
     pub(crate) left: f32,
     pub(crate) width: f32,
-    pub(crate) viewport: f32,
-    pub(crate) content: f32,
 }
 
 impl Reveal {
     /// The sideways scroll that shows the match, or `None` if `current` does.
     pub(crate) fn scroll_from(&self, current: f32) -> Option<f32> {
-        if self.left >= current && self.left + self.width <= current + self.viewport {
+        let TextScroller {
+            viewport, content, ..
+        } = self.scroller;
+        if self.left >= current && self.left + self.width <= current + viewport {
             return None;
         }
         // Centred, or from its start when it is wider than what shows.
-        let centred = self.left - (self.viewport - self.width).max(0.0) / 2.0;
-        Some(centred.clamp(0.0, (self.content - self.viewport).max(0.0)))
+        let centred = self.left - (viewport - self.width).max(0.0) / 2.0;
+        Some(centred.clamp(0.0, (content - viewport).max(0.0)))
     }
 }
 
@@ -164,7 +167,7 @@ fn find_in_document(
     for block in text_blocks(doc) {
         for found in pattern.find_iter(&searched_text(&block)) {
             if active == Some(result.count) {
-                result.active = place(doc, &block, in_block(&block, found.range()), geometry);
+                result.active = place(&block, in_block(&block, found.range()), geometry);
             }
             result.count += 1;
         }
@@ -174,7 +177,6 @@ fn find_in_document(
 
 /// The match at `range` of `block`, with the box around it.
 fn place(
-    doc: &LaidOutDocument,
     block: &TextBlock<'_>,
     range: Range<usize>,
     geometry: &dyn TextGeometry,
@@ -199,22 +201,6 @@ fn place(
         return None;
     }
     let left_in_view = block.origin.0 + left;
-    // Where the scrolled content starts, and how much of it shows.
-    let scroller = block
-        .text_scroll
-        .and_then(|item| match doc.items.get(item)? {
-            LaidOutItem::CodeBlock(code) => {
-                let view = code.viewport();
-                Some((item, block.origin.0, view.width, view.text_width))
-            }
-            LaidOutItem::Table(table) => Some((
-                item,
-                table.x,
-                table.width,
-                table.content_width.max(table.width),
-            )),
-            _ => None,
-        });
     Some(ActiveMatch {
         found: FindMatch {
             source: block.source,
@@ -225,14 +211,12 @@ fn place(
             left: left_in_view,
             width: right - left,
             height: bottom - top,
-            in_scroller: scroller.is_some(),
+            in_scroller: block.scroller.is_some(),
         },
-        reveal: scroller.map(|(item, start, viewport, content)| Reveal {
-            item,
-            left: left_in_view - start,
+        reveal: block.scroller.map(|scroller| Reveal {
+            scroller,
+            left: left_in_view - scroller.left,
             width: right - left,
-            viewport,
-            content,
         }),
     })
 }
@@ -262,7 +246,6 @@ struct Reported {
 
 #[derive(PartialEq)]
 struct Revealed {
-    query: String,
     found: FindMatch,
     viewport: f32,
     generation: u64,
@@ -305,9 +288,11 @@ impl FindState {
             }
         }
         let result = Arc::new(find_in_document(doc, &pattern(query)?, active, geometry));
-        let previous = views.remove(&tag);
-        let (reported, revealed) =
-            previous.map_or((None, None), |view| (view.reported, view.revealed));
+        // A new ask is revealed again, even where it lands on an earlier match.
+        let (reported, revealed) = views.remove(&tag).map_or((None, None), |view| {
+            let same_ask = view.query == query && view.active == active;
+            (view.reported, view.revealed.filter(|_| same_ask))
+        });
         views.insert(
             tag,
             View {
@@ -362,9 +347,8 @@ impl FindState {
             return false;
         };
         let revealed = Some(Revealed {
-            query: view.query.clone(),
             found: found.clone(),
-            viewport: reveal.viewport,
+            viewport: reveal.scroller.viewport,
             generation,
         });
         if view.revealed == revealed {
@@ -626,7 +610,8 @@ mod tests {
 
         assert!(found.rect.in_scroller);
         assert_eq!(reveal.left, 2010.0);
-        assert!(scroll <= reveal.left && reveal.left + reveal.width <= scroll + reveal.viewport);
+        let viewport = reveal.scroller.viewport;
+        assert!(scroll <= reveal.left && reveal.left + reveal.width <= scroll + viewport);
         assert_eq!(reveal.scroll_from(scroll), None, "already in view");
     }
 
@@ -650,10 +635,16 @@ mod tests {
         let reveal = active(&doc, "needle", 0).reveal.expect("the table scrolls");
 
         assert_eq!(reveal.left, in_table);
-        assert_eq!(reveal.item, 1);
+        let TextScroller {
+            item,
+            viewport,
+            content,
+            ..
+        } = reveal.scroller;
+        assert_eq!(item, 1);
         let scroll = reveal.scroll_from(0.0).expect("out of view");
-        assert!(scroll <= reveal.content - reveal.viewport);
-        assert!(reveal.left + reveal.width <= scroll + reveal.viewport);
+        assert!(scroll <= content - viewport);
+        assert!(reveal.left + reveal.width <= scroll + viewport);
     }
 
     #[test]
@@ -722,5 +713,8 @@ mod tests {
         );
         search(1);
         assert!(state.reveal_due(TAG, 2), "another match");
+        search(-1);
+        search(1);
+        assert!(state.reveal_due(TAG, 2), "the same match, asked for again");
     }
 }

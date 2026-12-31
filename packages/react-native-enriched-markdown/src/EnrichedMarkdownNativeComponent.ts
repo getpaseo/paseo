@@ -317,7 +317,7 @@ export interface FindResultEvent {
     left: CodegenTypes.Double;
     width: CodegenTypes.Double;
     height: CodegenTypes.Double;
-    inScroller?: boolean;
+    inScroller: boolean;
   };
 }
 

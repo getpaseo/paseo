@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import sharp from "sharp";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import {
@@ -20,20 +21,39 @@ beforeAll(async () => {
   if (!endpoint || !findFixture) return;
   if (!token) throw new Error("PASEO_GPUI_TEST_TOKEN is required");
   mkdirSync(artifacts, { recursive: true });
-  driver = await connectGpuiDriver({ endpoint, token, settleMs: 1500 });
+  driver = await connectGpuiDriver({ endpoint, token });
 });
 
 afterAll(() => driver?.close());
 
+interface ActiveRect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  inScroller: boolean;
+}
+
 interface Report {
   events: number;
   count?: number;
-  activeRect?: { top: number; left: number; width: number; height: number; inScroller?: boolean };
+  activeRect?: ActiveRect;
 }
 
 async function report(id: string): Promise<Report> {
   const node = await driver.nodeWithId(`${id}-report`, true);
   return JSON.parse(await driver.getText(node.tag)) as Report;
+}
+
+/** Waits for the case's rectangle, and for it to move off `previous`. */
+async function activeRect(id: string, previous?: ActiveRect): Promise<ActiveRect> {
+  await expect
+    .poll(async () => {
+      const rect = (await report(id)).activeRect;
+      return rect !== undefined && !isDeepStrictEqual(rect, previous);
+    })
+    .toBe(true);
+  return (await report(id)).activeRect!;
 }
 
 async function press(testID: string) {
@@ -71,29 +91,37 @@ async function capture(id: string) {
   return { image, bounds, width: match!.frame.width, height: match!.frame.height };
 }
 
-const native = test.skipIf(!endpoint || !findFixture);
+/** The capture once the match fill is inside `rect`. */
+async function painted(id: string, rect: ActiveRect) {
+  await expect
+    .poll(async () => {
+      const { bounds } = await capture(id);
+      return (
+        bounds !== null &&
+        bounds.left >= rect.left - 1.5 &&
+        bounds.right <= rect.left + rect.width + 1.5 &&
+        bounds.top >= rect.top - 1.5 &&
+        bounds.bottom <= rect.top + rect.height + 1.5
+      );
+    })
+    .toBe(true);
+  return capture(id);
+}
 
+const native = test.skipIf(!endpoint || !findFixture);
 native("reports the count and paints only the active match where it says", async () => {
   await expect.poll(async () => (await report("words")).count).toBe(3);
-  const rects: NonNullable<Report["activeRect"]>[] = [];
+  let rect: ActiveRect | undefined;
   for (let active = 0; active < 3; active++) {
     if (active > 0) await press("words-next");
-    await expect
-      .poll(async () => (await report("words")).activeRect)
-      .not.toEqual(rects.at(-1) ?? null);
-    const rect = (await report("words")).activeRect!;
-    rects.push(rect);
-    const { bounds } = await capture("words");
-    expect(bounds!.left).toBeGreaterThanOrEqual(rect.left - 1.5);
-    expect(bounds!.right).toBeLessThanOrEqual(rect.left + rect.width + 1.5);
-    expect(bounds!.top).toBeGreaterThanOrEqual(rect.top - 1.5);
-    expect(bounds!.bottom).toBeLessThanOrEqual(rect.top + rect.height + 1.5);
+    rect = await activeRect("words", rect);
+    await painted("words", rect);
     expect(rect.inScroller).toBe(false);
   }
 });
 
-native("moving the match leaves the message the size it was", async () => {
-  const before = await capture("words");
+native("clearing the search leaves the message the size it was", async () => {
+  const before = await painted("words", await activeRect("words"));
   await press("words-toggle");
   await expect.poll(async () => (await capture("words")).bounds).toBeNull();
   const cleared = await capture("words");
@@ -101,31 +129,30 @@ native("moving the match leaves the message the size it was", async () => {
 });
 
 native("paints over an inline code chip", async () => {
-  const rect = (await report("prose")).activeRect!;
-  const { bounds } = await capture("prose");
+  const rect = await activeRect("prose");
+  const { bounds } = await painted("prose", rect);
   expect(bounds!.right - bounds!.left).toBeGreaterThan(rect.width - 3);
 });
 
 native("stops at the end of a hard-broken line", async () => {
-  await expect.poll(async () => (await report("hard-break")).count).toBe(1);
-  const { bounds, width } = await capture("hard-break");
+  const { bounds, width } = await painted("hard-break", await activeRect("hard-break"));
   expect(bounds!.right).toBeLessThan(width / 2);
 });
 
 native("has no rectangle without an active index", async () => {
-  expect(await report("unset")).toMatchObject({ count: 2 });
+  await expect.poll(async () => (await report("unset")).count).toBe(2);
   expect((await report("unset")).activeRect).toBeUndefined();
   expect((await capture("unset")).bounds).toBeNull();
   await press("unset-next");
-  await expect.poll(async () => (await report("unset")).activeRect).toBeDefined();
+  await activeRect("unset");
   await press("unset-next");
   await press("unset-next");
   await expect.poll(async () => (await report("unset")).activeRect).toBeUndefined();
 });
 
 native.each(["comment-light", "comment-dark"])("keeps a muted comment readable: %s", async (id) => {
-  const rect = (await report(id)).activeRect!;
-  const { image, width } = await capture(id);
+  const rect = await activeRect(id);
+  const { image, width } = await painted(id, rect);
   const scale = image.width / width;
   const text = scanPixels(
     image,
@@ -140,16 +167,23 @@ native.each(["comment-light", "comment-dark"])("keeps a muted comment readable: 
 });
 
 native.each(["wide-code", "wide-table"])("scrolls sideways to the match: %s", async (id) => {
-  await expect.poll(async () => (await report(id)).activeRect?.inScroller).toBe(true);
-  await expect.poll(async () => (await capture(id)).bounds).not.toBeNull();
-  const { bounds, width } = await capture(id);
-  // The whole word is in view, not clipped at either edge.
-  expect(bounds!.left).toBeGreaterThan(1);
-  expect(bounds!.right).toBeLessThan(width - 1);
-  expect(bounds!.right - bounds!.left).toBeGreaterThan((await report(id)).activeRect!.width - 3);
+  const rect = await activeRect(id);
+  expect(rect.inScroller).toBe(true);
+  // `rect` ignores the sideways scroll, so the whole word showing is judged by its width.
+  await expect
+    .poll(async () => {
+      const { bounds, width } = await capture(id);
+      return (
+        bounds !== null &&
+        bounds.left > 1 &&
+        bounds.right < width - 1 &&
+        bounds.right - bounds.left > rect.width - 3
+      );
+    })
+    .toBe(true);
 });
 
 native("answers for a message scrolled out of sight", async () => {
   await expect.poll(async () => (await report("offscreen")).count).toBe(1);
-  expect((await report("offscreen")).activeRect).toMatchObject({ inScroller: false });
+  expect(await activeRect("offscreen")).toMatchObject({ inScroller: false });
 });

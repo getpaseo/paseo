@@ -45,7 +45,7 @@ export interface FindResultEvent {
          * The match is inside a sideways-scrolling code block or table, which the
          * view scrolls itself. `left` ignores that sideways scroll.
          */
-        inScroller?: boolean;
+        inScroller: boolean;
     };
 }
 export interface ImagePressEvent {

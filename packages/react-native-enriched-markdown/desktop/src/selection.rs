@@ -510,7 +510,9 @@ fn locate(
             },
         )
         .map(|(index, block, _)| (index, block))?;
-    let scrolled = block.text_scroll.map_or(0.0, scroll_x);
+    let scrolled = block
+        .scroller
+        .map_or(0.0, |scroller| scroll_x(scroller.item));
     let x = point.0 - block.origin.0 + scrolled;
     let y = point.1 - block.origin.1;
     let text = block.text();
@@ -582,6 +584,17 @@ enum Join {
     Tab,
 }
 
+/// What scrolls a block's text sideways.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TextScroller {
+    pub(crate) item: usize,
+    /// Where the scrolled content starts, in the document.
+    pub(crate) left: f32,
+    /// How much of the content shows.
+    pub(crate) viewport: f32,
+    pub(crate) content: f32,
+}
+
 /// A run of text a reader can select, with where it is and how it is shaped.
 pub(crate) struct TextBlock<'a> {
     pub(crate) source: BlockSource,
@@ -597,7 +610,7 @@ pub(crate) struct TextBlock<'a> {
     /// The scroller whose offset moves the hit box.
     box_scroll: Option<usize>,
     /// The scroller whose offset moves the text.
-    pub(crate) text_scroll: Option<usize>,
+    pub(crate) scroller: Option<TextScroller>,
     join: Join,
 }
 
@@ -619,7 +632,7 @@ pub(crate) fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
                 width: p.width.max(0.0),
                 height: p.height.max(0.0),
                 box_scroll: None,
-                text_scroll: None,
+                scroller: None,
                 join: Join::Newline,
             }),
             LaidOutItem::CodeBlock(cb) => {
@@ -638,7 +651,12 @@ pub(crate) fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
                     width: view.text_width,
                     height: view.text_height,
                     box_scroll: None,
-                    text_scroll: view.scrolls.then_some(item_idx),
+                    scroller: view.scrolls.then_some(TextScroller {
+                        item: item_idx,
+                        left: cb.x + view.x,
+                        viewport: view.width,
+                        content: view.text_width,
+                    }),
                     join: Join::Newline,
                 });
             }
@@ -663,7 +681,12 @@ pub(crate) fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
                         width,
                         height,
                         box_scroll: scrolls.then_some(item_idx),
-                        text_scroll: scrolls.then_some(item_idx),
+                        scroller: scrolls.then_some(TextScroller {
+                            item: item_idx,
+                            left: table.x,
+                            viewport: table.width,
+                            content: table.content_width.max(table.width),
+                        }),
                         join: if cell.starts_row {
                             Join::Newline
                         } else {

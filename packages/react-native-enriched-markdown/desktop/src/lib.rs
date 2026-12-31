@@ -220,7 +220,7 @@ impl MarkdownRenderer {
 
     /// Scrolls a table or code block sideways to the active match.
     fn reveal(&self, tag: i32, reveal: Reveal) {
-        let (scroller, generation) = self.interaction.acquire_scroll(tag, reveal.item);
+        let (scroller, generation) = self.interaction.acquire_scroll(tag, reveal.scroller.item);
         if !self.find.reveal_due(tag, generation) {
             return;
         }
