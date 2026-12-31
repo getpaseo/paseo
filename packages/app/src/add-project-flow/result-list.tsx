@@ -34,6 +34,7 @@ interface ResultListProps {
   notice: ResultListNotice | null;
   onSelect: (index: number) => void;
   disabled?: boolean;
+  selectOnFocus?: boolean;
   testID: string;
 }
 
@@ -64,6 +65,7 @@ function ResultRowView({
   index,
   active,
   disabled,
+  selectOnFocus,
   activeItemRef,
   onActiveLayout,
   onSelect,
@@ -72,6 +74,7 @@ function ResultRowView({
   index: number;
   active: boolean;
   disabled: boolean;
+  selectOnFocus: boolean;
   activeItemRef: RefObject<View | null>;
   onActiveLayout: () => void;
   onSelect: (index: number) => void;
@@ -91,7 +94,7 @@ function ResultRowView({
       disabled={disabled}
       onPress={handlePress}
       // Tabbing to a row picks it, so Enter commits the row that has focus.
-      onFocus={handlePress}
+      onFocus={selectOnFocus ? handlePress : undefined}
       style={style}
       highlightStyle={styles.rowActive}
       testID={row.testID}
@@ -125,6 +128,7 @@ export function ResultList({
   notice,
   onSelect,
   disabled = false,
+  selectOnFocus = true,
   testID,
 }: ResultListProps) {
   const scrollRef = useRef<NativeScrollView>(null);
@@ -165,6 +169,7 @@ export function ResultList({
                   index={index}
                   active={index === activeIndex}
                   disabled={disabled}
+                  selectOnFocus={selectOnFocus}
                   activeItemRef={activeItemRef}
                   onActiveLayout={onItemLayout}
                   onSelect={onSelect}

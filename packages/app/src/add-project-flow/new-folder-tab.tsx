@@ -59,6 +59,7 @@ export function NewFolderTab({
   autoFocus,
   onNameChange,
   onLocationChange,
+  onBrowseLocation,
 }: {
   view: NewFolderTabView;
   name: string;
@@ -69,6 +70,7 @@ export function NewFolderTab({
   autoFocus: boolean;
   onNameChange: (name: string) => void;
   onLocationChange: (location: string) => void;
+  onBrowseLocation?: () => void;
 }) {
   const editable = !disabled && !view.unavailable;
   return (
@@ -100,6 +102,7 @@ export function NewFolderTab({
         destination={view.destination}
         recommendedPaths={recommendedPaths}
         onChange={onLocationChange}
+        onBrowse={onBrowseLocation}
         disabled={!editable}
         testID="add-project-flow-location"
       />

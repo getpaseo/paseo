@@ -7273,6 +7273,7 @@ export class DaemonClientCore {
   async getDirectorySuggestions(
     options: {
       query: string;
+      browse?: true;
       limit?: number;
       cwd?: string;
       includeFiles?: boolean;
@@ -7286,6 +7287,7 @@ export class DaemonClientCore {
       message: {
         type: "directory_suggestions_request",
         query: options.query,
+        browse: options.browse,
         cwd: options.cwd,
         includeFiles: options.includeFiles,
         includeDirectories: options.includeDirectories,

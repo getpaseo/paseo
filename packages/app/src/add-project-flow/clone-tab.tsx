@@ -145,6 +145,7 @@ export function CloneTab({
   onQueryChange,
   onSelectRow,
   onLocationChange,
+  onBrowseLocation,
 }: {
   view: CloneTabView;
   query: string;
@@ -156,6 +157,7 @@ export function CloneTab({
   onQueryChange: (query: string) => void;
   onSelectRow: (index: number) => void;
   onLocationChange: (location: string) => void;
+  onBrowseLocation?: () => void;
 }) {
   const editable = !disabled && !view.unavailable;
   return (
@@ -188,6 +190,7 @@ export function CloneTab({
         destination={view.destination}
         recommendedPaths={recommendedPaths}
         onChange={onLocationChange}
+        onBrowse={onBrowseLocation}
         disabled={!editable}
         testID="add-project-flow-location"
       />

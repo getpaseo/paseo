@@ -5,6 +5,7 @@ import Folder from "lucide-react-native/icons/folder";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Plus from "lucide-react-native/icons/plus";
 import { AdaptiveModalSheet, type SheetKeyboard } from "@/components/adaptive-modal-sheet";
+import { isOpenableProjectPath } from "@/components/project-picker-options";
 import { HostPicker } from "@/components/hosts/host-picker";
 import { GitHubIcon } from "@/components/icons/github-icon";
 import { Button } from "@/components/ui/button";
@@ -48,6 +49,7 @@ import {
 } from "./model";
 import { NewFolderTab, useNewFolderTab } from "./new-folder-tab";
 import { defaultProjectLocation } from "./options";
+import { RemoteDirectoryBrowser } from "./remote-directory-browser";
 import type { AddProjectTabView } from "./tab-view";
 import { useAddProjectActions } from "./use-add-project-actions";
 import { useAddProjectHosts } from "./use-add-project-hosts";
@@ -112,6 +114,7 @@ interface AddProjectFlowProps {
  * Add project: one sheet with a tab per way to add one. The flow state lives in `./model`; this
  * component wires it to the host, the searches, and the keys.
  */
+// oxlint-disable-next-line complexity -- The sheet composes the tab, host, and browser entry points.
 export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   const isCompact = useIsCompactFormFactor();
   const isMac = getShortcutOs() === "mac";
@@ -139,6 +142,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
     projectPaths: recommendedPaths,
   });
   const actions = useAddProjectActions({ hostId: state.hostId, setState, onClose });
+  const { openFolder } = actions;
 
   // An offline host keeps its drafts, but nothing submits until it is back or the user picks
   // another host. Gated here, once, so the footer, Enter and the native Go key all agree.
@@ -158,6 +162,21 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
     "new-folder": newFolder,
   };
   const view = views[state.tab];
+  const [browseTarget, setBrowseTarget] = useState<{ hostId: string; tab: AddProjectTab } | null>(
+    null,
+  );
+  const browsing =
+    host?.online === true &&
+    browseTarget?.hostId === host.serverId &&
+    browseTarget.tab === state.tab;
+  const closeBrowser = useCallback(() => setBrowseTarget(null), []);
+  const openBrowser = useCallback(() => {
+    if (host?.online) setBrowseTarget({ hostId: host.serverId, tab: state.tab });
+  }, [host, state.tab]);
+  const canBrowseLocation = host?.online && !host.canBrowse;
+  useEffect(() => {
+    if (!browsing) setBrowseTarget(null);
+  }, [browsing]);
 
   const selectTab = useCallback(
     (tab: AddProjectTab) => setState((current) => selectAddProjectTab(current, tab)),
@@ -174,6 +193,20 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   const changeLocation = useCallback(
     (location: string) => setState((current) => setAddProjectLocation(current, location)),
     [],
+  );
+  const confirmBrowser = useCallback(
+    (directory: string) => {
+      closeBrowser();
+      if (state.tab === "existing") openFolder(directory);
+      else {
+        setState((current) =>
+          current.hostId === state.hostId && current.tab === state.tab
+            ? setAddProjectLocation(current, directory)
+            : current,
+        );
+      }
+    },
+    [closeBrowser, openFolder, state.hostId, state.tab],
   );
   const changeName = useCallback(
     (name: string) => setState((current) => setNewFolderName(current, name)),
@@ -226,7 +259,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   const selectableHosts = useMemo(() => selectableAddProjectHosts(state), [state]);
   const header = useMemo(
     () => ({
-      title: "Add project",
+      title: browsing ? "Browse folders" : "Add project",
       titleTestID: "add-project-flow-title",
       actions:
         selectableHosts.length > 1 && state.hostId ? (
@@ -238,7 +271,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
           />
         ) : undefined,
     }),
-    [selectHost, selectableHosts, state.hostId, submitting],
+    [browsing, selectHost, selectableHosts, state.hostId, submitting],
   );
 
   // On a pointer layout the failure sits left of the button; compact stacks it above a
@@ -273,12 +306,12 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
       <ExistingTab
         view={existing}
         query={state.existing.query}
-        canBrowse={host.canBrowse && !offline}
+        canBrowse={!offline && host.canAddProject}
         disabled={submitting}
         autoFocus={keyboardPresent}
         onQueryChange={changeQuery}
         onSelectRow={selectRow}
-        onBrowse={actions.browse}
+        onBrowse={host.canBrowse ? actions.browse : openBrowser}
       />
     );
   } else if (state.tab === "clone") {
@@ -293,6 +326,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
         onQueryChange={changeQuery}
         onSelectRow={selectRow}
         onLocationChange={changeLocation}
+        onBrowseLocation={canBrowseLocation ? openBrowser : undefined}
       />
     );
   } else {
@@ -306,6 +340,27 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
         autoFocus={keyboardPresent}
         onNameChange={changeName}
         onLocationChange={changeLocation}
+        onBrowseLocation={canBrowseLocation ? openBrowser : undefined}
+      />
+    );
+  }
+
+  if (browsing) {
+    const existingTab = state.tab === "existing";
+    const query = state.existing.query.trim();
+    let initialDirectory = "~";
+    if (state.tab === "clone") initialDirectory = clone.location;
+    else if (state.tab === "new-folder") initialDirectory = newFolder.location;
+    else if (isOpenableProjectPath(query)) initialDirectory = query;
+
+    body = (
+      <RemoteDirectoryBrowser
+        key={host.serverId}
+        hostId={host.serverId}
+        initialDirectory={initialDirectory}
+        confirmLabel={existingTab ? "Open project" : "Use this folder"}
+        onCancel={closeBrowser}
+        onConfirm={confirmBrowser}
       />
     );
   }
@@ -313,18 +368,18 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   return (
     <AdaptiveModalSheet
       visible
-      onClose={onClose}
+      onClose={browsing ? closeBrowser : onClose}
       header={header}
-      footer={footer}
+      footer={browsing ? undefined : footer}
       footerContainerStyle={isCompact ? styles.footerContainerCompact : undefined}
       snapPoints={SNAP_POINTS}
       desktopHeight={DESKTOP_HEIGHT}
       scrollable={false}
-      keyboard={keyboard}
+      keyboard={browsing ? undefined : keyboard}
       contentStyle={styles.content}
       testID="add-project-flow"
     >
-      {host ? (
+      {host && !browsing ? (
         <SegmentedControl
           options={tabOptions}
           value={state.tab}

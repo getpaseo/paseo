@@ -1,8 +1,10 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { View } from "react-native";
-import { withUnistyles } from "react-native-unistyles";
+import { View } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import FolderOpen from "lucide-react-native/icons/folder-open";
 import HardDrive from "lucide-react-native/icons/hard-drive";
 import { buildProjectPickerOptions } from "@/components/project-picker-options";
+import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { FieldTrigger } from "@/screens/new-workspace/form/field-trigger";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -22,6 +24,7 @@ interface LocationFieldProps {
   destination: string;
   recommendedPaths: string[];
   onChange: (location: string) => void;
+  onBrowse?: () => void;
   disabled: boolean;
   testID: string;
 }
@@ -33,6 +36,7 @@ export function LocationField({
   destination,
   recommendedPaths,
   onChange,
+  onBrowse,
   disabled,
   testID,
 }: LocationFieldProps) {
@@ -77,17 +81,32 @@ export function LocationField({
 
   return (
     <>
-      <FieldTrigger
-        ref={anchorRef}
-        variant="field"
-        label="Location"
-        accessibilityLabel="Project location"
-        icon={locationIcon}
-        value={shortenPath(destination)}
-        onPress={handleOpen}
-        disabled={disabled}
-        testID={testID}
-      />
+      <View style={styles.row}>
+        <View style={styles.field}>
+          <FieldTrigger
+            ref={anchorRef}
+            variant="field"
+            label="Location"
+            accessibilityLabel="Project location"
+            icon={locationIcon}
+            value={shortenPath(destination)}
+            onPress={handleOpen}
+            disabled={disabled}
+            testID={testID}
+          />
+        </View>
+        {onBrowse ? (
+          <Button
+            variant="secondary"
+            leftIcon={FolderOpen}
+            onPress={onBrowse}
+            disabled={disabled}
+            testID="add-project-flow-browse-location"
+          >
+            Browse
+          </Button>
+        ) : null}
+      </View>
       <Combobox
         options={options}
         value={location}
@@ -107,3 +126,8 @@ export function LocationField({
     </>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  row: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  field: { flex: 1, minWidth: 0 },
+}));
