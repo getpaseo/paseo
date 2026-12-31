@@ -734,7 +734,33 @@ fn replace_text_non_undoable_rebases_prefix_and_drops_overlapping_history(cx: &m
     h_multi.redo();
     assert_eq!(h_multi.text(), "Yab!X", "second redo must restore Y");
 
-    // 5. Silent replacement inside an existing pill expands to the whole pill boundary.
+    // 5. Pending redo stack rebasing: silently edit while redo entries are queued.
+    let mut h_redo = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: "ab".into(),
+            ..Default::default()
+        },
+    );
+    h_redo.focus();
+    h_redo.set_selection_utf16(0, 0);
+    h_redo.type_text("Y");
+    assert_eq!(h_redo.text(), "Yab");
+    h_redo.set_selection_utf16(2, 2);
+    h_redo.type_text("X");
+    assert_eq!(h_redo.text(), "YaXb");
+    h_redo.undo();
+    assert_eq!(h_redo.text(), "Yab");
+    h_redo.undo();
+    assert_eq!(h_redo.text(), "ab");
+    h_redo.replace_text("!ab", "[]", 3, 3, false);
+    assert_eq!(h_redo.text(), "!ab");
+    h_redo.redo();
+    assert_eq!(h_redo.text(), "!Yab", "first redo must insert Y after silent prefix");
+    h_redo.redo();
+    assert_eq!(h_redo.text(), "!YaXb", "second redo must insert X between a and b");
+
+    // 6. Silent replacement inside an existing pill expands to the whole pill boundary.
     let initial_pill = "@cat";
     let initial_pill_tokens = tokens_json_for(initial_pill, &[("cat", "skill", "@cat", "@cat")]);
     let mut h_pill = TestHarness::build(

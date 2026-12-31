@@ -71,4 +71,4 @@ gpui-pre-macros = { git = "https://github.com/getpaseo/gpui-fast", rev = "e55daa
 gpui-pre-sum-tree = { git = "https://github.com/getpaseo/gpui-fast", rev = "e55daac540b79c118f418c9c57892ed49bc5e649" }
 # End managed by autolink.
 # Minimal undo-API patch over v0.10.0 (with_undo_ignored + undo rebase + begin_undo_group/end_undo_group).
-gpui-base = { git = "https://github.com/getpaseo/gpui-kit", rev = "8fe8ca7eb830d0e6fcb95a2e64ef6606ee4e1604" }
+gpui-base = { git = "https://github.com/getpaseo/gpui-kit", rev = "9a5bd9f57a7a78efe0969646c64d0672c2bcdaf9" }
