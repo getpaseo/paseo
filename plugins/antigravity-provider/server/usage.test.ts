@@ -70,11 +70,12 @@ async function writeFakeAgyScript(cli: string, capture: string, options: FakeAgy
     if (argv.includes("--version")) {
       ${versionBody}
     }
-    if (argv[0] === "usage") {
+    const args = argv.filter((arg) => !/^--(?:gemini_dir|app_data_dir)=/.test(arg));
+    if (args[0] === "usage") {
       ${usageBody}
       return;
     }
-    if (argv[0] === "-p" && argv[1] === "/usage") {
+    if (args[0] === "-p" && args[1] === "/usage") {
       ${printUsageBody}
       return;
     }
@@ -320,6 +321,77 @@ it('falls back to -p /usage when an unversioned wrapper reports unexpected argum
     ["-p", "/usage", "--output-format", "json", "--print-timeout", "20s"],
   ]);
 });
+
+it("uses ANTIGRAVITY_HOME for both the version probe and agy usage", async () => {
+  const fake = await createFakeAgy({ usage: usagePayload(weeklyPayload(0.5)) });
+  const geminiDir = path.join(fake.directory, "work", ".gemini");
+  const env = { ...fake.launch.env, ANTIGRAVITY_HOME: path.join(geminiDir, "antigravity-cli") };
+  const [account] = await fake.source.discover({
+    kind: "session",
+    provider: "antigravity",
+    env,
+    launch: { ...fake.launch, env },
+  });
+  expect(await fake.source.fetch(account!.input)).toMatchObject({ status: "available" });
+  expect((await fake.readInvocations()).map(({ argv }) => argv)).toEqual([
+    [`--gemini_dir=${geminiDir}`, "--version"],
+    [`--gemini_dir=${geminiDir}`, "usage", "--output-format", "json"],
+  ]);
+});
+
+it("keeps a custom ANTIGRAVITY_HOME separate on older versions using -p /usage", async () => {
+  const fake = await createFakeAgy({
+    version: "1.5.21",
+    printUsage: usagePayload(weeklyPayload(0.5)),
+  });
+  const home = path.join(fake.directory, "work", "custom-home");
+  const launch = { ...fake.launch, env: { ...fake.launch.env, ANTIGRAVITY_HOME: home } };
+  const [personal] = await fake.source.discover({ kind: "global", launch: fake.launch });
+  const [work] = await fake.source.discover({ kind: "global", launch });
+  expect(work!.key).not.toBe(personal!.key);
+  expect(await fake.source.fetch(work!.input)).toMatchObject({ status: "available" });
+  const prefix = [`--gemini_dir=${path.dirname(home)}`, "--app_data_dir=custom-home"];
+  expect((await fake.readInvocations()).map(({ argv }) => argv)).toEqual([
+    [...prefix, "--version"],
+    [...prefix, "-p", "/usage", "--output-format", "json", "--print-timeout", "20s"],
+  ]);
+});
+
+it.each([
+  { args: ["--gemini_dir=work", "acp"], prefix: ["--gemini_dir=work"] },
+  { args: ["--app_data_dir=preset", "acp"], prefix: ["--app_data_dir=preset"] },
+  {
+    args: ["acp", "--gemini-dir", "work", "--app-data-dir=profile-a", "--disable-telemetry"],
+    prefix: ["--gemini_dir=work", "--app_data_dir=profile-a"],
+  },
+])(
+  "uses explicit directories in $args for the account key and quota command",
+  async ({ args, prefix }) => {
+    const fake = await createFakeAgy({ usage: usagePayload(weeklyPayload(0.5)) });
+    const env = { ...fake.launch.env, ANTIGRAVITY_HOME: path.join(fake.directory, "ignored") };
+    const [fromEnv] = await fake.source.discover({
+      kind: "global",
+      launch: { ...fake.launch, env },
+    });
+    const [fromPrefix] = await fake.source.discover({
+      kind: "global",
+      launch: { ...fake.launch, args: [fake.cli, ...prefix, "acp"] },
+    });
+    const [account] = await fake.source.discover({
+      kind: "session",
+      provider: "antigravity",
+      env,
+      launch: { ...fake.launch, args: [fake.cli, ...args], env },
+    });
+    expect(account!.key).not.toBe(fromEnv!.key);
+    expect(account!.key).toBe(fromPrefix!.key);
+    expect(await fake.source.fetch(account!.input)).toMatchObject({ status: "available" });
+    expect((await fake.readInvocations()).map(({ argv }) => argv)).toEqual([
+      [...prefix, "--version"],
+      [...prefix, "usage", "--output-format", "json"],
+    ]);
+  },
+);
 
 it("preserves an explicit AGY_CLI_DISABLE_AUTO_UPDATE override from launch env", async () => {
   const fake = await createFakeAgy({

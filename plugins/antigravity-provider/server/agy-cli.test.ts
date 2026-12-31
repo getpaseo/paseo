@@ -122,6 +122,7 @@ it("classifies direct agy launches and rejects wrappers or pre-acp flags", () =>
   expect(agyPrefixArgs(["acp"])).toEqual([]);
   expect(agyPrefixArgs(["acp", "--verbose"])).toEqual([]);
   expect(agyPrefixArgs(["--profile", "work", "acp"])).toEqual(["--profile", "work"]);
+  expect(agyPrefixArgs(["--app_data_dir", "acp", "acp"])).toEqual(["--app_data_dir", "acp"]);
   expect(agyPrefixArgs(["--debug"])).toEqual(["--debug"]);
 
   expect(isDirectAgyLaunch({ command: "agy", args: ["acp"] })).toBe(true);
