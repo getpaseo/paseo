@@ -21,26 +21,18 @@ use gpui_base::input::{
 };
 
 use crate::core::{
-    DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, DEFAULT_PAD_X, DEFAULT_PAD_Y, KeyInput, PendingPaste,
-    PreCompositionSnapshot, ReservedKey, byte_to_utf16, canonical_event_key,
-    compute_intrinsic_height, compute_row_bounds, default_paste_temp_dir, detect_single_token_splice,
-    is_ime_cancel_deletion, is_paste_key, local_file_from_path, resolve_tokens_json,
-    should_capture_key, utf16_selection_to_bytes, write_temp_clipboard_image,
+    DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, DEFAULT_PAD_X, DEFAULT_PAD_Y, KeyInput,
+    PastedLocalFile, PendingPaste, PreCompositionSnapshot, ReservedKey, byte_to_utf16,
+    canonical_event_key, compute_intrinsic_height, compute_row_bounds, default_paste_temp_dir,
+    detect_single_token_splice, is_ime_cancel_deletion, is_paste_key, local_file_from_path,
+    minimal_text_diff, resolve_tokens_json, should_capture_key, utf16_selection_to_bytes,
+    write_temp_clipboard_image,
 };
 use crate::init::ensure_initialized;
 use crate::pills::{
     PillTheme, build_input_content, hsla_from_css, render_inline_token_context,
     resolved_tokens_from_spans,
 };
-
-/// Pasted file metadata emitted in `onPaste`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PasteFileEvent {
-    pub uri: String,
-    pub file_name: String,
-    pub file_size: f64,
-    pub mime_type: String,
-}
 
 /// Outbound events emitted by `PromptEditorSurface` to the host component (or test harness).
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +57,7 @@ pub enum EditorOutput {
     Paste {
         paste_seq: i32,
         text: String,
-        files: Vec<PasteFileEvent>,
+        files: Vec<PastedLocalFile>,
     },
     PasteError {
         message: String,
@@ -201,7 +193,6 @@ pub struct PromptEditorSurface {
     last_emitted_text: String,
     last_emitted_selection: (i32, i32),
     last_wrap_rows: usize,
-    last_intrinsic_height: f32,
     pending_focus_intent: bool,
     _subs: Vec<Subscription>,
 }
@@ -302,14 +293,6 @@ impl PromptEditorSurface {
             byte_to_utf16(&initial_text, initial_sel.start) as i32,
             byte_to_utf16(&initial_text, initial_sel.end) as i32,
         );
-        let initial_height = compute_intrinsic_height(
-            wrap_rows,
-            lh,
-            DEFAULT_PAD_Y,
-            config.min_height,
-            config.max_height,
-            config.fullscreen,
-        );
         let auto_focus = config.auto_focus;
 
         let mut surface = Self {
@@ -331,7 +314,6 @@ impl PromptEditorSurface {
             last_emitted_text: initial_text,
             last_emitted_selection: initial_sel_utf16,
             last_wrap_rows: wrap_rows,
-            last_intrinsic_height: initial_height,
             pending_focus_intent: auto_focus,
             _subs: vec![input_sub, observe_sub, intercept_sub],
         };
@@ -517,11 +499,22 @@ impl PromptEditorSurface {
         self.suppress_events = true;
         self.textarea.update(cx, |state, cx| {
             if !undoable {
+                let was_readonly = !self.config.editable;
+                if was_readonly {
+                    state.set_readonly(false, cx);
+                }
                 state.with_undo_ignored(|s| {
-                    s.replace_all(text.to_string(), window, cx);
+                    if let Some((diff_range, inserted)) = minimal_text_diff(&old_text, text) {
+                        let range_utf16 = byte_to_utf16(&old_text, diff_range.start)
+                            ..byte_to_utf16(&old_text, diff_range.end);
+                        s.replace_text_in_range(Some(range_utf16), inserted, window, cx);
+                    }
                     s.set_selected_range(target_sel.clone(), cx);
                     let _ = s.set_tokens(target_content, cx);
                 });
+                if was_readonly {
+                    state.set_readonly(true, cx);
+                }
             } else {
                 state.begin_undo_group();
                 if let Some(splice) =
@@ -657,8 +650,11 @@ impl PromptEditorSurface {
         let Some(pending) = self.pending_paste.as_ref() else {
             return;
         };
-        let current = self.textarea.read(cx).value().to_string();
-        if !pending.matches(paste_seq, self.doc_revision, &current) {
+        let (current_text, current_sel) = {
+            let state = self.textarea.read(cx);
+            (state.value().to_string(), state.selected_range())
+        };
+        if !pending.matches(paste_seq, self.doc_revision, &current_text, &current_sel) {
             if pending.seq <= paste_seq {
                 self.pending_paste = None;
             }
@@ -688,7 +684,7 @@ impl PromptEditorSurface {
         };
 
         let mut text = String::new();
-        let mut files: Vec<PasteFileEvent> = Vec::new();
+        let mut files: Vec<PastedLocalFile> = Vec::new();
         let mut saw_external_paths = false;
         let mut saw_image_entry = false;
 
@@ -702,32 +698,28 @@ impl PromptEditorSurface {
                 }
                 ClipboardEntry::ExternalPaths(paths) => {
                     saw_external_paths = true;
-                    for path in paths.paths() {
-                        let local = local_file_from_path(path);
-                        files.push(PasteFileEvent {
-                            uri: local.uri,
-                            file_name: local.file_name,
-                            file_size: local.file_size,
-                            mime_type: local.mime_type,
-                        });
+                    if self.config.has_on_paste {
+                        for path in paths.paths() {
+                            files.push(local_file_from_path(path));
+                        }
                     }
                 }
                 ClipboardEntry::Image(img) => {
                     saw_image_entry = true;
-                    let (ext, mime) = image_format_ext_and_mime(img.format());
-                    match write_temp_clipboard_image(&self.paste_temp_dir, img.bytes(), ext, mime) {
-                        Ok((_path, local)) => {
-                            files.push(PasteFileEvent {
-                                uri: local.uri,
-                                file_name: local.file_name,
-                                file_size: local.file_size,
-                                mime_type: local.mime_type,
-                            });
-                        }
-                        Err(err) => {
-                            (self.emit)(EditorOutput::PasteError {
-                                message: format!("Failed to save pasted image: {err}"),
-                            });
+                    if self.config.has_on_paste {
+                        let (ext, mime) = image_format_ext_and_mime(img.format());
+                        match write_temp_clipboard_image(
+                            &self.paste_temp_dir,
+                            img.bytes(),
+                            ext,
+                            mime,
+                        ) {
+                            Ok((_path, local)) => files.push(local),
+                            Err(err) => {
+                                (self.emit)(EditorOutput::PasteError {
+                                    message: format!("Failed to save pasted image: {err}"),
+                                });
+                            }
                         }
                     }
                 }
@@ -753,14 +745,18 @@ impl PromptEditorSurface {
         }
     }
 
-    fn emit_paste(&mut self, text: String, files: Vec<PasteFileEvent>, cx: &mut Context<Self>) {
+    fn emit_paste(&mut self, text: String, files: Vec<PastedLocalFile>, cx: &mut Context<Self>) {
         self.paste_seq += 1;
         let seq = self.paste_seq;
-        let doc_text = self.textarea.read(cx).value().to_string();
+        let (doc_text, doc_selection) = {
+            let state = self.textarea.read(cx);
+            (state.value().to_string(), state.selected_range())
+        };
         self.pending_paste = Some(PendingPaste {
             seq,
             doc_revision: self.doc_revision,
             doc_text,
+            doc_selection,
         });
         (self.emit)(EditorOutput::Paste {
             paste_seq: seq,
@@ -972,16 +968,6 @@ impl PromptEditorSurface {
 
     fn sync_wrap_rows(&mut self, cx: &App) {
         let rows = self.textarea.read(cx).display_map().wrap_row_count().max(1);
-        let lh = self.config.effective_line_height();
-        let next_h = compute_intrinsic_height(
-            rows,
-            lh,
-            DEFAULT_PAD_Y,
-            self.config.min_height,
-            self.config.max_height,
-            self.config.fullscreen,
-        );
-        self.last_intrinsic_height = next_h;
         if rows != self.last_wrap_rows {
             self.last_wrap_rows = rows;
             if self.config.report_rendered_lines {

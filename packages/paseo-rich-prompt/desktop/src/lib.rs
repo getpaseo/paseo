@@ -5,6 +5,8 @@ pub mod core;
 mod editor;
 pub mod file_icons;
 mod init;
+#[path = "../../../app/gpui/input_init.rs"]
+mod input_init;
 pub mod pills;
 mod view;
 

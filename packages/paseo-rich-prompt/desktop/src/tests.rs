@@ -6,9 +6,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
-    AppContext as _, ClipboardEntry, ClipboardItem, Entity, EntityInputHandler as _,
-    ExternalPaths, Image, ImageFormat, IntoElement, ParentElement as _, Render, Styled as _,
-    TestAppContext, VisualTestContext, Window, div, px,
+    AppContext as _, ClipboardEntry, ClipboardItem, ClipboardString, Entity,
+    EntityInputHandler as _, ExternalPaths, Image, ImageFormat, IntoElement, ParentElement as _,
+    Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px,
 };
 use gpui_base::actions::SelectLeft;
 use gpui_base::input::{Backspace, Copy, Cut, Delete, MoveLeft, MoveRight, Redo, Undo};
@@ -303,6 +303,33 @@ fn resolve_tokens_drops_mismatched_and_overlapping_spans() {
 }
 
 #[test]
+fn token_id_prefix_cannot_override_declared_pill_kind() {
+    let source = "@\"README.md\"";
+    let json = serde_json::json!([
+        { "id": "skill:readme", "kind": "file", "label": "README.md", "text": source, "startUtf16": 0, "endUtf16": source.len() }
+    ])
+    .to_string();
+    let resolved = resolve_tokens_json(source, &json);
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].kind, PillKind::File);
+    assert_eq!(resolved[0].encoded_id, "file:skill:readme");
+    assert_eq!(PillKind::from_token_id(&resolved[0].encoded_id), PillKind::File);
+}
+
+#[test]
+fn single_token_splice_rejects_removed_or_modified_surviving_tokens() {
+    let old = "@a @b";
+    let old_tokens = resolve_tokens_json(old, &tokens_json_for(old, &[("a", "skill", "@a", "@a")]));
+    let new = "@a @bee ";
+    let new_tokens =
+        resolve_tokens_json(new, &tokens_json_for(new, &[("bee", "skill", "@bee", "@bee")]));
+    assert!(
+        detect_single_token_splice(old, &old_tokens, new, &new_tokens).is_none(),
+        "must not take single-token splice when caller dropped surviving @a token"
+    );
+}
+
+#[test]
 fn single_token_splice_detects_autocomplete_with_trailing_space() {
     let old = "Hello @app";
     let new = "Hello @\"src/app.ts\" ";
@@ -445,11 +472,13 @@ fn pending_paste_guard_and_temp_image_helper() {
         seq: 3,
         doc_revision: 7,
         doc_text: "hello".into(),
+        doc_selection: 5..5,
     };
-    assert!(pending.matches(3, 7, "hello"));
-    assert!(!pending.matches(2, 7, "hello"));
-    assert!(!pending.matches(3, 8, "hello"));
-    assert!(!pending.matches(3, 7, "hello!"));
+    assert!(pending.matches(3, 7, "hello", &(5..5)));
+    assert!(!pending.matches(2, 7, "hello", &(5..5)));
+    assert!(!pending.matches(3, 8, "hello", &(5..5)));
+    assert!(!pending.matches(3, 7, "hello!", &(5..5)));
+    assert!(!pending.matches(3, 7, "hello", &(0..5)));
 
     let dir = unique_temp_dir("paste-helper");
     let png = [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -612,25 +641,25 @@ fn atomic_pill_caret_stepping_delete_copy_cut_and_undo(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn replace_text_non_undoable_preserves_prior_undo_history(cx: &mut TestAppContext) {
+fn replace_text_non_undoable_rebases_prefix_and_drops_overlapping_history(cx: &mut TestAppContext) {
+    // 1. Prefix insertion before retained edit: Undo/Redo must keep exact coordinates!
     let mut h = TestHarness::build(
         cx,
         EditorConfig {
-            initial_text: "Hello".into(),
+            initial_text: "ab".into(),
             ..Default::default()
         },
     );
     h.focus();
-    h.set_selection_utf16(5, 5);
-    h.type_text(" world");
-    assert_eq!(h.text(), "Hello world");
+    h.set_selection_utf16(2, 2);
+    h.type_text("X");
+    assert_eq!(h.text(), "abX");
 
     h.clear_events();
-    let next = "Hello world [draft]";
-    let len = next.encode_utf16().count() as i32;
-    h.replace_text(next, "[]", len, len, false);
-    assert_eq!(h.text(), next);
-    // Silent: zero change/selection events emitted.
+    let prefixed = "!abX";
+    let len = prefixed.encode_utf16().count() as i32;
+    h.replace_text(prefixed, "[]", len, len, false);
+    assert_eq!(h.text(), prefixed);
     let emitted = h.take_events();
     assert!(
         !emitted.iter().any(|e| matches!(
@@ -640,13 +669,67 @@ fn replace_text_non_undoable_preserves_prior_undo_history(cx: &mut TestAppContex
         "replaceText must be silent, got {emitted:?}"
     );
 
-    // Prior undo history is preserved thanks to `gpui-base` `with_undo_ignored` patch!
     h.undo();
-    assert_ne!(
-        h.text(),
-        next,
-        "undo after undoable=false replaceText must replay prior history entry"
+    assert_eq!(h.text(), "!ab", "undo must remove X without touching b");
+    h.redo();
+    assert_eq!(h.text(), "!abX", "redo must restore X at its rebased offset");
+
+    // 2. Suffix insertion after retained edit leaves offsets intact.
+    let mut h_suffix = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: "Hello".into(),
+            ..Default::default()
+        },
     );
+    h_suffix.focus();
+    h_suffix.set_selection_utf16(5, 5);
+    h_suffix.type_text(" world");
+    let suffixed = "Hello world [draft]";
+    let slen = suffixed.encode_utf16().count() as i32;
+    h_suffix.replace_text(suffixed, "[]", slen, slen, false);
+    h_suffix.undo();
+    assert_eq!(h_suffix.text(), "Hello [draft]");
+    h_suffix.redo();
+    assert_eq!(h_suffix.text(), suffixed);
+
+    // 3. Overlapping silent replacement invalidates the overlapped undo entry instead of corrupting text.
+    let mut h_overlap = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: "ab".into(),
+            ..Default::default()
+        },
+    );
+    h_overlap.focus();
+    h_overlap.set_selection_utf16(2, 2);
+    h_overlap.type_text("X");
+    h_overlap.replace_text("abY", "[]", 3, 3, false);
+    h_overlap.undo();
+    assert_eq!(h_overlap.text(), "abY");
+}
+
+#[gpui::test]
+fn replace_text_drops_removed_surviving_pills(cx: &mut TestAppContext) {
+    let initial = "@a @b";
+    let initial_tokens = tokens_json_for(initial, &[("a", "skill", "@a", "@a")]);
+    let mut h = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: initial.into(),
+            initial_tokens_json: initial_tokens,
+            ..Default::default()
+        },
+    );
+    h.focus();
+    let next = "@a @bee ";
+    let next_tokens = tokens_json_for(next, &[("bee", "skill", "@bee", "@bee")]);
+    let end = next.encode_utf16().count() as i32;
+    h.replace_text(next, &next_tokens, end, end, true);
+
+    assert_eq!(h.text(), next);
+    assert_eq!(h.token_count(), 1);
+    assert_eq!(h.token_labels(), vec!["@bee"]);
 }
 
 #[gpui::test]
@@ -956,6 +1039,11 @@ fn declarative_key_capture_has_zero_caret_jump_and_passes_shift_enter(cx: &mut T
 
 #[gpui::test]
 fn paste_interception_handles_text_images_external_paths_and_stale_guard(cx: &mut TestAppContext) {
+    let paste_chord = if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    };
     let mut h = TestHarness::build(
         cx,
         EditorConfig {
@@ -967,15 +1055,17 @@ fn paste_interception_handles_text_images_external_paths_and_stale_guard(cx: &mu
     h.focus();
     h.set_selection_utf16(5, 5);
 
-    // 1. Plain text paste delegated to JS + applied with matching seq.
-    h.visual
-        .write_to_clipboard(ClipboardItem::new_string(" pasted".into()));
-    h.clear_events();
-    let surface = h.surface.clone();
-    h.visual.update(|window, cx| {
-        surface.update(cx, |s, cx| s.handle_intercepted_paste(window, cx));
+    // 1. Platform paste chord with BOTH image and text emits ONE event and does not insert yet.
+    let img_bytes = vec![0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01];
+    h.visual.write_to_clipboard(ClipboardItem {
+        entries: vec![
+            ClipboardEntry::String(ClipboardString::new(" pasted".into())),
+            ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, img_bytes.clone())),
+        ],
     });
-    h.visual.run_until_parked();
+    h.clear_events();
+    h.simulate_key(paste_chord);
+    assert_eq!(h.text(), "Hello", "paste chord must not insert before applyPaste");
     let seq = match h.take_events().into_iter().next() {
         Some(EditorOutput::Paste {
             paste_seq,
@@ -983,10 +1073,14 @@ fn paste_interception_handles_text_images_external_paths_and_stale_guard(cx: &mu
             files,
         }) => {
             assert_eq!(text, " pasted");
-            assert!(files.is_empty());
+            assert_eq!(files.len(), 1);
+            assert!(files[0].uri.starts_with("file://"));
+            assert!(files[0].file_name.ends_with(".png"));
+            assert_eq!(files[0].file_size, img_bytes.len() as f64);
+            assert_eq!(files[0].mime_type, "image/png");
             paste_seq
         }
-        other => panic!("expected Paste event, got {other:?}"),
+        other => panic!("expected combined Paste event, got {other:?}"),
     };
     // Stale sequence is ignored.
     h.apply_paste(seq - 1, " WRONG");
@@ -995,64 +1089,59 @@ fn paste_interception_handles_text_images_external_paths_and_stale_guard(cx: &mu
     h.apply_paste(seq, " pasted");
     assert_eq!(h.text(), "Hello pasted");
 
-    // 2. Clipboard image writes temp file with uri/fileName/fileSize/type.
-    let img_bytes = vec![0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01];
+    // 2. Delayed paste reply is dropped if selection moved after paste was emitted.
+    h.set_selection_utf16(12, 12);
     h.visual
-        .write_to_clipboard(ClipboardItem {
-            entries: vec![ClipboardEntry::Image(Image::from_bytes(
-                ImageFormat::Png,
-                img_bytes.clone(),
-            ))],
-        });
+        .write_to_clipboard(ClipboardItem::new_string("!".into()));
     h.clear_events();
-    h.visual.update(|window, cx| {
-        surface.update(cx, |s, cx| s.handle_intercepted_paste(window, cx));
-    });
-    h.visual.run_until_parked();
-    match h.take_events().into_iter().next() {
-        Some(EditorOutput::Paste { files, .. }) => {
-            assert_eq!(files.len(), 1);
-            assert!(files[0].uri.starts_with("file://"));
-            assert!(files[0].file_name.ends_with(".png"));
-            assert_eq!(files[0].file_size, img_bytes.len() as f64);
-            assert_eq!(files[0].mime_type, "image/png");
-        }
-        other => panic!("expected image Paste event, got {other:?}"),
-    }
+    h.simulate_key(paste_chord);
+    let moved_seq = match h.take_events().into_iter().next() {
+        Some(EditorOutput::Paste { paste_seq, .. }) => paste_seq,
+        other => panic!("expected Paste event, got {other:?}"),
+    };
+    h.set_selection_utf16(0, 5);
+    h.apply_paste(moved_seq, "REPLACED");
+    assert_eq!(h.text(), "Hello pasted", "delayed paste must not overwrite moved selection");
 
-    // 3. External file path emits file metadata and suppresses spurious filename insertion
-    //    even when `has_on_paste` is false.
+    // 3. Plain-text mode (`has_on_paste: false`) never writes discarded clipboard images to disk,
+    //    suppresses spurious filename insertion for external paths, and inserts plain text directly.
     let sample_path = h.temp_dir.join("sample.png");
     std::fs::create_dir_all(&h.temp_dir).unwrap();
     std::fs::write(&sample_path, &img_bytes).unwrap();
-    let cfg_direct = EditorConfig {
-        initial_text: "Keep".into(),
-        has_on_paste: false,
-        ..Default::default()
-    };
-    let mut h_direct = TestHarness::build(cx, cfg_direct);
+    let mut h_direct = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: "Keep".into(),
+            has_on_paste: false,
+            ..Default::default()
+        },
+    );
     h_direct.focus();
+    h_direct.visual.write_to_clipboard(ClipboardItem {
+        entries: vec![ClipboardEntry::Image(Image::from_bytes(
+            ImageFormat::Png,
+            img_bytes.clone(),
+        ))],
+    });
+    h_direct.simulate_key(paste_chord);
+    assert!(
+        !h_direct.temp_dir.exists(),
+        "has_on_paste=false must not write discarded clipboard images to disk"
+    );
+
     h_direct.visual.write_to_clipboard(ClipboardItem {
         entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
             vec![sample_path].into(),
         ))],
     });
-    let direct_surface = h_direct.surface.clone();
-    h_direct.visual.update(|window, cx| {
-        direct_surface.update(cx, |s, cx| s.handle_intercepted_paste(window, cx));
-    });
-    h_direct.visual.run_until_parked();
+    h_direct.simulate_key(paste_chord);
     assert_eq!(h_direct.text(), "Keep");
 
-    // 4. Plain text paste with `has_on_paste = false` inserts directly.
     h_direct
         .visual
         .write_to_clipboard(ClipboardItem::new_string("!".into()));
     h_direct.set_selection_utf16(4, 4);
-    h_direct.visual.update(|window, cx| {
-        direct_surface.update(cx, |s, cx| s.handle_intercepted_paste(window, cx));
-    });
-    h_direct.visual.run_until_parked();
+    h_direct.simulate_key(paste_chord);
     assert_eq!(h_direct.text(), "Keep!");
 }
 
@@ -1081,17 +1170,49 @@ fn auto_grow_trailing_inset_fullscreen_rendered_lines_and_readonly(cx: &mut Test
         EditorOutput::RenderedLinesChange { lines: 8 }
     )));
 
+    // Trailing inset reduces available line width and causes extra wrapping at fixed width.
+    let long_line = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
+    let no_inset = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: long_line.into(),
+            min_height: 32.0,
+            max_height: 300.0,
+            trailing_inset: 0.0,
+            line_height: 20.0,
+            ..Default::default()
+        },
+    );
+    let with_inset = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: long_line.into(),
+            min_height: 32.0,
+            max_height: 300.0,
+            trailing_inset: 220.0,
+            line_height: 20.0,
+            ..Default::default()
+        },
+    );
+    assert!(
+        with_inset.wrap_rows() > no_inset.wrap_rows(),
+        "trailing_inset must wrap earlier ({} vs {})",
+        with_inset.wrap_rows(),
+        no_inset.wrap_rows()
+    );
+
     // Fullscreen ignores max_height clamping.
-    let mut fs_cfg = EditorConfig {
-        initial_text: "L1\nL2\nL3\nL4\nL5\nL6\nL7\nL8".into(),
-        min_height: 32.0,
-        max_height: 132.0,
-        fullscreen: true,
-        line_height: 20.0,
-        ..Default::default()
-    };
-    fs_cfg.trailing_inset = 72.0;
-    let h_fs = TestHarness::build(cx, fs_cfg);
+    let h_fs = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: "L1\nL2\nL3\nL4\nL5\nL6\nL7\nL8".into(),
+            min_height: 32.0,
+            max_height: 132.0,
+            fullscreen: true,
+            line_height: 20.0,
+            ..Default::default()
+        },
+    );
     assert!(h_fs.intrinsic_height() > 132.0);
 
     // Non-editable editor stays focusable and copyable while rejecting edits.
@@ -1116,9 +1237,10 @@ fn auto_grow_trailing_inset_fullscreen_rendered_lines_and_readonly(cx: &mut Test
     ro.type_text("NOPE");
     assert_eq!(ro.text(), "Readonly copy me");
 
-    // Reset clears undo history while preserving focus intent.
+    // Reset clears undo history while preserving focus.
     h.reset("Fresh", "[]");
     assert_eq!(h.text(), "Fresh");
+    assert!(h.is_focused(), "reset must preserve focus");
     h.undo();
     assert_eq!(h.text(), "Fresh");
 }

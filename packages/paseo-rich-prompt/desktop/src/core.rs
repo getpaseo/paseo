@@ -57,15 +57,10 @@ impl PillKind {
         }
     }
 
+    /// Encodes the declared `kind` prefix unconditionally so caller IDs stay opaque
+    /// and can never override the pill's kind.
     pub fn encode_id(self, raw_id: &str) -> String {
-        if raw_id.starts_with("file:")
-            || raw_id.starts_with("command:")
-            || raw_id.starts_with("skill:")
-        {
-            raw_id.to_string()
-        } else {
-            format!("{}:{raw_id}", self.prefix())
-        }
+        format!("{}:{raw_id}", self.prefix())
     }
 }
 
@@ -173,8 +168,24 @@ pub struct SingleTokenSplice {
     pub trailing_text: String,
 }
 
+/// Returns the minimal char-boundary byte range in `old_text` and replacement slice in
+/// `new_text` needed to transform `old_text` into `new_text`, or `None` when equal.
+pub fn minimal_text_diff<'a>(old_text: &str, new_text: &'a str) -> Option<(Range<usize>, &'a str)> {
+    if old_text == new_text {
+        return None;
+    }
+    let prefix = common_char_prefix_len(old_text, new_text);
+    let old_rem = &old_text[prefix..];
+    let new_rem = &new_text[prefix..];
+    let suffix = common_char_suffix_len(old_rem, new_rem);
+    let old_end = old_text.len() - suffix;
+    let new_end = new_text.len() - suffix;
+    Some((prefix..old_end, &new_text[prefix..new_end]))
+}
+
 /// Detects whether transitioning from `(old_text, old_tokens)` to `(new_text, new_tokens)`
-/// replaces a single range with exactly one new token and an optional plain suffix.
+/// replaces a single range with exactly one new token and an optional plain suffix while
+/// leaving every surviving token's span and metadata identical to `new_tokens`.
 ///
 /// Using native `replace_range_with_token` (+ `insert` for the trailing suffix) inside an undo
 /// group lets `gpui-base` record the token delta directly so both Undo and Redo restore the pill
@@ -197,12 +208,9 @@ pub fn detect_single_token_splice(
     let old_end = old_text.len() - common_suffix;
     let new_end = new_text.len() - common_suffix;
 
-    // Expand `old_range` only to match unchanged outer tokens when the diff touches inside them.
     let mut old_start = common_prefix;
     let mut new_start = common_prefix;
 
-    // Find tokens in `new_tokens` touched by the changed slice [new_start..new_end]
-    // (or touching the insertion boundary when new_start == new_end).
     let changed_tokens: Vec<&ResolvedToken> = new_tokens
         .iter()
         .filter(|tok| {
@@ -215,8 +223,8 @@ pub fn detect_single_token_splice(
     }
     let candidate = changed_tokens[0];
 
-    // The candidate token may start slightly before `common_prefix` (e.g. `@app` -> `@"src/app.ts"`
-    // shares the `@` prefix!). Pull both starts back together when the prefix matches identically.
+    // The candidate token may start before `common_prefix` (e.g. `@app` -> `@"src/app.ts"`
+    // shares the `@` prefix). Pull both starts back together when the prefix matches identically.
     if candidate.range.start < new_start {
         let delta = new_start - candidate.range.start;
         if delta > old_start {
@@ -225,16 +233,34 @@ pub fn detect_single_token_splice(
         old_start -= delta;
         new_start -= delta;
     }
-    if candidate.range.start != new_start {
-        return None;
-    }
-    if candidate.range.end > new_end {
+    if candidate.range.start != new_start || candidate.range.end > new_end {
         return None;
     }
 
     let trailing_text = new_text[candidate.range.end..new_end].to_string();
-    // Bail if `old_range` cuts only partway through an existing token and wouldn't cleanly replace it.
-    let _ = old_tokens;
+    let delta = (new_end - new_start) as isize - (old_end - old_start) as isize;
+    let mut expected: Vec<ResolvedToken> = Vec::with_capacity(old_tokens.len() + 1);
+    for old_tok in old_tokens {
+        if old_tok.range.end <= old_start {
+            expected.push(old_tok.clone());
+        } else if old_tok.range.start >= old_end {
+            let shifted_start = (old_tok.range.start as isize + delta) as usize;
+            let shifted_end = (old_tok.range.end as isize + delta) as usize;
+            expected.push(ResolvedToken {
+                range: shifted_start..shifted_end,
+                encoded_id: old_tok.encoded_id.clone(),
+                kind: old_tok.kind,
+                label: old_tok.label.clone(),
+                text: old_tok.text.clone(),
+            });
+        }
+    }
+    expected.push(candidate.clone());
+    expected.sort_by_key(|token| (token.range.start, token.range.end));
+    if expected != new_tokens {
+        return None;
+    }
+
     Some(SingleTokenSplice {
         old_range: old_start..old_end,
         token: candidate.clone(),
@@ -413,22 +439,33 @@ pub struct PendingPaste {
     pub seq: i32,
     pub doc_revision: u64,
     pub doc_text: String,
+    pub doc_selection: Range<usize>,
 }
 
 impl PendingPaste {
-    pub fn matches(&self, paste_seq: i32, current_revision: u64, current_text: &str) -> bool {
+    pub fn matches(
+        &self,
+        paste_seq: i32,
+        current_revision: u64,
+        current_text: &str,
+        current_selection: &Range<usize>,
+    ) -> bool {
         self.seq == paste_seq
             && self.doc_revision == current_revision
             && self.doc_text == current_text
+            && &self.doc_selection == current_selection
     }
 }
 
 /// Metadata matching `PromptLocalFile` (`uri`, `fileName`, `fileSize`, `type`).
-#[derive(Clone, Debug, PartialEq)]
+/// Serialized directly across the JS <-> native bridge so the field list has one owner.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PastedLocalFile {
     pub uri: String,
     pub file_name: String,
     pub file_size: f64,
+    #[serde(rename = "type")]
     pub mime_type: String,
 }
 

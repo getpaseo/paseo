@@ -222,20 +222,8 @@ impl PaseoPromptEditorViewSpec for PromptEditorView {
                 text,
                 files,
             } => {
-                let files_json = serde_json::Value::Array(
-                    files
-                        .into_iter()
-                        .map(|f| {
-                            serde_json::json!({
-                                "uri": f.uri,
-                                "fileName": f.file_name,
-                                "fileSize": f.file_size,
-                                "type": f.mime_type,
-                            })
-                        })
-                        .collect(),
-                )
-                .to_string();
+                let files_json =
+                    serde_json::to_string(&files).unwrap_or_else(|_| "[]".to_string());
                 events.paste(OnPaste {
                     paste_seq,
                     text,
