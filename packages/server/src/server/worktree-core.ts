@@ -17,6 +17,7 @@ import type { ForgeService } from "../services/forge-service.js";
 import {
   createWorktree,
   fetchFirstAvailableRef,
+  getWorktreeCheckoutTimeoutMs,
   prepareWorktreeBranchOff,
   type PreparedWorktreeBranchOff,
   resolveDefaultWorktreePath,
@@ -26,6 +27,7 @@ import {
   slugify,
   validateBranchSlug,
   type CreatedWorktree,
+  type WorktreeProjectConfigReader,
 } from "../utils/worktree.js";
 import {
   resolveWorktreeCreationIntent,
@@ -68,6 +70,7 @@ export interface CreateWorktreeCoreDeps {
   >;
   github: ForgeService;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot" | "resolveForge">;
+  projectConfigStore: WorktreeProjectConfigReader;
 }
 
 export interface CreateWorktreeCoreResult {
@@ -182,6 +185,10 @@ async function createWorktreeAtRepositoryRoot(
       preparedBranchOff,
       paseoHome: input.paseoHome,
       worktreesRoot: input.worktreesRoot,
+      checkoutTimeoutMs: await getWorktreeCheckoutTimeoutMs({
+        repoRoot: sourceCheckout,
+        projectConfigStore: deps.projectConfigStore,
+      }),
     }));
   if (untrustedSource) {
     await setPaseoWorktreeUntrustedSource(createdWorktree.worktreePath, untrustedSource);

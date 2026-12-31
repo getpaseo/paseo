@@ -16,10 +16,12 @@ import { runGitCommand } from "../../../utils/run-git-command.js";
 import { setPaseoWorktreeUntrustedSource } from "../../../utils/worktree-metadata.js";
 import {
   createWorktree,
+  getWorktreeCheckoutTimeoutMs,
   isPaseoOwnedWorktreeCwd,
   mapWorkspaceCwdToWorktree,
   rollbackCreatedPaseoWorktree,
   runPluginWorktreeManagerCheckout,
+  type WorktreeProjectConfigReader,
   type WorktreeSource,
 } from "../../../utils/worktree.js";
 import type { PluginWorktreeManagerRuntime } from "../../plugins/runtime.js";
@@ -85,6 +87,7 @@ export function createWorkspaceRecoveryService(deps: {
     PluginWorktreeManagerRuntime,
     "hasWorktreeManager" | "restoreWorktree" | "removeWorktree"
   >;
+  projectConfigStore: WorktreeProjectConfigReader;
   getWorkspace: (workspaceId: string) => Promise<PersistedWorkspaceRecord | null>;
   getProject: (projectId: string) => Promise<PersistedProjectRecord | null>;
   isDirectory: (path: string) => Promise<boolean>;
@@ -390,6 +393,10 @@ export function createWorkspaceRecoveryService(deps: {
       paseoHome: deps.paseoHome,
       worktreesRoot: deps.worktreesRoot,
       ...(hasRecordedWorktreePath ? { worktreePath: previousWorktreePath } : {}),
+      checkoutTimeoutMs: await getWorktreeCheckoutTimeoutMs({
+        repoRoot: sourceRepoRoot,
+        projectConfigStore: deps.projectConfigStore,
+      }),
     });
     return { worktreePath: result.worktreePath, pluginId: null };
   }

@@ -89,6 +89,20 @@ paseo workspace create \
 
 当 Paseo 无法从源检出推断代码托管平台时，添加 `--forge <name>`。
 
+### 大型仓库 {#large-repositories}
+
+Git 检出新 worktree 的文件默认有 2 分钟时限。如果创建工作区失败并提示 `Git command timed out after 120000ms: git worktree add`，请在源检出根目录的 `paseo.json` 中通过 `checkoutTimeoutMs` 按毫秒设置更长的时限：
+
+```json
+{
+  "worktree": {
+    "checkoutTimeoutMs": 900000
+  }
+}
+```
+
+Paseo 在 worktree 创建之前读取该时限，因此未提交的 `paseo.json` 同样有效。恢复已归档的工作区时，使用仓库主检出中的时限。`checkoutTimeoutMs` 接受 `1` 到 `2147483647` 之间的整数；其他值会回退到默认时限。该时限不包括拉取、setup，也不适用于由插件创建的 worktree。
+
 ## 在已有 worktree 中工作 {#work-in-an-existing-worktree}
 
 要在磁盘上已有的 Git worktree 中继续工作，将 **隔离** 设为 **已有 worktree** 并选择目标目录。列表会显示该仓库的所有 Git worktree，包括使用 `git worktree add` 创建的目录。工作区会沿用该 worktree 当前检出的分支，Paseo 不会新建分支，也不会运行 setup。

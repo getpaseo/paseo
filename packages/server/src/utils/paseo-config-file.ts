@@ -206,7 +206,7 @@ function snapshotsEffectivelyEqual(options: { previous: Snapshot; next: Snapshot
 const READ_BUDGET_MS = 5_000;
 // Above the roots a busy daemon lists: a listing that visits more roots than this evicts the next one it needs.
 const MAX_SNAPSHOTS = 1_024;
-const MAX_WATCH_RELOAD_RETRIES = 2;
+const MAX_READ_RETRIES = 2;
 const UNAVAILABLE = Symbol("project config unavailable");
 
 /**
@@ -449,26 +449,19 @@ export class ProjectConfigStore {
 
   private async reloadWatchedRoot(options: { root: string; entry: WatchedRoot }): Promise<void> {
     const { root, entry } = options;
-    for (let attempt = 0; attempt <= MAX_WATCH_RELOAD_RETRIES; attempt += 1) {
-      if (entry.released || this.disposed || this.watches.get(root) !== entry) {
-        return;
+    if (entry.released || this.disposed || this.watches.get(root) !== entry) {
+      return;
+    }
+    try {
+      const checked = await this.check({ root, kind: "reload" });
+      if (checked === UNAVAILABLE) {
+        this.demoteWatchAfterFailedReload({ root, entry, notifyExisting: false });
+      } else {
+        this.updateWatchReadiness({ root, snapshot: checked });
       }
-      try {
-        const checked = await this.check({ root, kind: "reload" });
-        if (checked === UNAVAILABLE) {
-          this.demoteWatchAfterFailedReload({ root, entry, notifyExisting: false });
-        } else {
-          this.updateWatchReadiness({ root, snapshot: checked });
-        }
-        return;
-      } catch (error) {
-        if (error instanceof RetryableConfigReadError && attempt < MAX_WATCH_RELOAD_RETRIES) {
-          continue;
-        }
-        this.logger?.warn({ err: error, cwd: root }, "Failed to reload watched paseo.json");
-        this.demoteWatchAfterFailedReload({ root, entry, notifyExisting: true });
-        return;
-      }
+    } catch (error) {
+      this.logger?.warn({ err: error, cwd: root }, "Failed to reload watched paseo.json");
+      this.demoteWatchAfterFailedReload({ root, entry, notifyExisting: true });
     }
   }
 
@@ -604,13 +597,29 @@ export class ProjectConfigStore {
     let budget: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        this.serialized({ root, kind, operation: () => this.load(root) }),
+        this.serialized({ root, kind, operation: () => this.loadSettled(root) }),
         new Promise<typeof UNAVAILABLE>((settle) => {
           budget = setTimeout(settle, READ_BUDGET_MS, UNAVAILABLE);
         }),
       ]);
     } finally {
       clearTimeout(budget);
+    }
+  }
+
+  /**
+   * Reads again when the file changed between the stat and the open. An edit can land there, and on
+   * Windows a file scanner can update a new file's ctime the first time anything opens it.
+   */
+  private async loadSettled(root: string): Promise<Snapshot> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.load(root);
+      } catch (error) {
+        if (!(error instanceof RetryableConfigReadError) || attempt >= MAX_READ_RETRIES) {
+          throw error;
+        }
+      }
     }
   }
 

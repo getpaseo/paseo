@@ -240,6 +240,10 @@ export class WorktreeSetupError extends Error {
 
 export type WorktreeTeardownCommandResult = WorktreeSetupCommandResult;
 
+// paseo.json can change this with worktree.checkoutTimeoutMs. `git worktree add` writes every
+// tracked file, so a large repository or a slow disk can need longer.
+const DEFAULT_WORKTREE_CHECKOUT_TIMEOUT_MS = 120_000;
+
 // paseo.json can change this with worktree.teardownTimeoutMs. Archive waits for teardown before it
 // answers, and the app stops waiting for an archive answer after 60 seconds
 // (DEFAULT_SESSION_RPC_TIMEOUT_MS in the client). A teardown that runs to this limit, or to a longer
@@ -339,6 +343,7 @@ export interface CreateWorktreeOptions {
   paseoHome?: string;
   worktreesRoot?: string;
   worktreePath?: string;
+  checkoutTimeoutMs?: number;
 }
 
 export class BranchAlreadyCheckedOutError extends Error {
@@ -411,6 +416,18 @@ export async function getWorktreeTeardownCommands(
   options: WorktreeProjectConfigOptions,
 ): Promise<string[]> {
   return (await readPaseoConfigOrThrow(options))?.worktree?.teardown ?? [];
+}
+
+/**
+ * An unreadable paseo.json keeps the default, so it can't stop a worktree from being created or
+ * restored. Setup reports the parse error.
+ */
+export async function getWorktreeCheckoutTimeoutMs(
+  options: WorktreeProjectConfigOptions,
+): Promise<number> {
+  const result = await options.projectConfigStore.read(options.repoRoot);
+  const configured = result.ok ? result.config?.worktree?.checkoutTimeoutMs : undefined;
+  return configured ?? DEFAULT_WORKTREE_CHECKOUT_TIMEOUT_MS;
 }
 
 export async function getWorktreeTeardownTimeoutMs(
@@ -2229,6 +2246,7 @@ async function createWorktreeAtRepositoryRoot({
   paseoHome,
   worktreesRoot,
   worktreePath: explicitWorktreePath,
+  checkoutTimeoutMs = DEFAULT_WORKTREE_CHECKOUT_TIMEOUT_MS,
 }: CreateWorktreeOptions): Promise<
   Omit<CreatedWorktree, "branchName"> & { branchName: string | null }
 > {
@@ -2258,7 +2276,7 @@ async function createWorktreeAtRepositoryRoot({
     // Primitive owner for `git worktree add`; callers route through createWorktreeCore.
     await runGitCommand(["worktree", "add", worktreePath, ...sourcePlan.addArguments], {
       cwd,
-      timeout: 120_000,
+      timeout: checkoutTimeoutMs,
     });
     worktreePath = await normalizePathForOwnership(worktreePath);
 

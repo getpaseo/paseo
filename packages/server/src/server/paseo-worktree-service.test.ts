@@ -15,6 +15,8 @@ import type {
 } from "./workspace-registry.js";
 import { createWorkspaceProvisioningService } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import { createTestLogger } from "../test-utils/test-logger.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
+import { slowDownCheckout } from "../test-utils/slow-checkout.js";
 import {
   attemptFirstAgentBranchAutoName,
   createPaseoWorktree,
@@ -33,6 +35,28 @@ afterEach(() => {
   for (const target of cleanupPaths.splice(0)) {
     rmSync(target, { recursive: true, force: true });
   }
+});
+
+test("limits the checkout to worktree.checkoutTimeoutMs from the source checkout's paseo.json", async () => {
+  const { repoDir, tempDir } = createGitRepo();
+  cleanupPaths.push(tempDir);
+  const paseoHome = path.join(tempDir, ".paseo");
+  const configPath = path.join(repoDir, "paseo.json");
+  slowDownCheckout(repoDir, 3);
+
+  writeFileSync(configPath, JSON.stringify({ worktree: { checkoutTimeoutMs: 1000 } }));
+  await expect(
+    createPaseoWorktree({ cwd: repoDir, worktreeSlug: "too-slow", paseoHome }, createDeps()),
+  ).rejects.toThrow("Git command timed out after 1000ms: git worktree add");
+
+  writeFileSync(configPath, JSON.stringify({ worktree: { checkoutTimeoutMs: 60_000 } }));
+  const result = await createPaseoWorktree(
+    { cwd: repoDir, worktreeSlug: "in-time", paseoHome },
+    createDeps(),
+  );
+  expect(readFileSync(path.join(result.worktree.worktreePath, "README.md"), "utf8").trim()).toBe(
+    "hello",
+  );
 });
 
 test("creates a worktree and registers it in the source workspace project without git snapshot lookup", async () => {
@@ -1274,6 +1298,7 @@ function createDeps(options?: {
     workspaces,
     workspaceGitService,
     workspaceProvisioning,
+    projectConfigStore: createTestProjectConfigStore(),
   };
 }
 

@@ -100,6 +100,7 @@ function createCoreDeps(options?: {
 }) {
   return {
     github: options?.github ?? createGitHubServiceStub(),
+    projectConfigStore: createTestProjectConfigStore(),
     workspaceGitService: {
       resolveRepoRoot: options?.resolveRepoRoot ?? (async (cwd: string) => cwd),
       resolveForge: async () =>

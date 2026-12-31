@@ -23,6 +23,7 @@ import {
   writePaseoWorktreeMetadata,
 } from "../../../utils/worktree-metadata.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
+import { slowDownCheckout } from "../../../test-utils/slow-checkout.js";
 import { createWorktree, deletePaseoWorktree } from "../../../utils/worktree.js";
 import {
   FileBackedProjectRegistry,
@@ -89,6 +90,7 @@ function createHarness(input?: {
   const directories = new Set(input?.directories ?? ["/repo"]);
   const unarchived: string[] = [];
   const service = createWorkspaceRecoveryService({
+    projectConfigStore: createTestProjectConfigStore(),
     paseoHome: input?.paseoHome ?? "/paseo-home",
     worktreesRoot: input?.worktreesRoot ?? "/worktrees",
     getWorkspace: async (workspaceId) =>
@@ -184,6 +186,7 @@ describe("workspace recovery", () => {
     });
     const unarchived: string[] = [];
     const service = createWorkspaceRecoveryService({
+      projectConfigStore: createTestProjectConfigStore(),
       paseoHome,
       worktreesRoot,
       getWorkspace: async (workspaceId) =>
@@ -233,6 +236,7 @@ describe("workspace recovery", () => {
     });
     const unarchived: string[] = [];
     const service = createWorkspaceRecoveryService({
+      projectConfigStore: createTestProjectConfigStore(),
       paseoHome,
       worktreesRoot,
       getWorkspace: async (workspaceId) =>
@@ -403,6 +407,7 @@ describe("recreating an archived projectless managed workspace", () => {
     });
     const directoryAtUnarchive: boolean[] = [];
     const recovery = createWorkspaceRecoveryService({
+      projectConfigStore: createTestProjectConfigStore(),
       paseoHome,
       getWorkspace: (id) => workspaceRegistry.get(id),
       getProject: (id) => projectRegistry.get(id),
@@ -542,6 +547,7 @@ async function createBaseRecoveryFixture(
   });
   await registry.upsert(workspace);
   const service = createWorkspaceRecoveryService({
+    projectConfigStore: createTestProjectConfigStore(),
     paseoHome,
     getWorkspace: (id) => registry.get(id),
     getProject: async () => project,
@@ -579,6 +585,20 @@ test("preserves ordinary checkout behavior when no separate base was recorded", 
   expect(
     await getCheckoutStatus(fixture.workspace.cwd, { paseoHome: fixture.paseoHome }),
   ).toMatchObject({ currentBranch: "feature", baseRef: "feature" });
+});
+
+test("limits a restored checkout to worktree.checkoutTimeoutMs from the source repository", async () => {
+  const fixture = await createBaseRecoveryFixture("main");
+  await fixture.archiveAndRemove();
+  slowDownCheckout(fixture.repoDir, 3);
+  writeFileSync(
+    join(fixture.repoDir, "paseo.json"),
+    JSON.stringify({ worktree: { checkoutTimeoutMs: 1000 } }),
+  );
+
+  await expect(fixture.service.restore(fixture.workspace.workspaceId)).rejects.toThrow(
+    "Git command timed out after 1000ms: git worktree add",
+  );
 });
 
 test("records the full HEAD ref of an archived checkout", async () => {
@@ -902,6 +922,7 @@ test("restores a user-created worktree at its recorded path outside Paseo's root
   execFileSync("git", ["worktree", "remove", worktreeRoot], { cwd: repoDir, stdio: "pipe" });
   const unarchived: string[] = [];
   const service = createWorkspaceRecoveryService({
+    projectConfigStore: createTestProjectConfigStore(),
     paseoHome: join(tempDir, "paseo-home"),
     getWorkspace: async () => workspace,
     getProject: async () => createProject({ rootPath: repoDir }),
@@ -1013,6 +1034,7 @@ describe("recovery approval ownership for shared archived history", () => {
     }
 
     const recovery = createWorkspaceRecoveryService({
+      projectConfigStore: createTestProjectConfigStore(),
       paseoHome,
       getWorkspace: (id) => workspaceRegistry.get(id),
       getProject: (id) => projectRegistry.get(id),
@@ -1089,6 +1111,7 @@ describe("recovery approval ownership for shared archived history", () => {
     });
     const unarchiveWorkspace = vi.fn(async () => {});
     const service = createWorkspaceRecoveryService({
+      projectConfigStore: createTestProjectConfigStore(),
       paseoHome: "/tmp/paseo-home",
       getWorkspace: async () => workspace,
       getProject: async () => null,

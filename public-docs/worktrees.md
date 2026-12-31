@@ -91,6 +91,20 @@ paseo workspace create \
 
 Add `--forge <name>` when Paseo cannot infer the git forge from the source checkout.
 
+### Large repositories
+
+Git gets two minutes to check out the files of a new worktree. If creating a workspace fails with `Git command timed out after 120000ms: git worktree add`, set a longer `checkoutTimeoutMs` in milliseconds in the `paseo.json` at the root of the source checkout:
+
+```json
+{
+  "worktree": {
+    "checkoutTimeoutMs": 900000
+  }
+}
+```
+
+Paseo reads the limit before the worktree exists, so an uncommitted `paseo.json` works too. Restoring an archived workspace uses the limit from the repository's main checkout. `checkoutTimeoutMs` accepts whole numbers from `1` to `2147483647`. Other values fall back to the default. The limit does not cover fetching, setup, or worktrees created by a plugin.
+
 ## Work in an existing worktree
 
 To work in a git worktree that already exists on disk, set **Isolation** to **Existing worktree** and pick it. The list includes every git worktree of the repository, including worktrees created with `git worktree add`. The workspace uses the branch already checked out in that worktree, and Paseo does not create a branch or run setup.

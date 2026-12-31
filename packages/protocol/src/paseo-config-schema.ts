@@ -46,8 +46,9 @@ export const PaseoWorktreeConfigRawSchema = z
   .object({
     setup: PaseoLifecycleCommandRawSchema.optional(),
     teardown: PaseoLifecycleCommandRawSchema.optional(),
-    // Checked by WorktreeConfigSchema, where an invalid value falls back to the default, so it
-    // never stops paseo.json from being edited or sent to the app.
+    // Time limits are checked by WorktreeConfigSchema, where an invalid value falls back to the
+    // default, so it never stops paseo.json from being edited or sent to the app.
+    checkoutTimeoutMs: z.unknown().optional(),
     teardownTimeoutMs: z.unknown().optional(),
     terminals: z.unknown().optional(),
     servicePorts: PaseoServicePortAllocationSchema.optional(),
@@ -84,17 +85,20 @@ export const PaseoConfigRawSchema = z
 // Node timers can't wait longer than this; a longer delay fires at once.
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
+// Its own catch, so an invalid limit doesn't drop the commands with the rest of the worktree.
+const WorktreeTimeoutMsSchema = z
+  .number()
+  .int()
+  .positive()
+  .max(MAX_TIMER_DELAY_MS)
+  .optional()
+  .catch(undefined);
+
 export const WorktreeConfigSchema = PaseoWorktreeConfigRawSchema.extend({
   setup: z.unknown().optional().transform(normalizeLifecycleCommands),
   teardown: z.unknown().optional().transform(normalizeLifecycleCommands),
-  // Its own catch, so an invalid limit doesn't drop the commands with the rest of the worktree.
-  teardownTimeoutMs: z
-    .number()
-    .int()
-    .positive()
-    .max(MAX_TIMER_DELAY_MS)
-    .optional()
-    .catch(undefined),
+  checkoutTimeoutMs: WorktreeTimeoutMsSchema,
+  teardownTimeoutMs: WorktreeTimeoutMsSchema,
 })
   .passthrough()
   .catch({ setup: [], teardown: [] });

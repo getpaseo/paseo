@@ -25,6 +25,7 @@ import { FileObserver } from "../server/file-explorer/observer.js";
 import {
   PaseoConfigSchema,
   PaseoConfigRawSchema,
+  getWorktreeCheckoutTimeoutMs,
   getWorktreeSetupCommands,
   getWorktreeTeardownCommands,
   getWorktreeTeardownTimeoutMs,
@@ -346,6 +347,72 @@ describe("paseo config file substrate", () => {
         },
       },
     });
+  });
+
+  it("reads again when paseo.json is touched between the stat and the open", async () => {
+    const configPath = join(tempDir, "paseo.json");
+    writeFileSync(configPath, JSON.stringify({ worktree: { setup: "npm ci" } }));
+    // A read issues lstat, then open. Touch the file as the open is issued.
+    let requests = 0;
+    const hook = createHook({
+      init(_id, type) {
+        if (!type.startsWith("FSREQ")) return;
+        requests += 1;
+        if (requests === 2) utimesSync(configPath, 1_800_000_000, 1_800_000_000);
+      },
+    }).enable();
+    try {
+      expect(await store.read(tempDir)).toEqual({
+        ok: true,
+        config: { worktree: { setup: ["npm ci"], teardown: [] } },
+      });
+    } finally {
+      hook.disable();
+    }
+  });
+
+  it("reads the checkout time limit and defaults to two minutes", async () => {
+    expect(
+      await getWorktreeCheckoutTimeoutMs({ repoRoot: tempDir, projectConfigStore: store }),
+    ).toBe(120_000);
+
+    for (const checkoutTimeoutMs of [1, 900_000, 2_147_483_647]) {
+      writeConfigFile(
+        join(tempDir, "paseo.json"),
+        JSON.stringify({ worktree: { checkoutTimeoutMs } }),
+      );
+      expect(
+        await getWorktreeCheckoutTimeoutMs({ repoRoot: tempDir, projectConfigStore: store }),
+      ).toBe(checkoutTimeoutMs);
+    }
+  });
+
+  it.each([0, -1000, 1500.5, 2_147_483_648, "90000", null, true, { ms: 90_000 }])(
+    "falls back to the default checkout time limit for %j and keeps the commands",
+    async (checkoutTimeoutMs) => {
+      const config = { worktree: { setup: "npm ci", checkoutTimeoutMs } };
+      writeFileSync(join(tempDir, "paseo.json"), JSON.stringify(config));
+
+      expect(
+        await getWorktreeCheckoutTimeoutMs({ repoRoot: tempDir, projectConfigStore: store }),
+      ).toBe(120_000);
+      expect(
+        await getWorktreeSetupCommands({ repoRoot: tempDir, projectConfigStore: store }),
+      ).toEqual(["npm ci"]);
+      expect(await store.readForEdit(tempDir)).toEqual({
+        ok: true,
+        config,
+        revision: await statPaseoConfigPath(tempDir),
+      });
+    },
+  );
+
+  it("keeps the default checkout time limit when paseo.json can't be parsed", async () => {
+    writeFileSync(join(tempDir, "paseo.json"), "{ not json");
+
+    expect(
+      await getWorktreeCheckoutTimeoutMs({ repoRoot: tempDir, projectConfigStore: store }),
+    ).toBe(120_000);
   });
 
   it("reads the teardown time limit and defaults to one minute", async () => {

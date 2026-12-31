@@ -1607,6 +1607,7 @@ async function assemblePaseoDaemon({
             github,
             workspaceGitService,
             workspaceProvisioning,
+            projectConfigStore,
           });
         },
         warmWorkspaceGitData: async (workspace) => {
