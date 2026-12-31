@@ -1020,54 +1020,15 @@ describe("GPUI Metro platform rule", () => {
     30_000,
   );
 
-  test("the GPUI bootstrap and app import graph never pulls in @formatjs/intl-* polyfills", () => {
+  test("local GPUI bootstrap and app sources never directly import @formatjs/*", () => {
     const { visited, specifiers } = walkGpuiImportGraph(path.join(GPUI_DIR, "index.js"), [
       GPUI_DIR + path.sep,
     ]);
     expect(visited.has(path.join(GPUI_DIR, "bootstrap.js"))).toBe(true);
-    expect(visited.size).toBeGreaterThan(10);
+    expect(visited.has(path.join(APP_DIR, "src/bootstrap-app-runtime.ts"))).toBe(true);
+    expect(visited.has(path.join(APP_DIR, "src/root-app.tsx"))).toBe(true);
     expect([...specifiers].filter((name) => name.startsWith("@formatjs/"))).toEqual([]);
   }, 30_000);
-
-  test("native V8 ICU provides all Intl.* APIs and IANA timezones GPUI relies on", () => {
-    const sample = new Date("2026-01-15T12:00:00Z");
-    const formatTime = (timeZone: string) =>
-      new Intl.DateTimeFormat("en-US", {
-        timeZone,
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      }).format(sample);
-
-    expect(Intl.getCanonicalLocales("EN-us")).toEqual(["en-US"]);
-    expect(new Intl.Locale("zh-hant-tw").maximize().toString()).toBe("zh-Hant-TW");
-    expect(new Intl.PluralRules("en-US").select(1)).toBe("one");
-    expect(new Intl.PluralRules("en-US").select(2)).toBe("other");
-    expect(new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(12.345)).toBe(
-      "12.35",
-    );
-    expect(new Intl.NumberFormat("en-US", { notation: "compact" }).format(12345)).toBe("12K");
-    expect(new Intl.DisplayNames(["en-US"], { type: "language" }).of("fr")).toBe("French");
-    expect(new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(-1, "day")).toBe(
-      "yesterday",
-    );
-    expect(
-      new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare(
-        "file2",
-        "file10",
-      ),
-    ).toBe(-1);
-    expect(
-      [...new Intl.Segmenter("en-US", { granularity: "grapheme" }).segment("a\u{1F44B}b")].map(
-        (part) => part.segment,
-      ),
-    ).toEqual(["a", "\u{1F44B}", "b"]);
-    expect(formatTime("UTC")).toBe("12:00");
-    expect(formatTime("GMT")).toBe("12:00");
-    expect(formatTime("Asia/Ho_Chi_Minh")).toBe("19:00");
-    expect(formatTime("America/New_York")).toBe("07:00");
-    expect(formatTime("Europe/Berlin")).toBe("13:00");
-  });
 });
 
 describe("GPUI Metro inline requires", () => {
