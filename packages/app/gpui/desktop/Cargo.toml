@@ -39,12 +39,12 @@ runtime-shaders = ["react-native-gpui/runtime-shaders"]
 
 [dev-dependencies]
 rn_gpui_enriched_markdown = { package = "rn-gpui-enriched-markdown", path = "../../../react-native-enriched-markdown/desktop" }
-gpui_platform = { git = "https://github.com/getpaseo/gpui-fast", rev = "e55daac540b79c118f418c9c57892ed49bc5e649", features = [
+gpui_platform = { git = "https://github.com/getpaseo/gpui-fast", rev = "e5249452f8d4ef104b80004a124780500b0df346", features = [
   "test-support",
 ] }
 
 [dependencies]
-gpui = { git = "https://github.com/getpaseo/gpui-fast", rev = "e55daac540b79c118f418c9c57892ed49bc5e649" }
+gpui = { git = "https://github.com/getpaseo/gpui-fast", rev = "e5249452f8d4ef104b80004a124780500b0df346" }
 flate2 = "1.1.10"
 serde_json = "1"
 sha2 = "0.10"
@@ -65,11 +65,11 @@ react-native-gpui = { path = "../node_modules/@react-native-gpui/core/ReactGpui/
 rn-gpui-sys = { path = "../node_modules/@react-native-gpui/core/ReactGpui/rn-gpui-sys" }
 rn-gpui-module = { path = "../node_modules/@react-native-gpui/core/ReactGpui/rn-gpui-module" }
 rn-gpui-module-build = { path = "../node_modules/@react-native-gpui/core/ReactGpui/rn-gpui-module-build" }
-gpui = { git = "https://github.com/getpaseo/gpui-fast", rev = "e55daac540b79c118f418c9c57892ed49bc5e649" }
-gpui_platform = { git = "https://github.com/getpaseo/gpui-fast", rev = "e55daac540b79c118f418c9c57892ed49bc5e649" }
-gpui-pre = { git = "https://github.com/getpaseo/gpui-fast", rev = "e55daac540b79c118f418c9c57892ed49bc5e649" }
-gpui-pre-macros = { git = "https://github.com/getpaseo/gpui-fast", rev = "e55daac540b79c118f418c9c57892ed49bc5e649" }
-gpui-pre-sum-tree = { git = "https://github.com/getpaseo/gpui-fast", rev = "e55daac540b79c118f418c9c57892ed49bc5e649" }
+gpui = { git = "https://github.com/getpaseo/gpui-fast", rev = "e5249452f8d4ef104b80004a124780500b0df346" }
+gpui_platform = { git = "https://github.com/getpaseo/gpui-fast", rev = "e5249452f8d4ef104b80004a124780500b0df346" }
+gpui-pre = { git = "https://github.com/getpaseo/gpui-fast", rev = "e5249452f8d4ef104b80004a124780500b0df346" }
+gpui-pre-macros = { git = "https://github.com/getpaseo/gpui-fast", rev = "e5249452f8d4ef104b80004a124780500b0df346" }
+gpui-pre-sum-tree = { git = "https://github.com/getpaseo/gpui-fast", rev = "e5249452f8d4ef104b80004a124780500b0df346" }
 # End managed by autolink.
 # Minimal undo-API patch over v0.10.0 (with_undo_ignored + undo rebase + begin_undo_group/end_undo_group).
 gpui-base = { git = "https://github.com/getpaseo/gpui-kit", rev = "9a5bd9f57a7a78efe0969646c64d0672c2bcdaf9" }
