@@ -26,7 +26,7 @@ test("built output starts every listed built-in from its prebuilt bundles", asyn
   const runtime = new PluginRuntime(pino({ level: "silent" }), version, {
     settingsDirectory,
     dataDirectory,
-    compileBuiltinSource: (directory) => assert.fail(`${directory} was compiled at startup`),
+    compileDirectory: (directory) => assert.fail(`${directory} was compiled at startup`),
   });
   runtime.bindPaseoSessionHost({
     describeHost: () => ({ id: "builtin-dist-test", label: "builtin-dist-test" }),
