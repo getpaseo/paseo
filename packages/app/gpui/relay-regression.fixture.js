@@ -43,23 +43,11 @@ async function pingOverRelay(store, serverId) {
   return client;
 }
 
-async function roundTripCompressedPayload(store, serverId) {
+async function roundTripCompressedPayload(store, serverId, label, requestId, timeoutMs) {
   const client = await waitFor(() => store.getClient(serverId), "a connected relay client");
-  const requestId = `deflate-${'{"agent":"demo","text":"repeated relay payload"},'.repeat(5200)}`;
-  const pong = await client.ping({ requestId, timeoutMs: 15_000 });
+  const pong = await client.ping({ requestId, timeoutMs });
   if (pong.requestId !== requestId) {
-    throw new Error(`compressed ping requestId mismatch: got ${pong.requestId.length} chars`);
-  }
-}
-
-async function roundTripLargeCompressedPayload(store, serverId) {
-  const client = await waitFor(() => store.getClient(serverId), "a connected relay client");
-  // ~5.7 MiB raw (matching the real active-directory snapshot size); compresses via deflate-raw
-  // and crosses FrameTransport chunking + ProtectedChannel + direct ArrayBuffer delivery.
-  const requestId = `large-${'{"agent":"demo","text":"large relay payload verification"},'.repeat(100_000)}`;
-  const pong = await client.ping({ requestId, timeoutMs: 30_000 });
-  if (pong.requestId !== requestId) {
-    throw new Error(`large compressed ping mismatch: got ${pong.requestId.length} chars`);
+    throw new Error(`${label} ping requestId mismatch: got ${pong.requestId.length} chars`);
   }
 }
 
@@ -69,25 +57,11 @@ async function verifyNetworkDidChangeRecovery() {
     calls += 1;
   });
   try {
+    // Native smoke check: confirm DeviceEventEmitter delivers "networkDidChange" through
+    // network-change-listener.gpui.ts. Exact debounce reset and unsubscribe timing are
+    // verified with fake timers in network-change-listener.test.ts.
     DeviceEventEmitter.emit("networkDidChange");
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    if (calls !== 0) {
-      throw new Error(`expected networkDidChange debounce to hold before settle, got ${calls}`);
-    }
-    // Second event inside the 500 ms settle window must coalesce into one callback.
-    DeviceEventEmitter.emit("networkDidChange");
-    await waitFor(() => calls >= 1, "debounced networkDidChange recovery callback");
-    // Give any uncancelled first timer time to fire if coalescing regressed.
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    if (calls !== 1) {
-      throw new Error(`expected coalesced recovery count of 1, got ${calls}`);
-    }
-    unsubscribe();
-    DeviceEventEmitter.emit("networkDidChange");
-    await new Promise((resolve) => setTimeout(resolve, 650));
-    if (calls !== 1) {
-      throw new Error(`expected no callbacks after unsubscribe, got ${calls}`);
-    }
+    await waitFor(() => calls >= 1, "networkDidChange recovery callback");
   } finally {
     unsubscribe();
   }
@@ -111,9 +85,23 @@ async function verify(name, { link, hostLabel, expectCompression }) {
   console.log(`RELAY_REGRESSION_PASS ${name} encrypted-round-trip`);
 
   if (expectCompression) {
-    await roundTripCompressedPayload(store, outcome.serverId);
+    await roundTripCompressedPayload(
+      store,
+      outcome.serverId,
+      "compressed",
+      `deflate-${'{"agent":"demo","text":"repeated relay payload"},'.repeat(5200)}`,
+      15_000,
+    );
     console.log(`RELAY_REGRESSION_PASS ${name} deflate-raw-round-trip`);
-    await roundTripLargeCompressedPayload(store, outcome.serverId);
+    // ~5.7 MiB raw (matching the real active-directory snapshot size); this repeated JSON
+    // compresses into a single <512 KiB deflate-raw frame over ProtectedChannel.
+    await roundTripCompressedPayload(
+      store,
+      outcome.serverId,
+      "large compressed",
+      `large-${'{"agent":"demo","text":"large relay payload verification"},'.repeat(100_000)}`,
+      30_000,
+    );
     console.log(`RELAY_REGRESSION_PASS ${name} large-payload-round-trip`);
   }
 
