@@ -70,3 +70,20 @@ export async function expectChatFindHighlightBelowBar(page: Page) {
     })
     .toBeGreaterThan(0);
 }
+
+/** A jump made with the find bar open comes to rest with the prompt's row under the bar. */
+export async function expectPromptLandedBelowFindBar(page: Page, prompt: string) {
+  const row = page
+    .locator('[data-testid="agent-chat-scroll"]:visible')
+    .first()
+    .locator("[data-history-row-id]")
+    .filter({ hasText: prompt });
+  await expect
+    .poll(async () => {
+      const [bar, box] = await Promise.all([chatFindQuery(page).boundingBox(), row.boundingBox()]);
+      if (!bar || !box) return false;
+      const gap = box.y - (bar.y + bar.height);
+      return gap > 0 && gap < 24;
+    })
+    .toBe(true);
+}

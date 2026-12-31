@@ -26,7 +26,7 @@ import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
 import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
 import { ChatFindSelectionProvider } from "@/agent-stream/chat-find";
-import { StreamTopOverlayProvider } from "./top-overlay";
+import { StreamTopCoverProvider, StreamTopOverlayProvider } from "./top-overlay";
 import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -84,7 +84,11 @@ const Shell = NativeViewportShell;
 
 function triggerScrollDragEvent(
   scroller: HTMLElement,
-  eventName: "onScrollBeginDrag" | "onScrollEndDrag",
+  eventName:
+    | "onScrollBeginDrag"
+    | "onScrollEndDrag"
+    | "onMomentumScrollBegin"
+    | "onMomentumScrollEnd",
 ) {
   const fiberKey = Object.keys(scroller).find((key) => key.startsWith("__reactFiber$"));
   if (!fiberKey) throw new Error("Expected React fiber on scroller element");
@@ -220,6 +224,7 @@ describe("NativeStreamViewport", () => {
     onRenderRow?: (item: StreamItem) => void;
     viewportRef?: RefObject<StreamViewportHandle | null>;
     topOverlayInset?: number;
+    topCoverHeight?: number;
     findSelectedMessageId?: string | null;
   }) {
     const viewportRef = options.viewportRef ?? createRef<StreamViewportHandle | null>();
@@ -230,19 +235,21 @@ describe("NativeStreamViewport", () => {
           <Profiler id="timeline" onRender={countCommit}>
             <View style={FILL}>
               <StreamTopOverlayProvider value={options.topOverlayInset ?? 0}>
-                <ChatFindSelectionProvider value={options.findSelectedMessageId ?? null}>
-                  {renderNativeViewport({
-                    strategy: options.strategy,
-                    viewportRef,
-                    agentId: options.agentId,
-                    rows: options.rows,
-                    rowStyle,
-                    onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
-                    onNearBottomChange: options.onNearBottomChange,
-                    onReadingPositionChange: options.onReadingPositionChange,
-                    onRenderRow: options.onRenderRow,
-                  })}
-                </ChatFindSelectionProvider>
+                <StreamTopCoverProvider value={options.topCoverHeight ?? 0}>
+                  <ChatFindSelectionProvider value={options.findSelectedMessageId ?? null}>
+                    {renderNativeViewport({
+                      strategy: options.strategy,
+                      viewportRef,
+                      agentId: options.agentId,
+                      rows: options.rows,
+                      rowStyle,
+                      onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
+                      onNearBottomChange: options.onNearBottomChange,
+                      onReadingPositionChange: options.onReadingPositionChange,
+                      onRenderRow: options.onRenderRow,
+                    })}
+                  </ChatFindSelectionProvider>
+                </StreamTopCoverProvider>
               </StreamTopOverlayProvider>
             </View>
           </Profiler>
@@ -412,7 +419,11 @@ describe("NativeStreamViewport", () => {
     expect(await visit("revisited")).toBeLessThan(first);
   });
 
-  async function renderTimeline(options: { agentId: string; topOverlayInset?: number }) {
+  async function renderTimeline(options: {
+    agentId: string;
+    topOverlayInset?: number;
+    topCoverHeight?: number;
+  }) {
     const strategy = createNativeStreamStrategy();
     const viewportRef = createRef<StreamViewportHandle | null>();
     const readingRowIds: (string | null)[] = [];
@@ -429,6 +440,7 @@ describe("NativeStreamViewport", () => {
         rows,
         rowStyle: ESTIMATED_ROW_STYLE,
         topOverlayInset: options.topOverlayInset,
+        topCoverHeight: options.topCoverHeight,
         onNearBottomChange: (value) => {
           isNearBottom = value;
         },
@@ -500,6 +512,17 @@ describe("NativeStreamViewport", () => {
     await expect.poll(timeline.readingRowId).toBe("msg-5");
   });
 
+  it("lands below a bar floating over the content without moving the content", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-jump-cover", topCoverHeight: 60 });
+    // The history header and the rows are all the content: nothing is padded for the bar.
+    expect(timeline.scroller.scrollHeight).toBe(32 + ROW_COUNT * ESTIMATED_ROW_HEIGHT);
+
+    await act(async () => timeline.handle().scrollToMessage("msg-5"));
+
+    await expect.poll(() => rowTop("msg-5")).toBe(68);
+    await expect.poll(timeline.readingRowId).toBe("msg-5");
+  });
+
   it("brings a spot inside a message into view from either side", async () => {
     const timeline = await renderTimeline({ agentId: "agent-jump-region", topOverlayInset: 60 });
     const spot = (rowId: string) => () => ({ rowId, top: 40, height: 20 });
@@ -561,6 +584,49 @@ describe("NativeStreamViewport", () => {
       await act(async () => {
         timeline.handle().scrollToMessage("msg-5");
         triggerScrollDragEvent(timeline.scroller, "onScrollBeginDrag");
+      });
+      await passFrames(30);
+
+      expect(timeline.scroller.scrollTop).toBe(before);
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+
+  it("keeps a jump made while the last gesture is still coasting to the end", async () => {
+    const originalOS = Platform.OS;
+    // LegendList reports drags only off web.
+    (Platform as { OS: string }).OS = "ios";
+    try {
+      const timeline = await renderTimeline({ agentId: "agent-jump-momentum" });
+      // The finger lifts at the end and the list is still bouncing.
+      await act(async () => {
+        triggerScrollDragEvent(timeline.scroller, "onScrollBeginDrag");
+        triggerScrollDragEvent(timeline.scroller, "onScrollEndDrag");
+        triggerScrollDragEvent(timeline.scroller, "onMomentumScrollBegin");
+      });
+
+      await act(async () => timeline.handle().scrollToMessage("msg-5"));
+      await act(async () => triggerScrollDragEvent(timeline.scroller, "onMomentumScrollEnd"));
+      await passFrames(30);
+
+      expect(rowTop("msg-5")).toBe(8);
+      expect(timeline.isNearBottom()).toBe(false);
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+
+  it("gives up a jump when momentum starts carrying the scroll", async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = "ios";
+    try {
+      const timeline = await renderTimeline({ agentId: "agent-jump-coast" });
+      const before = timeline.scroller.scrollTop;
+
+      await act(async () => {
+        timeline.handle().scrollToMessage("msg-5");
+        triggerScrollDragEvent(timeline.scroller, "onMomentumScrollBegin");
       });
       await passFrames(30);
 

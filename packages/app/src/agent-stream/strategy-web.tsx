@@ -23,6 +23,7 @@ import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
 import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
 import { estimateStreamItemHeight } from "./web-virtualization";
 import { createReadingAnchor } from "./reading-anchor";
+import { useStreamTopClearance } from "./top-overlay";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { createStreamStrategy } from "./strategy";
@@ -526,7 +527,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const syncLayoutPassesRef = useRef(0);
   const syncLayoutResetScheduledRef = useRef(false);
   const historyStartReadyRef = useRef(false);
-  const readingAnchor = useMemo(createReadingAnchor, []);
+  const topClearance = useStreamTopClearance();
+  const topClearanceRef = useRef(topClearance);
+  topClearanceRef.current = topClearance;
+  const readingAnchor = useMemo(() => createReadingAnchor(() => topClearanceRef.current), []);
   const measuredRowHeights = useRef(new Map<string, { width: number; height: number }>());
   const mountedRowSnapshotRef = useRef<MountedRowSnapshot>({
     firstRowId: null,

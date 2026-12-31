@@ -23,23 +23,28 @@ function rows(count: number, prefix = "m"): StreamItem[] {
 
 /**
  * A list of fixed-height rows that scrolls the way LegendList does: row positions leave out the
- * header and the content's top padding, and a region already in view does not move.
+ * header and the content's top padding.
  */
 function createTimeline(initialRows: StreamItem[], geometry: Partial<NativeTimelineGeometry> = {}) {
-  const insets = { headerHeight: HEADER, topOverlayInset: 0, bottomOverlayInset: 0, ...geometry };
+  const insets = {
+    headerHeight: HEADER,
+    topPadding: 0,
+    topClearance: 0,
+    bottomOverlayInset: 0,
+    ...geometry,
+  };
   let data = initialRows;
   let scroll = 0;
   let cancelledScrolls = 0;
   const frames = createFakeFrames();
   const contentLength = () =>
-    insets.headerHeight + insets.topOverlayInset + insets.bottomOverlayInset + data.length * ROW;
+    insets.headerHeight + insets.topPadding + insets.bottomOverlayInset + data.length * ROW;
   const maxScroll = () => Math.max(0, contentLength() - VIEWPORT);
   const scrollTo = (offset: number) => {
     scroll = Math.max(0, Math.min(offset, maxScroll()));
   };
   const screenTopOfContent = (index: number) =>
-    insets.headerHeight + insets.topOverlayInset + index * ROW;
-  const intoViewCalls: Parameters<NativeTimelineList["scrollIndexIntoView"]>[0][] = [];
+    insets.headerHeight + insets.topPadding + index * ROW;
   const list: NativeTimelineList = {
     getState: () => ({
       scroll,
@@ -48,17 +53,6 @@ function createTimeline(initialRows: StreamItem[], geometry: Partial<NativeTimel
       positionAtIndex: (index) => (index < data.length ? index * ROW : undefined),
     }),
     scrollToIndex: ({ index, viewOffset }) => scrollTo(screenTopOfContent(index) - viewOffset),
-    scrollIndexIntoView: (params) => {
-      intoViewCalls.push(params);
-      const top = screenTopOfContent(params.index) + params.itemOffset;
-      const start = scroll + params.viewportMargin.start;
-      const end = scroll + VIEWPORT - params.viewportMargin.end;
-      if (top < start || params.itemLength > end - start) {
-        scrollTo(top - params.viewportMargin.start);
-      } else if (top + params.itemLength > end) {
-        scrollTo(top + params.itemLength - (VIEWPORT - params.viewportMargin.end));
-      }
-    },
     cancelScroll: () => {
       cancelledScrolls += 1;
     },
@@ -74,7 +68,6 @@ function createTimeline(initialRows: StreamItem[], geometry: Partial<NativeTimel
     jump,
     list,
     insets,
-    intoViewCalls,
     scroll: () => scroll,
     scrollTo,
     screenTop: (id: string) =>
@@ -99,8 +92,17 @@ describe("native message jump", () => {
     expect(timeline.screenTop("m10")).toBe(8);
   });
 
-  it("lands below the top overlay", () => {
-    const timeline = createTimeline(rows(20), { topOverlayInset: 56 });
+  it("lands below content padded for an overlay", () => {
+    const timeline = createTimeline(rows(20), { topPadding: 56, topClearance: 56 });
+
+    timeline.jump.start("m10");
+    timeline.runToRest();
+
+    expect(timeline.screenTop("m10")).toBe(64);
+  });
+
+  it("lands below a bar that floats over unpadded content", () => {
+    const timeline = createTimeline(rows(20), { topClearance: 56 });
 
     timeline.jump.start("m10");
     timeline.runToRest();
@@ -167,21 +169,33 @@ describe("native message jump", () => {
     expect(timeline.isSettling()).toBe(false);
   });
 
-  it("hands a region to the list with margins that clear the overlays", () => {
-    const timeline = createTimeline(rows(20), { topOverlayInset: 56, bottomOverlayInset: 90 });
+  it("stops a region from below short of the bottom overlay", () => {
+    const timeline = createTimeline(rows(20), { bottomOverlayInset: 90 });
     const region: MessageRegion = { rowId: "m10", top: 30, height: 20 };
 
     timeline.jump.start("m10", { region: () => region });
     timeline.runToRest();
 
-    expect(timeline.intoViewCalls[0]).toEqual({
-      index: 10,
-      animated: false,
-      itemOffset: 30,
-      itemLength: 20,
-      viewportMargin: { start: 64, end: 114 },
-    });
-    expect(timeline.screenTop("m10") + 30 + 20).toBe(VIEWPORT - 114);
+    expect(timeline.screenTop("m10") + 30 + 20).toBe(VIEWPORT - 90 - 24);
+  });
+
+  it("puts a region from above under what covers the top", () => {
+    const timeline = createTimeline(rows(20), { topClearance: 56 });
+    timeline.scrollTo(1_500);
+
+    timeline.jump.start("m10", { region: () => ({ rowId: "m10", top: 30, height: 20 }) });
+    timeline.runToRest();
+
+    expect(timeline.screenTop("m10") + 30).toBe(64);
+  });
+
+  it("top-aligns a region taller than the space between the overlays", () => {
+    const timeline = createTimeline(rows(20), { topClearance: 56 });
+
+    timeline.jump.start("m10", { region: () => ({ rowId: "m10", top: 30, height: 900 }) });
+    timeline.runToRest();
+
+    expect(timeline.screenTop("m10") + 30).toBe(64);
   });
 
   it("does not move for a region that is already in view", () => {
@@ -229,11 +243,11 @@ describe("native reading position", () => {
     expect(read(timeline, data)).toBe("m4");
   });
 
-  it("reads from below the top overlay", () => {
+  it("reads from below what covers the top", () => {
     const data = rows(20);
-    const timeline = createTimeline(data, { topOverlayInset: 56 });
+    const timeline = createTimeline(data, { topClearance: 56 });
 
-    timeline.scrollTo(424);
+    timeline.scrollTo(368);
     expect(read(timeline, data)).toBe("m4");
   });
 

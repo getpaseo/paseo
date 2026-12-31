@@ -10,7 +10,7 @@ import { hasActiveOverlay } from "@/keyboard";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelinePromptJump } from "@/timeline/timeline-sync-plan";
-import { StreamTopOverlayProvider, useStreamTopOverlayInset } from "@/agent-stream/top-overlay";
+import { StreamTopCoverProvider } from "@/agent-stream/top-overlay";
 import { ChatFindModel, type ChatFindFailure } from "./model";
 import { ChatFindSelectionProvider, useChatFindSelectedMessageId } from "./selection";
 import { createFindViewport } from "./viewport.web";
@@ -79,13 +79,12 @@ export function ChatFind({
     [agentId, serverId, highlightName],
   );
   const state = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
-  // The find bar floats over the timeline, which keeps its jumps clear of it.
-  const inheritedTopInset = useStreamTopOverlayInset();
+  // The find bar floats over the timeline, which keeps its jumps and reading line clear of it.
   const [barHeight, setBarHeight] = useState(0);
   const measureBar = useCallback((event: LayoutChangeEvent) => {
     setBarHeight(event.nativeEvent.layout.height);
   }, []);
-  const topInset = inheritedTopInset + (state.open ? styles.overlay.top + barHeight : 0);
+  const coverHeight = state.open ? styles.overlay.top + barHeight : 0;
   useEffect(() => {
     model.updateHistory(epoch, items, rewindSeq);
   }, [model, epoch, items, rewindSeq]);
@@ -123,11 +122,11 @@ export function ChatFind({
   return (
     <div ref={root} tabIndex={-1} style={ROOT_STYLE}>
       <style>{`::highlight(${highlightName}) { background-color: ${styles.highlight.backgroundColor}; color: ${styles.highlight.color}; }`}</style>
-      <StreamTopOverlayProvider value={topInset}>
+      <StreamTopCoverProvider value={coverHeight}>
         <ChatFindSelectionProvider value={state.selectedItemId}>
           {children}
         </ChatFindSelectionProvider>
-      </StreamTopOverlayProvider>
+      </StreamTopCoverProvider>
       {state.open && (
         <View style={styles.overlay} onLayout={measureBar}>
           <PaneFind

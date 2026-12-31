@@ -23,20 +23,16 @@ export interface NativeTimelineList {
     viewPosition: number;
     viewOffset: number;
   }): unknown;
-  scrollIndexIntoView(params: {
-    index: number;
-    animated: boolean;
-    itemOffset: number;
-    itemLength: number;
-    viewportMargin: { start: number; end: number };
-  }): unknown;
   cancelScroll(): unknown;
 }
 
 export interface NativeTimelineGeometry {
   /** The list header above the first row, which the list's row positions leave out. */
   headerHeight: number;
-  topOverlayInset: number;
+  /** Content padding above the header, which the list's row positions leave out too. */
+  topPadding: number;
+  /** How far down from its top the viewport is hidden. */
+  topClearance: number;
   bottomOverlayInset: number;
 }
 
@@ -48,7 +44,7 @@ function rowTopInViewport(
 ): number | undefined {
   const position = list.positionAtIndex(index);
   if (position === undefined) return undefined;
-  return geometry.headerHeight + geometry.topOverlayInset + position - list.scroll;
+  return geometry.headerHeight + geometry.topPadding + position - list.scroll;
 }
 
 /**
@@ -94,17 +90,17 @@ export function createNativeMessageJump(input: {
     const geometry = input.getGeometry();
     const rowTop = rowTopInViewport(state, geometry, index);
     if (rowTop === undefined) return null;
-    const margin = {
-      start: geometry.topOverlayInset + PROMPT_JUMP_TOP_INSET_PX,
-      end: geometry.bottomOverlayInset + REGION_END_CLEARANCE_PX,
-    };
-    return { list, state, geometry, index, region, rowTop, margin };
+    return { list, state, geometry, index, region, rowTop };
   }
 
   function distanceToTarget(messageId: string): number | null {
     const target = findTarget(messageId);
     if (!target) return null;
-    const { state, geometry, index, region, rowTop, margin } = target;
+    const { state, geometry, index, region, rowTop } = target;
+    const margin = {
+      start: geometry.topClearance + PROMPT_JUMP_TOP_INSET_PX,
+      end: geometry.bottomOverlayInset + REGION_END_CLEARANCE_PX,
+    };
     let distance = rowTop - margin.start;
     if (region) {
       distance = distanceIntoView({
@@ -122,27 +118,21 @@ export function createNativeMessageJump(input: {
     return Math.max(-state.scroll, Math.min(distance, furthest - state.scroll));
   }
 
-  function aim(messageId: string): void {
+  /** The list takes an offset from a row, so it is told where the row should end up. */
+  function aim(messageId: string, distance: number): void {
     const target = findTarget(messageId);
     if (!target) return;
-    const { list, index, region, margin } = target;
-    if (region) {
-      void list.scrollIndexIntoView({
-        index,
-        animated: false,
-        itemOffset: region.top,
-        itemLength: region.height,
-        viewportMargin: margin,
-      });
-      return;
-    }
-    void list.scrollToIndex({ index, animated: false, viewPosition: 0, viewOffset: margin.start });
+    void target.list.scrollToIndex({
+      index: target.index,
+      animated: false,
+      viewPosition: 0,
+      viewOffset: target.rowTop - distance,
+    });
   }
 
   const settle = createPromptJumpSettleController({
     viewport: {
       measureDistance: distanceToTarget,
-      // The list owns the offset, so it is handed the target rather than a distance.
       scrollTowardTarget: aim,
     },
     requestFrame: input.requestFrame,
@@ -187,7 +177,7 @@ export function readNativeReadingRowId(input: {
 }): string | null {
   const { list, rows, geometry } = input;
   const state = list.getState();
-  const line = geometry.topOverlayInset + PROMPT_JUMP_TOP_INSET_PX;
+  const line = geometry.topClearance + PROMPT_JUMP_TOP_INSET_PX;
   let first = 0;
   let last = rows.length - 1;
   while (first < last) {

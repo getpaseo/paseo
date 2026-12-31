@@ -78,7 +78,7 @@ import {
   readNativeReadingRowId,
   type NativeTimelineGeometry,
 } from "./native-timeline-position";
-import { useStreamTopOverlayInset } from "./top-overlay";
+import { useStreamTopClearance, useStreamTopOverlayInset } from "./top-overlay";
 import {
   createHistoryStartSettleScheduler,
   type HistoryStartSettleScheduler,
@@ -433,7 +433,8 @@ function NativeStreamViewport(
   const getPositionGeometry = useStableEvent(
     (): NativeTimelineGeometry => ({
       headerHeight: HISTORY_START_SLOT_HEIGHT_PX,
-      topOverlayInset,
+      topPadding: topOverlayInset,
+      topClearance,
       bottomOverlayInset,
     }),
   );
@@ -630,6 +631,7 @@ function NativeStreamViewport(
     [endPinMode],
   );
   const topOverlayInset = useStreamTopOverlayInset();
+  const topClearance = useStreamTopClearance();
   // No keyboard inset: one committed after the keyboard settles moves every row when the end pin is
   // not holding the offset (docs/chat-timeline.md).
   const listContentContainerStyle = useMemo(
@@ -654,11 +656,22 @@ function NativeStreamViewport(
     };
   }, [clearPendingUserScrollEnd, disposeHistoryStart, evaluateHistoryStart]);
 
+  // The reader's gesture is over: lifted, its momentum spent, or taken over by a jump.
+  const finishUserScroll = useStableEvent((endedAtEnd: boolean) => {
+    clearPendingUserScrollEnd();
+    isUserScrollActiveRef.current = false;
+    isReleasedAtEndRef.current = false;
+    bottomAnchorController.endUserScroll({ isAtEnd: endedAtEnd });
+    drawDistanceExpansion.endScroll();
+  });
+
   const scrollToMessage = useStableEvent((messageId: string, options?: ScrollToMessageOptions) => {
     if (!messageJump.start(messageId, options)) return;
     // The jump owns the offset now: no disclosure holds a row and nothing follows the end.
     cancelDisclosureHold();
     bottomAnchorController.detachByUser();
+    // A gesture still ending would report the end afterwards and follow the output again.
+    if (isUserScrollActiveRef.current) finishUserScroll(false);
   });
   // Every row of the message chat find landed on stays mounted, so it can be counted and
   // highlighted wherever the list is scrolled.
@@ -863,16 +876,14 @@ function NativeStreamViewport(
     clearPendingUserScrollEnd();
     userScrollEndFrameIdRef.current = requestAnimationFrame(() => {
       userScrollEndFrameIdRef.current = null;
-      isUserScrollActiveRef.current = false;
-      bottomAnchorController.endUserScroll({
-        isAtEnd: isReleasedAtEndRef.current || isAtEnd(),
-      });
-      drawDistanceExpansion.endScroll();
+      finishUserScroll(isReleasedAtEndRef.current || isAtEnd());
     });
   });
 
   const handleMomentumScrollBegin = useStableEvent(() => {
     clearPendingUserScrollEnd();
+    // Momentum carries the scroll from here, so a jump still landing gives way to it.
+    messageJump.cancel();
   });
 
   const handleMomentumScrollEnd = useStableEvent(
@@ -882,12 +893,7 @@ function NativeStreamViewport(
       if (!isUserScrollActiveRef.current) {
         return;
       }
-      clearPendingUserScrollEnd();
-      isUserScrollActiveRef.current = false;
-      bottomAnchorController.endUserScroll({
-        isAtEnd: isReleasedAtEndRef.current || isScrollEventAtEnd(event),
-      });
-      drawDistanceExpansion.endScroll();
+      finishUserScroll(isReleasedAtEndRef.current || isScrollEventAtEnd(event));
     },
   );
 

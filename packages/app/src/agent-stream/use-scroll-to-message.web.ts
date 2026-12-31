@@ -4,7 +4,7 @@ import type { Virtualizer } from "@tanstack/react-virtual";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import { createPromptJumpSettleController, PROMPT_JUMP_TOP_INSET_PX } from "./prompt-jump-settle";
 import type { ScrollToMessageOptions } from "./strategy";
-import { useStreamTopOverlayInset } from "./top-overlay";
+import { useStreamTopClearance } from "./top-overlay";
 
 interface UseScrollToMessageInput {
   active: boolean;
@@ -57,9 +57,9 @@ export function useScrollToMessage({
 }: UseScrollToMessageInput) {
   const optionsRef = useRef<ScrollToMessageOptions>({});
   // Whatever covers the top of the timeline, such as the find bar, must not cover the target.
-  const topOverlayInset = useStreamTopOverlayInset();
-  const topOverlayInsetRef = useRef(topOverlayInset);
-  topOverlayInsetRef.current = topOverlayInset;
+  const topClearance = useStreamTopClearance();
+  const topClearanceRef = useRef(topClearance);
+  topClearanceRef.current = topClearance;
   const removeAbortListener = useRef<(() => void) | null>(null);
   const settleController = useMemo(
     () =>
@@ -73,7 +73,7 @@ export function useScrollToMessage({
             return (
               top -
               container.getBoundingClientRect().top -
-              topOverlayInsetRef.current -
+              topClearanceRef.current -
               PROMPT_JUMP_TOP_INSET_PX
             );
           },
@@ -141,7 +141,7 @@ export function useScrollToMessage({
         const delta =
           mounted.getBoundingClientRect().top -
           container.getBoundingClientRect().top -
-          topOverlayInsetRef.current -
+          topClearanceRef.current -
           PROMPT_JUMP_TOP_INSET_PX;
         container.scrollTop += delta;
         settleController.start(messageId);
