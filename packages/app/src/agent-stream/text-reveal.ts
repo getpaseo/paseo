@@ -1,5 +1,5 @@
-import type { Code, Nodes } from "mdast";
-import { fromMarkdown } from "mdast-util-from-markdown";
+import type { Nodes } from "mdast";
+import { parseFences } from "@/components/markdown/fence/closing-lines";
 
 /**
  * Paced reveal for streaming assistant text.
@@ -213,31 +213,11 @@ function trimIncompleteTrailingCluster(text: string): string {
 // Only parse block context when the current line can still become a closer.
 const UNFINISHED_FENCE_RUN = /^ {0,3}(`+|~+)$/;
 
-// Reuses mdast-util-from-markdown instead of markdown-it so streaming text reveal never
-// instantiates LinkifyIt (which compiles ~195 KiB of UTF-16 regexes even with `linkify: false`).
+// Reuses the shared fence parser (mdast-util-from-markdown) instead of markdown-it so streaming
+// text reveal never instantiates LinkifyIt and never disagrees with rendering on fence closure.
 function findOpenFenceAtLastLine(text: string): string | null {
   const lineCount = text.split("\n").length;
-  const closingLines = new Map<Code, boolean>();
-  const openers = new Map<Code, string>();
-  const tree = fromMarkdown(text, {
-    mdastExtensions: [
-      {
-        enter: {
-          // Entering a fence line once opens the block; entering it a second time closes it.
-          codeFencedFence() {
-            const block = this.stack.findLast((node) => node.type === "code");
-            if (block) closingLines.set(block, closingLines.has(block));
-          },
-          codeFencedFenceSequence(token) {
-            const block = this.stack.findLast((node) => node.type === "code");
-            if (block && !openers.has(block)) {
-              openers.set(block, this.sliceSerialize(token));
-            }
-          },
-        },
-      },
-    ],
-  });
+  const { tree, closingLines, openers } = parseFences(text);
   let openOpener: string | null = null;
   const visit = (node: Nodes) => {
     if (node.type === "code") {

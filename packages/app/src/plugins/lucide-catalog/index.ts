@@ -25,7 +25,6 @@ const RETRY_MS = 5_000;
 
 let catalogLoader: CatalogLoader | null = null;
 let loading: Promise<void> | null = null;
-const resolvedIcons = new Map<string, LucideIcon>();
 const listeners = new Set<() => void>();
 
 /**
@@ -72,10 +71,5 @@ export function useLucideIcon(name: string): LucideIcon | null {
   if (!loader) return null;
   const baseName = resolveBaseName(name);
   if (!baseName) return null;
-  let icon = resolvedIcons.get(baseName);
-  if (!icon) {
-    icon = loader(baseName) ?? undefined;
-    if (icon) resolvedIcons.set(baseName, icon);
-  }
-  return icon ?? null;
+  return loader(baseName);
 }

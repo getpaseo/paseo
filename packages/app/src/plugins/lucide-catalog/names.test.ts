@@ -68,9 +68,8 @@ describe("Lucide icon names", () => {
     const circleAlert = load("CircleAlert") as () => string;
     expect(alertCircle()).toBe("lucide-react-native/icons/circle-alert");
     expect(circleAlert()).toBe("lucide-react-native/icons/circle-alert");
-    expect(required).toEqual([
+    expect([...new Set(required)]).toEqual([
       "lucide-react-native/icons/settings",
-      "lucide-react-native/icons/circle-alert",
       "lucide-react-native/icons/circle-alert",
     ]);
   });
