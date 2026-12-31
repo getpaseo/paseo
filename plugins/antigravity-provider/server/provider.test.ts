@@ -6318,6 +6318,66 @@ describe("subagents", () => {
     expect(openedSessionIds(harness.events)).toEqual(["owner-a"]);
   });
 
+  it("fails a running subagent when Antigravity reports it through a parent error notice", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    const quotaError =
+      "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits.";
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "quota-child", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "read_file", args: { Path: '"/quota.txt"' } }],
+      },
+    ]);
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [
+          ...invokeSubagentRecords(0, "quota-child"),
+          {
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent Backend Rust Auditor (research) with id "quota-child" encountered an error and has either stopped or failed to start execution: ${quotaError}\n</SYSTEM_MESSAGE>`,
+          },
+        ],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect
+        .poll(() => harness.events.find(turnEvent("quota-child", "failed", "quota-child:turn:1")))
+        .toEqual({
+          type: "session.turn",
+          sessionId: "quota-child",
+          turnId: "quota-child:turn:1",
+          state: "failed",
+          error: { message: quotaError },
+        });
+      const failedToolCall = harness.events.find(
+        (event) =>
+          event.type === "timeline.item" &&
+          event.sessionId === "quota-child" &&
+          event.item.type === "tool_call" &&
+          event.item.callId === "quota-child:call:0:0" &&
+          event.item.status === "failed",
+      );
+      expect(failedToolCall).toMatchObject({
+        type: "timeline.item",
+        item: { status: "failed", error: { message: quotaError } },
+      });
+      expect(harness.events.some(turnEvent("quota-child", "completed"))).toBe(false);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
   it("does not wake a historical child whose ancestor was already killed", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
     directories.push(directory);

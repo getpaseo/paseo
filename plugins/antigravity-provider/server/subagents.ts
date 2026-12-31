@@ -34,6 +34,7 @@ import {
   stepCompletedTimestamp,
   stripTimestampHeaders,
   SUBAGENT_CREATED_MARKER,
+  SUBAGENT_ERROR_NOTICE_RE,
   trimmedString,
 } from "./subagent-transcript.js";
 import {
@@ -667,12 +668,22 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     const content = ctx.step.content;
     if (typeof content !== "string") return;
     const sender = SENDER_RE.exec(content)?.[1];
+    const body = sender === "system" ? extractSystemMessageBody(content) : null;
     // Only a system-authored notice settles a turn; message bodies can quote this phrase.
-    const idleMatch =
-      sender === "system" ? IDLE_NOTICE_RE.exec(extractSystemMessageBody(content)) : null;
+    const idleMatch = body ? IDLE_NOTICE_RE.exec(body) : null;
     if (idleMatch) {
       await this.settleIdleChild(
         idleMatch[1]!,
+        ctx.emit,
+        messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at),
+      );
+      return;
+    }
+    const errorMatch = body ? SUBAGENT_ERROR_NOTICE_RE.exec(body) : null;
+    if (errorMatch) {
+      await this.settleFailedChild(
+        errorMatch[1]!,
+        trimmedString(errorMatch[2]) ?? "Subagent encountered an error",
         ctx.emit,
         messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at),
       );
@@ -705,6 +716,29 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       plannerTerminalState(target.lifecycle.lastPlannerStatus),
       target.lifecycle.lastError,
     );
+  }
+
+  private async settleFailedChild(
+    childId: string,
+    errorMessage: string,
+    emit: boolean,
+    errorTimestamp: number | null,
+  ): Promise<void> {
+    if (!isSafeSessionId(childId)) return;
+    const target = this.children.get(childId);
+    if (!target || !emit || !isOpenChild(target)) return;
+    const crossed = await this.drainChildLines(target, errorTimestamp);
+    if (crossed || target.lifecycle.phase !== "running") return;
+    if (
+      errorTimestamp !== null &&
+      target.lifecycle.wakeTimestamp !== null &&
+      errorTimestamp < target.lifecycle.wakeTimestamp
+    ) {
+      return;
+    }
+    this.failPendingToolCalls(target, errorMessage);
+    target.pendingToolCalls.length = 0;
+    this.finishChildTurn(target, "failed", errorMessage);
   }
 
   /** Returns true when the sender is a child of `owner`, whether or not its turn finished. */
@@ -1272,6 +1306,25 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
           name: pending.name,
           status: "canceled",
           detail: mapTranscriptToolDetail(pending.name, pending.args),
+        }),
+        undefined,
+        { allowClosed: true },
+      );
+    }
+  }
+
+  /** Pending rows from a quota/error notice still need a terminal state before the failed turn. */
+  private failPendingToolCalls(child: ChildState, errorMessage: string): void {
+    for (const pending of child.pendingToolCalls) {
+      if (!pending.emittedRunning) continue;
+      this.emitChildItem(
+        child,
+        buildToolCallItem({
+          id: pending.callId,
+          name: pending.name,
+          status: "failed",
+          detail: mapTranscriptToolDetail(pending.name, pending.args),
+          error: { message: errorMessage },
         }),
         undefined,
         { allowClosed: true },
