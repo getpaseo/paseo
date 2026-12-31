@@ -332,6 +332,93 @@ test("archive does not warn about a submodule commit that Git fetched", async ()
   }
 }, 60_000);
 
+function addTagOnlyRelease(source: string, tag: string): string {
+  const run = gitWithSubmodules;
+  run(source, "checkout", "--detach", "main");
+  run(source, "commit", "--allow-empty", "-m", `release ${tag}`);
+  const commit = run(source, "rev-parse", "HEAD");
+  run(source, "tag", tag);
+  run(source, "checkout", "main");
+  return commit;
+}
+
+async function createWorktreeWithTaggedReleaseSubmodule(client: DaemonClient) {
+  const run = gitWithSubmodules;
+  const repoDir = createGitRepo();
+  const source = createGitRepo();
+  addTagOnlyRelease(source, "v1");
+  run(repoDir, "submodule", "add", source, "lib");
+  run(repoDir, "commit", "-m", "add submodule");
+
+  const created = await client.createWorkspace({
+    source: { kind: "worktree", cwd: repoDir, branchName: "with-tagged-release" },
+  });
+  expect(created.error).toBeNull();
+  const worktreePath = created.workspace!.workspaceDirectory;
+  // Full clone (not --depth 1) so the submodule's HEAD reflog ends with `clone:` and fetches tags.
+  run(worktreePath, "submodule", "update", "--init");
+  const lib = path.join(worktreePath, "lib");
+  expect(run(lib, "rev-parse", "--verify", "refs/tags/v1")).toBeTruthy();
+  return {
+    source,
+    workspaceId: created.workspace!.id,
+    worktreePath,
+    lib,
+  };
+}
+
+test("archive does not warn about a submodule's fetched tag-only remote releases", async () => {
+  const run = gitWithSubmodules;
+  const capable = await connectCapableClient();
+  try {
+    const { source, workspaceId, worktreePath, lib } =
+      await createWorktreeWithTaggedReleaseSubmodule(capable);
+    const expectNoWarnings = async () => {
+      const inspected = await capable.inspectWorkspaceArchive([workspaceId]);
+      expect(inspected.results).toMatchObject([{ error: null, warnings: [] }]);
+    };
+    await expectNoWarnings();
+
+    // A later tag-only release fetched from the remote must not warn either.
+    const v2 = addTagOnlyRelease(source, "v2");
+    run(lib, "fetch", "--tags", "origin");
+    expect(run(lib, "rev-parse", "--verify", "refs/tags/v2")).toBe(v2);
+    await expectNoWarnings();
+
+    const archived = await capable.archiveWorkspace(workspaceId);
+    expect(archived).toMatchObject({ error: null, archivedAt: expect.any(String) });
+    expect(existsSync(worktreePath)).toBe(false);
+  } finally {
+    await capable.close();
+  }
+}, 60_000);
+
+test("archive warns about only the local commit when a submodule also has fetched tag-only releases", async () => {
+  const run = gitWithSubmodules;
+  const capable = await connectCapableClient();
+  try {
+    const { workspaceId, worktreePath, lib } =
+      await createWorktreeWithTaggedReleaseSubmodule(capable);
+    run(lib, "commit", "--allow-empty", "-m", "local work");
+    run(lib, "tag", "local-tag");
+    run(worktreePath, "commit", "-am", "use local commit");
+    expect(run(worktreePath, "status", "--porcelain")).toBe("");
+
+    const blocked = await capable.archiveWorkspace(workspaceId);
+    expect(blocked.archivedAt).toBeNull();
+    expect(blocked.warnings).toEqual([
+      {
+        code: "worktree.unpushed_submodule_commits",
+        params: { count: 1 },
+        message: "1 unpushed commit in a submodule will be deleted.",
+      },
+    ]);
+    expect(existsSync(worktreePath)).toBe(true);
+  } finally {
+    await capable.close();
+  }
+}, 60_000);
+
 test("archive keeps a worktree when Git cannot read a submodule", async () => {
   const capable = await connectCapableClient();
   try {
