@@ -31,10 +31,12 @@ import {
   type SelectFieldTriggerProps,
 } from "@/components/ui/select-field";
 import { settingsStyles } from "@/styles/settings";
+import { ICON_SIZE } from "@/styles/theme";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
 import { SeparateSettingsCards, useIsNestedCard } from "./nested-cards";
+import { CardCorners, RowCornersSlot } from "./row-corners";
 import { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 import { SettingsRowTitle } from "./row-label";
 import { SettingsRowMenu } from "./row-menu";
@@ -93,17 +95,23 @@ interface AppSettingsRowProps extends Omit<SettingsRowProps, "label" | "hint">, 
 
 export function SettingsCard({ children, testID }: { children: ReactNode; testID?: string }) {
   const nested = useIsNestedCard();
-  const rows = Children.toArray(children).map((child, index) => (
+  const rows = Children.toArray(children).map((child, index, all) => (
     <View
       key={isValidElement(child) ? child.key : index}
       style={index ? settingsStyles.rowBorder : undefined}
     >
-      {child}
+      <RowCornersSlot first={index === 0} last={index === all.length - 1}>
+        {child}
+      </RowCornersSlot>
     </View>
   ));
   return (
     <View style={nested ? styles.nestedCard : settingsStyles.card} testID={testID}>
-      {nested ? <SeparateSettingsCards>{rows}</SeparateSettingsCards> : rows}
+      {nested ? (
+        <SeparateSettingsCards>{rows}</SeparateSettingsCards>
+      ) : (
+        <CardCorners>{rows}</CardCorners>
+      )}
     </View>
   );
 }
@@ -293,7 +301,12 @@ export function SettingsSelect<Value extends string>({
   );
   const renderTrigger = useCallback(
     (triggerProps: SelectFieldTriggerProps) => (
-      <DropdownTriggerView disabled={triggerProps.disabled} pressed={triggerProps.active}>
+      <DropdownTriggerView
+        disabled={triggerProps.disabled}
+        hovered={triggerProps.hovered}
+        open={triggerProps.open}
+        pressed={triggerProps.pressed}
+      >
         {triggerProps.display?.label ?? triggerProps.placeholder}
       </DropdownTriggerView>
     ),
@@ -437,7 +450,12 @@ const styles = StyleSheet.create((theme) => ({
   leadPlain: { flexBasis: 100 },
   leadHinted: { flexBasis: 120 },
   // The same leading slot as `SettingsRowHeader`, so icons and labels share rails across row kinds.
-  leading: { flexShrink: 0, alignItems: "center", justifyContent: "center" },
+  leading: {
+    minWidth: ICON_SIZE.lg,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   labelColumn: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   hintOnly: { marginTop: 0 },
   links: {

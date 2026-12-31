@@ -96,8 +96,18 @@ const ThemedGlyph = withUnistyles(Glyph);
  * The icon buttons at the end of a page's title or a section's heading. Every one ends on the same
  * rail inside the card's edge, and their hitboxes hang above and below the line they sit on.
  */
-export function SettingsIconButtons({ children }: { children: ReactNode }) {
-  return <View style={styles.buttons}>{children}</View>;
+export function SettingsIconButtons({
+  rail = "row",
+  children,
+}: {
+  /**
+   * What the last glyph lines up with: the controls of the rows below, or the card's own edge in a
+   * header strip, whose title starts on the other one.
+   */
+  rail?: "row" | "card";
+  children: ReactNode;
+}) {
+  return <View style={[styles.buttons, rail === "card" && styles.onCardEdge]}>{children}</View>;
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -111,5 +121,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     marginVertical: iconButtonChromeHang("large"),
     marginRight: bySizing(SETTINGS_ICON_BUTTON_INSET),
+  },
+  onCardEdge: {
+    marginRight: iconButtonChromeHang("large"),
   },
 }));

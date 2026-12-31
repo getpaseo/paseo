@@ -3,13 +3,17 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -36,17 +40,38 @@ export const LINUX_HICOLOR_ICONS = [
   { source: "icon.png", size: "512x512" },
 ];
 
-export function renderLinuxDesktopEntry() {
+export function readConfiguredUrlSchemes(repoRoot = root) {
+  const desktopJsonPath = path.join(repoRoot, "packages/app/gpui/desktop/desktop.json");
+  const desktopJson = JSON.parse(readFileSync(desktopJsonPath, "utf8"));
+  if (!Array.isArray(desktopJson.urlSchemes)) {
+    return [];
+  }
+  return desktopJson.urlSchemes
+    .filter((scheme) => typeof scheme === "string")
+    .map((scheme) => scheme.trim())
+    .filter((scheme) => scheme.length > 0);
+}
+
+function formatLinuxMimeTypeLine(urlSchemes) {
+  if (urlSchemes.length === 0) {
+    return null;
+  }
+  return `MimeType=${urlSchemes.map((scheme) => `x-scheme-handler/${scheme};`).join("")}`;
+}
+
+export function renderLinuxDesktopEntry(urlSchemes = readConfiguredUrlSchemes()) {
+  const mimeTypeLine = formatLinuxMimeTypeLine(urlSchemes);
   return `${[
     "[Desktop Entry]",
     "Type=Application",
     "Name=Paseo GPUI",
     "GenericName=AI Coding Agents",
     "Comment=Self-hosted daemon for AI coding agents",
-    "Exec=paseo-gpui",
+    mimeTypeLine ? "Exec=paseo-gpui %u" : "Exec=paseo-gpui",
     `Icon=${LINUX_APP_ID}`,
     "Terminal=false",
     "Categories=Development;",
+    ...(mimeTypeLine ? [mimeTypeLine] : []),
     `StartupWMClass=${LINUX_APP_ID}`,
   ].join("\n")}\n`;
 }
@@ -81,7 +106,7 @@ export function stageLinuxDesktopAssets(pkgDir, resourceDir, repoRoot = root) {
 
   const desktopEntryPath = path.join(pkgDir, "share/applications", LINUX_DESKTOP_ENTRY_NAME);
   mkdirSync(path.dirname(desktopEntryPath), { recursive: true });
-  writeFileSync(desktopEntryPath, renderLinuxDesktopEntry());
+  writeFileSync(desktopEntryPath, renderLinuxDesktopEntry(readConfiguredUrlSchemes(repoRoot)));
 }
 
 /**
@@ -116,9 +141,11 @@ export function verifyLinuxDesktopAssets(extractedDir, binaryName, repoRoot = ro
     throw new Error(`Extracted Linux package missing desktop entry: ${desktopEntryPath}`);
   }
   const desktopEntry = readFileSync(desktopEntryPath, "utf8");
+  const mimeTypeLine = formatLinuxMimeTypeLine(readConfiguredUrlSchemes(repoRoot));
   for (const expectedLine of [
     "Name=Paseo GPUI",
-    "Exec=paseo-gpui",
+    mimeTypeLine ? "Exec=paseo-gpui %u" : "Exec=paseo-gpui",
+    ...(mimeTypeLine ? [mimeTypeLine] : []),
     `Icon=${LINUX_APP_ID}`,
     `StartupWMClass=${LINUX_APP_ID}`,
   ]) {
@@ -174,7 +201,19 @@ export async function resolveConfiguredAppIcon(projectRoot = project, platform =
   return resolved;
 }
 
-function adhocResignMacosApp(resolvedApp) {
+const DOGFOOD_DSYM_NAME = "react-native-gpui-paseo-gpui.dSYM";
+const DOGFOOD_SOURCE_MAP_NAME = "paseo.bundle.map";
+const DOGFOOD_MANIFEST_NAME = "build-manifest.json";
+const DOGFOOD_ENTITLEMENTS_PATH = path.join(project, "desktop/entitlements.mac.dogfood.plist");
+const DOGFOOD_DEFAULT_DSYMS_KEEP = 3;
+const DOGFOOD_FRAME_POINTER_FLAG = "-C force-frame-pointers=yes";
+const GIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
+const MACHO_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function adhocResignMacosApp(
+  resolvedApp,
+  { entitlementsPath = path.join(project, "desktop/entitlements.mac.adhoc.plist") } = {},
+) {
   execFileSync(
     "codesign",
     [
@@ -184,19 +223,317 @@ function adhocResignMacosApp(resolvedApp) {
       "--options",
       "runtime",
       "--entitlements",
-      path.join(project, "desktop/entitlements.mac.adhoc.plist"),
+      entitlementsPath,
       resolvedApp,
     ],
     { stdio: "inherit" },
   );
 }
 
+export function appendRustflag(existing, flag) {
+  const trimmed = typeof existing === "string" ? existing.trim() : "";
+  if (!trimmed) {
+    return flag;
+  }
+  const flagMatch = flag.match(/^-C\s+([^=]+)=(.+)$/);
+  if (flagMatch) {
+    const [, key, value] = flagMatch;
+    const tokens = trimmed.split(/\s+/);
+    let lastValue = null;
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token === "-C" && i + 1 < tokens.length) {
+        const pair = tokens[i + 1];
+        if (pair.startsWith(`${key}=`)) {
+          lastValue = pair.slice(key.length + 1);
+        }
+        i += 1;
+      } else if (token.startsWith(`-C${key}=`)) {
+        lastValue = token.slice(`-C${key}=`.length);
+      }
+    }
+    if (lastValue === value) {
+      return trimmed;
+    }
+  } else if (trimmed.split(/\s+/).includes(flag)) {
+    return trimmed;
+  }
+  return `${trimmed} ${flag}`;
+}
+
+function buildBaseEnv(env = process.env) {
+  return {
+    ...env,
+    PASEO_RENDERER: "gpui",
+    RN_GPUI_JS_ENGINE: env.RN_GPUI_JS_ENGINE ?? "v8",
+    CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS ?? "4",
+  };
+}
+
+export function buildDogfoodBuildEnv({
+  env = process.env,
+  targetDir,
+  deploymentTarget = env.MACOSX_DEPLOYMENT_TARGET || "15.0",
+} = {}) {
+  return {
+    ...buildBaseEnv(env),
+    RN_GPUI_KEEP_SYMBOLS: "1",
+    NODE_OPTIONS: env.NODE_OPTIONS ?? "--max-old-space-size=6144",
+    MACOSX_DEPLOYMENT_TARGET: deploymentTarget,
+    RUSTFLAGS: appendRustflag(env.RUSTFLAGS, DOGFOOD_FRAME_POINTER_FLAG),
+    ...(targetDir ? { CARGO_TARGET_DIR: path.resolve(targetDir) } : {}),
+  };
+}
+
+const TRAILING_SOURCE_MAP_COMMENT_PATTERN = /\r?\n\/\/# sourceMappingURL=[^\r\n]*\r?\n?$/;
+
+function stripTrailingSourceMapComment(contents) {
+  return contents.replace(TRAILING_SOURCE_MAP_COMMENT_PATTERN, "").replace(/\r?\n$/, "");
+}
+
+export function verifyBundleMatchesSourceMap(shippedBundlePath, mappedBundlePath) {
+  if (!existsSync(shippedBundlePath)) {
+    throw new Error(`Packaged GPUI JS bundle not found: ${shippedBundlePath}`);
+  }
+  if (!existsSync(mappedBundlePath)) {
+    throw new Error(`Mapped GPUI JS bundle not found: ${mappedBundlePath}`);
+  }
+  const shipped = stripTrailingSourceMapComment(readFileSync(shippedBundlePath, "utf8"));
+  const mapped = stripTrailingSourceMapComment(readFileSync(mappedBundlePath, "utf8"));
+  if (shipped !== mapped) {
+    throw new Error(
+      `Packaged JS bundle (${shippedBundlePath}) does not match the bundle used to generate paseo.bundle.map (${mappedBundlePath})`,
+    );
+  }
+}
+
+export function parseDwarfdumpUuid(output, preferredArch = "arm64") {
+  const matches = [
+    ...String(output ?? "").matchAll(
+      /\bUUID:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*\(([^)]+)\)/gi,
+    ),
+  ];
+  if (matches.length === 0) {
+    throw new Error(`Could not parse binary UUID from dwarfdump output: ${JSON.stringify(output)}`);
+  }
+  const preferred = matches.find((match) => match[2].trim().toLowerCase() === preferredArch);
+  return (preferred ?? matches[0])[1].toUpperCase();
+}
+
+export function dogfoodShortSha(sha) {
+  const normalized = typeof sha === "string" ? sha.trim() : "";
+  if (!GIT_SHA_PATTERN.test(normalized)) {
+    throw new Error(`Invalid git SHA for dogfood symbols: ${JSON.stringify(sha)}`);
+  }
+  return normalized.slice(0, 10).toLowerCase();
+}
+
+export function buildDogfoodManifest({
+  sha,
+  version,
+  binaryUuid,
+  createdAt = new Date().toISOString(),
+}) {
+  const normalizedSha = typeof sha === "string" ? sha.trim().toLowerCase() : "";
+  if (!GIT_SHA_PATTERN.test(normalizedSha)) {
+    throw new Error(`Invalid git SHA for dogfood symbols: ${JSON.stringify(sha)}`);
+  }
+  const normalizedVersion = validateGpuiAppVersion(version, "dogfood manifest version");
+  const normalizedUuid = typeof binaryUuid === "string" ? binaryUuid.trim().toUpperCase() : "";
+  if (!MACHO_UUID_PATTERN.test(normalizedUuid)) {
+    throw new Error(`Invalid binaryUuid for dogfood manifest: ${JSON.stringify(binaryUuid)}`);
+  }
+  return {
+    sha: normalizedSha,
+    version: normalizedVersion,
+    binaryUuid: normalizedUuid,
+    createdAt,
+  };
+}
+
+export function packDogfoodSymbolsArchive({ dsymPath, sourceMapPath, manifest, outDir }) {
+  if (!existsSync(dsymPath)) {
+    throw new Error(`Missing dogfood dSYM: ${dsymPath}`);
+  }
+  if (!existsSync(sourceMapPath)) {
+    throw new Error(`Missing GPUI source map: ${sourceMapPath}`);
+  }
+  const validated = buildDogfoodManifest(manifest);
+  const shortSha = dogfoodShortSha(validated.sha);
+  const resolvedOut = path.resolve(outDir);
+  mkdirSync(resolvedOut, { recursive: true });
+  const archivePath = path.join(resolvedOut, `Paseo-GPUI-dogfood-symbols-${shortSha}.tar.gz`);
+
+  const stageDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-dogfood-symbols-"));
+  try {
+    cpSync(dsymPath, path.join(stageDir, DOGFOOD_DSYM_NAME), {
+      recursive: true,
+      dereference: true,
+    });
+    cpSync(sourceMapPath, path.join(stageDir, DOGFOOD_SOURCE_MAP_NAME));
+    writeFileSync(
+      path.join(stageDir, DOGFOOD_MANIFEST_NAME),
+      `${JSON.stringify(validated, null, 2)}\n`,
+    );
+    rmSync(archivePath, { force: true });
+    execFileSync(
+      "tar",
+      [
+        "-czf",
+        archivePath,
+        "-C",
+        stageDir,
+        DOGFOOD_DSYM_NAME,
+        DOGFOOD_SOURCE_MAP_NAME,
+        DOGFOOD_MANIFEST_NAME,
+      ],
+      { stdio: "inherit" },
+    );
+    return archivePath;
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true });
+  }
+}
+
+export function isManagedDogfoodSymbolsDir(dirPath, expectedShortSha) {
+  const manifestPath = path.join(dirPath, DOGFOOD_MANIFEST_NAME);
+  if (!existsSync(manifestPath)) {
+    return false;
+  }
+  try {
+    const manifest = buildDogfoodManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
+    return dogfoodShortSha(manifest.sha) === expectedShortSha.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+export function planDsymPruning(entries, keep = DOGFOOD_DEFAULT_DSYMS_KEEP) {
+  if (!Number.isInteger(keep) || keep < 1) {
+    throw new Error(`keep must be a positive integer (got ${JSON.stringify(keep)})`);
+  }
+  const shaEntries = entries
+    .filter((entry) => GIT_SHA_PATTERN.test(entry.name))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+  return shaEntries.slice(keep).map((entry) => entry.name);
+}
+
+function removeManagedDestination(destDir, shortSha) {
+  try {
+    lstatSync(destDir);
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+  if (!isManagedDogfoodSymbolsDir(destDir, shortSha)) {
+    throw new Error(
+      `Refusing to replace unmanaged path ${destDir}: missing valid ${DOGFOOD_MANIFEST_NAME} matching ${shortSha}`,
+    );
+  }
+  rmSync(destDir, { recursive: true, force: true });
+}
+
+export function installMacosDogfoodSymbols(
+  archivePath,
+  {
+    dsymsRoot = path.join(os.homedir(), "Library/Developer/Paseo/dSYMs"),
+    keep = DOGFOOD_DEFAULT_DSYMS_KEEP,
+    platform = process.platform,
+    runMdimport = platform === "darwin"
+      ? (dir) => execFileSync("mdimport", [dir], { stdio: "inherit" })
+      : null,
+  } = {},
+) {
+  const resolvedArchive = path.resolve(archivePath);
+  if (!existsSync(resolvedArchive)) {
+    throw new Error(`Dogfood symbols archive not found: ${resolvedArchive}`);
+  }
+  if (!Number.isInteger(keep) || keep < 1) {
+    throw new Error(`keep must be a positive integer (got ${JSON.stringify(keep)})`);
+  }
+  const resolvedRoot = path.resolve(dsymsRoot);
+  mkdirSync(resolvedRoot, { recursive: true });
+  // Stage inside the destination root so renameSync stays atomic on the same filesystem.
+  const stageDir = mkdtempSync(path.join(resolvedRoot, ".staging-"));
+  try {
+    execFileSync("tar", ["-xzf", resolvedArchive, "-C", stageDir], { stdio: "inherit" });
+    const manifestPath = path.join(stageDir, DOGFOOD_MANIFEST_NAME);
+    if (!existsSync(manifestPath)) {
+      throw new Error(`Symbols archive missing ${DOGFOOD_MANIFEST_NAME}`);
+    }
+    const manifest = buildDogfoodManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
+    const shortSha = dogfoodShortSha(manifest.sha);
+    for (const required of [DOGFOOD_DSYM_NAME, DOGFOOD_SOURCE_MAP_NAME]) {
+      const requiredPath = path.join(stageDir, required);
+      if (!existsSync(requiredPath)) {
+        throw new Error(`Symbols archive missing ${required}`);
+      }
+    }
+
+    const destDir = path.join(resolvedRoot, shortSha);
+    removeManagedDestination(destDir, shortSha);
+    renameSync(stageDir, destDir);
+    const now = new Date();
+    utimesSync(destDir, now, now);
+
+    if (runMdimport) {
+      runMdimport(destDir);
+    }
+
+    const existing = readdirSync(resolvedRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .filter((entry) =>
+        isManagedDogfoodSymbolsDir(path.join(resolvedRoot, entry.name), entry.name),
+      )
+      .map((entry) => ({
+        name: entry.name,
+        mtimeMs: statSync(path.join(resolvedRoot, entry.name)).mtimeMs,
+      }));
+    const pruned = planDsymPruning(existing, keep);
+    for (const name of pruned) {
+      rmSync(path.join(resolvedRoot, name), { recursive: true, force: true });
+    }
+    return { destDir, shortSha, manifest, pruned };
+  } catch (error) {
+    rmSync(stageDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+const GPUI_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+export function validateGpuiAppVersion(value, label = "GPUI app version") {
+  const version = typeof value === "string" ? value.trim() : "";
+  if (!GPUI_VERSION_PATTERN.test(version)) {
+    throw new Error(`Invalid ${label}: ${JSON.stringify(value)}`);
+  }
+  if (version === "0.0.0") {
+    throw new Error(`${label} must not be 0.0.0`);
+  }
+  return version;
+}
+
+export function resolveGpuiAppVersion({ env = process.env, repoRoot = root } = {}) {
+  const override = typeof env.PASEO_GPUI_VERSION === "string" ? env.PASEO_GPUI_VERSION.trim() : "";
+  const version =
+    override || JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")).version;
+  return validateGpuiAppVersion(version);
+}
+
 // The CLI parses `bundle.macos.infoPlist` from desktop.json but does not forward it to the
-// packager (@react-native-gpui/cli 0.87.0-alpha.5), so the keys never reach the bundle. Merge them
-// here, before the app is signed. Delete this once the CLI applies `infoPlist` itself.
+// packager (@react-native-gpui/cli 0.87.0-alpha.5), and Nightly builds stamp their version via
+// PASEO_GPUI_VERSION rather than mutating tracked manifests. Apply both before signing.
 export async function applyMacosInfoPlist(
   appPath,
-  { adhocResign = false, projectRoot = project } = {},
+  {
+    adhocResign = false,
+    entitlementsPath,
+    projectRoot = project,
+    repoRoot = root,
+    env = process.env,
+  } = {},
 ) {
   if (process.platform !== "darwin") {
     throw new Error("gpui apply-macos-info-plist only runs on macOS");
@@ -213,8 +550,16 @@ export async function applyMacosInfoPlist(
     }
     execFileSync("plutil", ["-replace", key, "-string", value, plistPath], { stdio: "inherit" });
   }
+  const appVersion = resolveGpuiAppVersion({ env, repoRoot });
+  execFileSync(
+    "plutil",
+    ["-replace", "CFBundleShortVersionString", "-string", appVersion, plistPath],
+    {
+      stdio: "inherit",
+    },
+  );
   if (adhocResign) {
-    adhocResignMacosApp(resolvedApp);
+    adhocResignMacosApp(resolvedApp, { entitlementsPath });
   }
 }
 
@@ -264,10 +609,7 @@ function run(command, args, env = {}) {
     cwd: project,
     stdio: "inherit",
     env: {
-      ...process.env,
-      PASEO_RENDERER: "gpui",
-      RN_GPUI_JS_ENGINE: process.env.RN_GPUI_JS_ENGINE ?? "v8",
-      CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "4",
+      ...buildBaseEnv(),
       ...env,
     },
   });
@@ -383,7 +725,7 @@ function runtimeBundlePath(artifacts, sourceBundle) {
   return compiled && existsSync(compiled) ? compiled : sourceBundle;
 }
 
-function applyMacosAssetCatalogIcon(appPath, { adhocResign = false } = {}) {
+function applyMacosAssetCatalogIcon(appPath, { adhocResign = false, entitlementsPath } = {}) {
   if (process.platform !== "darwin") {
     throw new Error("gpui apply-macos-icon only runs on macOS");
   }
@@ -458,7 +800,7 @@ function applyMacosAssetCatalogIcon(appPath, { adhocResign = false } = {}) {
     });
 
     if (adhocResign) {
-      adhocResignMacosApp(resolvedApp);
+      adhocResignMacosApp(resolvedApp, { entitlementsPath });
     }
     process.stdout.write(`Compiled Liquid Glass Assets.car into ${resolvedApp}\n`);
     return true;
@@ -467,7 +809,11 @@ function applyMacosAssetCatalogIcon(appPath, { adhocResign = false } = {}) {
   }
 }
 
-function packageMacosDmg(appPath, outDir) {
+function packageMacosDmg(
+  appPath,
+  outDir,
+  { dogfood = false, baseName = "Paseo-GPUI-experimental-macos-arm64" } = {},
+) {
   if (process.platform !== "darwin") {
     throw new Error("gpui package-macos-dmg only runs on macOS");
   }
@@ -529,8 +875,8 @@ function packageMacosDmg(appPath, outDir) {
     execFileSync("hdiutil", ["detach", mountDir], { stdio: "inherit" });
     mountedDir = null;
 
-    const dmgPath = path.join(resolvedOut, "Paseo-GPUI-experimental-macos-arm64.dmg");
-    const zipPath = path.join(resolvedOut, "Paseo-GPUI-experimental-macos-arm64.zip");
+    const dmgPath = path.join(resolvedOut, `${baseName}.dmg`);
+    const zipPath = path.join(resolvedOut, `${baseName}.zip`);
     rmSync(dmgPath, { force: true });
     rmSync(zipPath, { force: true });
 
@@ -568,6 +914,7 @@ function packageMacosDmg(appPath, outDir) {
       [
         path.join(project, "verify-macos-package.mjs"),
         path.join(verifyMountDir, path.basename(resolvedApp)),
+        ...(dogfood ? ["--dogfood"] : []),
       ],
       { stdio: "inherit" },
     );
@@ -647,20 +994,150 @@ async function buildOrRunApp(action, artifacts, sourceBundle, extra) {
   });
 }
 
-function parseLinuxOutDir(artifacts, extra) {
-  let outDir = path.join(artifacts, "linux/dist");
+function parseOutDir(extra, defaultDir, commandLabel) {
+  let outDir = defaultDir;
   for (let i = 0; i < extra.length; i++) {
     const arg = extra[i];
     if (arg === "--out") {
-      outDir = path.resolve(extra[++i] ?? "");
-      if (!extra[i]) throw new Error("--out requires an output directory");
+      const value = extra[++i];
+      if (!value) throw new Error("--out requires an output directory");
+      outDir = path.resolve(value);
     } else if (arg.startsWith("--out=")) {
-      outDir = path.resolve(arg.slice("--out=".length));
+      const value = arg.slice("--out=".length);
+      if (!value) throw new Error("--out requires an output directory");
+      outDir = path.resolve(value);
     } else {
-      throw new Error(`Unknown gpui:package-linux argument: ${arg}`);
+      throw new Error(`Unknown ${commandLabel} argument: ${arg}`);
     }
   }
   return outDir;
+}
+
+function parseLinuxOutDir(artifacts, extra) {
+  return parseOutDir(extra, path.join(artifacts, "linux/dist"), "gpui:package-linux");
+}
+
+function readMachoUuid(targetPath) {
+  const output = execFileSync("dwarfdump", ["--uuid", targetPath], { encoding: "utf8" });
+  return parseDwarfdumpUuid(output, "arm64");
+}
+
+async function packageMacosDogfood(artifacts, extra) {
+  if (process.platform !== "darwin") {
+    throw new Error("gpui package-macos-dogfood only runs on macOS");
+  }
+  const outDir = parseOutDir(extra, path.join(artifacts, "macos/dist"), "package-macos-dogfood");
+  const targetDir = process.env.CARGO_TARGET_DIR
+    ? path.resolve(process.env.CARGO_TARGET_DIR)
+    : path.join(artifacts, "macos/target");
+  const dogfoodEnv = buildDogfoodBuildEnv({ env: process.env, targetDir });
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+  }).trim();
+
+  ensureV8Binaries();
+  run(process.execPath, [fileURLToPath(import.meta.url), "bundle", "--dev", "false"], dogfoodEnv);
+
+  const buildOutDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-dogfood-build-"));
+  try {
+    run(
+      "node",
+      [
+        "node_modules/react-native/cli.js",
+        "package-desktop",
+        "--target",
+        "app",
+        "--out",
+        buildOutDir,
+      ],
+      dogfoodEnv,
+    );
+
+    const appPath = path.join(buildOutDir, "Paseo GPUI.app");
+    const dsymPath = path.join(buildOutDir, DOGFOOD_DSYM_NAME);
+    if (!existsSync(appPath)) {
+      throw new Error(`Packaged dogfood .app not found: ${appPath}`);
+    }
+    if (!existsSync(dsymPath)) {
+      throw new Error(`Dogfood dSYM not found next to packaged app: ${dsymPath}`);
+    }
+    verifyBundleMatchesSourceMap(
+      path.join(appPath, "Contents", "Resources", "index.bundle"),
+      path.join(artifacts, "paseo.bundle"),
+    );
+
+    applyMacosAssetCatalogIcon(appPath, { adhocResign: false });
+    await applyMacosInfoPlist(appPath, { adhocResign: false, env: dogfoodEnv });
+    adhocResignMacosApp(appPath, { entitlementsPath: DOGFOOD_ENTITLEMENTS_PATH });
+
+    execFileSync("node", [path.join(project, "verify-macos-package.mjs"), appPath, "--dogfood"], {
+      stdio: "inherit",
+    });
+
+    const baseName = "Paseo-GPUI-dogfood-macos-arm64";
+    packageMacosDmg(appPath, outDir, { dogfood: true, baseName });
+
+    const executablePath = path.join(appPath, "Contents", "MacOS", "react-native-gpui-paseo-gpui");
+    const dsymUuid = readMachoUuid(dsymPath);
+    const binaryUuid = readMachoUuid(executablePath);
+    assert.equal(
+      dsymUuid,
+      binaryUuid,
+      `Dogfood dSYM UUID (${dsymUuid}) does not match executable UUID (${binaryUuid})`,
+    );
+
+    const manifest = buildDogfoodManifest({
+      sha,
+      version: resolveGpuiAppVersion({ env: dogfoodEnv }),
+      binaryUuid,
+    });
+    const symbolsArchive = packDogfoodSymbolsArchive({
+      dsymPath,
+      sourceMapPath: path.join(artifacts, DOGFOOD_SOURCE_MAP_NAME),
+      manifest,
+      outDir,
+    });
+
+    process.stdout.write(
+      [
+        `Packaged dogfood DMG: ${path.join(outDir, `${baseName}.dmg`)}`,
+        `Packaged dogfood ZIP: ${path.join(outDir, `${baseName}.zip`)}`,
+        `Packaged dogfood symbols: ${symbolsArchive}`,
+        "",
+      ].join("\n"),
+    );
+  } finally {
+    rmSync(buildOutDir, { recursive: true, force: true });
+  }
+}
+
+function parseInstallDogfoodSymbolsArgs(extra) {
+  let archivePath = null;
+  let dsymsRoot;
+  let keep = DOGFOOD_DEFAULT_DSYMS_KEEP;
+  for (let i = 0; i < extra.length; i++) {
+    const arg = extra[i];
+    if (arg === "--dest") {
+      dsymsRoot = extra[++i];
+      if (!dsymsRoot) throw new Error("--dest requires a directory path");
+    } else if (arg.startsWith("--dest=")) {
+      dsymsRoot = arg.slice("--dest=".length);
+      if (!dsymsRoot) throw new Error("--dest requires a directory path");
+    } else if (arg === "--keep") {
+      keep = Number.parseInt(extra[++i] ?? "", 10);
+    } else if (arg.startsWith("--keep=")) {
+      keep = Number.parseInt(arg.slice("--keep=".length), 10);
+    } else if (!arg.startsWith("-") && archivePath === null) {
+      archivePath = arg;
+    } else {
+      throw new Error(`Unknown install-macos-dogfood-symbols argument: ${arg}`);
+    }
+  }
+  if (!archivePath) {
+    throw new Error("install-macos-dogfood-symbols requires a symbols tarball path");
+  }
+  return { archivePath, ...(dsymsRoot ? { dsymsRoot } : {}), keep };
 }
 
 function verifyExtractedLinuxArchive(archivePath, verifyRoot, packageName, binaryName) {
@@ -841,6 +1318,19 @@ async function main() {
       throw new Error("package-macos-dmg requires <appPath> and <outDir>");
     }
     packageMacosDmg(appPath, outDir);
+  } else if (action === "package-macos-dogfood") {
+    await packageMacosDogfood(artifacts, extra);
+  } else if (action === "install-macos-dogfood-symbols") {
+    const options = parseInstallDogfoodSymbolsArgs(extra);
+    const result = installMacosDogfoodSymbols(options.archivePath, {
+      ...(options.dsymsRoot ? { dsymsRoot: options.dsymsRoot } : {}),
+      keep: options.keep,
+    });
+    process.stdout.write(
+      `Installed dogfood symbols (${result.shortSha}) to ${result.destDir}` +
+        (result.pruned.length > 0 ? `; pruned ${result.pruned.join(", ")}` : "") +
+        "\n",
+    );
   } else {
     throw new Error(`Unknown GPUI action: ${action}`);
   }

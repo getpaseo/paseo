@@ -27,6 +27,8 @@ interface Props {
   baseRef: string;
   /** The checkout has origin, so a local base needs telling apart from origin's branch. */
   hasRemote: boolean;
+  /** Nothing follows the picker in its row. */
+  endsRow: boolean;
 }
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -43,6 +45,7 @@ export function WorkspaceBaseBranchPicker({
   cwd,
   baseRef,
   hasRemote,
+  endsRow,
 }: Props) {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
@@ -145,7 +148,7 @@ export function WorkspaceBaseBranchPicker({
 
   if (!supported || !workspaceId) {
     return (
-      <View style={[toolbarLabelTriggerFrameStyle(), styles.anchor]}>
+      <View style={[toolbarLabelTriggerFrameStyle({ endsRow }), styles.anchor]}>
         <Text style={toolbarLabelTriggerTextStyle(false)} numberOfLines={1}>
           {label}
         </Text>
@@ -159,6 +162,7 @@ export function WorkspaceBaseBranchPicker({
         testID="workspace-base-branch-trigger"
         label={label}
         open={open}
+        endsRow={endsRow}
         disabled={!connected || mutation.isPending}
         accessibilityRole="button"
         accessibilityLabel={title}

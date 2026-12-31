@@ -670,6 +670,13 @@ export const fr: TranslationResources = {
       linkCopiedLabel: "Lien",
       openFailed: "Impossible d'ouvrir le lien",
     },
+    imageActions: {
+      copyImage: "Copier l'image",
+      saveImageAs: "Enregistrer l'image sous…",
+      imageCopiedLabel: "Image",
+      copyFailed: "Impossible de copier l'image",
+      saveFailed: "Impossible d'enregistrer l'image",
+    },
     fileActions: {
       revealInFiles: "Afficher dans Fichiers",
       openInDefaultApp: "Ouvrir avec l’application par défaut",
@@ -808,6 +815,7 @@ export const fr: TranslationResources = {
         reservedName: "Ce nom est réservé. Choisissez-en un autre.",
         invalidName: "Saisissez un nom de 80 caractères maximum.",
         notFound: "Ce profil n'existe plus.",
+        loadFailed: "Impossible de charger les profils de navigateur.",
         saveFailed: "Impossible d'enregistrer le profil. Réessayez.",
         attachFailed: "Impossible d'ouvrir cet onglet dans son profil de navigateur.",
       },
@@ -2065,7 +2073,6 @@ export const fr: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "Impossible de charger les branches. Rouvrez le sélecteur pour réessayer.",
-    triggerTooltip: "Changer la branche de l’espace de travail",
     currentBranch: "Branche actuelle : {{branchName}}. Appuyez pour changer de branche.",
     detachedHead: "HEAD détaché sur {{commit}}. Appuyez pour changer de branche.",
     unknown: "Branche inconnue",
@@ -2293,6 +2300,7 @@ export const fr: TranslationResources = {
   devices: {
     title: "Appareils",
     waysToConnect: "Moyens de connexion",
+    waysToConnectOff: "Désactivé",
     docs: "Docs",
     docsAccessibility: "Ouvrir la documentation sur la connectivité",
     refresh: "Actualiser",
@@ -3262,12 +3270,9 @@ export const fr: TranslationResources = {
     loading: "Chargement des paramètres…",
     loadFailed: "Impossible de charger les paramètres",
     groups: {
-      app: "Cet appareil",
-      host: "Hôte",
-    },
-    hostPicker: {
-      switchHost: "Changer d’hôte",
-      local: "Local",
+      app: "Cette application",
+      onThisDevice: "Sur cet appareil",
+      onThisHost: "Sur cet hôte",
     },
     backToWorkspace: "Retour",
     addHost: "Ajouter un hôte",
@@ -3298,9 +3303,6 @@ export const fr: TranslationResources = {
       about: "À propos",
     },
     clientHosts: {
-      title: "Hôtes enregistrés",
-      info: "Hôtes auxquels cet appareil se connecte. Les noms, icônes, badges et routes ici ne concernent que cet appareil.",
-      backToHosts: "Retour aux hôtes",
       routesTitle: "Comment cet appareil se connecte",
       routesInfo:
         "Routes enregistrées utilisées par cet appareil pour joindre cet hôte. Paseo choisit la plus rapide disponible.",
@@ -3432,7 +3434,7 @@ export const fr: TranslationResources = {
     },
     hostSections: {
       projects: "Projets",
-      connections: "Connexions",
+      connection: "Connexion",
       agents: "Agents",
       tools: "Outils et instructions",
       agentProfiles: "Profils d’agent",
@@ -3856,6 +3858,8 @@ export const fr: TranslationResources = {
     shortcuts: {
       dialogTitle: "Raccourcis",
       searchPlaceholder: "Rechercher des raccourcis",
+      clearSearch: "Effacer la recherche",
+      noSearchMatches: "Aucun raccourci ne correspond à « {{query}} »",
       unavailableOnMobile: "Les raccourcis clavier ne sont disponibles que sur l’app de bureau",
       capturePrompt: "Appuyez sur le raccourci…",
       captureIndexPrompt: "Terminez par un chiffre de 1 à 9.",
@@ -3965,7 +3969,7 @@ export const fr: TranslationResources = {
         guidance: "Supprimez cet hôte, puis ajoutez-le à nouveau avec son mot de passe.",
       },
       appearance: {
-        title: "Apparence",
+        title: "Nom et icône",
         name: {
           label: "Nom",
         },

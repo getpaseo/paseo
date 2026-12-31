@@ -298,10 +298,10 @@ describe("copyWorktreeIncludes", () => {
       ".worktreeinclude": "**/.env\n",
       [`${name(folders - 1)}/.env`]: "SECRET=last",
     });
-    for (let i = 0; i < folders - 1; i++) await mkdir(join(source, name(i)));
-    await Promise.all(
-      Array.from({ length: folders - 1 }, (_, i) => writeFile(join(source, name(i), "a"), "")),
-    );
+    for (let i = 0; i < folders - 1; i++) {
+      await mkdir(join(source, name(i)));
+      await writeFile(join(source, name(i), "a"), "");
+    }
 
     expect(await copied()).toEqual([`${name(folders - 1)}/.env`]);
   }, 60_000);
@@ -458,5 +458,26 @@ describe("copyWorktreeIncludes", () => {
       skipped: ["local.json"],
     });
     expect(await readFile(join(worktree, "shared.json"), "utf8")).toBe('{"shared":true}');
+  });
+
+  it("reports the Git error when Git stops before reading every path", async () => {
+    // Git exits at the first path inside a submodule. The paths need more room than a pipe
+    // holds, so the rest of the write fails after Git has gone.
+    // Keep individual paths short enough for Git on Windows.
+    await writeSource({ ".gitignore": "vendor/\n", ".worktreeinclude": "vendor/\n" });
+    const vendor = join(source, "vendor");
+    await mkdir(vendor);
+    const prefix = "a".repeat(140);
+    for (let i = 0; i < 1800; i++) {
+      await writeFile(join(vendor, `${prefix}${i}`), "");
+    }
+    const commit = "1".repeat(40);
+    execFileSync("git", ["update-index", "--add", "--cacheinfo", `160000,${commit},vendor`], {
+      cwd: worktree,
+    });
+
+    await expect(copyWorktreeIncludes(worktree, source)).rejects.toThrow(
+      "is in submodule 'vendor'",
+    );
   });
 });

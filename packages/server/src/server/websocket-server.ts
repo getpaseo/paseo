@@ -600,6 +600,8 @@ function createNoopWorkspaceRegistry(): WorkspaceRegistry {
     listActive: async () => [],
     countAll: async () => 0,
     listArchived: async () => [],
+    listMetadataByIds: async () => new Map(),
+    listWorkspaceIdsByFilter: async () => [],
     listUntrusted: async () => [],
     listByDirectories: async () => [],
     listNearDirectories: async () => [],
@@ -1270,6 +1272,7 @@ export class VoiceAssistantWebSocketServer {
               replaceRunning: batch.replaceRunning,
               sessionMode: batch.sessionMode,
               runOptions: { clientMessageId: batch.messageIds[0] },
+              rearchiveOnLoadFailure: batch.rearchiveOnLoadFailure,
             });
         return dispatch;
       },
@@ -1743,8 +1746,8 @@ export class VoiceAssistantWebSocketServer {
     caller: PluginScopedSessionIdentity,
     ws: WebSocketLike,
   ): Promise<{ closed: Promise<void> }> {
+    const liveScope = this.resolveScopedScope(pluginId, caller);
     const livePermissions = this.resolveScopedPermissions(caller);
-    const liveScope = this.resolveScopedScope(caller);
     return this.attachRegisteredPluginSocket(
       ws,
       {
@@ -5210,15 +5213,18 @@ export class VoiceAssistantWebSocketServer {
     }).permissions;
   }
 
-  private resolveScopedScope(caller: PluginScopedSessionIdentity): SessionScope | undefined {
-    if (caller.parentSessionId) {
-      for (const connection of this.snapshotSessionConnections()) {
-        if (connection.session.getSessionId() === caller.parentSessionId) {
-          return connection.session.getScope();
-        }
-      }
-    }
-    return caller.scope;
+  private resolveScopedScope(
+    pluginId: string,
+    caller: PluginScopedSessionIdentity,
+  ): SessionScope | undefined {
+    if (caller.parentSessionId === undefined) return caller.scope;
+
+    // The caller may have been evicted before the handler first used context.paseo.
+    const parent = this.snapshotSessionConnections().find(
+      ({ session }) => session.getSessionId() === caller.parentSessionId,
+    );
+    if (!parent) throw new Error(`The session that called plugin ${pluginId} has ended`);
+    return parent.session.getScope();
   }
 
   private isAnyPluginSocket(ws: WebSocketLike): boolean {

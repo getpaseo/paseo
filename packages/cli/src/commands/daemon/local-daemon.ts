@@ -2,43 +2,119 @@ import { Command, Option } from "commander";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { startDaemonInstance, resolvePaseoHome } from "@getpaseo/server/daemon-control";
 import { sourceLoaderExecArgv } from "@getpaseo/server/source-loader";
 const require = createRequire(import.meta.url);
-function resolveServerRunnerFromDir(currentDir: string): string | null {
-  const packageJsonPath = path.join(currentDir, "package.json");
-  if (!existsSync(packageJsonPath)) return null;
-  try {
-    const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf-8")) as { name?: string };
-    if (packageJson.name !== "@getpaseo/server") return null;
-    const distRunner = path.join(currentDir, "dist", "scripts", "supervisor-entrypoint.js");
-    if (existsSync(distRunner)) {
-      return distRunner;
+
+function resolvePackageRootFromDir(startDir: string, packageName: string): string | null {
+  let currentDir = startDir;
+  while (true) {
+    const packageJsonPath = path.join(currentDir, "package.json");
+    if (existsSync(packageJsonPath)) {
+      try {
+        const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf-8")) as { name?: string };
+        if (packageJson.name === packageName) {
+          return currentDir;
+        }
+      } catch {
+        // Keep walking upward if an intermediate package.json is unreadable.
+      }
     }
-    return path.join(currentDir, "scripts", "supervisor-entrypoint.ts");
-  } catch {
-    return null;
+    const parentDir = path.dirname(currentDir);
+    if (parentDir === currentDir) {
+      return null;
+    }
+    currentDir = parentDir;
   }
 }
 
 function resolveDaemonRunnerEntry(): string {
   const serverExportPath = require.resolve("@getpaseo/server");
-  let currentDir = path.dirname(serverExportPath);
-
-  while (true) {
-    const entry = resolveServerRunnerFromDir(currentDir);
-    if (entry) {
-      return entry;
-    }
-
-    const parentDir = path.dirname(currentDir);
-    if (parentDir === currentDir) {
-      break;
-    }
-    currentDir = parentDir;
+  const serverRoot = resolvePackageRootFromDir(path.dirname(serverExportPath), "@getpaseo/server");
+  if (!serverRoot) {
+    throw new Error("Unable to resolve @getpaseo/server package root for daemon runner");
   }
 
-  throw new Error("Unable to resolve @getpaseo/server package root for daemon runner");
+  const distRunner = path.join(serverRoot, "dist", "scripts", "supervisor-entrypoint.js");
+  if (existsSync(distRunner)) {
+    return distRunner;
+  }
+  return path.join(serverRoot, "scripts", "supervisor-entrypoint.ts");
+}
+
+function paseoCliShimNames(platform: NodeJS.Platform): string[] {
+  return platform === "win32" ? ["paseo.cmd", "paseo.exe", "paseo"] : ["paseo"];
+}
+
+function resolvePaseoCliShimInDir(binDir: string, platform: NodeJS.Platform): string | null {
+  for (const name of paseoCliShimNames(platform)) {
+    const candidate = path.join(binDir, name);
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function findNpmBinShim(startPath: string, platform: NodeJS.Platform): string | null {
+  let current = startPath;
+  while (true) {
+    const candidate = resolvePaseoCliShimInDir(
+      path.join(current, "node_modules", ".bin"),
+      platform,
+    );
+    if (candidate) {
+      return candidate;
+    }
+
+    // Global npm installs on Windows place paseo.cmd beside node_modules/ rather than in .bin/.
+    if (platform === "win32" && path.basename(current) === "node_modules") {
+      const globalShim = resolvePaseoCliShimInDir(path.dirname(current), platform);
+      if (globalShim) {
+        return globalShim;
+      }
+    }
+
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return null;
+    }
+    current = parent;
+  }
+}
+
+export function resolveCliExecutablePath(options?: {
+  env?: NodeJS.ProcessEnv;
+  moduleDir?: string;
+  platform?: NodeJS.Platform;
+}): string | null {
+  const env = options?.env ?? process.env;
+  const configuredCli = env.PASEO_CLI?.trim();
+  if (configuredCli) {
+    return path.resolve(configuredCli);
+  }
+
+  const platform = options?.platform ?? process.platform;
+  const moduleDir = options?.moduleDir ?? path.dirname(fileURLToPath(import.meta.url));
+  const cliPackageRoot = resolvePackageRootFromDir(moduleDir, "@getpaseo/cli");
+  if (!cliPackageRoot) {
+    return null;
+  }
+
+  const cliEntrypoint = path
+    .join(cliPackageRoot, "bin", "paseo")
+    .replace(/\.asar(?=[/\\]|$)/, ".asar.unpacked");
+
+  const shim = findNpmBinShim(path.dirname(cliEntrypoint), platform);
+  if (shim) {
+    return shim;
+  }
+
+  // On POSIX, fall back to the package's own bin/paseo rather than an ambient global symlink
+  // directory like /usr/local/bin so prepending dirname(PASEO_CLI) to terminal PATH does not
+  // promote unrelated system executables ahead of project virtualenvs or version managers.
+  return existsSync(cliEntrypoint) ? cliEntrypoint : null;
 }
 
 export async function launchLocalDaemon(options: {
@@ -52,11 +128,16 @@ export async function launchLocalDaemon(options: {
   process.once("SIGTERM", cancel);
   try {
     const entry = resolveDaemonRunnerEntry();
+    const cliExecutable = resolveCliExecutablePath();
+    const daemonEnv: NodeJS.ProcessEnv =
+      !process.env.PASEO_CLI?.trim() && cliExecutable
+        ? { ...process.env, PASEO_CLI: cliExecutable }
+        : process.env;
     return await startDaemonInstance({
       home: resolvePaseoHome({ PASEO_HOME: options.home }),
       command: process.execPath,
       args: [...sourceLoaderExecArgv(entry), entry],
-      env: process.env,
+      env: daemonEnv,
       mode: options.foreground ? "deployment" : "managed",
       foreground: options.foreground,
       timeoutMs: options.timeoutMs,

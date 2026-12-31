@@ -10,7 +10,7 @@ import {
 } from "./plugin-fixture";
 import { expect, type Page } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
-import { goBackInSettings, openCompactSettings } from "./settings";
+import { goBackInSettings, openCompactSettings, openCompactSettingsHost } from "./settings";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
@@ -104,6 +104,7 @@ export async function openCompactDisplaySettings(page: Page) {
   await gotoAppShell(page);
   await approveClientPluginsInUi(page, ["settings-example", TABBED_PLUGIN_ID]);
   await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: getServerId() }));
+  await openCompactSettingsHost(page, getServerId());
   await openSettingsExamplePage(page);
 }
 async function openSettingsExamplePage(page: Page) {

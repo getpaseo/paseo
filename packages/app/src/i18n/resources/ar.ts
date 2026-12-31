@@ -673,6 +673,13 @@ export const ar: TranslationResources = {
       linkCopiedLabel: "الرابط",
       openFailed: "تعذر فتح الرابط",
     },
+    imageActions: {
+      copyImage: "نسخ الصورة",
+      saveImageAs: "حفظ الصورة باسم…",
+      imageCopiedLabel: "الصورة",
+      copyFailed: "تعذر نسخ الصورة",
+      saveFailed: "تعذر حفظ الصورة",
+    },
     fileActions: {
       revealInFiles: "إظهار في الملفات",
       openInDefaultApp: "فتح بالتطبيق الافتراضي",
@@ -810,6 +817,7 @@ export const ar: TranslationResources = {
         reservedName: "هذا الاسم محجوز. اختر اسمًا آخر.",
         invalidName: "أدخل اسمًا لا يتجاوز 80 حرفًا.",
         notFound: "لم يعد هذا الملف موجودًا.",
+        loadFailed: "تعذر تحميل ملفات المتصفح.",
         saveFailed: "تعذر حفظ الملف. حاول مرة أخرى.",
         attachFailed: "تعذر فتح علامة التبويب هذه في ملف المتصفح الخاص بها.",
       },
@@ -2075,7 +2083,6 @@ export const ar: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "تعذّر تحميل الفروع. أعد فتح قائمة الفروع للمحاولة مرة أخرى.",
-    triggerTooltip: "تبديل فرع مساحة العمل",
     currentBranch: "الفرع الحالي:{{branchName}}. اضغط لتبديل الفرع.",
     detachedHead: "منفصل عند {{commit}}. اضغط لتبديل الفرع.",
     unknown: "فرع غير معروف",
@@ -2303,6 +2310,7 @@ export const ar: TranslationResources = {
   devices: {
     title: "الأجهزة",
     waysToConnect: "طرق الاتصال",
+    waysToConnectOff: "متوقف",
     docs: "الوثائق",
     docsAccessibility: "افتح وثائق الاتصال",
     refresh: "تحديث",
@@ -3283,12 +3291,9 @@ export const ar: TranslationResources = {
     loading: "جارٍ تحميل الإعدادات...",
     loadFailed: "تعذّر تحميل الإعدادات",
     groups: {
-      app: "هذا الجهاز",
-      host: "Host",
-    },
-    hostPicker: {
-      switchHost: "تبديل المضيف",
-      local: "محلي",
+      app: "هذا التطبيق",
+      onThisDevice: "على هذا الجهاز",
+      onThisHost: "على هذا المضيف",
     },
     backToWorkspace: "خلف",
     addHost: "أضف مضيفًا",
@@ -3319,9 +3324,6 @@ export const ar: TranslationResources = {
       about: "عن",
     },
     clientHosts: {
-      title: "المضيفون المحفوظون",
-      info: "المضيفون الذين يتصل بهم هذا الجهاز. الأسماء والأيقونات والشارات والمسارات هنا تؤثر على هذا الجهاز فقط.",
-      backToHosts: "العودة إلى المضيفين",
       routesTitle: "كيف يتصل هذا الجهاز",
       routesInfo:
         "المسارات المحفوظة التي يستخدمها هذا الجهاز للوصول إلى هذا المضيف. يختار Paseo أسرع مسار متاح.",
@@ -3408,7 +3410,7 @@ export const ar: TranslationResources = {
     },
     hostSections: {
       projects: "المشاريع",
-      connections: "اتصالات",
+      connection: "الاتصال",
       agents: "Agents",
       tools: "الأدوات والتعليمات",
       agentProfiles: "ملفات الوكيل",
@@ -3822,6 +3824,8 @@ export const ar: TranslationResources = {
     shortcuts: {
       dialogTitle: "الاختصارات",
       searchPlaceholder: "البحث في الاختصارات",
+      clearSearch: "مسح البحث",
+      noSearchMatches: 'لا توجد اختصارات تطابق "{{query}}"',
       unavailableOnMobile: "اختصارات لوحة المفاتيح متاحة فقط على سطح المكتب",
       capturePrompt: "اضغط على الاختصار...",
       captureIndexPrompt: "اختم برقم من 1 إلى 9.",
@@ -3930,7 +3934,7 @@ export const ar: TranslationResources = {
         guidance: "أزل هذا المضيف وأضفه مرة أخرى بكلمة مروره.",
       },
       appearance: {
-        title: "المظهر",
+        title: "الاسم والأيقونة",
         name: {
           label: "الاسم",
         },

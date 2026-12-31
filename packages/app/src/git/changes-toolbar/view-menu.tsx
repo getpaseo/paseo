@@ -1,8 +1,6 @@
 import { useCallback } from "react";
-import { Text } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import ChevronDown from "lucide-react-native/icons/chevron-down";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -10,20 +8,18 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   isToolbarLabelTriggerHighlighted,
-  ToolbarLabelTriggerIcon,
+  ToolbarLabelSelectContent,
   toolbarLabelTriggerStyle,
-  toolbarLabelTriggerTextStyle,
 } from "@/components/ui/toolbar-label-trigger";
 import type { ChangesComparison } from "./changes-row";
 import type { WorkingDiffComparison } from "@/git/working-diff-comparison";
 import type { ChangesPanelView, DiffDisplayOptions, RefreshAction } from "./changes-view";
 import { useDiffOptionLabels } from "./use-diff-option-labels";
 
-const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const REFRESHING_ICON = <ThemedLoadingSpinner size={16} uniProps={mutedIconColorMapping} />;
 
@@ -51,17 +47,10 @@ export function ViewMenu({
         accessibilityLabel={t("workspace.git.diff.diffMode")}
       >
         {(state) => (
-          <>
-            <Text
-              style={toolbarLabelTriggerTextStyle(isToolbarLabelTriggerHighlighted(state))}
-              numberOfLines={1}
-            >
-              {modeLabels[mode]}
-            </Text>
-            <ToolbarLabelTriggerIcon>
-              <ThemedChevronDown size={12} uniProps={extraMutedIconColorMapping} />
-            </ToolbarLabelTriggerIcon>
-          </>
+          <ToolbarLabelSelectContent
+            label={modeLabels[mode]}
+            highlighted={isToolbarLabelTriggerHighlighted(state)}
+          />
         )}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" width={240} testID="changes-diff-status-menu">

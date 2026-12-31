@@ -673,6 +673,13 @@ export const ru: TranslationResources = {
       linkCopiedLabel: "Ссылка",
       openFailed: "Не удалось открыть ссылку",
     },
+    imageActions: {
+      copyImage: "Копировать изображение",
+      saveImageAs: "Сохранить изображение как…",
+      imageCopiedLabel: "Изображение",
+      copyFailed: "Не удалось скопировать изображение",
+      saveFailed: "Не удалось сохранить изображение",
+    },
     fileActions: {
       revealInFiles: "Показать в «Файлах»",
       openInDefaultApp: "Открыть в приложении по умолчанию",
@@ -811,6 +818,7 @@ export const ru: TranslationResources = {
         reservedName: "Это название зарезервировано. Выберите другое.",
         invalidName: "Введите название длиной до 80 символов.",
         notFound: "Этот профиль больше не существует.",
+        loadFailed: "Не удалось загрузить профили браузера.",
         saveFailed: "Не удалось сохранить профиль. Повторите попытку.",
         attachFailed: "Не удалось открыть эту вкладку в ее профиле браузера.",
       },
@@ -2062,7 +2070,6 @@ export const ru: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "Не удалось загрузить ветки. Откройте список заново, чтобы повторить попытку.",
-    triggerTooltip: "Переключить ветку рабочего пространства",
     currentBranch: "Текущая ветка: {{branchName}}. Нажмите, чтобы переключить ветку.",
     detachedHead: "HEAD отсоединён на {{commit}}. Нажмите, чтобы сменить ветку.",
     unknown: "Неизвестная ветка",
@@ -2291,6 +2298,7 @@ export const ru: TranslationResources = {
   devices: {
     title: "Устройства",
     waysToConnect: "Способы подключения",
+    waysToConnectOff: "Выключено",
     docs: "Документация",
     docsAccessibility: "Открыть документацию по подключению",
     refresh: "Обновить",
@@ -3256,12 +3264,9 @@ export const ru: TranslationResources = {
     loading: "Загрузка настроек...",
     loadFailed: "Не удалось загрузить настройки",
     groups: {
-      app: "Это устройство",
-      host: "Хост",
-    },
-    hostPicker: {
-      switchHost: "Сменить хост",
-      local: "Локальный",
+      app: "Это приложение",
+      onThisDevice: "На этом устройстве",
+      onThisHost: "На этом хосте",
     },
     backToWorkspace: "Назад",
     addHost: "Добавить хост",
@@ -3292,9 +3297,6 @@ export const ru: TranslationResources = {
       about: "О приложении",
     },
     clientHosts: {
-      title: "Сохранённые хосты",
-      info: "Хосты, к которым подключается это устройство. Имена, значки, бейджи и маршруты здесь влияют только на это устройство.",
-      backToHosts: "Назад к хостам",
       routesTitle: "Как подключается это устройство",
       routesInfo:
         "Сохранённые маршруты, по которым это устройство подключается к хосту. Paseo выбирает самый быстрый.",
@@ -3421,7 +3423,7 @@ export const ru: TranslationResources = {
     },
     hostSections: {
       projects: "Проекты",
-      connections: "Подключения",
+      connection: "Подключение",
       agents: "Агенты",
       tools: "Инструменты и промпты",
       agentProfiles: "Профили агентов",
@@ -3845,6 +3847,8 @@ export const ru: TranslationResources = {
     shortcuts: {
       dialogTitle: "Сочетания клавиш",
       searchPlaceholder: "Поиск сочетаний клавиш",
+      clearSearch: "Очистить поиск",
+      noSearchMatches: "Нет сочетаний клавиш по запросу «{{query}}»",
       unavailableOnMobile: "Сочетания клавиш доступны только на рабочем столе.",
       capturePrompt: "Нажмите сочетание клавиш...",
       captureIndexPrompt: "Завершите цифрой от 1 до 9.",
@@ -3954,7 +3958,7 @@ export const ru: TranslationResources = {
         guidance: "Удалите этот хост и добавьте его снова с его паролем.",
       },
       appearance: {
-        title: "Оформление",
+        title: "Имя и значок",
         name: {
           label: "Имя",
         },

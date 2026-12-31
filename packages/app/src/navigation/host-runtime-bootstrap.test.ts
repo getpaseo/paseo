@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createHostRuntimeBootstrapController,
   resolveStartupBlocker,
   resolveStartupNavigationReady,
   resolveHostIndexRoute,
@@ -261,7 +262,7 @@ describe("resolveStartupRoute", () => {
     ).toEqual({ kind: "redirect", href: "/h/server-offline" });
   });
 
-  it("does not restore a saved workspace after workspace hydration proves it is missing", () => {
+  it("opens new workspace directly after workspace hydration proves the saved workspace is missing", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
@@ -269,10 +270,10 @@ describe("resolveStartupRoute", () => {
         workspaceSelection: { serverId: "server-1", workspaceId: "workspace-a" },
         workspaceSelectionStatus: "missing",
       }),
-    ).toEqual({ kind: "redirect", href: "/h/server-1" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-1" });
   });
 
-  it("falls back to a saved host when the restored workspace host is no longer saved", () => {
+  it("opens new workspace directly for a saved host when the restored workspace host is no longer saved", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
@@ -280,16 +281,16 @@ describe("resolveStartupRoute", () => {
         hosts: [{ serverId: "server-next" }],
         isWaitingForHost: false,
       }),
-    ).toEqual({ kind: "redirect", href: "/h/server-next" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-next" });
   });
 
-  it("redirects to the online host when no saved workspace is selected", () => {
+  it("redirects directly to new workspace for the online host when no saved workspace is selected", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
         anyOnlineHostServerId: "srv-desktop",
       }),
-    ).toEqual({ kind: "redirect", href: "/h/srv-desktop" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=srv-desktop" });
   });
 
   it("holds the splash over the empty home while setup may still open", () => {
@@ -314,14 +315,14 @@ describe("resolveStartupRoute", () => {
     ).toEqual({ kind: "redirect", href: "/h/server-1" });
   });
 
-  it("keeps a known connecting host in app-owned routing instead of showing welcome", () => {
+  it("keeps a known connecting host in app-owned routing directly on new workspace instead of showing welcome", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
         hosts: [{ serverId: "server-saved" }],
         isWaitingForHost: false,
       }),
-    ).toEqual({ kind: "redirect", href: "/h/server-saved" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-saved" });
   });
 
   it("holds the splash while a startup host source can still add a host", () => {
@@ -438,6 +439,39 @@ describe("resolveHostIndexRoute", () => {
         workspaceSelectionStatus: "unknown",
       }),
     ).toEqual("/new?serverId=server-saved");
+  });
+});
+
+describe("createHostRuntimeBootstrapController", () => {
+  it("starts once idempotently and exposes settled waiting state immediately to late subscribers", async () => {
+    let starts = 0;
+    const deferred = Promise.withResolvers<void>();
+    const controller = createHostRuntimeBootstrapController(() => {
+      starts += 1;
+      return deferred.promise;
+    });
+
+    expect(controller.isWaitingForHost()).toBe(true);
+    const notifications: boolean[] = [];
+    const unsubscribe = controller.subscribe(() => {
+      notifications.push(controller.isWaitingForHost());
+    });
+
+    const first = controller.start();
+    const second = controller.start();
+    expect(starts).toBe(1);
+    expect(second).toBe(first);
+    expect(controller.isWaitingForHost()).toBe(true);
+
+    deferred.resolve();
+    await first;
+
+    expect(controller.isWaitingForHost()).toBe(false);
+    expect(notifications).toEqual([false]);
+    unsubscribe();
+
+    // A provider mounting after preload settled sees isWaitingForHost() === false synchronously.
+    expect(controller.isWaitingForHost()).toBe(false);
   });
 });
 

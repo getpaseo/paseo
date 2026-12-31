@@ -82,8 +82,8 @@ function issuesOf(compile: () => unknown): string[] {
 
 const triage = defineWorkflow({
   id: "triage",
-  on: { "manual.run": {} },
-  initial: "triage",
+  on: [{ event: "manual.run", next: "triage" }],
+
   steps: {
     triage: step.agent({
       prompt: "triage it",
@@ -97,7 +97,7 @@ const triage = defineWorkflow({
 
 const undeclared = defineTrigger({
   name: "undeclared",
-  on: { "manual.run": {} },
+  on: [{ event: "manual.run" }],
   run: { prompt: "work" },
 });
 
@@ -192,8 +192,8 @@ describe("agent step outcomes", () => {
     const { engine } = createHost([
       defineWorkflow({
         id: "star",
-        on: { "manual.run": {} },
-        initial: "work",
+        on: [{ event: "manual.run", next: "work" }],
+
         steps: {
           work: step.agent({
             prompt: "work",
@@ -218,8 +218,8 @@ describe("agent step outcomes", () => {
     const { engine } = createHost([
       defineWorkflow({
         id: "names",
-        on: { "manual.run": {} },
-        initial: "work",
+        on: [{ event: "manual.run", next: "work" }],
+
         steps: {
           work: step.agent({
             prompt: "work",
@@ -251,8 +251,7 @@ describe("outcomes named like Object properties", () => {
   const compile = (on: string) => () =>
     compileWorkflowYaml(`
 id: inherited
-on: { manual.run: {} }
-initial: work
+on: [{ event: manual.run, next: work }]
 states:
   work:
     kind: agent
@@ -285,8 +284,8 @@ describe("integration step outcomes", () => {
   const checking = (report: string) =>
     defineWorkflow({
       id: "checking",
-      on: { "manual.run": {} },
-      initial: "check",
+      on: [{ event: "manual.run", next: "check" }],
+
       steps: {
         check: step.integration("acme.check", {
           input: { report },
@@ -307,8 +306,8 @@ describe("integration step outcomes", () => {
   it("checks routes against the integration's list when it knows the integration", () => {
     const workflow = defineWorkflow({
       id: "checking",
-      on: { "manual.run": {} },
-      initial: "check",
+      on: [{ event: "manual.run", next: "check" }],
+
       steps: {
         check: step.integration("acme.check", {
           on: { found: terminal.done(), lost: terminal.done() },
@@ -339,8 +338,8 @@ describe("integration step outcomes", () => {
 describe("a suspended integration that reports an outcome it does not list", () => {
   const waiting = defineWorkflow({
     id: "waiting",
-    on: { "manual.run": {} },
-    initial: "ci",
+    on: [{ event: "manual.run", next: "ci" }],
+
     steps: { ci: step.integration("acme.wait", { on: { green: terminal.done() } }) },
   });
   const event = {
@@ -383,8 +382,8 @@ describe("a suspended integration that reports an outcome it does not list", () 
 describe("engine results", () => {
   const gate = defineWorkflow({
     id: "gate",
-    on: { "manual.run": {} },
-    initial: "ask",
+    on: [{ event: "manual.run", next: "ask" }],
+
     steps: {
       ask: step.gate({
         title: "Go?",
@@ -404,8 +403,8 @@ describe("engine results", () => {
 
   const waits = defineWorkflow({
     id: "waits",
-    on: { "manual.run": {} },
-    initial: "ci",
+    on: [{ event: "manual.run", next: "ci" }],
+
     steps: {
       ci: step.integration("acme.wait", {
         timeout: "1m",
@@ -477,8 +476,8 @@ describe("engine results", () => {
     const { engine } = createHost([
       defineWorkflow({
         id: "skip",
-        on: { "manual.run": {} },
-        initial: "maybe",
+        on: [{ event: "manual.run", next: "maybe" }],
+
         steps: {
           maybe: step.agent({
             prompt: "maybe",
@@ -504,8 +503,8 @@ describe("engine results", () => {
     const { engine, runner, clock } = createHost([
       defineWorkflow({
         id: "loop",
-        on: { "manual.run": {} },
-        initial: "work",
+        on: [{ event: "manual.run", next: "work" }],
+
         steps: {
           work: step.agent({
             prompt: "work",
@@ -537,8 +536,8 @@ describe("engine results", () => {
     const { engine } = createHost([
       defineWorkflow({
         id: "star-skip",
-        on: { "manual.run": {} },
-        initial: "maybe",
+        on: [{ event: "manual.run", next: "maybe" }],
+
         steps: {
           maybe: step.agent({
             prompt: "maybe",
@@ -559,8 +558,8 @@ describe("engine results", () => {
     const { engine, clock } = createHost([
       defineWorkflow({
         id: "star-gate",
-        on: { "manual.run": {} },
-        initial: "ask",
+        on: [{ event: "manual.run", next: "ask" }],
+
         steps: {
           ask: step.gate({
             title: "Go?",
@@ -586,8 +585,7 @@ describe("deploy checks", () => {
   const compile = (body: string) => () =>
     compileWorkflowYaml(`
 id: checked
-on: { manual.run: {} }
-initial: work
+on: [{ event: manual.run, next: work }]
 states:
   work:
 ${body.replace(/^/gm, "    ")}
@@ -720,8 +718,7 @@ on: { ok: done }`),
   it("compiles the file keys and the TypeScript options to the same workflow", () => {
     const fromYaml = compileWorkflowYaml(`
 id: same
-on: { manual.run: {} }
-initial: rework
+on: [{ event: manual.run, next: rework }]
 states:
   rework:
     kind: agent
@@ -735,8 +732,8 @@ states:
 `);
     const fromTypeScript = defineWorkflow({
       id: "same",
-      on: { "manual.run": {} },
-      initial: "rework",
+      on: [{ event: "manual.run", next: "rework" }],
+
       steps: {
         rework: step.agent({
           prompt: "rework",
@@ -788,7 +785,7 @@ states:
     expect(() =>
       defineTrigger({
         name: "typed",
-        on: { "manual.run": {} },
+        on: [{ event: "manual.run" }],
         run: {
           prompt: "work",
           outcomes: ["pr_ready"],
@@ -804,8 +801,7 @@ describe("steps that cannot time out", () => {
   const file = (body: string) => () =>
     compileWorkflowYaml(`
 id: untimed
-on: { manual.run: {} }
-initial: work
+on: [{ event: manual.run, next: work }]
 states:
   work:
 ${body.replace(/^/gm, "    ")}
@@ -827,7 +823,7 @@ ${body.replace(/^/gm, "    ")}
     expect(() =>
       compileWorkflowYaml(`
 name: untimed
-on: { manual.run: {} }
+on: [{ event: manual.run }]
 run:
   prompt: work
   on_timeout: failed
@@ -839,7 +835,7 @@ run:
     expect(() =>
       defineTrigger({
         name: "untimed",
-        on: { "manual.run": {} },
+        on: [{ event: "manual.run" }],
         // @ts-expect-error an agent step cannot time out
         run: { prompt: "work", onTimeout: terminal.failed() },
       }),
@@ -850,8 +846,8 @@ run:
     expect(() =>
       defineWorkflow({
         id: "untimed",
-        on: { "manual.run": {} },
-        initial: "nap",
+        on: [{ event: "manual.run", next: "nap" }],
+
         steps: {
           // @ts-expect-error a sleep step cannot time out
           nap: step.sleep({ duration: "1m", on: { done: "done" }, onTimeout: "failed" }),

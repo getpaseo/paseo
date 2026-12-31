@@ -740,6 +740,7 @@ describe("a worker launched from its own copy", { timeout: 240_000 }, () => {
       worker: await connectTerminalWorker({
         socketPath: launched.record.socketPath,
         secret: launched.record.secret,
+        protocolVersion: launched.record.protocolVersion,
       }),
       closeTerminals: async () => {
         await reapTerminalWorkers({ paseoHome: home });

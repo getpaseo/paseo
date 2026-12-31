@@ -239,6 +239,14 @@ class EnrichedMarkdownManager internal constructor(
     view?.setEnableImagePress(enableImagePress)
   }
 
+  @ReactProp(name = "enableImageContextMenu", defaultBoolean = false)
+  override fun setEnableImageContextMenu(
+    view: EnrichedMarkdown?,
+    enableImageContextMenu: Boolean,
+  ) {
+    // No-op: only the GPUI desktop renderer handles image context menus.
+  }
+
   @ReactProp(name = "enableBlockContextMenu", defaultBoolean = true)
   override fun setEnableBlockContextMenu(
     view: EnrichedMarkdown?,

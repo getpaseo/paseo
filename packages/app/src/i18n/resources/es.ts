@@ -669,6 +669,13 @@ export const es: TranslationResources = {
       linkCopiedLabel: "Enlace",
       openFailed: "No se pudo abrir el enlace",
     },
+    imageActions: {
+      copyImage: "Copiar imagen",
+      saveImageAs: "Guardar imagen como…",
+      imageCopiedLabel: "Imagen",
+      copyFailed: "No se pudo copiar la imagen",
+      saveFailed: "No se pudo guardar la imagen",
+    },
     fileActions: {
       revealInFiles: "Mostrar en Archivos",
       openInDefaultApp: "Abrir con la app predeterminada",
@@ -806,6 +813,7 @@ export const es: TranslationResources = {
         reservedName: "Este nombre está reservado. Elige otro nombre.",
         invalidName: "Introduce un nombre de hasta 80 caracteres.",
         notFound: "Este perfil ya no existe.",
+        loadFailed: "No se pudieron cargar los perfiles del navegador.",
         saveFailed: "No se pudo guardar el perfil. Inténtalo de nuevo.",
         attachFailed: "No se pudo abrir esta pestaña en su perfil del navegador.",
       },
@@ -2045,7 +2053,6 @@ export const es: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "No se pudieron cargar las ramas. Vuelve a abrir el selector para reintentarlo.",
-    triggerTooltip: "Cambiar rama del espacio de trabajo",
     currentBranch: "Sucursal actual:{{branchName}}. Presione para cambiar de rama.",
     detachedHead: "HEAD desacoplado en {{commit}}. Pulsa para cambiar de rama.",
     unknown: "Rama desconocida",
@@ -2270,6 +2277,7 @@ export const es: TranslationResources = {
   devices: {
     title: "Dispositivos",
     waysToConnect: "Formas de conectarse",
+    waysToConnectOff: "Desactivado",
     docs: "Docs",
     docsAccessibility: "Abrir la documentación de conectividad",
     refresh: "Actualizar",
@@ -3232,12 +3240,9 @@ export const es: TranslationResources = {
     loading: "Cargando configuración...",
     loadFailed: "No se pueden cargar los ajustes",
     groups: {
-      app: "Este dispositivo",
-      host: "Host",
-    },
-    hostPicker: {
-      switchHost: "Cambiar de anfitrión",
-      local: "Local",
+      app: "Esta aplicación",
+      onThisDevice: "En este dispositivo",
+      onThisHost: "En este host",
     },
     backToWorkspace: "Atrás",
     addHost: "Agregar anfitrión",
@@ -3268,9 +3273,6 @@ export const es: TranslationResources = {
       about: "Acerca de",
     },
     clientHosts: {
-      title: "Hosts guardados",
-      info: "Hosts a los que se conecta este dispositivo. Los nombres, iconos, insignias y rutas aquí solo afectan a este dispositivo.",
-      backToHosts: "Volver a hosts",
       routesTitle: "Cómo se conecta este dispositivo",
       routesInfo:
         "Rutas guardadas que usa este dispositivo para llegar a este host. Paseo elige la más rápida disponible.",
@@ -3359,7 +3361,7 @@ export const es: TranslationResources = {
     },
     hostSections: {
       projects: "Proyectos",
-      connections: "Conexiones",
+      connection: "Conexión",
       agents: "Agents",
       tools: "Herramientas e instrucciones",
       agentProfiles: "Perfiles de agente",
@@ -3781,6 +3783,8 @@ export const es: TranslationResources = {
     shortcuts: {
       dialogTitle: "Atajos",
       searchPlaceholder: "Buscar atajos",
+      clearSearch: "Borrar búsqueda",
+      noSearchMatches: 'Ningún atajo coincide con "{{query}}"',
       unavailableOnMobile: "Los atajos de teclado solo están disponibles en el escritorio",
       capturePrompt: "Presione el acceso directo...",
       captureIndexPrompt: "Termina con un número del 1 al 9.",
@@ -3889,7 +3893,7 @@ export const es: TranslationResources = {
         guidance: "Elimina este host y vuelve a añadirlo con su contraseña.",
       },
       appearance: {
-        title: "Apariencia",
+        title: "Nombre e icono",
         name: {
           label: "Nombre",
         },

@@ -9459,4 +9459,53 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       store.syncHosts([]);
     }
   });
+
+  it("starts device keypair migration concurrently with reading the stored host registry", async () => {
+    const registryRead = createDeferred<string | null>();
+    const baseStorage = createMemoryHostRuntimeStorage({
+      "@paseo:e2e": "1",
+    });
+    const storage: HostRuntimeStorage = {
+      ...baseStorage,
+      getItem: (key) =>
+        key === "@paseo:daemon-registry" ? registryRead.promise : baseStorage.getItem(key),
+    };
+    const migrationStarted = createDeferred<void>();
+    const deviceKeys = {
+      ...createAppDeviceKeyStore({ storage: inMemoryDeviceKeyStorage().storage }),
+      migrateSharedKeypair: vi.fn(async (getSavedServerIds: () => Promise<readonly string[]>) => {
+        migrationStarted.resolve();
+        await getSavedServerIds();
+      }),
+    };
+
+    const store = new HostRuntimeStore({
+      storage,
+      deviceKeys,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          throw new Error("Unexpected connection probe");
+        },
+        getClientId: async () => "cid_parallel_boot",
+      },
+    });
+
+    try {
+      let registryResolved = false;
+      const bootPromise = store.boot();
+      // Migration must start before the host registry read resolves.
+      await migrationStarted.promise;
+      expect(registryResolved).toBe(false);
+
+      registryResolved = true;
+      registryRead.resolve(JSON.stringify([]));
+      await bootPromise;
+      expect(store.getHostRegistryStatus()).toBe("ready");
+    } finally {
+      registryRead.resolve(null);
+      store.dispose();
+      store.syncHosts([]);
+    }
+  });
 });

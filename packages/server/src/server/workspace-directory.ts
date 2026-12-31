@@ -130,6 +130,9 @@ export interface WorkspaceDirectoryDeps {
   };
   getArchivingAt(workspaceId: string): string | null;
   listAgentPayloads(workspaceIds?: Iterable<string>): Promise<AgentSnapshotPayload[]>;
+  archivedAgentUpdates(
+    workspaceIds: readonly string[],
+  ): Promise<readonly { workspaceId: string; provider: string; updatedAt: string }[]>;
   workspaceLastUserMessageTimes(
     workspaceIds?: Iterable<string>,
   ): Promise<ReadonlyMap<string, string>>;
@@ -603,7 +606,7 @@ export class WorkspaceDirectory {
       });
     }
 
-    const enteredAtByWorkspaceId = this.updateBucketHistoryFromAggregation({
+    const enteredAtByWorkspaceId = await this.updateBucketHistoryFromAggregation({
       activeRecords: includedWorkspaces,
       statusHolders: aggregation.statusHolders,
       activityEntriesByWorkspaceId: aggregation.activityEntriesByWorkspaceId,
@@ -696,13 +699,32 @@ export class WorkspaceDirectory {
     }
   }
 
-  private updateBucketHistoryFromAggregation(input: {
+  private async updateBucketHistoryFromAggregation(input: {
     activeRecords: PersistedWorkspaceRecord[];
     statusHolders: ReadonlyMap<string, { status: WorkspaceStateBucket }>;
     activityEntriesByWorkspaceId: ReadonlyMap<string, WorkspaceBucketTimestampEntry[]>;
     contributingAgentsByWorkspaceId: ReadonlyMap<string, AgentSnapshotPayload[]>;
     nowIso: string;
-  }): Map<string, string | null> {
+  }): Promise<Map<string, string | null>> {
+    // Only a fresh session with no current activity needs archived history.
+    const emptyIds = input.activeRecords
+      .map((w) => w.workspaceId)
+      .filter(
+        (id) =>
+          !this.bucketHistoryByWorkspaceId.has(id) &&
+          !input.contributingAgentsByWorkspaceId.get(id)?.length &&
+          !input.activityEntriesByWorkspaceId.get(id)?.length,
+      );
+    const archivedUpdates = new Map<string, string>();
+    if (emptyIds.length) {
+      for (const { workspaceId, provider, updatedAt } of await this.deps.archivedAgentUpdates(
+        emptyIds,
+      )) {
+        if (!this.deps.isProviderVisibleToClient(provider)) continue;
+        const latest = maxValidIsoTimestamp(archivedUpdates.get(workspaceId) ?? null, updatedAt);
+        if (latest) archivedUpdates.set(workspaceId, latest);
+      }
+    }
     const enteredAtByWorkspaceId = new Map<string, string | null>();
     for (const workspace of input.activeRecords) {
       const workspaceId = workspace.workspaceId;
@@ -713,7 +735,7 @@ export class WorkspaceDirectory {
         contributingAgents: input.contributingAgentsByWorkspaceId.get(workspaceId) ?? [],
         activityEntries: input.activityEntriesByWorkspaceId.get(workspaceId) ?? [],
         previous: this.bucketHistoryByWorkspaceId.get(workspaceId) ?? null,
-        workspaceCreatedAt: workspace.createdAt ?? null,
+        initialDoneAt: archivedUpdates.get(workspaceId) ?? workspace.createdAt ?? null,
         nowIso: input.nowIso,
       });
       enteredAtByWorkspaceId.set(workspaceId, result.statusEnteredAt);
@@ -857,31 +879,25 @@ export class WorkspaceDirectory {
     contributingAgents: AgentSnapshotPayload[];
     activityEntries: WorkspaceBucketTimestampEntry[];
     previous: WorkspaceBucketHistoryEntry | null;
-    workspaceCreatedAt: string | null;
+    initialDoneAt: string | null;
     nowIso: string;
   }): {
     statusEnteredAt: string | null;
     recordUpdate?: WorkspaceBucketHistoryEntry;
     recordDelete?: true;
   } {
-    const {
-      winningBucket,
-      contributingAgents,
-      activityEntries,
-      previous,
-      workspaceCreatedAt,
-      nowIso,
-    } = params;
+    const { winningBucket, contributingAgents, activityEntries, previous, initialDoneAt, nowIso } =
+      params;
 
     if (contributingAgents.length === 0 && activityEntries.length === 0) {
       if (!previous) {
-        if (!workspaceCreatedAt) {
+        if (!initialDoneAt) {
           return { statusEnteredAt: null };
         }
 
         return {
-          statusEnteredAt: workspaceCreatedAt,
-          recordUpdate: { bucket: "done", enteredAt: workspaceCreatedAt },
+          statusEnteredAt: initialDoneAt,
+          recordUpdate: { bucket: "done", enteredAt: initialDoneAt },
         };
       }
 
