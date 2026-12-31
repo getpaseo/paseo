@@ -8110,6 +8110,84 @@ test("provider-side model switch survives reload and is stored on disk", async (
   rmSync(workdir, { recursive: true, force: true });
 });
 
+test.each(["metadata", "labels"] as const)(
+  "a rejected %s patch stays out of live reads, queued writes and close snapshots",
+  async (field) => {
+    const cwd = mkdtempSync(join(tmpdir(), "agent-rejected-patch-"));
+    const storage = new AgentStorage(join(cwd, "agents"), logger);
+    const manager = new AgentManager({
+      clients: { codex: new TestAgentClient() },
+      registry: storage,
+      logger,
+    });
+    const { id } = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+      metadata: { probe: "base" },
+      labels: { probe: "base" },
+    });
+    await storage.flush();
+    const before = manager.getAgent(id)!;
+    const other = field === "metadata" ? "labels" : "metadata";
+    const changes: unknown[] = [];
+    const unsubscribe = storage.onRecordChange(({ next }) => {
+      changes.push([next?.[field].probe, manager.getAgent(id)?.[field].probe]);
+    });
+    const write = vi.spyOn(storage.testDatabase, "write").mockImplementationOnce(() => {
+      expect(manager.getAgent(id)?.[field].probe).toBe("base");
+      expect(manager.getAgent(id)?.updatedAt).toEqual(before.updatedAt);
+      throw new Error("database is locked");
+    });
+    try {
+      const rejected =
+        field === "metadata"
+          ? manager.setMetadata(id, { probe: null })
+          : manager.setLabels(id, { probe: "rejected" });
+      const queued =
+        field === "metadata"
+          ? manager.setLabels(id, { other: "accepted" })
+          : manager.setMetadata(id, { other: "accepted" });
+      await Promise.all([expect(rejected).rejects.toThrow("database is locked"), queued]);
+      expect(changes).toEqual([["base", "base"]]);
+      expect((await storage.get(id))?.[field].probe).toBe("base");
+      expect(manager.getAgent(id)?.[other].other).toBe("accepted");
+      await manager.closeAgent(id);
+      const stored = await storage.get(id);
+      expect(stored?.[field].probe).toBe("base");
+      expect(stored?.[other].other).toBe("accepted");
+    } finally {
+      write.mockRestore();
+      unsubscribe();
+      await manager.flushForShutdown();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a canceled deletion allows retry without publishing the rejected patch", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-delete-retry-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const { id } = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    await storage.flush();
+    storage.beginDelete(id);
+    await expect(manager.setLabels(id, { stale: "rejected" })).rejects.toThrow("being deleted");
+    storage.abandonDelete(id);
+    await manager.setLabels(id, { fresh: "accepted" });
+    expect(manager.getAgent(id)?.labels).toEqual({ fresh: "accepted" });
+    expect((await storage.get(id))?.labels).toEqual({ fresh: "accepted" });
+  } finally {
+    await manager.flushForShutdown();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test("setLabels merges and persists labels", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-set-labels-"));
   const storagePath = join(workdir, "agents");
@@ -13407,9 +13485,16 @@ test("archiveAgent cannot overtake a received child open-tab update", async () =
 
     override async applySnapshot(
       agent: ManagedAgent,
-      options?: { title?: string | null; internal?: boolean },
+      options?: Parameters<AgentStorage["applySnapshot"]>[1],
     ): Promise<void> {
-      if (agent.id === this.childId && agent.labels[MOBILE_OPEN_AGENT_TAB_LABEL] === "true") {
+      const fields = options?.pendingFields;
+      if (
+        agent.id === this.childId &&
+        fields &&
+        "labels" in fields &&
+        fields.labels[MOBILE_OPEN_AGENT_TAB_LABEL] === "true"
+      ) {
+        expect(agent.labels[MOBILE_OPEN_AGENT_TAB_LABEL]).toBeUndefined();
         markerWriteStarted.resolve();
         await releaseMarkerWrite.promise;
       }

@@ -559,17 +559,19 @@ export class AgentStorage {
   private queueRecordMutation(
     agentId: string,
     mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord | null,
+    onStored?: () => void,
   ): Promise<void> {
     const previous = this.waitForPendingWrite(agentId);
     const next = previous.then(async () => {
+      const table = await this.load();
       if (this.deleting.has(agentId)) {
+        if (onStored) throw new Error(`Agent ${agentId} is being deleted`);
         return undefined;
       }
 
-      const table = await this.load();
       const existing = this.read(table, agentId);
       const record = mutate(existing);
-      if (record) this.writeRecord(table, record, existing);
+      if (record) this.writeRecord(table, record, existing, onStored);
       return undefined;
     });
 
@@ -587,13 +589,16 @@ export class AgentStorage {
     table: AgentStorageTable,
     record: StoredAgentRecord,
     previous: StoredAgentRecord | null,
+    onStored?: () => void,
   ): void {
     // Cache what a later read of the database returns. The copy also keeps a caller that goes on
     // editing its record from editing the stored one. A record no read could parse, say from a
     // provider's stray value, is kept as written rather than failing the write.
     const copy: StoredAgentRecord = JSON.parse(encodeAgentRecord(record));
     const next = STORED_AGENT_SCHEMA.safeParse(copy).data ?? copy;
-    if (!table.writeIfChanged(next)) return;
+    const changed = table.writeIfChanged(next);
+    onStored?.();
+    if (!changed) return;
     this.cacheRecord(next);
     this.emitRecordChange({ previous, next });
   }
@@ -623,6 +628,7 @@ export class AgentStorage {
       title?: string | null;
       internal?: boolean;
       previousSessions?: StoredPersistenceHandle[];
+      pendingFields?: Pick<ManagedAgent, "metadata"> | Pick<ManagedAgent, "labels">;
     },
   ): Promise<void> {
     await this.load();
@@ -632,13 +638,25 @@ export class AgentStorage {
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "internal");
     const hasPreviousSessionsOverride =
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "previousSessions");
-    await this.queueRecordMutation(agent.id, (existing) =>
-      mergeStoredAgentSnapshot(agent, existing, {
-        hasTitleOverride,
-        hasInternalOverride,
-        hasPreviousSessionsOverride,
-        options,
-      }),
+    const fields = options?.pendingFields;
+    let updatedAt: Date;
+    await this.queueRecordMutation(
+      agent.id,
+      (existing) => {
+        let snapshot = agent;
+        if (fields) {
+          updatedAt = new Date(Math.max(Date.now(), agent.updatedAt.getTime() + 1));
+          snapshot = { ...agent, ...fields, updatedAt };
+        }
+        return mergeStoredAgentSnapshot(snapshot, existing, {
+          hasTitleOverride,
+          hasInternalOverride,
+          hasPreviousSessionsOverride,
+          options,
+        });
+      },
+      // Publish inside the write queue, before listeners or another snapshot can read the agent.
+      fields ? () => Object.assign(agent, fields, { updatedAt }) : undefined,
     );
   }
 

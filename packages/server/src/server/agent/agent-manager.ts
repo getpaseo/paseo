@@ -5347,9 +5347,9 @@ export class AgentManager {
     return this.runLifecycleMutation(agentId, async () => {
       const liveAgent = this.agents.get(agentId);
       if (liveAgent) {
-        liveAgent.metadata = applyRecordPatch<JsonValue>(liveAgent.metadata, patch);
-        this.touchUpdatedAt(liveAgent);
-        await this.persistAndEmitState(liveAgent);
+        await this.persistLiveFields(liveAgent, {
+          metadata: applyRecordPatch<JsonValue>(liveAgent.metadata, patch),
+        });
         return liveAgent.metadata;
       }
       const record = await this.writeStoredMetadata(agentId, { metadata: patch });
@@ -5358,12 +5358,23 @@ export class AgentManager {
     });
   }
 
+  private async persistLiveFields(
+    agent: ManagedAgent,
+    fields: Pick<ManagedAgent, "metadata"> | Pick<ManagedAgent, "labels">,
+  ): Promise<void> {
+    if (!this.registry || agent.internal) {
+      Object.assign(agent, fields);
+      this.touchUpdatedAt(agent);
+    }
+    await this.persistAndEmitState(agent, { pendingFields: fields });
+  }
+
   private async writeLabels(agentId: string, patch: AgentLabelPatch): Promise<WriteLabelsResult> {
     const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
-      liveAgent.labels = applyRecordPatch(liveAgent.labels, patch);
-      this.touchUpdatedAt(liveAgent);
-      await this.persistAndEmitState(liveAgent);
+      await this.persistLiveFields(liveAgent, {
+        labels: applyRecordPatch(liveAgent.labels, patch),
+      });
       const record = this.registry ? await this.registry.get(agentId) : null;
       return { record, live: true };
     }
