@@ -34,6 +34,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useHostFeature } from "@/runtime/host-features";
 import { readValidatedString } from "@/storage/validated-storage";
 
+import { usePrWatchSetup } from "@/git/pull-request-panel/watch-action";
 export type { GitActionId, GitAction, GitActions } from "@/git/policy";
 
 const forgeMutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -151,11 +152,13 @@ function readCheckoutFacts(gitStatus: CheckoutStatusPayload | null): CheckoutFac
 }
 
 interface UseGitActionsInput {
+  workspaceId?: string | null;
   serverId: string;
   cwd: string;
 }
 
 interface UseGitActionsResult {
+  watchDialog: ReactElement | null;
   gitActions: GitActions;
   isGit: boolean;
 }
@@ -165,7 +168,11 @@ interface OperationToasts {
   failure: string;
 }
 
-export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActionsResult {
+export function useGitActions({
+  serverId,
+  workspaceId,
+  cwd,
+}: UseGitActionsInput): UseGitActionsResult {
   const { t } = useTranslation();
   const toast = useToast();
   const reportError = useGitErrorToast();
@@ -421,7 +428,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
     };
   }, [actionsDisabled, handlers, isBusy, prIcon, pushIcon, statuses]);
 
-  const gitActions = useMemo<GitActions>(() => {
+  const actions = useMemo<GitActions>(() => {
     const presentation = getForgePresentation(forge);
     return buildGitActions({
       ...readCheckoutFacts(gitStatus),
@@ -452,5 +459,33 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
     supportsRemoteOps,
   ]);
 
-  return { gitActions, isGit };
+  const abbreviation = getForgePresentation(forge).changeRequestAbbrev;
+  const watchTarget = useMemo(
+    () =>
+      workspaceId && prStatus?.state === "open" && !prStatus.isMerged
+        ? { serverId, workspaceId, url: prStatus.url, title: prStatus.title, abbreviation }
+        : null,
+    [abbreviation, prStatus, serverId, workspaceId],
+  );
+  const { dialog: watchDialog, open: openWatch } = usePrWatchSetup(watchTarget);
+  const gitActions = useMemo(() => {
+    if (!openWatch) return actions;
+    const label = t("workspace.git.pr.watch.action", { abbreviation }) + "…";
+    const watch: GitAction = {
+      id: "watch-pr",
+      label,
+      pendingLabel: label,
+      successLabel: label,
+      disabled: actionsDisabled,
+      status: "idle",
+      icon: prIcon,
+      startsGroup: false,
+      handler: openWatch,
+    };
+    const index = actions.secondary.findIndex((action) => action.id === "view-pr");
+    const secondary = [...actions.secondary];
+    secondary.splice(index < 0 ? secondary.length : index + 1, 0, watch);
+    return { ...actions, secondary };
+  }, [abbreviation, actions, actionsDisabled, openWatch, prIcon, t]);
+  return { gitActions, isGit, watchDialog };
 }

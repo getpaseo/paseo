@@ -6,6 +6,7 @@ import { BackgroundWorkTrack, createHostBackgroundWorkModel } from "@/background
 import { WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
 import { AgentTaskList } from "@/composer/task-list";
 import { ComposerTrackBar } from "@/composer/tracks";
+import { ComposerPrWatch, useComposerPrWatchHint } from "@/git/pull-request-panel/composer-watch";
 import { useWorkspaceHasDiffStat } from "@/composer/workspace-diff-stat";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSettings } from "@/hooks/use-settings";
@@ -71,7 +72,9 @@ export const AgentTracks = memo(function AgentTracks({
   const hasHeartbeats = useHasAgentHeartbeats(serverId, agentId);
   const hasPluginPillItems = useHasPluginComposerPillItems(serverId);
   const hasPluginButtons = useHasPluginComposerPills(serverId, workspaceId, agentId);
+  const watchablePr = useComposerPrWatchHint(serverId, workspaceId, agentId);
   const hasAnyTrack =
+    watchablePr !== null ||
     parentAgentId !== null ||
     hasAgentSessionTracks ||
     hasSubagents ||
@@ -221,6 +224,12 @@ const AgentTracksContent = memo(function AgentTracksContent({
         bucket={backgroundWorkBucket}
       />
       <AgentHeartbeatsTrack serverId={serverId} agentId={agentId} />
+      <ComposerPrWatch
+        serverId={serverId}
+        workspaceId={workspaceId}
+        agentId={agentId}
+        backgroundWork={backgroundModel}
+      />
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
       <AgentTaskList targetKey={trackTargetKey} tasks={tasks} />
       <SubagentsTrack

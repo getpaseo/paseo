@@ -39,7 +39,7 @@ export type GitActionDetail =
   | { kind: "last-fetched"; at: string };
 
 export interface GitAction {
-  id: GitActionId;
+  id: GitActionId | "watch-pr";
   /**
    * The registry action that runs this. Absent for a choice only the menu offers, such as a
    * second merge method.

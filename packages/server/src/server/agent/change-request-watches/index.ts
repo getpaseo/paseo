@@ -564,6 +564,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
       deps.backgroundWork.setDaemonBackgroundWork({
         ...backgroundWorkKey(watcher.agentId, url),
         kind: "monitor",
+        changeRequestUrl: url,
         // A watch waits on a finite change-request outcome, unlike a recurring heartbeat.
         countsAsRunning: true,
         description: describeWatch(forge, url),

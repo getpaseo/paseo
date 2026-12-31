@@ -61,7 +61,9 @@ function GitActionMenuItem({
       status={action.status}
       pendingLabel={action.pendingLabel}
       successLabel={action.successLabel}
-      closeOnSelect={action.status === "idle" && action.id === "view-pr"}
+      closeOnSelect={
+        action.status === "idle" && (action.id === "view-pr" || action.id === "watch-pr")
+      }
       onSelect={handleSelect}
     >
       {action.label}

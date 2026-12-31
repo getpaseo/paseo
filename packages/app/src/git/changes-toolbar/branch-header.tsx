@@ -41,7 +41,7 @@ export function BranchHeader({
 }) {
   const surface = useSidebarSurfaceStyles();
   const handleLayout = useToastsBelowHeader(compact);
-  const { gitActions } = useGitActions({ serverId, cwd });
+  const { gitActions, watchDialog } = useGitActions({ serverId, workspaceId, cwd });
   return (
     <View
       style={[styles.header, surface.base]}
@@ -62,6 +62,7 @@ export function BranchHeader({
       </View>
       <View style={styles.actions}>
         <GitActionsSplitButton gitActions={gitActions} />
+        {watchDialog}
       </View>
     </View>
   );

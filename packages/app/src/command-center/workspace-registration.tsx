@@ -227,12 +227,12 @@ function useWorkspaceGitCommands({
   workspaceId: string | null;
   cwd: string | null;
 }) {
-  const git = useGitActions({ serverId: serverId ?? "", cwd: cwd ?? "" });
+  const git = useGitActions({ workspaceId, serverId: serverId ?? "", cwd: cwd ?? "" });
   useGitCommandHandlers(git.gitActions, { serverId, workspaceId });
   return git;
 }
 
-export function useWorkspaceCommandCenterActions(): void {
+export function useWorkspaceCommandCenterActions() {
   const actionRegistry = useCommandCenterActionRunner();
   const bindings = useKeybindings();
   const { t } = useTranslation();
@@ -276,7 +276,11 @@ export function useWorkspaceCommandCenterActions(): void {
   const { canArchive } = useWorkspaceArchiveAction(
     serverId && workspaceId ? { serverId, workspaceId } : null,
   );
-  const { gitActions, isGit } = useWorkspaceGitCommands({ serverId, workspaceId, cwd });
+  const { gitActions, isGit, watchDialog } = useWorkspaceGitCommands({
+    serverId,
+    workspaceId,
+    cwd,
+  });
   const runGitAction = useGitActionRunner();
   const clipboard = useWorkspaceClipboardActions();
 
@@ -416,9 +420,9 @@ export function useWorkspaceCommandCenterActions(): void {
     enabled: Boolean(serverId && cwd),
     actions,
   });
+  return watchDialog;
 }
 
 export function CommandCenterWorkspaceActions() {
-  useWorkspaceCommandCenterActions();
-  return null;
+  return useWorkspaceCommandCenterActions();
 }
