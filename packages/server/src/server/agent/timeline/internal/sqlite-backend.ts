@@ -45,7 +45,12 @@ import type {
   TimelineScope,
   TimelineSeed,
 } from "./backend.js";
-import { isPromptRow, UnknownTimelineError, type PromptTimelineRow } from "./backend.js";
+import {
+  isPromptRow,
+  UnknownTimelineError,
+  type PromptRowsPage,
+  type PromptTimelineRow,
+} from "./backend.js";
 import { fetchTimelinePage } from "./fetch-page.js";
 import type { TimelinePageRowShape, TimelinePageSource } from "./page-selector.js";
 import { buildSourceRow } from "./source-row.js";
@@ -199,6 +204,8 @@ const SCOPE_COLUMNS =
   "provider_switch, active_segment_start_seq, descriptor, child_retired";
 const SHAPE_COLUMNS = "seq_start, turn_id, turn_trigger, item_type";
 const ACTIVE = "scope_id = ? AND retired_by IS NULL";
+/** SQLite reads a negative LIMIT as none. */
+const NO_LIMIT = -1;
 
 export const ROWS_BEFORE_UNBOUNDED_SQL =
   `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
@@ -328,15 +335,17 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
-  promptRows(scope: TimelineScope): PromptTimelineRow[] {
+  promptRows(scope: TimelineScope, page?: PromptRowsPage): PromptTimelineRow[] {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
       // A prompt's text is in its row; only streamed text rows keep chunks beside it.
       return sql
         .all<RowRecord>(
           `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
-            "AND item_type = 'user_message' ORDER BY seq_start",
+            "AND item_type = 'user_message' AND seq_start > ? ORDER BY seq_start LIMIT ?",
           id,
+          page?.afterSeq ?? Number.MIN_SAFE_INTEGER,
+          page?.limit ?? NO_LIMIT,
         )
         .map(parseRow)
         .filter(isPromptRow);
