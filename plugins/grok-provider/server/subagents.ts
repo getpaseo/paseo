@@ -83,7 +83,8 @@ class Subagent {
   private message: Message | null = null;
   private messageCount = 0;
   private readonly toolCalls = new Set<string>();
-  private readonly presenter: AcpToolCallPresenter;
+  /** Holds the turn's tool payloads, so it is dropped when the turn ends. */
+  private presenter: AcpToolCallPresenter | null = null;
   private readonly openRows = new Map<
     string,
     Extract<ProviderTimelineItem, { type: "tool_call" }>
@@ -92,9 +93,7 @@ class Subagent {
   constructor(
     readonly sessionId: string,
     private readonly context: AcpSessionObserverContext,
-  ) {
-    this.presenter = context.toolCallPresenter(sessionId);
-  }
+  ) {}
 
   start(): void {
     if (this.running) return;
@@ -117,6 +116,9 @@ class Subagent {
   }
 
   toolCall(update: JsonValue): AcpToolCallSnapshot | undefined {
+    // A finished turn's rows are closed; a late update could only rebuild one from a fragment.
+    if (!this.running) return undefined;
+    this.presenter ??= this.context.toolCallPresenter(this.sessionId);
     const presented = this.presenter.present(update);
     if (!presented) return undefined;
     this.endMessage();
@@ -154,6 +156,8 @@ class Subagent {
       if (outcome === "failed") this.row({ ...item, status: "failed", error });
       else this.row({ ...item, status: outcome, error: null });
     }
+    this.presenter = null;
+    this.toolCalls.clear();
     this.running = false;
     if (outcome === "failed") this.context.emit({ ...this.turnEvent(), state: outcome, error });
     else this.context.emit({ ...this.turnEvent(), state: outcome });

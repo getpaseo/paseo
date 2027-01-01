@@ -1306,6 +1306,24 @@ describe("Grok Build subagents", () => {
     },
   );
 
+  it("leaves a finished subagent's calls alone when an update trails in", async () => {
+    const late = update(child, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call-shell",
+      status: "completed",
+    });
+    const session = await run({
+      notifications: [spawned(), ...toolFrames(child), finished(), late],
+    });
+
+    expect(rows(session.events, child)).toMatchObject([
+      { name: "run_terminal_command", detail: { type: "shell" } },
+      { name: "read_file" },
+      { name: "use_tool" },
+      { type: "assistant_message" },
+    ]);
+  });
+
   it("publishes a subagent's prompt once and whole", async () => {
     const prompt = (value: string) => text(child, "user_message_chunk", value);
     const session = await run({
