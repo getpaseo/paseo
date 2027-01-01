@@ -9,7 +9,6 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { i18n } from "@/i18n/i18next";
 import { BrowseTab } from "./browse-tab";
 import type { PluginCommands } from "./commands";
-import type { DirectoryAvailability } from "./directory";
 import { hostPlugins, type PluginHost } from "./plugin-hosts";
 import { copyOf, listedPlugin, pluginHost } from "./plugin-hosts.fixtures";
 import type { MergedPluginDirectory } from "./queries";
@@ -56,8 +55,7 @@ afterEach(() => {
 
 function makeDirectory(overrides: Partial<MergedPluginDirectory>): MergedPluginDirectory {
   return {
-    supported: true,
-    availability: { kind: "available" },
+    availability: "available",
     index: undefined,
     pending: false,
     failures: [],
@@ -101,10 +99,9 @@ describe("BrowseTab", () => {
   it("shows the non-retry read-access update notice on older collaborator hosts without the generic update lie", async () => {
     const collab = pluginHost("collab", [], { state: "ready", canManage: false });
     const offline = pluginHost("offline", [], { state: "offline", canManage: false });
-    const availability: DirectoryAvailability = { kind: "requiresUpdateForReadAccess" };
     renderBrowseTab(
       [collab, offline],
-      makeDirectory({ supported: false, availability, failures: [] }),
+      makeDirectory({ availability: "requiresUpdateForReadAccess", failures: [] }),
     );
 
     await expect
@@ -148,36 +145,17 @@ describe("BrowseTab", () => {
       state: "ready",
       installs: { listings: false, sources: true },
     });
-    renderBrowseTab(
-      [old],
-      makeDirectory({ supported: false, availability: { kind: "unsupported" } }),
-    );
+    renderBrowseTab([old], makeDirectory({ availability: "unsupported" }));
 
     await expect
       .element(page.getByText(i18n.t("settings.plugins.gallery.directory.update")))
       .toBeInTheDocument();
   });
 
-  it("shows loading skeleton and host failure instead of Update this host", async () => {
+  it("shows loading skeleton instead of Update this host while hosts settle", async () => {
     const loading = pluginHost("loading", [], { state: "loading" });
-    renderBrowseTab(
-      [loading],
-      makeDirectory({ supported: false, availability: { kind: "loading" } }),
-    );
+    renderBrowseTab([loading], makeDirectory({ availability: "loading" }));
     await expect.element(page.getByTestId("plugin-directory-loading")).toBeInTheDocument();
-    await expect
-      .element(page.getByText(i18n.t("settings.plugins.gallery.directory.update"), { exact: true }))
-      .not.toBeInTheDocument();
-
-    unmount?.();
-    const failed = pluginHost("failed", [], { state: "failed", error: "List failed" });
-    renderBrowseTab(
-      [failed],
-      makeDirectory({ supported: false, availability: { kind: "failed", hosts: [failed] } }),
-    );
-    await expect
-      .element(page.getByText(i18n.t("settings.plugins.states.errorTitle")))
-      .toBeInTheDocument();
     await expect
       .element(page.getByText(i18n.t("settings.plugins.gallery.directory.update"), { exact: true }))
       .not.toBeInTheDocument();

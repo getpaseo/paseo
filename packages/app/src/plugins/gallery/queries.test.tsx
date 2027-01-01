@@ -78,7 +78,7 @@ describe("useMergedPluginDirectory", () => {
     await connection.disconnect();
 
     expect(result.current.index?.plugins).toHaveLength(1);
-    expect(result.current.supported).toBe(true);
+    expect(result.current.availability).toBe("available");
     expect(result.current.pending).toBe(false);
   });
 
@@ -90,8 +90,7 @@ describe("useMergedPluginDirectory", () => {
       useMergedPluginDirectory([useGalleryHost("directory-unread")]),
     );
 
-    expect(result.current.supported).toBe(false);
-    expect(result.current.availability).toEqual({ kind: "offline" });
+    expect(result.current.availability).toBe("unavailable");
     expect(result.current.pending).toBe(false);
   });
 
@@ -109,7 +108,7 @@ describe("useMergedPluginDirectory", () => {
         fail: result.current.failures,
         pend: result.current.pending,
         count: result.current.index?.plugins.length,
-      }).toEqual({ avail: { kind: "available" }, fail: [], pend: false, count: 1 }),
+      }).toEqual({ avail: "available", fail: [], pend: false, count: 1 }),
     );
     expect(result.current.failures).toEqual([]);
   });
@@ -135,10 +134,7 @@ describe("useMergedPluginDirectory", () => {
       ]),
     );
 
-    await waitFor(() =>
-      expect(result.current.availability).toEqual({ kind: "requiresUpdateForReadAccess" }),
-    );
-    expect(result.current.supported).toBe(false);
+    await waitFor(() => expect(result.current.availability).toBe("requiresUpdateForReadAccess"));
     expect(result.current.failures).toEqual([]);
     expect(listPluginRegistry).toHaveBeenCalledTimes(1);
   });
@@ -238,7 +234,7 @@ describe("useMergedPluginDirectory", () => {
     onTestFinished(unmount);
 
     await waitFor(() => expect(result.current.index?.plugins).toHaveLength(1));
-    expect(result.current.availability).toEqual({ kind: "available" });
+    expect(result.current.availability).toBe("available");
     expect(result.current.failures).toEqual([]);
     expect(oldList).toHaveBeenCalledTimes(1);
     expect(okList).toHaveBeenCalledTimes(1);

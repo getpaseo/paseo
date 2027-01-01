@@ -80,11 +80,10 @@ export function useMergedPluginDirectory(hosts: readonly PluginHost[]) {
     return [
       {
         serverId,
-        canManage,
         pending: isPending,
         index: data,
         error: error ? toErrorMessage(error) : undefined,
-        accessDenied: error ? isAccessDeniedError(error) : false,
+        legacyReadDenied: !canManage && error !== null && isAccessDeniedError(error),
       },
     ];
   });
@@ -94,8 +93,6 @@ export function useMergedPluginDirectory(hosts: readonly PluginHost[]) {
   const readerOf = (listingId: string, preferredHost?: string) =>
     directoryReader(directories, listingId, preferredHost);
   return {
-    /** False when no host directory is currently available (loaded, pending, or retryably failed). */
-    supported: availability.kind === "available",
     availability,
     /** The plugins whose reader is known so far. */
     index,

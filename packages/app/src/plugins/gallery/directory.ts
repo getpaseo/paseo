@@ -4,23 +4,23 @@ import { hostsHaveSettled, readyHosts, type PluginHost } from "./plugin-hosts";
 /** One host's directory. After a failed refresh it has both the error and what it listed before. */
 export interface HostDirectory {
   serverId: string;
-  /** Whether this account can manage the host; used to recognize older collaborator daemons. */
-  canManage?: boolean;
   pending: boolean;
   index?: PluginListingIndex;
   error?: string;
-  /** True when the daemon rejected reading with `access_denied` (<= v0.23.3 collaborator). */
-  accessDenied?: boolean;
+  /** True when a non-manageable older daemon (`<= v0.23.3`) denied reading with `access_denied`. */
+  legacyReadDenied?: boolean;
 }
 
-/** Why Browse either shows a directory or cannot yet. */
+/**
+ * Whether Browse has a directory to show, or why not. Host connectivity and plugin-list failures
+ * belong to `PluginsScreen`, which only opens Browse when at least one host is ready.
+ */
 export type DirectoryAvailability =
-  | { kind: "available" }
-  | { kind: "requiresUpdateForReadAccess" }
-  | { kind: "unsupported" }
-  | { kind: "loading" }
-  | { kind: "failed"; hosts: readonly PluginHost[] }
-  | { kind: "offline" };
+  | "available"
+  | "requiresUpdateForReadAccess"
+  | "unsupported"
+  | "loading"
+  | "unavailable";
 
 /** The host to read a listing from, with what its directory has. */
 export interface ListingReader {
@@ -28,10 +28,6 @@ export interface ListingReader {
   /** Undefined when no directory lists it, so only the host itself can say. */
   listing?: PluginListing;
   registry?: PluginListingIndex["registry"];
-}
-
-function isLegacyReadDenial(directory: HostDirectory): boolean {
-  return directory.accessDenied === true && directory.canManage === false;
 }
 
 function firstByKey<Item>(items: readonly Item[], key: (item: Item) => string): Item[] {
@@ -75,20 +71,19 @@ export function knownIndexes(directories: readonly HostDirectory[]): PluginListi
 }
 
 /**
- * The hosts whose directory could not be read, or could not be refreshed. Access denials on
- * non-manageable hosts are suppressed because older daemons (`<= v0.23.3`) still require
- * `daemon.manage` for registry reads.
+ * The hosts whose directory could not be read, or could not be refreshed. Legacy read denials
+ * (`<= v0.23.3` non-manageable hosts returning `access_denied`) are handled separately by
+ * `directoryAvailability`.
  */
 export function directoryFailures(directories: readonly HostDirectory[]) {
-  return directories.flatMap((directory) => {
-    if (directory.error === undefined || isLegacyReadDenial(directory)) return [];
-    return [{ serverId: directory.serverId, error: directory.error }];
-  });
+  return directories.flatMap(({ serverId, error, legacyReadDenied }) =>
+    error === undefined || legacyReadDenied ? [] : [{ serverId, error }],
+  );
 }
 
 /**
- * Resolves the real state behind Browse so offline, connecting, loading, failed, and older
- * collaborator daemons are never collapsed into "Update this host to browse plugins".
+ * Resolves the directory state so loading, older collaborator daemons, and unavailable hosts are
+ * never collapsed into "Update this host to browse plugins".
  */
 export function directoryAvailability(
   hosts: readonly PluginHost[],
@@ -98,20 +93,18 @@ export function directoryAvailability(
     (directory) =>
       directory.pending ||
       directory.index !== undefined ||
-      (directory.error !== undefined && !isLegacyReadDenial(directory)),
+      (directory.error !== undefined && !directory.legacyReadDenied),
   );
-  if (active) return { kind: "available" };
-  if (!hostsHaveSettled(hosts)) return { kind: "loading" };
-  if (directories.some(isLegacyReadDenial)) {
-    return { kind: "requiresUpdateForReadAccess" };
+  if (active) return "available";
+  if (!hostsHaveSettled(hosts)) return "loading";
+  if (directories.some((directory) => directory.legacyReadDenied)) {
+    return "requiresUpdateForReadAccess";
   }
   const hasUnsupportedHost =
     readyHosts(hosts).some((host) => !host.installs.listings) ||
     hosts.some((host) => host.state === "unsupported");
-  if (hasUnsupportedHost) return { kind: "unsupported" };
-  const failed = hosts.filter((host) => host.state === "failed");
-  if (failed.length > 0) return { kind: "failed", hosts: failed };
-  return { kind: "offline" };
+  if (hasUnsupportedHost) return "unsupported";
+  return "unavailable";
 }
 
 /**
@@ -132,6 +125,6 @@ export function directoryReader(
   }
   const fallback =
     directories.find((directory) => directory.index !== undefined) ??
-    directories.find((directory) => !isLegacyReadDenial(directory));
+    directories.find((directory) => !directory.legacyReadDenied);
   return fallback && { serverId: fallback.serverId, registry: fallback.index?.registry };
 }
