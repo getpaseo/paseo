@@ -36,6 +36,7 @@ import {
   createBoundedNdJsonStream,
   ProviderStreamLimitError,
 } from "@getpaseo/protocol/provider-line-reader";
+import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
 import type {
   AcpAuthContext,
   AcpConfigAccess,
@@ -50,6 +51,7 @@ import type {
   AcpSteerContext,
   AcpStreamMessage,
   AcpToolCallContext,
+  AcpToolCallPresenter,
   AcpToolCallSnapshot,
   AcpToolCallTimelineResult,
   AcpTransformer,
@@ -62,12 +64,7 @@ import { isAuthRequiredError, readAuthMethods } from "./authentication.js";
 import { AcpFormElicitation } from "./elicitation.js";
 import { ObserverSessionTree } from "./observer-session-tree.js";
 import { readSessionModels, type AcpSessionModels } from "./session-models.js";
-import {
-  mergeToolCallSnapshot,
-  toolCallDetail,
-  toAcpToolCallTimelineItem,
-  type ToolCallTimelineItem,
-} from "./tool-call-snapshot.js";
+import { standardToolCallDetail } from "./tool-call-detail.js";
 import {
   PROVIDER_PROTOCOL_VERSION,
   ProviderEventSchema,
@@ -90,6 +87,7 @@ import {
   type ProviderPermissionRequest,
   type ProviderPermissionResponse,
   type ProviderPrompt,
+  type ProviderToolCallDetail,
   type ProviderPersistence,
   type ProviderSessionConfig,
   type ProviderSetting,
@@ -2224,7 +2222,11 @@ class AcpRuntime {
       }
     }
     const permissionId = `permission:${request.toolCall.toolCallId}`;
-    const { presentation } = this.presentToolCall(request.toolCall);
+    const { presentation } = this.presentToolCall(
+      request.toolCall,
+      this.options.boundarySessionId,
+      this.toolCalls.get(request.toolCall.toolCallId),
+    );
     return new Promise((resolve) => {
       this.openPermission(
         {
@@ -2556,7 +2558,7 @@ class AcpRuntime {
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
-        item: terminalToolItem(toAcpToolCallTimelineItem(snapshot), state),
+        item: terminalToolItem(toolTimelineItem(snapshot), state),
       });
     }
     for (const item of this.vendorToolCalls.values()) {
@@ -2580,11 +2582,12 @@ class AcpRuntime {
   /** Merges an update into the call's earlier updates and runs it through the transformers. */
   private presentToolCall(
     update: ToolCall | ToolCallUpdate,
+    sessionId: string,
+    tool: AcpToolCallPresentation | undefined,
   ): AcpToolCallPresentation & { context: AcpToolCallContext } {
-    const tool = this.toolCalls.get(update.toolCallId);
     const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
     const context: AcpToolCallContext = {
-      sessionId: this.options.boundarySessionId,
+      sessionId,
       mcpServerNames: this.mcpServerNames,
       previous: tool?.presentation,
       contentUpdated: update.content !== undefined,
@@ -2604,6 +2607,30 @@ class AcpRuntime {
       if (transformed !== undefined) return transformed;
     }
     return undefined;
+  }
+
+  /** Another session's calls, presented as this session's are and remembered apart from them. */
+  private toolCallPresenter(sessionId: string): AcpToolCallPresenter {
+    const calls = new Map<string, Omit<AcpToolCallState, "publishedToolRow"> & { row: boolean }>();
+    return {
+      present: (update) => {
+        const parsed = rawToolCallUpdate.safeParse(update);
+        if (!parsed.success) return undefined;
+        const wire = parsed.data as ToolCall | ToolCallUpdate;
+        const tool = calls.get(wire.toolCallId);
+        const { source, presentation, context } = this.presentToolCall(wire, sessionId, tool);
+        const included = tool?.included ?? this.includesToolCall(presentation);
+        const replacement = included
+          ? this.transformToolCallTimeline(presentation, context)
+          : undefined;
+        const publishesRow = included && replacement === undefined;
+        const row = publishesRow || (tool?.row ?? false);
+        calls.set(presentation.id, { source, presentation, included, row });
+        const closesRow = replacement !== undefined && row && isSettled(presentation);
+        const items = publishesRow || closesRow ? [toolTimelineItem(presentation)] : [];
+        return { call: presentation, items: [...items, ...(replacement?.items ?? [])] };
+      },
+    };
   }
 
   private reduceToolCall(
@@ -2628,7 +2655,11 @@ class AcpRuntime {
       current !== undefined &&
       this.liveOpenToolIds.has(current.id) &&
       this.toolKeepsTurnOpen(current);
-    const { source, presentation: snapshot, context } = this.presentToolCall(update);
+    const {
+      source,
+      presentation: snapshot,
+      context,
+    } = this.presentToolCall(update, this.options.boundarySessionId, tool);
     const included = tool?.included ?? this.includesToolCall(snapshot);
     if (!included) {
       this.toolCalls.set(snapshot.id, {
@@ -2686,7 +2717,7 @@ class AcpRuntime {
     this.emit({
       type: "timeline.item",
       sessionId: this.options.boundarySessionId,
-      item: toAcpToolCallTimelineItem(snapshot),
+      item: toolTimelineItem(snapshot),
     });
     for (const observer of this.observers) {
       this.runObserverSync("onToolCall", () => observer.onToolCall?.(snapshot));
@@ -2717,11 +2748,11 @@ class AcpRuntime {
       if (isOpen) this.replacedOpenToolIds.add(snapshot.id);
       else this.replacedOpenToolIds.delete(snapshot.id);
     }
-    if (publishedToolRow && (snapshot.status === "completed" || snapshot.status === "failed")) {
+    if (publishedToolRow && isSettled(snapshot)) {
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
-        item: toAcpToolCallTimelineItem(snapshot),
+        item: toolTimelineItem(snapshot),
       });
     }
     if (replacement.length > 0) {
@@ -2746,7 +2777,7 @@ class AcpRuntime {
       launch: this.effectiveLaunch,
       wrap: input.config.wrap,
       history: isLoadedReplay ? "replay" : "skip",
-      mcpServerNames: this.mcpServerNames,
+      toolCallPresenter: (sessionId) => this.toolCallPresenter(sessionId),
       emit: (event) => this.emitObserverEvent(event, sessionTree),
     };
     for (const transformer of this.transformers) {
@@ -3781,6 +3812,53 @@ function ownConnectorStream(source: Stream): {
   };
 }
 
+// The runtime's own updates arrive validated by the SDK. An observer holds raw JSON.
+const rawToolCallUpdate = z.looseObject({
+  sessionUpdate: z.enum(["tool_call", "tool_call_update"]),
+  toolCallId: z.string(),
+  name: z.string().nullish(),
+  title: z.string().nullish(),
+  kind: z.string().nullish(),
+  status: z.enum(["pending", "in_progress", "completed", "failed"]).nullish(),
+  rawInput: z.json().optional(),
+  rawOutput: z.json().optional(),
+  content: z.array(z.json()).nullish(),
+  locations: z.array(z.looseObject({ path: z.string() })).nullish(),
+});
+
+function isSettled(snapshot: AcpToolCallSnapshot): boolean {
+  return snapshot.status === "completed" || snapshot.status === "failed";
+}
+
+function mergeToolCallSnapshot(
+  update: ToolCall | ToolCallUpdate,
+  current: AcpToolCallSnapshot | undefined,
+  mcpServerNames: readonly string[],
+): AcpToolCallSnapshot {
+  const name = firstText(update.name, current?.name);
+  const mcp = name ? parseMcpToolName(name, mcpServerNames) : undefined;
+  return {
+    id: update.toolCallId,
+    name,
+    ...(mcp ? { mcp } : {}),
+    title: firstText(update.title, current?.title, update.name) ?? "Tool call",
+    kind: firstText(update.kind, current?.kind),
+    status: firstDefined(update.status, current?.status, "pending") ?? "pending",
+    input: jsonValue(firstDefined(update.rawInput, current?.input, null)),
+    output: jsonValue(firstDefined(update.rawOutput, current?.output, null)),
+    locations: update.locations?.map((location) => location.path) ?? current?.locations ?? [],
+    content: update.content === undefined ? current?.content : jsonValue(update.content),
+  };
+}
+
+function firstDefined<Value>(...values: Array<Value | undefined>): Value | undefined {
+  return values.find((value) => value !== undefined);
+}
+
+function firstText(...values: Array<string | null | undefined>): string | undefined {
+  return values.find((value): value is string => typeof value === "string");
+}
+
 function toAcpMcpServers(config: ProviderSessionConfig) {
   return Object.entries(config.mcpServers).map(([name, server]) => {
     if (server.type === "stdio") {
@@ -3981,6 +4059,32 @@ function configValues(
 }
 
 type SessionSetup = Pick<NewSessionResponse, "modes" | "configOptions">;
+
+type ToolCallTimelineItem = Extract<ProviderTimelineItem, { type: "tool_call" }>;
+
+function toolCallDetail(snapshot: AcpToolCallSnapshot): ProviderToolCallDetail {
+  return snapshot.detail ?? standardToolCallDetail(snapshot);
+}
+
+function toolTimelineItem(snapshot: AcpToolCallSnapshot): ToolCallTimelineItem {
+  const detail = toolCallDetail(snapshot);
+  const status =
+    snapshot.status === "in_progress" || snapshot.status === "pending"
+      ? "running"
+      : snapshot.status;
+  const base = {
+    type: "tool_call" as const,
+    id: snapshot.id,
+    callId: snapshot.id,
+    name: snapshot.name ?? snapshot.title,
+    ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
+    detail,
+  };
+  if (status === "failed") {
+    return { ...base, status, error: snapshot.output ?? { message: "Tool failed" } };
+  }
+  return { ...base, status, error: null };
+}
 
 // A row the turn left open ends with the turn. The wire contract requires a non-null error on a
 // failed tool call, so a canceled turn cancels its rows instead of failing them.

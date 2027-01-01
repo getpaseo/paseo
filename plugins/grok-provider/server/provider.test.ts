@@ -1278,6 +1278,8 @@ describe("Grok Build subagents", () => {
     { chunks: ["Done.\n<subagent_result>\nsubagent_id: 1"], output: "Done.", published: ["Done."] },
     // Text that only looked like a tag arrives once the turn ends.
     { chunks: ["a <sub"], output: "a <sub", published: ["a", "a <sub"] },
+    // A first line's indentation is markdown; the blank lines before it are not.
+    { chunks: ["\n\n    code\n", "done"], output: "", published: ["    code", "    code\ndone"] },
   ])("never shows Grok's wrapper in $chunks", async ({ chunks, output, published }) => {
     const session = await run({
       notifications: [spawned(), ...chunks.map((chunk) => reply(chunk)), finished({ output })],
@@ -1288,6 +1290,49 @@ describe("Grok Build subagents", () => {
     expect(rows(session.events, child)).toMatchObject([
       { type: "assistant_message", text: published.at(-1) },
     ]);
+  });
+
+  it.each([
+    { streamed: "I'll look.", published: ["I'll look.", "SUB_OK"] },
+    { streamed: "SUB_OK", published: ["SUB_OK"] },
+  ])(
+    "shows the finished answer once when a tool call follows $streamed",
+    async ({ streamed, published }) => {
+      const session = await run({
+        notifications: [spawned(), reply(streamed), ...toolFrames(child), finished()],
+      });
+
+      expect(replies(session.events)).toEqual(published);
+    },
+  );
+
+  it("publishes a subagent's prompt once and whole", async () => {
+    const prompt = (value: string) => text(child, "user_message_chunk", value);
+    const session = await run({
+      notifications: [spawned(), prompt("Return "), prompt("SUB_OK"), finished()],
+    });
+
+    expect(items(session.events, child).filter((item) => item.type === "user_message")).toEqual([
+      expect.objectContaining({ text: "Return SUB_OK" }),
+    ]);
+  });
+
+  it("links a retried spawn to its own call, not the one that failed", async () => {
+    const failed = update(parent, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call-1",
+      status: "failed",
+    });
+    const session = await run({
+      notifications: [
+        ...spawnRow(parent, "call-1"),
+        failed,
+        ...spawnRow(parent, "call-2"),
+        spawned(),
+      ],
+    });
+
+    expect(opened(session.events)).toMatchObject([{ toolCallId: "call-2" }]);
   });
 
   it.each([

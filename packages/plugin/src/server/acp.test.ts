@@ -21,14 +21,11 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import {
-  mergeAcpToolCallSnapshot,
   runAcpProvider,
-  toAcpToolCallTimelineItem,
   type AcpOptions,
   type AcpRequestContext,
   type AcpSessionObserverContext,
   type AcpStreamMessage,
-  type AcpToolCallSnapshot,
   type AcpTransformer,
   type AcpErrorContext,
   type AcpTurnEndContext,
@@ -14089,7 +14086,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   );
 });
 
-describe("ACP tool call conversion for session observers", () => {
+describe("ACP tool call presenter for session observers", () => {
   const updates = [
     {
       sessionUpdate: "tool_call",
@@ -14114,28 +14111,36 @@ describe("ACP tool call conversion for session observers", () => {
       status: "failed",
       content: [{ type: "content", content: { type: "text", text: "denied" } }],
     },
+    // A row first, then a replacement once it finishes.
+    { sessionUpdate: "tool_call", toolCallId: "call-plan", title: "plan", status: "pending" },
+    { sessionUpdate: "tool_call_update", toolCallId: "call-plan", status: "completed" },
+    { sessionUpdate: "tool_call", toolCallId: "call-hidden", title: "hidden" },
+    { sessionUpdate: "tool_call_update", toolCallId: "call-hidden", status: "completed" },
   ] as const;
 
-  it("converts another session's updates into the rows the parent session gets", async () => {
+  it("presents another session's calls as it presents the parent's", async () => {
     const harness = connectorHarness();
     const childRows: unknown[] = [];
+    const rewritten = new Set<string>();
+    const ignored: unknown[] = [];
     const transformer: AcpTransformer = {
+      toolCall: (call, context) => {
+        rewritten.add(`${context.sessionId}:${call.id}`);
+        return { ...call, title: `Shown ${call.title}` };
+      },
+      toolCallTimeline: (call) =>
+        call.id === "call-plan" && call.status === "completed"
+          ? { items: [{ type: "assistant_message", id: "plan", text: "The plan" }] }
+          : undefined,
       createSessionObserver: (context) => {
-        const calls = new Map<string, AcpToolCallSnapshot>();
+        const presenter = context.toolCallPresenter("child-session");
         return {
           onNotification: ({ params }) => {
-            const { sessionId, update } = params as {
-              sessionId: string;
-              update: { toolCallId: string };
-            };
+            const { sessionId, update } = params as { sessionId: string; update: JsonValue };
             if (sessionId !== "child-session") return;
-            const call = mergeAcpToolCallSnapshot(update, {
-              previous: calls.get(update.toolCallId),
-              mcpServerNames: context.mcpServerNames,
-            });
-            if (!call) return;
-            calls.set(call.id, call);
-            childRows.push(toAcpToolCallTimelineItem(call));
+            const presented = presenter.present(update);
+            if (presented) childRows.push(...presented.items);
+            else ignored.push(update);
           },
         };
       },
@@ -14145,6 +14150,7 @@ describe("ACP tool call conversion for session observers", () => {
       label: "SDK ACP",
       connector: harness.connector,
       transformers: [transformer],
+      acpOptions: { includeToolCall: (call) => call.id !== "call-hidden" },
     });
     const connection = await registration.connect({
       versions: [1],
@@ -14160,24 +14166,23 @@ describe("ACP tool call conversion for session observers", () => {
     });
     await waitForEvent(events, (event) => event.type === "session.ready");
     const agent = harness.instances[1]!;
+    const chunk = {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "hello" },
+    };
+    // The same call IDs in both sessions, so shared state would show.
     for (const sessionId of ["connector-session", "child-session"]) {
       for (const update of updates) agent.notify("session/update", { sessionId, update });
     }
+    agent.notify("session/update", { sessionId: "child-session", update: chunk });
 
-    await expect.poll(() => childRows.length, { timeout: 3_000 }).toBe(updates.length);
+    await expect.poll(() => ignored, { timeout: 3_000 }).toEqual([chunk]);
     const parentRows = events.flatMap((event) =>
       event.type === "timeline.item" ? [event.item] : [],
     );
     expect(childRows).toEqual(parentRows);
+    expect(childRows).toHaveLength(7);
     expect(childRows[1]).toMatchObject({ mcp: { server: "test_mcp", tool: "echo_ping" } });
-  });
-
-  it("ignores updates that are not tool calls", () => {
-    expect(
-      mergeAcpToolCallSnapshot({
-        sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: "hello" },
-      }),
-    ).toBeNull();
+    expect(rewritten).toContain("child-session:call-shell");
   });
 });

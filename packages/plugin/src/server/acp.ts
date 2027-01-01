@@ -27,10 +27,6 @@ import type {
 import { createAcpProviderConnection } from "./acp-internal/connection.js";
 
 export { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
-export {
-  mergeAcpToolCallSnapshot,
-  toAcpToolCallTimelineItem,
-} from "./acp-internal/tool-call-snapshot.js";
 
 interface RunAcpProviderBaseOptions {
   id: string;
@@ -325,14 +321,32 @@ export interface AcpSessionObserverContext extends AcpContext {
   wrap?: readonly [string, ...string[]];
   /** "replay" only when an existing native session was loaded; otherwise "skip". */
   history: "replay" | "skip";
-  /** The MCP servers Paseo supplied to the session. */
-  mcpServerNames?: readonly string[];
+  /**
+   * Presents the tool calls of another session, such as a subagent's, as Paseo presents the
+   * parent's: updates merged, your `includeToolCall` and transformers applied. `sessionId` is the
+   * one you opened that session as. Each presenter remembers its own calls, so make one per session.
+   */
+  toolCallPresenter(sessionId: string): AcpToolCallPresenter;
   /**
    * Publishes an event. A `session.opened` beneath a session that is closed or did not advertise
    * `session.subsession` is dropped and logged, and closing a session closes its open descendants,
    * so an observer cannot leave the host with an orphaned session.
    */
   emit(event: AcpSessionObserverEvent): void;
+}
+
+export interface AcpPresentedToolCall {
+  call: AcpToolCallSnapshot;
+  /** The timeline items to emit for this update. Empty when the call shows nothing. */
+  items: readonly ProviderTimelineItem[];
+}
+
+export interface AcpToolCallPresenter {
+  /**
+   * Takes a raw `tool_call` or `tool_call_update` session update. Returns `undefined` for any
+   * other update.
+   */
+  present(update: JsonValue): AcpPresentedToolCall | undefined;
 }
 
 /**

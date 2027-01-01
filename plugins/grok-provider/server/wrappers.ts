@@ -22,5 +22,9 @@ export function visibleReply(raw: string, { ended }: { ended: boolean }): string
   let end = text.length;
   if (open) end = open.index;
   else if (!ended) end = partialTagStart(text);
-  return text.slice(0, end).trim();
+  // Only blank lines go from the front: an indented first line is a code block.
+  return text
+    .slice(0, end)
+    .replace(/^(?:[ \t]*\r?\n)+/, "")
+    .trimEnd();
 }

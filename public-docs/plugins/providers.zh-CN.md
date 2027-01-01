@@ -725,7 +725,7 @@ export const vendorFailures: AcpTransformer = {
 
 当需要随 ACP 会话一起发布 Provider 子会话（`session.subsession`）或补充时间线更新时，请在 `AcpTransformer` 上实现 `createSessionObserver`。只要任意转换器实现了该钩子，Paseo 就会协商 `session.subsession`，向其传入 Paseo 会话 ID、原生 ACP 会话 ID、启动与 wrap 配置、历史模式（仅在加载了已有原生会话时为 `replay`）以及 `emit`，并在生命周期中调用 `onToolCall`、`onTurnEnd`、`onReady`（在历史重放结束后、`session.ready` 之前等待完成）和 `onClose`。观察者钩子中的错误会被隔离并记录日志，不会影响父会话。对于 Agent 在某条通知之前发送的每一个会话更新，`onNotification` 都会在它们的 `onToolCall` 运行之后才收到该通知。
 
-要在观察者中渲染另一个会话的工具调用，请把每个原始的 `tool_call` 或 `tool_call_update` 传给 `@getpaseo/plugin/server/acp` 的 `mergeAcpToolCallSnapshot(update, { previous, mcpServerNames })`，其中 `mcpServerNames` 来自观察者上下文。保留返回值，作为下一次的 `previous`。其他更新会返回 `null`。`toAcpToolCallTimelineItem(call)` 生成与父会话相同的时间线行。你的 `toolCall` 转换器不会作用于这些调用，因此请在转换前自行完成改写。
+要在观察者中渲染另一个会话的工具调用，请用 `context.toolCallPresenter(sessionId)` 为它创建一个呈现器，`sessionId` 使用你打开该会话时的 ID。把每个原始的 `tool_call` 或 `tool_call_update` 传给 `presenter.present(update)`，并在该会话上发出返回的 `items`。Paseo 会像处理父会话一样合并这些更新，并应用你的 `includeToolCall`、`toolCall` 和 `toolCallTimeline`。返回值还包含合并后的 `call`；其他更新返回 `undefined`。每个会话使用一个呈现器。
 
 ## 测试与发布 {#test-and-publish}
 

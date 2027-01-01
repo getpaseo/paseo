@@ -1,14 +1,11 @@
-import {
-  mergeAcpToolCallSnapshot,
-  toAcpToolCallTimelineItem,
-  type AcpSessionObserver,
-  type AcpSessionObserverContext,
-  type AcpToolCallSnapshot,
+import type {
+  AcpSessionObserver,
+  AcpSessionObserverContext,
+  AcpToolCallPresenter,
+  AcpToolCallSnapshot,
 } from "@getpaseo/plugin/server/acp";
 import type { ProviderTimelineItem } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
-import { grokPlanTimeline } from "./plan.js";
-import { mapGrokToolCall } from "./tool-calls.js";
 import { visibleReply } from "./wrappers.js";
 
 // Grok streams a subagent on the parent's connection: its lifecycle under the parent session ID,
@@ -67,8 +64,6 @@ const finishedSchema = z.object({
 
 const chunkSchema = z.object({ content: z.object({ type: z.literal("text"), text: z.string() }) });
 
-const toolCallIdSchema = z.object({ toolCallId: z.string(), content: z.unknown().optional() });
-
 interface Message {
   kind: ChunkKind;
   id: string;
@@ -77,21 +72,18 @@ interface Message {
   shown: string;
 }
 
-interface ToolCall {
-  /** As merged from the wire. */
-  source: AcpToolCallSnapshot;
-  /** As shown, after Grok's own rewrites. */
-  presentation: AcpToolCallSnapshot;
-}
-
 /** One subagent's session: its turn and the rows it streams. */
 class Subagent {
   private turn = 0;
   private running = false;
+  /** The last reply text published this turn. */
+  private lastReply = "";
+  /** False once a tool call follows the last reply, so the turn still owes its answer. */
   private replied = false;
   private message: Message | null = null;
   private messageCount = 0;
-  private readonly calls = new Map<string, ToolCall>();
+  private readonly toolCalls = new Set<string>();
+  private readonly presenter: AcpToolCallPresenter;
   private readonly openRows = new Map<
     string,
     Extract<ProviderTimelineItem, { type: "tool_call" }>
@@ -100,13 +92,16 @@ class Subagent {
   constructor(
     readonly sessionId: string,
     private readonly context: AcpSessionObserverContext,
-  ) {}
+  ) {
+    this.presenter = context.toolCallPresenter(sessionId);
+  }
 
   start(): void {
     if (this.running) return;
     this.turn += 1;
     this.running = true;
     this.replied = false;
+    this.lastReply = "";
     this.context.emit({ ...this.turnEvent(), state: "started" });
   }
 
@@ -122,26 +117,16 @@ class Subagent {
   }
 
   toolCall(update: JsonValue): AcpToolCallSnapshot | undefined {
-    const wire = toolCallIdSchema.safeParse(update);
-    if (!wire.success) return undefined;
-    const previous = this.calls.get(wire.data.toolCallId);
-    const { mcpServerNames } = this.context;
-    const source = mergeAcpToolCallSnapshot(update, {
-      previous: previous?.source,
-      mcpServerNames,
-    });
-    if (!source) return undefined;
+    const presented = this.presenter.present(update);
+    if (!presented) return undefined;
     this.endMessage();
-    const presentation = mapGrokToolCall(source, {
-      sessionId: this.sessionId,
-      mcpServerNames,
-      previous: previous?.presentation,
-      contentUpdated: wire.data.content !== undefined,
-    });
-    this.calls.set(source.id, { source, presentation });
-    const replaced = grokPlanTimeline(presentation)?.items;
-    for (const item of replaced ?? [toAcpToolCallTimelineItem(presentation)]) this.row(item);
-    return presentation;
+    const { call, items } = presented;
+    if (!this.toolCalls.has(call.id)) {
+      this.toolCalls.add(call.id);
+      this.replied = false;
+    }
+    for (const item of items) this.row(item);
+    return call;
   }
 
   /** Publishes what a held-back reply still owes; nothing more is coming for it. */
@@ -154,7 +139,7 @@ class Subagent {
     if (!this.running) return;
     this.endMessage();
     const output = this.replied ? "" : visibleReply(result.output ?? "", { ended: true });
-    if (output) {
+    if (output && output !== this.lastReply) {
       this.row({
         type: "assistant_message",
         id: `${this.sessionId}:result:${this.turn}`,
@@ -190,11 +175,16 @@ class Subagent {
   private publishMessage({ ended }: { ended: boolean }): void {
     if (!this.message) return;
     const { kind, id } = this.message;
+    // The app keeps a prompt row's first text, so a prompt is published whole.
+    if (kind === "user_message" && !ended) return;
     const isReply = kind === "assistant_message";
     const text = isReply ? visibleReply(this.message.text, { ended }) : this.message.text;
     if (!text || text === this.message.shown) return;
     this.message.shown = text;
-    if (isReply) this.replied = true;
+    if (isReply) {
+      this.replied = true;
+      this.lastReply = text;
+    }
     this.row({ type: kind, id, text });
   }
 
@@ -290,6 +280,11 @@ class GrokSubagentObserver implements AcpSessionObserver {
   }
 
   private recordSpawn(owner: string, call: AcpToolCallSnapshot): void {
+    // A failed spawn started nothing; a retry with the same description must not claim it.
+    if (call.status === "failed") {
+      this.spawnCalls.delete(call.id);
+      return;
+    }
     if (call.detail?.type !== "sub_agent") return;
     const known = this.spawnCalls.get(call.id);
     this.spawnCalls.set(call.id, {
