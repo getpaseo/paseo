@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from "react-native";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import {
@@ -13,6 +13,21 @@ import {
 import type { ViewportWindowBinding, ViewportWindowProps } from "./types";
 
 export const usesViewportWindow = true;
+
+function readObjectTarget(event?: LayoutChangeEvent): object | null {
+  const directTarget = event?.currentTarget ?? event?.target;
+  if (typeof directTarget === "object" && directTarget !== null) {
+    return directTarget;
+  }
+  const nativeEvent = event?.nativeEvent;
+  if (nativeEvent && "target" in nativeEvent) {
+    const nativeTarget = nativeEvent.target;
+    if (typeof nativeTarget === "object" && nativeTarget !== null) {
+      return nativeTarget;
+    }
+  }
+  return null;
+}
 
 /**
  * Windows the `ViewportWindowCell`s under one GPUI scroll container: only those near its viewport
@@ -54,6 +69,19 @@ export function ViewportWindow({
   const onContentSizeChange = scrollProps?.onContentSizeChange;
   const scrollEventThrottle = scrollProps?.scrollEventThrottle;
 
+  const onContentLayout = useCallback(
+    (event?: LayoutChangeEvent) => {
+      const layout = event?.nativeEvent?.layout;
+      const region = readObjectTarget(event);
+      if (!layout || !region) {
+        model.notifyContentLayout();
+        return;
+      }
+      model.notifyContentRegionLayout({ region, y: layout.y, height: layout.height });
+    },
+    [model],
+  );
+
   const binding = useMemo<ViewportWindowBinding>(
     () => ({
       scrollProps: {
@@ -72,9 +100,9 @@ export function ViewportWindow({
           onContentSizeChange?.(width, height);
         },
       },
-      onContentLayout: model.notifyContentLayout,
+      onContentLayout,
     }),
-    [model, onContentSizeChange, onLayout, onScroll, scrollEventThrottle],
+    [model, onContentLayout, onContentSizeChange, onLayout, onScroll, scrollEventThrottle],
   );
 
   return (

@@ -15,6 +15,7 @@ import {
   type CellRendererProps,
   type FlatList as RNFlatList,
   type FlatListProps,
+  type LayoutChangeEvent,
   type ViewStyle,
 } from "react-native";
 import { FlatList as GHFlatList } from "react-native-gesture-handler";
@@ -153,7 +154,7 @@ export function SidebarListScroll({
   );
 
   const renderContent = useCallback(
-    (onContentLayout?: () => void) => (
+    (onContentLayout?: (event?: LayoutChangeEvent) => void) => (
       <ScrollScope>
         <View ref={contentRef} style={FILL} collapsable={false}>
           {onContentLayout ? <View onLayout={onContentLayout}>{leading}</View> : leading}
