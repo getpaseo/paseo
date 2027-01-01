@@ -43,7 +43,7 @@ async function pingOverRelay(store, serverId) {
   return client;
 }
 
-async function roundTripCompressedPayload(store, serverId, label, requestId, timeoutMs) {
+async function roundTripCompressedPayload({ store, serverId, label, requestId, timeoutMs }) {
   const client = await waitFor(() => store.getClient(serverId), "a connected relay client");
   const pong = await client.ping({ requestId, timeoutMs });
   if (pong.requestId !== requestId) {
@@ -85,23 +85,23 @@ async function verify(name, { link, hostLabel, expectCompression }) {
   console.log(`RELAY_REGRESSION_PASS ${name} encrypted-round-trip`);
 
   if (expectCompression) {
-    await roundTripCompressedPayload(
+    await roundTripCompressedPayload({
       store,
-      outcome.serverId,
-      "compressed",
-      `deflate-${'{"agent":"demo","text":"repeated relay payload"},'.repeat(5200)}`,
-      15_000,
-    );
+      serverId: outcome.serverId,
+      label: "compressed",
+      requestId: `deflate-${'{"agent":"demo","text":"repeated relay payload"},'.repeat(5200)}`,
+      timeoutMs: 15_000,
+    });
     console.log(`RELAY_REGRESSION_PASS ${name} deflate-raw-round-trip`);
     // ~5.7 MiB raw (matching the real active-directory snapshot size); this repeated JSON
     // compresses into a single <512 KiB deflate-raw frame over ProtectedChannel.
-    await roundTripCompressedPayload(
+    await roundTripCompressedPayload({
       store,
-      outcome.serverId,
-      "large compressed",
-      `large-${'{"agent":"demo","text":"large relay payload verification"},'.repeat(100_000)}`,
-      30_000,
-    );
+      serverId: outcome.serverId,
+      label: "large compressed",
+      requestId: `large-${'{"agent":"demo","text":"large relay payload verification"},'.repeat(100_000)}`,
+      timeoutMs: 30_000,
+    });
     console.log(`RELAY_REGRESSION_PASS ${name} large-payload-round-trip`);
   }
 

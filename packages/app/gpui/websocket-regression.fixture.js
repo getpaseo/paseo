@@ -25,7 +25,7 @@ async function connect(path, expectedCode, localClose = false) {
   });
 }
 
-function assertArrayBufferEquals(label, actual, expected) {
+function assertArrayBufferEquals({ label, actual, expected }) {
   if (!(actual instanceof ArrayBuffer)) {
     throw new Error(
       `${label}: expected ArrayBuffer, got ${Object.prototype.toString.call(actual)}`,
@@ -81,7 +81,7 @@ async function withEchoSocket(fn) {
     });
   });
 
-  const roundTrip = (payload, label, timeoutMs = 30_000) =>
+  const roundTrip = ({ payload, label, timeoutMs = 30_000 }) =>
     new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error(`${label}: timed out`)), timeoutMs);
       const onMessage = (event) => {
@@ -144,17 +144,22 @@ async function run() {
   await withEchoSocket(async (roundTrip) => {
     const empty = new Uint8Array(0);
     for (let i = 0; i < 64; i++) {
-      const echoed = await roundTrip(new ArrayBuffer(0), `empty-binary-${i}`);
-      assertArrayBufferEquals(`empty-binary-${i}`, echoed, empty);
+      const label = `empty-binary-${i}`;
+      const echoed = await roundTrip({ payload: new ArrayBuffer(0), label });
+      assertArrayBufferEquals({ label, actual: echoed, expected: empty });
     }
     const small = new Uint8Array([0, 1, 2, 127, 128, 254, 255]);
-    assertArrayBufferEquals("small-binary", await roundTrip(small.buffer, "small-binary"), small);
+    assertArrayBufferEquals({
+      label: "small-binary",
+      actual: await roundTrip({ payload: small.buffer, label: "small-binary" }),
+      expected: small,
+    });
     const allBytes = Uint8Array.from({ length: 256 }, (_, i) => i);
-    assertArrayBufferEquals(
-      "all-bytes-binary",
-      await roundTrip(allBytes.buffer, "all-bytes-binary"),
-      allBytes,
-    );
+    assertArrayBufferEquals({
+      label: "all-bytes-binary",
+      actual: await roundTrip({ payload: allBytes.buffer, label: "all-bytes-binary" }),
+      expected: allBytes,
+    });
     console.log("WEBSOCKET_REGRESSION_PASS binary-arraybuffer-parity");
 
     // Verify >16 MiB (17 MiB = 17,825,792 B) non-repeating text frame round-trips without 1006.
@@ -164,7 +169,7 @@ async function run() {
       { length: seventeenMiB / baseText.length },
       (_, i) => `${i.toString(36).padStart(6, "0")}:${baseText.slice(7)}`,
     ).join("");
-    const echoedText = await roundTrip(largeText, "large-text-17mib");
+    const echoedText = await roundTrip({ payload: largeText, label: "large-text-17mib" });
     if (typeof echoedText !== "string" || echoedText !== largeText) {
       throw new Error(
         `large-text-17mib: mismatch (type=${typeof echoedText}, length=${echoedText?.length})`,
@@ -181,8 +186,15 @@ async function run() {
       state ^= state << 5;
       largeBinary[i] = state & 0xff;
     }
-    const echoedBinary = await roundTrip(largeBinary.buffer, "large-binary-17mib");
-    assertArrayBufferEquals("large-binary-17mib", echoedBinary, largeBinary);
+    const echoedBinary = await roundTrip({
+      payload: largeBinary.buffer,
+      label: "large-binary-17mib",
+    });
+    assertArrayBufferEquals({
+      label: "large-binary-17mib",
+      actual: echoedBinary,
+      expected: largeBinary,
+    });
     console.log("WEBSOCKET_REGRESSION_PASS large-binary-17mib");
   });
 
