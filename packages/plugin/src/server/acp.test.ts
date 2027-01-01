@@ -12774,28 +12774,26 @@ describe("ACP agent extension requests", () => {
     await expect(reply).resolves.toEqual({ outcome: "deny" });
   });
 
-  it.each(["agent disconnects", "session closes"])(
-    "denies a pending question when the %s",
-    async (ending) => {
-      const asking = askingTransformer();
-      const { connection, events, agent } = await openExtensionSession({
-        transformers: [asking.transformer],
-      });
-      void agent().request("_vendor/ask", {});
-      await waitForEvent(events, (event) => event.type === "session.permission");
-
-      if (ending === "agent disconnects") agent().closeFromAgent();
-      else {
-        await connection.send({
-          type: "session.close",
-          requestId: "close-1",
-          sessionId: "session-1",
-        });
-      }
-
-      await expect.poll(() => asking.answers).toEqual([{ behavior: "deny" }]);
+  it.each<{
+    ending: string;
+    end(provider: Awaited<ReturnType<typeof openExtensionSession>>): Promise<void> | void;
+  }>([
+    { ending: "agent disconnects", end: ({ agent }) => agent().closeFromAgent() },
+    {
+      ending: "session closes",
+      end: ({ connection }) =>
+        connection.send({ type: "session.close", requestId: "close-1", sessionId: "session-1" }),
     },
-  );
+  ])("denies a pending question when the $ending", async ({ end }) => {
+    const asking = askingTransformer();
+    const provider = await openExtensionSession({ transformers: [asking.transformer] });
+    void provider.agent().request("_vendor/ask", {});
+    await waitForEvent(provider.events, (event) => event.type === "session.permission");
+
+    await end(provider);
+
+    await expect.poll(() => asking.answers).toEqual([{ behavior: "deny" }]);
+  });
 
   it("denies at once while no session can show the question", async () => {
     const asking = askingTransformer();
@@ -12967,6 +12965,33 @@ describe("ACP agent extension requests", () => {
     expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
       config: { mode: "build" },
     });
+  });
+
+  it("withdraws a question from between turns when the user stops the next turn", async () => {
+    const asking = askingTransformer();
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
+          return true;
+        },
+      },
+      transformers: [asking.transformer],
+    });
+    const reply = agent().request("_vendor/ask", {});
+    await waitForEvent(events, (event) => event.type === "session.permission");
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    await expect(reply).resolves.toEqual({ outcome: "deny" });
   });
 });
 
@@ -13349,6 +13374,16 @@ describe("ACP provider options, session models and resume", () => {
     });
   });
 
+  it("offers no session import for an agent that cannot replay history", async () => {
+    const { connection } = await openExtensionSession({
+      harness: { capabilities: { sessionCapabilities: { resume: {}, list: {} } } },
+      capabilities: [...EXTENSION_HOST_CAPABILITIES, "session.list"],
+    });
+
+    expect(connection.capabilities).toContain("session.persistence");
+    expect(connection.capabilities).not.toContain("session.list");
+  });
+
   it("restores a session with session/resume when the agent cannot load one", async () => {
     const { events, agent } = await openExtensionSession({
       harness: {
@@ -13512,6 +13547,38 @@ describe("ACP transformer agent info, errors and turn results", () => {
     });
 
     expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "canceled" });
+  });
+
+  it("skips turnEnd for a reply that arrives after the user stopped", async () => {
+    const stopReasons: string[] = [];
+    const failing: AcpTransformer = {
+      turnEnd(context) {
+        stopReasons.push(context.stopReason);
+        return { state: "failed", error: { message: "Out of credits" } };
+      },
+    };
+    const { connection, events } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          instance.respond(heldPrompt(instance), { stopReason: "end_turn" });
+          return true;
+        },
+      },
+      transformers: [failing],
+    });
+    await sendPrompt(connection, "m-1");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "completed" });
+    expect(stopReasons).toEqual([]);
   });
 });
 

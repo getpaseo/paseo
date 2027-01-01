@@ -7,7 +7,7 @@ const authMethodSchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string().nullish(),
-});
+}) satisfies z.ZodType<AcpAuthMethod>;
 
 /** Reads `authMethods` from an `initialize` response, skipping entries it cannot identify. */
 export function readAuthMethods(value: unknown): AcpAuthMethod[] {

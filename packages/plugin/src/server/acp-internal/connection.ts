@@ -154,7 +154,8 @@ export async function createAcpProviderConnection(
   if (probe.agentCapabilities.promptCapabilities?.image) {
     supportedCapabilities.push("prompt.image");
   }
-  if (probe.agentCapabilities.sessionCapabilities?.list) {
+  // Importing a listed session replays its history, which a resume-only agent cannot do.
+  if (probe.agentCapabilities.sessionCapabilities?.list && !isResumeOnly(probe.agentCapabilities)) {
     supportedCapabilities.push("session.list");
   }
   if (canRestoreSessions(probe.agentCapabilities)) {
@@ -336,6 +337,11 @@ function rewriteError(
     return { ...event, error: rewrite(event.error) };
   }
   return event;
+}
+
+/** Restores a session's context with `session/resume`, without replaying its history. */
+function isResumeOnly(agentCapabilities: AgentCapabilities): boolean {
+  return !agentCapabilities.loadSession && Boolean(agentCapabilities.sessionCapabilities?.resume);
 }
 
 function canRestoreSessions(agentCapabilities: AgentCapabilities): boolean {
@@ -1071,10 +1077,7 @@ class AcpRuntime {
       Object.assign(metadata, prepared?.metadata);
     }
     const meta = Object.keys(metadata).length > 0 ? metadata : undefined;
-    // A resume-only agent restores its context without replaying history.
-    const resumeOnly =
-      !this.agentCapabilities.loadSession &&
-      Boolean(this.agentCapabilities.sessionCapabilities?.resume);
+    const resumeOnly = isResumeOnly(this.agentCapabilities);
     const isLoadedReplay = nativeSessionId !== null && input.history === "replay" && !resumeOnly;
     let response: SessionSetup;
     if (!nativeSessionId) {
@@ -1416,13 +1419,13 @@ class AcpRuntime {
       }
     }
     const active = this.activePrompt;
+    if (active) active.cancelling = true;
+    // Questions asked between turns are withdrawn with the agent's background work.
+    this.finishTurnPermissions(undefined);
     if (!active) {
-      // Questions asked between turns are withdrawn with the agent's background work.
-      this.finishTurnPermissions(undefined);
       await this.call(this.connection.cancel({ sessionId: this.nativeSessionId }));
       return { retired: false };
     }
-    active.cancelling = true;
     if (this.steerPendingPrompt) {
       active.outcome = { type: "cancel" };
       this.rejectUnsentSteers(active);
@@ -1683,6 +1686,11 @@ class AcpRuntime {
     }
   }
 
+  private canAskUser(): boolean {
+    const isShuttingDown = this.closing || this.processFailed;
+    return this.isOpen && !isShuttingDown && !this.activePrompt?.cancelling;
+  }
+
   /**
    * Binds questions to the moment their agent request arrived. A handler can still be working when
    * that turn ends or the user presses Stop, and must not ask the user afterwards.
@@ -1692,13 +1700,7 @@ class AcpRuntime {
     const stops = this.stopCount;
     return (request) => {
       const expired = this.stopCount !== stops || (turn !== null && this.activePrompt !== turn);
-      if (
-        expired ||
-        !this.isOpen ||
-        this.closing ||
-        this.processFailed ||
-        this.activePrompt?.cancelling
-      ) {
+      if (expired || !this.canAskUser()) {
         return Promise.resolve({ behavior: "deny" });
       }
       const id = `prompt:${++this.promptSequence}`;
@@ -3055,10 +3057,10 @@ class AcpRuntime {
 
   private steerableTurn(): ActivePrompt | null {
     const active = this.activePrompt;
-    if (!active || active.cancelling || active.outcome || this.closing || this.processFailed) {
-      return null;
-    }
-    return active;
+    if (!active) return null;
+    const isEnding = active.cancelling || active.outcome !== null;
+    const isShuttingDown = this.closing || this.processFailed;
+    return isEnding || isShuttingDown ? null : active;
   }
 
   /** Steers with a second `session/prompt`, which `deferTurnOnRunningTools` allows. */
@@ -3413,13 +3415,11 @@ class AcpRuntime {
     active: ActivePrompt,
     { stopReason, _meta }: Pick<PromptResponse, "stopReason" | "_meta">,
   ): DeferredTurnOutcome | null {
-    // The user's Stop is final. An agent that cancels on its own may be reporting a failure.
-    if (stopReason === "cancelled" && active.cancelling) return { type: "cancel" };
-    const failure = this.evaluateTurnEnd(
-      active,
-      stopReason,
-      _meta == null ? undefined : jsonValue(_meta),
-    );
+    // The user's Stop is final, whatever the agent replies. An agent that cancels on its own may
+    // be reporting a failure.
+    const failure = active.cancelling
+      ? null
+      : this.evaluateTurnEnd(active, stopReason, _meta == null ? undefined : jsonValue(_meta));
     if (failure) return { type: "fail", error: failure.error };
     if (stopReason === "cancelled") return { type: "cancel" };
     return stopReason === "end_turn" ? null : { type: "complete", terminalizeTools: true };
