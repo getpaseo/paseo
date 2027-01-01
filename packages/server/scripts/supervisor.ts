@@ -5,6 +5,10 @@ import {
   type RotatingFileStream,
 } from "rotating-file-stream";
 import { signalProcessTree } from "../src/utils/tree-kill.js";
+import {
+  isDaemonStartupErrorMessage,
+  type DaemonStartupErrorMessage,
+} from "../src/server/daemon-startup-error.js";
 
 const WORKER_HEARTBEAT_INTERVAL_MS = 1_000;
 const WORKER_TERMINATION_GRACE_MS = 10_000;
@@ -18,6 +22,7 @@ interface SupervisorLogFileOptions {
 }
 
 type WorkerLifecycleMessage =
+  | DaemonStartupErrorMessage
   | {
       type: "paseo:shutdown";
       reason?: string;
@@ -110,6 +115,7 @@ function parseReadyLifecycleMessage(
 }
 
 function parseLifecycleMessage(msg: unknown): WorkerLifecycleMessage | null {
+  if (isDaemonStartupErrorMessage(msg)) return msg;
   if (typeof msg !== "object" || msg === null || !("type" in msg)) {
     return null;
   }
@@ -408,6 +414,12 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     child.on("message", (msg: unknown) => {
       const lifecycleMessage = parseLifecycleMessage(msg);
       if (!lifecycleMessage || child !== currentChild) {
+        return;
+      }
+
+      if (lifecycleMessage.type === "paseo:startup-error") {
+        // The launcher disconnects once it stops waiting for this start.
+        if (process.connected) process.send?.(lifecycleMessage, () => {});
         return;
       }
 
