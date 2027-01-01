@@ -23,12 +23,14 @@ function planMarkdown(content: string): string {
   return body || content;
 }
 
-// The app draws `plan_approval` as the plan card.
-function planRow(callId: string, text: string, outcome: PlanOutcome): ProviderTimelineItem {
+// The app draws `plan_approval` as the plan card. The card has its own ID so that a row Grok keeps
+// for `CreatePlan` itself never replaces it.
+function planRow(toolCallId: string, text: string, outcome: PlanOutcome): ProviderTimelineItem {
+  const id = `plan:${toolCallId}`;
   const row = {
     type: "tool_call",
-    id: callId,
-    callId,
+    id,
+    callId: id,
     name: "plan_approval",
     detail: { type: "plan", text },
     error: null,

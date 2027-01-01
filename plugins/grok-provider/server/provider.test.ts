@@ -697,6 +697,11 @@ function toolRows(events: ProviderEvent[]) {
   );
 }
 
+// The timeline keeps the latest row of each call.
+function latestRows(events: ProviderEvent[]) {
+  return [...new Map(toolRows(events).map((item) => [item.callId, item])).values()];
+}
+
 describe("Grok Build questions", () => {
   const ask = (questions: unknown[], method = "_x.ai/ask_user_question"): FakeGrok => ({
     asks: [
@@ -900,7 +905,7 @@ describe("Grok Build plan approval", () => {
     ],
   ] as const;
   const decidedCard = (row: object) => ({
-    callId: id,
+    callId: `plan:${id}`,
     name: "plan_approval",
     detail: { type: "plan", text: plan },
     ...row,
@@ -922,9 +927,7 @@ describe("Grok Build plan approval", () => {
       const session = await asked(planning({ after: [finished(grokStatus)] }));
 
       await session.answer(response);
-      // The timeline keeps the latest row of each call.
-      const cards = new Map(toolRows(session.events).map((item) => [item.callId, item]));
-      expect([...cards.values()]).toMatchObject([decidedCard(row)]);
+      expect(latestRows(session.events)).toMatchObject([decidedCard(row)]);
     },
   );
 
@@ -941,6 +944,18 @@ describe("Grok Build plan approval", () => {
 
     expect(toolRows(session.events)).toMatchObject([{ name: "plan_approval", status: "canceled" }]);
     await expect(session.reply()).resolves.toEqual({ outcome: "abandoned" });
+  });
+
+  it("keeps the decided card when CreatePlan then fails without any text", async () => {
+    const { content: _content, ...failed } = finished("failed");
+    const session = await asked(planning({ after: [failed] }));
+
+    await session.answer({ behavior: "deny", selectedActionId: "dismiss" });
+
+    expect(latestRows(session.events)).toMatchObject([
+      { name: "plan_approval", detail: { type: "plan", text: plan } },
+      { name: "CreatePlan", status: "failed" },
+    ]);
   });
 
   it("keeps Grok's row for a plan that failed without any text", async () => {
