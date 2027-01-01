@@ -47,11 +47,14 @@ import {
   closePluginLogs,
   expectGalleryMenuWithoutSourceInstall,
   expectNoPluginRequiredBadge,
-  expectPluginActionPending,
+  expectMenuItems,
   expectPluginFailed,
   expectPluginHealthy,
   expectPluginOff,
   expectPluginOn,
+  expectPluginPageActionPending,
+  expectPluginPageOff,
+  expectPluginPageOn,
   expectPluginRemoved,
   expectPluginRequiredBadge,
   expectPluginsOff,
@@ -67,14 +70,17 @@ import {
   openPluginLogs,
   openPluginPage,
   openPluginPageActions,
+  openPluginRowMenu,
   openPlugins,
   openSourceInstall,
   pluginRow,
+  pluginRowMenu,
   reloadPluginFromPage,
   removePluginFromPage,
   searchInstalled,
   selectInstalledTab,
   selectPluginPageAction,
+  selectPluginRowAction,
   submitSourceInstall,
   changePluginRequiredFromPage,
   pluginSwitch,
@@ -83,6 +89,8 @@ import {
   turnOnPluginsFromMenu,
   turnPluginOff,
   turnPluginOn,
+  turnPluginPageOff,
+  turnPluginPageOn,
   updatePlugin,
 } from "../support/helpers/plugin-gallery";
 import { answerDialog } from "../support/helpers/dialog";
@@ -200,32 +208,40 @@ const managementTest = test.extend<
 // Management helpers
 // ---------------------------------------------------------------------------
 
-async function advertisePluginCapabilities(
-  page: Page,
-  features: Record<string, boolean | undefined>,
-): Promise<void> {
+interface ServerInfo {
+  status?: unknown;
+  features?: Record<string, unknown>;
+  permissions?: string[];
+}
+
+/** Changes what the host says about itself on its way to the app. */
+async function rewriteServerInfo(page: Page, rewrite: (info: ServerInfo) => void): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((message) => server.send(message));
     server.onMessage((message) => {
       const envelope = parseWsJsonFrame<{
-        message?: {
-          type?: unknown;
-          payload?: { status?: unknown; features?: Record<string, unknown> };
-        };
+        message?: { type?: unknown; payload?: ServerInfo };
       }>(message);
       if (
         envelope?.message?.type === "status" &&
         envelope.message.payload?.status === "server_info" &&
         envelope.message.payload.features
       ) {
-        Object.assign(envelope.message.payload.features, features);
+        rewrite(envelope.message.payload);
         browser.send(JSON.stringify(envelope));
         return;
       }
       browser.send(message);
     });
   });
+}
+
+async function advertisePluginCapabilities(
+  page: Page,
+  features: Record<string, boolean | undefined>,
+): Promise<void> {
+  await rewriteServerInfo(page, (info) => Object.assign(info.features!, features));
 }
 
 function observePluginCatalog(page: Page) {
@@ -1032,7 +1048,7 @@ managementTest(
       await selectPluginPageAction(page, "e2e-plugin", "Reload");
       await reload.waitForRequest();
       // Pending: the plugin's controls stay disabled with no premature error toast.
-      await expectPluginActionPending(page, "e2e-plugin");
+      await expectPluginPageActionPending(page, "e2e-plugin");
       await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
 
       await queue.release();
@@ -1041,7 +1057,7 @@ managementTest(
       await reload.waitForResponse();
       expect(reload.requestCount()).toBe(1);
       await expectToast(page, "Reloaded e2e-plugin");
-      await expectPluginOn(page, "e2e-plugin");
+      await expectPluginPageOn(page, "e2e-plugin");
     } finally {
       await queue.settle();
     }
@@ -1109,7 +1125,8 @@ managementTest(
       `Disable ${id}?\n\n${id} is marked as required. Disabling it removes that mark, ` +
       "so new and reopened agents can run without it.";
     const stored = async () => (await client.listPlugins()).find((plugin) => plugin.id === id);
-    const disable = () => pluginSwitch(page, id, "Disable").click();
+    const disableFromRow = () => selectPluginRowAction(page, id, "Disable");
+    const disableFromPage = () => pluginSwitch(page, id, "Disable").click();
 
     await gotoAppShell(page);
     await client.patchDaemonConfig({ pluginsEnabled: true });
@@ -1120,14 +1137,14 @@ managementTest(
     await expectPluginRequiredBadge(page, id);
 
     await test.step("cancelling on the list leaves it enabled and required", async () => {
-      expect(await answerDialog(page, "dismiss", disable)).toBe(question);
+      expect(await answerDialog(page, "dismiss", disableFromRow)).toBe(question);
       await expectPluginOn(page, id);
       await expectPluginRequiredBadge(page, id);
       expect(await stored()).toMatchObject({ enabled: true, required: true });
     });
 
     await test.step("confirming on the list disables it", async () => {
-      await answerDialog(page, "accept", disable);
+      await answerDialog(page, "accept", disableFromRow);
       await expectPluginOff(page, id);
       await expectNoPluginRequiredBadge(page, id);
       expect(await stored()).toMatchObject({ enabled: false });
@@ -1138,16 +1155,16 @@ managementTest(
       await client.setPluginRequired(id, true);
       await expectPluginRequiredBadge(page, id);
       await openPluginPage(page, id);
-      expect(await answerDialog(page, "dismiss", disable)).toBe(question);
-      await expectPluginOn(page, id);
+      expect(await answerDialog(page, "dismiss", disableFromPage)).toBe(question);
+      await expectPluginPageOn(page, id);
       expect(await stored()).toMatchObject({ enabled: true, required: true });
-      await answerDialog(page, "accept", disable);
-      await expectPluginOff(page, id);
+      await answerDialog(page, "accept", disableFromPage);
+      await expectPluginPageOff(page, id);
       expect(await stored()).toMatchObject({ enabled: false });
     });
 
     await test.step("a plugin that is not required disables at once", async () => {
-      await turnPluginOn(page, id);
+      await turnPluginPageOn(page, id);
       const unprompted: string[] = [];
       const record = (dialog: Dialog) => {
         unprompted.push(dialog.message());
@@ -1155,7 +1172,7 @@ managementTest(
       };
       page.on("dialog", record);
       try {
-        await turnPluginOff(page, id);
+        await turnPluginPageOff(page, id);
         expect(unprompted).toEqual([]);
       } finally {
         page.off("dialog", record);
@@ -1163,7 +1180,7 @@ managementTest(
     });
 
     await test.step("uninstalling says that it is required", async () => {
-      await turnPluginOn(page, id);
+      await turnPluginPageOn(page, id);
       await client.setPluginRequired(id, true);
       await expect(
         page.getByText("required", { exact: true }).filter({ visible: true }),
@@ -1175,6 +1192,141 @@ managementTest(
       );
       expect(await stored()).toMatchObject({ enabled: true, required: true });
     });
+  },
+);
+
+// ---------------------------------------------------------------------------
+// The installed row with one host
+// ---------------------------------------------------------------------------
+
+const ROW_MENU = ["Logs", "Reload", /^Mark required/, "Block on this device", "Uninstall"] as const;
+
+for (const viewport of [
+  { width: 1280, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  managementTest(
+    `turns a plugin off and on from its row's menu at ${viewport.width}px`,
+    async ({ page, pluginEnvironment }) => {
+      const { client, directory } = pluginEnvironment;
+      const id = "row-menu-plugin";
+      const pluginDirectory = await createDirectoryPlugin(
+        directory,
+        id,
+        "Row menu test plugin",
+        "Row menu",
+      );
+      const compact = viewport.width < 600;
+      await page.setViewportSize(viewport);
+      await client.patchDaemonConfig({ pluginsEnabled: true });
+      await client.installPluginSource({ source: pluginDirectory });
+      await gotoAppShell(page);
+      await approveClientPluginsInUi(page, [id]);
+      if (compact) await openCompactPlugins(page);
+      else await openPlugins(page);
+
+      const row = pluginRow(page, id);
+      const title = row.getByText(id, { exact: true });
+      const description = row.getByText("Row menu test plugin", { exact: true });
+      const color = (element: Locator) => element.evaluate((node) => getComputedStyle(node).color);
+      const height = async () => (await row.boundingBox())!.height;
+
+      await expectPluginOn(page, id);
+      await expect(row.getByRole("switch")).toHaveCount(0);
+      const enabledHeight = await height();
+      const titleColor = await color(title);
+      if (compact) {
+        const trigger = (await pluginRowMenu(page, id).boundingBox())!;
+        expect(trigger.width).toBe(44);
+        expect(trigger.height).toBe(44);
+      }
+
+      await openPluginRowMenu(page, id);
+      await expectMenuItems(page, ["Disable", ...ROW_MENU]);
+      await page.getByRole("menuitem", { name: "Disable", exact: true }).click();
+      await expectPluginOff(page, id);
+      await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
+      expect(await color(title)).toBe(await color(description));
+      expect(await color(title)).not.toBe(titleColor);
+      expect(await height()).toBe(enabledHeight);
+
+      await openPluginRowMenu(page, id);
+      await expectMenuItems(page, ["Enable", ...ROW_MENU]);
+      await expect(page.getByRole("menuitem", { name: "Reload", exact: true })).toBeDisabled();
+      await expect(page.getByRole("menuitem", { name: /^Mark required/ })).toBeDisabled();
+      await page.getByRole("menuitem", { name: "Enable", exact: true }).click();
+      await expectPluginOn(page, id);
+      expect(await color(title)).toBe(titleColor);
+      expect(await height()).toBe(enabledHeight);
+
+      // Using the menu and what it opens never opens the row underneath.
+      await selectPluginRowAction(page, id, "Logs");
+      const logsTitle = page.getByText(`Logs: ${id}`, { exact: true });
+      await expect(logsTitle).toBeVisible();
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      await page.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(logsTitle).toBeHidden();
+      await expectPluginsRoute(page);
+
+      await title.click();
+      await expect(page.getByTestId("plugin-page-name")).toHaveText(id);
+      await expectPluginPageOn(page, id);
+    },
+  );
+}
+
+managementTest(
+  "offers an account that cannot manage the host only this device's choices",
+  async ({ page, pluginEnvironment }) => {
+    const { client, directory } = pluginEnvironment;
+    const running = await createDirectoryPlugin(directory, "running-plugin", undefined, "Running");
+    const disabled = await createDirectoryPlugin(directory, "off-plugin", undefined, "Off");
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installPluginSource({ source: running });
+    await client.installPluginSource({ source: disabled });
+    await client.disablePlugin("off-plugin");
+    await rewriteServerInfo(page, (info) => {
+      info.permissions = ["daemon.read", "workspace.read"];
+    });
+    await gotoAppShell(page);
+    await approveClientPluginsInUi(page, ["running-plugin"]);
+    await openPlugins(page);
+
+    await expectPluginOff(page, "off-plugin");
+    await expect(pluginRowMenu(page, "off-plugin")).toHaveCount(0);
+    await openPluginRowMenu(page, "running-plugin");
+    await expectMenuItems(page, ["Block on this device"]);
+  },
+);
+
+managementTest(
+  "shows a row's change while the host is busy",
+  async ({ page, pluginEnvironment }) => {
+    managementTest.setTimeout(120_000);
+    const { client, directory } = pluginEnvironment;
+    const id = "e2e-plugin";
+    const pluginDirectory = await createDirectoryPlugin(directory, id, undefined, "Plugin v1");
+    await gotoAppShell(page);
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installPluginSource({ source: pluginDirectory });
+    await approveClientPluginsInUi(page, [id]);
+    await openPlugins(page);
+    await expectPluginOn(page, id);
+
+    const queue = await holdPluginLifecycleQueue(client, directory);
+    try {
+      await selectPluginRowAction(page, id, "Disable");
+      const row = pluginRow(page, id);
+      await expect(pluginRowMenu(page, id).getByRole("progressbar")).toBeVisible();
+      await expect(row).toContainText("Disabling…");
+      await queue.release();
+      await approveClientPluginsInUi(page, ["gated-build-plugin"]);
+      await expectPluginOff(page, id);
+      await expect(row.getByRole("progressbar")).toHaveCount(0);
+      await expect(row).not.toContainText("Disabling…");
+    } finally {
+      await queue.settle();
+    }
   },
 );
 

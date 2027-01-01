@@ -81,29 +81,78 @@ export async function clearSearch(page: Page): Promise<void> {
   );
 }
 
-// Installed rows
+// Installed rows. With one host a row ends in ⋯, which turns its plugin off or on.
 
-export async function expectPluginOn(page: Page, name: string): Promise<void> {
+export function pluginRowMenu(page: Page, pluginId: string) {
+  return pluginRow(page, pluginId).getByTestId(`plugin-actions-${pluginId}`);
+}
+
+export async function openPluginRowMenu(page: Page, pluginId: string): Promise<void> {
+  await pluginRowMenu(page, pluginId).click();
+  await expect(page.getByRole("menuitem").first()).toBeVisible();
+}
+
+export async function selectPluginRowAction(
+  page: Page,
+  pluginId: string,
+  action: "Disable" | "Enable" | "Logs" | "Reload" | "Uninstall",
+): Promise<void> {
+  await openPluginRowMenu(page, pluginId);
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
+/** The menu's items as read, top to bottom, without the descriptions under them. */
+export async function expectMenuItems(page: Page, names: readonly (string | RegExp)[]) {
+  await expect(page.getByRole("menuitem")).toHaveText([...names]);
+}
+
+function disabledBadge(page: Page, pluginId: string) {
+  return pluginRow(page, pluginId).getByText("disabled", { exact: true });
+}
+
+export async function expectPluginOn(page: Page, pluginId: string): Promise<void> {
+  await expect(pluginRowMenu(page, pluginId)).toBeVisible();
+  await expect(pluginRow(page, pluginId).getByRole("progressbar")).toHaveCount(0);
+  await expect(disabledBadge(page, pluginId)).toHaveCount(0);
+}
+
+export async function expectPluginOff(page: Page, pluginId: string): Promise<void> {
+  await expect(disabledBadge(page, pluginId)).toBeVisible();
+}
+
+export async function turnPluginOff(page: Page, pluginId: string): Promise<void> {
+  await selectPluginRowAction(page, pluginId, "Disable");
+  await expectPluginOff(page, pluginId);
+}
+
+export async function turnPluginOn(page: Page, pluginId: string): Promise<void> {
+  await selectPluginRowAction(page, pluginId, "Enable");
+  await expectPluginOn(page, pluginId);
+}
+
+// A plugin's page keeps its switch.
+
+export async function expectPluginPageOn(page: Page, name: string): Promise<void> {
   await expect(pluginSwitch(page, name, "Disable")).toBeVisible();
   await expect(pluginSwitch(page, name, "Disable")).toBeEnabled();
 }
 
-export async function expectPluginOff(page: Page, name: string): Promise<void> {
+export async function expectPluginPageOff(page: Page, name: string): Promise<void> {
   await expect(pluginSwitch(page, name, "Enable")).toBeVisible();
 }
 
-export async function turnPluginOff(page: Page, name: string): Promise<void> {
+export async function turnPluginPageOff(page: Page, name: string): Promise<void> {
   await pluginSwitch(page, name, "Disable").click();
-  await expectPluginOff(page, name);
+  await expectPluginPageOff(page, name);
 }
 
-export async function turnPluginOn(page: Page, name: string): Promise<void> {
+export async function turnPluginPageOn(page: Page, name: string): Promise<void> {
   await pluginSwitch(page, name, "Enable").click();
-  await expectPluginOn(page, name);
+  await expectPluginPageOn(page, name);
 }
 
 /** The switch stays disabled while an action on the plugin runs, so a second one cannot start. */
-export async function expectPluginActionPending(page: Page, name: string): Promise<void> {
+export async function expectPluginPageActionPending(page: Page, name: string): Promise<void> {
   await expect(pluginSwitch(page, name, "Disable")).toBeDisabled();
 }
 

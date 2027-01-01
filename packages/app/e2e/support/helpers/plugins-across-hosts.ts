@@ -79,6 +79,16 @@ export async function selectHostAction(
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
+/** The badge and muted name say it, so no line repeats it or names hosts. */
+export async function expectPluginDisabledEverywhere(page: Page): Promise<void> {
+  const row = pluginRow(page, PLUGIN_ID);
+  const color = (text: string) =>
+    row.getByText(text, { exact: true }).evaluate((node) => getComputedStyle(node).color);
+  await expect(row.getByText("disabled", { exact: true })).toBeVisible();
+  await expect(row).not.toContainText("Disabled");
+  expect(await color(LISTING.name)).toBe(await color(LISTING.description));
+}
+
 export async function expectPluginStatus(page: Page, status: string): Promise<void> {
   await expect(pluginRow(page, PLUGIN_ID)).toContainText(status);
 }

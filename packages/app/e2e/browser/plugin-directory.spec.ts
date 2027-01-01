@@ -13,6 +13,11 @@ import {
   uninstallFromPage,
   verifyLocalizedMediaInDirectory,
 } from "../support/helpers/plugin-directory";
+import {
+  expectMenuItems,
+  openPluginRowMenu,
+  selectInstalledTab,
+} from "../support/helpers/plugin-gallery";
 
 test("installs a listed plugin from Browse and uninstalls it from either of its pages", async ({
   page,
@@ -26,6 +31,28 @@ test("installs a listed plugin from Browse and uninstalls it from either of its 
   await installFromPage(page);
   await openFromInstalledTab(page);
   await uninstallFromPage(page);
+});
+
+test("an installed plugin's row offers what its page's menu does, after Disable", async ({
+  page,
+  directoryHost,
+}) => {
+  await openDirectory(page, directoryHost);
+  await installListingFromRow(page);
+  await selectInstalledTab(page);
+  await openPluginRowMenu(page, "directory-example");
+  await expectMenuItems(page, [
+    "Disable",
+    "Logs",
+    "Reload",
+    /^Mark required/,
+    "Block on this device",
+    "Repository",
+    "Report a bug",
+    "Documentation",
+    "Changelog",
+    "Uninstall",
+  ]);
 });
 
 test("shows scorecard progressive disclosure, updates, custom links, and related plugins", async ({
