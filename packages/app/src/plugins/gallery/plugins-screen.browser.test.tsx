@@ -35,12 +35,19 @@ const LISTING: PluginListing = {
   publishedAt: "2026-10-02T00:00:00.000Z",
 };
 
+const UNINSTALLED_TIMER: PluginListing = {
+  ...LISTING,
+  id: "acme/timer",
+  name: "Timer",
+  description: "Track time",
+};
+
 const INDEX: PluginListingIndex = {
   schemaVersion: 1,
   generatedAt: "2026-10-02T00:00:00.000Z",
   registry: { name: "main", url: "https://main.example.com" },
   categories: [],
-  plugins: [LISTING],
+  plugins: [LISTING, UNINSTALLED_TIMER],
   featured: [],
 };
 
@@ -233,9 +240,31 @@ describe("PluginsScreen", () => {
     await page.getByTestId("plugin-tab-browse").click();
 
     await expect.element(page.getByTestId("plugin-listing-acme/notes")).toBeInTheDocument();
-    await expect.element(page.getByText("acme")).toBeInTheDocument();
-    await expect.element(page.getByTestId("plugin-install-acme/notes")).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("plugin-listing-acme/timer")).toBeInTheDocument();
+    await expect.element(page.getByText("acme").first()).toBeInTheDocument();
+    // Uninstalled listing exercises the real Install permission guard alongside the offline host.
+    await expect.element(page.getByTestId("plugin-install-acme/timer")).not.toBeInTheDocument();
+  });
+
+  it("hides single-host Uninstall for a collaborator on a single read-only host", async () => {
+    await mountPluginsScreen({
+      serverId: "screen-collab-single",
+      serverInfo: {
+        status: "server_info",
+        serverId: "screen-collab-single",
+        hostname: "shared",
+        version: "0.24.0",
+        permissions: ["daemon.read", "workspace.read"],
+        features: { pluginManagement: true, pluginRegistry: true },
+      },
+      listPlugins: async () => [INSTALLED_NOTES],
+    });
+
+    await page.getByTestId("plugin-tab-browse").click();
+
+    await expect.element(page.getByTestId("plugin-listing-acme/notes")).toBeInTheDocument();
     await expect.element(page.getByTestId("plugin-uninstall-acme/notes")).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("plugin-install-acme/timer")).not.toBeInTheDocument();
   });
 
   it("shows the non-retry read-access update notice on an older collaborator host alongside an offline host without a handshake", async () => {
