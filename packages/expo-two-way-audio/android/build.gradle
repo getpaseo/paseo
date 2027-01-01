@@ -41,6 +41,9 @@ android {
   lintOptions {
     abortOnError false
   }
+  testOptions {
+    unitTests.returnDefaultValues = true // android.util.Log
+  }
 }
 
 dependencies {

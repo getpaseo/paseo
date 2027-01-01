@@ -5,10 +5,6 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import java.util.Locale
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 enum class AudioInputDeviceKind(val wireValue: String) {
     BUILTIN("builtin"),
@@ -39,6 +35,8 @@ data class RawAudioDevice(
     val address: String,
     val isSource: Boolean,
 ) {
+    val isBluetoothLe: Boolean get() = type == AudioDeviceInfo.TYPE_BLE_HEADSET
+
     companion object {
         @SuppressLint("NewApi")
         fun from(info: AudioDeviceInfo): RawAudioDevice = RawAudioDevice(
@@ -66,13 +64,13 @@ data class RawAudioDevice(
 class AudioInputDeviceCatalog private constructor(
     val devices: List<AudioInputDevice>,
     private val inputSystemIds: Map<String, Int>,
-    private val commSystemIds: Map<String, Int>,
+    private val communicationDevices: Map<String, RawAudioDevice>,
 ) {
     fun findDevice(id: String): AudioInputDevice? = devices.firstOrNull { it.id == id }
 
     fun findInputSystemId(id: String): Int? = inputSystemIds[id]
 
-    fun findCommunicationSystemId(id: String): Int? = commSystemIds[id]
+    fun findCommunicationDevice(id: String): RawAudioDevice? = communicationDevices[id]
 
     fun defaultDevice(): AudioInputDevice? = devices.firstOrNull { it.isDefault } ?: devices.firstOrNull()
 
@@ -134,7 +132,7 @@ class AudioInputDeviceCatalog private constructor(
         ): AudioInputDeviceCatalog {
             val byId = LinkedHashMap<String, ClassifiedDevice>()
             val inputIds = LinkedHashMap<String, Int>()
-            val commIds = LinkedHashMap<String, Int>()
+            val communicationById = LinkedHashMap<String, RawAudioDevice>()
 
             for (raw in inputs) {
                 if (!raw.isSource) continue
@@ -162,7 +160,7 @@ class AudioInputDeviceCatalog private constructor(
                 val existing = byId[classified.id]
                 if (existing == null || classified.priority > existing.priority) {
                     byId[classified.id] = classified
-                    commIds[classified.id] = raw.systemId
+                    communicationById[classified.id] = raw
                 }
                 btInputById[classified.id]?.let { inputIds[classified.id] = it.systemId }
             }
@@ -185,7 +183,7 @@ class AudioInputDeviceCatalog private constructor(
             return AudioInputDeviceCatalog(
                 devices = ordered,
                 inputSystemIds = inputIds,
-                commSystemIds = commIds,
+                communicationDevices = communicationById,
             )
         }
 
@@ -266,129 +264,5 @@ class AudioInputDeviceCatalog private constructor(
             if (trimmed.isEmpty() || trimmed == "00:00:00:00:00:00") return null
             return stableSlug(trimmed)
         }
-    }
-}
-
-/**
- * Coordinates cancellation of an in-flight communication-route wait without nesting locks.
- * Cancelling marks the attempt aborted and immediately releases its latch.
- */
-class CommunicationRouteWaiter {
-    private class Attempt {
-        val cancelled = AtomicBoolean(false)
-        val latch = CountDownLatch(1)
-
-        fun signalReady() {
-            latch.countDown()
-        }
-
-        fun cancel() {
-            cancelled.set(true)
-            latch.countDown()
-        }
-    }
-
-    private val current = AtomicReference<Attempt?>(null)
-
-    fun beginAttempt(): AtomicBoolean {
-        val next = Attempt()
-        current.getAndSet(next)?.cancel()
-        return next.cancelled
-    }
-
-    fun signalReady(cancelled: AtomicBoolean) {
-        val attempt = current.get() ?: return
-        if (attempt.cancelled === cancelled) {
-            attempt.signalReady()
-        }
-    }
-
-    fun await(cancelled: AtomicBoolean, timeoutMs: Long): Boolean {
-        if (cancelled.get()) return false
-        val attempt = current.get() ?: return false
-        if (attempt.cancelled !== cancelled) return false
-        return try {
-            attempt.latch.await(timeoutMs, TimeUnit.MILLISECONDS) && !cancelled.get()
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
-        }
-    }
-
-    fun finishAttempt(cancelled: AtomicBoolean) {
-        val attempt = current.get() ?: return
-        if (attempt.cancelled === cancelled) {
-            current.compareAndSet(attempt, null)
-        }
-    }
-
-    fun cancelActive() {
-        current.getAndSet(null)?.cancel()
-    }
-}
-
-/**
- * Tracks dictation capture intent and switch/stop generations across recorder drain and pause.
- * All methods must be called while holding the engine's recording lock.
- */
-class DictationCaptureTracker {
-    var sessionActive: Boolean = false
-        private set
-    var stopGeneration: Long = 0L
-        private set
-    var switchGeneration: Long = 0L
-        private set
-
-    data class SwitchTicket(
-        val switchGen: Long,
-        val stopGen: Long,
-        val active: Boolean,
-    )
-
-    fun markDictationStarted(): SwitchTicket {
-        sessionActive = true
-        switchGeneration += 1
-        return SwitchTicket(switchGeneration, stopGeneration, active = true)
-    }
-
-    /**
-     * Atomically verifies no pause/stop happened since [expectedStopGen] and marks dictation
-     * active in one lock acquisition. Returns null if a pause/stop already invalidated the start.
-     */
-    fun tryPublishDictationStart(expectedStopGen: Long): SwitchTicket? {
-        if (stopGeneration != expectedStopGen) return null
-        return markDictationStarted()
-    }
-
-    fun beginSwitch(isDictationMode: Boolean): SwitchTicket {
-        switchGeneration += 1
-        return SwitchTicket(switchGeneration, stopGeneration, active = sessionActive && isDictationMode)
-    }
-
-    fun isSwitchCurrent(expectedSwitchGen: Long, expectedStopGen: Long): Boolean =
-        sessionActive && switchGeneration == expectedSwitchGen && stopGeneration == expectedStopGen
-
-    fun shouldResumeOnActivityPause(isRecordingState: Boolean, isDictationMode: Boolean): Boolean =
-        isRecordingState || (sessionActive && isDictationMode)
-
-    fun needsPhoneRecorderBeforeBluetoothNegotiation(
-        isOnBluetoothRoute: Boolean,
-        hasLiveRecorder: Boolean,
-    ): Boolean = isOnBluetoothRoute || !hasLiveRecorder
-
-    fun markStopped() {
-        sessionActive = false
-        stopGeneration += 1
-        switchGeneration += 1
-    }
-
-    fun markConversationStarted() {
-        sessionActive = false
-    }
-
-    fun consumeFatalFailure(expectedSwitchGen: Long, expectedStopGen: Long): Boolean {
-        if (!isSwitchCurrent(expectedSwitchGen, expectedStopGen)) return false
-        sessionActive = false
-        return true
     }
 }

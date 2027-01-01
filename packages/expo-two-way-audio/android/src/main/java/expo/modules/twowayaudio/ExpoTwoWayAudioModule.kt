@@ -4,6 +4,9 @@ import AudioEngine
 import android.content.Context
 import android.media.AudioManager
 import androidx.core.os.bundleOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.Promise
@@ -30,13 +33,13 @@ class ExpoTwoWayAudioModule : Module() {
                     promise.resolve(true)
                     return@AsyncFunction
                 }
-                audioEngine = appContext.reactContext?.let { AudioEngine(it) }
+                audioEngine = appContext.reactContext?.let { AudioEngine(it, appPaused = isActivityPaused()) }
                 setupCallbacks()
                 promise.resolve(true)
             } catch (e: Exception) {
                 promise.resolve(false)
             }
-        }
+        }.runOnQueue(Queues.MAIN) // Activity pause and resume also run on main, so none can slip in between.
 
          Function("releaseAudioSession") {
              audioEngine?.releaseAudioSession()
@@ -114,7 +117,7 @@ class ExpoTwoWayAudioModule : Module() {
          }
 
          Function("restart") {
-             audioEngine?.resumeRecordingAndPlayer()
+             audioEngine?.restart()
              sendEvent(ON_RECORDING_CHANGE_EVENT, mapOf(
                  "data" to (audioEngine?.isRecording ?: false)
              ))
@@ -179,6 +182,12 @@ class ExpoTwoWayAudioModule : Module() {
             ON_AUDIO_INPUT_DEVICES_CHANGE_EVENT,
             ON_AUDIO_INPUT_ROUTE_CHANGE_EVENT
         )
+    }
+
+    /** The engine is created on first use, so it can miss a pause that already happened. */
+    private fun isActivityPaused(): Boolean {
+        val activity = appContext.currentActivity as? LifecycleOwner ?: return false
+        return !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     }
 
     private fun currentAudioManager(): AudioManager? =

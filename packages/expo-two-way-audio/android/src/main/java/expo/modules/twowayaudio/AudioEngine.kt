@@ -1,49 +1,37 @@
-import android.annotation.SuppressLint
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.AudioDeviceInfo
-import android.media.AudioFocusRequest
-import android.media.AudioFormat
-import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.AudioRecordingConfiguration
-import android.media.AudioRouting
-import android.media.AudioTrack
 import android.media.MediaRecorder
-import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.NoiseSuppressor
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
-import androidx.annotation.RequiresApi
+import expo.modules.twowayaudio.AndroidAudioPlatform
 import expo.modules.twowayaudio.AudioInputDevice
 import expo.modules.twowayaudio.AudioInputDeviceCatalog
 import expo.modules.twowayaudio.AudioInputDeviceKind
-import expo.modules.twowayaudio.CommunicationRouteWaiter
-import expo.modules.twowayaudio.DictationCaptureTracker
+import expo.modules.twowayaudio.AudioPlatform
+import expo.modules.twowayaudio.AudioRecorder
+import expo.modules.twowayaudio.CommunicationRoute
+import expo.modules.twowayaudio.FocusRequest
 import expo.modules.twowayaudio.RawAudioDevice
+import expo.modules.twowayaudio.RecorderConfig
 import java.util.LinkedList
 import java.util.Queue
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.pow
 
 
-class AudioEngine (context: Context) {
-    private val SAMPLE_RATE = 16000
-    private val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
-    private val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
+class AudioEngine internal constructor(
+    private val platform: AudioPlatform,
+    appPaused: Boolean,
+    private val executorServiceSwitch: ExecutorService,
+) {
+    constructor(context: Context, appPaused: Boolean = false) :
+        this(AndroidAudioPlatform(context), appPaused, Executors.newSingleThreadExecutor())
+
     private val STOP_DRAIN_TIMEOUT_MS = 250L
     private val SWITCH_DRAIN_WAIT_MS = 600L
     private val BT_SCO_CONNECT_TIMEOUT_MS = 2500L
     private val BT_BLE_CONNECT_TIMEOUT_MS = 3500L
-
-    private enum class RecordingState { IDLE, RECORDING, DRAINING }
-    private enum class CommunicationRouteOwner { NONE, CONVERSATION, DICTATION_BLUETOOTH }
 
     data class InputRouteState(
         val activeDevice: AudioInputDevice?,
@@ -59,60 +47,65 @@ class AudioEngine (context: Context) {
         )
     }
 
-    private data class RetiredRecording(
-        val recorder: AudioRecord?,
-        val completions: List<() -> Unit>,
-    )
+    private enum class CaptureMode { CONVERSATION, DICTATION }
 
-    private val recordingLock = Any()
+    /**
+     * What the user asked for. It outlives pauses and input switches; only stop, Voice Mode focus
+     * loss and a fatal failure end it.
+     */
+    private class CaptureSession(val mode: CaptureMode, var inputDeviceId: String?) {
+        /** Reopening after a pause must not take focus back from music the user resumed. */
+        var hasRequestedFocus = false
+
+        /** Whether the client was last told that Android silences this session's microphone. */
+        @Volatile var silenced = false
+    }
+
+    /** One try at opening or switching capture. It may go live only while it is [currentAttempt]. */
+    private class CaptureAttempt(val session: CaptureSession) {
+        val inputDeviceId = session.inputDeviceId
+
+        /** True while the phone microphone covers for a headset that is still connecting. */
+        @Volatile var connecting = false
+        @Volatile var target: AudioInputDevice? = null
+        private val wakeUp = CountDownLatch(1)
+
+        fun wake() = wakeUp.countDown()
+
+        /** Returns when woken by a connection or cancellation, or after [timeoutMs]. */
+        fun awaitWake(timeoutMs: Long) {
+            wakeUp.await(timeoutMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private class LiveCapture(
+        val session: CaptureSession,
+        val recorder: AudioRecorder,
+        /** The input this capture was opened for. Null follows the system default. */
+        @Volatile var selectedInput: AudioInputDevice?,
+        /** Held for as long as this capture records through a Bluetooth headset. */
+        val route: CommunicationRoute.Claim?,
+    ) {
+        var draining = false
+        val drainCompletions = mutableListOf<() -> Unit>()
+    }
+
+    // The capture lifecycle, guarded by captureLock. Slow work (opening a recorder, waiting for
+    // Bluetooth) stays outside the lock, so pause and stop always take effect immediately.
+    private val captureLock = Any()
+    private var session: CaptureSession? = null
+    private var appPaused = appPaused
+    private var currentAttempt: CaptureAttempt? = null
+    @Volatile private var liveCapture: LiveCapture? = null
+
     private val eventOrderLock = Any()
-    private val routeLock = Any()
-    private var recordingState = RecordingState.IDLE
-    private val captureTracker = DictationCaptureTracker()
-    @Volatile private var activeRecorder: AudioRecord? = null
-    @Volatile private var activeDictationDeviceId: String? = null
-    @Volatile private var activeDictationTargetDevice: AudioInputDevice? = null
-    @Volatile private var bluetoothSwitchInFlight = false
-    private val drainCompletions = mutableListOf<() -> Unit>()
-
-    private lateinit var audioManager: AudioManager
-    private lateinit var audioTrack: AudioTrack
-    private var audioFocusRequest: AudioFocusRequest? = null
+    private val route = CommunicationRoute(platform)
+    private var focusRequest: FocusRequest? = null
     private val audioSampleQueue: Queue<ByteArray> = LinkedList()
-    private var echoCanceler: AcousticEchoCanceler? = null
-    private var noiseSuppressor: NoiseSuppressor? = null
     private val executorServiceMicrophone = Executors.newFixedThreadPool(1)
     private val executorServicePlayback = Executors.newFixedThreadPool(1)
-    private val executorServiceSwitch = Executors.newSingleThreadExecutor()
-    private val inlineExecutor = Executor { runnable -> runnable.run() }
-    private enum class CaptureMode { CONVERSATION, DICTATION }
-    private var captureMode = CaptureMode.CONVERSATION
-    private val mainHandler = Handler(Looper.getMainLooper())
-    @Volatile private var captureSilenced = false
-    private val routeWaiter = CommunicationRouteWaiter()
-    private var routeOwner = CommunicationRouteOwner.NONE
-    private var targetCommunicationDeviceId: Int? = null
     private var lastReportedDevices: List<AudioInputDevice> = emptyList()
     private var lastReportedRoute: InputRouteState? = null
-    private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
-        override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
-            val sessionId = synchronized(recordingLock) {
-                if (recordingState != RecordingState.RECORDING) return
-                activeRecorder?.audioSessionId ?: return
-            }
-            val config = configs.firstOrNull { it.clientAudioSessionId == sessionId }
-                ?: return
-            setCaptureSilenced(config.isClientSilenced)
-        }
-    }
-    private val deviceCallback = object : android.media.AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) {
-            handleAudioDevicesChanged(removed = false)
-        }
-        override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>) {
-            handleAudioDevicesChanged(removed = true)
-        }
-    }
     private var bridgeWindowStartedAtMs = System.currentTimeMillis()
     private var micEvents = 0
     private var micBytes = 0L
@@ -122,8 +115,7 @@ class AudioEngine (context: Context) {
     private var playbackWriteBytes = 0L
 
     val isRecording: Boolean
-        get() = synchronized(recordingLock) { recordingState != RecordingState.IDLE }
-    private var isRecordingBeforePause = false
+        get() = liveCapture != null
     var isPlaying = false
 
     // Callbacks
@@ -135,7 +127,13 @@ class AudioEngine (context: Context) {
     var onAudioInputRouteCallback: ((InputRouteState) -> Unit)? = null
 
     init {
-        initializeAudio(context)
+        platform.start(object : AudioPlatform.Listener {
+            override fun onInputDevicesChanged() = handleInputDevicesChanged()
+            override fun onRecorderSilenced(sessionId: Int, silenced: Boolean) {
+                val capture = liveCapture ?: return
+                if (capture.recorder.sessionId == sessionId) setCaptureSilenced(capture, silenced)
+            }
+        })
     }
 
     private fun flushBridgeStats(reason: String) {
@@ -160,233 +158,24 @@ class AudioEngine (context: Context) {
         playbackWriteBytes = 0
     }
 
-    @SuppressLint("NewApi")
-    private fun initializeAudio(context:Context) {
-        audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        // Initialization must not interrupt music before a capture/playback operation owns a session.
-        audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
-        audioManager.registerAudioRecordingCallback(recordingCallback, mainHandler)
-
-        val bufferSize = AudioTrack.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AUDIO_FORMAT
-        )
-
-        audioTrack = AudioTrack(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build(),
-            AudioFormat.Builder()
-                .setEncoding(AUDIO_FORMAT)
-                .setSampleRate(SAMPLE_RATE)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                .build(),
-            bufferSize,
-            AudioTrack.MODE_STREAM,
-            audioManager.generateAudioSessionId()
-        )
-    }
-
-    @SuppressLint("NewApi")
-    private fun updateConversationAudioRoutingLocked() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val devices = audioManager.availableCommunicationDevices
-            // A2DP is a music output, not a microphone route. Android chooses the matching
-            // input for a valid communication sink (including SCO and BLE headsets).
-            val selected = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
-                ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
-                ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-            val routed = try {
-                selected != null && audioManager.setCommunicationDevice(selected)
-            } catch (_: IllegalArgumentException) {
-                // The device disconnected between enumeration and selection.
-                false
-            }
-            if (!routed) audioManager.clearCommunicationDevice()
-        } else {
-            @Suppress("DEPRECATION")
-            val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            // Before Android 12, A2DP signals a connected headset; start SCO to open its mic.
-            val bluetooth = devices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
-            @Suppress("DEPRECATION")
-            if (bluetooth) audioManager.startBluetoothSco() else audioManager.stopBluetoothSco()
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = !bluetooth && !devices.any {
-                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-            }
-        }
-    }
-
-    @SuppressLint("NewApi")
-    private fun activateCommunicationRoute() {
-        routeWaiter.cancelActive()
-        synchronized(routeLock) {
-            routeOwner = CommunicationRouteOwner.CONVERSATION
-            targetCommunicationDeviceId = null
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            updateConversationAudioRoutingLocked()
-        }
-    }
-
-    @SuppressLint("NewApi")
-    private fun claimBluetoothCommunicationRoute(device: AudioDeviceInfo): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
-        val timeoutMs = if (device.type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
-            BT_BLE_CONNECT_TIMEOUT_MS
-        } else {
-            BT_SCO_CONNECT_TIMEOUT_MS
-        }
-        val cancelled = routeWaiter.beginAttempt()
-        val listener = AudioManager.OnCommunicationDeviceChangedListener { active ->
-            if (active?.id == device.id) {
-                routeWaiter.signalReady(cancelled)
-            }
-        }
-        audioManager.addOnCommunicationDeviceChangedListener(inlineExecutor, listener)
-        try {
-            val requested = synchronized(routeLock) {
-                if (cancelled.get()) {
-                    false
-                } else {
-                    routeOwner = CommunicationRouteOwner.DICTATION_BLUETOOTH
-                    targetCommunicationDeviceId = device.id
-                    audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-                    val ok = try {
-                        audioManager.setCommunicationDevice(device)
-                    } catch (_: IllegalArgumentException) {
-                        false
-                    }
-                    if (!ok) {
-                        releaseCommunicationRouteLocked()
-                    }
-                    ok
-                }
-            }
-            if (!requested) return false
-
-            if (audioManager.communicationDevice?.id != device.id) {
-                routeWaiter.await(cancelled, timeoutMs)
-            }
-
-            return synchronized(routeLock) {
-                val stillMine = !cancelled.get() &&
-                    routeOwner == CommunicationRouteOwner.DICTATION_BLUETOOTH &&
-                    targetCommunicationDeviceId == device.id
-                if (stillMine && audioManager.communicationDevice?.id == device.id) {
-                    true
-                } else {
-                    if (routeOwner == CommunicationRouteOwner.DICTATION_BLUETOOTH &&
-                        targetCommunicationDeviceId == device.id
-                    ) {
-                        releaseCommunicationRouteLocked()
-                    }
-                    false
-                }
-            }
-        } finally {
-            audioManager.removeOnCommunicationDeviceChangedListener(listener)
-            routeWaiter.finishAttempt(cancelled)
-        }
-    }
-
-    @SuppressLint("NewApi")
-    private fun releaseCommunicationRouteLocked() {
-        if (routeOwner == CommunicationRouteOwner.NONE) return
-        routeOwner = CommunicationRouteOwner.NONE
-        targetCommunicationDeviceId = null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            audioManager.clearCommunicationDevice()
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = false
-            @Suppress("DEPRECATION")
-            audioManager.stopBluetoothSco()
-        }
-        audioManager.mode = AudioManager.MODE_NORMAL
-    }
-
-    @SuppressLint("NewApi")
-    private fun releaseCommunicationRoute() {
-        synchronized(routeLock) {
-            releaseCommunicationRouteLocked()
-        }
-    }
-
-    private fun handleAudioDevicesChanged(removed: Boolean) {
-        val catalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
-        if (catalog.devices != lastReportedDevices) {
-            lastReportedDevices = catalog.devices
-            onAudioInputDevicesCallback?.invoke(catalog.devices)
-        }
-
-        val owner = synchronized(routeLock) { routeOwner }
-        if (owner == CommunicationRouteOwner.CONVERSATION) {
-            synchronized(routeLock) {
-                if (routeOwner == CommunicationRouteOwner.CONVERSATION) {
-                    updateConversationAudioRoutingLocked()
-                }
-            }
-            return
-        }
-
-        if (!removed) return
-        val requestedId = activeDictationDeviceId ?: return
-        val disconnect = synchronized(recordingLock) {
-            if (!captureTracker.sessionActive || captureMode != CaptureMode.DICTATION || bluetoothSwitchInFlight) {
-                null
-            } else if (activeDictationTargetDevice?.id != requestedId) {
-                // Already recording on phone mic (device was absent at start or already fell back).
-                null
-            } else if (catalog.findDevice(requestedId) != null) {
-                null
-            } else {
-                val lostTarget = activeDictationTargetDevice
-                activeDictationTargetDevice = null
-                Pair(captureTracker.beginSwitch(isDictationMode = true), lostTarget)
-            }
-        } ?: return
-
-        // Chosen microphone disconnected mid-recording: fall back cleanly to the phone mic.
-        val (ticket, lostTarget) = disconnect
-        routeWaiter.cancelActive()
-        executorServiceSwitch.execute {
-            fallbackToPhoneMic(
-                expectedSwitchGen = ticket.switchGen,
-                expectedStopGen = ticket.stopGen,
-                fallbackReason = "disconnected",
-                targetDevice = lostTarget,
-            )
-        }
-    }
-
     fun getInputDevices(): List<AudioInputDevice> {
-        val devices = AudioInputDeviceCatalog.fromAudioManager(audioManager).devices
+        val devices = platform.readInputDevices().devices
         lastReportedDevices = devices
         return devices
     }
 
     fun getActiveInputDevice(): AudioInputDevice? {
-        val recorder = activeRecorder
-        if (recorder != null) {
-            return readActualRoutedDevice(recorder) ?: lastReportedRoute?.activeDevice
-        }
-        return AudioInputDeviceCatalog.fromAudioManager(audioManager).defaultDevice()
+        val capture = liveCapture ?: return platform.readInputDevices().defaultDevice()
+        return readRoutedDevice(capture) ?: lastReportedRoute?.activeDevice
     }
 
-    @SuppressLint("NewApi")
-    private fun readActualRoutedDevice(recorder: AudioRecord?): AudioInputDevice? {
-        val routed = recorder?.routedDevice ?: return null
-        val catalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
-        return catalog.resolveRoutedDevice(RawAudioDevice.from(routed))
+    private fun readRoutedDevice(capture: LiveCapture): AudioInputDevice? {
+        val routed = capture.recorder.routedDevice ?: return null
+        return platform.readInputDevices().resolveRoutedDevice(routed)
     }
+
+    private fun currentRouteState(): InputRouteState =
+        InputRouteState(getActiveInputDevice(), switching = false)
 
     private fun emitRouteState(state: InputRouteState, force: Boolean = false) {
         if (!force && lastReportedRoute == state) return
@@ -394,40 +183,42 @@ class AudioEngine (context: Context) {
         onAudioInputRouteCallback?.invoke(state)
     }
 
-    private fun findInputAudioDeviceInfo(systemId: Int?): AudioDeviceInfo? {
-        if (systemId == null) return null
-        return audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
-            .firstOrNull { it.id == systemId }
+    /** Reports the microphone Android actually picked for a running dictation. */
+    private fun reportRoutedDevice(capture: LiveCapture) {
+        val connecting = synchronized(captureLock) {
+            if (liveCapture !== capture || capture.draining) return
+            if (session?.mode != CaptureMode.DICTATION) return
+            currentAttempt?.takeIf { it.connecting }
+        }
+        val routed = readRoutedDevice(capture) ?: return
+        emitRouteState(
+            InputRouteState(routed, switching = connecting != null, targetDevice = connecting?.target),
+        )
     }
 
-    @SuppressLint("NewApi")
-    private fun findCommunicationAudioDeviceInfo(systemId: Int?): AudioDeviceInfo? {
-        if (systemId == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
-        return audioManager.availableCommunicationDevices.firstOrNull { it.id == systemId }
+    private fun handleInputDevicesChanged() {
+        val devices = platform.readInputDevices().devices
+        if (devices != lastReportedDevices) {
+            lastReportedDevices = devices
+            onAudioInputDevicesCallback?.invoke(devices)
+        }
+        route.refreshVoice()
+        fallBackIfInputLost()
     }
-
-    private fun findBuiltInMicInfo(): AudioDeviceInfo? =
-        audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
-            .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
 
     /**
      * Give the complete communication session back once we are neither recording nor playing.
      * Focus pauses the user's music, while MODE_IN_COMMUNICATION and the selected communication
      * device can leave Bluetooth earbuds on their narrow-band call route after capture stops.
      */
-    @SuppressLint("NewApi")
     fun releaseAudioSession() {
-        if (isRecording || isPlaying) {
+        val capturing = synchronized(captureLock) { session != null || liveCapture != null }
+        if (capturing || isPlaying) {
             return
         }
-        audioFocusRequest?.let { request ->
-            audioManager.abandonAudioFocusRequest(request)
-            audioFocusRequest = null
-        }
-        if (::audioTrack.isInitialized) {
-            audioTrack.pause()
-        }
-        releaseCommunicationRoute()
+        abandonAudioFocus()
+        platform.player.pause()
+        route.releaseVoice()
     }
 
     /**
@@ -436,7 +227,7 @@ class AudioEngine (context: Context) {
      * `releaseAudioSession()` abandons focus and pauses the track once we go idle, so a playback
      * turn that starts after that release has to reclaim both. Without this, the assistant's
      * response plays with no focus held and competes with whatever the user is listening to.
-     * A null [audioFocusRequest] is what "we released" looks like, so it is the guard against
+     * A null [focusRequest] is what "we released" looks like, so it is the guard against
      * re-requesting focus mid-turn.
      *
      * Focus is best effort here, and deliberately not fatal. `playPCMData` is fire-and-forget
@@ -446,228 +237,550 @@ class AudioEngine (context: Context) {
      * request outstanding instead of abandoning it is also what lets a delayed grant arrive
      * later through the listener, which is the point of `setAcceptsDelayedFocusGain(true)`.
      */
-    @SuppressLint("NewApi")
     private fun acquireAudioSessionIfNeeded() {
-        if (audioFocusRequest != null) {
+        if (focusRequest != null) {
             return
         }
-        activateCommunicationRoute()
-        requestAudioFocus()
-        if (::audioTrack.isInitialized) {
-            audioTrack.play()
-        }
+        route.claimForVoice()
+        requestAudioFocus(synchronized(captureLock) { session?.mode } ?: CaptureMode.CONVERSATION)
+        platform.player.play()
     }
 
-    @SuppressLint("NewApi")
-    private fun requestAudioFocus(): Boolean {
-        audioFocusRequest?.let { request ->
-            audioManager.abandonAudioFocusRequest(request)
-            audioFocusRequest = null
+    private fun requestAudioFocus(mode: CaptureMode): Boolean {
+        abandonAudioFocus()
+        lateinit var request: FocusRequest
+        request = platform.createFocusRequest {
+            if (focusRequest === request) handleAudioFocusBlocked(mode)
         }
+        focusRequest = request
+        return request.request()
+    }
 
-        lateinit var focusRequest: AudioFocusRequest
-        focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener { focusChange ->
-                    if (audioFocusRequest !== focusRequest) return@setOnAudioFocusChangeListener
-                    when (focusChange) {
-                        AudioManager.AUDIOFOCUS_GAIN -> {
-                            Log.d("AudioEngine", "Audio focus gained")
-                        }
-                        AudioManager.AUDIOFOCUS_LOSS -> {
-                            Log.d("AudioEngine", "Audio focus lost")
-                            handleAudioFocusBlocked()
-                        }
-                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                            Log.d("AudioEngine", "Audio focus lost transiently")
-                            handleAudioFocusBlocked()
-                        }
-                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                            Log.d("AudioEngine", "Audio focus duck requested")
-                        }
-                    }
-                }
-                .build()
+    private fun abandonAudioFocus() {
+        focusRequest?.abandon()
+        focusRequest = null
+    }
 
-        audioFocusRequest = focusRequest
-        val result = audioManager.requestAudioFocus(focusRequest)
-
-        if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            return true
+    private fun handleAudioFocusBlocked(mode: CaptureMode) {
+        // Focus governs playback. Dictation keeps its AudioRecord alive; Android's
+        // recording configuration reports real input silencing and restores it after calls.
+        if (mode == CaptureMode.DICTATION) {
+            stopPlayback()
+            abandonAudioFocus()
+            return
         }
+        val capture = synchronized(captureLock) {
+            if (session?.mode != CaptureMode.CONVERSATION) {
+                null
+            } else {
+                endSessionLocked()
+                detachCaptureLocked()
+            }
+        }
+        capture?.let(::discard)
+        abandonAudioFocus()
+        platform.player.pause()
+        route.releaseVoice()
+        audioSampleQueue.clear()
+        isPlaying = false
+        onOutputVolumeCallback?.invoke(0.0F)
+        onAudioInterruptionCallback?.invoke("blocked")
+    }
 
-        Log.w("AudioEngine", "Audio focus request was not granted: $result")
+    // region Capture lifecycle
+
+    private fun canGoLiveLocked(attempt: CaptureAttempt): Boolean =
+        session === attempt.session && !appPaused && currentAttempt === attempt
+
+    private fun isCurrent(attempt: CaptureAttempt): Boolean =
+        synchronized(captureLock) { canGoLiveLocked(attempt) }
+
+    /** Replaces any attempt in progress. Null while the app is paused; resume opens the session. */
+    private fun beginAttemptLocked(session: CaptureSession): CaptureAttempt? {
+        cancelAttemptLocked()
+        if (!appPaused) currentAttempt = CaptureAttempt(session)
+        return currentAttempt
+    }
+
+    /** Returns whether a Bluetooth connection was in progress. */
+    private fun cancelAttemptLocked(): Boolean {
+        val cancelled = currentAttempt
+        currentAttempt = null
+        cancelled?.wake()
+        return cancelled?.connecting == true
+    }
+
+    /** Returns whether a Bluetooth connection was in progress. */
+    private fun endSessionLocked(): Boolean {
+        session = null
+        return cancelAttemptLocked()
+    }
+
+    private fun detachCaptureLocked(): LiveCapture? = liveCapture.also { liveCapture = null }
+
+    fun startDictation(inputDeviceId: String? = null): Boolean =
+        startCapture(CaptureMode.DICTATION, inputDeviceId)
+
+    fun toggleRecording(value: Boolean): Boolean {
+        if (value) return startCapture(CaptureMode.CONVERSATION, inputDeviceId = null)
+        stopImmediately()
         return false
     }
 
-    private fun handleAudioFocusBlocked() {
-        // Focus governs playback. Dictation keeps its AudioRecord alive; Android's
-        // recording configuration reports real input silencing and restores it after calls.
-        if (captureMode == CaptureMode.DICTATION) {
-            stopPlayback()
-            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            audioFocusRequest = null
-            return
+    /**
+     * Returns whether the requested session is active. A start while the app is paused counts: the
+     * permission dialog can report its result just before the activity resumes.
+     */
+    private fun startCapture(mode: CaptureMode, inputDeviceId: String?): Boolean {
+        val requested = CaptureSession(mode, inputDeviceId)
+        val (attempt, replaced) = synchronized(captureLock) {
+            val live = liveCapture
+            if (live != null && !live.draining && session?.mode == mode) return true
+            session = requested
+            Pair(beginAttemptLocked(requested), detachCaptureLocked())
         }
-        if (isRecording) {
-            stopRecordingImmediate()
+        replaced?.let(::discard)
+        if (attempt != null) {
+            try {
+                openCapture(attempt)
+            } catch (e: Exception) {
+                if (endFailedSession(attempt)) {
+                    releaseAudioSession()
+                    throw e
+                }
+                Log.w("AudioEngine", "Ignored a failure from a replaced capture start", e)
+            }
         }
-        audioFocusRequest?.let { request ->
-            audioManager.abandonAudioFocusRequest(request)
-            audioFocusRequest = null
-        }
-        if (::audioTrack.isInitialized) {
-            audioTrack.pause()
-        }
-        releaseCommunicationRoute()
-        audioSampleQueue.clear()
-        isPlaying = false
-        synchronized(recordingLock) {
-            isRecordingBeforePause = false
-        }
-        onOutputVolumeCallback?.invoke(0.0F)
-        onAudioInterruptionCallback?.let { it("blocked") }
+        return synchronized(captureLock) { session === requested }
     }
 
-    @RequiresApi(Build.VERSION_CODES.Q)
-    @SuppressLint("MissingPermission")
-    private fun startRecording(
-        requestFocus: Boolean = true,
-        expectedStopGeneration: Long? = null,
-        audioSource: Int = if (captureMode == CaptureMode.DICTATION) {
-            MediaRecorder.AudioSource.VOICE_RECOGNITION
-        } else {
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION
-        },
-        preferredDevice: AudioDeviceInfo? = null,
-        onPublishedLocked: ((Long) -> Unit)? = null,
-    ): Boolean {
-        val startGeneration = expectedStopGeneration ?: synchronized(recordingLock) { captureTracker.stopGeneration }
-        if (captureMode == CaptureMode.CONVERSATION) activateCommunicationRoute()
-        if (requestFocus && !requestAudioFocus()) {
-            handleAudioFocusBlocked()
-            if (captureMode == CaptureMode.CONVERSATION) return false
+    fun stopRecordingAsync(onComplete: () -> Unit): Boolean {
+        val (wasConnecting, draining) = synchronized(captureLock) {
+            Pair(endSessionLocked(), beginDrainLocked(onComplete))
         }
+        draining?.recorder?.stop()
+        if (wasConnecting) reportConnectionCancelled()
+        return draining != null
+    }
 
-        val bufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
-        val recorder = AudioRecord(
-            audioSource,
-            SAMPLE_RATE,
-            CHANNEL_CONFIG,
-            AUDIO_FORMAT,
-            bufferSize
-        )
-
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder.release()
-            throw RuntimeException("Audio Record can't initialize!")
+    private fun stopImmediately() {
+        val (wasConnecting, capture) = synchronized(captureLock) {
+            Pair(endSessionLocked(), detachCaptureLocked())
         }
+        capture?.let(::discard)
+        if (wasConnecting) reportConnectionCancelled()
+    }
 
-        if (preferredDevice != null && !recorder.setPreferredDevice(preferredDevice)) {
-            Log.w("AudioEngine", "setPreferredDevice returned false for deviceId=${preferredDevice.id}")
+    private fun reportConnectionCancelled() {
+        emitRouteState(InputRouteState(lastReportedRoute?.activeDevice, switching = false))
+    }
+
+    /** Closes the microphone immediately and keeps the session for [resumeRecordingAndPlayer]. */
+    fun pauseRecordingAndPlayer() {
+        val (wasConnecting, capture) = synchronized(captureLock) {
+            appPaused = true
+            Pair(cancelAttemptLocked(), detachCaptureLocked())
         }
+        capture?.let(::discard)
+        if (wasConnecting) reportConnectionCancelled()
+        platform.player.pause()
+    }
 
-        var tapEchoCanceler: AcousticEchoCanceler? = null
-        if (captureMode == CaptureMode.CONVERSATION && AcousticEchoCanceler.isAvailable()){
-            tapEchoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)
-            if (tapEchoCanceler != null) {
-                tapEchoCanceler.enabled = true
-                Log.i("AudioEngine", "Echo Canceler enabled")
-            }
+    fun resumeRecordingAndPlayer() {
+        synchronized(captureLock) { appPaused = false }
+        restart()
+    }
+
+    /**
+     * Reopens whatever was live, unless the app is paused. Only take the session back if something
+     * was actually live: the activity lifecycle listener calls this on every onResume, and
+     * requesting focus unconditionally would pause the user's music every time the app opens.
+     */
+    fun restart() {
+        val (mode, attempt) = synchronized(captureLock) {
+            if (appPaused) return
+            val wanted = session
+            val isClosed = liveCapture == null && currentAttempt == null
+            Pair(wanted?.mode, if (wanted != null && isClosed) beginAttemptLocked(wanted) else null)
         }
-
-        var tapNoiseSuppressor: NoiseSuppressor? = null
-        if (captureMode == CaptureMode.CONVERSATION && NoiseSuppressor.isAvailable()){
-            tapNoiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)
-            if (tapNoiseSuppressor != null) {
-                tapNoiseSuppressor.enabled = true
-                Log.i("AudioEngine", "Noise Suppressor enabled")
-            }
-        }
-
-        val routingListener: AudioRouting.OnRoutingChangedListener? =
-            if (captureMode == CaptureMode.DICTATION) {
-                AudioRouting.OnRoutingChangedListener { routing ->
-                    val stillActive = synchronized(recordingLock) {
-                        activeRecorder === recorder && recordingState == RecordingState.RECORDING
-                    }
-                    if (!stillActive) return@OnRoutingChangedListener
-                    val routed = readActualRoutedDevice(routing as? AudioRecord ?: recorder)
-                        ?: return@OnRoutingChangedListener
-                    emitRouteState(
-                        InputRouteState(
-                            activeDevice = routed,
-                            switching = bluetoothSwitchInFlight,
-                            fallbackReason = null,
-                            targetDevice = if (bluetoothSwitchInFlight) activeDictationTargetDevice else null,
-                        ),
-                    )
-                }.also { recorder.addOnRoutingChangedListener(it, mainHandler) }
-            } else {
-                null
-            }
-
-        recorder.startRecording()
-        val cancelledByStop = synchronized(recordingLock) {
-            if (captureTracker.stopGeneration != startGeneration) {
-                true
-            } else {
-                activeRecorder = recorder
-                echoCanceler = tapEchoCanceler
-                noiseSuppressor = tapNoiseSuppressor
-                recordingState = RecordingState.RECORDING
-                captureSilenced = false
-                onPublishedLocked?.invoke(startGeneration)
-                false
-            }
-        }
-        if (cancelledByStop) {
-            routingListener?.let {
-                try {
-                    recorder.removeOnRoutingChangedListener(it)
-                } catch (_: Exception) {}
-            }
+        if (attempt != null) {
             try {
-                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    recorder.stop()
-                }
-            } catch (_: Exception) {}
-            try {
-                recorder.release()
-            } catch (_: Exception) {}
-            tapEchoCanceler?.release()
-            tapNoiseSuppressor?.release()
-            releaseAudioSession()
+                if (openCapture(attempt) && mode == CaptureMode.CONVERSATION) platform.player.play()
+            } catch (e: Exception) {
+                failCapture(attempt, e)
+            }
+            return
+        }
+        if (!isPlaying || mode == CaptureMode.DICTATION) return
+        route.claimForVoice()
+        if (!requestAudioFocus(CaptureMode.CONVERSATION)) {
+            handleAudioFocusBlocked(CaptureMode.CONVERSATION)
+            return
+        }
+        platform.player.play()
+    }
+
+    /** Opens the session's microphone. Returns false when something replaced [attempt]. */
+    private fun openCapture(attempt: CaptureAttempt): Boolean {
+        val opened = when (attempt.session.mode) {
+            CaptureMode.CONVERSATION -> openConversation(attempt)
+            CaptureMode.DICTATION -> openDictation(attempt)
+        }
+        // A stop that raced this open already released the audio session; give back what we took since.
+        if (!opened) releaseAudioSession()
+        return opened
+    }
+
+    private fun openConversation(attempt: CaptureAttempt): Boolean {
+        if (!route.claimForVoice { isCurrent(attempt) }) return false
+        if (!requestAudioFocus(CaptureMode.CONVERSATION)) {
+            handleAudioFocusBlocked(CaptureMode.CONVERSATION)
             return false
         }
-        setCaptureSilenced(recorder.activeRecordingConfiguration?.isClientSilenced ?: false)
-        startMicSampleTap(recorder, tapEchoCanceler, tapNoiseSuppressor, routingListener)
+        val config = RecorderConfig(MediaRecorder.AudioSource.VOICE_COMMUNICATION, voiceProcessing = true)
+        return open(attempt, config, selectedInput = null) && finish(attempt)
+    }
+
+    private fun openDictation(attempt: CaptureAttempt): Boolean {
+        if (!attempt.session.hasRequestedFocus) {
+            attempt.session.hasRequestedFocus = true
+            if (!requestAudioFocus(CaptureMode.DICTATION)) handleAudioFocusBlocked(CaptureMode.DICTATION)
+        }
+        val inputId = attempt.inputDeviceId
+        if (inputId == null) {
+            // System default opens without listing devices first.
+            return open(attempt, recognition(), selectedInput = null) && settle(attempt) != null
+        }
+        val catalog = platform.readInputDevices()
+        val input = catalog.findDevice(inputId)
+        if (input != null && input.kind != AudioInputDeviceKind.BLUETOOTH) {
+            return open(attempt, recognition(catalog.findInputSystemId(inputId)), input) &&
+                settle(attempt, input) != null
+        }
+        // Start on the phone mic so no opening speech is lost while a headset connects, or while a
+        // disconnected one stays away.
+        attempt.connecting = input != null
+        attempt.target = input
+        if (!openPhoneMic(attempt, catalog)) return false
+        if (input == null) return settle(attempt) != null
+        reportConnecting(attempt)
+        launchSwitch(attempt) { switchToBluetooth(attempt, inputId) }
         return true
     }
 
-    private fun setCaptureSilenced(silenced: Boolean) {
-        val changed = synchronized(recordingLock) {
-            if (recordingState != RecordingState.RECORDING || captureSilenced == silenced) {
-                false
-            } else {
-                captureSilenced = silenced
-                true
+    fun switchDictationInput(inputDeviceId: String?, onComplete: (InputRouteState) -> Unit) {
+        val target = inputDeviceId?.let { platform.readInputDevices().findDevice(it) }
+        val isBluetooth = AudioInputDeviceCatalog.isBluetoothDeviceId(inputDeviceId)
+        val attempt = synchronized(captureLock) {
+            session?.takeIf { it.mode == CaptureMode.DICTATION }?.let { dictation ->
+                dictation.inputDeviceId = inputDeviceId
+                beginAttemptLocked(dictation)?.also {
+                    it.connecting = isBluetooth
+                    it.target = target
+                }
             }
         }
-        if (!changed) return
+        if (attempt == null) {
+            onComplete(currentRouteState())
+            return
+        }
+        if (isBluetooth) reportConnecting(attempt)
+        launchSwitch(attempt, onComplete) {
+            if (inputDeviceId != null && isBluetooth) {
+                switchToBluetooth(attempt, inputDeviceId)
+            } else {
+                switchToLocalInput(attempt)
+            }
+        }
+    }
+
+    private fun reportConnecting(attempt: CaptureAttempt) {
+        val active = liveCapture?.let(::readRoutedDevice) ?: lastReportedRoute?.activeDevice
+        if (!isCurrent(attempt)) return
+        emitRouteState(InputRouteState(active, switching = true, targetDevice = attempt.target), force = true)
+    }
+
+    /** [switch] returns null when something replaced [attempt], and throws when no microphone opens. */
+    private fun launchSwitch(
+        attempt: CaptureAttempt,
+        onComplete: (InputRouteState) -> Unit = {},
+        switch: () -> InputRouteState?,
+    ) {
+        executorServiceSwitch.execute {
+            val state = try {
+                switch() ?: currentRouteState()
+            } catch (e: Exception) {
+                failCapture(attempt, e)
+                InputRouteState(activeDevice = null, switching = false)
+            }
+            onComplete(state)
+        }
+    }
+
+    private fun switchToLocalInput(attempt: CaptureAttempt): InputRouteState? {
+        val catalog = platform.readInputDevices()
+        val inputId = attempt.inputDeviceId
+        val input = inputId?.let { catalog.findDevice(it) }
+        if (inputId != null && input == null) {
+            return fallBackToPhoneMic(attempt, "disconnected", target = null)
+        }
+        val preferredId = input?.let { catalog.findInputSystemId(it.id) }
+        val live = synchronized(captureLock) {
+            if (!canGoLiveLocked(attempt)) return null
+            liveCapture?.takeUnless { it.draining }
+        }
+        val wanted = input ?: catalog.defaultDevice()
+        if (live != null && live.route == null && wanted != null && readRoutedDevice(live)?.id == wanted.id) {
+            // Already recording from this input: update the preference without dropping frames.
+            live.recorder.preferInput(preferredId)
+            live.selectedInput = input
+            return settle(attempt, input)
+        }
+        val opened = try {
+            drainForSwitch(attempt) && open(attempt, recognition(preferredId), input)
+        } catch (e: Exception) {
+            Log.w("AudioEngine", "Could not open ${input?.id ?: "the default input"}", e)
+            return fallBackToPhoneMic(attempt, "connect_failed", input)
+        }
+        return if (opened) settle(attempt, input) else null
+    }
+
+    private fun switchToBluetooth(attempt: CaptureAttempt, inputId: String): InputRouteState? {
+        val catalog = platform.readInputDevices()
+        val input = catalog.findDevice(inputId) ?: attempt.target
+        val headset = catalog.findCommunicationDevice(inputId)
+            ?: return fallBackToPhoneMic(attempt, "connect_failed", input)
+        val current = liveCapture?.route
+        if (current != null && current.deviceId == headset.systemId && route.isConnected(current)) {
+            return settle(attempt, input)
+        }
+
+        // Speech keeps recording from the phone while the headset connects.
+        if (!recordFromPhoneMic(attempt, catalog)) return null
+        val claim = connectHeadset(attempt, headset)
+            ?: return settle(attempt, input, fallbackReason = "connect_failed")
+        val opened = try {
+            val headsetInputId = platform.readInputDevices().findInputSystemId(inputId)
+            val config = RecorderConfig(MediaRecorder.AudioSource.VOICE_COMMUNICATION, headsetInputId)
+            drainForSwitch(attempt) && open(attempt, config, input, claim)
+        } catch (e: Exception) {
+            Log.w("AudioEngine", "Could not open the headset microphone", e)
+            route.release(claim)
+            return fallBackToPhoneMic(attempt, "connect_failed", input)
+        }
+        if (!opened) {
+            route.release(claim)
+            return null
+        }
+        if (!route.isConnected(claim)) return fallBackToPhoneMic(attempt, "disconnected", input)
+        return settle(attempt, input)
+    }
+
+    /** Returns the connected route, or null after releasing it on failure or cancellation. */
+    private fun connectHeadset(attempt: CaptureAttempt, headset: RawAudioDevice): CommunicationRoute.Claim? {
+        val timeoutMs = if (headset.isBluetoothLe) BT_BLE_CONNECT_TIMEOUT_MS else BT_SCO_CONNECT_TIMEOUT_MS
+        val changes = platform.observeCommunicationDevice { if (it == headset.systemId) attempt.wake() }
+        var connected = false
+        var claim: CommunicationRoute.Claim? = null
+        try {
+            claim = route.claimForDevice(headset.systemId) { isCurrent(attempt) } ?: return null
+            if (!route.isConnected(claim)) attempt.awaitWake(timeoutMs)
+            connected = isCurrent(attempt) && route.isConnected(claim)
+        } finally {
+            changes.close()
+            if (!connected) route.release(claim)
+        }
+        return claim.takeIf { connected }
+    }
+
+    /** Falls back when the chosen input disappears while recording. An attempt handles its own. */
+    private fun fallBackIfInputLost() {
+        val selected = liveCapture?.selectedInput ?: return
+        if (platform.readInputDevices().findDevice(selected.id) != null) return
+        val attempt = synchronized(captureLock) {
+            val live = liveCapture
+            val dictation = session
+            if (currentAttempt != null || dictation?.mode != CaptureMode.DICTATION) return
+            if (live == null || live.draining || live.selectedInput != selected) return
+            beginAttemptLocked(dictation)
+        } ?: return
+        launchSwitch(attempt) { fallBackToPhoneMic(attempt, "disconnected", selected) }
+    }
+
+    private fun fallBackToPhoneMic(
+        attempt: CaptureAttempt,
+        reason: String,
+        target: AudioInputDevice?,
+    ): InputRouteState? {
+        if (!recordFromPhoneMic(attempt, platform.readInputDevices())) return null
+        return settle(attempt, target, reason)
+    }
+
+    /** Keeps a working local recording going on the phone mic, or replaces any other one with it. */
+    private fun recordFromPhoneMic(attempt: CaptureAttempt, catalog: AudioInputDeviceCatalog): Boolean {
+        val live = synchronized(captureLock) {
+            if (!canGoLiveLocked(attempt)) return false
+            liveCapture?.takeUnless { it.draining }
+        }
+        val selected = live?.selectedInput
+        val inputWorks = selected == null || catalog.findDevice(selected.id) != null
+        if (live != null && live.route == null && inputWorks) {
+            live.recorder.preferInput(catalog.findInputSystemId(AudioInputDeviceCatalog.BUILTIN_ID))
+            live.selectedInput = catalog.builtInDevice()
+            return true
+        }
+        return drainForSwitch(attempt) && openPhoneMic(attempt, catalog)
+    }
+
+    private fun openPhoneMic(attempt: CaptureAttempt, catalog: AudioInputDeviceCatalog): Boolean {
+        val phone = catalog.builtInDevice()
+        if (phone != null) {
+            try {
+                return open(attempt, recognition(catalog.findInputSystemId(phone.id)), phone)
+            } catch (e: Exception) {
+                Log.w("AudioEngine", "Could not open the phone mic; trying the default input", e)
+            }
+        }
+        return open(attempt, recognition(), selectedInput = null)
+    }
+
+    private fun recognition(preferredInputId: Int? = null) =
+        RecorderConfig(MediaRecorder.AudioSource.VOICE_RECOGNITION, preferredInputId)
+
+    /**
+     * Opens a recorder and makes it live. This is the only way a recorder goes live. Returns false
+     * when pause, stop or another attempt got there first.
+     */
+    private fun open(
+        attempt: CaptureAttempt,
+        config: RecorderConfig,
+        selectedInput: AudioInputDevice?,
+        claim: CommunicationRoute.Claim? = null,
+    ): Boolean {
+        if (!isCurrent(attempt)) return false
+        val recorder = platform.createRecorder(config)
+        val capture = LiveCapture(attempt.session, recorder, selectedInput, claim)
+        var isLive = false
+        try {
+            if (isCurrent(attempt)) {
+                val isDictation = attempt.session.mode == CaptureMode.DICTATION
+                recorder.start(if (isDictation) ({ reportRoutedDevice(capture) }) else null)
+                isLive = synchronized(captureLock) {
+                    canGoLiveLocked(attempt).also { if (it) liveCapture = capture }
+                }
+            }
+        } finally {
+            if (!isLive) recorder.release()
+        }
+        if (!isLive) return false
+        setCaptureSilenced(capture, recorder.isSilenced)
+        startMicSampleTap(capture)
+        return true
+    }
+
+    /** Ends an attempt whose work is done. Returns false when something replaced it. */
+    private fun finish(attempt: CaptureAttempt): Boolean = synchronized(captureLock) {
+        canGoLiveLocked(attempt).also { if (it) currentAttempt = null }
+    }
+
+    /** Finishes [attempt] and reports the microphone in use. Null when something replaced it. */
+    private fun settle(
+        attempt: CaptureAttempt,
+        target: AudioInputDevice? = null,
+        fallbackReason: String? = null,
+    ): InputRouteState? {
+        val capture = synchronized(captureLock) {
+            if (!finish(attempt)) return null
+            liveCapture ?: return null
+        }
+        val active = readRoutedDevice(capture) ?: if (capture.route != null) {
+            // Android has not confirmed the headset yet; the routing listener will.
+            lastReportedRoute?.activeDevice
+        } else {
+            capture.selectedInput ?: platform.readInputDevices().defaultDevice()
+        }
+        val state = InputRouteState(active, switching = false, fallbackReason, target)
+        emitRouteState(state, force = true)
+        // Device removals were left to the attempt until now, so catch one that just happened.
+        fallBackIfInputLost()
+        return state
+    }
+
+    /** Ends the session because [attempt] could not open any microphone. */
+    private fun endFailedSession(attempt: CaptureAttempt): Boolean {
+        val capture = synchronized(captureLock) {
+            if (!canGoLiveLocked(attempt)) return false
+            endSessionLocked()
+            detachCaptureLocked()
+        }
+        capture?.let(::discard)
+        return true
+    }
+
+    private fun failCapture(attempt: CaptureAttempt, cause: Exception) {
+        Log.e("AudioEngine", "Could not open a microphone", cause)
+        if (endFailedSession(attempt)) reportCaptureBlocked()
+    }
+
+    private fun reportCaptureBlocked() = platform.runOnMain {
+        releaseAudioSession()
+        onAudioInterruptionCallback?.invoke("blocked")
+    }
+
+    private fun discard(capture: LiveCapture) {
+        capture.recorder.stop()
+        finishCapture(capture)
+    }
+
+    private fun finishCapture(capture: LiveCapture) {
+        route.release(capture.route)
+        synchronized(eventOrderLock) {
+            onInputVolumeCallback?.invoke(0.0F)
+            for (completion in capture.drainCompletions) {
+                completion()
+            }
+        }
+    }
+
+    /** Lets the microphone thread flush buffered audio before the recorder closes. */
+    private fun beginDrainLocked(onComplete: () -> Unit): LiveCapture? = liveCapture?.also {
+        it.draining = true
+        it.drainCompletions.add(onComplete)
+    }
+
+    /**
+     * Flushes and closes the live recorder so a new one can open, without ending the session.
+     * Returns false when something replaced [attempt].
+     */
+    private fun drainForSwitch(attempt: CaptureAttempt): Boolean {
+        val drained = CountDownLatch(1)
+        val capture = synchronized(captureLock) {
+            if (!canGoLiveLocked(attempt)) return false
+            beginDrainLocked { drained.countDown() }
+        } ?: return true
+        capture.recorder.stop()
+        if (!drained.await(SWITCH_DRAIN_WAIT_MS, TimeUnit.MILLISECONDS)) {
+            val isStuck = synchronized(captureLock) {
+                (liveCapture === capture).also { if (it) liveCapture = null }
+            }
+            if (isStuck) finishCapture(capture)
+        }
+        return isCurrent(attempt)
+    }
+
+    private fun setCaptureSilenced(capture: LiveCapture, silenced: Boolean) {
+        synchronized(captureLock) {
+            if (liveCapture !== capture || capture.draining) return
+            if (capture.session.silenced == silenced) return
+            capture.session.silenced = silenced
+        }
         if (silenced) onInputVolumeCallback?.invoke(0.0F)
         onAudioInterruptionCallback?.invoke(if (silenced) "capture_paused" else "capture_resumed")
     }
 
-    private fun emitMicData(recorder: AudioRecord, data: ByteArray, includeVolume: Boolean) {
+    private fun emitMicData(capture: LiveCapture, data: ByteArray, includeVolume: Boolean) {
         synchronized(eventOrderLock) {
-            if (activeRecorder !== recorder) return
+            if (liveCapture !== capture) return
             micEvents += 1
             micBytes += data.size.toLong()
             flushBridgeStats("mic")
@@ -679,659 +792,68 @@ class AudioEngine (context: Context) {
         }
     }
 
-    private fun retireRecorder(expectedRecorder: AudioRecord? = null): RetiredRecording? {
-        synchronized(recordingLock) {
-            if (expectedRecorder != null) {
-                if (activeRecorder !== expectedRecorder) return null
-            } else if (recordingState == RecordingState.IDLE) {
-                return null
-            }
-            val retired = RetiredRecording(
-                recorder = activeRecorder,
-                completions = drainCompletions.toList(),
-            )
-            activeRecorder = null
-            echoCanceler = null
-            noiseSuppressor = null
-            recordingState = RecordingState.IDLE
-            captureSilenced = false
-            drainCompletions.clear()
-            return retired
-        }
-    }
-
-    private fun finishRetiredRecording(completions: List<() -> Unit>) {
-        synchronized(eventOrderLock) {
-            onInputVolumeCallback?.invoke(0.0F)
-            for (completion in completions) {
-                completion()
-            }
-        }
-    }
-
-    private fun startMicSampleTap(
-        recorder: AudioRecord,
-        tapEchoCanceler: AcousticEchoCanceler?,
-        tapNoiseSuppressor: NoiseSuppressor?,
-        routingListener: AudioRouting.OnRoutingChangedListener? = null,
-    ) {
+    private fun startMicSampleTap(capture: LiveCapture) {
         executorServiceMicrophone.execute {
-            val buffer = ByteArray(1024)
             var failed = false
-            var reportedInitialRoute = false
             try {
-                while (true) {
-                    val state = synchronized(recordingLock) {
-                        if (activeRecorder !== recorder) null else recordingState
-                    }
-                    if (state != RecordingState.RECORDING) break
-
-                    val read = recorder.read(buffer, 0, buffer.size)
-                    if (activeRecorder !== recorder) break
-                    if (read < 0) {
-                        val stillRecording = synchronized(recordingLock) {
-                            activeRecorder === recorder && recordingState == RecordingState.RECORDING
-                        }
-                        if (!stillRecording) break
-                        throw IllegalStateException("AudioRecord read failed: $read")
-                    }
-                    if (read > 0 && !reportedInitialRoute && captureMode == CaptureMode.DICTATION) {
-                        reportedInitialRoute = true
-                        readActualRoutedDevice(recorder)?.let { routed ->
-                            emitRouteState(
-                                InputRouteState(
-                                    activeDevice = routed,
-                                    switching = bluetoothSwitchInFlight,
-                                    fallbackReason = null,
-                                    targetDevice = if (bluetoothSwitchInFlight) activeDictationTargetDevice else null,
-                                ),
-                            )
-                        }
-                    }
-                    if (read > 0 && !captureSilenced) {
-                        val includeVolume = synchronized(recordingLock) {
-                            activeRecorder === recorder && recordingState == RecordingState.RECORDING
-                        }
-                        emitMicData(recorder, buffer.copyOf(read), includeVolume)
-                    }
-                }
-
-                val shouldDrain = synchronized(recordingLock) {
-                    activeRecorder === recorder && recordingState == RecordingState.DRAINING
-                }
-                if (shouldDrain) {
-                    val deadlineMs = SystemClock.elapsedRealtime() + STOP_DRAIN_TIMEOUT_MS
-                    while (SystemClock.elapsedRealtime() < deadlineMs) {
-                        val keepDraining = synchronized(recordingLock) {
-                            activeRecorder === recorder && recordingState == RecordingState.DRAINING
-                        }
-                        if (!keepDraining) break
-                        val read = recorder.read(buffer, 0, buffer.size, AudioRecord.READ_NON_BLOCKING)
-                        if (read <= 0) break
-                        if (!captureSilenced) {
-                            emitMicData(recorder, buffer.copyOf(read), includeVolume = false)
-                        }
-                    }
-                }
+                readMicSamples(capture)
                 Log.d("AudioEngine", "Mic sample tap stopped.")
             } catch (e: Exception) {
                 failed = true
                 Log.e("AudioEngine", "Error reading mic sample data", e)
-            } finally {
-                routingListener?.let {
-                    try {
-                        recorder.removeOnRoutingChangedListener(it)
-                    } catch (_: Exception) {}
-                }
-                try {
-                    if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                        recorder.stop()
-                    }
-                } catch (_: Exception) {}
-                try {
-                    recorder.release()
-                } catch (_: Exception) {}
-                tapEchoCanceler?.release()
-                tapNoiseSuppressor?.release()
+            }
+            capture.recorder.release()
 
-                val retired = retireRecorder(expectedRecorder = recorder)
-                if (retired != null) {
-                    finishRetiredRecording(retired.completions)
-                    if (failed) {
-                        synchronized(recordingLock) {
-                            captureTracker.markStopped()
-                        }
-                        mainHandler.post {
-                            releaseAudioSession()
-                            onAudioInterruptionCallback?.invoke("blocked")
-                        }
-                    }
-                }
+            val (wasLive, sessionLost) = synchronized(captureLock) {
+                val wasLive = liveCapture === capture
+                val sessionLost = wasLive && failed && session != null
+                if (wasLive) liveCapture = null
+                if (sessionLost) endSessionLocked()
+                Pair(wasLive, sessionLost)
+            }
+            if (wasLive) finishCapture(capture)
+            if (sessionLost) reportCaptureBlocked()
+        }
+    }
+
+    private fun readMicSamples(capture: LiveCapture) {
+        val buffer = ByteArray(1024)
+        val isRecordingLive = {
+            synchronized(captureLock) { liveCapture === capture && !capture.draining }
+        }
+        var reportedInitialRoute = false
+        while (isRecordingLive()) {
+            val read = capture.recorder.read(buffer, blocking = true)
+            if (liveCapture !== capture) return
+            if (read < 0) {
+                check(!isRecordingLive()) { "AudioRecord read failed: $read" }
+                break
+            }
+            if (read == 0) continue
+            if (!reportedInitialRoute) {
+                reportedInitialRoute = true
+                reportRoutedDevice(capture)
+            }
+            if (!capture.session.silenced) {
+                emitMicData(capture, buffer.copyOf(read), includeVolume = isRecordingLive())
+            }
+        }
+
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STOP_DRAIN_TIMEOUT_MS)
+        while (liveCapture === capture && System.nanoTime() < deadlineNanos) {
+            val read = capture.recorder.read(buffer, blocking = false)
+            if (read <= 0) return
+            if (!capture.session.silenced) {
+                emitMicData(capture, buffer.copyOf(read), includeVolume = false)
             }
         }
     }
 
-    /**
-     * Shared transition into DRAINING used by both user Stop and mid-recording input switching.
-     * Caller holds `recordingLock`. Returns `(startedOrWaiting, recorderToStop)`.
-     */
-    private fun beginDrainLocked(onComplete: () -> Unit): Pair<Boolean, AudioRecord?> =
-        when (recordingState) {
-            RecordingState.IDLE -> Pair(false, null)
-            RecordingState.DRAINING -> {
-                drainCompletions.add(onComplete)
-                Pair(true, null)
-            }
-            RecordingState.RECORDING -> {
-                recordingState = RecordingState.DRAINING
-                drainCompletions.add(onComplete)
-                Pair(true, activeRecorder)
-            }
-        }
+    // endregion
 
-    private fun stopAudioRecordQuietly(recorder: AudioRecord?, context: String) {
-        try {
-            if (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                recorder.stop()
-            }
-        } catch (e: Exception) {
-            Log.w("AudioEngine", "Error stopping AudioRecord during $context", e)
-        }
-    }
-
-    fun stopRecordingAsync(onComplete: () -> Unit): Boolean {
-        val (draining, recorderToStop) = synchronized(recordingLock) {
-            isRecordingBeforePause = false
-            activeDictationDeviceId = null
-            activeDictationTargetDevice = null
-            bluetoothSwitchInFlight = false
-            captureTracker.markStopped()
-            beginDrainLocked(onComplete)
-        }
-        routeWaiter.cancelActive()
-        if (!draining) return false
-        stopAudioRecordQuietly(recorderToStop, "drain")
-        return true
-    }
-
-    private fun stopRecordingImmediate(clearDictationDevice: Boolean = true) {
-        synchronized(recordingLock) {
-            if (clearDictationDevice) {
-                activeDictationDeviceId = null
-                activeDictationTargetDevice = null
-            }
-            bluetoothSwitchInFlight = false
-            captureTracker.markStopped()
-        }
-        routeWaiter.cancelActive()
-        val retired = retireRecorder() ?: return
-        stopAudioRecordQuietly(retired.recorder, "immediate stop")
-        finishRetiredRecording(retired.completions)
-    }
-
-    private fun isSwitchCurrent(expectedSwitchGen: Long, expectedStopGen: Long): Boolean =
-        synchronized(recordingLock) {
-            captureTracker.isSwitchCurrent(expectedSwitchGen, expectedStopGen)
-        }
-
-    /**
-     * Reuse the shared DRAINING transition to flush the active recorder before opening a new one,
-     * without releasing audio focus or advancing `stopGeneration`. Guarantees the old recorder is
-     * retired (even on timeout) before returning `true`.
-     */
-    private fun drainCurrentRecorderForSwitch(
-        expectedSwitchGen: Long,
-        expectedStopGen: Long,
-    ): Boolean {
-        val latch = CountDownLatch(1)
-        val (waiting, recorderToStop) = synchronized(recordingLock) {
-            if (!captureTracker.isSwitchCurrent(expectedSwitchGen, expectedStopGen)) {
-                return false
-            }
-            beginDrainLocked { latch.countDown() }
-        }
-        if (!waiting) return isSwitchCurrent(expectedSwitchGen, expectedStopGen)
-        stopAudioRecordQuietly(recorderToStop, "switch drain")
-        val drained = latch.await(SWITCH_DRAIN_WAIT_MS, TimeUnit.MILLISECONDS)
-        if (!drained) {
-            // Do not replace `activeRecorder` while the previous recorder is still registered.
-            val retired = retireRecorder()
-            if (retired != null) {
-                stopAudioRecordQuietly(retired.recorder, "switch drain timeout")
-                finishRetiredRecording(retired.completions)
-            }
-        }
-        return isSwitchCurrent(expectedSwitchGen, expectedStopGen)
-    }
-
-    private fun currentRouteState(
-        switching: Boolean = false,
-        fallbackReason: String? = null,
-        targetDevice: AudioInputDevice? = null,
-    ): InputRouteState = InputRouteState(getActiveInputDevice(), switching, fallbackReason, targetDevice)
-
-    private fun signalFatalDictationFailure(expectedSwitchGen: Long, expectedStopGen: Long) {
-        val shouldSignal = synchronized(recordingLock) {
-            val consumed = captureTracker.consumeFatalFailure(expectedSwitchGen, expectedStopGen)
-            if (consumed) bluetoothSwitchInFlight = false
-            consumed
-        }
-        if (!shouldSignal) return
-        mainHandler.post {
-            releaseAudioSession()
-            onAudioInterruptionCallback?.invoke("blocked")
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private fun tryStartDictationRecorder(
-        audioSource: Int,
-        preferredDevice: AudioDeviceInfo?,
-        requestFocus: Boolean,
-        expectedStopGeneration: Long?,
-    ): Boolean = try {
-        startRecording(
-            requestFocus = requestFocus,
-            expectedStopGeneration = expectedStopGeneration,
-            audioSource = audioSource,
-            preferredDevice = preferredDevice,
-        )
-    } catch (e: Exception) {
-        Log.e("AudioEngine", "Failed to start dictation AudioRecord (source=$audioSource)", e)
-        false
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private fun fallbackToPhoneMic(
-        expectedSwitchGen: Long,
-        expectedStopGen: Long,
-        fallbackReason: String,
-        targetDevice: AudioInputDevice? = null,
-    ): InputRouteState {
-        if (!drainCurrentRecorderForSwitch(expectedSwitchGen, expectedStopGen)) {
-            releaseCommunicationRoute()
-            return currentRouteState()
-        }
-        releaseCommunicationRoute()
-        val started = tryStartDictationRecorder(
-            audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            preferredDevice = findBuiltInMicInfo(),
-            requestFocus = false,
-            expectedStopGeneration = expectedStopGen,
-        ) || tryStartDictationRecorder(
-            audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            preferredDevice = null,
-            requestFocus = false,
-            expectedStopGeneration = expectedStopGen,
-        )
-        if (!started) {
-            signalFatalDictationFailure(expectedSwitchGen, expectedStopGen)
-            return InputRouteState(activeDevice = null, switching = false, fallbackReason = null)
-        }
-        synchronized(recordingLock) {
-            if (captureTracker.switchGeneration == expectedSwitchGen) {
-                activeDictationTargetDevice = null
-            }
-        }
-        val active = readActualRoutedDevice(activeRecorder)
-            ?: AudioInputDeviceCatalog.fromAudioManager(audioManager).builtInDevice()
-        return InputRouteState(active, switching = false, fallbackReason = fallbackReason, targetDevice = targetDevice)
-            .also { emitRouteState(it, force = true) }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private fun startDictationForDevice(
-        inputDeviceId: String?,
-        requestFocus: Boolean,
-        expectedStopGeneration: Long?,
-    ): Boolean {
-        val catalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
-        val requested = inputDeviceId?.let { catalog.findDevice(it) }
-        activeDictationTargetDevice = requested
-
-        if (inputDeviceId == null || (requested != null && requested.kind != AudioInputDeviceKind.BLUETOOTH)) {
-            // System default (`null`) keeps the fast MODE_NORMAL + VOICE_RECOGNITION path untouched.
-            val preferred = requested?.let { findInputAudioDeviceInfo(catalog.findInputSystemId(it.id)) }
-            val started = startRecording(
-                requestFocus = requestFocus,
-                expectedStopGeneration = expectedStopGeneration,
-                audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                preferredDevice = preferred,
-                onPublishedLocked = { startGen -> captureTracker.tryPublishDictationStart(startGen) },
-            )
-            if (!started) return false
-            val active = readActualRoutedDevice(activeRecorder) ?: requested ?: catalog.defaultDevice()
-            emitRouteState(InputRouteState(active, switching = false))
-            return true
-        }
-
-        // Start on the phone mic immediately so zero opening speech is lost while a connected
-        // Bluetooth headset negotiates (or while a disconnected saved device stays away).
-        val willConnectBt = requested != null && requested.kind == AudioInputDeviceKind.BLUETOOTH
-        var btTicket: DictationCaptureTracker.SwitchTicket? = null
-        val started = startRecording(
-            requestFocus = requestFocus,
-            expectedStopGeneration = expectedStopGeneration,
-            audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            preferredDevice = findBuiltInMicInfo(),
-            onPublishedLocked = { startGen ->
-                val ticket = captureTracker.tryPublishDictationStart(startGen)
-                if (willConnectBt && ticket != null) {
-                    bluetoothSwitchInFlight = true
-                    btTicket = ticket
-                }
-            },
-        )
-        if (!started) return false
-
-        val phoneActive = readActualRoutedDevice(activeRecorder) ?: catalog.builtInDevice()
-        val ticket = btTicket
-        if (willConnectBt && ticket != null) {
-            if (isSwitchCurrent(ticket.switchGen, ticket.stopGen)) {
-                emitRouteState(
-                    InputRouteState(phoneActive, switching = true, targetDevice = requested),
-                    force = true,
-                )
-                executorServiceSwitch.execute {
-                    executeSwitchToBluetooth(requested!!.id, requested, ticket.switchGen, ticket.stopGen)
-                }
-            }
-        } else {
-            emitRouteState(InputRouteState(phoneActive, switching = false), force = true)
-        }
-        return true
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private fun executeSwitchToBluetooth(
-        targetId: String,
-        targetHint: AudioInputDevice?,
-        expectedSwitchGen: Long,
-        expectedStopGen: Long,
-    ): InputRouteState {
-        try {
-            if (!isSwitchCurrent(expectedSwitchGen, expectedStopGen)) return currentRouteState()
-            val catalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
-            val resolvedTarget = catalog.findDevice(targetId) ?: targetHint
-            val targetComm = findCommunicationAudioDeviceInfo(catalog.findCommunicationSystemId(targetId))
-            val isOnBt = synchronized(routeLock) { routeOwner == CommunicationRouteOwner.DICTATION_BLUETOOTH }
-            val hasLiveRecorder = synchronized(recordingLock) {
-                recordingState == RecordingState.RECORDING && activeRecorder != null
-            }
-            if (targetComm == null) {
-                if (captureTracker.needsPhoneRecorderBeforeBluetoothNegotiation(isOnBt, hasLiveRecorder)) {
-                    return fallbackToPhoneMic(expectedSwitchGen, expectedStopGen, "connect_failed", resolvedTarget)
-                }
-                synchronized(recordingLock) {
-                    if (captureTracker.switchGeneration == expectedSwitchGen) {
-                        activeDictationTargetDevice = null
-                    }
-                }
-                return currentRouteState(fallbackReason = "connect_failed", targetDevice = resolvedTarget)
-                    .also { emitRouteState(it, force = true) }
-            }
-
-            val alreadyOnTarget = synchronized(routeLock) {
-                routeOwner == CommunicationRouteOwner.DICTATION_BLUETOOTH &&
-                    targetCommunicationDeviceId == targetComm.id
-            }
-            if (alreadyOnTarget && hasLiveRecorder) {
-                val active = readActualRoutedDevice(activeRecorder) ?: resolvedTarget
-                return InputRouteState(active, switching = false, targetDevice = resolvedTarget)
-                    .also { emitRouteState(it, force = true) }
-            }
-
-            if (captureTracker.needsPhoneRecorderBeforeBluetoothNegotiation(isOnBt, hasLiveRecorder)) {
-                // Ensure a live phone-mic recorder is running before BT negotiation — both when
-                // moving off another BT headset and when an earlier superseded switch already
-                // retired the previous AudioRecord during drain.
-                if (!drainCurrentRecorderForSwitch(expectedSwitchGen, expectedStopGen)) {
-                    releaseCommunicationRoute()
-                    return currentRouteState()
-                }
-                releaseCommunicationRoute()
-                val resumedPhone = tryStartDictationRecorder(
-                    audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    preferredDevice = findBuiltInMicInfo(),
-                    requestFocus = false,
-                    expectedStopGeneration = expectedStopGen,
-                ) || tryStartDictationRecorder(
-                    audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    preferredDevice = null,
-                    requestFocus = false,
-                    expectedStopGeneration = expectedStopGen,
-                )
-                if (!resumedPhone) {
-                    signalFatalDictationFailure(expectedSwitchGen, expectedStopGen)
-                    return InputRouteState(activeDevice = null, switching = false)
-                }
-            } else {
-                // Pin the running phone recorder to the built-in mic so speech keeps recording
-                // from the phone while Bluetooth connects.
-                findBuiltInMicInfo()?.let { builtIn ->
-                    activeRecorder?.setPreferredDevice(builtIn)
-                }
-            }
-
-            val connected = claimBluetoothCommunicationRoute(targetComm)
-            if (!isSwitchCurrent(expectedSwitchGen, expectedStopGen)) {
-                releaseCommunicationRoute()
-                return currentRouteState()
-            }
-            if (!connected) {
-                // Phone recorder stayed live throughout — zero lost speech.
-                synchronized(recordingLock) {
-                    if (captureTracker.switchGeneration == expectedSwitchGen) {
-                        activeDictationTargetDevice = null
-                    }
-                }
-                val actualPhone = readActualRoutedDevice(activeRecorder) ?: catalog.builtInDevice()
-                return InputRouteState(
-                    actualPhone,
-                    switching = false,
-                    fallbackReason = "connect_failed",
-                    targetDevice = resolvedTarget,
-                ).also { emitRouteState(it, force = true) }
-            }
-
-            if (!drainCurrentRecorderForSwitch(expectedSwitchGen, expectedStopGen)) {
-                releaseCommunicationRoute()
-                return currentRouteState()
-            }
-
-            val freshCatalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
-            val targetStillConnected =
-                findCommunicationAudioDeviceInfo(freshCatalog.findCommunicationSystemId(targetId)) != null &&
-                    audioManager.communicationDevice?.id == targetComm.id
-            if (!targetStillConnected) {
-                return fallbackToPhoneMic(expectedSwitchGen, expectedStopGen, "disconnected", resolvedTarget)
-            }
-
-            val matchingBtInput = findInputAudioDeviceInfo(freshCatalog.findInputSystemId(targetId))
-            val startedBt = tryStartDictationRecorder(
-                audioSource = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                preferredDevice = matchingBtInput,
-                requestFocus = false,
-                expectedStopGeneration = expectedStopGen,
-            )
-            if (!startedBt) {
-                if (!isSwitchCurrent(expectedSwitchGen, expectedStopGen)) {
-                    releaseCommunicationRoute()
-                    return currentRouteState()
-                }
-                return fallbackToPhoneMic(expectedSwitchGen, expectedStopGen, "connect_failed", resolvedTarget)
-            }
-
-            // Hand removal detection back to handleAudioDevicesChanged before the final check so a
-            // disconnect right around settlement is caught by either the callback or this check.
-            synchronized(recordingLock) {
-                if (captureTracker.switchGeneration == expectedSwitchGen) bluetoothSwitchInFlight = false
-            }
-            if (!isSwitchCurrent(expectedSwitchGen, expectedStopGen)) {
-                return currentRouteState()
-            }
-            val postStartCatalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
-            val stillConnectedAfterStart =
-                findCommunicationAudioDeviceInfo(postStartCatalog.findCommunicationSystemId(targetId)) != null &&
-                    audioManager.communicationDevice?.id == targetComm.id
-            if (!stillConnectedAfterStart) {
-                return fallbackToPhoneMic(expectedSwitchGen, expectedStopGen, "disconnected", resolvedTarget)
-            }
-            if (!isSwitchCurrent(expectedSwitchGen, expectedStopGen)) {
-                return currentRouteState()
-            }
-
-            // Report the actual routed device; if AudioFlinger has not populated routedDevice yet,
-            // keep the previous verified device until OnRoutingChangedListener / first read confirms it.
-            val actualRouted = readActualRoutedDevice(activeRecorder) ?: lastReportedRoute?.activeDevice
-            return InputRouteState(actualRouted, switching = false, targetDevice = resolvedTarget)
-                .also { emitRouteState(it, force = true) }
-        } finally {
-            synchronized(recordingLock) {
-                if (captureTracker.switchGeneration == expectedSwitchGen) bluetoothSwitchInFlight = false
-            }
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    fun switchDictationInput(inputDeviceId: String?, onComplete: (InputRouteState) -> Unit) {
-        val catalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
-        val requested = inputDeviceId?.let { catalog.findDevice(it) }
-        val ticket = synchronized(recordingLock) {
-            activeDictationDeviceId = inputDeviceId
-            activeDictationTargetDevice = requested
-            captureTracker.beginSwitch(isDictationMode = captureMode == CaptureMode.DICTATION)
-        }
-        routeWaiter.cancelActive()
-
-        if (!ticket.active) {
-            bluetoothSwitchInFlight = false
-            onComplete(currentRouteState())
-            return
-        }
-
-        val isBluetoothTarget = (requested?.kind == AudioInputDeviceKind.BLUETOOTH) ||
-            AudioInputDeviceCatalog.isBluetoothDeviceId(inputDeviceId)
-
-        if (isBluetoothTarget) {
-            synchronized(recordingLock) {
-                if (captureTracker.switchGeneration == ticket.switchGen) bluetoothSwitchInFlight = true
-            }
-            val currentActual = readActualRoutedDevice(activeRecorder) ?: lastReportedRoute?.activeDevice
-            emitRouteState(
-                InputRouteState(currentActual, switching = true, targetDevice = requested),
-                force = true,
-            )
-            executorServiceSwitch.execute {
-                onComplete(executeSwitchToBluetooth(inputDeviceId!!, requested, ticket.switchGen, ticket.stopGen))
-            }
-            return
-        }
-
-        bluetoothSwitchInFlight = false
-        executorServiceSwitch.execute {
-            if (!isSwitchCurrent(ticket.switchGen, ticket.stopGen)) {
-                onComplete(currentRouteState())
-                return@execute
-            }
-            val freshCatalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
-            val targetDevice = inputDeviceId?.let { freshCatalog.findDevice(it) }
-            if (inputDeviceId != null && targetDevice == null) {
-                onComplete(fallbackToPhoneMic(ticket.switchGen, ticket.stopGen, "disconnected"))
-                return@execute
-            }
-            val onCommunicationRoute = synchronized(routeLock) { routeOwner != CommunicationRouteOwner.NONE }
-            val liveRecorder = synchronized(recordingLock) {
-                if (recordingState == RecordingState.RECORDING) activeRecorder else null
-            }
-            val desiredDevice = targetDevice ?: freshCatalog.defaultDevice()
-            val currentActual = readActualRoutedDevice(liveRecorder)
-            if (!onCommunicationRoute && liveRecorder != null && desiredDevice != null && currentActual?.id == desiredDevice.id) {
-                // Already recording on the desired non-BT input in MODE_NORMAL; update the preferred
-                // device hint in place without dropping frames via a stop/drain/restart cycle.
-                val preferred = targetDevice?.let { findInputAudioDeviceInfo(freshCatalog.findInputSystemId(it.id)) }
-                if (!liveRecorder.setPreferredDevice(preferred)) {
-                    Log.w("AudioEngine", "setPreferredDevice returned false for deviceId=${preferred?.id}")
-                }
-                onComplete(
-                    InputRouteState(currentActual, switching = false, targetDevice = targetDevice)
-                        .also { emitRouteState(it, force = true) },
-                )
-                return@execute
-            }
-            if (!drainCurrentRecorderForSwitch(ticket.switchGen, ticket.stopGen)) {
-                onComplete(currentRouteState())
-                return@execute
-            }
-            releaseCommunicationRoute()
-            val preferred = targetDevice?.let { findInputAudioDeviceInfo(freshCatalog.findInputSystemId(it.id)) }
-            val started = tryStartDictationRecorder(
-                audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                preferredDevice = preferred,
-                requestFocus = false,
-                expectedStopGeneration = ticket.stopGen,
-            )
-            if (!started) {
-                if (!isSwitchCurrent(ticket.switchGen, ticket.stopGen)) {
-                    onComplete(currentRouteState())
-                    return@execute
-                }
-                onComplete(fallbackToPhoneMic(ticket.switchGen, ticket.stopGen, "connect_failed", targetDevice))
-                return@execute
-            }
-            val actual = readActualRoutedDevice(activeRecorder) ?: targetDevice ?: freshCatalog.defaultDevice()
-            onComplete(
-                InputRouteState(actual, switching = false, targetDevice = targetDevice)
-                    .also { emitRouteState(it, force = true) },
-            )
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    fun startDictation(inputDeviceId: String? = null): Boolean {
-        val state = synchronized(recordingLock) {
-            isRecordingBeforePause = false
-            recordingState
-        }
-        if (state == RecordingState.RECORDING) return true
-        if (state == RecordingState.DRAINING) {
-            stopRecordingImmediate()
-        }
-        captureMode = CaptureMode.DICTATION
-        activeDictationDeviceId = inputDeviceId
-        return startDictationForDevice(
-            inputDeviceId = inputDeviceId,
-            requestFocus = true,
-            expectedStopGeneration = null,
-        )
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    fun toggleRecording(value: Boolean): Boolean {
-        val state = synchronized(recordingLock) {
-            isRecordingBeforePause = false
-            recordingState
-        }
-        if (value) {
-            if (state == RecordingState.RECORDING) return true
-            if (state == RecordingState.DRAINING) {
-                stopRecordingImmediate()
-            }
-            activeDictationDeviceId = null
-            activeDictationTargetDevice = null
-            synchronized(recordingLock) { captureTracker.markConversationStarted() }
-            captureMode = CaptureMode.CONVERSATION
-            return startRecording()
-        } else {
-            stopRecordingImmediate()
-            return false
-        }
-    }
-
-    @SuppressLint("NewApi")
     fun playPCMData(data: ByteArray) {
         acquireAudioSessionIfNeeded()
-        audioTrack.play()
+        platform.player.play()
         audioSampleQueue.add(data)
         playbackEvents += 1
         playbackQueuedBytes += data.size.toLong()
@@ -1371,116 +893,54 @@ class AudioEngine (context: Context) {
     }
 
     private fun playSample(data: ByteArray) {
-        val written = audioTrack.write(data, 0, data.size)
+        val written = platform.player.write(data)
         playbackWrites += 1
         playbackWriteBytes += written.coerceAtLeast(0).toLong()
         Log.d(
             "AudioEngine",
-            "playSample wrote=$written requested=${data.size} playState=${audioTrack.playState} " +
+            "playSample wrote=$written requested=${data.size} " +
                 "queueSize=${audioSampleQueue.size}"
         )
         flushBridgeStats("write")
     }
 
     fun bypassVoiceProcessing(bypass: Boolean) {
-        synchronized(recordingLock) {
-            echoCanceler?.enabled = !bypass
-            noiseSuppressor?.enabled = !bypass
+        synchronized(captureLock) {
+            liveCapture?.recorder?.bypassVoiceProcessing(bypass)
         }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    fun pauseRecordingAndPlayer() {
-        synchronized(recordingLock) {
-            isRecordingBeforePause = captureTracker.shouldResumeOnActivityPause(
-                isRecordingState = recordingState == RecordingState.RECORDING,
-                isDictationMode = captureMode == CaptureMode.DICTATION,
-            )
-        }
-        stopRecordingImmediate(clearDictationDevice = false)
-        if (captureMode == CaptureMode.DICTATION) {
-            releaseCommunicationRoute()
-        }
-        audioTrack.pause()
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    fun resumeRecordingAndPlayer() {
-        val (wasRecordingBeforePause, resumeGeneration) = synchronized(recordingLock) {
-            val shouldResume = isRecordingBeforePause
-            isRecordingBeforePause = false
-            Pair(shouldResume, captureTracker.stopGeneration)
-        }
-        // Only take the session back if something was actually live when we backgrounded. The
-        // activity lifecycle listener calls this on every onResume, so requesting
-        // AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE unconditionally re-paused the user's music every
-        // time the app came to the foreground — the exact symptom this change exists to remove.
-        if (!wasRecordingBeforePause && !isPlaying) {
-            return
-        }
-        if (wasRecordingBeforePause) {
-            // Returning from music controls must not pause music the user explicitly resumed.
-            val resumed = if (captureMode == CaptureMode.DICTATION) {
-                startDictationForDevice(
-                    inputDeviceId = activeDictationDeviceId,
-                    requestFocus = false,
-                    expectedStopGeneration = resumeGeneration,
-                )
-            } else {
-                startRecording(
-                    requestFocus = true,
-                    expectedStopGeneration = resumeGeneration,
-                )
-            }
-            if (!resumed) return
-        } else {
-            activateCommunicationRoute()
-            if (!requestAudioFocus()) {
-                handleAudioFocusBlocked()
-                return
-            }
-        }
-        if (captureMode == CaptureMode.CONVERSATION) audioTrack.play()
     }
 
     fun stopPlayback() {
         audioSampleQueue.clear()
-        audioTrack.pause()
-        audioTrack.flush()
+        platform.player.pause()
+        platform.player.flush()
         isPlaying = false
         onOutputVolumeCallback?.invoke(0.0F)
         Log.d("AudioEngine", "Playback stopped")
     }
 
     fun pausePlayback() {
-        audioTrack.pause()
+        platform.player.pause()
         Log.d("AudioEngine", "Playback paused")
     }
 
-    @SuppressLint("NewApi")
     fun resumePlayback() {
         acquireAudioSessionIfNeeded()
-        audioTrack.play()
+        platform.player.play()
         Log.d("AudioEngine", "Playback resumed")
     }
 
-    @SuppressLint("NewApi")
     fun tearDown() {
-        stopRecordingImmediate()
-        audioTrack.stop()
-        releaseCommunicationRoute()
-        audioFocusRequest?.let { request ->
-            audioManager.abandonAudioFocusRequest(request)
-        }
-        audioFocusRequest = null
-        audioManager.unregisterAudioDeviceCallback(deviceCallback)
-        audioManager.unregisterAudioRecordingCallback(recordingCallback)
-        audioTrack.release()
+        stopImmediately()
+        platform.player.stop()
+        route.releaseVoice()
+        abandonAudioFocus()
+        platform.close()
+        platform.player.release()
         executorServiceSwitch.shutdownNow()
         executorServiceMicrophone.shutdownNow()
         executorServicePlayback.shutdownNow()
     }
-
 
     private fun calculateRMSLevel(buffer: ByteArray): Float {
         val epsilon = 1e-5f // To avoid log(0)
