@@ -46,6 +46,7 @@ import {
   type EndHoldDistance,
 } from "./native-disclosure-hold";
 import {
+  END_PIN_FOLLOWS_VIEWPORT_RESIZE,
   EndPinnedScrollView,
   getInitialEndPinMode,
   type EndPinMode,
@@ -502,6 +503,7 @@ function NativeStreamViewport(
       });
     },
     scrollToBottom,
+    endPinFollowsViewportResize: END_PIN_FOLLOWS_VIEWPORT_RESIZE,
   });
 
   const [rowLayoutSyncRegistry] = useState<RowLayoutSyncRegistry>(() => new Map());

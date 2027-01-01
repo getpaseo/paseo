@@ -25,13 +25,19 @@ export interface FrameScheduler {
   cancelFrame: (id: number) => void;
 }
 
+export interface ContentRegionLayout {
+  region: object;
+  y: number;
+  height: number;
+}
+
 export interface GpuiViewportWindowModel extends ViewportWindowCellRegistry<MeasurableNode> {
   attachViewport: (node: NativeScrollContainerNode) => () => void;
   setActive: (active: boolean) => void;
   onScroll: (offsetY: number, layoutHeight?: number) => void;
   onViewportLayout: (height: number) => void;
   onContentSizeChange: (contentHeight: number) => void;
-  notifyContentRegionLayout: (regionKey: unknown, y: number, height: number) => void;
+  notifyContentRegionLayout: (layout: ContentRegionLayout) => void;
   notifyContentLayout: () => void;
   cellEvents: ViewportWindowCellEvents<MeasurableNode>;
 }
@@ -58,8 +64,7 @@ export function createGpuiViewportWindowModel(
   let scrollY = 0;
   let scheduledFrame: number | null = null;
   const pendingBlurs = new Set<WindowCell<MeasurableNode>>();
-  const objectRegionLayouts = new WeakMap<object, { y: number; height: number }>();
-  const primitiveRegionLayouts = new Map<string | number, { y: number; height: number }>();
+  const regionLayouts = new WeakMap<object, { y: number; height: number }>();
 
   function cancelScheduled(): void {
     if (scheduledFrame === null) return;
@@ -143,47 +148,20 @@ export function createGpuiViewportWindowModel(
     return () => {
       cancelScheduled();
       pendingBlurs.clear();
-      primitiveRegionLayouts.clear();
+      lastContentHeight = null;
       if (scrollNode === node) {
         scrollNode = null;
       }
     };
   }
 
-  function clampScrollY(contentHeight: number): void {
-    if (!active || contentHeight <= 0) return;
-    let currentViewportHeight = viewportHeight > 0 ? viewportHeight : readViewportHeight();
-    if (currentViewportHeight <= 0) return;
-    if (scrollY > Math.max(0, contentHeight - currentViewportHeight)) {
-      // Re-read the live viewport height before lowering scrollY in case onContentSizeChange
-      // arrived ahead of onViewportLayout during a simultaneous shrink.
-      const liveViewportHeight = readViewportHeight();
-      if (liveViewportHeight > 0) {
-        currentViewportHeight = liveViewportHeight;
-      }
-      const maxScrollY = Math.max(0, contentHeight - currentViewportHeight);
-      if (scrollY > maxScrollY) {
-        scrollY = maxScrollY;
-      }
-    }
-  }
-
-  function readLiveContentHeight(fallback: number): number {
-    const inner = scrollNode?.getInnerViewRef?.() ?? null;
-    if (inner?.getBoundingClientRect) {
-      const height = inner.getBoundingClientRect().height;
-      if (height > 0) return height;
-    }
-    return fallback;
-  }
-
   function setActive(nextActive: boolean): void {
     if (active === nextActive) return;
     active = nextActive;
-    cancelScheduled();
-    if (active && lastContentHeight !== null) {
-      clampScrollY(readLiveContentHeight(lastContentHeight));
+    if (!active) {
+      lastContentHeight = null;
     }
+    cancelScheduled();
     runUpdate();
   }
 
@@ -214,34 +192,33 @@ export function createGpuiViewportWindowModel(
   }
 
   function onContentSizeChange(contentHeight: number): void {
+    if (!active) {
+      lastContentHeight = null;
+      return;
+    }
     const nextContentHeight = Math.max(0, contentHeight);
     if (nextContentHeight === lastContentHeight) return;
     lastContentHeight = nextContentHeight;
     // A hidden container reports contentHeight 0; never clamp scrollY to 0 while hidden.
-    clampScrollY(nextContentHeight);
+    if (nextContentHeight > 0) {
+      const currentViewportHeight = readViewportHeight();
+      if (currentViewportHeight > 0) {
+        const maxScrollY = Math.max(0, nextContentHeight - currentViewportHeight);
+        if (scrollY > maxScrollY) {
+          scrollY = maxScrollY;
+        }
+      }
+    }
     scheduleUpdate();
   }
 
-  function notifyContentRegionLayout(regionKey: unknown, y: number, height: number): void {
+  function notifyContentRegionLayout({ region, y, height }: ContentRegionLayout): void {
     const nextHeight = Math.max(0, height);
-    if (typeof regionKey === "object" && regionKey !== null) {
-      const previous = objectRegionLayouts.get(regionKey);
-      if (previous && previous.y === y && previous.height === nextHeight) {
-        return;
-      }
-      objectRegionLayouts.set(regionKey, { y, height: nextHeight });
-      scheduleUpdate();
+    const previous = regionLayouts.get(region);
+    if (previous?.y === y && previous?.height === nextHeight) {
       return;
     }
-    if (typeof regionKey === "number" || typeof regionKey === "string") {
-      const previous = primitiveRegionLayouts.get(regionKey);
-      if (previous && previous.y === y && previous.height === nextHeight) {
-        return;
-      }
-      primitiveRegionLayouts.set(regionKey, { y, height: nextHeight });
-      scheduleUpdate();
-      return;
-    }
+    regionLayouts.set(region, { y, height: nextHeight });
     scheduleUpdate();
   }
 

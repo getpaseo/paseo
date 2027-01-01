@@ -281,8 +281,8 @@ describe("createGpuiViewportWindowModel", () => {
     model.attachViewport(scrollNode);
     model.onViewportLayout(200);
     model.onContentSizeChange(2000);
-    model.notifyContentRegionLayout(leadingRegion, 0, 120);
-    model.notifyContentRegionLayout(rowsRegion, 120, 1880);
+    model.notifyContentRegionLayout({ region: leadingRegion, y: 0, height: 120 });
+    model.notifyContentRegionLayout({ region: rowsRegion, y: 120, height: 1880 });
     cell.recordLayoutHeight(40);
     scheduler.flush();
 
@@ -295,8 +295,8 @@ describe("createGpuiViewportWindowModel", () => {
     for (let step = 0; step < 5; step += 1) {
       model.onViewportLayout(200);
       model.onContentSizeChange(2000);
-      model.notifyContentRegionLayout(leadingRegion, 0, 120);
-      model.notifyContentRegionLayout(rowsRegion, 120, 1880);
+      model.notifyContentRegionLayout({ region: leadingRegion, y: 0, height: 120 });
+      model.notifyContentRegionLayout({ region: rowsRegion, y: 120, height: 1880 });
       cell.recordLayoutHeight(40);
     }
 
@@ -306,26 +306,22 @@ describe("createGpuiViewportWindowModel", () => {
     expect(cellRectCalls).toBe(0);
 
     // Changing a region's vertical height or offset schedules a measurement pass.
-    model.notifyContentRegionLayout(leadingRegion, 0, 160);
+    model.notifyContentRegionLayout({ region: leadingRegion, y: 0, height: 160 });
     expect(scheduler.pendingCount()).toBe(1);
     scheduler.flush();
 
-    model.notifyContentRegionLayout(rowsRegion, 160, 1880);
+    model.notifyContentRegionLayout({ region: rowsRegion, y: 160, height: 1880 });
     expect(scheduler.pendingCount()).toBe(1);
     scheduler.flush();
   });
 
-  it("avoids viewportNode.getBoundingClientRect() in onContentSizeChange when growth keeps scrollY valid", () => {
+  it("reads live viewport height on genuine content-size changes and avoids mis-clamping simultaneous shrinks", () => {
     const scheduler = createManualScheduler();
     const model = createGpuiViewportWindowModel(scheduler);
 
-    let viewportRectCalls = 0;
     let measuredViewportHeight = 600;
     const scrollNode: NativeScrollContainerNode = {
-      getBoundingClientRect() {
-        viewportRectCalls += 1;
-        return { top: 0, height: measuredViewportHeight };
-      },
+      getBoundingClientRect: () => ({ top: 0, height: measuredViewportHeight }),
       getInnerViewRef: () => ({
         getBoundingClientRect: () => ({ top: 0, height: 2000 }),
       }),
@@ -347,15 +343,8 @@ describe("createGpuiViewportWindowModel", () => {
     scheduler.flush();
     expect(targetSnap.mounted).toBe(true);
 
-    viewportRectCalls = 0;
-    // Content growth never needs a synchronous viewport rect read when viewportHeight is known.
-    model.onContentSizeChange(2200);
-    expect(viewportRectCalls).toBe(0);
-    expect(scheduler.pendingCount()).toBe(1);
-    scheduler.flush();
-
     // Simultaneous shrink where onContentSizeChange(1300) arrives before onViewportLayout(100):
-    // re-reading live height (100) avoids mis-clamping scrollY from 1000 down to 700.
+    // reading live viewportHeight (100) avoids mis-clamping scrollY from 1000 down to 700.
     measuredViewportHeight = 100;
     model.onContentSizeChange(1300);
     scheduler.flush();
@@ -364,7 +353,7 @@ describe("createGpuiViewportWindowModel", () => {
     expect(targetSnap.mounted).toBe(true);
   });
 
-  it("clamps stale scrollY when reopening a panel whose content shrank while inactive", () => {
+  it("clears cached contentHeight while inactive so reopening clamps or preserves scrollY cleanly", () => {
     const scheduler = createManualScheduler();
     const model = createGpuiViewportWindowModel(scheduler);
 
@@ -376,45 +365,20 @@ describe("createGpuiViewportWindowModel", () => {
     };
 
     let bottomSnap: CellSnapshot = INITIAL_CELL;
+    let targetSnap: CellSnapshot = INITIAL_CELL;
     const bottomCell = model.createCell({
       parent: null,
       publish: (next) => {
         bottomSnap = next;
       },
     });
-    bottomCell.attach({ getBoundingClientRect: () => ({ top: 460, height: 40 }) });
-
-    model.attachViewport(scrollNode);
-    model.onViewportLayout(200);
-    model.onScroll(800, 200);
-    model.onContentSizeChange(2000);
-    scheduler.flush();
-
-    model.setActive(false);
-    model.onContentSizeChange(500);
-    model.setActive(true);
-    expect(bottomSnap.mounted).toBe(true);
-  });
-
-  it("preserves scrollY on reopen when live inner content grew before onContentSizeChange arrived", () => {
-    const scheduler = createManualScheduler();
-    const model = createGpuiViewportWindowModel(scheduler);
-
-    let innerHeight = 2000;
-    const scrollNode: NativeScrollContainerNode = {
-      getBoundingClientRect: () => ({ top: 0, height: 200 }),
-      getInnerViewRef: () => ({
-        getBoundingClientRect: () => ({ top: 0, height: innerHeight }),
-      }),
-    };
-
-    let targetSnap: CellSnapshot = INITIAL_CELL;
     const targetCell = model.createCell({
       parent: null,
       publish: (next) => {
         targetSnap = next;
       },
     });
+    bottomCell.attach({ getBoundingClientRect: () => ({ top: 460, height: 40 }) });
     targetCell.attach({ getBoundingClientRect: () => ({ top: 820, height: 40 }) });
 
     model.attachViewport(scrollNode);
@@ -424,15 +388,18 @@ describe("createGpuiViewportWindowModel", () => {
     scheduler.flush();
     expect(targetSnap.mounted).toBe(true);
 
+    // Inactive content-size changes do not poison lastContentHeight or schedule work while hidden.
     model.setActive(false);
     model.onContentSizeChange(500);
-    // Content grew back to 2000 before onContentSizeChange(2000) ran.
-    innerHeight = 2000;
+    expect(scheduler.pendingCount()).toBe(0);
+
+    // Reopening preserves scrollY until active content height arrives; active 500 is NOT deduped
+    // against the inactive event and clamps scrollY so the bottom cell mounts.
     model.setActive(true);
     expect(targetSnap.mounted).toBe(true);
-    model.onContentSizeChange(2000);
+    model.onContentSizeChange(500);
     scheduler.flush();
-    expect(targetSnap.mounted).toBe(true);
+    expect(bottomSnap.mounted).toBe(true);
   });
 
   it("skips onCellLayout passes for unmounted placeholders with unchanged height", () => {
@@ -469,6 +436,53 @@ describe("createGpuiViewportWindowModel", () => {
     // Returning to the original height triggers again.
     farCell.recordLayoutHeight(40);
     expect(scheduler.pendingCount()).toBe(1);
+  });
+
+  it("records a mounted cell's height even when it matches the previous placeholder height", () => {
+    const scheduler = createManualScheduler();
+    const model = createGpuiViewportWindowModel(scheduler);
+
+    let cellTop = 1500;
+    const scrollNode: NativeScrollContainerNode = {
+      getBoundingClientRect: () => ({ top: 0, height: 200 }),
+      getInnerViewRef: () => ({
+        getBoundingClientRect: () => ({ top: 0, height: 2000 }),
+      }),
+    };
+
+    let snap: CellSnapshot = INITIAL_CELL;
+    const cell = model.createCell({
+      parent: null,
+      publish: (next) => {
+        snap = next;
+      },
+    });
+    cell.setEstimate(40);
+    cell.attach({ getBoundingClientRect: () => ({ top: cellTop, height: 40 }) });
+    model.attachViewport(scrollNode);
+    model.onViewportLayout(200);
+    scheduler.flush();
+    expect(snap).toEqual({ mounted: false, measured: null });
+
+    // Offscreen placeholder lays out at estimated height 40 (not mounted, so measured stays null).
+    cell.recordLayoutHeight(40);
+    scheduler.flush();
+    expect(snap).toEqual({ mounted: false, measured: null });
+
+    // Cell scrolls into reach; updateCells measures before mounting, so measured is still null.
+    cellTop = 0;
+    model.onScroll(0, 200);
+    scheduler.flush();
+    expect(snap).toEqual({ mounted: true, measured: null });
+
+    // Mounted children lay out at 40 (matching placeholder height): must record measured height
+    // without scheduling a redundant cell-layout pass.
+    cell.recordLayoutHeight(40);
+    expect(scheduler.pendingCount()).toBe(0);
+
+    // Hiding the panel unmounts without a re-measure pass: snapshot must retain measured height 40.
+    model.setActive(false);
+    expect(snap).toEqual({ mounted: false, measured: { height: 40, estimate: 40 } });
   });
 
   it("re-measures nested cells accurately when a sibling height changes without caching event.y", () => {

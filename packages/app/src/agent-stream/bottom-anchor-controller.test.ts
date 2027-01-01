@@ -104,6 +104,7 @@ function createDriverHarness(input?: {
   isNearBottom?: boolean;
   measurementState?: MeasurementState;
   authoritativeReady?: boolean;
+  endPinFollowsViewportResize?: boolean;
 }) {
   const scheduler = createFrameScheduler();
   const measurementState =
@@ -147,6 +148,7 @@ function createDriverHarness(input?: {
     onModeChange: (mode) => {
       modeChanges.push(mode);
     },
+    endPinFollowsViewportResize: input?.endPinFollowsViewportResize,
     scheduleFrame: (params) => scheduler.schedule(params),
     cancelFrame: (handle) => scheduler.cancel(handle),
   });
@@ -811,9 +813,10 @@ describe("bottom anchor controller driver", () => {
     expect(harness.driver.getSnapshot().mode).toBe("detached");
   });
 
-  it("skips restick cycles on width-only change when contentHeight did not grow and already near bottom", () => {
+  it("skips viewport-resize resticks without dirtying sticky revision when native end-pin follows viewport resizes", () => {
     const harness = createDriverHarness({
       isNearBottom: true,
+      endPinFollowsViewportResize: true,
       measurementState: createMeasurementState({
         viewportWidth: 800,
         viewportHeight: 480,
@@ -824,38 +827,45 @@ describe("bottom anchor controller driver", () => {
       }),
     });
 
+    // Steady-height and re-wrapping drags while native pin keeps offset near bottom skip JS resticks.
     harness.driver.handleViewportMetricsChange({
       previousViewportWidth: 800,
-      viewportWidth: 799,
+      viewportWidth: 790,
       previousViewportHeight: 480,
       viewportHeight: 480,
     });
+    harness.context.measurementState.contentHeight = 1360;
+    harness.context.measurementState.offsetY = 880;
     harness.driver.handleViewportMetricsChange({
-      previousViewportWidth: 799,
-      viewportWidth: 798,
+      previousViewportWidth: 790,
+      viewportWidth: 680,
       previousViewportHeight: 480,
       viewportHeight: 480,
     });
+    harness.driver.handleContentSizeChange();
     harness.scheduler.flushAll();
 
     expect(harness.scrollAttempts).toHaveLength(0);
+    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
 
-    // Sticky measurement revision was still marked changed, so a small reflow scroll never detaches.
+    // Because stickyMeasurementRevision was not left unverified, a later slow scroll away detaches.
     harness.context.nearBottom = false;
     harness.driver.handleScrollNearBottomChange({
       nextIsNearBottom: false,
-      scrollDelta: 4,
+      scrollDelta: -4,
     });
-    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
+    expect(harness.driver.getSnapshot().mode).toBe("detached");
+    expect(harness.scrollAttempts).toHaveLength(0);
   });
 
-  it("resticks during width-only drag when narrowing causes contentHeight to grow", () => {
+  it("still resticks when native end-pin follows viewport resizes if offset drifted away from bottom", () => {
     const harness = createDriverHarness({
-      isNearBottom: true,
+      isNearBottom: false,
+      endPinFollowsViewportResize: true,
       measurementState: createMeasurementState({
         viewportWidth: 800,
         viewportHeight: 480,
-        contentHeight: 1200,
+        contentHeight: 1320,
         offsetY: 720,
         viewportMeasuredForKey: "scroll-view",
         contentMeasuredForKey: "scroll-view",
@@ -863,16 +873,12 @@ describe("bottom anchor controller driver", () => {
     });
     harness.setScrollToBottomBehavior(() => {
       harness.context.nearBottom = true;
-      harness.context.measurementState.offsetY =
-        harness.context.measurementState.contentHeight -
-        harness.context.measurementState.viewportHeight;
+      harness.context.measurementState.offsetY = 840;
     });
 
-    harness.context.measurementState.contentHeight = 1320;
-    harness.context.nearBottom = false;
     harness.driver.handleViewportMetricsChange({
       previousViewportWidth: 800,
-      viewportWidth: 700,
+      viewportWidth: 680,
       previousViewportHeight: 480,
       viewportHeight: 480,
     });
@@ -881,134 +887,71 @@ describe("bottom anchor controller driver", () => {
     expect(harness.scrollAttempts).toHaveLength(1);
     expect(harness.context.measurementState.offsetY).toBe(840);
     expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
-
-    // Even if contentHeight grows slightly while still within the near-bottom threshold, restick runs.
-    harness.context.measurementState.contentHeight = 1330;
-    harness.context.nearBottom = true;
-    harness.driver.handleViewportMetricsChange({
-      previousViewportWidth: 700,
-      viewportWidth: 680,
-      previousViewportHeight: 480,
-      viewportHeight: 480,
-    });
-    harness.scheduler.flushAll();
-
-    expect(harness.scrollAttempts).toHaveLength(2);
-    expect(harness.context.measurementState.offsetY).toBe(850);
-    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
   });
 
-  it("resticks on width-only change when not near bottom", () => {
-    const harness = createDriverHarness({
-      isNearBottom: false,
-      measurementState: createMeasurementState({
-        viewportWidth: 800,
-        viewportHeight: 480,
-        contentHeight: 1200,
-        offsetY: 600,
-        viewportMeasuredForKey: "scroll-view",
-        contentMeasuredForKey: "scroll-view",
-      }),
-    });
-
-    harness.driver.handleViewportMetricsChange({
-      previousViewportWidth: 800,
-      viewportWidth: 780,
-      previousViewportHeight: 480,
-      viewportHeight: 480,
-    });
-    harness.scheduler.flushAll();
-
-    expect(harness.scrollAttempts).toHaveLength(1);
-    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
-  });
-
-  it("resticks when content grows after width-only layout arrives first, preventing false detach", () => {
+  it("still evaluates pending anchor requests during viewport resize when native end-pin follows viewport resizes", () => {
     const harness = createDriverHarness({
       isNearBottom: true,
-      transportBehavior: {
-        verificationDelayFrames: 2,
-        verificationRetryMode: "recheck",
-      },
-      measurementState: createMeasurementState({
-        viewportWidth: 800,
-        viewportHeight: 480,
-        contentHeight: 1200,
-        offsetY: 720,
-        viewportMeasuredForKey: "scroll-view",
-        contentMeasuredForKey: "scroll-view",
-      }),
-    });
-    harness.setScrollToBottomBehavior(() => {
-      harness.context.nearBottom = true;
-      harness.context.measurementState.offsetY =
-        harness.context.measurementState.contentHeight -
-        harness.context.measurementState.viewportHeight;
-    });
-
-    // Layout arrives first with unchanged contentHeight -> skips immediate restick.
-    harness.driver.handleViewportMetricsChange({
-      previousViewportWidth: 800,
-      viewportWidth: 700,
-      previousViewportHeight: 480,
-      viewportHeight: 480,
-    });
-    expect(harness.scrollAttempts).toHaveLength(0);
-
-    // Content size arrives second after text re-wraps taller -> schedules verification & restick.
-    harness.context.measurementState.contentHeight = 1350;
-    harness.driver.handleContentSizeChange();
-
-    // Even a large late reflow scroll before the RAF fires must not detach.
-    harness.context.nearBottom = false;
-    harness.driver.handleScrollNearBottomChange({
-      nextIsNearBottom: false,
-      scrollDelta: 48,
-    });
-    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
-
-    // Flush only the first attempt so verification is still pending (revision not yet verified).
-    harness.scheduler.flushFrame();
-    expect(harness.scrollAttempts).toHaveLength(1);
-    expect(harness.context.measurementState.offsetY).toBe(870);
-    expect(harness.driver.getSnapshot().pendingVerification).not.toBeNull();
-
-    // Repeated unchanged contentHeight while verification is pending must not restart checks.
-    harness.driver.handleContentSizeChange();
-    harness.scheduler.flushAll();
-    expect(harness.scrollAttempts).toHaveLength(1);
-    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
-  });
-
-  it("does not arm an unverified resize check on initial 0-to-positive layout", () => {
-    const harness = createDriverHarness({
-      isNearBottom: true,
+      authoritativeReady: false,
+      endPinFollowsViewportResize: true,
       measurementState: createMeasurementState({
         viewportWidth: 0,
         viewportHeight: 0,
         contentHeight: 1200,
-        offsetY: 720,
-        viewportMeasuredForKey: "scroll-view",
+        offsetY: 0,
+        viewportMeasuredForKey: null,
         contentMeasuredForKey: "scroll-view",
       }),
     });
 
+    harness.driver.applyRouteRequest({
+      reason: "initial-entry",
+      agentId: "agent-1",
+      requestKey: "route:agent-1",
+    });
+    harness.context.authoritativeReady = true;
     harness.context.measurementState.viewportWidth = 800;
     harness.context.measurementState.viewportHeight = 480;
+    harness.context.measurementState.viewportMeasuredForKey = "scroll-view";
     harness.driver.handleViewportMetricsChange({
       previousViewportWidth: 0,
       viewportWidth: 800,
       previousViewportHeight: 0,
       viewportHeight: 480,
     });
-    harness.context.measurementState.contentHeight = 1400;
-    harness.driver.handleContentSizeChange();
     harness.scheduler.flushAll();
 
-    expect(harness.scrollAttempts).toHaveLength(0);
+    expect(harness.scrollAttempts).toHaveLength(1);
+    expect(harness.driver.getSnapshot().pendingRequest).toBeNull();
   });
 
-  it("lowers the content-height baseline on shrink so subsequent slight re-wrap still resticks", () => {
+  it("resticks on width-only viewport resize when native end-pin does not follow viewport resizes", () => {
+    const harness = createDriverHarness({
+      isNearBottom: true,
+      endPinFollowsViewportResize: false,
+      measurementState: createMeasurementState({
+        viewportWidth: 800,
+        viewportHeight: 480,
+        contentHeight: 1200,
+        offsetY: 720,
+        viewportMeasuredForKey: "scroll-view",
+        contentMeasuredForKey: "scroll-view",
+      }),
+    });
+
+    harness.driver.handleViewportMetricsChange({
+      previousViewportWidth: 800,
+      viewportWidth: 780,
+      previousViewportHeight: 480,
+      viewportHeight: 480,
+    });
+    harness.scheduler.flushAll();
+
+    expect(harness.scrollAttempts).toHaveLength(1);
+    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
+  });
+
+  it("keeps sticky-bottom when a hidden chat reopens at a different height and emits a small reflow scroll", () => {
     const harness = createDriverHarness({
       isNearBottom: true,
       measurementState: createMeasurementState({
@@ -1020,27 +963,31 @@ describe("bottom anchor controller driver", () => {
         contentMeasuredForKey: "scroll-view",
       }),
     });
-    harness.setScrollToBottomBehavior(() => {
-      harness.context.nearBottom = true;
-      harness.context.measurementState.offsetY =
-        harness.context.measurementState.contentHeight -
-        harness.context.measurementState.viewportHeight;
-    });
 
-    harness.context.measurementState.contentHeight = 1000;
-    harness.driver.handleContentSizeChange();
-
-    harness.context.measurementState.contentHeight = 1020;
+    // Hide (480 -> 0), then reopen at a different height (0 -> 400).
+    harness.context.measurementState.viewportHeight = 0;
     harness.driver.handleViewportMetricsChange({
       previousViewportWidth: 800,
-      viewportWidth: 780,
+      viewportWidth: 800,
       previousViewportHeight: 480,
-      viewportHeight: 480,
+      viewportHeight: 0,
     });
-    harness.scheduler.flushAll();
+    harness.context.measurementState.viewportHeight = 400;
+    harness.driver.handleViewportMetricsChange({
+      previousViewportWidth: 800,
+      viewportWidth: 800,
+      previousViewportHeight: 0,
+      viewportHeight: 400,
+    });
 
-    expect(harness.scrollAttempts).toHaveLength(1);
-    expect(harness.context.measurementState.offsetY).toBe(540);
+    // A small non-user reflow scroll before verification completes must not detach following.
+    harness.context.nearBottom = false;
+    harness.driver.handleScrollNearBottomChange({
+      nextIsNearBottom: false,
+      scrollDelta: 4,
+    });
+
+    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
   });
 });
 
@@ -1098,8 +1045,6 @@ describe("controller helper predicates", () => {
         viewportWidth: 640,
         previousViewportHeight: 400,
         viewportHeight: 360,
-        contentHeightGrew: false,
-        isNearBottom: true,
       }),
     ).toBe(false);
   });

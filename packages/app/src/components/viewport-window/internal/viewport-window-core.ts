@@ -193,15 +193,14 @@ export function createViewportWindowCore<Node, MeasureContext = void>(
         estimate = next;
       },
       recordLayoutHeight(height) {
-        if (
-          height === lastLayoutHeight ||
-          (lastLayoutHeight === null && height === snapshot.measured?.height)
-        ) {
-          lastLayoutHeight = height;
-          return;
-        }
+        const matchesLastLayout = height === lastLayoutHeight;
+        const matchesInitialMeasured =
+          lastLayoutHeight === null && height === snapshot.measured?.height;
         lastLayoutHeight = height;
         attached.recordHeight(height);
+        if (matchesLastLayout || matchesInitialMeasured) {
+          return;
+        }
         host.onCellLayout?.();
       },
       setFocused(nextFocused) {
