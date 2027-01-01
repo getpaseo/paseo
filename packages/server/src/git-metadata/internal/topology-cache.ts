@@ -181,6 +181,61 @@ async function readDotGitLinkSignature(dotGitPath: string): Promise<string | nul
   }
 }
 
+function stripTrailingNewline(stdout: string): string {
+  if (stdout.endsWith("\r\n")) {
+    return stdout.slice(0, -2);
+  }
+  if (stdout.endsWith("\n")) {
+    return stdout.slice(0, -1);
+  }
+  return stdout;
+}
+
+function scanRevParseLines(raw: string): { lineCount: number; hasDoubleDash: boolean } {
+  let lineCount = 0;
+  let hasDoubleDash = false;
+  let pos = 0;
+  while (true) {
+    lineCount += 1;
+    if (
+      !hasDoubleDash &&
+      pos + 1 < raw.length &&
+      raw.charCodeAt(pos) === 45 &&
+      raw.charCodeAt(pos + 1) === 45
+    ) {
+      hasDoubleDash = true;
+    }
+    const nl = raw.indexOf("\n", pos);
+    if (nl === -1) {
+      break;
+    }
+    pos = nl + 1;
+  }
+  return { lineCount, hasDoubleDash };
+}
+
+async function isInterveningDirClean(dir: string): Promise<boolean> {
+  try {
+    await lstat(join(dir, ".git"));
+    // A nested `.git` now exists between `cwd` and `worktreeRoot`!
+    return false;
+  } catch (error) {
+    if (!isMissingEntryError(error)) {
+      return false;
+    }
+  }
+  return !(await looksLikeBareRepository(dir));
+}
+
+async function hasNoDotGitEntry(dir: string): Promise<boolean> {
+  try {
+    await lstat(join(dir, ".git"));
+    return false;
+  } catch (error) {
+    return isMissingEntryError(error);
+  }
+}
+
 /**
  * Ensures no `.git` entry was created in any intervening directory between `cwd` and
  * `worktreeRoot`, and returns the canonical realpath of `cwd` so symlink retargeting
@@ -200,45 +255,25 @@ async function readInterveningDirsStamp(
 
   // If logical cwd is itself a different path (e.g. symlink) and not equal to worktreeRoot,
   // verify no `.git` appeared directly under it either.
-  if (
-    !areEquivalentPaths(normalizedCwd, worktreeRoot) &&
-    !areEquivalentPaths(normalizedCwd, cwdReal)
-  ) {
-    try {
-      await lstat(join(normalizedCwd, ".git"));
-      // A `.git` appeared at the symlinked cwd itself.
-      return null;
-    } catch (error) {
-      if (!isMissingEntryError(error)) {
-        return null;
-      }
-    }
-  }
+  const needsLogicalCwdCheck =
+    !areEquivalentPaths(normalizedCwd, worktreeRoot) && !areEquivalentPaths(normalizedCwd, cwdReal);
 
   if (areEquivalentPaths(cwdReal, rootReal)) {
+    if (needsLogicalCwdCheck && !(await hasNoDotGitEntry(normalizedCwd))) {
+      return null;
+    }
     return `same:${cwdReal}`;
   }
 
+  const interveningDirs: string[] = [];
   let current = cwdReal;
-  let checked = 0;
+  let reachedRoot = false;
   for (let depth = 0; depth < MAX_INTERVENING_DEPTH; depth += 1) {
     if (areEquivalentPaths(current, rootReal)) {
-      return `nested:${cwdReal}:${checked}`;
+      reachedRoot = true;
+      break;
     }
-    try {
-      await lstat(join(current, ".git"));
-      // A nested `.git` now exists between `cwd` and `worktreeRoot`!
-      return null;
-    } catch (error) {
-      if (!isMissingEntryError(error)) {
-        return null;
-      }
-    }
-    if (await looksLikeBareRepository(current)) {
-      // A bare repository now exists between `cwd` and `worktreeRoot`!
-      return null;
-    }
-    checked += 1;
+    interveningDirs.push(current);
     const parent = dirname(current);
     if (parent === current) {
       // `worktreeRoot` is no longer an ancestor of `cwdReal` (directory moved/retargeted).
@@ -246,8 +281,21 @@ async function readInterveningDirsStamp(
     }
     current = parent;
   }
+  if (!reachedRoot) {
+    return null;
+  }
 
-  return null;
+  const probes: Promise<boolean>[] = interveningDirs.map(isInterveningDirClean);
+  if (needsLogicalCwdCheck) {
+    probes.push(hasNoDotGitEntry(normalizedCwd));
+  }
+  const results = await Promise.all(probes);
+  for (let i = 0; i < results.length; i += 1) {
+    if (!results[i]) {
+      return null;
+    }
+  }
+  return `nested:${cwdReal}:${interveningDirs.length}`;
 }
 
 async function parseRevParseDirectoryWithEmbeddedNewline(
@@ -255,12 +303,8 @@ async function parseRevParseDirectoryWithEmbeddedNewline(
   stdout: string,
   resolveRelative: boolean,
 ): Promise<string | null> {
-  const raw = stdout.replace(/\r?\n$/, "");
-  if (!raw) {
-    return null;
-  }
-  const lines = raw.split(/\r?\n/);
-  if (lines.some((line) => line.startsWith("--"))) {
+  const raw = stripTrailingNewline(stdout);
+  if (!raw || scanRevParseLines(raw).hasDoubleDash) {
     return null;
   }
   const candidate = resolveRelative ? resolve(cwd, raw) : raw;
@@ -291,9 +335,9 @@ async function runColdRevParseTopology(
       };
     }
 
-    const rawLines = stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+    const { lineCount, hasDoubleDash } = scanRevParseLines(stripTrailingNewline(stdout));
     // Embedded newline in one of the three paths produces >3 lines with no echoed `--` flag.
-    if (rawLines.length <= 3 || rawLines.some((line) => line.startsWith("--"))) {
+    if (lineCount <= 3 || hasDoubleDash) {
       return null;
     }
 

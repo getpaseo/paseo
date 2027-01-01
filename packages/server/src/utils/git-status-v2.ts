@@ -32,14 +32,22 @@ const BRANCH_HEAD_PREFIX = "# branch.head ";
 const BRANCH_UPSTREAM_PREFIX = "# branch.upstream ";
 const BRANCH_AB_PREFIX = "# branch.ab ";
 
-function classifyPorcelainV2EntryLine(line: string): "dirty" | "conflicted" | "untracked" | null {
-  if (line.startsWith("? ")) {
+function classifyPorcelainV2EntryPrefix(
+  stdout: string,
+  cursor: number,
+  end: number,
+): "dirty" | "conflicted" | "untracked" | null {
+  if (end - cursor < 2 || stdout.charCodeAt(cursor + 1) !== 32) {
+    return null;
+  }
+  const ch = stdout.charCodeAt(cursor);
+  if (ch === 63 /* '?' */) {
     return "untracked";
   }
-  if (line.startsWith("u ")) {
+  if (ch === 117 /* 'u' */) {
     return "conflicted";
   }
-  if (line.startsWith("1 ") || line.startsWith("2 ")) {
+  if (ch === 49 /* '1' */ || ch === 50 /* '2' */) {
     return "dirty";
   }
   return null;
@@ -105,25 +113,39 @@ export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 
   let hasUntracked = false;
   let conflictedCount = 0;
 
-  for (const line of stdout.split(/\r?\n/)) {
-    if (!line) {
-      continue;
+  const len = stdout.length;
+  let cursor = 0;
+  while (cursor <= len) {
+    const nlIndex = stdout.indexOf("\n", cursor);
+    const rawEnd = nlIndex === -1 ? len : nlIndex;
+    const end = rawEnd > cursor && stdout.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
+    if (end > cursor) {
+      if (
+        end - cursor >= 2 &&
+        stdout.charCodeAt(cursor) === 35 /* '#' */ &&
+        stdout.charCodeAt(cursor + 1) === 32 /* ' ' */
+      ) {
+        applyPorcelainV2HeaderLine(header, stdout.slice(cursor, end));
+      } else {
+        const kind = classifyPorcelainV2EntryPrefix(stdout, cursor, end);
+        if (kind === "untracked") {
+          isDirty = true;
+          hasUntracked = true;
+          // Git prints untracked entries last, so every conflict has been counted.
+          break;
+        }
+        if (kind === "conflicted") {
+          isDirty = true;
+          conflictedCount += 1;
+        } else if (kind === "dirty") {
+          isDirty = true;
+        }
+      }
     }
-    if (line.startsWith("# ")) {
-      applyPorcelainV2HeaderLine(header, line);
-      continue;
+    if (nlIndex === -1) {
+      break;
     }
-
-    const kind = classifyPorcelainV2EntryLine(line);
-    if (kind === "untracked") {
-      isDirty = true;
-      hasUntracked = true;
-    } else if (kind === "conflicted") {
-      isDirty = true;
-      conflictedCount += 1;
-    } else if (kind === "dirty") {
-      isDirty = true;
-    }
+    cursor = nlIndex + 1;
   }
 
   if (header.rawOid === null || header.rawHead === null) {
@@ -164,29 +186,42 @@ export function parseGitWorktreePorcelainV2(stdout: string): GitWorktreeDirtySta
   let isDirty = false;
   let hasUntracked = false;
   let conflictedCount = 0;
-  for (const line of stdout.split(/\r?\n/)) {
-    if (!line) {
-      continue;
+
+  const len = stdout.length;
+  let cursor = 0;
+  while (cursor <= len) {
+    const nlIndex = stdout.indexOf("\n", cursor);
+    const rawEnd = nlIndex === -1 ? len : nlIndex;
+    const end = rawEnd > cursor && stdout.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
+    if (end > cursor) {
+      if (
+        end - cursor >= 2 &&
+        stdout.charCodeAt(cursor) === 35 /* '#' */ &&
+        stdout.charCodeAt(cursor + 1) === 32 /* ' ' */
+      ) {
+        applyPorcelainV2HeaderLine(header, stdout.slice(cursor, end));
+      } else {
+        const kind = classifyPorcelainV2EntryPrefix(stdout, cursor, end);
+        if (kind === "untracked") {
+          isDirty = true;
+          hasUntracked = true;
+          // Git prints untracked entries last, so every conflict has been counted.
+          break;
+        }
+        if (kind === "conflicted") {
+          isDirty = true;
+          conflictedCount += 1;
+        } else if (kind === "dirty") {
+          isDirty = true;
+        }
+      }
     }
-    if (line.startsWith("# ")) {
-      applyPorcelainV2HeaderLine(header, line);
-      continue;
-    }
-    const kind = classifyPorcelainV2EntryLine(line);
-    if (kind === "untracked") {
-      isDirty = true;
-      hasUntracked = true;
-      // Git prints untracked entries last, so every conflict has been counted.
+    if (nlIndex === -1) {
       break;
     }
-    if (kind === "conflicted") {
-      isDirty = true;
-      conflictedCount += 1;
-    }
-    if (kind === "dirty") {
-      isDirty = true;
-    }
+    cursor = nlIndex + 1;
   }
+
   return {
     isDirty,
     hasUntracked,
