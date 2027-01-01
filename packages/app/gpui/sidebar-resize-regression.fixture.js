@@ -21,7 +21,7 @@ const MAX_WIDTH = 480;
 const TRACE_DURATION_MS =
   typeof globalThis.__PASEO_TRACE_DURATION_MS__ === "number"
     ? globalThis.__PASEO_TRACE_DURATION_MS__
-    : 2000;
+    : 4000;
 const ROW_INDICES = Array.from({ length: 40 }, (_, index) => index);
 
 const clampSidebarWidth = (requestedWidth) => {

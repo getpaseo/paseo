@@ -10,7 +10,8 @@ const token = process.env.PASEO_GPUI_TEST_TOKEN;
 const enabled = Boolean(endpoint) && process.env.PASEO_GPUI_TEST_SCENE === "sidebar-resize";
 
 const INITIAL_WIDTH = 240;
-const DRAG_SWEEP_WIDTHS = [360, 200, 420, 220, 380, 300];
+const DRAG_SWEEP_WIDTHS = [360, 200, 420, 220, 380];
+const INTERMEDIATE_WIDTH = 300;
 const TARGET_WIDTH = 340;
 const SETTLED_WIDTH_TOLERANCE_PX = 2;
 
@@ -79,6 +80,23 @@ async function frameOf(testID: string): Promise<[number, number, number, number]
   return node.frame;
 }
 
+async function expectLiveSidebarWidth(expectedWidth: number): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const sidebar = await frameOf("sidebar-content");
+        const divider = await frameOf("dock-divider-right");
+        const dividerRightEdge = divider[0] + divider[2];
+        return (
+          Math.abs(sidebar[2] - expectedWidth) <= SETTLED_WIDTH_TOLERANCE_PX &&
+          Math.abs(dividerRightEdge - (sidebar[0] + sidebar[2])) <= SETTLED_WIDTH_TOLERANCE_PX
+        );
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(true);
+}
+
 function expectPercentiles(percentiles: Percentiles, label: string): void {
   expect(Number.isFinite(percentiles.p50), `${label}.p50 finite`).toBe(true);
   expect(Number.isFinite(percentiles.p95), `${label}.p95 finite`).toBe(true);
@@ -120,29 +138,27 @@ test.skipIf(!enabled)(
       });
     }
 
+    // End the burst at a distinct intermediate width and prove the UI-thread spacer actually moves
+    // the sidebar and divider while the button is still held (before React commits on release).
+    const intermediateX = pressX + (INTERMEDIATE_WIDTH - INITIAL_WIDTH);
+    await driver.request("mouseMove", { x: intermediateX, y: pressY, button: "left" });
+    await expectLiveSidebarWidth(INTERMEDIATE_WIDTH);
+    expect(await readText("dragging-state")).toBe("dragging");
+    expect(await readText("settled-width")).toBe(String(INITIAL_WIDTH));
+
     const releaseX = pressX + (TARGET_WIDTH - INITIAL_WIDTH);
     await driver.request("mouseMove", { x: releaseX, y: pressY, button: "left" });
     await driver.request("mouseUp", { x: releaseX, y: pressY, button: "left" });
+
+    // Confirm the capture window stayed active through the entire drag burst.
+    expect((await readTraceState()).status).toBe("running");
 
     await expect.poll(() => readText("dragging-state"), { timeout: 5_000 }).toBe("idle");
     await expect
       .poll(async () => Number(await readText("settled-width")), { timeout: 5_000 })
       .toSatisfy((value: number) => Math.abs(value - TARGET_WIDTH) <= SETTLED_WIDTH_TOLERANCE_PX);
 
-    await expect
-      .poll(
-        async () => {
-          const sidebar = await frameOf("sidebar-content");
-          const divider = await frameOf("dock-divider-right");
-          const dividerRightEdge = divider[0] + divider[2];
-          return (
-            Math.abs(sidebar[2] - TARGET_WIDTH) <= SETTLED_WIDTH_TOLERANCE_PX &&
-            Math.abs(dividerRightEdge - (sidebar[0] + sidebar[2])) <= SETTLED_WIDTH_TOLERANCE_PX
-          );
-        },
-        { timeout: 5_000 },
-      )
-      .toBe(true);
+    await expectLiveSidebarWidth(TARGET_WIDTH);
 
     const finishedTrace = await vi.waitFor(
       async () => {
@@ -175,8 +191,11 @@ test.skipIf(!enabled)(
     expect(trace.onFrames.length).toBeGreaterThan(0);
     expectPercentiles(summary.onFrameMs, "summary.onFrameMs");
 
-    expect(summary.pointerEventCount).toBeGreaterThan(0);
-    expect(trace.pointerEvents.length).toBeGreaterThan(0);
+    // Require the capture to record the sweep moves (plus intermediate and terminal events)
+    // so a partial trace that expired before the drag cannot pass.
+    const minPointerEvents = DRAG_SWEEP_WIDTHS.length + 2;
+    expect(summary.pointerEventCount).toBeGreaterThanOrEqual(minPointerEvents);
+    expect(trace.pointerEvents.length).toBeGreaterThanOrEqual(minPointerEvents);
     expectPercentiles(summary.pointerEventMs, "summary.pointerEventMs");
 
     expect(trace.frames.length).toBeGreaterThan(0);
