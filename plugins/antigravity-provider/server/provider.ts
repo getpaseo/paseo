@@ -9,7 +9,11 @@ import {
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import { mapToolCall, mapToolCallTimeline } from "./tool-calls.js";
-import { createAntigravitySubagentObserver } from "./subagents.js";
+import { createAntigravitySubagentObserver, resolveAntigravityAppDataDir } from "./subagents.js";
+import {
+  findInternalAntigravitySessionIds,
+  SWARM_WORKTREE_PATH_RE,
+} from "./subagent-transcript.js";
 
 const legacySession = z.object({
   version: z.literal(1),
@@ -55,8 +59,32 @@ const fullAccessMode = {
   permissionTier: "dangerous",
 } as const;
 
+function extractPersistenceSessionId(persistence: { data?: unknown } | undefined): string | null {
+  const data = persistence?.data;
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
+  const record = data as Record<string, unknown>;
+  const id = record.sessionId ?? record.conversationId;
+  return typeof id === "string" && id.trim().length > 0 ? id.trim() : null;
+}
+
 const antigravity: AcpTransformer = {
   createSessionObserver: createAntigravitySubagentObserver,
+  async sessions(sessions, { launch }) {
+    if (sessions.length === 0) return [...sessions];
+    const appDataDir = launch ? resolveAntigravityAppDataDir(launch) : null;
+    const candidates = sessions.flatMap((session) => {
+      const sessionId = extractPersistenceSessionId(session.persistence);
+      return sessionId ? [{ sessionId, cwd: session.cwd }] : [];
+    });
+    const internalIds = appDataDir
+      ? await findInternalAntigravitySessionIds(appDataDir, candidates)
+      : new Set<string>();
+    return sessions.filter((session) => {
+      if (SWARM_WORKTREE_PATH_RE.test(session.cwd)) return false;
+      const sessionId = extractPersistenceSessionId(session.persistence);
+      return !sessionId || !internalIds.has(sessionId);
+    });
+  },
   command(command) {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },

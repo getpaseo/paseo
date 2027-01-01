@@ -20,6 +20,7 @@ import type {
   ProviderPersistence,
   ProviderPrompt,
   ProviderRegistration,
+  ProviderSessionSummary,
   ProviderTimelineItem,
   ProviderToolCallDetail,
   ProviderUsage,
@@ -311,6 +312,7 @@ export type AcpSessionObserverEvent =
       restoration: "parent";
     })
   | Extract<ProviderEvent, { type: "timeline.item" }>
+  | Extract<ProviderEvent, { type: "session.updated" }>
   | Extract<ProviderEvent, { type: "session.turn" }>
   | Extract<ProviderEvent, { type: "session.closed" }>;
 
@@ -379,6 +381,11 @@ export interface AcpSessionObserver {
 export interface AcpTransformer {
   /** Observes a session's lifecycle and publishes provider subsessions or companion timeline updates. */
   createSessionObserver?(context: AcpSessionObserverContext): AcpSessionObserver | null | undefined;
+  /** Filters or rewrites sessions returned by ACP `session/list` before publishing them to Paseo. */
+  sessions?(
+    sessions: readonly ProviderSessionSummary[],
+    context: { launch?: ProviderLaunch },
+  ): Promise<ProviderSessionSummary[]> | ProviderSessionSummary[];
   /** Decode an older saved session and supply extension metadata for session/new or session/load. */
   sessionOpen?(context: {
     persistence?: ProviderPersistence;

@@ -6149,6 +6149,355 @@ describe("subagents", () => {
       text: 'Action: list\n\nYou have 1 active subagent(s):\n[{"role":"Quick Checker"}]',
     });
   });
+
+  it("tracks swarm worker add, wait, board wake, status, and kill lifecycle", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    const workerCwd = path.join(directory, "worker-wt");
+    await writeTranscript(appDataDir, "agy-root", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          {
+            name: "swarm",
+            args: { action: '"add"', name: '"bad"', brief: '"invalid @mention"' },
+          },
+          {
+            name: "swarm",
+            args: {
+              action: '"add"',
+              name: '"docs-writer"',
+              brief: '"Write README.md"',
+              workspace: '"share"',
+            },
+          },
+        ],
+      },
+      {
+        step_index: 1,
+        type: "GENERIC",
+        status: "ERROR",
+        content:
+          "Created At: 2026-12-11T04:29:46Z\nCompleted At: 2026-12-11T04:29:49Z\nEncountered error in step execution: invalid argument\n",
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "DONE",
+        content: `Created At: 2026-12-11T04:29:52Z\nCompleted At: 2026-12-11T04:29:54Z\n${JSON.stringify(
+          {
+            status: "added",
+            name: "docs-writer",
+            model: "gemini-4-neon-high",
+            model_display_name: "Gemini Neon (High)",
+            conversation_id: "swarm-worker-1",
+            workspace: workerCwd,
+          },
+        )}\n`,
+      },
+    ]);
+    await writeTranscript(appDataDir, "swarm-worker-1", [
+      {
+        step_index: 0,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T04:29:54Z sender=system content=[swarm] new board message #1\n</SYSTEM_MESSAGE>",
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Working on README.md",
+        tool_calls: [{ name: "swarm_wait", args: { since: "1" } }],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "DONE",
+        content:
+          "Created At: 2026-12-11T04:30:04Z\nCompleted At: 2026-12-11T04:30:05Z\nWaiting for a message.\n",
+      },
+    ]);
+
+    const liveHarness = observeSubagents({ appDataDir, history: "replay" });
+    try {
+      liveHarness.observer.onToolCall?.({
+        id: "call-bad",
+        name: "swarm",
+        title: "Swarm",
+        kind: "other",
+        status: "failed",
+        input: { action: "add", name: "docs-writer", brief: "Write README.md" },
+        output: { error: "failed" },
+        locations: [],
+      });
+      liveHarness.observer.onToolCall?.({
+        id: "call-ok",
+        name: "swarm",
+        title: "Swarm",
+        kind: "other",
+        status: "completed",
+        input: { action: "add", name: "docs-writer", brief: "Write README.md" },
+        output: null,
+        locations: [],
+      });
+      await liveHarness.observer.onReady?.();
+
+      const opened = liveHarness.events.find(sessionOpenedFor("swarm-worker-1"));
+      expect(opened).toMatchObject({
+        type: "session.opened",
+        sessionId: "swarm-worker-1",
+        parentSessionId: "observer-root",
+        toolCallId: "call-ok",
+        title: "docs-writer",
+        description: "Write README.md",
+        cwd: workerCwd,
+      });
+      expect(
+        liveHarness.events.some(
+          (e) =>
+            e.type === "timeline.item" &&
+            e.sessionId === "observer-root" &&
+            e.item.type === "tool_call" &&
+            e.item.id === "call-ok" &&
+            e.item.detail.type === "sub_agent" &&
+            e.item.detail.childSessionId === "swarm-worker-1",
+        ),
+      ).toBe(true);
+      expect(
+        liveHarness.events.some(
+          (e) =>
+            e.type === "session.turn" &&
+            e.sessionId === "swarm-worker-1" &&
+            e.state === "completed",
+        ),
+      ).toBe(true);
+
+      // Wake worker via board message, then kill it via swarm(action: "kill").
+      await writeTranscriptLines(appDataDir, "swarm-worker-1", [
+        {
+          step_index: 3,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T04:30:14Z sender=system content=[swarm] new board message #8\n</SYSTEM_MESSAGE>",
+        },
+        {
+          step_index: 4,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "Got #8",
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "agy-root", [
+        {
+          step_index: 3,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "swarm", args: { action: '"kill"', name: '"docs-writer"' } }],
+        },
+        {
+          step_index: 4,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-11T04:30:20Z\nCompleted At: 2026-12-11T04:30:21Z\n{"status":"killed","name":"docs-writer"}\n',
+        },
+      ]);
+      liveHarness.observer.onToolCall?.({
+        id: "call-kill",
+        name: "swarm",
+        title: "Swarm",
+        kind: "other",
+        status: "completed",
+        input: { action: "kill", name: "docs-writer" },
+        output: null,
+        locations: [],
+      });
+
+      const findWorkerClosed = () =>
+        liveHarness.events.find(
+          (e) => e.type === "session.closed" && e.sessionId === "swarm-worker-1",
+        );
+      await expect.poll(findWorkerClosed).toBeDefined();
+      expect(
+        liveHarness.events.filter(
+          (e) =>
+            e.type === "session.turn" && e.sessionId === "swarm-worker-1" && e.state === "started",
+        ),
+      ).toHaveLength(2);
+      expect(
+        liveHarness.events.some(
+          (e) =>
+            e.type === "timeline.item" &&
+            e.sessionId === "swarm-worker-1" &&
+            e.item.type === "assistant_message" &&
+            e.item.text === "Got #8",
+        ),
+      ).toBe(true);
+    } finally {
+      await liveHarness.observer.onClose?.();
+    }
+  });
+
+  it("settles waiting workers and closes killed workers on swarm status", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "swarm", args: { action: '"add"', name: '"alpha"', brief: '"Task A"' } },
+          { name: "swarm", args: { action: '"add"', name: '"beta"', brief: '"Task B"' } },
+        ],
+      },
+      {
+        step_index: 1,
+        type: "GENERIC",
+        status: "DONE",
+        content:
+          'Created At: 2026-12-11T04:29:52Z\n{"status":"added","name":"alpha","conversation_id":"swarm-a"}\n',
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        status: "DONE",
+        content:
+          'Created At: 2026-12-11T04:29:52Z\n{"status":"added","name":"beta","conversation_id":"swarm-b"}\n',
+      },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "swarm", args: { action: '"status"' } }],
+      },
+      {
+        step_index: 4,
+        type: "GENERIC",
+        status: "DONE",
+        content: `Created At: 2026-12-11T04:30:00Z\nCompleted At: 2026-12-11T04:30:01Z\n${JSON.stringify(
+          {
+            members: [
+              { name: "coordinator", role: "coordinator", state: "working", killed: false },
+              { name: "alpha", role: "worker", state: "waiting", killed: false },
+              { name: "beta", role: "worker", state: "killed", killed: true },
+            ],
+          },
+        )}\n`,
+      },
+    ]);
+    await writeTranscript(appDataDir, "swarm-a", [
+      { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Alpha done" },
+    ]);
+    await writeTranscript(appDataDir, "swarm-b", [
+      { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Beta done" },
+    ]);
+    const harness = observeSubagents({ appDataDir, history: "replay" });
+    try {
+      await harness.observer.onReady?.();
+    } finally {
+      await harness.observer.onClose?.();
+    }
+    expect(openedSessionIds(harness.events)).toEqual(["swarm-a", "swarm-b"]);
+    expect(
+      harness.events.some(
+        (e) => e.type === "session.turn" && e.sessionId === "swarm-a" && e.state === "completed",
+      ),
+    ).toBe(true);
+    expect(
+      harness.events.some((e) => e.type === "session.closed" && e.sessionId === "swarm-b"),
+    ).toBe(true);
+  });
+
+  it("formats swarm coordination tool calls as plain_text details", () => {
+    expect(
+      mapToolCall(
+        {
+          id: "call-swarm",
+          name: "swarm",
+          title: "Swarm",
+          kind: "other",
+          status: "completed",
+          input: { action: "add", name: "docs-writer", brief: "Write README.md", model: "fast" },
+          output: '{"status":"added","name":"docs-writer"}',
+          locations: [],
+        },
+        { sessionId: "native" },
+      ).detail,
+    ).toEqual({
+      type: "plain_text",
+      icon: "bot",
+      label: "add docs-writer",
+      text: 'Action: add\nName: docs-writer\nModel: fast\n\nWrite README.md\n\n{"status":"added","name":"docs-writer"}',
+    });
+    expect(
+      mapToolCall(
+        {
+          id: "call-post",
+          name: "post_message",
+          title: "Post",
+          kind: "other",
+          status: "completed",
+          input: { text: "@checker ready", channel: "docs" },
+          output: null,
+          locations: [],
+        },
+        { sessionId: "native" },
+      ).detail,
+    ).toEqual({
+      type: "plain_text",
+      icon: "bot",
+      label: "Post to #docs",
+      text: "@checker ready",
+    });
+    expect(
+      mapToolCall(
+        {
+          id: "call-read",
+          name: "read_board",
+          title: "Read board",
+          kind: "other",
+          status: "completed",
+          input: { since: 4 },
+          output: '{"messages":[]}',
+          locations: [],
+        },
+        { sessionId: "native" },
+      ).detail,
+    ).toEqual({
+      type: "plain_text",
+      icon: "bot",
+      label: "Read board since #4",
+      text: '{"messages":[]}',
+    });
+    expect(
+      mapToolCall(
+        {
+          id: "call-wait",
+          name: "swarm_wait",
+          title: "Wait",
+          kind: "other",
+          status: "completed",
+          input: { since: 6 },
+          output: "Waiting...",
+          locations: [],
+        },
+        { sessionId: "native" },
+      ).detail,
+    ).toEqual({
+      type: "plain_text",
+      icon: "bot",
+      label: "Wait for board after #6",
+      text: "Waiting...",
+    });
+  });
 });
 
 const updateStepsCalls = [

@@ -345,4 +345,28 @@ describe("Provider protocol evolvability", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("parses session.opened subtitle and session.updated metadata patches", () => {
+    const opened: ProviderEvent = {
+      type: "session.opened",
+      sessionId: "child-1",
+      parentSessionId: "root-1",
+      capabilities: [],
+      restoration: "parent",
+      title: "worker-1",
+      subtitle: "Swarm worker (working) · Model A (High)",
+      description: "Audit module",
+      cwd: "/tmp/repo",
+    };
+    const updated: ProviderEvent = {
+      type: "session.updated",
+      sessionId: "child-1",
+      subtitle: "Swarm worker (waiting) · Model B (Medium)",
+      cwd: "/tmp/worktree",
+    };
+
+    expect(parseProviderEvent(opened)).toEqual(opened);
+    expect(parseProviderEvent(updated)).toEqual(updated);
+    expect(() => parseProviderEvent({ type: "session.updated" })).toThrow();
+  });
 });

@@ -867,8 +867,17 @@ export type ProviderEvent =
       restoration: "core" | "parent";
       persistence?: ProviderPersistence;
       title?: string;
+      subtitle?: string;
       description?: string;
       cwd: string;
+    }
+  | {
+      type: "session.updated";
+      sessionId: string;
+      title?: string;
+      subtitle?: string;
+      description?: string;
+      cwd?: string;
     }
   | { type: "session.ready"; requestId?: string; sessionId: string }
   | { type: "session.closed"; sessionId: string; error?: ProviderError }
@@ -1684,8 +1693,19 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       restoration: z.enum(["core", "parent"]),
       persistence: persistenceSchema.optional(),
       title: z.string().optional(),
+      subtitle: z.string().optional(),
       description: z.string().optional(),
       cwd: z.string(),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("session.updated"),
+      sessionId: idSchema,
+      title: z.string().optional(),
+      subtitle: z.string().optional(),
+      description: z.string().optional(),
+      cwd: z.string().optional(),
     })
     .strip(),
   z

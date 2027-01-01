@@ -90,6 +90,7 @@ import {
   type ProviderToolCallDetail,
   type ProviderPersistence,
   type ProviderSessionConfig,
+  type ProviderSessionSummary,
   type ProviderSetting,
   type ProviderTimelineItem,
   type ProviderUsage,
@@ -562,18 +563,30 @@ async function listSessions(
   await withRequestRuntime(state, {
     boundarySessionId: "sessions",
     signal,
-    run: (runtime) =>
-      runtime.listSessions({ cwd: input.cwd, limit: input.limit, extraScanDeadline }),
-    publish(selected) {
+    async run(runtime) {
+      const selected = await runtime.listSessions({
+        cwd: input.cwd,
+        limit: input.limit,
+        extraScanDeadline,
+      });
+      let summaries: ProviderSessionSummary[] = selected.map((session) => ({
+        persistence: nativePersistence(session.sessionId),
+        cwd: session.cwd,
+        title: session.title ?? undefined,
+        updatedAt: session.updatedAt ?? undefined,
+      }));
+      for (const transformer of state.options.transformers ?? []) {
+        if (transformer.sessions) {
+          summaries = await transformer.sessions(summaries, { launch: state.launch });
+        }
+      }
+      return summaries;
+    },
+    publish(sessions) {
       state.emit({
         type: "sessions",
         requestId: input.requestId,
-        sessions: selected.map((session) => ({
-          persistence: nativePersistence(session.sessionId),
-          cwd: session.cwd,
-          title: session.title ?? undefined,
-          updatedAt: session.updatedAt ?? undefined,
-        })),
+        sessions,
       });
     },
   });
@@ -2809,7 +2822,9 @@ class AcpRuntime {
         );
       }
     } else if (
-      (event.type === "session.turn" || event.type === "session.closed") &&
+      (event.type === "session.turn" ||
+        event.type === "session.closed" ||
+        event.type === "session.updated") &&
       event.sessionId === this.options.boundarySessionId
     ) {
       throw new Error(`ACP session observer cannot emit ${event.type} for the parent session`);
