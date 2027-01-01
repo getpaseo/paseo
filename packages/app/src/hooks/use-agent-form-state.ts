@@ -57,6 +57,8 @@ export interface UseAgentFormStateResult {
   selectedMode: string;
   setModeFromUser: (modeId: string) => void;
   selectedModel: string;
+  /** Creation-only fallback chain from the applied profile, same provider. */
+  selectedFallbackModels: string[];
   setModelFromUser: (modelId: string) => void;
   selectedThinkingOptionId: string;
   setThinkingOptionFromUser: (thinkingOptionId: string, retainedOptions?: ProviderOptions) => void;
@@ -347,6 +349,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
         type: "APPLY_PROFILE_FROM_USER" as const,
         provider,
         modelId: profile.modelId,
+        fallbackModels: profile.fallbackModels,
         modeId: profile.modeId,
         thinkingOptionId: profile.thinkingOptionId,
         systemPrompt: profile.systemPrompt,
@@ -497,6 +500,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       selectedMode: formState.modeId,
       setModeFromUser,
       selectedModel: formState.model,
+      selectedFallbackModels: formState.fallbackModels,
       setModelFromUser,
       selectedThinkingOptionId: formState.thinkingOptionId,
       setThinkingOptionFromUser,
@@ -529,6 +533,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       formState.provider,
       formState.modeId,
       formState.model,
+      formState.fallbackModels,
       formState.thinkingOptionId,
       formState.systemPrompt,
       workingDir,

@@ -67,6 +67,8 @@ const CODEX_MODELS: AgentModelDefinition[] = [
       { id: "xhigh", label: "xhigh", isDefault: true },
     ],
   },
+  { provider: "codex", id: "gpt-5.3-codex-mini", label: "gpt-5.3-codex-mini" },
+  { provider: "codex", id: "gpt-5.3-codex-spark", label: "gpt-5.3-codex-spark" },
 ];
 
 const ALIASED_CODEX_MODELS: AgentModelDefinition[] = [
@@ -93,6 +95,7 @@ function makeState(
       provider: null,
       modeId: "",
       model: "",
+      fallbackModels: [],
       thinkingOptionId: "",
       systemPrompt: "",
 
@@ -584,6 +587,7 @@ describe("resolveFormState", () => {
         provider: true,
         modeId: true,
         model: true,
+        fallbackModels: true,
         thinkingOptionId: true,
         systemPrompt: false,
       },
@@ -1091,6 +1095,7 @@ describe("resolveAgentForm", () => {
         type: "APPLY_PROFILE_FROM_USER",
         provider: "pi",
         modelId: "anthropic/sonnet",
+        fallbackModels: [],
         modeId: "",
         thinkingOptionId: "",
         systemPrompt: "",
@@ -1112,6 +1117,7 @@ describe("resolveAgentForm", () => {
         type: "APPLY_PROFILE_FROM_USER",
         provider: "codex",
         modelId: "gpt-5.3-codex",
+        fallbackModels: [],
         modeId: "full-access",
         thinkingOptionId: "",
         systemPrompt: "",
@@ -1128,6 +1134,7 @@ describe("resolveAgentForm", () => {
         type: "APPLY_PROFILE_FROM_USER",
         provider: "codex",
         modelId: "gpt-5.3-codex",
+        fallbackModels: [],
         modeId: "auto",
         thinkingOptionId: "xhigh",
         systemPrompt: "Always write tests first.",
@@ -1164,6 +1171,7 @@ describe("resolveAgentForm", () => {
         type: "APPLY_PROFILE_FROM_USER",
         provider: "codex",
         modelId: "gpt-5.3-codex",
+        fallbackModels: [],
         modeId: "auto",
         thinkingOptionId: "low",
         systemPrompt: "",
@@ -1550,7 +1558,14 @@ it("leaves a form that has never been open untouched", () => {
   // Every existing agent's chat mounts a hidden draft form. A new state object here
   // re-renders that whole chat on mount.
   const initial: AgentFormReducerState = {
-    form: { provider: null, modeId: "", model: "", thinkingOptionId: "", systemPrompt: "" },
+    form: {
+      provider: null,
+      modeId: "",
+      model: "",
+      fallbackModels: [],
+      thinkingOptionId: "",
+      systemPrompt: "",
+    },
     userModified: INITIAL_USER_MODIFIED,
     resolution: PENDING_AGENT_FORM_RESOLUTION,
   };
@@ -1571,4 +1586,66 @@ it("leaves a form that has never been open untouched", () => {
 
   const opened = resolveAgentForm(initial, { ...hidden, serverId: "host", isVisible: true });
   expect(opened.inputs).toEqual({ serverId: "host", initialValues: undefined, active: true });
+});
+
+describe("fallbackModels in the draft form", () => {
+  function applyProfileWithFallbacks(
+    state: AgentFormReducerState,
+    fallbackModels: string[],
+  ): AgentFormReducerState {
+    return resolveAgentForm(state, {
+      type: "APPLY_PROFILE_FROM_USER",
+      provider: "codex",
+      modelId: "gpt-5.3-codex",
+      fallbackModels,
+      modeId: "auto",
+      thinkingOptionId: "",
+      systemPrompt: "",
+      providerDef: TEST_CODEX_DEFINITION,
+      providerModels: CODEX_MODELS,
+    });
+  }
+
+  it("carries the profile fallback chain into the form, trimmed and deduped", () => {
+    const next = applyProfileWithFallbacks(makeState(), [
+      " gpt-5.3-codex-mini ",
+      "gpt-5.3-codex-mini",
+      "",
+      "gpt-5.3-codex",
+    ]);
+
+    expect(next.form.fallbackModels).toEqual(["gpt-5.3-codex-mini"]);
+    expect(next.userModified.fallbackModels).toBe(true);
+  });
+
+  it("drops the chain when the provider changes", () => {
+    const applied = applyProfileWithFallbacks(makeState(), ["gpt-5.3-codex-mini"]);
+
+    const next = resolveAgentForm(applied, {
+      type: "SET_PROVIDER_AND_MODEL_FROM_USER",
+      provider: "claude",
+      modelId: "claude-sonnet",
+      providerDef: TEST_CLAUDE_DEFINITION,
+      providerModels: null,
+    });
+
+    expect(next.form.fallbackModels).toEqual([]);
+  });
+
+  it("keeps same-provider fallbacks across a manual model change, without the new primary", () => {
+    const applied = applyProfileWithFallbacks(makeState(), [
+      "gpt-5.3-codex-mini",
+      "gpt-5.3-codex-spark",
+    ]);
+
+    const next = resolveAgentForm(applied, {
+      type: "SET_MODEL_FROM_USER",
+      modelId: "gpt-5.3-codex-mini",
+      availableModels: CODEX_MODELS,
+      providerPrefs: undefined,
+    });
+
+    expect(next.form.model).toBe("gpt-5.3-codex-mini");
+    expect(next.form.fallbackModels).toEqual(["gpt-5.3-codex-spark"]);
+  });
 });

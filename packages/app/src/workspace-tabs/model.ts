@@ -8,6 +8,7 @@ export interface WorkspaceDraftTabSetup {
   cwd: string;
   modeId: string | null;
   model: string | null;
+  fallbackModels?: string[] | null;
   thinkingOptionId: string | null;
   providerOptions: Record<string, unknown>;
   systemPrompt?: string | null;

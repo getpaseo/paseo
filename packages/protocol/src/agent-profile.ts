@@ -18,6 +18,13 @@ export const AgentProfileSchema = z
     color: z.string().optional(),
     provider: z.string(),
     model: z.string().optional(),
+    /**
+     * Ordered same-provider substitutes for `model`, tried in order when the
+     * daemon creates an agent and `model` is no longer offered by the provider.
+     * Creation-only, like `systemPrompt`.
+     */
+    // COMPAT(agentProfileModelFallback): added in v0.23.0, remove gate after 2027-06-29.
+    fallbackModels: z.array(z.string()).optional(),
     modeId: z.string().optional(),
     thinkingOptionId: z.string().optional(),
     // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Read as `options`.

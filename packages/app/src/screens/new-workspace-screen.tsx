@@ -338,6 +338,7 @@ interface WorkspaceDraftSubmissionConfig {
   provider: AgentProvider;
   modeId: string | null;
   model: string | null;
+  fallbackModels: string[] | null;
   thinkingOptionId: string | null;
   providerOptions: Record<string, unknown> | undefined;
   systemPrompt: string | null;
@@ -380,6 +381,7 @@ function buildWorkspaceDraftSetupFromComposer(input: {
     cwd: input.cwd,
     modeId: input.composerState.effectiveModeId || null,
     model: input.composerState.effectiveModelId || null,
+    fallbackModels: input.composerState.selectedFallbackModels,
     thinkingOptionId: input.composerState.effectiveThinkingOptionId || null,
     providerOptions: input.composerState.providerOptions ?? {},
     ...(input.composerState.selectedSystemPrompt
@@ -416,6 +418,7 @@ function buildComposerInitialValues(input: {
       provider: input.initialSetup.provider,
       modeId: input.initialSetup.modeId,
       model: input.initialSetup.model,
+      fallbackModels: input.initialSetup.fallbackModels,
       thinkingOptionId: input.initialSetup.thinkingOptionId,
       systemPrompt: input.initialSetup.systemPrompt,
     };
@@ -467,6 +470,9 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       cwd,
       modeId: composerState.effectiveModeId || undefined,
       model: composerState.effectiveModelId || undefined,
+      ...(composerState.selectedFallbackModels.length
+        ? { fallbackModels: composerState.selectedFallbackModels }
+        : {}),
       thinkingOptionId: composerState.effectiveThinkingOptionId || undefined,
       providerOptions: composerState.providerOptions,
       ...(composerState.selectedSystemPrompt
@@ -581,6 +587,7 @@ function resolveWorkspaceDraftSubmissionConfig(input: {
       provider: initialSetup.provider,
       modeId: initialSetup.modeId,
       model: initialSetup.model,
+      fallbackModels: initialSetup.fallbackModels ?? null,
       thinkingOptionId: initialSetup.thinkingOptionId,
       providerOptions: initialSetup.providerOptions,
       systemPrompt: initialSetup.systemPrompt ?? null,
@@ -592,6 +599,7 @@ function resolveWorkspaceDraftSubmissionConfig(input: {
     provider,
     modeId: composerState.effectiveModeId || null,
     model: composerState.effectiveModelId || null,
+    fallbackModels: composerState.selectedFallbackModels,
     thinkingOptionId: composerState.effectiveThinkingOptionId || null,
     providerOptions: composerState.providerOptions,
     systemPrompt: composerState.selectedSystemPrompt || null,
@@ -651,6 +659,7 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
     timestamp,
     ...(submission.modeId ? { modeId: submission.modeId } : {}),
     ...(submission.model ? { model: submission.model } : {}),
+    ...(submission.fallbackModels?.length ? { fallbackModels: submission.fallbackModels } : {}),
     ...(submission.thinkingOptionId ? { thinkingOptionId: submission.thinkingOptionId } : {}),
     ...(submission.providerOptions ? { providerOptions: submission.providerOptions } : {}),
     ...(submission.systemPrompt ? { systemPrompt: submission.systemPrompt } : {}),

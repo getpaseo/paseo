@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, type ReactElement, type ReactNode } from "react";
+import X from "lucide-react-native/icons/x";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -19,6 +20,7 @@ import type { ControlSize } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import {
   SelectField,
@@ -28,8 +30,10 @@ import {
 } from "@/components/ui/select-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useSessionStore } from "@/stores/session-store";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
 import { ICON_SIZE } from "@/styles/theme";
+import { supportsProfileModelFallback } from "../internal/capabilities";
 import { AgentProfileGlyph } from "../internal/agent-profile-glyph";
 import type {
   AgentProfileFormModel,
@@ -39,6 +43,7 @@ import type {
 import { AgentProfileIconButton } from "./agent-profile-appearance-field";
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+const ThemedX = withUnistyles(X);
 
 const UNSET_VALUE = "";
 
@@ -190,17 +195,152 @@ function AgentProfileControlRow({
   );
 }
 
-function AgentProfileAdvancedFields({
+function FallbackModelRow({
+  modelId,
+  label,
+  disabled,
+  onRemove,
+}: {
+  modelId: string;
+  label: string;
+  disabled: boolean;
+  onRemove: (modelId: string) => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const handleRemove = useCallback(() => onRemove(modelId), [modelId, onRemove]);
+  return (
+    <View style={styles.fallbackRow}>
+      <Text style={styles.fallbackModelLabel} numberOfLines={1}>
+        {label}
+      </Text>
+      <ToolbarButton
+        label={t("settings.host.agentProfiles.removeFallbackModel", { name: label })}
+        onPress={handleRemove}
+        disabled={disabled}
+        testID={`agent-profile-fallback-remove-${modelId}`}
+      >
+        <ThemedX size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />
+      </ToolbarButton>
+    </View>
+  );
+}
+
+function FallbackModelsField({
+  serverId,
   model,
   state,
   controlSize,
+  providers,
+}: {
+  serverId: string;
+  model: AgentProfileFormModel;
+  state: AgentProfileFormState;
+  controlSize: ControlSize;
+  providers: ReturnType<typeof buildSelectableProviderSelectorProviders>;
+}): ReactElement | null {
+  const { t } = useTranslation();
+  const supportsFallbacks = useSessionStore((sessionState) =>
+    supportsProfileModelFallback(sessionState.sessions[serverId ?? ""]?.serverInfo?.features),
+  );
+  const handleFallbackSelect = useCallback(
+    (_provider: AgentProvider, modelId: string) => {
+      if (!modelId) {
+        return;
+      }
+      model.setFallbackModels([...model.getState().fallbackModelIds, modelId]);
+    },
+    [model],
+  );
+  const handleRemoveFallback = useCallback(
+    (modelId: string) => {
+      model.setFallbackModels(
+        model.getState().fallbackModelIds.filter((candidate) => candidate !== modelId),
+      );
+    },
+    [model],
+  );
+  const addFallbackLabel = t("settings.host.agentProfiles.addFallbackModel");
+  const renderFallbackTrigger = useCallback(
+    ({
+      disabled,
+      isOpen,
+      hovered,
+      pressed,
+    }: {
+      selectedModelLabel: string;
+      onPress: () => void;
+      disabled: boolean;
+      isOpen: boolean;
+      hovered: boolean;
+      pressed: boolean;
+    }) => (
+      <SelectFieldTrigger
+        label={addFallbackLabel}
+        placeholder={addFallbackLabel}
+        isPlaceholder
+        disabled={disabled}
+        active={hovered || pressed || isOpen}
+        size={controlSize}
+        testID="agent-profile-fallback-add-trigger"
+      />
+    ),
+    [addFallbackLabel, controlSize],
+  );
+  if (!supportsFallbacks || !state.disclosure.showFallbackModelsField) {
+    return null;
+  }
+  return (
+    <Field
+      label={t("settings.host.agentProfiles.fallbackModelsLabel")}
+      hint={t("settings.host.agentProfiles.fallbackModelsHint")}
+      testID="agent-profile-fallback-models-field"
+    >
+      <SettingsCard testID="agent-profile-fallback-models-card">
+        {state.fallbackModelIds.map((modelId) => {
+          const label =
+            state.modelOptions.find((option) => option.id === modelId)?.label ?? modelId;
+          return (
+            <FallbackModelRow
+              key={modelId}
+              modelId={modelId}
+              label={label}
+              disabled={state.isSubmitting}
+              onRemove={handleRemoveFallback}
+            />
+          );
+        })}
+        <View style={styles.fallbackAddRow}>
+          <CombinedModelSelector
+            providers={providers}
+            selectedProvider={state.provider}
+            selectedModel={state.modelId}
+            onSelect={handleFallbackSelect}
+            isLoading={false}
+            serverId={serverId}
+            disabled={state.isSubmitting}
+            renderTrigger={renderFallbackTrigger}
+          />
+        </View>
+      </SettingsCard>
+    </Field>
+  );
+}
+
+function AgentProfileAdvancedFields({
+  serverId,
+  model,
+  state,
+  controlSize,
+  providers,
   onModeChange,
   onThinkingSelectChange,
   onThinkingSegmentChange,
 }: {
+  serverId: string;
   model: AgentProfileFormModel;
   state: AgentProfileFormState;
   controlSize: ControlSize;
+  providers: ReturnType<typeof buildSelectableProviderSelectorProviders>;
   onModeChange: (value: string, display: SelectFieldDisplay) => void;
   onThinkingSelectChange: (value: string, display: SelectFieldDisplay) => void;
   onThinkingSegmentChange: (value: string) => void;
@@ -245,6 +385,14 @@ function AgentProfileAdvancedFields({
         controlSize={controlSize}
         onSelectChange={onThinkingSelectChange}
         onSegmentChange={onThinkingSegmentChange}
+      />
+
+      <FallbackModelsField
+        serverId={serverId}
+        model={model}
+        state={state}
+        controlSize={controlSize}
+        providers={providers}
       />
 
       <Field
@@ -476,9 +624,11 @@ export function AgentProfileFormFields({
 
   const advancedFields = (
     <AgentProfileAdvancedFields
+      serverId={serverId}
       model={model}
       state={state}
       controlSize={controlSize}
+      providers={modelSelectorProviders}
       onModeChange={handleModeChange}
       onThinkingSelectChange={handleThinkingSelectChange}
       onThinkingSegmentChange={handleThinkingSegmentChange}
@@ -588,5 +738,21 @@ const styles = StyleSheet.create((theme) => ({
   submitError: {
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
+  },
+  fallbackRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    paddingHorizontal: theme.spacing[2],
+  },
+  fallbackModelLabel: {
+    flex: 1,
+    minWidth: 0,
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+  },
+  fallbackAddRow: {
+    padding: theme.spacing[2],
   },
 }));

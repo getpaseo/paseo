@@ -21,6 +21,7 @@ describe("materializeAgentProfile", () => {
       materializeAgentProfile(
         profile({
           model: "claude-opus-5",
+          fallbackModels: ["claude-sonnet-5", "claude-haiku-5"],
           modeId: "plan",
           thinkingOptionId: "think-hard",
           options: { web_search: true },
@@ -30,6 +31,7 @@ describe("materializeAgentProfile", () => {
     ).toEqual({
       provider: "claude",
       modelId: "claude-opus-5",
+      fallbackModels: ["claude-sonnet-5", "claude-haiku-5"],
       modeId: "plan",
       thinkingOptionId: "think-hard",
       options: { web_search: true },
@@ -43,11 +45,23 @@ describe("materializeAgentProfile", () => {
     ).toEqual({
       provider: "claude",
       modelId: "",
+      fallbackModels: [],
       modeId: "",
       thinkingOptionId: "",
       options: {},
       systemPrompt: "",
     });
+  });
+
+  it("trims fallback models, drops blanks, duplicates, and the primary model", () => {
+    expect(
+      materializeAgentProfile(
+        profile({
+          model: "claude-opus-5",
+          fallbackModels: [" claude-sonnet-5 ", "claude-sonnet-5", "", "claude-opus-5"],
+        }),
+      ).fallbackModels,
+    ).toEqual(["claude-sonnet-5"]);
   });
 
   it("trims stored ids", () => {
@@ -90,14 +104,19 @@ describe("toAgentConfigApply", () => {
     ).not.toHaveProperty("options");
   });
 
-  it("never carries provider or systemPrompt, which a running agent cannot change", () => {
+  it("never carries provider, systemPrompt, or fallbackModels, which a running agent cannot change", () => {
     const applied = toAgentConfigApply(
       materializeAgentProfile(
-        profile({ model: "claude-opus-5", systemPrompt: "Focus on UI tokens." }),
+        profile({
+          model: "claude-opus-5",
+          fallbackModels: ["claude-sonnet-5"],
+          systemPrompt: "Focus on UI tokens.",
+        }),
       ),
     );
     expect(applied).not.toHaveProperty("provider");
     expect(applied).not.toHaveProperty("systemPrompt");
+    expect(applied).not.toHaveProperty("fallbackModels");
   });
 });
 
