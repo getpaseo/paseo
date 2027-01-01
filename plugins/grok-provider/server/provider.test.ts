@@ -760,11 +760,18 @@ describe("Grok Build questions", () => {
   });
 
   it.each([
-    ["the comma label", "A,B", ["A, B"], undefined],
-    ["two plain labels", "A, B", ["A", "B"], undefined],
-    ["all three", "A,B, A, B", ["A, B", "A", "B"], undefined],
-    ["a label and typed text", "B, my own, words", ["B", "Other"], "my own, words"],
-  ])("reads a multi-select answer of %s", async (_case, answer, picked, notes) => {
+    ["the comma label", "A,B", { answers: { "Which letters?": ["A, B"] } }],
+    ["two plain labels", "A, B", { answers: { "Which letters?": ["A", "B"] } }],
+    ["all three", "A,B, A, B", { answers: { "Which letters?": ["A, B", "A", "B"] } }],
+    [
+      "a label and typed text",
+      "B, my own, words",
+      {
+        answers: { "Which letters?": ["B", "Other"] },
+        annotations: { "Which letters?": { notes: "my own, words" } },
+      },
+    ],
+  ])("reads a multi-select answer of %s", async (_case, answer, expected) => {
     const session = await asked(ask([multi]));
 
     expect(session.request.input).toMatchObject({
@@ -772,8 +779,7 @@ describe("Grok Build questions", () => {
     });
     await expect(session.answer(allow({ Question: answer }))).resolves.toStrictEqual({
       outcome: "accepted",
-      answers: { "Which letters?": picked },
-      ...(notes ? { annotations: { "Which letters?": { notes } } } : {}),
+      ...expected,
     });
   });
 
@@ -863,7 +869,7 @@ describe("Grok Build plan approval", () => {
     expect(session.request.input).toEqual({ plan: frontmatter });
   });
 
-  it.each([
+  const decisions = [
     [
       "Implement",
       { behavior: "allow", selectedActionId: "implement" },
@@ -892,20 +898,33 @@ describe("Grok Build plan approval", () => {
       { status: "completed", metadata: { approved: false } },
       "failed",
     ],
-  ] as const)(
-    "answers %s and keeps one plan card in the timeline",
-    async (_case, response, reply, row, grokStatus) => {
-      const session = await asked(planning({ after: [finished(grokStatus)] }));
+  ] as const;
+  const decidedCard = (row: object) => ({
+    callId: id,
+    name: "plan_approval",
+    detail: { type: "plan", text: plan },
+    ...row,
+  });
+
+  it.each(decisions)(
+    "answers %s and records it on the plan card",
+    async (_case, response, reply, row) => {
+      const session = await asked(planning());
 
       await expect(session.answer(response)).resolves.toEqual(reply);
-      // The decision publishes the row and Grok's finished call repeats it under the same id.
-      const card = {
-        callId: id,
-        name: "plan_approval",
-        detail: { type: "plan", text: plan },
-        ...row,
-      };
-      expect(toolRows(session.events)).toMatchObject([card, card]);
+      expect(toolRows(session.events)).toMatchObject([decidedCard(row)]);
+    },
+  );
+
+  it.each(decisions)(
+    "keeps one plan card after %s when Grok finishes CreatePlan",
+    async (_case, response, _reply, row, grokStatus) => {
+      const session = await asked(planning({ after: [finished(grokStatus)] }));
+
+      await session.answer(response);
+      // The timeline keeps the latest row of each call.
+      const cards = new Map(toolRows(session.events).map((item) => [item.callId, item]));
+      expect([...cards.values()]).toMatchObject([decidedCard(row)]);
     },
   );
 
