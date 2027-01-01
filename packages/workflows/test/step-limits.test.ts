@@ -5,7 +5,7 @@ import {
   defineWorkflow,
   ref,
   step,
-  terminal,
+  finish,
   type StepBlueprint,
 } from "../src/dsl.js";
 import {
@@ -94,7 +94,7 @@ function createHost(workflows: readonly WorkflowIR[], options: HostOptions = {})
 
   const start = (workflow: WorkflowIR) => engine.start({ workflowId: workflow.id });
   const load = async (run: WorkflowRunSnapshot) => (await engine.getRun(run.id))!;
-  const finish = async (run: WorkflowRunSnapshot, error?: string) => {
+  const finishAgent = async (run: WorkflowRunSnapshot, error?: string) => {
     const attempt = lastAttempt(await load(run));
     return engine.completeAgentStep({
       runId: run.id,
@@ -117,7 +117,7 @@ function createHost(workflows: readonly WorkflowIR[], options: HostOptions = {})
     engine,
     start,
     load,
-    finish,
+    finish: finishAgent,
     started,
     after,
   };
@@ -137,7 +137,7 @@ function limitedAgent(id: string, limits: { concurrency?: number; pace?: string 
         prompt: "work",
         auth: { vault: {} },
         ...limits,
-        on: { ok: terminal.done() },
+        on: { ok: finish.success() },
       }),
     },
   });
@@ -168,28 +168,29 @@ function yamlAgent(...lines: string[]): string {
     "    kind: agent",
     "    prompt: work",
     ...lines.map((line) => `    ${line}`),
-    "    on: { ok: { terminal: done } }",
+    "    on: { ok: { finish: success } }",
   ].join("\n");
 }
 
 /** The three step kinds that do no external work, as a workflow file and as TypeScript. */
 const UNLIMITABLE = {
   sleep: {
-    yaml: ["kind: sleep", "duration: 1m", "on: { done: { terminal: done } }"],
-    dsl: (extra: object) => step.sleep({ duration: "1m", on: { done: terminal.done() }, ...extra }),
+    yaml: ["kind: sleep", "duration: 1m", "on: { done: { finish: success } }"],
+    dsl: (extra: object) =>
+      step.sleep({ duration: "1m", on: { done: finish.success() }, ...extra }),
   },
   gate: {
     yaml: [
       "kind: gate",
       "title: Go?",
       "choices: [{ id: go, label: Go }]",
-      "on: { go: { terminal: done } }",
+      "on: { go: { finish: success } }",
     ],
     dsl: (extra: object) =>
       step.gate({
         title: "Go?",
         choices: [{ id: "go", label: "Go" }],
-        on: { go: terminal.done() },
+        on: { go: finish.success() },
         ...extra,
       }),
   },
@@ -237,7 +238,7 @@ describe("declaring step limits", () => {
           prompt: "work",
           concurrency: 2,
           pace: { max: 3, per: "1h" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -265,7 +266,7 @@ describe("declaring step limits", () => {
         "id: limited",
         "on: [{ event: manual.run, next: work }]",
         "states:",
-        "  work: { kind: acme.hold, concurrency: 1, pace: 1 / 5m, on: { ok: { terminal: done } } }",
+        "  work: { kind: acme.hold, concurrency: 1, pace: 1 / 5m, on: { ok: { finish: success } } }",
       ].join("\n"),
     );
     const fromDsl = defineWorkflow({
@@ -276,7 +277,7 @@ describe("declaring step limits", () => {
         work: step.integration("acme.hold", {
           concurrency: 1,
           pace: "1 / 5m",
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -337,7 +338,7 @@ describe("declaring step limits", () => {
         id: "limited",
         on: [{ event: "manual.run", next: "work" }],
 
-        steps: { work: step.agent({ prompt: "work", ...limits, on: { ok: terminal.done() } }) },
+        steps: { work: step.agent({ prompt: "work", ...limits, on: { ok: finish.success() } }) },
       }),
     ).toThrow(/concurrency|pace/u);
   });
@@ -472,7 +473,7 @@ describe("step concurrency", () => {
 
       steps: {
         first: step.agent({ prompt: "first", concurrency: 1, on: { ok: "second" } }),
-        second: step.agent({ prompt: "second", concurrency: 1, on: { ok: terminal.done() } }),
+        second: step.agent({ prompt: "second", concurrency: 1, on: { ok: finish.success() } }),
       },
     });
     const host = createHost([chain]);
@@ -528,7 +529,7 @@ describe("step concurrency", () => {
       subject: { key: "one", onConflict: "cancel_previous" },
 
       steps: {
-        work: step.agent({ prompt: "work", concurrency: 1, on: { ok: terminal.done() } }),
+        work: step.agent({ prompt: "work", concurrency: 1, on: { ok: finish.success() } }),
       },
     });
     const host = createHost([replacing]);
@@ -611,7 +612,7 @@ describe("step concurrency", () => {
         work: step.integration("acme.hold", {
           concurrency: 1,
           auth: { vault: {} },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -631,8 +632,8 @@ describe("step concurrency", () => {
     await secondCall;
     host.deferred.executing[1]!({ status: "completed", outcome: "ok" });
 
-    expect((await first).status).toBe("done");
-    expect((await host.load(second)).status).toBe("done");
+    expect((await first).status).toBe("succeeded");
+    expect((await host.load(second)).status).toBe("succeeded");
   });
 
   it("hands the slot on when an integration step suspends to wait", async () => {
@@ -641,7 +642,7 @@ describe("step concurrency", () => {
       on: [{ event: "manual.run", next: "work" }],
 
       steps: {
-        work: step.integration("acme.hold", { concurrency: 1, on: { ok: terminal.done() } }),
+        work: step.integration("acme.hold", { concurrency: 1, on: { ok: finish.success() } }),
       },
     });
     const host = createHost([calling]);
@@ -666,7 +667,7 @@ describe("step concurrency", () => {
 
       steps: {
         work: step.integration("acme.hold", { concurrency: 1, on: { ok: "after" } }),
-        after: step.agent({ prompt: "after", on: { ok: terminal.done() } }),
+        after: step.agent({ prompt: "after", on: { ok: finish.success() } }),
       },
     });
     const host = createHost([calling]);
@@ -716,7 +717,7 @@ describe("step concurrency", () => {
       inputs: { name: { type: "string" } },
 
       steps: {
-        work: step.agent({ prompt: "work", concurrency: 1, on: { ok: terminal.done() } }),
+        work: step.agent({ prompt: "work", concurrency: 1, on: { ok: finish.success() } }),
       },
       publish: { key: "latest", payload: { name: ref("inputs.name") } },
     });
@@ -762,7 +763,7 @@ describe("step concurrency", () => {
     const first = await host.start(serial);
     const second = await host.start(serial);
 
-    expect((await host.finish(first)).status).toBe("done");
+    expect((await host.finish(first)).status).toBe("succeeded");
 
     host.clock.advance(MINUTE);
     await host.engine.tick();
@@ -876,28 +877,16 @@ describe("step pace", () => {
     expect(runs.map((run) => run.status)).toEqual(["running", "running"]);
   });
 
-  it("does not count a skipped step", async () => {
-    const conditional = defineWorkflow({
-      id: "conditional",
-      on: [{ event: "manual.run", next: "work" }],
-      inputs: { go: { type: "boolean" } },
+  it("frees the place of a run that ended with its attempt still open", async () => {
+    const host = createHost([serial]);
+    const first = await host.start(serial);
+    const held = await host.start(serial);
+    // A host ended the run and left the attempt as it was.
+    await host.store.transitionRun({ runId: first.id, status: "cancelled", now: host.clock.now() });
 
-      steps: {
-        work: step.agent({
-          prompt: "work",
-          when: "inputs.go",
-          pace: "1 / 1h",
-          on: { ok: terminal.done() },
-          onSkipped: terminal.done("skipped"),
-        }),
-      },
-    });
-    const host = createHost([conditional]);
-    await host.engine.start({ workflowId: "conditional", inputs: { go: false } });
+    await host.engine.cancel(first.id);
 
-    const run = await host.engine.start({ workflowId: "conditional", inputs: { go: true } });
-
-    expect(run.status).toBe("running");
+    expect(host.started()).toEqual([first.id, held.id]);
   });
 
   it("applies the pace and the cap together", async () => {
@@ -1022,7 +1011,7 @@ describe("memory store step admission", () => {
     expect((await store.loadRun(runId))?.status).toBe("cancelled");
   });
 
-  it.each(["paused", "cancelled", "done", "failed"] as const)(
+  it.each(["paused", "cancelled", "succeeded", "skipped", "failed"] as const)(
     "refuses an unlimited attempt on a %s run without consuming pace",
     async (status) => {
       const clock = createFakeClock();

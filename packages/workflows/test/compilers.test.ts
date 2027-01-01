@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineTrigger, defineWorkflow, expr, ref, step, terminal, tpl } from "../src/dsl.js";
+import { defineTrigger, defineWorkflow, expr, ref, step, finish, tpl } from "../src/dsl.js";
 import { validateWorkflowIR, type WorkflowIR } from "../src/ir.js";
 import { compileWorkflowYaml } from "../src/yaml.js";
 
@@ -176,7 +176,7 @@ run:
             { id: "rework", label: "Rework", description: "Try fix again" },
           ],
           timeout: "14d",
-          onTimeout: terminal.cancelled("gate_expired"),
+          onTimeout: finish.skipped("gate_expired"),
           on: {
             merge_anyway: "merge",
             rework: "fix",
@@ -189,7 +189,7 @@ run:
             note: expr.coalesce(ref("gate.note"), "auto-merged"),
           },
           on: {
-            merged: terminal.done(),
+            merged: finish.success(),
             conflict: "fix",
           },
         }),
@@ -277,7 +277,7 @@ states:
       - { id: rework, label: Rework, description: Try fix again }
     timeout: 14d
     on_timeout:
-      terminal: cancelled
+      finish: skipped
       reason: gate_expired
     on:
       merge_anyway: merge
@@ -292,7 +292,7 @@ states:
       pr_number: "{{ steps.fix.outputs.pr_number }}"
       note: "{{ gate.note ?? 'auto-merged' }}"
     on:
-      merged: done
+      merged: success
       conflict: fix
 publish:
   key: "issue:acme/widget#{{ event.acme.issue_number }}"

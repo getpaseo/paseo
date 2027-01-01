@@ -13,7 +13,11 @@ export type ExprPath =
   | { readonly namespace: "inputs"; readonly name: string }
   | { readonly namespace: "subject"; readonly field: "key" }
   | { readonly namespace: "subject"; readonly field: "data"; readonly path: readonly string[] }
-  | { readonly namespace: "steps"; readonly stepId: string; readonly field: "outcome" | "attempts" }
+  | {
+      readonly namespace: "steps";
+      readonly stepId: string;
+      readonly field: "outcome" | "attempts" | "status" | "error";
+    }
   | {
       readonly namespace: "steps";
       readonly stepId: string;
@@ -40,8 +44,14 @@ export type ExprNode =
   | { readonly kind: "template"; readonly parts: readonly (string | ExprNode)[] };
 
 export interface StepEvalState {
+  /** From the latest attempt that completed or timed out. */
   readonly outcome: string | null;
+  /** From the latest attempt that completed or timed out. */
   readonly outputs: JsonObject | null;
+  /** The latest attempt's. */
+  readonly status: string | null;
+  /** The latest attempt's. */
+  readonly error: string | null;
   readonly attempts: number;
 }
 
@@ -370,6 +380,15 @@ export function evaluateExpression(expression: ExprNode, context: ExpressionCont
   return evaluateInternal(expression, context, new Set());
 }
 
+export function evaluateExprMap(
+  record: Readonly<Record<string, ExprNode>>,
+  context: ExpressionContext,
+): JsonObject {
+  return Object.fromEntries(
+    Object.entries(record).map(([key, node]) => [key, evaluateExpression(node, context)]),
+  );
+}
+
 export function evaluateStringExpression(expression: ExprNode, context: ExpressionContext): string {
   const value = evaluateExpression(expression, context);
   return formatInterpolatedValue(value);
@@ -440,10 +459,7 @@ function readPath(path: ExprPath, context: ExpressionContext, seenValues: Set<st
         }
         return readNestedValue(step.outputs, path.path);
       }
-      if (path.field === "outcome") {
-        return step.outcome;
-      }
-      return step.attempts;
+      return step[path.field];
     }
     case "gate":
       return context.gate[path.field];
@@ -505,7 +521,9 @@ function parseStepsPath(parts: readonly string[]): ExprPath {
   }
   const stepId = parts[1]!;
   const field = parts[2];
-  if ((field === "outcome" || field === "attempts") && parts.length === 3) {
+  const isScalar =
+    field === "outcome" || field === "attempts" || field === "status" || field === "error";
+  if (isScalar && parts.length === 3) {
     return { namespace: "steps", stepId, field };
   }
   if (field === "outputs" && parts.length >= 4) {

@@ -97,15 +97,81 @@ The host gets the declared list as `AgentStepRequest.outcomes`, a list of `{ id 
 | Engine result      | Workflow file           | TypeScript           | Stored step status |
 | ------------------ | ----------------------- | -------------------- | ------------------ |
 | Timed out          | `on_timeout`            | `onTimeout`          | `timed_out`        |
-| Skipped by `when`  | `on_skipped`            | `onSkipped`          | `skipped`          |
 | Loop limit reached | `on_max_loops_exceeded` | `onMaxLoopsExceeded` | No new attempt     |
 | Step error         | `on_error`              | `onError`            | `failed`           |
 
 Only gate, integration and `wait_workflow` steps can time out. `on_timeout` on an agent or sleep step is refused. Only agent and integration steps support `retry` and `on_error`.
 
-A timed out or skipped step is stored with no outcome. Their names are not reserved: you can declare an outcome called `timeout`.
+A timed out step is stored with no outcome. The name is not reserved: you can declare an outcome called `timeout`.
 
-`*` in `on:` catches any declared outcome without its own route. It never catches an engine result. A step that times out without `on_timeout`, is skipped without `on_skipped`, or fails without `on_error` fails the run even if it has a `*` route.
+`*` in `on:` catches any declared outcome without its own route. It never catches an engine result. A step that times out without `on_timeout`, or fails without `on_error`, fails the run even if it has a `*` route.
+
+## Branch steps
+
+A `branch` step chooses where the run goes next from data it already has. It starts no agent and calls nothing.
+
+```yaml
+decide:
+  kind: branch
+  cases:
+    - if: steps.triage.outputs.draft == true
+      finish: skipped
+      outcome: draft_pr
+      reason: PR is still a draft
+    - if: steps.triage.outputs.priority == 'p0'
+      next: urgent
+  else: normal
+```
+
+```ts
+step.branch({
+  cases: [
+    {
+      if: "steps.triage.outputs.draft == true",
+      finish: "skipped",
+      outcome: "draft_pr",
+      reason: "PR is still a draft",
+    },
+    { if: "steps.triage.outputs.priority == 'p0'", next: "urgent" },
+  ],
+  else: "normal",
+});
+```
+
+The first case whose `if` holds wins, and `else` is required. A case or `else` takes a `next` step or a `finish`. A branch takes `max_loops` with `on_max_loops_exceeded`, and no `concurrency`, `pace`, `retry` or timeout. Use a branch to route around a step.
+
+## Finishing a run
+
+A route names a step or finishes the run. `success`, `failed` and `skipped` are the shorthand for `finish:`, so no step can have one of those names.
+
+| `finish:` | Run status  | Takes                          |
+| --------- | ----------- | ------------------------------ |
+| `success` | `succeeded` | `outcome`, `reason`, `outputs` |
+| `failed`  | `failed`    | `reason`                       |
+| `skipped` | `skipped`   | `outcome`, `reason`, `outputs` |
+
+A run is `cancelled` only when something outside the workflow stops it.
+
+```yaml
+on:
+  merged:
+    finish: success
+    outcome: merged
+    reason: The pull request was merged.
+    outputs:
+      sha: ${{ steps.merge.outputs.sha }}
+```
+
+```ts
+finish.success({ outcome: "merged", outputs: { sha: ref("steps.merge.outputs.sha") } });
+finish.failed("CI stayed red");
+```
+
+`outcome` is a literal name, never an expression. It is stored as the run's `finishOutcome` and defaults to `success` or `skipped`. `reason` is a diagnostic for people and nothing routes on it. Passing a string to a `finish` helper sets `reason`.
+
+## Step results in expressions
+
+`steps.<id>.outcome` and `steps.<id>.outputs` hold what the step last reported. `steps.<id>.status` and `steps.<id>.error` describe its latest attempt. A failed or running retry therefore changes `status` and `error`, and leaves the earlier `outcome` and `outputs` in place.
 
 ## Step limits
 
@@ -134,7 +200,7 @@ A held run is `waiting`, with a `pending` wait whose reason is `step_concurrency
 
 Your store enforces the limits. `createWorkflowEngine` refuses a workflow with a limit unless the store sets `enforcesStepLimits: true`. Before you set it:
 
-- Check `limits` in `beginStepAttempt` and `resumeStepAttempt`, in the same transaction that marks the attempt running, and admit nothing for a run that has paused or ended.
+- Check `limits` in `beginStepAttempt` and `resumeStepAttempt`, in the same transaction that marks the attempt running, and admit nothing for a run that has paused or ended. Count only `running` attempts of runs that have not ended towards `concurrency`.
 - Implement `findNextStepLimitWait`. Without it a held run waits until its `wakeAt`.
 - If your host lets only one process advance a run at a time, pass `scheduleRunWakeup` to `createWorkflowEngine`. Without it the engine advances the woken run inside the current call.
 
@@ -177,6 +243,10 @@ Engine-detected contract and schema errors (unregistered integration, invalid in
 
 Your store must support atomic parked inserts before running workflows with `retry`. `createWorkflowEngine` refuses a workflow with `retry` unless the store sets `supportsStepRetry: true` and honors `BeginStepAttemptInput.park` without starting the attempt.
 
+## Ended runs
+
+Once a run is `succeeded`, `failed`, `skipped` or `cancelled`, your store must leave the run and its attempts unchanged on `completeStepAttempt` and `transitionRun`. An agent the runner could not stop may still report afterwards. Your store also keeps the `finishOutcome` that `transitionRun` receives.
+
 ## Deploy checks
 
 `validateWorkflowIR` refuses:
@@ -184,11 +254,17 @@ Your store must support atomic parked inserts before running workflows with `ret
 - a non-list or empty `on`
 - a trigger whose `next` does not exist in `states`
 - a trigger shadowed by an earlier trigger on the same `event` with no `connection` and no non-empty `filters` (including duplicate `manual.run` triggers)
+- a state named `success`, `failed` or `skipped`
+- `when`, `on_skipped` or `terminal`, which were replaced by branch steps and `finish`
+- a `finish` that is not `success`, `failed` or `skipped`, or an `outcome` that is an expression
+- a `steps.<id>.outputs.<path>` reference that the step's output schema does not declare
 - an `on:` key that is not one of the step's outcomes
 - an outcome with no route and no `*`
 - `max_loops` without `on_max_loops_exceeded`
 - a cycle in which no step has a loop limit (including cycles through `on_error`)
 - `concurrency`, `pace`, `retry`, or `on_error` on a step other than `agent` or `integration`
 - invalid `retry` values (`max < 1`, negative `backoff`, `max_backoff < backoff`, unknown `strategy`)
+
+The output check follows `properties`, `additionalProperties` and `$ref` on object schemas. A schema that lists `properties` without `additionalProperties` counts as declaring only those names. Anything under `allOf`, `anyOf`, `oneOf` or `patternProperties` is not checked. A run keeps an integration output as it was returned, so a Zod output schema is not checked below a transform, `pipe`, preprocess or `catch`.
 
 Integration outcomes come from your integrations. `createWorkflowEngine` checks them when it registers a workflow. To check at deploy time, call `validateWorkflowIR(workflow, { integrations })`. Without the integrations, and for `wait_workflow`, the outcomes are unknown and their `on:` keys are not checked.

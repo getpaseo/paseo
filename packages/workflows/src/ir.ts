@@ -17,7 +17,12 @@ import {
   type JsonValue,
   type StepEvalState,
 } from "./internal/expression.js";
-import { compileJsonSchema } from "./internal/json-schema.js";
+import {
+  compileJsonSchema,
+  findUndeclaredProperty,
+  isZodSchema,
+  zodToPathSchema,
+} from "./internal/json-schema.js";
 import { validateStateGraph } from "./internal/machine.js";
 import {
   toIntegrationLookup,
@@ -25,6 +30,7 @@ import {
   type IntegrationLookup,
 } from "./internal/outcomes.js";
 import { hasTriggerConditions, routesOf } from "./internal/routes.js";
+import { FINISH_STATUSES, readTransitionTarget } from "./internal/transition-target.js";
 import type { IntegrationRegistry, WorkflowIntegration } from "./index.js";
 
 export type {
@@ -42,16 +48,22 @@ export type {
 };
 export { evaluateExpression, evaluateStringExpression, parseDurationMs };
 
-export type TerminalStatus = "done" | "failed" | "cancelled";
+/** How a workflow can end its own run. Cancellation is external and is never one of them. */
+export type FinishStatus = "success" | "failed" | "skipped";
 export type SubjectConflictPolicy = "signal" | "queue" | "ignore" | "cancel_previous";
 
-export type TransitionTargetIR =
-  | { readonly next: string }
+export type FinishTargetIR =
   | {
-      readonly terminal: TerminalStatus;
+      readonly finish: "success" | "skipped";
+      /** A literal name for how the run ended. Absent means the finish status. */
+      readonly outcome?: string;
+      /** A diagnostic for people. Nothing routes on it. */
       readonly reason?: string;
       readonly outputs?: Readonly<Record<string, ExprNode>>;
-    };
+    }
+  | { readonly finish: "failed"; readonly reason?: string };
+
+export type TransitionTargetIR = { readonly next: string } | FinishTargetIR;
 
 export interface TriggerRecurrenceIR {
   readonly start: string;
@@ -119,15 +131,19 @@ export interface OutcomeIR {
   readonly id: string;
 }
 
-export interface StepBaseIR {
+/** What every step has, whether or not it reports an outcome. */
+export interface StepCommonIR {
   readonly id: string;
-  readonly when?: ExprNode;
   readonly maxLoops?: number;
-  /** Routes by reported outcome. `*` catches the outcomes with no route of their own. */
-  readonly on: Readonly<Record<string, TransitionTargetIR>>;
-  /** Engine results. Each has only its own route: `on` and `*` never apply to them. */
   readonly onMaxLoopsExceeded?: TransitionTargetIR;
-  readonly onSkipped?: TransitionTargetIR;
+}
+
+export interface StepBaseIR extends StepCommonIR {
+  /**
+   * Routes by reported outcome. `*` catches the outcomes with no route of their own. Engine
+   * results each have their own route: `on` and `*` never apply to them.
+   */
+  readonly on: Readonly<Record<string, TransitionTargetIR>>;
 }
 
 /** A step that waits on something outside the run, and so can time out. */
@@ -219,12 +235,25 @@ export interface SleepStepIR extends StepBaseIR {
   readonly until?: ExprNode;
 }
 
+export interface BranchCaseIR {
+  readonly if: ExprNode;
+  readonly target: TransitionTargetIR;
+}
+
+/** Takes the first case whose condition holds, else `else`. Runs nothing and reports nothing. */
+export interface BranchStepIR extends StepCommonIR {
+  readonly kind: "branch";
+  readonly cases: readonly BranchCaseIR[];
+  readonly else: TransitionTargetIR;
+}
+
 export type StepIR =
   | AgentStepIR
   | IntegrationStepIR
   | WaitWorkflowStepIR
   | GateStepIR
-  | SleepStepIR;
+  | SleepStepIR
+  | BranchStepIR;
 
 export interface WorkflowSubjectIR {
   readonly key: ExprNode;
@@ -288,7 +317,7 @@ const ExprPathSchema: z.ZodType<ExprPath> = z.union([
     .object({
       namespace: z.literal("steps"),
       stepId: z.string().min(1),
-      field: z.enum(["outcome", "attempts"]),
+      field: z.enum(["outcome", "attempts", "status", "error"]),
     })
     .strict(),
   z
@@ -332,16 +361,48 @@ export const ExprNodeSchema: z.ZodType<ExprNode> = z.lazy(() =>
   ]),
 );
 
-const TransitionTargetSchema: z.ZodType<TransitionTargetIR> = z.union([
-  z.object({ next: z.string().min(1) }).strict(),
-  z
-    .object({
-      terminal: z.enum(["done", "failed", "cancelled"]),
-      reason: z.string().min(1).optional(),
-      outputs: z.record(z.string().min(1), ExprNodeSchema).optional(),
-    })
-    .strict(),
-]);
+class TargetRefusal extends Error {
+  constructor(
+    readonly field: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function refuseTarget(field: string, message: string): never {
+  throw new TargetRefusal(field, message);
+}
+
+function targetOutput(value: unknown, name: string): ExprNode {
+  const parsed = ExprNodeSchema.safeParse(value);
+  if (parsed.success) {
+    return parsed.data;
+  }
+  return refuseTarget(`outputs.${name}`, "an output must be an expression");
+}
+
+const TransitionTargetSchema: z.ZodType<TransitionTargetIR> = z
+  .unknown()
+  .transform((value, context) => {
+    try {
+      // IR spells every target out; the string shorthand belongs to the authoring forms.
+      if (typeof value === "string") {
+        refuseTarget("", "a transition target is an object");
+      }
+      return readTransitionTarget(value, { refuse: refuseTarget, output: targetOutput });
+    } catch (error) {
+      if (!(error instanceof TargetRefusal)) {
+        throw error;
+      }
+      let path: string[] = [];
+      if (error.field !== "") {
+        path = error.field.split(".");
+      }
+      context.addIssue({ code: "custom", path, message: error.message });
+      return z.NEVER;
+    }
+  });
 
 const TriggerRecurrenceSchema = z
   .object({
@@ -429,11 +490,9 @@ const GateChoiceSchema: z.ZodType<GateChoiceIR> = z
 
 const StepBaseFields = {
   id: z.string().min(1),
-  when: ExprNodeSchema.optional(),
   maxLoops: z.number().int().positive().optional(),
   on: z.record(z.string().min(1), TransitionTargetSchema),
   onMaxLoopsExceeded: TransitionTargetSchema.optional(),
-  onSkipped: TransitionTargetSchema.optional(),
 };
 
 const TimedStepBaseFields = {
@@ -536,12 +595,26 @@ const SleepStepSchema = z
   })
   .strict();
 
+const BranchStepSchema = z
+  .object({
+    id: StepBaseFields.id,
+    kind: z.literal("branch"),
+    maxLoops: StepBaseFields.maxLoops,
+    cases: z
+      .array(z.object({ if: ExprNodeSchema, target: TransitionTargetSchema }).strict())
+      .min(1),
+    else: TransitionTargetSchema,
+    onMaxLoopsExceeded: StepBaseFields.onMaxLoopsExceeded,
+  })
+  .strict();
+
 const StepIRSchema: z.ZodType<StepIR> = z.discriminatedUnion("kind", [
   AgentStepSchema,
   IntegrationStepSchema,
   WaitWorkflowStepSchema,
   GateStepSchema,
   SleepStepSchema,
+  BranchStepSchema,
 ]);
 
 export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
@@ -577,7 +650,7 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
  * Validate a `WorkflowIR` structurally and statically:
  * - Schema shape (pure JSON, zero closures)
  * - Non-empty `on` trigger list with existing `next` states and no shadowed triggers
- * - All transition targets exist (or valid terminals)
+ * - All transition targets exist (or are valid finishes), and no state is named after a finish
  * - `on` routes only outcomes the step can report, and every one of them has a route
  * - `maxLoops` comes with `onMaxLoopsExceeded`, and every cycle contains such a state
  * - All `steps.<id>.*` expression references point to existing states
@@ -585,18 +658,29 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
  * - Sleep steps declare either `durationMs` or `until` (not neither, not both)
  * - Output and publish JSON Schemas compile under strict AJV
  */
-function validateStepDefinition(
-  key: string,
-  step: StepIR,
-  integrations: IntegrationLookup,
-  issues: WorkflowValidationIssue[],
-): void {
+function validateStateName(key: string, step: StepIR, issues: WorkflowValidationIssue[]): void {
+  if ((FINISH_STATUSES as readonly string[]).includes(key)) {
+    issues.push({
+      path: `states.${key}`,
+      message: `"${key}" is reserved for "finish: ${key}" and cannot name a state`,
+    });
+  }
+
   if (step.id !== key) {
     issues.push({
       path: `states.${key}.id`,
       message: `step id "${step.id}" must match state key "${key}"`,
     });
   }
+}
+
+function validateStepDefinition(
+  key: string,
+  step: StepIR,
+  integrations: IntegrationLookup,
+  issues: WorkflowValidationIssue[],
+): void {
+  validateStateName(key, step, issues);
 
   if (step.kind === "gate") {
     const seenChoiceIds = new Set<string>();
@@ -702,7 +786,7 @@ export function validateWorkflowIR(
   }
 
   issues.push(...validateStateGraph(ir.states));
-  issues.push(...validateExpressionReferences(ir, stateIds));
+  issues.push(...validateExpressionReferences(ir, stateIds, integrations));
 
   if (issues.length > 0) {
     throw new WorkflowValidationError(issues);
@@ -736,19 +820,26 @@ function validateTriggers(
   }
 }
 
-function validateStepExpressionReferences(
+function validateFinishOutputReferences(
   prefix: string,
   step: StepIR,
   checkExpr: (expr: ExprNode | undefined, location: string) => void,
 ): void {
-  checkExpr(step.when, `${prefix}.when`);
   for (const { path, target } of routesOf(step)) {
-    if ("terminal" in target && target.outputs !== undefined) {
+    if ("finish" in target && "outputs" in target && target.outputs !== undefined) {
       for (const [outKey, outExpr] of Object.entries(target.outputs)) {
         checkExpr(outExpr, `${prefix}.${path}.outputs.${outKey}`);
       }
     }
   }
+}
+
+function validateStepExpressionReferences(
+  prefix: string,
+  step: StepIR,
+  checkExpr: (expr: ExprNode | undefined, location: string) => void,
+): void {
+  validateFinishOutputReferences(prefix, step, checkExpr);
   switch (step.kind) {
     case "agent":
       checkExpr(step.title, `${prefix}.title`);
@@ -789,15 +880,54 @@ function validateStepExpressionReferences(
     case "sleep":
       checkExpr(step.until, `${prefix}.until`);
       break;
+    case "branch":
+      step.cases.forEach((branch, index) => checkExpr(branch.if, `${prefix}.cases.${index}.if`));
+      break;
   }
+}
+
+/** The JSON Schema a step's outputs are validated against, when it declares one. */
+function declaredOutputSchema(
+  step: StepIR | undefined,
+  integrations: IntegrationLookup,
+): JsonSchema | undefined {
+  if (step?.kind === "agent") {
+    return step.outputSchema;
+  }
+  if (step?.kind !== "integration") {
+    return undefined;
+  }
+  const schema = integrations(step.integration)?.steps?.[step.step]?.outputSchema;
+  if (isZodSchema(schema)) {
+    return zodToPathSchema(schema);
+  }
+  return schema;
 }
 
 function validateExpressionReferences(
   ir: WorkflowIR,
   stateIds: ReadonlySet<string>,
+  integrations: IntegrationLookup,
 ): WorkflowValidationIssue[] {
   const issues: WorkflowValidationIssue[] = [];
   const declaredValues = new Set(Object.keys(ir.values ?? {}));
+
+  const checkOutputPath = (stepId: string, path: readonly string[], location: string): void => {
+    const schema = declaredOutputSchema(ir.states[stepId], integrations);
+    if (schema === undefined) {
+      return;
+    }
+    const undeclared = findUndeclaredProperty(schema, path);
+    if (undeclared === undefined) {
+      return;
+    }
+    issues.push({
+      path: location,
+      message:
+        `expression references "steps.${stepId}.outputs.${path.join(".")}", ` +
+        `but "${undeclared}" is not declared in the output schema of "${stepId}"`,
+    });
+  };
 
   const checkExpr = (expr: ExprNode | undefined, location: string): void => {
     if (expr === undefined) {
@@ -809,6 +939,9 @@ function validateExpressionReferences(
           path: location,
           message: `expression references unknown step "${refPath.stepId}"`,
         });
+      }
+      if (refPath.namespace === "steps" && refPath.field === "outputs") {
+        checkOutputPath(refPath.stepId, refPath.path, location);
       }
       if (refPath.namespace === "values" && !declaredValues.has(refPath.name)) {
         issues.push({

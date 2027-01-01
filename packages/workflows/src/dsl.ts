@@ -17,12 +17,18 @@ import { untimedStepRefusal } from "./internal/routes.js";
 import { PACE_FORMAT_REFUSAL, parsePace, UNLIMITED_STEP_REFUSAL } from "./internal/step-limits.js";
 import { normalizeStepRetry, UNRETRYABLE_STEP_REFUSAL } from "./internal/step-retry.js";
 import {
+  readFinishTarget,
+  readTransitionTarget,
+  type TargetReader,
+} from "./internal/transition-target.js";
+import {
   validateWorkflowIR,
   type AgentSpecIR,
   type AgentStepIR,
   type AgentTargetIR,
   type AllowOutputIR,
   type AuthGrantIR,
+  type BranchStepIR,
   type ContinuationIR,
   type GateChoiceIR,
   type GateStepIR,
@@ -36,7 +42,8 @@ import {
   type StepRetryBackoffStrategy,
   type StepRetryIR,
   type SubjectConflictPolicy,
-  type TerminalStatus,
+  type FinishStatus,
+  type FinishTargetIR,
   type TransitionTargetIR,
   type TriggerIR,
   type WaitWorkflowStepIR,
@@ -48,15 +55,20 @@ import {
 export type ExprInput = ExprNode | JsonValue;
 export type StringExprInput = ExprNode | string;
 
-export type TransitionTargetInput =
-  | string
-  | StepHandle
-  | TransitionTargetIR
-  | {
-      readonly terminal: "succeeded";
-      readonly reason?: string;
-      readonly outputs?: Readonly<Record<string, ExprInput>>;
-    };
+export interface FinishOptions {
+  /** A literal name for how the run ended. Defaults to the finish status. */
+  readonly outcome?: string;
+  /** A diagnostic for people. Nothing routes on it. */
+  readonly reason?: string;
+  readonly outputs?: Readonly<Record<string, ExprInput>>;
+}
+
+export type FinishInput =
+  | ({ readonly finish: "success" | "skipped" } & FinishOptions)
+  | { readonly finish: "failed"; readonly reason?: string };
+
+/** A step name, `"success"`, `"failed"` or `"skipped"`, a step handle, or a finish. */
+export type TransitionTargetInput = string | StepHandle | { readonly next: string } | FinishInput;
 
 /** Routes by reported outcome. `*` catches the outcomes with no route of their own. */
 export type OutcomeRoutes<TOutcome extends string = string> = Readonly<
@@ -193,43 +205,27 @@ export const expr = {
   },
 } as const;
 
-export interface TerminalOptions {
-  readonly reason?: string;
-  readonly outputs?: Readonly<Record<string, ExprInput>>;
+function makeFinish(
+  status: FinishStatus,
+  reasonOrOptions: string | FinishOptions = {},
+): FinishTargetIR {
+  let options = reasonOrOptions;
+  if (typeof options === "string") {
+    options = { reason: options };
+  }
+  return readFinishTarget({ ...options, finish: status }, targetReader("finish"));
 }
 
-function makeTerminal(
-  status: TerminalStatus,
-  reasonOrOptions?: string | TerminalOptions,
-): TransitionTargetIR {
-  const options: TerminalOptions =
-    typeof reasonOrOptions === "string" ? { reason: reasonOrOptions } : (reasonOrOptions ?? {});
-  const target: {
-    terminal: TerminalStatus;
-    reason?: string;
-    outputs?: Readonly<Record<string, ExprNode>>;
-  } = { terminal: status };
-  if (options.reason !== undefined) {
-    target.reason = options.reason;
-  }
-  if (options.outputs !== undefined) {
-    target.outputs = compileExprRecord(options.outputs);
-  }
-  return target;
-}
-
-export const terminal = {
-  done(reasonOrOptions?: string | TerminalOptions): TransitionTargetIR {
-    return makeTerminal("done", reasonOrOptions);
+/** Ends the run. Cancellation is external, so there is no way to finish as cancelled. */
+export const finish = {
+  success(reasonOrOptions?: string | FinishOptions): FinishTargetIR {
+    return makeFinish("success", reasonOrOptions);
   },
-  succeeded(reasonOrOptions?: string | TerminalOptions): TransitionTargetIR {
-    return makeTerminal("done", reasonOrOptions);
+  failed(reasonOrOptions?: string | Pick<FinishOptions, "reason">): FinishTargetIR {
+    return makeFinish("failed", reasonOrOptions);
   },
-  failed(reasonOrOptions?: string | TerminalOptions): TransitionTargetIR {
-    return makeTerminal("failed", reasonOrOptions);
-  },
-  cancelled(reasonOrOptions?: string | TerminalOptions): TransitionTargetIR {
-    return makeTerminal("cancelled", reasonOrOptions);
+  skipped(reasonOrOptions?: string | FinishOptions): FinishTargetIR {
+    return makeFinish("skipped", reasonOrOptions);
   },
 } as const;
 
@@ -248,7 +244,6 @@ export interface AgentTargetInput {
 /** Routes for the engine results any step can have. */
 export interface EngineRouteConfig {
   readonly onMaxLoopsExceeded?: TransitionTargetInput;
-  readonly onSkipped?: TransitionTargetInput;
 }
 
 /** Routes for the engine results of a step that can also time out. */
@@ -283,7 +278,6 @@ export interface AgentStepConfig<TOutcome extends string = string>
   extends EngineRouteConfig, StepLimitConfig {
   readonly retry?: StepRetryConfig;
   readonly onError?: TransitionTargetInput;
-  readonly when?: ExprNode | string;
   readonly maxLoops?: number;
   readonly target?: AgentTargetInput;
   readonly agent?: AgentSpecIR;
@@ -309,7 +303,6 @@ export interface AgentStepConfig<TOutcome extends string = string>
 export interface IntegrationStepConfig extends TimedEngineRouteConfig, StepLimitConfig {
   readonly retry?: StepRetryConfig;
   readonly onError?: TransitionTargetInput;
-  readonly when?: ExprNode | string;
   readonly maxLoops?: number;
   readonly input?: Readonly<Record<string, ExprInput>>;
   readonly auth?: Readonly<Record<string, AuthGrantIR>>;
@@ -318,7 +311,6 @@ export interface IntegrationStepConfig extends TimedEngineRouteConfig, StepLimit
 }
 
 export interface WaitWorkflowStepConfig extends TimedEngineRouteConfig {
-  readonly when?: ExprNode | string;
   readonly maxLoops?: number;
   readonly workflow?: string | WorkflowIR;
   readonly outputKey?: StringExprInput;
@@ -330,7 +322,6 @@ export interface WaitWorkflowStepConfig extends TimedEngineRouteConfig {
 }
 
 export interface GateStepConfig<TChoice extends string = string> extends TimedEngineRouteConfig {
-  readonly when?: ExprNode | string;
   readonly maxLoops?: number;
   readonly title: StringExprInput;
   readonly summary?: StringExprInput;
@@ -341,12 +332,25 @@ export interface GateStepConfig<TChoice extends string = string> extends TimedEn
 }
 
 export interface SleepStepConfig extends EngineRouteConfig {
-  readonly when?: ExprNode | string;
   readonly maxLoops?: number;
   readonly duration?: DurationInput;
   readonly until?: StringExprInput;
   readonly on?: OutcomeRoutes<"done">;
 }
+
+export type BranchCaseInput = { readonly if: ExprNode | string } & (
+  | { readonly next: string | StepHandle }
+  | FinishInput
+);
+
+export interface BranchStepConfig extends EngineRouteConfig {
+  readonly maxLoops?: number;
+  /** The first case whose condition holds wins. */
+  readonly cases: readonly BranchCaseInput[];
+  readonly else: TransitionTargetInput;
+}
+
+const BRANCH_CONFIG_KEYS = new Set(["cases", "else", "maxLoops", "onMaxLoopsExceeded"]);
 
 function createHandle<TId extends string>(id: TId, blueprint: StepBlueprint): StepHandle<TId> {
   return {
@@ -369,11 +373,11 @@ function buildAgentBlueprint(config: AgentStepConfig): StepBlueprint {
   return {
     __kind: "step_blueprint",
     compile(id, extraTransitions): AgentStepIR {
+      refuseRemovedFields(id, config);
       refuseTimeoutRoute(id, "agent", config);
       const compiled: {
         id: string;
         kind: "agent";
-        when?: ExprNode;
         maxLoops?: number;
         target?: AgentTargetIR;
         agent?: AgentSpecIR;
@@ -396,12 +400,9 @@ function buildAgentBlueprint(config: AgentStepConfig): StepBlueprint {
         id,
         kind: "agent",
         prompt: toStringExprNode(config.prompt),
-        on: compileTransitions(config.on, extraTransitions),
+        on: compileTransitions(id, config.on, extraTransitions),
       };
 
-      if (config.when !== undefined) {
-        compiled.when = toConditionExpr(config.when);
-      }
       if (config.maxLoops !== undefined) {
         compiled.maxLoops = config.maxLoops;
       }
@@ -453,7 +454,7 @@ function buildAgentBlueprint(config: AgentStepConfig): StepBlueprint {
         ...compileStepLimits(id, config),
         ...compileStepRetry(id, config),
         outcomes: compileOutcomes(config.outcomes),
-        ...compileEngineRoutes(config),
+        ...compileEngineRoutes(id, config),
       }) as AgentStepIR;
     },
   };
@@ -475,10 +476,10 @@ function buildIntegrationBlueprint(
   return {
     __kind: "step_blueprint",
     compile(id, extraTransitions): IntegrationStepIR {
+      refuseRemovedFields(id, config);
       const compiled: {
         id: string;
         kind: "integration";
-        when?: ExprNode;
         maxLoops?: number;
         integration: string;
         step: string;
@@ -492,11 +493,8 @@ function buildIntegrationBlueprint(
         integration,
         step: stepName,
         input: compileExprRecord(config.input ?? {}),
-        on: compileTransitions(config.on, extraTransitions),
+        on: compileTransitions(id, config.on, extraTransitions),
       };
-      if (config.when !== undefined) {
-        compiled.when = toConditionExpr(config.when);
-      }
       if (config.maxLoops !== undefined) {
         compiled.maxLoops = config.maxLoops;
       }
@@ -510,7 +508,7 @@ function buildIntegrationBlueprint(
         ...compiled,
         ...compileStepLimits(id, config),
         ...compileStepRetry(id, config),
-        ...compileEngineRoutes(config),
+        ...compileEngineRoutes(id, config),
       }) as IntegrationStepIR;
     },
   };
@@ -533,12 +531,12 @@ function buildWaitWorkflowBlueprint(
   return {
     __kind: "step_blueprint",
     compile(id, extraTransitions): WaitWorkflowStepIR {
+      refuseRemovedFields(id, config);
       refuseStepLimits(id, config);
       refuseStepRetry(id, config);
       const compiled: {
         id: string;
         kind: "wait_workflow";
-        when?: ExprNode;
         maxLoops?: number;
         workflow: string;
         outputKey: ExprNode;
@@ -551,11 +549,8 @@ function buildWaitWorkflowBlueprint(
         kind: "wait_workflow",
         workflow: workflowId,
         outputKey: toStringExprNode(rawKey),
-        on: compileTransitions(config.on, extraTransitions),
+        on: compileTransitions(id, config.on, extraTransitions),
       };
-      if (config.when !== undefined) {
-        compiled.when = toConditionExpr(config.when);
-      }
       if (config.maxLoops !== undefined) {
         compiled.maxLoops = config.maxLoops;
       }
@@ -570,7 +565,7 @@ function buildWaitWorkflowBlueprint(
       }
       return canonicalizeStep({
         ...compiled,
-        ...compileEngineRoutes(config),
+        ...compileEngineRoutes(id, config),
       }) as WaitWorkflowStepIR;
     },
   };
@@ -580,12 +575,12 @@ function buildGateBlueprint(config: GateStepConfig): StepBlueprint {
   return {
     __kind: "step_blueprint",
     compile(id, extraTransitions): GateStepIR {
+      refuseRemovedFields(id, config);
       refuseStepLimits(id, config);
       refuseStepRetry(id, config);
       const compiled: {
         id: string;
         kind: "gate";
-        when?: ExprNode;
         maxLoops?: number;
         title: ExprNode;
         summary?: ExprNode;
@@ -607,11 +602,8 @@ function buildGateBlueprint(config: GateStepConfig): StepBlueprint {
           }
           return item;
         }),
-        on: compileTransitions(config.on, extraTransitions),
+        on: compileTransitions(id, config.on, extraTransitions),
       };
-      if (config.when !== undefined) {
-        compiled.when = toConditionExpr(config.when);
-      }
       if (config.maxLoops !== undefined) {
         compiled.maxLoops = config.maxLoops;
       }
@@ -624,7 +616,7 @@ function buildGateBlueprint(config: GateStepConfig): StepBlueprint {
       if (config.timeout !== undefined) {
         compiled.timeoutMs = parseDurationMs(config.timeout, `${id}.timeout`);
       }
-      return canonicalizeStep({ ...compiled, ...compileEngineRoutes(config) }) as GateStepIR;
+      return canonicalizeStep({ ...compiled, ...compileEngineRoutes(id, config) }) as GateStepIR;
     },
   };
 }
@@ -633,13 +625,13 @@ function buildSleepBlueprint(config: SleepStepConfig): StepBlueprint {
   return {
     __kind: "step_blueprint",
     compile(id, extraTransitions): SleepStepIR {
+      refuseRemovedFields(id, config);
       refuseTimeoutRoute(id, "sleep", config);
       refuseStepLimits(id, config);
       refuseStepRetry(id, config);
       const compiled: {
         id: string;
         kind: "sleep";
-        when?: ExprNode;
         maxLoops?: number;
         durationMs?: number;
         until?: ExprNode;
@@ -647,11 +639,8 @@ function buildSleepBlueprint(config: SleepStepConfig): StepBlueprint {
       } = {
         id,
         kind: "sleep",
-        on: compileTransitions(config.on, extraTransitions),
+        on: compileTransitions(id, config.on, extraTransitions),
       };
-      if (config.when !== undefined) {
-        compiled.when = toConditionExpr(config.when);
-      }
       if (config.maxLoops !== undefined) {
         compiled.maxLoops = config.maxLoops;
       }
@@ -661,7 +650,45 @@ function buildSleepBlueprint(config: SleepStepConfig): StepBlueprint {
       if (config.until !== undefined) {
         compiled.until = toStringExprNode(config.until);
       }
-      return canonicalizeStep({ ...compiled, ...compileEngineRoutes(config) }) as SleepStepIR;
+      return canonicalizeStep({ ...compiled, ...compileEngineRoutes(id, config) }) as SleepStepIR;
+    },
+  };
+}
+
+/** A step handle in `next` becomes its id, so that the rest of the target is still checked. */
+function withStepId(
+  target: { readonly next: string | StepHandle } | FinishInput,
+): TransitionTargetInput {
+  if ("next" in target && isStepHandle(target.next)) {
+    return { ...target, next: target.next.id };
+  }
+  return target as TransitionTargetInput;
+}
+
+function buildBranchBlueprint(config: BranchStepConfig): StepBlueprint {
+  return {
+    __kind: "step_blueprint",
+    compile(id, extraTransitions): BranchStepIR {
+      refuseRemovedFields(id, config);
+      let refused = Object.keys(config).find((key) => !BRANCH_CONFIG_KEYS.has(key));
+      if (refused === undefined && extraTransitions !== undefined) {
+        refused = "transitions";
+      }
+      if (refused !== undefined) {
+        const message = `step "${id}": a branch step only decides where to go; "${refused}" does not apply`;
+        throw new WorkflowValidationError([{ path: `states.${id}.${refused}`, message }]);
+      }
+      return canonicalizeStep({
+        id,
+        kind: "branch",
+        maxLoops: config.maxLoops,
+        cases: config.cases.map(({ if: condition, ...target }, index) => ({
+          if: toConditionExpr(condition),
+          target: compileTransitionTarget(withStepId(target), `states.${id}.cases.${index}`),
+        })),
+        else: compileTransitionTarget(config.else, `states.${id}.else`),
+        ...compileEngineRoutes(id, config),
+      }) as BranchStepIR;
     },
   };
 }
@@ -756,12 +783,28 @@ function sleepStep(
   return buildSleepBlueprint(idOrConfig);
 }
 
+function branchStep(config: BranchStepConfig): StepBlueprint;
+function branchStep<TId extends string>(id: TId, config: BranchStepConfig): StepHandle<TId>;
+function branchStep(
+  idOrConfig: string | BranchStepConfig,
+  maybeConfig?: BranchStepConfig,
+): StepBlueprint | StepHandle {
+  if (typeof idOrConfig === "string") {
+    if (maybeConfig === undefined) {
+      throw new Error("step.branch(id, config) requires a config object");
+    }
+    return createHandle(idOrConfig, buildBranchBlueprint(maybeConfig));
+  }
+  return buildBranchBlueprint(idOrConfig);
+}
+
 export const step = {
   agent: agentStep,
   integration: integrationStep,
   waitWorkflow: waitWorkflowStep,
   gate: gateStep,
   sleep: sleepStep,
+  branch: branchStep,
 } as const;
 
 export type TriggerInput = Omit<TriggerIR, "next"> & {
@@ -902,12 +945,13 @@ export function defineTrigger<TOutcome extends string = "ok">(
   }
   assertTriggerList(input.on);
 
-  // Declared outcomes need their own routes; only a step without any gets `ok: done`.
+  // Declared outcomes need their own routes; only a step without any gets `ok: success`.
   const declares = (input.run.outcomes?.length ?? 0) > 0;
-  const runConfig: AgentStepConfig = {
-    ...input.run,
-    on: input.run.on ?? (declares ? {} : { ok: terminal.done() }),
-  };
+  let defaultRoutes: AgentStepConfig["on"] = {};
+  if (!declares) {
+    defaultRoutes = { ok: finish.success() };
+  }
+  const runConfig: AgentStepConfig = { ...input.run, on: input.run.on ?? defaultRoutes };
 
   return defineWorkflow({
     id: workflowId,
@@ -1027,14 +1071,13 @@ export function assembleWorkflowIR(parts: {
   ]) as unknown as WorkflowIR;
 }
 
-const ENGINE_ROUTE_KEYS = ["onMaxLoopsExceeded", "onSkipped"];
-const TIMED_ENGINE_ROUTE_KEYS = ["onMaxLoopsExceeded", "onTimeout", "onSkipped"];
+const ENGINE_ROUTE_KEYS = ["onMaxLoopsExceeded"];
+const TIMED_ENGINE_ROUTE_KEYS = ["onMaxLoopsExceeded", "onTimeout"];
 
 const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
   agent: [
     "id",
     "kind",
-    "when",
     "maxLoops",
     "concurrency",
     "pace",
@@ -1062,7 +1105,6 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
   integration: [
     "id",
     "kind",
-    "when",
     "maxLoops",
     "concurrency",
     "pace",
@@ -1079,7 +1121,6 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
   wait_workflow: [
     "id",
     "kind",
-    "when",
     "maxLoops",
     "workflow",
     "outputKey",
@@ -1092,7 +1133,6 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
   gate: [
     "id",
     "kind",
-    "when",
     "maxLoops",
     "title",
     "summary",
@@ -1102,7 +1142,8 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
     "on",
     ...TIMED_ENGINE_ROUTE_KEYS,
   ],
-  sleep: ["id", "kind", "when", "maxLoops", "durationMs", "until", "on", ...ENGINE_ROUTE_KEYS],
+  sleep: ["id", "kind", "maxLoops", "durationMs", "until", "on", ...ENGINE_ROUTE_KEYS],
+  branch: ["id", "kind", "maxLoops", "cases", "else", ...ENGINE_ROUTE_KEYS],
 };
 
 export function canonicalizeStep(stepIr: StepIR): StepIR {
@@ -1205,6 +1246,7 @@ function compileAllowOutputs(
 }
 
 function compileTransitions(
+  id: string,
   base?: OutcomeRoutes,
   extra?: OutcomeRoutes,
 ): Readonly<Record<string, TransitionTargetIR>> {
@@ -1212,7 +1254,7 @@ function compileTransitions(
   const out: Record<string, TransitionTargetIR> = {};
   for (const [outcome, target] of Object.entries(merged)) {
     if (target !== undefined) {
-      out[outcome] = compileTransitionTarget(target);
+      out[outcome] = compileTransitionTarget(target, `states.${id}.on.${outcome}`);
     }
   }
   return out;
@@ -1221,6 +1263,16 @@ function compileTransitions(
 /** An empty list declares nothing, which leaves the step with `ok`. */
 function compileOutcomes(outcomes: readonly string[] | undefined): AgentStepIR["outcomes"] {
   return outcomes?.length ? outcomes.map((id) => ({ id })) : undefined;
+}
+
+/** A JavaScript caller or a spread can carry removed fields past the types. */
+function refuseRemovedFields(id: string, config: object): void {
+  for (const field of ["when", "onSkipped"]) {
+    if ((config as Record<string, unknown>)[field] !== undefined) {
+      const message = `step "${id}": "${field}" was removed; decide where to go in a step.branch before this one`;
+      throw new WorkflowValidationError([{ path: `states.${id}.${field}`, message }]);
+    }
+  }
 }
 
 /** The types already say so; this is for a config built without them. */
@@ -1274,8 +1326,10 @@ function compileStepRetry(
   id: string,
   config: { readonly retry?: StepRetryConfig; readonly onError?: TransitionTargetInput },
 ): { readonly retry?: StepRetryIR; readonly onError?: TransitionTargetIR } {
-  const onError =
-    config.onError === undefined ? undefined : compileTransitionTarget(config.onError);
+  let onError: TransitionTargetIR | undefined;
+  if (config.onError !== undefined) {
+    onError = compileTransitionTarget(config.onError, `states.${id}.onError`);
+  }
   if (config.retry === undefined) {
     return { onError };
   }
@@ -1297,49 +1351,40 @@ function compileStepRetry(
 
 /** Absent routes stay `undefined`; `canonicalizeStep` drops them. */
 function compileEngineRoutes(
+  id: string,
   config: TimedEngineRouteConfig,
-): Pick<GateStepIR, "onMaxLoopsExceeded" | "onTimeout" | "onSkipped"> {
-  const compile = (target: TransitionTargetInput | undefined): TransitionTargetIR | undefined =>
-    target === undefined ? undefined : compileTransitionTarget(target);
+): Pick<GateStepIR, "onMaxLoopsExceeded" | "onTimeout"> {
+  const compile = (field: "onMaxLoopsExceeded" | "onTimeout"): TransitionTargetIR | undefined => {
+    const target = config[field];
+    if (target === undefined) {
+      return undefined;
+    }
+    return compileTransitionTarget(target, `states.${id}.${field}`);
+  };
   return {
-    onMaxLoopsExceeded: compile(config.onMaxLoopsExceeded),
-    onTimeout: compile(config.onTimeout),
-    onSkipped: compile(config.onSkipped),
+    onMaxLoopsExceeded: compile("onMaxLoopsExceeded"),
+    onTimeout: compile("onTimeout"),
   };
 }
 
-function compileTransitionTarget(target: TransitionTargetInput): TransitionTargetIR {
-  if (typeof target === "string") {
-    if (target === "done" || target === "succeeded") {
-      return { terminal: "done" };
-    }
-    if (target === "failed") {
-      return { terminal: "failed" };
-    }
-    if (target === "cancelled") {
-      return { terminal: "cancelled" };
-    }
-    return { next: target };
-  }
+function compileTransitionTarget(target: TransitionTargetInput, path: string): TransitionTargetIR {
   if (isStepHandle(target)) {
     return { next: target.id };
   }
-  if ("next" in target) {
-    return { next: target.next };
-  }
-  const status: TerminalStatus = target.terminal === "succeeded" ? "done" : target.terminal;
-  const out: {
-    terminal: TerminalStatus;
-    reason?: string;
-    outputs?: Readonly<Record<string, ExprNode>>;
-  } = { terminal: status };
-  if (target.reason !== undefined) {
-    out.reason = target.reason;
-  }
-  if (target.outputs !== undefined) {
-    out.outputs = compileExprRecord(target.outputs as Readonly<Record<string, ExprInput>>);
-  }
-  return out;
+  return readTransitionTarget(target, targetReader(path));
+}
+
+function targetReader(path: string): TargetReader {
+  return {
+    refuse: (field, message) => {
+      let refusedAt = path;
+      if (field !== "") {
+        refusedAt = `${path}.${field}`;
+      }
+      throw new WorkflowValidationError([{ path: refusedAt, message }]);
+    },
+    output: (value) => toExprNode(value as ExprInput),
+  };
 }
 
 function compileSchemaInput(schema: z.ZodType | JsonSchema): JsonSchema {
