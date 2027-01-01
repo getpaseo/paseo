@@ -23,6 +23,10 @@ const HANDOFF_CONTEXT_KINDS: readonly AgentTimelineItem["type"][] = [
   "provider_switch",
 ];
 
+export function isHandoffContextItem(item: AgentTimelineItem): boolean {
+  return HANDOFF_CONTEXT_KINDS.includes(item.type);
+}
+
 type TextAgentAttachment = Extract<AgentAttachment, { type: "text" }>;
 
 export interface ProviderSwitchHandoffResult {
@@ -106,8 +110,9 @@ export function buildProviderSwitchHandoff(input: {
   budgetChars?: number;
 }): ProviderSwitchHandoffResult {
   const budgetChars = input.budgetChars ?? MAX_HANDOFF_CONTEXT_CHARS;
-  const tailWindowExceeded = input.rows.length > HANDOFF_TAIL_LIMIT;
-  const boundedRows = tailWindowExceeded ? input.rows.slice(-HANDOFF_TAIL_LIMIT) : input.rows;
+  const handoffRows = input.rows.filter((row) => isHandoffContextItem(row.item));
+  const tailWindowExceeded = handoffRows.length > HANDOFF_TAIL_LIMIT;
+  const boundedRows = tailWindowExceeded ? handoffRows.slice(-HANDOFF_TAIL_LIMIT) : handoffRows;
   const hasOlder = input.hasOlder || tailWindowExceeded;
   const entries = curateProjectedActivityEntries(
     boundedRows.map((row) => row.item),

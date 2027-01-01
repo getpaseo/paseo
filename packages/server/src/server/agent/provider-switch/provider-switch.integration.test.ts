@@ -1041,4 +1041,43 @@ describe("AgentManager provider switching", () => {
     expect(deliveredPrompts(codex)).toEqual([]);
     expect(deliveredPrompts(pi)).toEqual(["Hello"]);
   });
+
+  it("preserves prior messages when more than HANDOFF_TAIL_LIMIT non-handoff rows follow them", async () => {
+    const { cwd, manager, timeline, codex } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    await runAndWaitIdle(manager, created.id, "Keep this original requirement", "msg-1");
+
+    // Append >80 non-handoff rows (reasoning, plugin cards, notifications) after the exchange.
+    const noiseEntries = Array.from({ length: 85 }, (_, index) =>
+      index % 2 === 0
+        ? { item: { type: "reasoning" as const, text: `Thinking step ${index}` } }
+        : {
+            item: {
+              type: "notification" as const,
+              level: "info" as const,
+              message: `Info notice ${index}`,
+            },
+          },
+    );
+    await timeline.append({ agentId: created.id }, noiseEntries);
+
+    await manager.switchAgentProvider(created.id, { toProvider: "codex" });
+    await runAndWaitIdle(manager, created.id, "Continue on codex", "msg-2");
+
+    const delivered = deliveredPrompts(codex);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toContain("<chat-history-summary>");
+    expect(delivered[0]).toContain("Keep this original requirement");
+    expect(delivered[0]).not.toContain("[Earlier chat history omitted]");
+
+    const allRows = await readAllTimelineRows(timeline, { agentId: created.id });
+    const switchRow = allRows.find((entry) => entry.item.type === "provider_switch");
+    expect(switchRow?.item).toMatchObject({
+      type: "provider_switch",
+      context: {
+        includedItems: 2,
+        truncated: false,
+      },
+    });
+  });
 });

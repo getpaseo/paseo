@@ -137,6 +137,7 @@ import {
 import {
   buildProviderSwitchHandoff,
   HANDOFF_TAIL_LIMIT,
+  isHandoffContextItem,
   prependHandoffAttachment,
   promptHasChatHistoryAttachment,
   renderProviderPromptText,
@@ -3780,6 +3781,48 @@ export class AgentManager {
     }
   }
 
+  private async collectSwitchHandoffRows(
+    scope: TimelineScope,
+    beforeCursor?: { epoch: string; seq: number },
+  ): Promise<{ rows: ProjectedTimelineRow[]; hasOlder: boolean }> {
+    const collectedNewestFirst: ProjectedTimelineRow[] = [];
+    let cursor = beforeCursor;
+
+    for (;;) {
+      const page = await this.timeline.fetch(
+        scope,
+        cursor
+          ? { direction: "before", cursor, limit: HANDOFF_TAIL_LIMIT }
+          : { direction: "tail", limit: HANDOFF_TAIL_LIMIT },
+      );
+
+      for (let index = page.rows.length - 1; index >= 0; index -= 1) {
+        const row = page.rows[index]!;
+        if (!isHandoffContextItem(row.item)) {
+          continue;
+        }
+        if (collectedNewestFirst.length >= HANDOFF_TAIL_LIMIT) {
+          return { rows: collectedNewestFirst.toReversed(), hasOlder: true };
+        }
+        collectedNewestFirst.push(row);
+      }
+
+      if (page.rows.length === 0 || !page.hasOlder || page.startSeq === null) {
+        return { rows: collectedNewestFirst.toReversed(), hasOlder: false };
+      }
+
+      if (collectedNewestFirst.length >= HANDOFF_TAIL_LIMIT) {
+        return { rows: collectedNewestFirst.toReversed(), hasOlder: true };
+      }
+
+      if (cursor && page.startSeq >= cursor.seq) {
+        return { rows: collectedNewestFirst.toReversed(), hasOlder: false };
+      }
+
+      cursor = { epoch: page.epoch, seq: page.startSeq };
+    }
+  }
+
   private async buildPreSwitchHandoff(
     scope: TimelineScope,
     head: TimelineHead,
@@ -3788,10 +3831,9 @@ export class AgentManager {
     agentTitle: string | null,
     cwd: string,
   ) {
-    const beforePage = await this.timeline.fetch(scope, {
-      direction: "before",
-      cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq },
-      limit: HANDOFF_TAIL_LIMIT,
+    const { rows, hasOlder } = await this.collectSwitchHandoffRows(scope, {
+      epoch: head.epoch,
+      seq: head.activeSegmentStartSeq,
     });
     const markerPage = await this.timeline.fetch(scope, {
       direction: "before",
@@ -3806,8 +3848,8 @@ export class AgentManager {
         ? markerRow.item.fromProvider
         : fallbackFromProvider;
     return buildProviderSwitchHandoff({
-      rows: beforePage.rows,
-      hasOlder: beforePage.hasOlder,
+      rows,
+      hasOlder,
       fromProvider,
       toProvider,
       agentTitle,
@@ -3824,13 +3866,10 @@ export class AgentManager {
     if (existingLive) {
       await this.settleOpenRewind(existingLive, { judge: false });
     }
-    const tail = await this.timeline.fetch(scope, {
-      direction: "tail",
-      limit: HANDOFF_TAIL_LIMIT,
-    });
+    const { rows, hasOlder } = await this.collectSwitchHandoffRows(scope);
     return buildProviderSwitchHandoff({
-      rows: tail.rows,
-      hasOlder: tail.hasOlder,
+      rows,
+      hasOlder,
       fromProvider: source.fromProvider,
       toProvider,
       agentTitle: source.persistedTitle,

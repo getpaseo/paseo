@@ -160,6 +160,33 @@ describe("buildProviderSwitchHandoff", () => {
     expect(handoff.attachment!.text).not.toContain("Step 1\n");
   });
 
+  it("does not count filtered-out rows against HANDOFF_TAIL_LIMIT", () => {
+    const rows = [
+      row(1, { type: "user_message", text: "Original goal", messageId: "m1" }),
+      row(2, { type: "assistant_message", text: "Initial plan" }),
+      ...Array.from({ length: 85 }, (_, index) =>
+        row(index + 3, {
+          type: "reasoning",
+          text: `Thought ${index + 1}`,
+        }),
+      ),
+    ];
+
+    const handoff = buildProviderSwitchHandoff({
+      rows,
+      hasOlder: false,
+      fromProvider: "codex",
+      toProvider: "claude",
+    });
+
+    expect(handoff.attachment).not.toBeNull();
+    expect(handoff.summary.includedItems).toBe(2);
+    expect(handoff.summary.truncated).toBe(false);
+    expect(handoff.summary.omittedReasons).toBeUndefined();
+    expect(handoff.attachment!.text).toContain("[User] Original goal");
+    expect(handoff.attachment!.text).toContain("[Assistant] Initial plan");
+  });
+
   it("prepends handoff attachment and renders providerPromptText including attachments", () => {
     const attachment = {
       type: "text" as const,
