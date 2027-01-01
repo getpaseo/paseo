@@ -59,6 +59,11 @@
       "source": "./src/client/index.ts",
       "default": "./dist/client/index.js"
     },
+    "./internal/session-search": {
+      "types": "./dist/server/session-search.d.ts",
+      "source": "./src/server/session-search.ts",
+      "default": "./dist/server/session-search.js"
+    },
     "./internal/lifecycle": {
       "types": "./dist/server/lifecycle.d.ts",
       "source": "./src/server/lifecycle.ts",

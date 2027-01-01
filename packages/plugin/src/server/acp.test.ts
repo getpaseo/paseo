@@ -8,6 +8,7 @@ import {
   AgentSideConnection,
   PROTOCOL_VERSION,
   type Agent,
+  type SessionInfo,
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 import type {
@@ -8099,7 +8100,7 @@ describe("ACP tool call rows", () => {
     }
   });
 
-  it("returns enough sessions and closes the connection when another page stalls", async () => {
+  it("bounds a stalled page by raw rows and closes the connection even with fewer matches", async () => {
     const harness = connectorHarness({
       capabilities: { sessionCapabilities: { list: {} } },
       handleRequest(runtime, request) {
@@ -8107,7 +8108,10 @@ describe("ACP tool call rows", () => {
         const { cursor } = request.params as { cursor?: string };
         if (!cursor) {
           runtime.respond(request, {
-            sessions: [{ sessionId: "s1", cwd: "/repo", title: "First page" }],
+            sessions: [
+              { sessionId: "s0", cwd: "/repo", title: "Unrelated" },
+              { sessionId: "s1", cwd: "/repo", title: "First page" },
+            ],
             nextCursor: "stalled",
           });
         }
@@ -8124,7 +8128,7 @@ describe("ACP tool call rows", () => {
     const findListing = () =>
       harness.instances.find((instance) => countRequests(instance, "session/list") > 0);
     try {
-      await connection.send({ type: "sessions", requestId: "list", limit: 1 });
+      await connection.send({ type: "sessions", requestId: "list", query: "first", limit: 2 });
       const listed = await waitForEvent(events, (event) => event.type === "sessions");
       expect(listed).toMatchObject({ sessions: [{ title: "First page" }] });
       await expect.poll(findListing).toMatchObject({ readsCanceled: true, writesClosed: true });
@@ -8268,6 +8272,115 @@ describe("ACP tool call rows", () => {
     } finally {
       await connection.close();
     }
+  });
+});
+
+describe("ACP session search", () => {
+  async function connectListing(
+    page: (cursor?: string) => { sessions: SessionInfo[]; nextCursor?: string } | Error,
+  ) {
+    const requests: unknown[] = [];
+    const { connection, events } = await connectExtensionProvider({
+      capabilities: ["prompt.message", "session.list"],
+      harness: {
+        capabilities: { sessionCapabilities: { list: {} } },
+        handleRequest(runtime, request) {
+          if (request.method !== "session/list") return false;
+          requests.push(request.params);
+          const result = page((request.params as { cursor?: string }).cursor);
+          if (result instanceof Error) runtime.reject(request, result.message);
+          else runtime.respond(request, result);
+          return true;
+        },
+      },
+    });
+    async function list(requestId: string, query?: string, limit = 1) {
+      await connection.send({ type: "sessions", requestId, query, limit });
+      return waitForEvent(
+        events,
+        (event) =>
+          (event.type === "sessions" || event.type === "request.failed") &&
+          event.requestId === requestId,
+      );
+    }
+    return { list, requests };
+  }
+
+  const unrelated = Array.from({ length: 499 }, (_, index) => ({
+    sessionId: String(index),
+    cwd: "/work/repo",
+    title: "Unrelated",
+  }));
+
+  it("isolates concurrent title searches at rows 500 and 501 from ordinary listings", async () => {
+    const { list } = await connectListing(() => ({
+      sessions: [
+        ...unrelated,
+        { sessionId: "a", cwd: "/repo", title: "First fix", updatedAt: "2026-01-01T00:00:00Z" },
+        { sessionId: "b", cwd: "/repo", title: "Later fix", updatedAt: "2026-01-02T00:00:00Z" },
+      ],
+    }));
+    const [first, later, newest, ordinary, blank] = await Promise.all([
+      list("first", "First fix"),
+      list("later", "Later fix"),
+      list("newest", "  FIX  "),
+      list("ordinary"),
+      list("blank", "   "),
+    ]);
+    expect(first).toMatchObject({ sessions: [{ title: "First fix" }] });
+    expect(later).toMatchObject({ sessions: [{ title: "Later fix" }] });
+    expect(newest).toMatchObject({ sessions: [{ title: "Later fix" }] });
+    expect(ordinary).toMatchObject({ sessions: [{ title: "First fix" }] });
+    expect(blank).toMatchObject({ sessions: [{ title: "First fix" }] });
+  });
+
+  it("keeps the newest match and the first tie across a large unordered page", async () => {
+    const sessions = Array.from({ length: 4_097 }, (_, index) => ({
+      sessionId: String(index),
+      cwd: "/repo",
+      title: "Release",
+      updatedAt: index === 4_096 ? "2026-01-02T00:00:00Z" : "2026-01-01T00:00:00Z",
+    }));
+    const { list } = await connectListing(() => ({ sessions }));
+    expect(await list("large", "release", 2)).toMatchObject({
+      sessions: [
+        { persistence: { data: { sessionId: "4096" } } },
+        { persistence: { data: { sessionId: "0" } } },
+      ],
+    });
+  });
+
+  it("checks directory names across the last page but stops paging at 500 raw rows", async () => {
+    const { list, requests } = await connectListing((cursor) => {
+      if (!cursor) return { sessions: unrelated, nextCursor: "second" };
+      if (cursor !== "second") return new Error("Unexpected page");
+      return {
+        sessions: [
+          { sessionId: "a", cwd: "/work/Project-A" },
+          { sessionId: "b", cwd: "C:\\work\\Project-B" },
+          { sessionId: "c", cwd: "C:\\Project-C\\other" },
+        ],
+        nextCursor: "third",
+      };
+    });
+    expect(await list("directories", "project", 3)).toMatchObject({
+      sessions: [{ cwd: "/work/Project-A" }, { cwd: "C:\\work\\Project-B" }],
+    });
+    expect(requests).toEqual([{}, { cursor: "second" }]);
+  });
+
+  it("allows a fresh search after a failed listing", async () => {
+    let attempts = 0;
+    const { list, requests } = await connectListing(() => {
+      if (++attempts === 1) return new Error("Listing unavailable");
+      return { sessions: [...unrelated, { sessionId: "a", cwd: "/repo", title: "Found" }] };
+    });
+    expect(await list("failed", "Found")).toMatchObject({
+      type: "request.failed",
+      error: { message: expect.stringContaining("Listing unavailable") },
+    });
+    expect(await list("retry", "Found")).toMatchObject({ sessions: [{ title: "Found" }] });
+    expect(requests).toEqual([{}, {}]);
   });
 });
 

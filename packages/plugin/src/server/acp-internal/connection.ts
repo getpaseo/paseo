@@ -1,5 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { matchesSessionQuery, normalizeImportSessionQuery } from "../session-search.js";
 import { spawnProcess, terminateProcess } from "../process.js";
 import { Readable, Writable } from "node:stream";
 import type {
@@ -563,7 +564,13 @@ async function listSessions(
     boundarySessionId: "sessions",
     signal,
     run: (runtime) =>
-      runtime.listSessions({ cwd: input.cwd, limit: input.limit, extraScanDeadline }),
+      runtime.listSessions({
+        cwd: input.cwd,
+        query: normalizeImportSessionQuery(input.query),
+        limit: input.limit,
+        extraScanDeadline,
+        signal,
+      }),
     publish(selected) {
       state.emit({
         type: "sessions",
@@ -577,10 +584,6 @@ async function listSessions(
       });
     },
   });
-}
-
-function sessionUpdatedAt(session: SessionInfo): number {
-  return Date.parse(session.updatedAt ?? "") || 0;
 }
 
 async function openSession(
@@ -1621,21 +1624,29 @@ class AcpRuntime {
   /** Selects the most recent sessions from a bounded scan of the provider's pages. */
   async listSessions({
     cwd,
+    query,
     limit,
     extraScanDeadline,
+    signal,
   }: {
     cwd?: string;
+    query?: string;
     limit?: number;
     extraScanDeadline: number;
+    signal: AbortSignal;
   }): Promise<SessionInfo[]> {
     const wanted = Math.min(limit ?? SESSION_SCAN_LIMIT, SESSION_SCAN_LIMIT);
-    const sessions: SessionInfo[] = [];
+    const candidates: { session: SessionInfo; updatedAt: number }[] = [];
+    const keepNewest = () => {
+      candidates.sort((a, b) => b.updatedAt - a.updatedAt);
+      if (candidates.length > wanted) candidates.length = wanted;
+    };
+    let scanned = 0;
     let cursor: string | undefined;
-    // ACP does not guarantee that sessions arrive in recency order.
     for (let pages = 0; pages < SESSION_SCAN_LIMIT; pages += 1) {
-      // Once we have enough rows, pages can improve the order only within the original budget.
+      // Raw rows govern paging and timeouts even if none of them match.
       const remainingMs =
-        cursor && sessions.length >= wanted ? extraScanDeadline - performance.now() : undefined;
+        cursor && scanned >= wanted ? extraScanDeadline - performance.now() : undefined;
       if (remainingMs !== undefined && remainingMs <= 0) break;
       const request = this.call(this.connection.listSessions({ cwd, cursor }));
       const page =
@@ -1645,11 +1656,27 @@ class AcpRuntime {
               () => undefined,
             );
       if (!page) break;
-      sessions.push(...page.sessions.slice(0, SESSION_SCAN_LIMIT - sessions.length));
+      // A search can use the full response even when the page exceeds the paging budget.
+      const count = query
+        ? page.sessions.length
+        : Math.min(page.sessions.length, SESSION_SCAN_LIMIT - scanned);
+      for (let index = 0; index < count; index += 1) {
+        if (index > 0 && index % 4096 === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          signal.throwIfAborted();
+        }
+        const session = page.sessions[index];
+        if (!matchesSessionQuery(session, query)) continue;
+        candidates.push({ session, updatedAt: Date.parse(session.updatedAt ?? "") || 0 });
+        // ACP pages can be unordered and arbitrarily large. Stable sorts preserve ties.
+        if (candidates.length === 2 * SESSION_SCAN_LIMIT) keepNewest();
+      }
+      scanned += page.sessions.length;
       cursor = page.nextCursor ?? undefined;
-      if (!cursor || sessions.length === SESSION_SCAN_LIMIT) break;
+      if (!cursor || scanned >= SESSION_SCAN_LIMIT) break;
     }
-    return sessions.sort((a, b) => sessionUpdatedAt(b) - sessionUpdatedAt(a)).slice(0, wanted);
+    keepNewest();
+    return candidates.map(({ session }) => session);
   }
 
   async drainNotifications(): Promise<void> {
