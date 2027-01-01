@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { usePluginActivity } from "./host-copy";
 import { PluginHostMenu } from "./host-menu";
 import { listingText } from "./listing";
-import type { PluginHost } from "./plugin-hosts";
+import { manageableHosts, readyHosts, type PluginHost } from "./plugin-hosts";
 import type { PluginGallery } from "./use-plugin-gallery";
 
 /** What is happening to a listing across the hosts. */
@@ -36,6 +36,7 @@ export function ListingInstallControl({
   const { commands, hosts } = gallery;
   const { progress, installError } = useListingActivity(gallery, listing);
   const entry = gallery.byListing.get(listing.id);
+  const canInstallAnywhere = manageableHosts(readyHosts(hosts)).length > 0;
   const install = useCallback(() => onInstall(listing), [listing, onInstall]);
   const installOn = useCallback(
     (targets: readonly PluginHost[]) => onInstall(listing, targets),
@@ -55,6 +56,7 @@ export function ListingInstallControl({
       />
     );
   if (entry) {
+    if (!entry.copies[0]!.host.canManage) return null;
     const label = progress ?? t("settings.plugins.actions.remove");
     return (
       <Button
@@ -68,6 +70,7 @@ export function ListingInstallControl({
       </Button>
     );
   }
+  if (!canInstallAnywhere) return null;
   let label = t("settings.plugins.gallery.actions.install");
   if (progress) label = progress;
   else if (installError) label = t("settings.plugins.gallery.actions.retry");

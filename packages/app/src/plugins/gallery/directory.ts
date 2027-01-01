@@ -1,12 +1,26 @@
 import type { PluginListing, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
+import { hostsHaveSettled, readyHosts, type PluginHost } from "./plugin-hosts";
 
 /** One host's directory. After a failed refresh it has both the error and what it listed before. */
 export interface HostDirectory {
   serverId: string;
+  /** Whether this account can manage the host; used to recognize older collaborator daemons. */
+  canManage?: boolean;
   pending: boolean;
   index?: PluginListingIndex;
   error?: string;
+  /** True when the daemon rejected reading with `access_denied` (<= v0.23.3 collaborator). */
+  accessDenied?: boolean;
 }
+
+/** Why Browse either shows a directory or cannot yet. */
+export type DirectoryAvailability =
+  | { kind: "available" }
+  | { kind: "requiresUpdateForReadAccess" }
+  | { kind: "unsupported" }
+  | { kind: "loading" }
+  | { kind: "failed"; hosts: readonly PluginHost[] }
+  | { kind: "offline" };
 
 /** The host to read a listing from, with what its directory has. */
 export interface ListingReader {
@@ -14,6 +28,10 @@ export interface ListingReader {
   /** Undefined when no directory lists it, so only the host itself can say. */
   listing?: PluginListing;
   registry?: PluginListingIndex["registry"];
+}
+
+function isLegacyReadDenial(directory: HostDirectory): boolean {
+  return directory.accessDenied === true && directory.canManage === false;
 }
 
 function firstByKey<Item>(items: readonly Item[], key: (item: Item) => string): Item[] {
@@ -56,11 +74,44 @@ export function knownIndexes(directories: readonly HostDirectory[]): PluginListi
   return known.flatMap(({ index }) => index ?? []);
 }
 
-/** The hosts whose directory could not be read, or could not be refreshed. */
+/**
+ * The hosts whose directory could not be read, or could not be refreshed. Access denials on
+ * non-manageable hosts are suppressed because older daemons (`<= v0.23.3`) still require
+ * `daemon.manage` for registry reads.
+ */
 export function directoryFailures(directories: readonly HostDirectory[]) {
-  return directories.flatMap(({ serverId, error }) =>
-    error === undefined ? [] : [{ serverId, error }],
+  return directories.flatMap((directory) => {
+    if (directory.error === undefined || isLegacyReadDenial(directory)) return [];
+    return [{ serverId: directory.serverId, error: directory.error }];
+  });
+}
+
+/**
+ * Resolves the real state behind Browse so offline, connecting, loading, failed, and older
+ * collaborator daemons are never collapsed into "Update this host to browse plugins".
+ */
+export function directoryAvailability(
+  hosts: readonly PluginHost[],
+  directories: readonly HostDirectory[],
+): DirectoryAvailability {
+  const active = directories.some(
+    (directory) =>
+      directory.pending ||
+      directory.index !== undefined ||
+      (directory.error !== undefined && !isLegacyReadDenial(directory)),
   );
+  if (active) return { kind: "available" };
+  if (!hostsHaveSettled(hosts)) return { kind: "loading" };
+  if (directories.some(isLegacyReadDenial)) {
+    return { kind: "requiresUpdateForReadAccess" };
+  }
+  const hasUnsupportedHost =
+    readyHosts(hosts).some((host) => !host.installs.listings) ||
+    hosts.some((host) => host.state === "unsupported");
+  if (hasUnsupportedHost) return { kind: "unsupported" };
+  const failed = hosts.filter((host) => host.state === "failed");
+  if (failed.length > 0) return { kind: "failed", hosts: failed };
+  return { kind: "offline" };
 }
 
 /**
@@ -79,6 +130,8 @@ export function directoryReader(
     const listing = index?.plugins.find(({ id }) => id === listingId);
     if (listing) return { serverId, listing, registry: index?.registry };
   }
-  const [first] = directories;
-  return first && { serverId: first.serverId, registry: first.index?.registry };
+  const fallback =
+    directories.find((directory) => directory.index !== undefined) ??
+    directories.find((directory) => !isLegacyReadDenial(directory));
+  return fallback && { serverId: fallback.serverId, registry: fallback.index?.registry };
 }

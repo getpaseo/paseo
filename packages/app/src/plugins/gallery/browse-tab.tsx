@@ -25,6 +25,7 @@ import {
   type DirectorySort,
 } from "./listing";
 import type { PluginDirectory } from "./directory";
+import { HostsUnavailable } from "./host-states";
 import { describeHostFailures, type PluginHost } from "./plugin-hosts";
 import { PluginMeta, PluginRow, PluginTile } from "./plugin-row";
 import type { MergedPluginDirectory } from "./queries";
@@ -387,10 +388,32 @@ export function BrowseTab({
   onInstall(listing: PluginListing, hosts?: readonly PluginHost[]): void;
 }) {
   const { t } = useTranslation();
-  if (!directory.supported)
+  const { availability } = directory;
+  if (availability.kind === "requiresUpdateForReadAccess") {
+    return (
+      <Alert
+        size="sm"
+        variant="warning"
+        title={t("settings.plugins.gallery.directory.updateForReadAccess")}
+      />
+    );
+  }
+  if (availability.kind === "unsupported") {
     return (
       <Alert size="sm" variant="warning" title={t("settings.plugins.gallery.directory.update")} />
     );
+  }
+  if (availability.kind === "loading") {
+    return <PluginRowsSkeleton testID="plugin-directory-loading" />;
+  }
+  if (availability.kind === "failed") {
+    // With multiple hosts, HostAlerts already renders HostFailedAlert above the tab.
+    if (gallery.hosts.length > 1) return null;
+    return <HostsUnavailable hosts={availability.hosts} />;
+  }
+  if (availability.kind === "offline") {
+    return <HostsUnavailable hosts={gallery.hosts} />;
+  }
   let content = directory.pending ? <PluginRowsSkeleton testID="plugin-directory-loading" /> : null;
   if (directory.index)
     content = (

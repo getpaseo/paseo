@@ -393,7 +393,7 @@ export function AccountsDevicesView({
   // A directory that just arrived is newer than the minute tick, so a fresh invite reads its full
   // time instead of a minute less.
   const nowMs = freshestNowMs(data.nowMs, access.state);
-  const mayManageDaemon = canManageDaemon(serverInfo?.permissions);
+  const mayManageDaemon = canManageDaemon(serverInfo);
   const relayTurnOff = useRelayTurnOff({
     serverId,
     connections: data.connections,
