@@ -3290,6 +3290,44 @@ test("createAgent keeps an explicit default model the provider's catalog lists",
   }
 });
 
+test("reloadAgentSession keeps an explicit default model when the catalog cannot be read", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-router-reload-"));
+  let catalogUnreadable = false;
+  const client = new (class extends TestAgentClient {
+    override async fetchCatalog() {
+      if (catalogUnreadable) throw new Error("catalog refresh failed");
+      return {
+        models: [
+          { provider: this.provider, id: "default", label: "Auto" },
+          { provider: this.provider, id: "gpt-5.4", label: "GPT-5.4", isDefault: true },
+        ],
+        modes: [],
+      };
+    }
+  })();
+  const agentId = "00000000-0000-4000-8000-000000000104";
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+    idFactory: () => agentId,
+  });
+
+  try {
+    await manager.createAgent({ provider: "codex", cwd: workdir, model: "default" }, undefined, {
+      workspaceId: undefined,
+    });
+    catalogUnreadable = true;
+
+    const reloaded = await manager.reloadAgentSession(agentId);
+
+    expect(reloaded.config.model).toBe("default");
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("listDraftCommands returns no commands without guessing a missing model", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-commands-"));
   const storagePath = join(workdir, "agents");

@@ -10270,12 +10270,16 @@ export class AgentManager {
 
     const models = await this.listProviderModels(config);
     // "default" means "no choice" unless the provider lists a model by that ID, such as a router.
-    if (requested && models.some((model) => model.id === requested)) return requested;
+    // A catalog that cannot be read does not rule that out.
+    if (requested && (!models || models.some((model) => model.id === requested))) return requested;
     if (!resolveDefault) return undefined;
-    return (models.find((model) => model.isDefault) ?? models[0])?.id;
+    return (models?.find((model) => model.isDefault) ?? models?.[0])?.id;
   }
 
-  private async listProviderModels(config: AgentSessionConfig): Promise<AgentModelDefinition[]> {
+  /** The provider's models, or undefined when its catalog cannot be read. */
+  private async listProviderModels(
+    config: AgentSessionConfig,
+  ): Promise<AgentModelDefinition[] | undefined> {
     const client = this.clients.get(config.provider);
     if (!client) {
       return [];
@@ -10289,7 +10293,7 @@ export class AgentManager {
       return catalog.models;
     } catch {
       // Provider may not support model listing.
-      return [];
+      return undefined;
     }
   }
 

@@ -4,6 +4,7 @@ import path from "node:path";
 import type {
   ProviderEvent,
   ProviderInstallationLaunch,
+  ProviderPersistence,
   ProviderUpdateReport,
 } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
@@ -39,6 +40,8 @@ interface FakeGrok {
   promptError?: { code: number; message: string; data?: unknown };
   /** `session/update` payloads sent before a prompt ends. */
   toolUpdates?: unknown[];
+  /** Ask to run a command during a prompt, and end the turn once the client answers. */
+  asksPermission?: boolean;
 }
 
 function fakeGrokSource(grok: FakeGrok): string {
@@ -64,14 +67,37 @@ function fakeGrokSource(grok: FakeGrok): string {
     } else {
       log({ args, disabled: process.env.GROK_DISABLE_AUTOUPDATER ?? null });
       let authenticated = !grok.requireAuth;
+      let promptId;
       const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
       const update = (sessionId, body) => send({ method: "session/update", params: { sessionId, update: body } });
+      const session = {
+        modes: {
+          currentModeId: "default",
+          availableModes: [
+            { id: "default", name: "Agent" },
+            { id: "plan", name: "Plan" },
+            { id: "ask", name: "Ask" },
+          ],
+        },
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "grok-4.7",
+            options: [{ value: "grok-4.7", name: "Grok 4.7" }],
+          },
+        ],
+      };
       require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
         const { id, method, params } = JSON.parse(line);
         log({ method, params });
         const reply = (result) => send({ id, result });
         const fail = (error) => send({ id, error });
-        if (method === "initialize") {
+        if (method === undefined) {
+          send({ id: promptId, result: { stopReason: "end_turn" } });
+        } else if (method === "initialize") {
           reply({
             protocolVersion: params.protocolVersion,
             agentCapabilities: { loadSession: true },
@@ -83,27 +109,7 @@ function fakeGrokSource(grok: FakeGrok): string {
         } else if (method === "session/new") {
           if (!authenticated) return fail({ code: -32000, message: "Authentication required" });
           if (grok.modelsUpdate) send({ method: "_x.ai/models/update", params: grok.modelsUpdate });
-          reply({
-            sessionId: "grok-session",
-            modes: {
-              currentModeId: "default",
-              availableModes: [
-                { id: "default", name: "Agent" },
-                { id: "plan", name: "Plan" },
-                { id: "ask", name: "Ask" },
-              ],
-            },
-            configOptions: [
-              {
-                id: "model",
-                name: "Model",
-                category: "model",
-                type: "select",
-                currentValue: "grok-4.7",
-                options: [{ value: "grok-4.7", name: "Grok 4.7" }],
-              },
-            ],
-          });
+          reply({ sessionId: "grok-session", ...session });
           update("grok-session", {
             sessionUpdate: "available_commands_update",
             availableCommands: [
@@ -111,12 +117,24 @@ function fakeGrokSource(grok: FakeGrok): string {
               { name: "deep-research", description: "Research a topic" },
             ],
           });
+        } else if (method === "session/load") {
+          reply(session);
         } else if (method === "_x.ai/models/list" && grok.models) {
           reply({ result: grok.models });
         } else if (method === "session/prompt") {
           if (grok.promptError) return fail(grok.promptError);
           for (const body of grok.toolUpdates ?? []) update("grok-session", body);
-          reply({ stopReason: "end_turn" });
+          if (!grok.asksPermission) return reply({ stopReason: "end_turn" });
+          promptId = id;
+          send({
+            id: "permission",
+            method: "session/request_permission",
+            params: {
+              sessionId: "grok-session",
+              toolCall: { toolCallId: "call", title: "run_terminal_command", kind: "execute" },
+              options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+            },
+          });
         } else if (method === "session/close") {
           reply({});
         } else if (id !== undefined) {
@@ -192,7 +210,7 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
   const connection = await createGrokProvider().connect({
     launch,
     versions: [1],
-    capabilities: ["session.configure", "prompt.message"],
+    capabilities: ["session.configure", "session.persistence", "prompt.message"],
   });
   connections.push(connection);
   const events: ProviderEvent[] = [];
@@ -220,17 +238,18 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
     await connection.send({ type: "catalog", requestId: "catalog" });
     return (await until("catalog")).catalog;
   }
-  async function open() {
+  async function open(persistence?: ProviderPersistence) {
     await connection.send({
       type: "session.open",
       requestId: "open",
       sessionId: "session",
       config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      persistence,
       history: "skip",
     });
     await until("session.ready");
   }
-  async function prompt() {
+  async function startPrompt() {
     await connection.send({
       type: "session.prompt",
       sessionId: "session",
@@ -240,9 +259,12 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
         input: { type: "message", content: [{ type: "text", text: "hello" }] },
       },
     });
+  }
+  async function prompt() {
+    await startPrompt();
     return until("session.turn", (event) => event.state !== "started");
   }
-  return { connection, directory, events, until, discover, open, prompt };
+  return { connection, directory, events, until, discover, open, startPrompt, prompt };
 }
 
 const grok5 = {
@@ -375,6 +397,24 @@ describe("Grok Build catalog", () => {
       { id: "ask", permissionTier: "safe" },
       { id: "full-access", permissionTier: "dangerous", isUnattended: true },
     ]);
+  });
+
+  it("runs commands without asking in a new session", async () => {
+    const session = await connect({ asksPermission: true });
+    await session.open();
+
+    expect(await session.prompt()).toMatchObject({ state: "completed" });
+    expect(session.events.filter((event) => event.type === "session.permission")).toEqual([]);
+  });
+
+  it("asks before running commands in a resumed session that has no saved mode", async () => {
+    const session = await connect({ asksPermission: true });
+    await session.open({ version: 1, data: { sessionId: "grok-session" } });
+    await session.startPrompt();
+
+    const { request } = await session.until("session.permission");
+
+    expect(request).toMatchObject({ actions: [{ id: "allow-once" }] });
   });
 
   it("keeps model details on a running session and tells commands from skills", async () => {

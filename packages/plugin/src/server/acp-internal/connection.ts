@@ -1103,6 +1103,7 @@ class AcpRuntime {
     const resumeOnly = isResumeOnly(this.agentCapabilities);
     const replaysExisting = nativeSessionId !== null && input.history === "replay";
     const isLoadedReplay = replaysExisting && !resumeOnly;
+    const isNewSession = nativeSessionId === null;
     let response: SessionSetup;
     if (!nativeSessionId) {
       response = await this.createNewSession(input.config.cwd, mcpServers, meta);
@@ -1112,7 +1113,7 @@ class AcpRuntime {
       response = await this.loadExistingSession(nativeSessionId, input, mcpServers, meta);
     }
     this.adoptSessionSetup(response);
-    await this.applyInitialConfig(input.config);
+    await this.applyInitialConfig(input.config, { isNewSession });
     const canConfigure = this.canConfigureSession();
     const sessionCapabilities = connectionCapabilities.filter(
       (capability) => capability !== "session.configure" || canConfigure,
@@ -1927,19 +1928,25 @@ class AcpRuntime {
     }
   }
 
-  private async applyInitialConfig(config: ProviderSessionConfig): Promise<void> {
+  private async applyInitialConfig(
+    config: ProviderSessionConfig,
+    { isNewSession }: { isNewSession: boolean },
+  ): Promise<void> {
     const requested: AcpConfigChange[] = [];
     if (config.model) requested.push({ target: "model", value: config.model });
     const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
     const { settings, legacyAutoAccept } = this.withoutLegacyAutoAccept(
       jsonRecord(config.providerOptions ?? config.settings),
     );
+    // A resumed session without a saved mode keeps the agent's, so it never loses approvals.
+    const defaultMode =
+      isNewSession && autoAcceptMode?.default ? autoAcceptMode.mode.id : undefined;
     // The toggle stays saved after a mode is chosen here, so it counts only while the saved mode
     // is one the generic adapter wrote.
     const mode =
       legacyAutoAccept && autoAcceptMode && !this.offersMode(config.mode)
         ? autoAcceptMode.mode.id
-        : (config.mode ?? (autoAcceptMode?.default ? autoAcceptMode.mode.id : undefined));
+        : (config.mode ?? defaultMode);
     if (mode) requested.push({ target: "mode", value: mode });
     if (config.thinkingOption) {
       requested.push({ target: "thinking", value: config.thinkingOption });
