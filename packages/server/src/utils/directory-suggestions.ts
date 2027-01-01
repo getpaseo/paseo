@@ -410,8 +410,7 @@ async function searchChildren(input: SearchInput): Promise<RankedEntry[]> {
   const ranked = input.found;
   for await (const entry of readChildren(parent, input)) {
     if (input.signal.aborted) break;
-    if (!isPathInsideRoot(input.root, entry.resolvedPath) || !shouldDiscover(entry, discoveryInput))
-      continue;
+    if (!staysInsideRoot(entry, input.root) || !shouldDiscover(entry, discoveryInput)) continue;
     const candidate: TraversedEntry = {
       ...entry,
       visiblePath: path.join(visibleParent, entry.name),
