@@ -12,7 +12,7 @@ import {
   type ActivityEntry,
 } from "../activity-curator.js";
 
-export const HANDOFF_TAIL_LIMIT = 80;
+const HANDOFF_TAIL_LIMIT = 80;
 export const MAX_HANDOFF_CONTEXT_CHARS = MAX_FORK_CONTEXT_CHARS;
 const MAX_HANDOFF_METADATA_CHARS = 1_000;
 const HANDOFF_OMITTED_MARKER = "[Earlier chat history omitted]\n";
@@ -22,10 +22,6 @@ const HANDOFF_CONTEXT_KINDS: readonly AgentTimelineItem["type"][] = [
   "tool_call",
   "provider_switch",
 ];
-
-export function isHandoffContextItem(item: AgentTimelineItem): boolean {
-  return HANDOFF_CONTEXT_KINDS.includes(item.type);
-}
 
 type TextAgentAttachment = Extract<AgentAttachment, { type: "text" }>;
 
@@ -100,20 +96,26 @@ function fitHandoffEntries(
   };
 }
 
-export function buildProviderSwitchHandoff(input: {
-  rows: readonly ProjectedTimelineRow[];
-  hasOlder: boolean;
+export async function buildProviderSwitchHandoff(input: {
+  newestFirst: AsyncIterable<ProjectedTimelineRow>;
   fromProvider: AgentProvider;
   toProvider: AgentProvider;
   agentTitle?: string | null;
   cwd?: string | null;
   budgetChars?: number;
-}): ProviderSwitchHandoffResult {
+}): Promise<ProviderSwitchHandoffResult> {
   const budgetChars = input.budgetChars ?? MAX_HANDOFF_CONTEXT_CHARS;
-  const handoffRows = input.rows.filter((row) => isHandoffContextItem(row.item));
-  const tailWindowExceeded = handoffRows.length > HANDOFF_TAIL_LIMIT;
-  const boundedRows = tailWindowExceeded ? handoffRows.slice(-HANDOFF_TAIL_LIMIT) : handoffRows;
-  const hasOlder = input.hasOlder || tailWindowExceeded;
+  const boundedRows: ProjectedTimelineRow[] = [];
+  let hasOlder = false;
+  for await (const row of input.newestFirst) {
+    if (!HANDOFF_CONTEXT_KINDS.includes(row.item.type)) continue;
+    if (boundedRows.length === HANDOFF_TAIL_LIMIT) {
+      hasOlder = true;
+      break;
+    }
+    boundedRows.push(row);
+  }
+  boundedRows.reverse();
   const entries = curateProjectedActivityEntries(
     boundedRows.map((row) => row.item),
     {
