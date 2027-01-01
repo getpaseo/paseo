@@ -58,20 +58,25 @@ export type SubagentDetailLookup = (
   sessionId: string,
 ) => Pick<AcpSubagentRecord, "title" | "description"> | undefined;
 
+export interface SubagentDetailResolver {
+  readonly lookup: SubagentDetailLookup;
+  readonly resolveSessionId?: (sessionId: string) => string;
+}
+
 /**
  * The row for a tool call whose transformers set no detail, read from the call's ACP `kind`,
  * `rawInput`, `rawOutput`, `content` and `locations` the way the ACP spec defines them.
  */
 export function standardToolCallDetail(
   call: AcpToolCallSnapshot,
-  lookupSubagent?: SubagentDetailLookup,
+  subagents?: SubagentDetailResolver,
 ): ProviderToolCallDetail {
   const referencedSessionId = extractSessionReference(call.content);
   if (referencedSessionId) {
     return buildSubAgentToolCallDetail({
-      childSessionId: referencedSessionId,
+      childSessionId: subagents?.resolveSessionId?.(referencedSessionId) ?? referencedSessionId,
       toolTitle: call.title,
-      child: lookupSubagent?.(referencedSessionId),
+      child: subagents?.lookup(referencedSessionId),
     });
   }
   const parts: ToolCallParts = {

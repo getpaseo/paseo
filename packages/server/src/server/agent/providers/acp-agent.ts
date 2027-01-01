@@ -816,7 +816,6 @@ interface PendingPermission {
 
 interface ACPChildSessionState {
   readonly toolCalls: Map<string, ACPToolSnapshot>;
-  pendingUserMessage: PendingUserMessage | null;
   fallbackAssistantMessageId: string | null;
 }
 
@@ -3682,11 +3681,8 @@ export class ACPAgentSession implements AgentSession, ACPClientHandler {
     }
   }
 
-  private dropReplayedChildMessage(
-    childSessionId: string,
-    effectiveMessageId: string | null,
-  ): void {
-    if (!this.replayingHistory || !effectiveMessageId) return;
+  private dropReplayedChildMessage(childSessionId: string, effectiveMessageId: string): void {
+    if (!this.replayingHistory) return;
     const key = `${childSessionId}\0${effectiveMessageId}`;
     const indices = this.persistedSessionMessageIndices.get(key);
     if (!indices) return;
@@ -4358,7 +4354,6 @@ export class ACPAgentSession implements AgentSession, ACPClientHandler {
     if (!state) {
       state = {
         toolCalls: new Map(),
-        pendingUserMessage: null,
         fallbackAssistantMessageId: null,
       };
       this.childStates.set(childSessionId, state);
@@ -4488,11 +4483,13 @@ export class ACPAgentSession implements AgentSession, ACPClientHandler {
         this.dropReplayedChildMessage(childSessionId, op.previousEffectiveMessageId);
         continue;
       }
-      if (op.kind === "replace") {
+      if (op.type === "replace") {
         this.dropReplayedChildMessage(childSessionId, op.previousEffectiveMessageId);
       }
       const text = op.role === "assistant_message" ? op.delta : op.text;
       if (text.length === 0) continue;
+      const messageId =
+        op.source === "session_message" ? op.effectiveMessageId : (op.messageId ?? undefined);
       events.push(
         this.wrapSubagentEvent({
           type: "timeline",
@@ -4500,7 +4497,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandler {
           item: {
             type: op.role,
             text,
-            messageId: op.effectiveMessageId,
+            ...(messageId ? { messageId } : {}),
           },
         }),
       );
@@ -4508,41 +4505,15 @@ export class ACPAgentSession implements AgentSession, ACPClientHandler {
     return events;
   }
 
-  private flushChildUserMessage(
-    childSessionId: string,
-    state: ACPChildSessionState | undefined,
-  ): AgentStreamEvent[] {
-    if (!state?.pendingUserMessage) return [];
-    const pending = state.pendingUserMessage;
-    state.pendingUserMessage = null;
-    return [
-      this.wrapSubagentEvent({
-        type: "timeline",
-        id: childSessionId,
-        item: {
-          type: "user_message",
-          text: pending.text,
-          ...(pending.messageId ? { messageId: pending.messageId } : {}),
-        },
-      }),
-    ];
-  }
-
   private flushChildPendingMessages(childSessionId: string): AgentStreamEvent[] {
-    return [
-      ...this.flushChildUserMessage(childSessionId, this.childStates.get(childSessionId)),
-      ...this.translateChildSessionMessageOps(
-        childSessionId,
-        this.sessionMessages.flush(childSessionId),
-      ),
-    ];
+    return this.translateChildSessionMessageOps(
+      childSessionId,
+      this.sessionMessages.flush(childSessionId),
+    );
   }
 
   private flushAllChildPendingMessages(): AgentStreamEvent[] {
     const events: AgentStreamEvent[] = [];
-    for (const [childSessionId, state] of this.childStates) {
-      events.push(...this.flushChildUserMessage(childSessionId, state));
-    }
     for (const { sessionId, ops } of this.sessionMessages.flushAll()) {
       events.push(...this.translateChildSessionMessageOps(sessionId, ops));
     }
@@ -4555,64 +4526,33 @@ export class ACPAgentSession implements AgentSession, ACPClientHandler {
   ): AgentStreamEvent[] {
     const state = this.ensureChildState(childSessionId);
     if (update.sessionUpdate === "user_message_chunk") {
-      return [
-        ...this.translateChildSessionMessageOps(
-          childSessionId,
-          this.sessionMessages.flush(childSessionId),
-        ),
-        ...this.handleChildUserMessageChunk(childSessionId, state, update),
-      ];
+      state.fallbackAssistantMessageId = null;
+      return this.translateChildSessionMessageOps(
+        childSessionId,
+        this.sessionMessages.reduceUserMessageChunk(childSessionId, {
+          text: contentBlockToText(update.content),
+          messageId: update.messageId,
+          effectiveId: update.messageId ?? "user_message_chunk",
+          hideFromScrollback: update._meta?.hideFromScrollback === true,
+        }),
+      );
     }
     if (update.sessionUpdate === "session_message_chunk") {
       state.fallbackAssistantMessageId = null;
-      return [
-        ...this.flushChildUserMessage(childSessionId, state),
-        ...this.translateChildSessionMessageOps(
-          childSessionId,
-          this.sessionMessages.reduceChunk(childSessionId, update),
-        ),
-      ];
+      return this.translateChildSessionMessageOps(
+        childSessionId,
+        this.sessionMessages.reduceChunk(childSessionId, update),
+      );
     }
     if (update.sessionUpdate === "session_message") {
       state.fallbackAssistantMessageId = null;
-      return [
-        ...this.flushChildUserMessage(childSessionId, state),
-        ...this.translateChildSessionMessageOps(
-          childSessionId,
-          this.sessionMessages.reduceMessage(childSessionId, update),
-        ),
-      ];
+      return this.translateChildSessionMessageOps(
+        childSessionId,
+        this.sessionMessages.reduceMessage(childSessionId, update),
+      );
     }
     const flushed = this.flushChildPendingMessages(childSessionId);
     return [...flushed, ...this.handleChildNonChunkUpdate(childSessionId, state, update)];
-  }
-
-  private handleChildUserMessageChunk(
-    childSessionId: string,
-    state: ACPChildSessionState,
-    update: Extract<SessionUpdate, { sessionUpdate: "user_message_chunk" }>,
-  ): AgentStreamEvent[] {
-    state.fallbackAssistantMessageId = null;
-    if (update._meta?.hideFromScrollback === true) {
-      return this.flushChildPendingMessages(childSessionId);
-    }
-    const chunkText = contentBlockToText(update.content);
-    if (!chunkText) return [];
-    const messageId = update.messageId ?? undefined;
-    const pending = state.pendingUserMessage;
-    const startsNewMessage = Boolean(
-      pending?.messageId && messageId && pending.messageId !== messageId,
-    );
-    const events = startsNewMessage ? this.flushChildUserMessage(childSessionId, state) : [];
-    state.pendingUserMessage ??= {
-      text: "",
-      ...(messageId ? { messageId } : {}),
-    };
-    if (!state.pendingUserMessage.messageId && messageId) {
-      state.pendingUserMessage.messageId = messageId;
-    }
-    state.pendingUserMessage.text += chunkText;
-    return events;
   }
 
   private handleChildNonChunkUpdate(

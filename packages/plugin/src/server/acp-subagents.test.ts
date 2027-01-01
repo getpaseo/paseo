@@ -410,7 +410,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "session.opened",
-          sessionId: "paseo-root:child-1",
+          sessionId: "native-root:child-1",
           parentSessionId: "paseo-root",
           restoration: "parent",
           title: "Test investigator",
@@ -422,8 +422,8 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "session.opened",
-          sessionId: "paseo-root:grand-1",
-          parentSessionId: "paseo-root:child-1",
+          sessionId: "native-root:grand-1",
+          parentSessionId: "native-root:child-1",
           restoration: "parent",
           title: "Log parser",
           cwd: "/repo/wt-child",
@@ -444,7 +444,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
           type: "sub_agent",
           subAgentType: "Test investigator",
           description: "Finds failing test",
-          childSessionId: "child-1",
+          childSessionId: "native-root:child-1",
           log: "",
         },
       });
@@ -453,7 +453,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       const childItems = events
         .filter(
           (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
-            e.type === "timeline.item" && e.sessionId === "paseo-root:child-1",
+            e.type === "timeline.item" && e.sessionId === "native-root:child-1",
         )
         .map((e) => e.item);
       expect(childItems).toContainEqual(
@@ -483,7 +483,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "session.turn",
-          sessionId: "paseo-root:grand-1",
+          sessionId: "native-root:grand-1",
           state: "failed",
           error: { message: "Log missing" },
         }),
@@ -491,7 +491,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "timeline.item",
-          sessionId: "paseo-root:grand-1",
+          sessionId: "native-root:grand-1",
           item: expect.objectContaining({ type: "error", message: "Log missing" }),
         }),
       );
@@ -686,10 +686,10 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         (e) => e.type === "session.opened" && e.sessionId === "paseo-root",
       );
       const childOpenedIdx = events.findIndex(
-        (e) => e.type === "session.opened" && e.sessionId === "paseo-root:child-hist",
+        (e) => e.type === "session.opened" && e.sessionId === "native-root:child-hist",
       );
       const childMsgIdx = events.findIndex(
-        (e) => e.type === "timeline.item" && e.sessionId === "paseo-root:child-hist",
+        (e) => e.type === "timeline.item" && e.sessionId === "native-root:child-hist",
       );
       expect(rootOpenedIdx).toBeGreaterThanOrEqual(0);
       expect(childOpenedIdx).toBeGreaterThan(rootOpenedIdx);
@@ -698,7 +698,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       // Replayed running child must NOT remain running.
       const childTurns = events.filter(
         (e): e is Extract<ProviderEvent, { type: "session.turn" }> =>
-          e.type === "session.turn" && e.sessionId === "paseo-root:child-hist",
+          e.type === "session.turn" && e.sessionId === "native-root:child-hist",
       );
       expect(childTurns.at(-1)?.state).toBe("completed");
     } finally {
@@ -752,7 +752,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         events.some(
           (e) =>
             e.type === "timeline.item" &&
-            e.sessionId === "paseo-root:child-skip" &&
+            e.sessionId === "native-root:child-skip" &&
             e.item.type === "assistant_message" &&
             e.item.text.includes("Old message"),
         ),
@@ -771,7 +771,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         events,
         (e) =>
           e.type === "timeline.item" &&
-          e.sessionId === "paseo-root:child-skip" &&
+          e.sessionId === "native-root:child-skip" &&
           e.item.type === "assistant_message" &&
           e.item.text === "Fresh live output",
       );
@@ -792,10 +792,10 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
               update?: { sessionUpdate?: string; sessionId?: string };
             } | null;
             if (params?.update?.sessionUpdate === "subagent_update" && params.update.sessionId) {
-              // Simulate an observer trying to open the same scoped child session id.
+              // Simulate an observer trying to open the same native-root-scoped child session id.
               context.emit({
                 type: "session.opened",
-                sessionId: `${context.sessionId}:${params.update.sessionId}`,
+                sessionId: `${params.sessionId}:${params.update.sessionId}`,
                 parentSessionId: context.sessionId,
                 capabilities: ["session.subsession"],
                 restoration: "parent",
@@ -847,13 +847,13 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         events,
         (e) =>
           e.type === "timeline.item" &&
-          e.sessionId === "paseo-root:child-dup" &&
+          e.sessionId === "native-root:child-dup" &&
           e.item.type === "assistant_message" &&
           e.item.text === "Native child reply",
       );
 
       const opens = events.filter(
-        (e) => e.type === "session.opened" && e.sessionId === "paseo-root:child-dup",
+        (e) => e.type === "session.opened" && e.sessionId === "native-root:child-dup",
       );
       expect(opens).toHaveLength(1);
       expect(observedNotifications).toContain("session/update");
@@ -927,7 +927,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         events,
         (e) =>
           e.type === "timeline.item" &&
-          e.sessionId === "paseo-root:child-e" &&
+          e.sessionId === "native-root:child-e" &&
           e.item.type === "user_message" &&
           e.item.text === "Hello child!",
       );
@@ -1135,7 +1135,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         events,
         (e) =>
           e.type === "timeline.item" &&
-          e.sessionId === "paseo-root:child-reuse" &&
+          e.sessionId === "native-root:child-reuse" &&
           e.item.type === "assistant_message" &&
           e.item.text === "Second reply",
       );
@@ -1144,7 +1144,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         .filter(
           (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
             e.type === "timeline.item" &&
-            e.sessionId === "paseo-root:child-reuse" &&
+            e.sessionId === "native-root:child-reuse" &&
             e.item.type === "assistant_message",
         )
         .map((e) => e.item as Extract<typeof e.item, { type: "assistant_message" }>);
@@ -1158,8 +1158,15 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
     }
   });
 
-  it("scopes child session IDs per root session, buffers child user_message_chunk, and terminalizes open tools on child cancel", async () => {
-    const harness = createFakeAcpHarness();
+  it("scopes child session IDs per native root session, buffers child user_message_chunk, and terminalizes open tools on child cancel", async () => {
+    let nextNativeSession = 1;
+    const harness = createFakeAcpHarness({
+      onRequest: (instance, req) => {
+        if (req.method !== "session/new") return false;
+        instance.respond(req, { sessionId: `native-root-${nextNativeSession++}` });
+        return true;
+      },
+    });
     const connection = await runAcpProvider({
       id: "acp-multi-root",
       label: "ACP Multi Root",
@@ -1180,9 +1187,9 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       const agentA = harness.instances[1]!;
       const agentB = harness.instances[2]!;
 
-      // Both ACP processes announce "child-1"; boundary IDs stay disjoint.
+      // Both ACP processes announce "child-1"; native-root-scoped IDs stay disjoint.
       agentA.notify("session/update", {
-        sessionId: "native-root",
+        sessionId: "native-root-1",
         update: {
           sessionUpdate: "subagent_update",
           sessionId: "child-1",
@@ -1191,7 +1198,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         },
       });
       agentB.notify("session/update", {
-        sessionId: "native-root",
+        sessionId: "native-root-2",
         update: {
           sessionUpdate: "subagent_update",
           sessionId: "child-1",
@@ -1227,7 +1234,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         },
       });
       agentA.notify("session/update", {
-        sessionId: "native-root",
+        sessionId: "native-root-1",
         update: {
           sessionUpdate: "subagent_update",
           sessionId: "child-1",
@@ -1238,18 +1245,20 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       await waitForEvent(
         events,
         (e) =>
-          e.type === "session.turn" && e.sessionId === "root-a:child-1" && e.state === "canceled",
+          e.type === "session.turn" &&
+          e.sessionId === "native-root-1:child-1" &&
+          e.state === "canceled",
       );
       await waitForEvent(
         events,
-        (e) => e.type === "session.opened" && e.sessionId === "root-b:child-1",
+        (e) => e.type === "session.opened" && e.sessionId === "native-root-2:child-1",
       );
 
       // Buffered user_message_chunk emitted exactly once.
       const userMsgs = events.filter(
         (e) =>
           e.type === "timeline.item" &&
-          e.sessionId === "root-a:child-1" &&
+          e.sessionId === "native-root-1:child-1" &&
           e.item.type === "user_message",
       );
       expect(userMsgs).toHaveLength(1);
@@ -1259,7 +1268,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "timeline.item",
-          sessionId: "root-a:child-1",
+          sessionId: "native-root-1:child-1",
           item: expect.objectContaining({
             type: "tool_call",
             callId: "t-open",
@@ -1303,7 +1312,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         .filter(
           (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
             e.type === "timeline.item" &&
-            e.sessionId === "paseo-root:child-r" &&
+            e.sessionId === "native-root:child-r" &&
             e.item.type === "assistant_message",
         )
         .map((e) => (e.item.type === "assistant_message" ? e.item.text : ""));
@@ -1328,7 +1337,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         .filter(
           (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
             e.type === "timeline.item" &&
-            e.sessionId === "paseo-root:child-live" &&
+            e.sessionId === "native-root:child-live" &&
             e.item.type === "assistant_message",
         )
         .map((e) =>
@@ -1375,24 +1384,26 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       );
       await waitForEvent(events, (e) => e.type === "session.ready");
 
-      // Replayed ID-less replies across two turns keep distinct IDs (never merge into AB) and stay inactive.
+      // Repeated running update keeps Reply A on one ID; idle->running starts a distinct ID for Reply B.
       const replayedReplies = events
         .filter(
           (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
             e.type === "timeline.item" &&
-            e.sessionId === "paseo-root:child-turns" &&
+            e.sessionId === "native-root:child-turns" &&
             e.item.type === "assistant_message",
         )
         .map((e) =>
           e.item.type === "assistant_message" ? { id: e.item.id, text: e.item.text } : null,
         );
-      expect(replayedReplies).toHaveLength(2);
-      expect(replayedReplies[0]?.text).toBe("Reply A");
-      expect(replayedReplies[1]?.text).toBe("Reply B");
-      expect(replayedReplies[0]?.id).not.toBe(replayedReplies[1]?.id);
+      const finalById = new Map<string, string>();
+      for (const reply of replayedReplies) {
+        if (reply) finalById.set(reply.id, reply.text);
+      }
+      expect([...finalById.values()]).toEqual(["Reply A", "Reply B"]);
+      expect(finalById.size).toBe(2);
 
       const replayedChildTurns = events.filter(
-        (e) => e.type === "session.turn" && e.sessionId === "paseo-root:child-turns",
+        (e) => e.type === "session.turn" && e.sessionId === "native-root:child-turns",
       );
       expect(replayedChildTurns.at(-1)).toMatchObject({ state: "completed" });
 
@@ -1410,7 +1421,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         (e) => e.type === "session.turn" && e.sessionId === "paseo-root" && e.state === "completed",
       );
 
-      // Early session tool call before subagent_update carries plain native childSessionId matching persistence.
+      // Early session tool call before subagent_update carries the exact native-root-scoped ID matching session.opened.
       const earlyTool = events.find(
         (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
           e.type === "timeline.item" &&
@@ -1420,14 +1431,13 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       );
       expect(earlyTool?.item).toMatchObject({
         type: "tool_call",
-        detail: { type: "sub_agent", childSessionId: "child-early" },
+        detail: { type: "sub_agent", childSessionId: "native-root:child-early" },
       });
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "session.opened",
-          sessionId: "paseo-root:child-early",
+          sessionId: "native-root:child-early",
           toolCallId: "call-early",
-          persistence: { version: 1, data: { sessionId: "child-early" } },
         }),
       );
 
@@ -1436,7 +1446,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         .filter(
           (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
             e.type === "timeline.item" &&
-            e.sessionId === "paseo-root:child-early" &&
+            e.sessionId === "native-root:child-early" &&
             (e.item.type === "user_message" || e.item.type === "assistant_message"),
         )
         .map((e) => ({
@@ -1472,7 +1482,23 @@ function handleReplayTurnsAndEarlyRefRequest(
       sessionId: "child-turns",
       update: {
         sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: "Reply A" },
+        content: { type: "text", text: "Reply " },
+      },
+    });
+    agent.notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate: "subagent_update",
+        sessionId: "child-turns",
+        title: "Multi-turn replay (updated)",
+        state: { state: "running" },
+      },
+    });
+    agent.notify("session/update", {
+      sessionId: "child-turns",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "A" },
       },
     });
     agent.notify("session/update", {

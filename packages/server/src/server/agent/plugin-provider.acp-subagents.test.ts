@@ -160,6 +160,9 @@ rl.on("line", async (line) => {
           { optionId: "reject-once", name: "Deny", kind: "reject_once" },
         ],
       });
+      if (perm?.outcome?.outcome !== "selected" || perm?.outcome?.optionId !== "allow-once") {
+        throw new Error("Expected selected allow-once permission, got: " + JSON.stringify(perm));
+      }
       send({
         method: "session/update",
         params: {
@@ -168,7 +171,7 @@ rl.on("line", async (line) => {
             sessionUpdate: "tool_call_update",
             toolCallId: "cmd-a",
             status: "completed",
-            rawOutput: { outcome: perm?.outcome?.outcome ?? "unknown" },
+            rawOutput: { optionId: perm.outcome.optionId },
           },
         },
       });
@@ -400,27 +403,32 @@ describe("ACP v1 plugin subagents through PluginAgentClient + AgentManager", () 
       expect(resB.finalText).toBe("root-b-done");
       expect(approvedPermissions).toHaveLength(1);
 
-      // Both concurrent roots have their own persisted "worker" child with zero cross-root leakage.
+      // Both concurrent roots have distinct persistent native-root-scoped child IDs with zero cross-root leakage.
       const subagentsA = await manager1.listProviderSubagents(agentA.id);
       const subagentsB = await manager1.listProviderSubagents(agentB.id);
-      expect(subagentsA.map((s) => s.id)).toEqual(["worker"]);
-      expect(subagentsB.map((s) => s.id)).toEqual(["worker"]);
+      expect(subagentsA).toHaveLength(1);
+      expect(subagentsB).toHaveLength(1);
+      const workerAId = subagentsA[0]!.id;
+      const workerBId = subagentsB[0]!.id;
+      expect(workerAId).toMatch(/^acp-root-\d+:worker$/);
+      expect(workerBId).toMatch(/^acp-root-\d+:worker$/);
+      expect(workerAId).not.toBe(workerBId);
 
-      // Early session tool call on root A carries the exact persisted child ID "worker".
+      // Early session tool call on root A carries the exact persisted child ID matching subagentsA[0].id.
       const rootATimeline = await readAllAgentTimelineItems(manager1, agentA.id);
       expect(rootATimeline).toContainEqual(
         expect.objectContaining({
           type: "tool_call",
           callId: "spawn-a",
-          detail: expect.objectContaining({ type: "sub_agent", childSessionId: "worker" }),
+          detail: expect.objectContaining({ type: "sub_agent", childSessionId: workerAId }),
         }),
       );
 
       const workerATimelineBefore = await manager1.fetchProviderSubagentTimeline(
         agentA.id,
-        "worker",
+        workerAId,
       );
-      const workerBTimeline = await manager1.fetchProviderSubagentTimeline(agentB.id, "worker");
+      const workerBTimeline = await manager1.fetchProviderSubagentTimeline(agentB.id, workerBId);
       expect(
         workerATimelineBefore.rows
           .filter((e) => e.item.type === "assistant_message")
@@ -438,24 +446,24 @@ describe("ACP v1 plugin subagents through PluginAgentClient + AgentManager", () 
       const resumed = await manager1.runAgent(agentA.id, "root-a-resumed");
       expect(resumed.finalText).toBe("root-a-resumed-done");
 
-      // Persisted child identity stayed "worker" across resume (still 1 child, no UUID drift).
+      // Persisted child identity stayed identical across resume (still 1 child, no UUID drift).
       const subagentsAfterResume = await manager1.listProviderSubagents(agentA.id);
-      expect(subagentsAfterResume.map((s) => s.id)).toEqual(["worker"]);
+      expect(subagentsAfterResume.map((s) => s.id)).toEqual([workerAId]);
 
-      // Both pre-resume and post-resume activity live on the single "worker" timeline with zero duplicate replay.
+      // Both pre-resume and post-resume activity live on the single child timeline with zero duplicate replay.
       const workerATimelineAfter = await manager1.fetchProviderSubagentTimeline(
         agentA.id,
-        "worker",
+        workerAId,
       );
       const assistantTexts = workerATimelineAfter.rows
         .filter((e) => e.item.type === "assistant_message")
         .map((e) => (e.item.type === "assistant_message" ? e.item.text : ""));
       expect(assistantTexts).toEqual(["A:before-resume", "A:after-resume"]);
 
-      // Agent B's "worker" timeline stayed completely isolated.
+      // Agent B's child timeline stayed completely isolated.
       const workerBTimelineAfter = await manager1.fetchProviderSubagentTimeline(
         agentB.id,
-        "worker",
+        workerBId,
       );
       expect(
         workerBTimelineAfter.rows

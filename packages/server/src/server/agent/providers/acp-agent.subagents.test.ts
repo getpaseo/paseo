@@ -1499,7 +1499,32 @@ rl.on("line", (line) => {
         sessionId: "c-turns",
         update: {
           sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: "Reply A" },
+          content: { type: "text", text: "Reply " },
+        },
+      },
+    });
+    // Repeated running state during a title refresh must NOT split Reply A into two messages.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "root-turns",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "c-turns",
+          title: "Replay worker (updated)",
+          state: { state: "running" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-turns",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "A" },
         },
       },
     });

@@ -49,6 +49,7 @@ interface StoredSubagent {
   title: string | null;
   description: string | null;
   status: AcpSubagentStatus;
+  lastRawState: string | null;
   ownCwd: string | null;
   ownAdditionalDirectories: readonly string[] | null;
   canCancel: boolean;
@@ -182,20 +183,12 @@ export class AcpSubagentRegistry {
 
     applySubagentMetadataPatch(child, update);
 
-    // Per ACP v1: capabilities in replayed session/load updates are historical and MUST NOT
-    // become effective capabilities.
-    if (!isReplay && update.capabilities !== undefined) {
-      child.canCancel = canCancelFromCapabilities(update.capabilities);
-    }
-
-    const mapped = mapSubagentState({
-      state: update.state,
-      currentStatus: child.status,
+    const { mapped, rawStateChanged } = applySubagentStatePatch({
+      child,
+      update,
+      isNew,
       isReplay,
     });
-    if (mapped.status !== null) {
-      child.status = mapped.status;
-    }
 
     if (isNew) {
       this.children.set(childId, child);
@@ -209,7 +202,7 @@ export class AcpSubagentRegistry {
       isNew,
       isReplay,
       statusChanged,
-      hasStateUpdate: update.state !== undefined,
+      rawStateChanged,
       status: record.status,
       cancelledNow: mapped.cancelledNow,
     });
@@ -249,6 +242,7 @@ export class AcpSubagentRegistry {
       title: null,
       description: null,
       status: "completed",
+      lastRawState: null,
       ownCwd: null,
       ownAdditionalDirectories: null,
       canCancel: false,
@@ -293,6 +287,35 @@ export class AcpSubagentRegistry {
       toolCallId: child.toolCallId,
     };
   }
+}
+
+function applySubagentStatePatch(input: {
+  child: StoredSubagent;
+  update: SubagentUpdate;
+  isNew: boolean;
+  isReplay: boolean;
+}): { mapped: MappedState; rawStateChanged: boolean } {
+  const { child, update, isNew, isReplay } = input;
+  // Per ACP v1: capabilities in replayed session/load updates are historical and MUST NOT
+  // become effective capabilities.
+  if (!isReplay && update.capabilities !== undefined) {
+    child.canCancel = canCancelFromCapabilities(update.capabilities);
+  }
+  const previousRawState = child.lastRawState;
+  const nextRawState = rawSubagentState(update.state);
+  if (nextRawState !== undefined) {
+    child.lastRawState = nextRawState;
+  }
+  const mapped = mapSubagentState({
+    state: update.state,
+    currentStatus: child.status,
+    isReplay,
+  });
+  if (mapped.status !== null) {
+    child.status = mapped.status;
+  }
+  const rawStateChanged = !isNew && nextRawState !== undefined && nextRawState !== previousRawState;
+  return { mapped, rawStateChanged };
 }
 
 function applySubagentMetadataPatch(child: StoredSubagent, update: SubagentUpdate): void {
@@ -391,17 +414,27 @@ function mapSubagentState(input: {
 
 export type AcpSessionMessageOp =
   | {
-      readonly type: "emit";
-      readonly kind: "append" | "replace";
+      readonly type: "append";
+      readonly source: "session_message" | "user_message_chunk";
+      readonly role: "user_message" | "assistant_message";
+      readonly messageId: string | null;
+      readonly effectiveMessageId: string;
+      readonly text: string;
+      readonly delta: string;
+    }
+  | {
+      readonly type: "replace";
+      readonly source: "session_message";
       readonly role: "user_message" | "assistant_message";
       readonly messageId: string;
       readonly effectiveMessageId: string;
-      readonly previousEffectiveMessageId: string | null;
+      readonly previousEffectiveMessageId: string;
       readonly text: string;
       readonly delta: string;
     }
   | {
       readonly type: "clear";
+      readonly source: "session_message";
       readonly role: "user_message" | "assistant_message";
       readonly messageId: string;
       readonly effectiveMessageId: string;
@@ -417,30 +450,37 @@ interface StoredSessionMessage {
 }
 
 interface PendingIncomingMessage {
-  readonly messageId: string;
+  readonly source: "session_message" | "user_message_chunk";
+  readonly messageId: string | null;
   readonly effectiveMessageId: string;
-  readonly text: string;
+  text: string;
 }
 
 function effectiveSessionMessageId(messageId: string, revision: number): string {
   return revision === 0 ? messageId : `${messageId}#${revision}`;
 }
 
+function rawSubagentState(state: StateUpdate | null | undefined): string | null | undefined {
+  if (state === undefined) return undefined;
+  if (state === null) return null;
+  return state.state;
+}
+
 function computeChildLifecyclePolicy(input: {
   isNew: boolean;
   isReplay: boolean;
   statusChanged: boolean;
-  hasStateUpdate: boolean;
+  rawStateChanged: boolean;
   status: AcpSubagentStatus;
   cancelledNow: boolean;
 }): Pick<
   AcpSubagentApplyResult,
   "resetFallbackMessageIds" | "cancelPermissions" | "terminalizeTools"
 > {
-  const { isNew, isReplay, statusChanged, hasStateUpdate, status, cancelledNow } = input;
+  const { isNew, isReplay, statusChanged, rawStateChanged, status, cancelledNow } = input;
   const liveStop = !isReplay && statusChanged && status !== "running";
   return {
-    resetFallbackMessageIds: !isNew && (statusChanged || hasStateUpdate),
+    resetFallbackMessageIds: !isNew && (statusChanged || rawStateChanged),
     cancelPermissions: cancelledNow || liveStop,
     terminalizeTools: liveStop && (status === "canceled" || status === "failed") ? status : null,
   };
@@ -458,10 +498,10 @@ function diffSubagentMetadata(
 }
 
 /**
- * Reassembles ACP v1 `session_message` and `session_message_chunk` updates per `(sessionId, messageId)`,
- * classifies direction within a child session into `user_message` (incoming) or
- * `assistant_message` (outgoing), and owns ordered buffering/flushing of incoming chunks so both
- * ACP runtimes emit identical message sequences.
+ * Reassembles ACP v1 `session_message`, `session_message_chunk`, and legacy `user_message_chunk`
+ * updates per child session, classifies direction into `user_message` (incoming) or
+ * `assistant_message` (outgoing), and owns all child incoming-message buffering and flushing so
+ * both ACP runtimes emit identical ordered operations.
  */
 export class AcpSessionMessageAssembler {
   private readonly messages = new Map<string, StoredSessionMessage>();
@@ -484,16 +524,17 @@ export class AcpSessionMessageAssembler {
     const pending = this.pendingIncoming.get(sessionId);
     if (!pending) return [];
     this.pendingIncoming.delete(sessionId);
-    const stored = this.messages.get(`${sessionId}\0${pending.messageId}`);
-    if (stored) stored.emitted = true;
+    if (pending.source === "session_message" && pending.messageId) {
+      const stored = this.messages.get(`${sessionId}\0${pending.messageId}`);
+      if (stored) stored.emitted = true;
+    }
     return [
       {
-        type: "emit",
-        kind: "append",
+        type: "append",
+        source: pending.source,
         role: "user_message",
         messageId: pending.messageId,
         effectiveMessageId: pending.effectiveMessageId,
-        previousEffectiveMessageId: null,
         text: pending.text,
         delta: pending.text,
       },
@@ -512,10 +553,54 @@ export class AcpSessionMessageAssembler {
     return results;
   }
 
+  reduceUserMessageChunk(
+    sessionId: string,
+    input: {
+      text: string;
+      messageId?: string | null;
+      effectiveId: string;
+      hideFromScrollback?: boolean;
+    },
+  ): AcpSessionMessageOp[] {
+    if (input.hideFromScrollback) {
+      return this.flush(sessionId);
+    }
+    if (!input.text) return [];
+
+    const messageId = input.messageId ?? null;
+    const ops: AcpSessionMessageOp[] = [];
+    const pending = this.pendingIncoming.get(sessionId);
+    const startsNewMessage =
+      pending !== undefined &&
+      (pending.source !== "user_message_chunk" ||
+        (pending.messageId !== null && messageId !== null
+          ? pending.messageId !== messageId
+          : pending.effectiveMessageId !== input.effectiveId));
+    if (startsNewMessage) {
+      ops.push(...this.flush(sessionId));
+    }
+
+    const current = this.pendingIncoming.get(sessionId);
+    if (current) {
+      current.text += input.text;
+    } else {
+      this.pendingIncoming.set(sessionId, {
+        source: "user_message_chunk",
+        messageId,
+        effectiveMessageId: input.effectiveId,
+        text: input.text,
+      });
+    }
+    return ops;
+  }
+
   reduceMessage(sessionId: string, update: SessionMessage): AcpSessionMessageOp[] {
     const ops: AcpSessionMessageOp[] = [];
     const pending = this.pendingIncoming.get(sessionId);
-    if (pending && pending.messageId !== update.messageId) {
+    if (
+      pending &&
+      (pending.source !== "session_message" || pending.messageId !== update.messageId)
+    ) {
       ops.push(...this.flush(sessionId));
     }
 
@@ -537,7 +622,9 @@ export class AcpSessionMessageAssembler {
             .filter((part) => part.length > 0)
             .join("\n");
 
-    const matchesPending = this.pendingIncoming.get(sessionId)?.messageId === update.messageId;
+    const currentPending = this.pendingIncoming.get(sessionId);
+    const matchesPending =
+      currentPending?.source === "session_message" && currentPending.messageId === update.messageId;
     if (!nextText) {
       this.applyClear(sessionId, update.messageId, stored, matchesPending, ops);
       return ops;
@@ -562,7 +649,12 @@ export class AcpSessionMessageAssembler {
     const role = sessionMessageRole(sessionId, stored);
     const ops: AcpSessionMessageOp[] = [];
     const pending = this.pendingIncoming.get(sessionId);
-    if (pending && (role === "assistant_message" || pending.messageId !== update.messageId)) {
+    if (
+      pending &&
+      (role === "assistant_message" ||
+        pending.source !== "session_message" ||
+        pending.messageId !== update.messageId)
+    ) {
       ops.push(...this.flush(sessionId));
     }
 
@@ -570,6 +662,7 @@ export class AcpSessionMessageAssembler {
     const effectiveMessageId = effectiveSessionMessageId(update.messageId, stored.revision);
     if (role === "user_message") {
       this.pendingIncoming.set(sessionId, {
+        source: "session_message",
         messageId: update.messageId,
         effectiveMessageId,
         text: stored.text,
@@ -579,12 +672,11 @@ export class AcpSessionMessageAssembler {
 
     stored.emitted = true;
     ops.push({
-      type: "emit",
-      kind: "append",
+      type: "append",
+      source: "session_message",
       role: "assistant_message",
       messageId: update.messageId,
       effectiveMessageId,
-      previousEffectiveMessageId: null,
       text: stored.text,
       delta: chunkText,
     });
@@ -626,6 +718,7 @@ export class AcpSessionMessageAssembler {
     stored.revision += 1;
     ops.push({
       type: "clear",
+      source: "session_message",
       role: sessionMessageRole(sessionId, stored),
       messageId,
       effectiveMessageId: effectiveSessionMessageId(messageId, stored.revision),
@@ -651,12 +744,11 @@ export class AcpSessionMessageAssembler {
       stored.text = nextText;
       stored.emitted = true;
       ops.push({
-        type: "emit",
-        kind: "append",
+        type: "append",
+        source: "session_message",
         role,
         messageId,
         effectiveMessageId: previousEffectiveId,
-        previousEffectiveMessageId: null,
         text: nextText,
         delta: nextText,
       });
@@ -670,12 +762,11 @@ export class AcpSessionMessageAssembler {
       stored.text = nextText;
       stored.emitted = true;
       ops.push({
-        type: "emit",
-        kind: "append",
+        type: "append",
+        source: "session_message",
         role,
         messageId,
         effectiveMessageId: previousEffectiveId,
-        previousEffectiveMessageId: null,
         text: nextText,
         delta,
       });
@@ -686,8 +777,8 @@ export class AcpSessionMessageAssembler {
     stored.revision += 1;
     stored.emitted = true;
     ops.push({
-      type: "emit",
-      kind: "replace",
+      type: "replace",
+      source: "session_message",
       role,
       messageId,
       effectiveMessageId: effectiveSessionMessageId(messageId, stored.revision),

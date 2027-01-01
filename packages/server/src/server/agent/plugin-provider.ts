@@ -1997,7 +1997,7 @@ class PluginAgentSession implements AgentSession {
     if (parentSubagentId === undefined) {
       throw new Error(`Missing plugin child parent ${opened.parentSessionId}`);
     }
-    const childId = persistedSubagentId(opened.persistence) ?? child.providerId;
+    const childId = child.providerId;
     this.subagentIdsBySession.set(child.id, childId);
     this.publish({
       type: "provider_subagent",
@@ -2595,13 +2595,6 @@ function rememberRevertToken(
   if (item.type === "user_message" || item.type === "assistant_message") {
     tokens.set(item.messageId ?? item.id, item.revertToken);
   }
-}
-
-function persistedSubagentId(persistence: ProviderPersistence | undefined): string | null {
-  const data = persistence?.data;
-  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
-  const sessionId = (data as Record<string, JsonValue>).sessionId;
-  return typeof sessionId === "string" && sessionId.trim().length > 0 ? sessionId.trim() : null;
 }
 
 function persistenceHandle(

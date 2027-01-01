@@ -132,6 +132,15 @@ describe("AcpSubagentRegistry", () => {
 
     result = registry.applySubagentUpdate("root-1", {
       sessionId: "c1",
+      state: { state: "running" },
+      title: "Still running",
+    });
+    expect(result?.record.status).toBe("running");
+    expect(result?.statusChanged).toBe(false);
+    expect(result?.resetFallbackMessageIds).toBe(false);
+
+    result = registry.applySubagentUpdate("root-1", {
+      sessionId: "c1",
       state: { state: "requires_action" },
     });
     expect(result?.record.status).toBe("running");
@@ -295,12 +304,11 @@ describe("AcpSubagentRegistry", () => {
       }),
     ).toEqual([
       {
-        type: "emit",
-        kind: "append",
+        type: "append",
+        source: "session_message",
         role: "user_message",
         messageId: "m-in-1",
         effectiveMessageId: "m-in-1",
-        previousEffectiveMessageId: null,
         text: "Investigate flaky test",
         delta: "Investigate flaky test",
       },
@@ -341,22 +349,20 @@ describe("AcpSubagentRegistry", () => {
       }),
     ).toEqual([
       {
-        type: "emit",
-        kind: "append",
+        type: "append",
+        source: "session_message",
         role: "user_message",
         messageId: "m-in-2",
         effectiveMessageId: "m-in-2",
-        previousEffectiveMessageId: null,
         text: "Part 1 Part 2",
         delta: "Part 1 Part 2",
       },
       {
-        type: "emit",
-        kind: "append",
+        type: "append",
+        source: "session_message",
         role: "assistant_message",
         messageId: "m-out-stream",
         effectiveMessageId: "m-out-stream",
-        previousEffectiveMessageId: null,
         text: "On it",
         delta: "On it",
       },
@@ -372,12 +378,11 @@ describe("AcpSubagentRegistry", () => {
       }),
     ).toEqual([
       {
-        type: "emit",
-        kind: "append",
+        type: "append",
+        source: "session_message",
         role: "assistant_message",
         messageId: "m-out-1",
         effectiveMessageId: "m-out-1",
-        previousEffectiveMessageId: null,
         text: "Found race condition",
         delta: "Found race condition",
       },
@@ -397,7 +402,7 @@ describe("AcpSubagentRegistry", () => {
       }),
     ).toEqual([]);
 
-    // Non-prefix replacement bumps effectiveMessageId so timelines do not merge Draft + Final.
+    // Non-prefix replacement bumps effectiveMessageId with a required previousEffectiveMessageId.
     expect(
       assembler.reduceMessage("child-1", {
         messageId: "m-out-1",
@@ -405,8 +410,8 @@ describe("AcpSubagentRegistry", () => {
       }),
     ).toEqual([
       {
-        type: "emit",
-        kind: "replace",
+        type: "replace",
+        source: "session_message",
         role: "assistant_message",
         messageId: "m-out-1",
         effectiveMessageId: "m-out-1#1",
@@ -425,6 +430,7 @@ describe("AcpSubagentRegistry", () => {
     ).toEqual([
       {
         type: "clear",
+        source: "session_message",
         role: "assistant_message",
         messageId: "m-out-1",
         effectiveMessageId: "m-out-1#2",
@@ -440,12 +446,11 @@ describe("AcpSubagentRegistry", () => {
       }),
     ).toEqual([
       {
-        type: "emit",
-        kind: "append",
+        type: "append",
+        source: "session_message",
         role: "assistant_message",
         messageId: "m-out-1",
         effectiveMessageId: "m-out-1#2",
-        previousEffectiveMessageId: null,
         text: "After clear",
         delta: "After clear",
       },
@@ -465,12 +470,11 @@ describe("AcpSubagentRegistry", () => {
       }),
     ).toEqual([
       {
-        type: "emit",
-        kind: "append",
+        type: "append",
+        source: "session_message",
         role: "user_message",
         messageId: "m-in-3",
         effectiveMessageId: "m-in-3",
-        previousEffectiveMessageId: null,
         text: "Check tests",
         delta: "Check tests",
       },
@@ -487,6 +491,33 @@ describe("AcpSubagentRegistry", () => {
         content: [],
       }),
     ).toEqual([]);
+
+    // Legacy user_message_chunk buffering shares the same ordered queue and flushes cleanly.
+    expect(
+      assembler.reduceUserMessageChunk("child-1", {
+        text: "Legacy ",
+        messageId: "u-1",
+        effectiveId: "u-1",
+      }),
+    ).toEqual([]);
+    expect(
+      assembler.reduceUserMessageChunk("child-1", {
+        text: "prompt",
+        messageId: "u-1",
+        effectiveId: "u-1",
+      }),
+    ).toEqual([]);
+    expect(assembler.flush("child-1")).toEqual([
+      {
+        type: "append",
+        source: "user_message_chunk",
+        role: "user_message",
+        messageId: "u-1",
+        effectiveMessageId: "u-1",
+        text: "Legacy prompt",
+        delta: "Legacy prompt",
+      },
+    ]);
     expect(assembler.flush("child-1")).toEqual([]);
   });
 });
