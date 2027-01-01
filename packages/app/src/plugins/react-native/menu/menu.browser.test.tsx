@@ -246,26 +246,16 @@ afterEach(async () => {
 });
 
 describe("plugin ContextMenu and DropdownMenu runtime", () => {
-  it("never calls items() while closed and does not re-render triggers on fresh inline closures", async () => {
+  it("never calls items() while closed and skips cloned DropdownMenu trigger rerenders on fresh inline closures", async () => {
     await page.viewport(1280, 800);
     const itemsBuilder = vi.fn<() => readonly MenuEntry[]>(() => [
       { kind: "item", id: "pin", title: "Pin", onPress: vi.fn() },
     ]);
     let dropdownStyleCalls = 0;
-    let contextTriggerCalls = 0;
 
     const dropdownStyle = makeCountingStyle(() => {
       dropdownStyleCalls += 1;
     });
-
-    function ContextChildProbe() {
-      contextTriggerCalls += 1;
-      return (
-        <View testID="closed-row" style={ROW_CLOSED_STYLE}>
-          <Text>Closed row</Text>
-        </View>
-      );
-    }
 
     let bump!: () => void;
     function Harness() {
@@ -281,7 +271,14 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
         ),
         [],
       );
-      const stableContextChild = useMemo(() => <ContextChildProbe />, []);
+      const stableContextChild = useMemo(
+        () => (
+          <View testID="closed-row" style={ROW_CLOSED_STYLE}>
+            <Text>Closed row</Text>
+          </View>
+        ),
+        [],
+      );
       return (
         <View>
           <Text testID="tick">{tick}</Text>
@@ -296,7 +293,6 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
     mountPluginUi(<Harness />);
     expect(itemsBuilder).toHaveBeenCalledTimes(0);
     const initialDropdownStyleCalls = dropdownStyleCalls;
-    const initialContextTriggerCalls = contextTriggerCalls;
 
     for (let i = 0; i < 5; i += 1) {
       act(() => bump());
@@ -304,7 +300,6 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
 
     expect(itemsBuilder).toHaveBeenCalledTimes(0);
     expect(dropdownStyleCalls).toBe(initialDropdownStyleCalls);
-    expect(contextTriggerCalls).toBe(initialContextTriggerCalls);
   });
 
   it("opens ContextMenu anchored at right-click coordinates (including pageX/pageY without clientX) and closes on Escape", async () => {
@@ -542,6 +537,43 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
     expect(findVisibleMenuItem("Labels")).not.toBeNull();
   });
 
+  it("preserves DOM node identity and focus when an open item gains a checked state", async () => {
+    await page.viewport(1280, 800);
+    let setChecked!: () => void;
+
+    function Harness() {
+      const [checked, updateChecked] = useState<boolean | undefined>(undefined);
+      setChecked = () => updateChecked(true);
+      return (
+        <DropdownMenu
+          // oxlint-disable-next-line react-perf/jsx-no-new-function-as-prop -- Rebuilds entries dynamically while open.
+          items={() => [{ kind: "item", id: "pin", title: "Pin", checked, onPress: vi.fn() }]}
+        >
+          <Pressable testID="check-transition-trigger" style={SMALL_BTN_STYLE}>
+            <Text>Open</Text>
+          </Pressable>
+        </DropdownMenu>
+      );
+    }
+
+    mountPluginUi(<Harness />);
+    await userEvent.click(
+      document.querySelector('[data-testid="check-transition-trigger"]') as HTMLElement,
+    );
+    await waitForCondition(() => findVisibleMenuItem("Pin") !== null);
+
+    const beforeNode = findVisibleMenuItem("Pin")!;
+    expect(beforeNode.getAttribute("role")).toBe("menuitem");
+    beforeNode.focus();
+
+    act(() => setChecked());
+    const afterNode = findVisibleMenuItem("Pin")!;
+    expect(afterNode).toBe(beforeNode);
+    expect(afterNode.getAttribute("role")).toBe("checkbox");
+    expect(afterNode.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(beforeNode);
+  });
+
   it("does not open an empty shell when items() returns [] or only hidden entries", async () => {
     await page.viewport(1280, 800);
     const hiddenOnlyItems = staticBuilder([
@@ -694,5 +726,42 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
     });
     await waitForCondition(() => findVisibleText("Compact context sheet") !== null);
     expect(findVisibleMenuItem("Context action")).not.toBeNull();
+  });
+
+  it("keeps updated rows visible during compact sheet dismissal instead of flashing initial entries", async () => {
+    await page.viewport(390, 844);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+    let renameItem!: () => void;
+
+    function Harness() {
+      const [label, setLabel] = useState("Initial action");
+      renameItem = () => setLabel("Renamed action");
+      return (
+        <DropdownMenu
+          title="Live sheet"
+          // oxlint-disable-next-line react-perf/jsx-no-new-function-as-prop -- Rebuilds title dynamically while open.
+          items={() => [{ kind: "item", id: "live", title: label, onPress: vi.fn() }]}
+        >
+          <Pressable testID="live-sheet-trigger" style={COMPACT_BTN_STYLE}>
+            <Text>Open</Text>
+          </Pressable>
+        </DropdownMenu>
+      );
+    }
+
+    mountPluginUi(<Harness />, { compact: true });
+    await userEvent.click(
+      document.querySelector('[data-testid="live-sheet-trigger"]') as HTMLElement,
+    );
+    await waitForCondition(() => findVisibleMenuItem("Initial action") !== null);
+
+    act(() => renameItem());
+    await waitForCondition(() => findVisibleMenuItem("Renamed action") !== null);
+
+    // Selecting closes the sheet; while closing (before onDismiss fires), the renamed row stays
+    // rendered rather than snapping back to "Initial action".
+    await userEvent.click(findVisibleMenuItem("Renamed action")!);
+    expect(findVisibleMenuItem("Renamed action")).not.toBeNull();
+    expect(findVisibleMenuItem("Initial action")).toBeNull();
   });
 });

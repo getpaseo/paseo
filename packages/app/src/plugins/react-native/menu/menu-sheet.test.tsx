@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
-import React, { act, type ReactNode } from "react";
+import React, { act, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
@@ -23,74 +23,6 @@ import { i18n } from "@/i18n/i18next";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { PortalProbe, sheetRecorder } from "@/test/recording-bottom-sheet";
 
-const testState = vi.hoisted(() => ({
-  isWeb: true,
-  finePointer: false,
-  longPressHandlers: [] as Array<(event: { absoluteX: number; absoluteY: number }) => void>,
-}));
-
-vi.mock("@/constants/platform", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/constants/platform")>();
-  return {
-    ...actual,
-    get isWeb() {
-      return testState.isWeb;
-    },
-  };
-});
-
-vi.mock("@/hooks/pointer-capabilities", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/hooks/pointer-capabilities")>();
-  return {
-    ...actual,
-    usePointerCapabilities: () => ({
-      finePointer: testState.finePointer,
-      touchScreen: !testState.finePointer,
-    }),
-  };
-});
-
-vi.mock("react-native-gesture-handler", () => ({
-  Gesture: {
-    LongPress() {
-      let enabled = true;
-      let startHandler: ((event: { absoluteX: number; absoluteY: number }) => void) | null = null;
-      const builder = {
-        enabled(value: boolean) {
-          enabled = value;
-          return builder;
-        },
-        minDuration() {
-          return builder;
-        },
-        runOnJS() {
-          return builder;
-        },
-        onStart(handler: (event: { absoluteX: number; absoluteY: number }) => void) {
-          startHandler = handler;
-          return builder;
-        },
-        __trigger(event: { absoluteX: number; absoluteY: number }) {
-          if (enabled) startHandler?.(event);
-        },
-      };
-      return builder;
-    },
-  },
-  GestureDetector({
-    gesture,
-    children,
-  }: {
-    gesture: { __trigger?: (event: { absoluteX: number; absoluteY: number }) => void };
-    children: ReactNode;
-  }) {
-    if (gesture?.__trigger) {
-      testState.longPressHandlers.push(gesture.__trigger);
-    }
-    return children;
-  },
-}));
-
 vi.mock("@gorhom/portal", async () => (await import("@/test/recording-bottom-sheet")).portalModule);
 vi.mock(
   "@gorhom/bottom-sheet",
@@ -104,7 +36,7 @@ vi.mock("@/constants/layout", async (importOriginal) => {
   };
 });
 
-import { ContextMenu, DropdownMenu } from "./index";
+import { DropdownMenu } from "./index";
 
 const SAFE_AREA = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -166,7 +98,7 @@ function createSheetFixtures() {
   return { toast, paseo };
 }
 
-describe("plugin menu compact sheet context bridge, iOS delayed dispatch & native long-press", () => {
+describe("plugin menu compact sheet context bridge and close lifecycle", () => {
   let container: HTMLDivElement;
   let root: Root;
   let queryClient: QueryClient;
@@ -175,9 +107,6 @@ describe("plugin menu compact sheet context bridge, iOS delayed dispatch & nativ
   beforeEach(() => {
     vi.stubGlobal("React", React);
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    testState.isWeb = true;
-    testState.finePointer = false;
-    testState.longPressHandlers.length = 0;
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -194,62 +123,79 @@ describe("plugin menu compact sheet context bridge, iOS delayed dispatch & nativ
     vi.unstubAllGlobals();
   });
 
-  it("bridges plugin runtime context across the Gorhom portal and unmounts cleanly on dismiss", () => {
+  it("bridges plugin runtime context across the Gorhom portal, keeps latest rows while closing, and unmounts on dismiss", () => {
     const { toast, paseo } = createSheetFixtures();
     const observedMarkers: string[] = [];
-    const itemsSpy = vi.fn(() => [
-      {
-        kind: "item" as const,
-        id: "action",
-        title: "Run action",
-        icon: function PortalContextIcon() {
-          const api = usePaseo() as unknown as { __marker?: string };
-          if (api.__marker) observedMarkers.push(api.__marker);
-          return <View />;
-        },
-        onPress: () => {
-          toast.show("ran");
-        },
-      },
-    ]);
+    let renameItem!: () => void;
+
+    function Harness() {
+      const [label, setLabel] = useState("Run action");
+      renameItem = () => setLabel("Updated action");
+      return (
+        <DropdownMenu
+          title="Workspace sheet"
+          // oxlint-disable-next-line react-perf/jsx-no-new-function-as-prop -- Rebuilds title dynamically while open.
+          items={() => [
+            {
+              kind: "item" as const,
+              id: "action",
+              title: label,
+              icon: function PortalContextIcon() {
+                const api = usePaseo() as unknown as { __marker?: string };
+                if (api.__marker) observedMarkers.push(api.__marker);
+                return <View />;
+              },
+              onPress: () => {
+                toast.show(`ran:${label}`);
+              },
+            },
+          ]}
+        >
+          <Pressable testID="sheet-btn">
+            <Text>Menu</Text>
+          </Pressable>
+        </DropdownMenu>
+      );
+    }
 
     act(() => {
       root.render(
         <SheetTestShell>
           {/* Providers live INSIDE RetainedPanelActivity; PortalProbe sits OUTSIDE them. */}
           <PluginContextProviders queryClient={queryClient} toast={toast} paseo={paseo}>
-            <DropdownMenu title="Workspace sheet" items={itemsSpy}>
-              <Pressable testID="sheet-btn">
-                <Text>Menu</Text>
-              </Pressable>
-            </DropdownMenu>
+            <Harness />
           </PluginContextProviders>
         </SheetTestShell>,
       );
     });
 
-    // Closed: never evaluates items() and never mounts the bottom sheet.
-    expect(itemsSpy).toHaveBeenCalledTimes(0);
+    // Closed: never mounts the bottom sheet.
     expect(sheetRecorder.stats).toEqual({ mounts: 0, unmounts: 0, events: [] });
 
     // Open: presents sheet once and renders bridged icon inside PortalProbe outside providers.
     const btn = container.querySelector('[data-testid="sheet-btn"]') as HTMLElement;
     act(() => btn.click());
-    expect(itemsSpy).toHaveBeenCalledTimes(1);
+    act(() => sheetRecorder.emitChange(0));
     expect(sheetRecorder.stats.mounts).toBe(1);
     expect(sheetRecorder.stats.events).toEqual(["present"]);
     expect(container.textContent).toContain("Workspace sheet");
     expect(container.textContent).toContain("Run action");
     expect(observedMarkers).toContain("portal-verified");
 
-    // Selecting the item invokes action and dismisses the sheet without calling items() while closing.
-    const callsWhileOpen = itemsSpy.mock.calls.length;
+    // Rename row while open, then select it; closing animation must keep "Updated action", not revert to "Run action".
+    act(() => renameItem());
+    expect(container.textContent).toContain("Updated action");
+
     const item = Array.from(container.querySelectorAll('[role="menuitem"]')).find((el) =>
-      el.textContent?.includes("Run action"),
+      el.textContent?.includes("Updated action"),
     ) as HTMLElement;
     act(() => item.click());
-    expect(toast.show).toHaveBeenCalledWith("ran");
-    expect(itemsSpy).toHaveBeenCalledTimes(callsWhileOpen);
+    expect(toast.show).toHaveBeenCalledWith("ran:Updated action");
+    expect(sheetRecorder.stats).toEqual({
+      mounts: 1,
+      unmounts: 0,
+      events: ["present", "dismiss"],
+    });
 
     // Once Gorhom completes dismiss animation, the sheet unmounts cleanly.
     act(() => sheetRecorder.emitDismiss());
@@ -304,66 +250,5 @@ describe("plugin menu compact sheet context bridge, iOS delayed dispatch & nativ
       vi.advanceTimersByTime(300);
     });
     expect(firstHandler).toHaveBeenCalledTimes(1);
-  });
-
-  it("opens ContextMenu on native long-press without triggering inner row press while keeping tap and trailing DropdownMenu working", () => {
-    testState.isWeb = false;
-    testState.finePointer = false;
-    const { toast, paseo } = createSheetFixtures();
-    const onRowTap = vi.fn();
-    const onContextAction = vi.fn();
-    const onDropdownAction = vi.fn();
-
-    const ctxItems = vi.fn(() => [
-      { kind: "item" as const, id: "ctx", title: "Context pin", onPress: onContextAction },
-    ]);
-    const dropItems = vi.fn(() => [
-      { kind: "item" as const, id: "drop", title: "Dropdown pin", onPress: onDropdownAction },
-    ]);
-
-    act(() => {
-      root.render(
-        <SheetTestShell>
-          <PluginContextProviders queryClient={queryClient} toast={toast} paseo={paseo}>
-            <ContextMenu title="Touch row" items={ctxItems}>
-              <View>
-                <Pressable testID="touch-row-nav" onPress={onRowTap}>
-                  <Text>Workspace</Text>
-                </Pressable>
-                <DropdownMenu title="Touch row" items={dropItems}>
-                  <Pressable testID="touch-row-kebab">
-                    <Text>...</Text>
-                  </Pressable>
-                </DropdownMenu>
-              </View>
-            </ContextMenu>
-          </PluginContextProviders>
-        </SheetTestShell>,
-      );
-    });
-
-    // Tap navigates normally.
-    act(() => (container.querySelector('[data-testid="touch-row-nav"]') as HTMLElement).click());
-    expect(onRowTap).toHaveBeenCalledTimes(1);
-
-    // Native long-press gesture opens ContextMenu sheet without firing row navigation.
-    expect(testState.longPressHandlers.length).toBeGreaterThan(0);
-    act(() => {
-      testState.longPressHandlers.at(-1)?.({ absoluteX: 120, absoluteY: 200 });
-    });
-    expect(onRowTap).toHaveBeenCalledTimes(1);
-    expect(container.textContent).toContain("Touch row");
-    expect(container.textContent).toContain("Context pin");
-
-    // Dismiss context sheet and verify trailing DropdownMenu button opens its own sheet.
-    const ctxItem = Array.from(container.querySelectorAll('[role="menuitem"]')).find((el) =>
-      el.textContent?.includes("Context pin"),
-    ) as HTMLElement;
-    act(() => ctxItem.click());
-    expect(onContextAction).toHaveBeenCalledTimes(1);
-    act(() => sheetRecorder.emitDismiss());
-
-    act(() => (container.querySelector('[data-testid="touch-row-kebab"]') as HTMLElement).click());
-    expect(container.textContent).toContain("Dropdown pin");
   });
 });

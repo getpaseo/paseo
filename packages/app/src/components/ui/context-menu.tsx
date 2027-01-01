@@ -167,6 +167,7 @@ export function ContextMenuTrigger({
   enabledOnWeb = true,
   longPressDelayMs,
   onContextMenu,
+  shouldOpen,
   triggerRef,
   ...props
 }: PropsWithChildren<
@@ -177,6 +178,8 @@ export function ContextMenuTrigger({
     enabledOnWeb?: boolean;
     longPressDelayMs?: number;
     onContextMenu?: (event: unknown) => void;
+    /** Optional predicate run before suppressing the event and opening. Return false to veto. */
+    shouldOpen?: () => boolean;
     triggerRef?: Ref<View | null>;
     contextOnly?: boolean;
   }
@@ -194,6 +197,7 @@ export function ContextMenuTrigger({
       if (!shouldEnableOnThisPlatform || disabled) return;
       const point = coerceEventPoint(event);
       if (!point) return;
+      if (shouldOpen && !shouldOpen()) return;
 
       ctx.setAnchorRect({
         x: point.pageX,
@@ -203,7 +207,7 @@ export function ContextMenuTrigger({
       });
       ctx.setOpen(true);
     },
-    [ctx, disabled, shouldEnableOnThisPlatform],
+    [ctx, disabled, shouldEnableOnThisPlatform, shouldOpen],
   );
 
   const handleRef = useCallback(
@@ -233,7 +237,10 @@ export function ContextMenuTrigger({
       // A trigger with no menu of its own leaves the browser's menu alone, e.g. copy and paste
       // in a field rendered inside it. Touch-first native platforms never fire this event, so
       // it only arrives from a mouse: the browser, or a desktop renderer such as GPUI.
-      if (!shouldEnableOnThisPlatform) return;
+      if (!shouldEnableOnThisPlatform || disabled) return;
+      const point = coerceEventPoint(event);
+      if (!point) return;
+      if (shouldOpen && !shouldOpen()) return;
       if (typeof event === "object" && event !== null) {
         const preventDefault = Reflect.get(event, "preventDefault");
         const stopPropagation = Reflect.get(event, "stopPropagation");
@@ -241,9 +248,15 @@ export function ContextMenuTrigger({
         if (isCallable(stopPropagation)) stopPropagation.call(event);
       }
       onContextMenu?.(event);
-      openAtEvent(event);
+      ctx.setAnchorRect({
+        x: point.pageX,
+        y: point.pageY,
+        width: 0,
+        height: 0,
+      });
+      ctx.setOpen(true);
     },
-    [onContextMenu, openAtEvent, shouldEnableOnThisPlatform],
+    [ctx, disabled, onContextMenu, shouldEnableOnThisPlatform, shouldOpen],
   );
 
   const resolveDynamicStyle = useCallback(
