@@ -274,14 +274,23 @@ function toSerializableAgentConfig(config: AgentSessionConfig): SerializableAgen
 
 /** The session lists the modes it accepts. A mode it does not list can never succeed. */
 function assertModeListed(
-  agent: Pick<ManagedAgent, "provider" | "availableModes">,
+  agent: Pick<ManagedAgent, "provider" | "availableModes" | "availableModesLoaded">,
   modeId: string,
+  cause?: unknown,
 ): void {
-  if (agent.availableModes.length === 0) return;
+  if (!agent.availableModesLoaded) return;
+  if (agent.availableModes.length === 0) {
+    const message =
+      cause instanceof Error && cause.message
+        ? cause.message
+        : `${agent.provider} does not expose selectable modes`;
+    throw new AgentModeUnavailableError(message, cause !== undefined ? { cause } : undefined);
+  }
   if (agent.availableModes.some((mode) => mode.id === modeId)) return;
   const valid = agent.availableModes.map((mode) => mode.id).join(", ");
   throw new AgentModeUnavailableError(
     `Invalid mode "${modeId}" for ${agent.provider}. Valid modes are: ${valid}`,
+    cause !== undefined ? { cause } : undefined,
   );
 }
 
@@ -4916,10 +4925,10 @@ export class AgentManager {
     }
   }
 
-  /** Throws AgentModeUnavailableError when the loaded agent's session does not list the mode. */
-  assertModeAvailable(agentId: string, modeId: string): void {
+  /** Throws AgentModeUnavailableError when the loaded agent's session has loaded its modes and does not list the mode. */
+  assertModeAvailable(agentId: string, modeId: string, cause?: unknown): void {
     const agent = this.getAgent(agentId);
-    if (agent) assertModeListed(agent, modeId);
+    if (agent) assertModeListed(agent, modeId, cause);
   }
 
   async applyAgentConfig(

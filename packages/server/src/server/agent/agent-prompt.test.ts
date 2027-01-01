@@ -279,6 +279,108 @@ class StrictModeClient extends SlowStartAgentClient {
   }
 }
 
+class ModeRefusalSession extends SlowStartAgentSession {
+  constructor(
+    private readonly modesResult: () => Promise<Array<{ id: string; label: string }>>,
+    private readonly setModeError: Error,
+  ) {
+    super(0);
+  }
+
+  async getAvailableModes() {
+    return await this.modesResult();
+  }
+
+  async setMode(_modeId: string): Promise<void> {
+    throw this.setModeError;
+  }
+}
+
+class ModeRefusalClient extends SlowStartAgentClient {
+  constructor(
+    private readonly modesResult: () => Promise<Array<{ id: string; label: string }>>,
+    private readonly setModeError: Error,
+  ) {
+    super(0);
+  }
+
+  async createSession(): Promise<AgentSession> {
+    const session = new ModeRefusalSession(this.modesResult, this.setModeError);
+    this.sessions.push(session);
+    return session;
+  }
+}
+
+test("a mode-less loaded session converts a plain setMode Error into AgentModeUnavailableError with its message", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-modeless-"));
+  const logger = createTestLogger();
+  const providerError = new Error("Pi does not expose selectable modes");
+  const agentManager = new AgentManager({
+    clients: { pi: new ModeRefusalClient(async () => [], providerError) },
+    logger,
+  });
+  const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
+  const snapshot = await agentManager.createAgent({ provider: "pi", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    expect(agentManager.getAgent(snapshot.id)?.availableModesLoaded).toBe(true);
+    expect(agentManager.getAgent(snapshot.id)?.availableModes).toEqual([]);
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager,
+        agentStorage,
+        agentId: snapshot.id,
+        prompt: "hello",
+        sessionMode: "default",
+        logger,
+      }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AgentModeUnavailableError &&
+        error.message === "Pi does not expose selectable modes" &&
+        error.cause === providerError,
+    );
+  } finally {
+    await agentManager.closeAgent(snapshot.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a session whose available modes failed to load preserves a plain setMode Error", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-modes-unloaded-"));
+  const logger = createTestLogger();
+  const transientError = new Error("Temporary RPC failure");
+  const agentManager = new AgentManager({
+    clients: {
+      pi: new ModeRefusalClient(async () => {
+        throw new Error("Mode refresh failed");
+      }, transientError),
+    },
+    logger,
+  });
+  const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
+  const snapshot = await agentManager.createAgent({ provider: "pi", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    expect(agentManager.getAgent(snapshot.id)?.availableModesLoaded).toBe(false);
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager,
+        agentStorage,
+        agentId: snapshot.id,
+        prompt: "hello",
+        sessionMode: "default",
+        logger,
+      }),
+    ).rejects.toBe(transientError);
+  } finally {
+    await agentManager.closeAgent(snapshot.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a provider's refusal of an unlisted session mode reaches delivery as AgentModeUnavailableError", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-mode-"));
   const logger = createTestLogger();
