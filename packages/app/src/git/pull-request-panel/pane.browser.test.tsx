@@ -310,6 +310,27 @@ describe("pull request pane layout", () => {
 
     await expect.poll(() => Math.round(checksRegionBottom(pane))).toBe(Math.round(settled));
   });
+
+  it("tracks an upward drag from short overview content and stays aligned after container resize", async () => {
+    const pane = mountPane(pullRequest(successfulChecks(1)));
+    await settleLayout();
+    const initialBottom = checksRegionBottom(pane);
+    // Short content stops above the 50% default (300px).
+    expect(initialBottom).toBeLessThan(PANE_HEIGHT / 2 - 20);
+
+    // Dragging upward by 40px must start from the drawn separator position, not 50%.
+    dragSeparator(pane, -40);
+    await expect.poll(() => Math.round(checksRegionBottom(pane) - initialBottom)).toBe(-40);
+
+    // Resize container vertically from 600px to 400px, then drag down 30px from the new separator.
+    act(() => {
+      if (container) container.style.height = "400px";
+    });
+    await settleLayout();
+    const resizedBottom = checksRegionBottom(pane);
+    dragSeparator(pane, 30);
+    await expect.poll(() => Math.round(checksRegionBottom(pane) - resizedBottom)).toBe(30);
+  });
 });
 
 function createFakeFileReader() {

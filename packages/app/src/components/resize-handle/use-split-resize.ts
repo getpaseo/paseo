@@ -41,8 +41,17 @@ export interface SplitResize {
   drag: ResizeDrag;
   /** The handle is held, whether or not the pointer has crossed the activation threshold. */
   pressed: boolean;
-  /** A drag has started and owns live preview updates. */
-  dragging: boolean;
+}
+
+interface SettledSplitDrag {
+  sizes: number[];
+  startIndex: number;
+  currentLength: number;
+}
+
+function readSplitSizes(sizes: number[] | SharedValue<number[]>): number[] {
+  "worklet";
+  return Array.isArray(sizes) ? sizes : sizes.value;
 }
 
 /**
@@ -82,7 +91,7 @@ export function useSplitResize({
       pendingSizes.value = null;
       return false;
     }
-    const currentSizes = Array.isArray(sizes) ? sizes : sizes.value;
+    const currentSizes = readSplitSizes(sizes);
     startContainerSize.value = measured;
     startSizes.value = currentSizes.slice();
     startIndex.value = index;
@@ -97,9 +106,8 @@ export function useSplitResize({
       if (measured <= 0) {
         return;
       }
-      const currentLength = Array.isArray(sizes) ? sizes.length : sizes.value.length;
       // Drop moves if sibling panes were added or removed under an active drag.
-      if (startIndex.value !== index || currentLength !== startSizes.value.length) {
+      if (startIndex.value !== index || readSplitSizes(sizes).length !== startSizes.value.length) {
         return;
       }
       const nextSizes = computeResizeHandleSizes({
@@ -114,18 +122,25 @@ export function useSplitResize({
     [index, minSize, onPreview, pendingSizes, sizes, startContainerSize, startIndex, startSizes],
   );
 
-  const onDragEnd = useCallback((): number[] | undefined => {
+  const onDragEnd = useCallback((): SettledSplitDrag | undefined => {
     "worklet";
     const settled = pendingSizes.value;
     pendingSizes.value = null;
-    return settled ?? undefined;
-  }, [pendingSizes]);
+    if (settled === null) {
+      return undefined;
+    }
+    return {
+      sizes: settled,
+      startIndex: startIndex.value,
+      currentLength: readSplitSizes(sizes).length,
+    };
+  }, [pendingSizes, sizes, startIndex]);
 
-  const commit = useStableEvent((settled: number[], success: boolean) => {
-    const currentLength = Array.isArray(sizes) ? sizes.length : sizes.value.length;
-    const topologyUnchanged = startIndex.value === index && settled.length === currentLength;
+  const commit = useStableEvent((settled: SettledSplitDrag, success: boolean) => {
+    const topologyUnchanged =
+      settled.startIndex === index && settled.sizes.length === settled.currentLength;
     if (success && topologyUnchanged) {
-      onResize(settled);
+      onResize(settled.sizes);
     } else {
       onCancel?.();
     }
@@ -147,6 +162,5 @@ export function useSplitResize({
     enabled,
     drag: axisDrag.drag,
     pressed: axisDrag.pressed,
-    dragging: axisDrag.dragging,
   };
 }

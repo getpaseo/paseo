@@ -33,10 +33,13 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
   const [overview, activityHeader, activityTimeline] = Children.toArray(children);
   const insets = useSafeAreaInsets();
   const [overviewShare, setOverviewShare] = useState(DEFAULT_OVERVIEW_SHARE);
-  // Live heights and dragged share stay in SharedValues so moves animate numeric pixel maxHeight
-  // directly on the UI thread with zero React commits during drag or container resize.
+  // `splitHeight` and `drawnShare` drive numeric pixel `maxHeight` on the UI thread with zero
+  // React commits during drag or container resize. JS-side layout measurements stay in plain refs
+  // so `onLayout` and `handleResize` never read back freshly written SharedValues synchronously
+  // (on native/GPUI, JS writes to a SharedValue enqueue onto the UI thread asynchronously).
   const splitHeight = useSharedValue(0);
-  const overviewHeight = useSharedValue(0);
+  const splitHeightRef = useRef(0);
+  const overviewHeightRef = useRef(0);
   const drawnShare = useSharedValue(DEFAULT_OVERVIEW_SHARE);
   // The overview stops at its content height, so a drag starts from where the separator is
   // drawn rather than from the share the overview may grow to.
@@ -44,25 +47,27 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
   const overviewContentHeightRef = useRef(0);
 
   const syncSeparatorSizes = useCallback(() => {
-    const total = splitHeight.value;
-    const share =
-      total > 0 && overviewHeight.value > 0 ? overviewHeight.value / total : overviewShare;
+    const total = splitHeightRef.current;
+    const measuredOverview = overviewHeightRef.current;
+    const share = total > 0 && measuredOverview > 0 ? measuredOverview / total : overviewShare;
     separatorSizes.value = [share, 1 - share];
-  }, [overviewHeight, overviewShare, separatorSizes, splitHeight]);
+  }, [overviewShare, separatorSizes]);
 
   const handleSplitLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      splitHeight.value = event.nativeEvent.layout.height;
+      const height = event.nativeEvent.layout.height;
+      splitHeightRef.current = height;
+      splitHeight.value = height;
       syncSeparatorSizes();
     },
     [splitHeight, syncSeparatorSizes],
   );
   const handleOverviewLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      overviewHeight.value = event.nativeEvent.layout.height;
+      overviewHeightRef.current = event.nativeEvent.layout.height;
       syncSeparatorSizes();
     },
-    [overviewHeight, syncSeparatorSizes],
+    [syncSeparatorSizes],
   );
   const handleOverviewContentSizeChange = useCallback((_width: number, height: number) => {
     overviewContentHeightRef.current = height;
@@ -80,7 +85,7 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
   const handleResize = useCallback(
     (nextSizes: number[]) => {
       const share = nextSizes[0];
-      const totalHeight = splitHeight.value;
+      const totalHeight = splitHeightRef.current;
       if (share === undefined || totalHeight <= 0) {
         drawnShare.value = overviewShare;
         return;
@@ -90,7 +95,7 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
       drawnShare.value = resolved;
       setOverviewShare(resolved);
     },
-    [drawnShare, overviewShare, splitHeight],
+    [drawnShare, overviewShare],
   );
   const handleCancelResize = useCallback(() => {
     drawnShare.value = overviewShare;

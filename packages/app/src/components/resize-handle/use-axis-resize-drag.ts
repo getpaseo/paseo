@@ -12,13 +12,6 @@ import { resolveResizeHandleInteraction } from "./split-drag";
 
 export type ResizeAxis = "horizontal" | "vertical";
 
-export interface AxisResizeHitSlop {
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-}
-
 export interface AxisResizeDragInput<TSettled = void> {
   axis: ResizeAxis;
   enabled: boolean;
@@ -56,20 +49,16 @@ export interface AxisResizeDragInput<TSettled = void> {
    * uses the same `Gesture.Pan()` activation-threshold path as native and touch.
    */
   webPointer?: boolean;
-  /** Optional Gesture.Pan hit slop override. Defaults to 8px across `axis`. */
-  hitSlop?: AxisResizeHitSlop;
 }
 
 export interface AxisResizeDrag {
   drag: ResizeDrag;
   /** The handle is held, whether or not the pointer has crossed the pan activation threshold. */
   pressed: boolean;
-  /** A drag has started and owns live preview updates. */
-  dragging: boolean;
 }
 
-const HORIZONTAL_HIT_SLOP: AxisResizeHitSlop = { left: 8, right: 8, top: 0, bottom: 0 };
-const VERTICAL_HIT_SLOP: AxisResizeHitSlop = { left: 0, right: 0, top: 8, bottom: 8 };
+const HORIZONTAL_HIT_SLOP = { left: 8, right: 8, top: 0, bottom: 0 } as const;
+const VERTICAL_HIT_SLOP = { left: 0, right: 0, top: 8, bottom: 8 } as const;
 
 function resetWindowHorizontalScroll() {
   // Clamp any browser scroll introduced while dragging past the viewport edge.
@@ -105,7 +94,6 @@ export function useAxisResizeDrag<TSettled = void>({
   onBeforeWebStart,
   onActiveChange,
   webPointer = false,
-  hitSlop,
 }: AxisResizeDragInput<TSettled>): AxisResizeDrag {
   const { finePointer } = usePointerCapabilities();
   const useWebPointer =
@@ -113,14 +101,12 @@ export function useAxisResizeDrag<TSettled = void>({
   const pressPos = useSharedValue(0);
   const activeWorklet = useSharedValue(false);
   const [pressed, setPressed] = useState(false);
-  const [dragging, setDragging] = useState(false);
   const activePointerRef = useRef<ActivePointerSession | null>(null);
   const activeGestureRef = useRef(false);
 
   // Disabling removes the handle, and with it the gesture that would have reported the release.
-  if (!enabled && (pressed || dragging)) {
+  if (!enabled && pressed) {
     setPressed(false);
-    setDragging(false);
   }
 
   const runBeforeWebStart = useStableEvent(() => {
@@ -180,13 +166,11 @@ export function useAxisResizeDrag<TSettled = void>({
   });
   const handleStart = useStableEvent(() => {
     activeGestureRef.current = true;
-    setDragging(true);
     onActiveChange?.(true);
   });
   const handleRelease = useStableEvent(() => {
     activeGestureRef.current = false;
     setPressed(false);
-    setDragging(false);
     onActiveChange?.(false);
   });
 
@@ -248,7 +232,6 @@ export function useAxisResizeDrag<TSettled = void>({
         activePointerRef.current = null;
         detachListeners();
         setPressed(false);
-        setDragging(false);
         runActiveChange(false);
       }
 
@@ -290,7 +273,6 @@ export function useAxisResizeDrag<TSettled = void>({
         detach: detachListeners,
       };
       setPressed(true);
-      setDragging(true);
       runActiveChange(true);
 
       window.addEventListener("scroll", handleWindowScroll, { passive: true });
@@ -310,15 +292,13 @@ export function useAxisResizeDrag<TSettled = void>({
     ],
   );
 
-  const resolvedHitSlop =
-    hitSlop ?? (axis === "horizontal" ? HORIZONTAL_HIT_SLOP : VERTICAL_HIT_SLOP);
   const hasWebStart = isWeb && Boolean(onBeforeWebStart);
 
   const gesture = useMemo(() => {
     const isHorizontal = axis === "horizontal";
     const pan = Gesture.Pan()
       .enabled(enabled)
-      .hitSlop(resolvedHitSlop)
+      .hitSlop(isHorizontal ? HORIZONTAL_HIT_SLOP : VERTICAL_HIT_SLOP)
       .onBegin((event) => {
         pressPos.value = isHorizontal ? event.absoluteX : event.absoluteY;
         activeWorklet.value = false;
@@ -383,7 +363,6 @@ export function useAxisResizeDrag<TSettled = void>({
     onDragMove,
     onDragStart,
     pressPos,
-    resolvedHitSlop,
     runBeforeWebStart,
     runCommit,
   ]);
@@ -393,5 +372,5 @@ export function useAxisResizeDrag<TSettled = void>({
     [gesture, handlePointerDown, useWebPointer],
   );
 
-  return { drag, pressed, dragging };
+  return { drag, pressed };
 }
