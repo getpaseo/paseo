@@ -439,6 +439,35 @@ states:
     ).toThrow(WorkflowYamlError);
   });
 
+  it("refuses unknown retry properties in YAML and accepts every known spelling", () => {
+    const compile = (retryYaml: string) =>
+      compileWorkflowYaml(`
+id: retry-keys
+on: [{ event: manual.run, next: s }]
+states:
+  s:
+    kind: agent
+    prompt: hi
+    retry: ${retryYaml}
+    on: { ok: done }
+`);
+
+    for (const key of ["max_backof", "retries", "delay"]) {
+      expect(() => compile(`{ max: 2, ${key}: 5m }`), key).toThrow(
+        new WorkflowYamlError(`states.s.retry.${key}`, `unknown retry property "${key}"`),
+      );
+    }
+
+    for (const capKey of ["max_backoff", "maxBackoff"]) {
+      const stepIr = compile(`{ max: 2, backoff: 10s, strategy: fixed, ${capKey}: 1m }`).states[
+        "s"
+      ];
+      expect(stepIr, capKey).toMatchObject({
+        retry: { max: 2, backoffMs: 10_000, strategy: "fixed", maxBackoffMs: 60_000 },
+      });
+    }
+  });
+
   it("validates on_error targets and cycles through on_error", () => {
     expect(
       issuesOf(() =>

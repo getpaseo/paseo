@@ -93,6 +93,8 @@ const KNOWN_AGENT_STEP_KEYS = new Set([
   "onError",
 ]);
 
+const KNOWN_RETRY_KEYS = new Set(["max", "backoff", "strategy", "max_backoff", "maxBackoff"]);
+
 /**
  * Compile a YAML workflow document into pure validated JSON `WorkflowIR`.
  * Supports multi-state workflows (`on` list with `next` + `states`/`steps`) and
@@ -556,6 +558,13 @@ function parseStepRetry(
   }
   if (!isPlainObject(retryRaw)) {
     throw new WorkflowYamlError(`${path}.retry`, "retry must be a mapping");
+  }
+  const unknownKey = Object.keys(retryRaw).find((key) => !KNOWN_RETRY_KEYS.has(key));
+  if (unknownKey !== undefined) {
+    throw new WorkflowYamlError(
+      `${path}.retry.${unknownKey}`,
+      `unknown retry property "${unknownKey}"`,
+    );
   }
   const parsed = normalizeStepRetry({
     stepId: stateId,
