@@ -146,6 +146,7 @@ function usePluginMenuController({
   );
 
   const handleDismissed = useCallback(() => {
+    latestOpenSnapshotRef.current = EMPTY_MENU_SNAPSHOT;
     setClosingSnapshot(null);
   }, []);
 
