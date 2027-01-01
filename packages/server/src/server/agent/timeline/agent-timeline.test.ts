@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentTimelineItem, ConversationRewindCut } from "../agent-sdk-types.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
 import { limitAgentTimelineItemContent } from "../agent-timeline-content.js";
@@ -1618,11 +1618,13 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
       { tail: [notice, chunk("c"), notice, chunk("d")], kind: "unchanged" },
       { tail: [notice, chunk("c"), chunk("d"), notice], kind: "unchanged" },
     ]) {
-      const { timeline } = await owned([promptB, notice, promptC, ...tail]);
+      const { backend, timeline } = await owned([promptB, notice, promptC, ...tail]);
       const before = await timeline.fetch(scope);
+      const rowsAfter = vi.spyOn(backend, "rowsAfter");
       expect(
         await timeline.reconcileProviderHistory(scope, replay, { replies: [answerB, answerC] }),
       ).toMatchObject({ kind });
+      expect(rowsAfter.mock.calls).toEqual([[scope, { afterSeq: 1, limit: 4 }]]);
       expect(await timeline.fetch(scope)).toEqual(before);
     }
   });

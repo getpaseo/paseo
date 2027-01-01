@@ -2,7 +2,12 @@ import {
   limitAgentTimelineItemContent,
   limitAgentTimelineText,
 } from "../../agent-timeline-content.js";
-import { toTimelinePrompt, type PromptTimelineRow, type TimelineEntry } from "./backend.js";
+import {
+  toTimelinePrompt,
+  type PromptTimelineRow,
+  type TimelineEntry,
+  type TimelinePrompt,
+} from "./backend.js";
 
 export type ProviderHistoryPlan =
   | { kind: "unchanged" }
@@ -112,7 +117,7 @@ function planMatchedTail(
     prior.provider !== "codex" ||
     last?.provider !== "codex" ||
     last.seqStart - prior.seqStart > 2 ||
-    (prior.item.clientMessageId !== undefined && !prior.providerMessageId) ||
+    isUndeliveredPrompt(toTimelinePrompt(prior)) ||
     !prompts.at(-2)?.id?.trim() ||
     !prompts.at(-1)?.id?.trim() ||
     entries.slice(-4).some((entry) => entry.provider !== "codex" || entry.rejected)
@@ -153,6 +158,10 @@ function planFinalReply(
   return { kind: "unchanged" };
 }
 
+function isUndeliveredPrompt(prompt: TimelinePrompt): boolean {
+  return prompt.submitted && !prompt.providerMessageId;
+}
+
 function ownedPrompts(promptRows: readonly PromptTimelineRow[]): {
   prompts: OwnedPrompt[];
   trailingUndeliveredPrompt: boolean;
@@ -161,7 +170,7 @@ function ownedPrompts(promptRows: readonly PromptTimelineRow[]): {
   let trailingUndeliveredPrompt = false;
   for (const row of promptRows) {
     const prompt = toTimelinePrompt(row);
-    trailingUndeliveredPrompt = prompt.submitted && !prompt.providerMessageId;
+    trailingUndeliveredPrompt = isUndeliveredPrompt(prompt);
     if (!trailingUndeliveredPrompt) {
       acknowledged.push({
         id: prompt.providerMessageId ?? prompt.messageId,
