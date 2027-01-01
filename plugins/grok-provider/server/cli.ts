@@ -20,7 +20,8 @@ export function grokEnv(env: Readonly<Record<string, string>>): Record<string, s
 // What precedes the `agent` subcommand: a wrapper's own arguments and any global Grok flags.
 function globalArgs(args: readonly string[]): string[] {
   const agent = args.indexOf("agent");
-  return (agent === -1 ? args : args.slice(0, agent)).filter((arg) => arg !== "--no-auto-update");
+  const end = agent === -1 ? args.length : agent;
+  return args.slice(0, end).filter((arg) => arg !== "--no-auto-update");
 }
 
 /** True when `launch` runs `grok` itself, so `grok update` updates what Paseo launches. */
