@@ -463,7 +463,7 @@ describe("Grok Build catalog", () => {
     expect(catalog.models.map((model) => [model.id, model.contextWindowMaxTokens])).toEqual([
       ["default", undefined],
       ["grok-4.7", 256000],
-      ["grok-5-beta", 576000],
+      ["grok-5-beta", 256000],
     ]);
     expect(catalog.models[1]).toMatchObject({ isDefault: true });
     expect(catalog.models[2]).toMatchObject({
@@ -1646,7 +1646,10 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
         },
         "saved-b": {
           configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
-          models: { currentModelId: "grok-5-beta", availableModels: [grok5] },
+          models: {
+            currentModelId: "grok-5-beta",
+            availableModels: [{ ...grok5, _meta: { ...grok5._meta, totalContextTokens: 576000 } }],
+          },
           promptResult: {
             stopReason: "end_turn",
             _meta: { totalTokens: 34000 },
@@ -1678,7 +1681,13 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
           configOptions: modelOption("grok-4.7", "Grok 4.7", [
             { value: "grok-5-beta", name: "Grok 5 Beta" },
           ]),
-          models: { currentModelId: "grok-4.7", availableModels: [grok47, grok5] },
+          models: {
+            currentModelId: "grok-4.7",
+            availableModels: [
+              grok47,
+              { ...grok5, _meta: { ...grok5._meta, totalContextTokens: 576000 } },
+            ],
+          },
           promptResult: {
             stopReason: "end_turn",
             _meta: { modelId: "grok-5-beta", totalTokens: 20000 },
@@ -1710,7 +1719,10 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
         },
         "shared-b": {
           configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
-          models: { currentModelId: "grok-5-beta", availableModels: [grok5] },
+          models: {
+            currentModelId: "grok-5-beta",
+            availableModels: [{ ...grok5, _meta: { totalContextTokens: 576000 } }],
+          },
           promptResult: { stopReason: "end_turn", _meta: { totalTokens: 30000 } },
         },
       },

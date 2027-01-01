@@ -85,17 +85,16 @@ function withThinking(
   return { ...model, thinkingOptions, defaultThinkingOptionId: defaultId };
 }
 
-function largestContextWindow(metadata: z.infer<typeof metadataSchema>): number | undefined {
+function defaultContextWindow(metadata: z.infer<typeof metadataSchema>): number | undefined {
   const { contextWindows, contextWindow, totalContextTokens } = metadata;
-  if (contextWindows) return Math.max(...contextWindows);
-  return contextWindow ?? totalContextTokens;
+  return contextWindow ?? totalContextTokens ?? contextWindows?.[0];
 }
 
 /** Adds the reasoning efforts and context window a Grok model's `_meta` describes. */
 export function decorateGrokModel(model: ProviderModel): ProviderModel {
   const parsed = metadataSchema.safeParse(model.metadata ?? {});
   if (!parsed.success) return model;
-  const contextWindowMaxTokens = largestContextWindow(parsed.data);
+  const contextWindowMaxTokens = defaultContextWindow(parsed.data);
   const decorated = withThinking(model, parsed.data);
   if (!contextWindowMaxTokens) return decorated;
   return { ...decorated, contextWindowMaxTokens };

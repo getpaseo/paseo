@@ -18,6 +18,8 @@ const usageSchema = z.object({
   totalTokens: tokenCount,
 });
 
+const positiveTokens = z.number().int().positive().optional().catch(undefined);
+
 const sessionNotificationSchema = z.object({
   update: z.object({
     sessionUpdate: z.string(),
@@ -25,6 +27,8 @@ const sessionNotificationSchema = z.object({
     type: z.string().optional().catch(undefined),
     message: z.string().optional().catch(undefined),
     usage: usageSchema.optional().catch(undefined),
+    context_window_selection: positiveTokens,
+    context_window: positiveTokens,
   }),
 });
 
@@ -62,6 +66,7 @@ interface TurnCachedTokens {
 interface SessionModelState {
   modelId: string | undefined;
   contextWindows: Map<string, number>;
+  activeContextWindow?: number;
   turnCached?: TurnCachedTokens;
 }
 
@@ -78,6 +83,21 @@ export interface GrokTurnUsage {
     context: AcpContext,
   ): AcpVendorUpdate | null;
   turnEnd(context: AcpTurnEndContext): { state: "failed"; error: ProviderError } | undefined;
+}
+
+function resolveContextWindowMax(
+  metaModelId: string | undefined,
+  session: SessionModelState | undefined,
+  contextWindowFor: (modelId: string | undefined) => number | undefined,
+): number | undefined {
+  const modelId = metaModelId ?? session?.modelId;
+  if (
+    session?.activeContextWindow &&
+    (metaModelId === undefined || metaModelId === session.modelId)
+  ) {
+    return session.activeContextWindow;
+  }
+  return (modelId ? session?.contextWindows.get(modelId) : undefined) ?? contextWindowFor(modelId);
 }
 
 function buildTurnResultUsage(
@@ -100,9 +120,7 @@ function buildTurnResultUsage(
   // On 2.0.31, `_meta.totalTokens` is last-call context size, not cumulative total tokens.
   if ((meta.totalTokens ?? 0) > 0) {
     usage.contextWindowUsedTokens = meta.totalTokens;
-    const modelId = meta.modelId ?? session?.modelId;
-    const sessionWindow = modelId ? session?.contextWindows.get(modelId) : undefined;
-    usage.contextWindowMaxTokens = sessionWindow ?? contextWindowFor(modelId);
+    usage.contextWindowMaxTokens = resolveContextWindowMax(meta.modelId, session, contextWindowFor);
   }
   return usage;
 }
@@ -122,9 +140,11 @@ export function createGrokTurnUsage(
         }
       }
       const existing = sessions.get(sessionId);
+      const modelChanged = existing?.modelId !== undefined && existing.modelId !== modelId;
       sessions.set(sessionId, {
         modelId,
         contextWindows,
+        activeContextWindow: modelChanged ? undefined : existing?.activeContextWindow,
         turnCached: existing?.turnCached,
       });
     },
@@ -153,6 +173,23 @@ export function createGrokTurnUsage(
           }
           return { type: "usage", usage };
         }
+        return null;
+      }
+      let reportedWindow: number | undefined;
+      if (update.sessionUpdate === "model_changed") {
+        reportedWindow = update.context_window_selection;
+      } else if (update.sessionUpdate === "auto_compact_started") {
+        reportedWindow = update.context_window;
+      }
+      if (reportedWindow !== undefined) {
+        const existing = sessions.get(context.sessionId);
+        if (existing) existing.activeContextWindow = reportedWindow;
+        else
+          sessions.set(context.sessionId, {
+            modelId: undefined,
+            contextWindows: new Map(),
+            activeContextWindow: reportedWindow,
+          });
         return null;
       }
       if (update.sessionUpdate === "retry_state" && update.type === "failed") {
