@@ -15,19 +15,25 @@ export function PluginTile({
   name,
   icon,
   size = "md",
+  faded = false,
 }: {
   name: string;
   icon?: string;
   size?: "md" | "lg";
+  /** Fades the picture or initial, for a plugin that is off. */
+  faded?: boolean;
 }) {
-  const tileStyle = useMemo(() => [styles.tile, size === "lg" && styles.tileLarge], [size]);
+  const tileStyle = [styles.tile, size === "lg" && styles.tileLarge];
+  const imageStyle = [tileStyle, faded && styles.faded];
+  const initialStyle = [
+    size === "lg" ? styles.initialLarge : styles.initial,
+    faded && styles.faded,
+  ];
   const source = useMemo(() => (icon ? { uri: icon } : null), [icon]);
-  if (source) return <Image source={source} style={tileStyle} accessibilityIgnoresInvertColors />;
+  if (source) return <Image source={source} style={imageStyle} accessibilityIgnoresInvertColors />;
   return (
     <View style={tileStyle}>
-      <Text style={size === "lg" ? styles.initialLarge : styles.initial}>
-        {name.slice(0, 1).toUpperCase()}
-      </Text>
+      <Text style={initialStyle}>{name.slice(0, 1).toUpperCase()}</Text>
     </View>
   );
 }
@@ -75,6 +81,8 @@ export function PluginMeta({
 export interface PluginRowProps {
   name: string;
   icon?: string;
+  /** The plugin is off, so its name and icon recede. */
+  off?: boolean;
   /** Beside the name, such as a Failed badge. */
   badge?: ReactNode;
   description?: string;
@@ -86,7 +94,7 @@ export interface PluginRowProps {
   authorAvatar?: string;
   /** Replaces the meta line: what went wrong, in the row the user is looking at. */
   error?: string;
-  /** The row's control: a switch, a host menu, or the install or update button. */
+  /** The row's control: an actions or host menu, or the install or update button. */
   children?: ReactNode;
   /** Off where a wide control needs the chevron's room. The row still opens the page. */
   chevron?: boolean;
@@ -104,6 +112,7 @@ export interface PluginRowProps {
 export function PluginRow({
   name,
   icon,
+  off = false,
   badge,
   description,
   meta,
@@ -134,10 +143,10 @@ export function PluginRow({
     >
       {({ hovered }: HoverState) => (
         <>
-          <PluginTile name={name} icon={icon} />
+          <PluginTile name={name} icon={icon} faded={off} />
           <View style={styles.text}>
             <View style={styles.titleRow}>
-              <Text style={styles.title} numberOfLines={1}>
+              <Text style={off ? styles.titleOff : styles.title} numberOfLines={1}>
                 {name}
               </Text>
               {badge}
@@ -201,6 +210,8 @@ const styles = StyleSheet.create((theme) => ({
   text: { flex: 1, minWidth: 0 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   title: { flexShrink: 1, color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  titleOff: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
+  faded: { opacity: theme.opacity[50] },
   description: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,

@@ -274,7 +274,7 @@ export function pluginExceptions(entry: PluginAcrossHosts) {
   return {
     failed: failed.map((copy) => copy.host),
     disabled: disabled.map((copy) => copy.host),
-    disabledEverywhere: disabled.length === entry.copies.length,
+    disabledEverywhere: entry.copies.every((copy) => !copy.plugin.enabled),
   };
 }
 
