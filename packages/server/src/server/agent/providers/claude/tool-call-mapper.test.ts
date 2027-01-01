@@ -6,6 +6,7 @@ import {
   mapClaudeCompletedToolCall,
   mapClaudeFailedToolCall,
   mapClaudeRunningToolCall,
+  readClaudeMcpTool,
 } from "./tool-call-mapper.js";
 
 function expectMapped<T>(item: T | null): T {
@@ -583,5 +584,49 @@ describe("claude tool-call mapper", () => {
     });
 
     expect(item).toBeNull();
+  });
+
+  it("handles readClaudeMcpTool longest-match, tie-breaking, and fallback edge cases", () => {
+    expect(readClaudeMcpTool("mcp__foo__bar__baz", ["foo", "foo__bar"])).toEqual({
+      server: "foo__bar",
+      tool: "baz",
+    });
+    expect(readClaudeMcpTool("mcp__my_docs__search", ["my.docs", "my/docs"])).toEqual({
+      server: "my.docs",
+      tool: "search",
+    });
+    expect(readClaudeMcpTool("mcp__a_b_c_d__run", ["a.b/c:d"])).toEqual({
+      server: "a.b/c:d",
+      tool: "run",
+    });
+    expect(readClaudeMcpTool("mcp__test_mcp__", ["test_mcp"])).toBeUndefined();
+    expect(readClaudeMcpTool("mcp____tool", [])).toBeUndefined();
+    expect(readClaudeMcpTool("mcp__unconfigured__tool", [])).toEqual({
+      server: "unconfigured",
+      tool: "tool",
+    });
+  });
+
+  it("rejects malformed params and falls back when ExitPlanMode input is not a string plan", () => {
+    expect(mapClaudeRunningToolCall(null as unknown as { name: string })).toBeNull();
+    expect(mapClaudeRunningToolCall({ callId: "c1", name: "" })).toBeNull();
+    expect(mapClaudeRunningToolCall({ callId: "   ", name: "Bash" })).toBeNull();
+    expect(
+      mapClaudeCompletedToolCall({
+        callId: "c1",
+        name: "Bash",
+        metadata: ["not-a-record"] as unknown as Record<string, unknown>,
+      }),
+    ).toBeNull();
+
+    const fallbackPlan = expectMapped(
+      mapClaudeCompletedToolCall({
+        callId: "plan-fallback",
+        name: "ExitPlanMode",
+        input: { plan: 123 },
+      }),
+    );
+    expect(fallbackPlan.name).toBe("ExitPlanMode");
+    expect(fallbackPlan.detail.type).toBe("unknown");
   });
 });

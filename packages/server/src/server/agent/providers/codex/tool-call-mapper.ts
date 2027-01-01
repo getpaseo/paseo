@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 import type { McpToolIdentity, ToolCallTimelineItem } from "../../agent-sdk-types.js";
 import {
   extractCodexShellOutput,
@@ -14,20 +12,7 @@ interface CodexMapperOptions {
   cwd?: string | null;
 }
 
-const CodexCommandValueSchema = z.union([z.string(), z.array(z.string())]);
-
-const CodexToolCallStatusSchema = z.enum(["running", "completed", "failed", "canceled"]);
-type CodexToolCallStatus = z.infer<typeof CodexToolCallStatusSchema>;
-
-const CodexToolCallEnvelopeParamsSchema = z
-  .object({
-    callId: z.string().optional().nullable(),
-    name: z.string().min(1),
-    input: z.unknown().optional(),
-    output: z.unknown().optional(),
-    error: z.unknown().optional(),
-  })
-  .passthrough();
+type CodexToolCallStatus = "running" | "completed" | "failed" | "canceled";
 
 interface CodexNormalizedToolCallEnvelope {
   callId: string;
@@ -139,92 +124,193 @@ function toToolCallTimelineItem(envelope: CodexResolvedToolCall): ToolCallTimeli
 // Thread-item parsing
 // ---------------------------------------------------------------------------
 
-const CodexCommandExecutionItemSchema = z
-  .object({
-    type: z.literal("commandExecution"),
-    id: z.string().min(1),
-    status: z.string().optional(),
-    error: z.unknown().optional(),
-    command: CodexCommandValueSchema.optional(),
-    cwd: z.string().optional(),
-    aggregatedOutput: z.string().nullable().optional(),
-    exitCode: z.number().nullable().optional(),
-  })
-  .passthrough();
+interface CodexCommandExecutionItem {
+  type: "commandExecution";
+  id: string;
+  status?: string;
+  error?: unknown;
+  command?: string | string[];
+  cwd?: string;
+  aggregatedOutput?: string | null;
+  exitCode?: number | null;
+}
 
-const CodexFileChangeItemSchema = z
-  .object({
-    type: z.literal("fileChange"),
-    id: z.string().min(1),
-    status: z.string().optional(),
-    error: z.unknown().optional(),
-    changes: z.unknown().optional(),
-  })
-  .passthrough();
+interface CodexFileChangeItem {
+  type: "fileChange";
+  id: string;
+  status?: string;
+  error?: unknown;
+  changes?: unknown;
+}
 
-const CodexMcpToolCallItemSchema = z
-  .object({
-    type: z.literal("mcpToolCall"),
-    id: z.string().min(1),
-    status: z.string().optional(),
-    error: z.unknown().optional(),
-    tool: z.string().min(1),
-    server: z.string().optional(),
-    arguments: z.unknown().optional(),
-    result: z.unknown().optional(),
-  })
-  .passthrough();
+interface CodexMcpToolCallItem {
+  type: "mcpToolCall";
+  id: string;
+  status?: string;
+  error?: unknown;
+  tool: string;
+  server?: string;
+  arguments?: unknown;
+  result?: unknown;
+}
 
-const CodexWebSearchItemSchema = z
-  .object({
-    type: z.literal("webSearch"),
-    id: z.string().min(1),
-    status: z.string().optional(),
-    error: z.unknown().optional(),
-    query: z.string().optional(),
-    action: z.unknown().optional(),
-    results: z.array(z.unknown()).nullable().optional(),
-  })
-  .passthrough();
+interface CodexWebSearchItem {
+  type: "webSearch";
+  id: string;
+  status?: string;
+  error?: unknown;
+  query?: string;
+  action?: unknown;
+  results?: unknown[] | null;
+}
 
-const CodexCollabAgentToolCallItemSchema = z
-  .object({
-    type: z.literal("collabAgentToolCall"),
-    id: z.string().min(1),
-    status: z.string().optional(),
-    error: z.unknown().optional(),
-    prompt: z.string().nullish(),
-    tool: z.string().optional(),
-    receiverThreadIds: z.array(z.string()).optional(),
-    agentsStates: z.record(z.string(), z.unknown()).optional(),
-  })
-  .passthrough();
+interface CodexCollabAgentToolCallItem {
+  type: "collabAgentToolCall";
+  id: string;
+  status?: string;
+  error?: unknown;
+  prompt?: string | null;
+  tool?: string;
+  receiverThreadIds?: string[];
+  agentsStates?: Record<string, unknown>;
+}
 
-const CodexSubAgentActivityItemSchema = z
-  .object({
-    type: z.literal("subAgentActivity"),
-    id: z.string().min(1),
-    kind: z.enum(["started", "interacted", "interrupted"]),
-    agentThreadId: z.string().min(1),
-    agentPath: z.string(),
-  })
-  .passthrough();
+interface CodexSubAgentActivityItem {
+  type: "subAgentActivity";
+  id: string;
+  kind: "started" | "interacted" | "interrupted";
+  agentThreadId: string;
+  agentPath: string;
+}
 
-const CodexToolThreadItemSchema = z.discriminatedUnion("type", [
-  CodexCommandExecutionItemSchema,
-  CodexFileChangeItemSchema,
-  CodexMcpToolCallItemSchema,
-  CodexWebSearchItemSchema,
-]);
+type CodexToolThreadItem =
+  | CodexCommandExecutionItem
+  | CodexFileChangeItem
+  | CodexMcpToolCallItem
+  | CodexWebSearchItem;
 
-const CodexThreadItemSchema = z.discriminatedUnion("type", [
-  CodexCommandExecutionItemSchema,
-  CodexFileChangeItemSchema,
-  CodexMcpToolCallItemSchema,
-  CodexWebSearchItemSchema,
-  CodexCollabAgentToolCallItemSchema,
-  CodexSubAgentActivityItemSchema,
-]);
+type CodexThreadItem =
+  | CodexToolThreadItem
+  | CodexCollabAgentToolCallItem
+  | CodexSubAgentActivityItem;
+
+function isStringArray(value: unknown): value is string[] {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (typeof value[i] !== "string") {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === "string";
+}
+
+function isNullishString(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function validateCommandExecutionItem(
+  item: Record<string, unknown>,
+): CodexCommandExecutionItem | null {
+  if (!isOptionalString(item.status) || !isOptionalString(item.cwd)) {
+    return null;
+  }
+  const command = item.command;
+  if (command !== undefined && typeof command !== "string" && !isStringArray(command)) {
+    return null;
+  }
+  if (!isNullishString(item.aggregatedOutput)) {
+    return null;
+  }
+  const exitCode = item.exitCode;
+  if (
+    exitCode !== undefined &&
+    exitCode !== null &&
+    (typeof exitCode !== "number" || !Number.isFinite(exitCode))
+  ) {
+    return null;
+  }
+  return item as unknown as CodexCommandExecutionItem;
+}
+
+function validateMcpToolCallItem(item: Record<string, unknown>): CodexMcpToolCallItem | null {
+  if (
+    !isOptionalString(item.status) ||
+    typeof item.tool !== "string" ||
+    item.tool.length === 0 ||
+    !isOptionalString(item.server)
+  ) {
+    return null;
+  }
+  return item as unknown as CodexMcpToolCallItem;
+}
+
+function validateCollabAgentToolCallItem(
+  item: Record<string, unknown>,
+): CodexCollabAgentToolCallItem | null {
+  if (
+    !isOptionalString(item.status) ||
+    !isNullishString(item.prompt) ||
+    !isOptionalString(item.tool)
+  ) {
+    return null;
+  }
+  if (item.receiverThreadIds !== undefined && !isStringArray(item.receiverThreadIds)) {
+    return null;
+  }
+  if (item.agentsStates !== undefined && !isRecord(item.agentsStates)) {
+    return null;
+  }
+  return item as unknown as CodexCollabAgentToolCallItem;
+}
+
+function validateSubAgentActivityItem(
+  item: Record<string, unknown>,
+): CodexSubAgentActivityItem | null {
+  const kind = item.kind;
+  if (kind !== "started" && kind !== "interacted" && kind !== "interrupted") {
+    return null;
+  }
+  if (
+    typeof item.agentThreadId !== "string" ||
+    item.agentThreadId.length === 0 ||
+    typeof item.agentPath !== "string"
+  ) {
+    return null;
+  }
+  return item as unknown as CodexSubAgentActivityItem;
+}
+
+function parseCodexThreadItem(item: unknown): CodexThreadItem | null {
+  if (!isRecord(item) || typeof item.id !== "string" || item.id.length === 0) {
+    return null;
+  }
+  switch (item.type) {
+    case "commandExecution":
+      return validateCommandExecutionItem(item);
+    case "fileChange":
+      return isOptionalString(item.status) ? (item as unknown as CodexFileChangeItem) : null;
+    case "mcpToolCall":
+      return validateMcpToolCallItem(item);
+    case "webSearch":
+      return isOptionalString(item.status) &&
+        isOptionalString(item.query) &&
+        (item.results === undefined || item.results === null || Array.isArray(item.results))
+        ? (item as unknown as CodexWebSearchItem)
+        : null;
+    case "collabAgentToolCall":
+      return validateCollabAgentToolCallItem(item);
+    case "subAgentActivity":
+      return validateSubAgentActivityItem(item);
+    default:
+      return null;
+  }
+}
 
 function unwrapShellCommand(command: string): string {
   const trimmed = command.trim();
@@ -260,10 +346,16 @@ export function normalizeCommandExecutionCommand(value: unknown): string | undef
   if (!Array.isArray(value)) {
     return undefined;
   }
-  const parts = value
-    .filter((entry): entry is string => typeof entry === "string")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
+  const parts: string[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const entry = value[i];
+    if (typeof entry === "string") {
+      const trimmed = entry.trim();
+      if (trimmed.length > 0) {
+        parts.push(trimmed);
+      }
+    }
+  }
   if (parts.length === 0) {
     return undefined;
   }
@@ -282,16 +374,54 @@ export function normalizeCommandExecutionCommand(value: unknown): string | undef
   return parts.join(" ");
 }
 
+function isAsciiWhitespace(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13);
+}
+
+function skipLeadingWhitespace(text: string, start: number, end: number): number {
+  let i = start;
+  while (i < end) {
+    const code = text.charCodeAt(i);
+    if (isAsciiWhitespace(code)) {
+      i += 1;
+      continue;
+    }
+    if (code >= 128) {
+      const trimmedLen = text.slice(i, end).trimStart().length;
+      return end - trimmedLen;
+    }
+    break;
+  }
+  return i;
+}
+
+function skipTrailingWhitespace(text: string, start: number, end: number): number {
+  let i = end;
+  while (i > start) {
+    const code = text.charCodeAt(i - 1);
+    if (isAsciiWhitespace(code)) {
+      i -= 1;
+      continue;
+    }
+    if (code >= 128) {
+      const trimmedLen = text.slice(start, i).trimEnd().length;
+      return start + trimmedLen;
+    }
+    break;
+  }
+  return i;
+}
+
 function looksLikeUnifiedDiff(text: string): boolean {
-  const normalized = text.trimStart();
-  if (!normalized) {
+  const start = skipLeadingWhitespace(text, 0, text.length);
+  if (start >= text.length) {
     return false;
   }
   return (
-    normalized.startsWith("diff --git") ||
-    normalized.startsWith("@@") ||
-    normalized.startsWith("--- ") ||
-    normalized.startsWith("+++ ")
+    text.startsWith("diff --git", start) ||
+    text.startsWith("@@", start) ||
+    text.startsWith("--- ", start) ||
+    text.startsWith("+++ ", start)
   );
 }
 
@@ -300,99 +430,219 @@ interface CodexApplyPatchDirective {
   path: string;
 }
 
+const ADD_FILE_PREFIX = "*** Add File:";
+const UPDATE_FILE_PREFIX = "*** Update File:";
+const DELETE_FILE_PREFIX = "*** Delete File:";
+const BEGIN_PATCH_MARKER = "*** Begin Patch";
+const END_PATCH_MARKER = "*** End Patch";
+const END_OF_FILE_MARKER = "*** End of File";
+const MOVE_TO_PREFIX = "*** Move to:";
+const NO_NEWLINE_MARKER = "\\ No newline at end of file";
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseCodexApplyPatchDirective(line: string): CodexApplyPatchDirective | null {
-  const trimmed = line.trim();
-  if (trimmed.startsWith("*** Add File:")) {
-    return { kind: "add", path: trimmed.replace("*** Add File:", "").trim() };
+function parseCodexApplyPatchDirectiveAt(
+  text: string,
+  p: number,
+  end: number,
+): CodexApplyPatchDirective | null {
+  const rem = end - p;
+  if (rem >= ADD_FILE_PREFIX.length && text.startsWith(ADD_FILE_PREFIX, p)) {
+    return { kind: "add", path: text.slice(p + ADD_FILE_PREFIX.length, end).trim() };
   }
-  if (trimmed.startsWith("*** Update File:")) {
-    return { kind: "update", path: trimmed.replace("*** Update File:", "").trim() };
+  if (rem >= UPDATE_FILE_PREFIX.length && text.startsWith(UPDATE_FILE_PREFIX, p)) {
+    return { kind: "update", path: text.slice(p + UPDATE_FILE_PREFIX.length, end).trim() };
   }
-  if (trimmed.startsWith("*** Delete File:")) {
-    return { kind: "delete", path: trimmed.replace("*** Delete File:", "").trim() };
+  if (rem >= DELETE_FILE_PREFIX.length && text.startsWith(DELETE_FILE_PREFIX, p)) {
+    return { kind: "delete", path: text.slice(p + DELETE_FILE_PREFIX.length, end).trim() };
   }
   return null;
 }
 
-function extractPatchPrimaryFilePath(patch: string): string | undefined {
-  for (const line of patch.split(/\r?\n/)) {
-    const directive = parseCodexApplyPatchDirective(line);
-    if (directive && directive.path.length > 0) {
-      return directive.path;
+function hasCodexApplyPatchDirectiveAt(text: string, p: number, end: number): boolean {
+  const rem = end - p;
+  return (
+    (rem >= ADD_FILE_PREFIX.length && text.startsWith(ADD_FILE_PREFIX, p)) ||
+    (rem >= UPDATE_FILE_PREFIX.length && text.startsWith(UPDATE_FILE_PREFIX, p)) ||
+    (rem >= DELETE_FILE_PREFIX.length && text.startsWith(DELETE_FILE_PREFIX, p))
+  );
+}
+
+function isCodexPatchControlLineAt(text: string, p: number, end: number): boolean {
+  const trimmedEnd = skipTrailingWhitespace(text, p, end);
+  const len = trimmedEnd - p;
+  if (len === BEGIN_PATCH_MARKER.length && text.startsWith(BEGIN_PATCH_MARKER, p)) {
+    return true;
+  }
+  if (len === END_PATCH_MARKER.length && text.startsWith(END_PATCH_MARKER, p)) {
+    return true;
+  }
+  if (len === END_OF_FILE_MARKER.length && text.startsWith(END_OF_FILE_MARKER, p)) {
+    return true;
+  }
+  if (len >= MOVE_TO_PREFIX.length && text.startsWith(MOVE_TO_PREFIX, p)) {
+    return true;
+  }
+  return false;
+}
+
+export function extractPatchPrimaryFilePath(patch: string): string | undefined {
+  const len = patch.length;
+  let start = 0;
+  while (start <= len) {
+    const nl = patch.indexOf("\n", start);
+    const lineEnd = nl === -1 ? len : nl;
+    const end =
+      nl !== -1 && lineEnd > start && patch.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+    const p = skipLeadingWhitespace(patch, start, end);
+    if (p < end && patch.charCodeAt(p) === 42) {
+      const directive = parseCodexApplyPatchDirectiveAt(patch, p, end);
+      if (directive && directive.path.length > 0) {
+        return directive.path;
+      }
     }
+    if (nl === -1) break;
+    start = nl + 1;
   }
   return undefined;
 }
 
-function looksLikeCodexApplyPatch(text: string): boolean {
-  const normalized = text.trimStart();
-  if (!normalized) {
+export function looksLikeCodexApplyPatch(text: string): boolean {
+  const len = text.length;
+  const firstNonWs = skipLeadingWhitespace(text, 0, len);
+  if (firstNonWs >= len) {
     return false;
   }
-  if (normalized.startsWith("*** Begin Patch")) {
+  if (text.startsWith(BEGIN_PATCH_MARKER, firstNonWs)) {
     return true;
   }
-  return text.split(/\r?\n/).some((line) => parseCodexApplyPatchDirective(line) !== null);
+  let start = 0;
+  while (start <= len) {
+    const nl = text.indexOf("\n", start);
+    const lineEnd = nl === -1 ? len : nl;
+    const end =
+      nl !== -1 && lineEnd > start && text.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+    const p = skipLeadingWhitespace(text, start, end);
+    if (p < end && text.charCodeAt(p) === 42 && hasCodexApplyPatchDirectiveAt(text, p, end)) {
+      return true;
+    }
+    if (nl === -1) break;
+    start = nl + 1;
+  }
+  return false;
 }
 
 function normalizeDiffHeaderPath(rawPath: string): string {
   return rawPath.trim().replace(/^["']+|["']+$/g, "");
 }
 
-function codexApplyPatchToUnifiedDiff(text: string): string {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const output: string[] = [];
-  let sawDiffContent = false;
+const PATCH_LINE_SKIP = 0;
+const PATCH_LINE_BODY = 1;
+const PATCH_LINE_DIRECTIVE = 2;
 
-  for (const line of lines) {
-    const directive = parseCodexApplyPatchDirective(line);
-    if (directive) {
-      const path = normalizeDiffHeaderPath(directive.path);
-      if (path.length > 0) {
-        if (output.length > 0 && output[output.length - 1] !== "") {
-          output.push("");
-        }
-        const left = directive.kind === "add" ? "/dev/null" : `a/${path}`;
-        const right = directive.kind === "delete" ? "/dev/null" : `b/${path}`;
-        output.push(`diff --git a/${path} b/${path}`);
-        output.push(`--- ${left}`);
-        output.push(`+++ ${right}`);
-        sawDiffContent = true;
-      }
-      continue;
+function classifyCodexPatchLine(text: string, start: number, end: number): number {
+  if (start >= end) {
+    return PATCH_LINE_SKIP;
+  }
+  const c0 = text.charCodeAt(start);
+  if (c0 === 43 || c0 === 45) {
+    return PATCH_LINE_BODY;
+  }
+  if (c0 === 64 && end - start >= 2 && text.charCodeAt(start + 1) === 64) {
+    return PATCH_LINE_BODY;
+  }
+  if (
+    c0 === 92 &&
+    end - start >= NO_NEWLINE_MARKER.length &&
+    text.startsWith(NO_NEWLINE_MARKER, start)
+  ) {
+    return PATCH_LINE_BODY;
+  }
+  const p = skipLeadingWhitespace(text, start, end);
+  if (p < end && text.charCodeAt(p) === 42) {
+    if (hasCodexApplyPatchDirectiveAt(text, p, end)) {
+      return PATCH_LINE_DIRECTIVE;
     }
-
-    const trimmed = line.trim();
-    if (
-      trimmed === "*** Begin Patch" ||
-      trimmed === "*** End Patch" ||
-      trimmed === "*** End of File" ||
-      trimmed.startsWith("*** Move to:")
-    ) {
-      continue;
-    }
-
-    if (line.startsWith("@@")) {
-      output.push(line);
-      sawDiffContent = true;
-      continue;
-    }
-    if (line.startsWith("+") || line.startsWith("-") || line.startsWith(" ")) {
-      output.push(line);
-      sawDiffContent = true;
-      continue;
-    }
-    if (line.startsWith("\\ No newline at end of file")) {
-      output.push(line);
-      sawDiffContent = true;
-      continue;
+    if (isCodexPatchControlLineAt(text, p, end)) {
+      return PATCH_LINE_SKIP;
     }
   }
+  return c0 === 32 ? PATCH_LINE_BODY : PATCH_LINE_SKIP;
+}
 
+function appendCodexDirectiveHeader(
+  output: string[],
+  text: string,
+  start: number,
+  end: number,
+): boolean {
+  const p = skipLeadingWhitespace(text, start, end);
+  const directive = parseCodexApplyPatchDirectiveAt(text, p, end);
+  if (!directive) {
+    return false;
+  }
+  const path = normalizeDiffHeaderPath(directive.path);
+  if (path.length === 0) {
+    return false;
+  }
+  if (output.length > 0 && output[output.length - 1] !== "") {
+    output.push("");
+  }
+  const left = directive.kind === "add" ? "/dev/null" : `a/${path}`;
+  const right = directive.kind === "delete" ? "/dev/null" : `b/${path}`;
+  output.push(`diff --git a/${path} b/${path}`, `--- ${left}`, `+++ ${right}`);
+  return true;
+}
+
+export function codexApplyPatchToUnifiedDiff(text: string): string {
+  const len = text.length;
+  const output: string[] = [];
+  let sawDiffContent = false;
+  let chunkStart = -1;
+  let chunkEnd = -1;
+  let start = 0;
+
+  while (start <= len) {
+    const nl = text.indexOf("\n", start);
+    const lineEnd = nl === -1 ? len : nl;
+    const hasCr = nl !== -1 && lineEnd > start && text.charCodeAt(lineEnd - 1) === 13;
+    const end = hasCr ? lineEnd - 1 : lineEnd;
+    const lineKind = classifyCodexPatchLine(text, start, end);
+
+    if (lineKind === PATCH_LINE_BODY) {
+      sawDiffContent = true;
+      if (!hasCr) {
+        if (chunkStart === -1) chunkStart = start;
+        chunkEnd = end;
+      } else {
+        if (chunkStart !== -1) {
+          output.push(text.slice(chunkStart, chunkEnd));
+          chunkStart = -1;
+        }
+        output.push(text.slice(start, end));
+      }
+    } else {
+      if (chunkStart !== -1) {
+        output.push(text.slice(chunkStart, chunkEnd));
+        chunkStart = -1;
+      }
+      if (
+        lineKind === PATCH_LINE_DIRECTIVE &&
+        appendCodexDirectiveHeader(output, text, start, end)
+      ) {
+        sawDiffContent = true;
+      }
+    }
+
+    if (nl === -1) break;
+    start = nl + 1;
+  }
+
+  if (chunkStart !== -1) {
+    output.push(text.slice(chunkStart, chunkEnd));
+  }
   if (!sawDiffContent) {
     return text;
   }
@@ -401,19 +651,51 @@ function codexApplyPatchToUnifiedDiff(text: string): string {
   return normalized.length > 0 ? normalized : text;
 }
 
-function contentToDeletionDiff(filePath: string, content: string): string {
-  const lines = content.replace(/\r\n/g, "\n").split("\n");
-  const output: string[] = [];
-  output.push(`diff --git a/${filePath} b/${filePath}`);
-  output.push(`--- a/${filePath}`);
-  output.push(`+++ /dev/null`);
-  const nonEmpty = lines.slice(0, lines.at(-1) === "" ? -1 : undefined);
-  if (nonEmpty.length > 0) {
-    output.push(`@@ -1,${nonEmpty.length} +0,0 @@`);
-    for (const line of nonEmpty) {
-      output.push(`-${line}`);
+export function contentToDeletionDiff(filePath: string, content: string): string {
+  const header = `diff --git a/${filePath} b/${filePath}\n--- a/${filePath}\n+++ /dev/null`;
+  if (content.length === 0) {
+    return header;
+  }
+
+  let effectiveLen = content.length;
+  if (content.charCodeAt(effectiveLen - 1) === 10) {
+    effectiveLen -= 1;
+    if (effectiveLen > 0 && content.charCodeAt(effectiveLen - 1) === 13) {
+      effectiveLen -= 1;
     }
   }
+
+  if (content.indexOf("\r") === -1) {
+    let lineCount = 1;
+    let pos = 0;
+    while (pos < effectiveLen) {
+      const nl = content.indexOf("\n", pos);
+      if (nl === -1 || nl >= effectiveLen) break;
+      lineCount += 1;
+      pos = nl + 1;
+    }
+    const body =
+      effectiveLen === content.length
+        ? content.replaceAll("\n", "\n-")
+        : content.slice(0, effectiveLen).replaceAll("\n", "\n-");
+    return `${header}\n@@ -1,${lineCount} +0,0 @@\n-${body}`;
+  }
+
+  const output: string[] = [header, ""];
+  let lineCount = 0;
+  let start = 0;
+  while (start <= effectiveLen) {
+    const nl = content.indexOf("\n", start);
+    const hasNl = nl !== -1 && nl < effectiveLen;
+    const lineEnd = hasNl ? nl : effectiveLen;
+    const end =
+      hasNl && lineEnd > start && content.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+    output.push(`-${content.slice(start, end)}`);
+    lineCount += 1;
+    if (!hasNl) break;
+    start = nl + 1;
+  }
+  output[1] = `@@ -1,${lineCount} +0,0 @@`;
   return output.join("\n");
 }
 
@@ -525,15 +807,6 @@ function asEditFileOutputFields(text: string | undefined): { patch?: string; con
   return { content: text };
 }
 
-function pickFirstPatchLikeString(values: unknown[]): string | undefined {
-  for (const value of values) {
-    if (typeof value === "string" && value.length > 0) {
-      return value;
-    }
-  }
-  return undefined;
-}
-
 function hasRenderableEditDetail(detail: ToolCallTimelineItem["detail"]): boolean {
   if (detail.type !== "edit") {
     return true;
@@ -574,7 +847,7 @@ export function normalizeCollabAgentChildStatus(
 }
 
 function resolveCollabAgentStatus(
-  item: z.infer<typeof CodexCollabAgentToolCallItemSchema>,
+  item: CodexCollabAgentToolCallItem,
 ): ToolCallTimelineItem["status"] {
   if (item.error !== undefined && item.error !== null) {
     return "failed";
@@ -590,19 +863,36 @@ function resolveCollabAgentStatus(
     return parentStatus;
   }
 
-  const childStatuses = Object.values(item.agentsStates ?? {})
-    .map(readStatus)
-    .filter((status): status is string => typeof status === "string" && status.trim().length > 0)
-    .map((status) => normalizeCollabAgentChildStatus(status, item.tool));
-
-  if (childStatuses.some((status) => status === "failed")) {
-    return "failed";
-  }
-  if (childStatuses.some((status) => status === "canceled")) {
-    return "canceled";
-  }
-  if (childStatuses.length > 0) {
-    return childStatuses.every((status) => status === "completed") ? "completed" : "running";
+  const states = item.agentsStates;
+  if (states) {
+    let hasChild = false;
+    let hasCanceled = false;
+    let allCompleted = true;
+    for (const key in states) {
+      if (!Object.prototype.hasOwnProperty.call(states, key)) {
+        continue;
+      }
+      const rawStatus = readStatus(states[key]);
+      if (typeof rawStatus !== "string" || rawStatus.trim().length === 0) {
+        continue;
+      }
+      hasChild = true;
+      const normalized = normalizeCollabAgentChildStatus(rawStatus, item.tool);
+      if (normalized === "failed") {
+        return "failed";
+      }
+      if (normalized === "canceled") {
+        hasCanceled = true;
+      } else if (normalized !== "completed") {
+        allCompleted = false;
+      }
+    }
+    if (hasCanceled) {
+      return "canceled";
+    }
+    if (hasChild) {
+      return allCompleted ? "completed" : "running";
+    }
   }
 
   return parentStatus;
@@ -694,9 +984,7 @@ function toToolCallFromNormalizedEnvelope(
   });
 }
 
-function mapCommandExecutionItem(
-  item: z.infer<typeof CodexCommandExecutionItemSchema>,
-): CodexNormalizedToolCallEnvelope {
+function mapCommandExecutionItem(item: CodexCommandExecutionItem): CodexNormalizedToolCallEnvelope {
   const command = normalizeCommandExecutionCommand(item.command);
   const parsedOutput = extractCodexShellOutput(item.aggregatedOutput ?? undefined);
   const input = toNullableObject({
@@ -771,14 +1059,17 @@ function parseFileChangeKind(entry: Record<string, unknown>): string | undefined
 }
 
 function parseFileChangeDiff(entry: Record<string, unknown>): string | undefined {
-  return pickFirstPatchLikeString([
-    entry.diff,
-    entry.patch,
-    entry.unified_diff,
-    entry.unifiedDiff,
-    entry.content,
-    entry.newString,
-  ]);
+  if (typeof entry.diff === "string" && entry.diff.length > 0) return entry.diff;
+  if (typeof entry.patch === "string" && entry.patch.length > 0) return entry.patch;
+  if (typeof entry.unified_diff === "string" && entry.unified_diff.length > 0) {
+    return entry.unified_diff;
+  }
+  if (typeof entry.unifiedDiff === "string" && entry.unifiedDiff.length > 0) {
+    return entry.unifiedDiff;
+  }
+  if (typeof entry.content === "string" && entry.content.length > 0) return entry.content;
+  if (typeof entry.newString === "string" && entry.newString.length > 0) return entry.newString;
+  return undefined;
 }
 
 function toFileChangeEntry(
@@ -966,7 +1257,7 @@ export function fileChangesToPreview(files: CodexFileChangeEntry[]): {
 }
 
 function mapFileChangeItem(
-  item: z.infer<typeof CodexFileChangeItemSchema>,
+  item: CodexFileChangeItem,
   options?: CodexMapperOptions,
 ): CodexNormalizedToolCallEnvelope {
   const files = parseFileChangeEntries(item.changes, options);
@@ -1024,7 +1315,7 @@ function mapFileChangeItem(
 }
 
 function mapMcpToolCallItem(
-  item: z.infer<typeof CodexMcpToolCallItemSchema>,
+  item: CodexMcpToolCallItem,
   options?: CodexMapperOptions,
 ): CodexNormalizedToolCallEnvelope | null {
   const tool = item.tool.trim();
@@ -1050,9 +1341,7 @@ function mapMcpToolCallItem(
   };
 }
 
-function mapWebSearchItem(
-  item: z.infer<typeof CodexWebSearchItemSchema>,
-): CodexNormalizedToolCallEnvelope {
+function mapWebSearchItem(item: CodexWebSearchItem): CodexNormalizedToolCallEnvelope {
   const input = item.query !== undefined ? { query: item.query } : null;
   const action = item.action ?? null;
   // Standalone web search reports its hits out of band, beside the action.
@@ -1072,9 +1361,7 @@ function mapWebSearchItem(
   };
 }
 
-function mapCollabAgentToolCallItem(
-  item: z.infer<typeof CodexCollabAgentToolCallItemSchema>,
-): ToolCallTimelineItem {
+function mapCollabAgentToolCallItem(item: CodexCollabAgentToolCallItem): ToolCallTimelineItem {
   const status = resolveCollabAgentStatus(item);
   const detail: ToolCallTimelineItem["detail"] = {
     type: "sub_agent",
@@ -1106,9 +1393,7 @@ function mapCollabAgentToolCallItem(
   };
 }
 
-function mapSubAgentActivityItem(
-  item: z.infer<typeof CodexSubAgentActivityItemSchema>,
-): ToolCallTimelineItem {
+function mapSubAgentActivityItem(item: CodexSubAgentActivityItem): ToolCallTimelineItem {
   let nativeName = item.agentPath;
   if (nativeName === "/root") {
     nativeName = "";
@@ -1145,7 +1430,7 @@ function mapSubAgentActivityItem(
 }
 
 function mapThreadItemToNormalizedEnvelope(
-  item: z.infer<typeof CodexToolThreadItemSchema>,
+  item: CodexToolThreadItem,
   options?: CodexMapperOptions,
 ): CodexNormalizedToolCallEnvelope | null {
   switch (item.type) {
@@ -1179,17 +1464,17 @@ export function mapCodexToolCallFromThreadItem(
   item: unknown,
   options?: CodexMapperOptions,
 ): ToolCallTimelineItem | null {
-  const parsed = CodexThreadItemSchema.safeParse(item);
-  if (!parsed.success) {
+  const parsed = parseCodexThreadItem(item);
+  if (!parsed) {
     return null;
   }
-  if (parsed.data.type === "collabAgentToolCall") {
-    return mapCollabAgentToolCallItem(parsed.data);
+  if (parsed.type === "collabAgentToolCall") {
+    return mapCollabAgentToolCallItem(parsed);
   }
-  if (parsed.data.type === "subAgentActivity") {
-    return mapSubAgentActivityItem(parsed.data);
+  if (parsed.type === "subAgentActivity") {
+    return mapSubAgentActivityItem(parsed);
   }
-  const envelope = mapThreadItemToNormalizedEnvelope(parsed.data, options);
+  const envelope = mapThreadItemToNormalizedEnvelope(parsed, options);
   if (!envelope) {
     return null;
   }
@@ -1204,35 +1489,41 @@ export function mapCodexToolCallEnvelope(params: {
   error?: unknown;
   cwd?: string | null;
 }): ToolCallTimelineItem | null {
-  const parsed = CodexToolCallEnvelopeParamsSchema.safeParse(params);
-  if (!parsed.success) {
+  if (!isRecord(params)) {
+    return null;
+  }
+  const rawName = params.name;
+  if (typeof rawName !== "string" || rawName.length === 0) {
+    return null;
+  }
+  const rawCallId = params.callId;
+  if (typeof rawCallId !== "string") {
     return null;
   }
 
-  const normalizedName = parsed.data.name.trim();
+  const normalizedName = rawName.trim();
   if (normalizedName.length === 0) {
     return null;
   }
-  const callId = typeof parsed.data.callId === "string" ? parsed.data.callId.trim() : "";
+  const callId = rawCallId.trim();
   if (callId.length === 0) {
     return null;
   }
+  const rawInput = params.input ?? null;
+  const rawOutput = params.output ?? null;
+  const rawError = params.error ?? null;
   const normalizedInput =
     normalizedName === "apply_patch" || normalizedName === "apply_diff"
-      ? normalizeToolCallEditInput(parsed.data.input ?? null)
-      : (parsed.data.input ?? null);
+      ? normalizeToolCallEditInput(rawInput)
+      : rawInput;
 
   return toToolCallFromNormalizedEnvelope({
     callId,
     name: normalizedName,
     input: normalizedInput,
-    output: parsed.data.output ?? null,
-    error: parsed.data.error ?? null,
-    status: normalizeToolCallStatus(
-      "completed",
-      parsed.data.error ?? null,
-      parsed.data.output ?? null,
-    ),
+    output: rawOutput,
+    error: rawError,
+    status: normalizeToolCallStatus("completed", rawError, rawOutput),
     cwd: params.cwd ?? null,
   });
 }

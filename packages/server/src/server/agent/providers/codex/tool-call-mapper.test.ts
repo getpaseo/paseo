@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { mapCodexToolCallEnvelope, mapCodexToolCallFromThreadItem } from "./tool-call-mapper.js";
+import {
+  codexApplyPatchToUnifiedDiff,
+  contentToDeletionDiff,
+  extractPatchPrimaryFilePath,
+  looksLikeCodexApplyPatch,
+  mapCodexToolCallEnvelope,
+  mapCodexToolCallFromThreadItem,
+} from "./tool-call-mapper.js";
 
 function expectMapped<T>(item: T | null): T {
   expect(item).not.toBeNull();
@@ -1660,4 +1667,133 @@ describe("empty additions in multi-file previews", () => {
       expect(item.detail.unifiedDiff).toContain("diff --git a/second.txt b/second.txt");
     },
   );
+});
+
+describe("structural validation and patch helper edge cases", () => {
+  it("rejects malformed thread items identically to strict schema parsing", () => {
+    const invalidItems: unknown[] = [
+      null,
+      undefined,
+      "not-an-object",
+      [],
+      { type: "commandExecution", id: "" },
+      { type: "commandExecution", id: "cmd-1", exitCode: Number.NaN },
+      { type: "commandExecution", id: "cmd-2", exitCode: Number.POSITIVE_INFINITY },
+      { type: "commandExecution", id: "cmd-3", command: ["echo", 123] },
+      { type: "commandExecution", id: "cmd-4", aggregatedOutput: 42 },
+      { type: "mcpToolCall", id: "mcp-1", tool: "" },
+      { type: "mcpToolCall", id: "mcp-2", tool: "ping", server: 123 },
+      { type: "webSearch", id: "ws-1", query: 99 },
+      { type: "collabAgentToolCall", id: "ca-1", receiverThreadIds: ["a", 1] },
+      { type: "collabAgentToolCall", id: "ca-2", agentsStates: ["not-record"] },
+      {
+        type: "subAgentActivity",
+        id: "sa-1",
+        kind: "unknown",
+        agentThreadId: "t1",
+        agentPath: "/root/a",
+      },
+      {
+        type: "subAgentActivity",
+        id: "sa-2",
+        kind: "started",
+        agentThreadId: "",
+        agentPath: "/root/a",
+      },
+      { type: "unknownType", id: "u-1" },
+    ];
+
+    for (const item of invalidItems) {
+      expect(mapCodexToolCallFromThreadItem(item)).toBeNull();
+    }
+  });
+
+  it("rejects malformed envelopes", () => {
+    expect(mapCodexToolCallEnvelope(null as unknown as { name: string })).toBeNull();
+    expect(mapCodexToolCallEnvelope({ callId: "c1", name: "" })).toBeNull();
+    expect(mapCodexToolCallEnvelope({ callId: "c1", name: "   " })).toBeNull();
+    expect(mapCodexToolCallEnvelope({ callId: "   ", name: "shell" })).toBeNull();
+    expect(mapCodexToolCallEnvelope({ callId: null, name: "shell" })).toBeNull();
+  });
+
+  it("handles Codex apply_patch detection, primary path extraction, and unified diff conversion edge cases", () => {
+    expect(looksLikeCodexApplyPatch("")).toBe(false);
+    expect(looksLikeCodexApplyPatch("   \n\t  ")).toBe(false);
+    expect(looksLikeCodexApplyPatch("  *** Begin Patch\n*** End Patch")).toBe(true);
+    expect(looksLikeCodexApplyPatch("preamble\r\n  *** Update File: src/a.ts\r\n")).toBe(true);
+    expect(looksLikeCodexApplyPatch("*** Add File:")).toBe(true);
+    expect(looksLikeCodexApplyPatch("plain text without directives")).toBe(false);
+
+    expect(extractPatchPrimaryFilePath("*** Add File:   \r\n*** Update File: src/b.ts\r\n")).toBe(
+      "src/b.ts",
+    );
+    expect(extractPatchPrimaryFilePath("no directive here")).toBeUndefined();
+
+    const mixedPatch = [
+      "*** Begin Patch\r",
+      "*** Add File: 'src/new.ts'\r",
+      "+const a = 1;\r",
+      "*** End of File\r",
+      "*** Update File: src/old.ts",
+      "*** Move to: src/moved.ts",
+      "@@ -1,2 +1,2 @@",
+      " *** context with stars",
+      "-old",
+      "+new",
+      "\\ No newline at end of file",
+      "*** Delete File: src/gone.ts",
+      "-bye",
+      "*** End Patch",
+    ].join("\n");
+
+    expect(codexApplyPatchToUnifiedDiff(mixedPatch)).toBe(
+      [
+        "diff --git a/src/new.ts b/src/new.ts",
+        "--- /dev/null",
+        "+++ b/src/new.ts",
+        "+const a = 1;",
+        "",
+        "diff --git a/src/old.ts b/src/old.ts",
+        "--- a/src/old.ts",
+        "+++ b/src/old.ts",
+        "@@ -1,2 +1,2 @@",
+        " *** context with stars",
+        "-old",
+        "+new",
+        "\\ No newline at end of file",
+        "",
+        "diff --git a/src/gone.ts b/src/gone.ts",
+        "--- a/src/gone.ts",
+        "+++ /dev/null",
+        "-bye",
+      ].join("\n"),
+    );
+
+    const noDiffText = "*** Begin Patch\n*** End Patch";
+    expect(codexApplyPatchToUnifiedDiff(noDiffText)).toBe(noDiffText);
+  });
+
+  it("handles contentToDeletionDiff for empty, LF, CRLF, and trailing newline edge cases", () => {
+    expect(contentToDeletionDiff("a.txt", "")).toBe(
+      "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ /dev/null",
+    );
+    expect(contentToDeletionDiff("a.txt", "\n")).toBe(
+      "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-",
+    );
+    expect(contentToDeletionDiff("a.txt", "\r\n")).toBe(
+      "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-",
+    );
+    expect(contentToDeletionDiff("a.txt", "one\ntwo\n")).toBe(
+      "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two",
+    );
+    expect(contentToDeletionDiff("a.txt", "one\r\ntwo\r\n")).toBe(
+      "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two",
+    );
+    expect(contentToDeletionDiff("a.txt", "one\n\n")).toBe(
+      "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-",
+    );
+    expect(contentToDeletionDiff("a.txt", "lone-cr\r")).toBe(
+      "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-lone-cr\r",
+    );
+  });
 });
