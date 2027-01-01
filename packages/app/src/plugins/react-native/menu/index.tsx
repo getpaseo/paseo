@@ -149,14 +149,15 @@ function usePluginMenuController({
     setClosingSnapshot(null);
   }, []);
 
-  let snapshot: NormalizedMenuSnapshot;
+  let snapshot: NormalizedMenuSnapshot = EMPTY_MENU_SNAPSHOT;
   if (openSession) {
-    snapshot =
-      openSession.initialItems === items
-        ? openSession.initialSnapshot
-        : safeEvaluateMenuBuilder(items);
-  } else {
-    snapshot = closingSnapshot ?? EMPTY_MENU_SNAPSHOT;
+    if (openSession.initialItems === items) {
+      snapshot = openSession.initialSnapshot;
+    } else {
+      snapshot = safeEvaluateMenuBuilder(items);
+    }
+  } else if (closingSnapshot) {
+    snapshot = closingSnapshot;
   }
 
   const effectiveOpen = openSession !== null && !disabled && snapshot.entries.length > 0;
