@@ -446,6 +446,7 @@ interface StoredSessionMessage {
   recipientSessionId: string | null;
   text: string;
   emittedText: string;
+  emittedRole: "user_message" | "assistant_message" | null;
   revision: number;
 }
 
@@ -527,23 +528,7 @@ export class AcpSessionMessageAssembler {
     if (pending.source === "session_message" && pending.messageId) {
       const stored = this.messages.get(`${sessionId}\0${pending.messageId}`);
       if (stored) {
-        if (pending.text === stored.emittedText) return [];
-        const previousEmitted = stored.emittedText;
-        const delta = pending.text.startsWith(previousEmitted)
-          ? pending.text.slice(previousEmitted.length)
-          : pending.text;
-        stored.emittedText = pending.text;
-        return [
-          {
-            type: "append",
-            source: "session_message",
-            role: "user_message",
-            messageId: pending.messageId,
-            effectiveMessageId: pending.effectiveMessageId,
-            text: pending.text,
-            delta,
-          },
-        ];
+        return this.flushStoredIncoming({ messageId: pending.messageId, stored, pending });
       }
     }
     return [
@@ -553,6 +538,54 @@ export class AcpSessionMessageAssembler {
         role: "user_message",
         messageId: pending.messageId,
         effectiveMessageId: pending.effectiveMessageId,
+        text: pending.text,
+        delta: pending.text,
+      },
+    ];
+  }
+
+  private flushStoredIncoming(input: {
+    messageId: string;
+    stored: StoredSessionMessage;
+    pending: PendingIncomingMessage;
+  }): AcpSessionMessageOp[] {
+    const { messageId, stored, pending } = input;
+    if (stored.emittedRole === "user_message" && pending.text === stored.emittedText) {
+      return [];
+    }
+    const previousEffectiveId = effectiveSessionMessageId(messageId, stored.revision);
+    const sameRolePrefix =
+      stored.emittedRole === "user_message" && pending.text.startsWith(stored.emittedText);
+    if (stored.emittedText.length === 0 || sameRolePrefix) {
+      let delta = pending.text;
+      if (stored.emittedText.length > 0) {
+        delta = pending.text.slice(stored.emittedText.length);
+      }
+      stored.emittedText = pending.text;
+      stored.emittedRole = "user_message";
+      return [
+        {
+          type: "append",
+          source: "session_message",
+          role: "user_message",
+          messageId,
+          effectiveMessageId: previousEffectiveId,
+          text: pending.text,
+          delta,
+        },
+      ];
+    }
+    stored.emittedText = pending.text;
+    stored.emittedRole = "user_message";
+    stored.revision += 1;
+    return [
+      {
+        type: "replace",
+        source: "session_message",
+        role: "user_message",
+        messageId,
+        effectiveMessageId: effectiveSessionMessageId(messageId, stored.revision),
+        previousEffectiveMessageId: previousEffectiveId,
         text: pending.text,
         delta: pending.text,
       },
@@ -588,13 +621,10 @@ export class AcpSessionMessageAssembler {
     const messageId = input.messageId ?? null;
     const ops: AcpSessionMessageOp[] = [];
     const pending = this.pendingIncoming.get(sessionId);
-    const startsNewMessage =
-      pending !== undefined &&
-      (pending.source !== "user_message_chunk" ||
-        (pending.messageId !== null && messageId !== null
-          ? pending.messageId !== messageId
-          : pending.effectiveMessageId !== input.effectiveId));
-    if (startsNewMessage) {
+    if (
+      pending &&
+      !this.isSamePendingUserChunk(pending, { messageId, effectiveId: input.effectiveId })
+    ) {
       ops.push(...this.flush(sessionId));
     }
 
@@ -644,7 +674,13 @@ export class AcpSessionMessageAssembler {
     const matchesPending =
       currentPending?.source === "session_message" && currentPending.messageId === update.messageId;
     if (!nextText) {
-      this.applyClear(sessionId, update.messageId, stored, matchesPending, ops);
+      this.applyClear({
+        sessionId,
+        messageId: update.messageId,
+        stored,
+        matchesPending,
+        ops,
+      });
       return ops;
     }
 
@@ -667,13 +703,13 @@ export class AcpSessionMessageAssembler {
     const role = sessionMessageRole(sessionId, stored);
     const ops: AcpSessionMessageOp[] = [];
     const pending = this.pendingIncoming.get(sessionId);
-    if (
-      pending &&
-      (role === "assistant_message" ||
-        pending.source !== "session_message" ||
-        pending.messageId !== update.messageId)
-    ) {
+    const samePendingSessionMessage =
+      pending?.source === "session_message" && pending.messageId === update.messageId;
+    if (pending && !samePendingSessionMessage) {
       ops.push(...this.flush(sessionId));
+    }
+    if (role === "assistant_message" && samePendingSessionMessage) {
+      this.pendingIncoming.delete(sessionId);
     }
 
     stored.text += chunkText;
@@ -688,7 +724,31 @@ export class AcpSessionMessageAssembler {
       return ops;
     }
 
+    const roleChanged = stored.emittedText.length > 0 && stored.emittedRole !== "assistant_message";
+    if (roleChanged) {
+      const previousEffectiveId = effectiveMessageId;
+      stored.revision += 1;
+      stored.emittedText = stored.text;
+      stored.emittedRole = "assistant_message";
+      ops.push({
+        type: "replace",
+        source: "session_message",
+        role: "assistant_message",
+        messageId: update.messageId,
+        effectiveMessageId: effectiveSessionMessageId(update.messageId, stored.revision),
+        previousEffectiveMessageId: previousEffectiveId,
+        text: stored.text,
+        delta: stored.text,
+      });
+      return ops;
+    }
+
+    let delta = chunkText;
+    if (stored.emittedText.length === 0) {
+      delta = stored.text;
+    }
     stored.emittedText = stored.text;
+    stored.emittedRole = "assistant_message";
     ops.push({
       type: "append",
       source: "session_message",
@@ -696,9 +756,20 @@ export class AcpSessionMessageAssembler {
       messageId: update.messageId,
       effectiveMessageId,
       text: stored.text,
-      delta: chunkText,
+      delta,
     });
     return ops;
+  }
+
+  private isSamePendingUserChunk(
+    pending: PendingIncomingMessage,
+    incoming: { messageId: string | null; effectiveId: string },
+  ): boolean {
+    if (pending.source !== "user_message_chunk") return false;
+    if (pending.messageId !== null && incoming.messageId !== null) {
+      return pending.messageId === incoming.messageId;
+    }
+    return pending.effectiveMessageId === incoming.effectiveId;
   }
 
   private ensureStored(sessionId: string, messageId: string): StoredSessionMessage {
@@ -710,6 +781,7 @@ export class AcpSessionMessageAssembler {
         recipientSessionId: null,
         text: "",
         emittedText: "",
+        emittedRole: null,
         revision: 0,
       };
       this.messages.set(key, stored);
@@ -717,17 +789,20 @@ export class AcpSessionMessageAssembler {
     return stored;
   }
 
-  private applyClear(
-    sessionId: string,
-    messageId: string,
-    stored: StoredSessionMessage,
-    matchesPending: boolean,
-    ops: AcpSessionMessageOp[],
-  ): void {
+  private applyClear(input: {
+    sessionId: string;
+    messageId: string;
+    stored: StoredSessionMessage;
+    matchesPending: boolean;
+    ops: AcpSessionMessageOp[];
+  }): void {
+    const { sessionId, messageId, stored, matchesPending, ops } = input;
     const previousEffectiveId = effectiveSessionMessageId(messageId, stored.revision);
     const hadEmitted = stored.emittedText.length > 0;
+    const clearRole = stored.emittedRole ?? sessionMessageRole(sessionId, stored);
     stored.text = "";
     stored.emittedText = "";
+    stored.emittedRole = null;
     if (matchesPending) {
       this.pendingIncoming.delete(sessionId);
     }
@@ -736,7 +811,7 @@ export class AcpSessionMessageAssembler {
     ops.push({
       type: "clear",
       source: "session_message",
-      role: sessionMessageRole(sessionId, stored),
+      role: clearRole,
       messageId,
       effectiveMessageId: effectiveSessionMessageId(messageId, stored.revision),
       previousEffectiveMessageId: previousEffectiveId,
@@ -762,6 +837,7 @@ export class AcpSessionMessageAssembler {
     if (emittedText.length === 0) {
       stored.text = nextText;
       stored.emittedText = nextText;
+      stored.emittedRole = role;
       ops.push({
         type: "append",
         source: "session_message",
@@ -774,29 +850,31 @@ export class AcpSessionMessageAssembler {
       return;
     }
 
-    if (nextText === emittedText) {
-      stored.text = nextText;
-      return;
-    }
-
-    if (nextText.startsWith(emittedText)) {
-      const delta = nextText.slice(emittedText.length);
-      stored.text = nextText;
-      stored.emittedText = nextText;
-      ops.push({
-        type: "append",
-        source: "session_message",
-        role,
-        messageId,
-        effectiveMessageId: previousEffectiveId,
-        text: nextText,
-        delta,
-      });
-      return;
+    if (stored.emittedRole === role) {
+      if (nextText === emittedText) {
+        stored.text = nextText;
+        return;
+      }
+      if (nextText.startsWith(emittedText)) {
+        const delta = nextText.slice(emittedText.length);
+        stored.text = nextText;
+        stored.emittedText = nextText;
+        ops.push({
+          type: "append",
+          source: "session_message",
+          role,
+          messageId,
+          effectiveMessageId: previousEffectiveId,
+          text: nextText,
+          delta,
+        });
+        return;
+      }
     }
 
     stored.text = nextText;
     stored.emittedText = nextText;
+    stored.emittedRole = role;
     stored.revision += 1;
     ops.push({
       type: "replace",

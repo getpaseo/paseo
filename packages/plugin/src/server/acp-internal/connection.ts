@@ -1,5 +1,4 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { spawnProcess, terminateProcess } from "../process.js";
 import { Readable, Writable } from "node:stream";
@@ -185,6 +184,18 @@ export async function createAcpProviderConnection(
   const capabilities = negotiateProviderCapabilities(request.capabilities, supportedCapabilities);
   const listeners = new Set<(event: ProviderEvent) => void>();
   const sessions = new Map<string, AcpBoundarySession>();
+  const claimedChildScopes = new Set<string>();
+  const claimChildScope = (preferredScope: string, fallbackScope: string): string => {
+    let scope = preferredScope;
+    if (claimedChildScopes.has(preferredScope)) {
+      scope = fallbackScope;
+    }
+    claimedChildScopes.add(scope);
+    return scope;
+  };
+  const releaseChildScope = (scope: string): void => {
+    claimedChildScopes.delete(scope);
+  };
   const inFlight = new Set<Promise<void>>();
   const retiring = new Set<Promise<void>>();
   // Catalogue and listing requests each run a probe runtime that cancellation stops.
@@ -257,6 +268,8 @@ export async function createAcpProviderConnection(
     },
     claimWarmProbe,
     discardWarmProbe,
+    claimChildScope,
+    releaseChildScope,
   };
 
   return {
@@ -381,6 +394,8 @@ interface AcpConnectionState {
     emit: (event: ProviderEvent) => void;
   }): AcpRuntime | null;
   discardWarmProbe(): void;
+  claimChildScope(preferredScope: string, fallbackScope: string): string;
+  releaseChildScope(scope: string): void;
 }
 
 function validateAdmission(
@@ -614,6 +629,8 @@ async function openSession(
     emit: state.emit,
     signal: shutdownSignal,
     onRetired: (error) => state.retireSession(input.sessionId, error),
+    claimChildScope: state.claimChildScope,
+    releaseChildScope: state.releaseChildScope,
   });
   try {
     shutdownSignal.throwIfAborted();
@@ -662,6 +679,8 @@ interface StartRuntimeOptions {
   signal?: AbortSignal;
   emit(event: ProviderEvent): void;
   onRetired?: (error?: ProviderError) => boolean;
+  claimChildScope?: (preferredScope: string, fallbackScope: string) => string;
+  releaseChildScope?: (scope: string) => void;
 }
 
 type InterruptResult = { retired: false } | { retired: true; error?: ProviderError };
@@ -874,7 +893,7 @@ class AcpRuntime {
   private readonly subagents = new AcpSubagentRegistry();
   private readonly sessionMessages = new AcpSessionMessageAssembler();
   private readonly childStates = new Map<string, AcpChildState>();
-  private childNamespace: string | null = null;
+  private childScope: string | null = null;
   private subsessionTree: ObserverSessionTree | null = null;
   /** Native ACP child events produced during session/load before root session.opened is emitted. */
   private pendingNativeSubagentEvents: AcpSessionObserverEvent[] | null = [];
@@ -1144,10 +1163,6 @@ class AcpRuntime {
       Object.assign(metadata, prepared?.metadata);
     }
     const meta = Object.keys(metadata).length > 0 ? metadata : undefined;
-    const persistedChildNamespace = readChildNamespace(input.persistence);
-    this.childNamespace = nativeSessionId
-      ? (persistedChildNamespace ?? nativeSessionId)
-      : randomUUID();
     const resumeOnly = isResumeOnly(this.agentCapabilities);
     const replaysExisting = nativeSessionId !== null && input.history === "replay";
     const isLoadedReplay = replaysExisting && !resumeOnly;
@@ -1171,10 +1186,7 @@ class AcpRuntime {
       sessionId: input.sessionId,
       capabilities: sessionCapabilities,
       restoration: "core",
-      persistence: nativePersistence(
-        this.nativeSessionId,
-        this.options.supportsSubagents ? this.childNamespace : null,
-      ),
+      persistence: nativePersistence(this.nativeSessionId),
       title: input.config.title,
       cwd: input.config.cwd,
     });
@@ -1253,6 +1265,7 @@ class AcpRuntime {
     // ACP agents replay the loaded session's updates before session/load resolves,
     // so the native id must be registered first for them to pass the session filter.
     this.nativeSessionId = nativeSessionId;
+    this.claimChildScope(nativeSessionId);
     this.subagents.reset(nativeSessionId, input.config.cwd);
     this.sessionMessages.clear();
     this.childStates.clear();
@@ -1298,6 +1311,7 @@ class AcpRuntime {
     meta: Record<string, unknown> | undefined,
   ): Promise<SessionSetup> {
     this.nativeSessionId = nativeSessionId;
+    this.claimChildScope(nativeSessionId);
     this.subagents.reset(nativeSessionId, input.config.cwd);
     this.sessionMessages.clear();
     this.childStates.clear();
@@ -1330,6 +1344,9 @@ class AcpRuntime {
       ),
     );
     this.nativeSessionId = newSession.sessionId;
+    const restorable = canRestoreSessions(this.agentCapabilities);
+    const preferredScope = restorable ? newSession.sessionId : this.options.boundarySessionId;
+    this.claimChildScope(preferredScope);
     this.subagents.reset(newSession.sessionId, cwd);
     this.sessionMessages.clear();
     this.childStates.clear();
@@ -1810,11 +1827,12 @@ class AcpRuntime {
       : `child-permission:${JSON.stringify([acpSessionId, toolCallId])}`;
   }
 
-  private elicitationPermissionId(
-    isRoot: boolean,
-    acpSessionId: string,
-    toolCallId: string | undefined,
-  ): string {
+  private elicitationPermissionId(params: {
+    isRoot: boolean;
+    acpSessionId: string;
+    toolCallId: string | undefined;
+  }): string {
+    const { isRoot, acpSessionId, toolCallId } = params;
     const seq = ++this.elicitationSequence;
     if (!isRoot) {
       return `child-elicitation:${JSON.stringify([acpSessionId, toolCallId ?? null])}:${seq}`;
@@ -2014,6 +2032,7 @@ class AcpRuntime {
     timeoutMs?: number;
     killGraceMs?: number;
   }): Promise<void> {
+    this.releaseChildScope();
     this.options.signal?.removeEventListener("abort", this.onShutdown);
     this.orderedLoad?.releaseLive(false);
     this.orderedLoad = null;
@@ -2400,7 +2419,7 @@ class AcpRuntime {
     if (!form) {
       return { action: "decline" };
     }
-    const permissionId = this.elicitationPermissionId(isRoot, acpSessionId, toolCallId);
+    const permissionId = this.elicitationPermissionId({ isRoot, acpSessionId, toolCallId });
     const turnId = isRoot ? this.activePrompt?.turnId : undefined;
     return new Promise((resolve) => {
       this.openPermission(
@@ -2515,8 +2534,25 @@ class AcpRuntime {
     this.reduceUpdate(notification.update, wireSeq);
   }
 
+  private claimChildScope(preferredScope: string): string {
+    if (this.childScope !== null) return this.childScope;
+    let scope = preferredScope;
+    if (this.options.claimChildScope) {
+      scope = this.options.claimChildScope(preferredScope, this.options.boundarySessionId);
+    }
+    this.childScope = scope;
+    return scope;
+  }
+
+  private releaseChildScope(): void {
+    if (this.childScope === null) return;
+    const scope = this.childScope;
+    this.childScope = null;
+    this.options.releaseChildScope?.(scope);
+  }
+
   private childRoutingId(nativeChildId: string): string {
-    const scope = this.childNamespace ?? this.nativeSessionId ?? this.options.boundarySessionId;
+    const scope = this.childScope ?? (this.nativeSessionId || this.options.boundarySessionId);
     return JSON.stringify([scope, nativeChildId]);
   }
 
@@ -4462,23 +4498,8 @@ function toAcpPrompt(prompt: ProviderPrompt): ContentBlock[] {
   });
 }
 
-function nativePersistence(sessionId: string, childNamespace?: string | null): ProviderPersistence {
-  return {
-    version: 1,
-    data: childNamespace ? { sessionId, childNamespace } : { sessionId },
-  };
-}
-
-function readChildNamespace(persistence: ProviderPersistence | undefined): string | null {
-  if (
-    !persistence ||
-    typeof persistence.data !== "object" ||
-    persistence.data === null ||
-    Array.isArray(persistence.data)
-  )
-    return null;
-  const value = persistence.data.childNamespace;
-  return typeof value === "string" && value.length > 0 ? value : null;
+function nativePersistence(sessionId: string): ProviderPersistence {
+  return { version: 1, data: { sessionId } };
 }
 
 function readNativeSessionId(persistence: ProviderPersistence | undefined): string | null {

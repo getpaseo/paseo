@@ -563,5 +563,85 @@ describe("AcpSubagentRegistry", () => {
         delta: "Final",
       },
     ]);
+
+    // Correcting senderSessionId after an initial snapshot without sender metadata MUST emit a
+    // full replace as assistant_message (both when text grows and when text stays identical).
+    expect(
+      assembler.reduceMessage("child-1", {
+        messageId: "m-role-grow",
+        content: [{ type: "text", text: "Draft" }],
+      }),
+    ).toEqual([
+      {
+        type: "append",
+        source: "session_message",
+        role: "user_message",
+        messageId: "m-role-grow",
+        effectiveMessageId: "m-role-grow",
+        text: "Draft",
+        delta: "Draft",
+      },
+    ]);
+    expect(
+      assembler.reduceChunk("child-1", {
+        messageId: "m-role-grow",
+        content: { type: "text", text: " more" },
+      }),
+    ).toEqual([]);
+    expect(
+      assembler.reduceMessage("child-1", {
+        messageId: "m-role-grow",
+        senderSessionId: "child-1",
+        recipientSessionId: "root-1",
+        content: [{ type: "text", text: "Draft final" }],
+      }),
+    ).toEqual([
+      {
+        type: "replace",
+        source: "session_message",
+        role: "assistant_message",
+        messageId: "m-role-grow",
+        effectiveMessageId: "m-role-grow#1",
+        previousEffectiveMessageId: "m-role-grow",
+        text: "Draft final",
+        delta: "Draft final",
+      },
+    ]);
+
+    expect(
+      assembler.reduceMessage("child-1", {
+        messageId: "m-role-same",
+        content: [{ type: "text", text: "Draft" }],
+      }),
+    ).toEqual([
+      {
+        type: "append",
+        source: "session_message",
+        role: "user_message",
+        messageId: "m-role-same",
+        effectiveMessageId: "m-role-same",
+        text: "Draft",
+        delta: "Draft",
+      },
+    ]);
+    expect(
+      assembler.reduceMessage("child-1", {
+        messageId: "m-role-same",
+        senderSessionId: "child-1",
+        recipientSessionId: "root-1",
+        content: [{ type: "text", text: "Draft" }],
+      }),
+    ).toEqual([
+      {
+        type: "replace",
+        source: "session_message",
+        role: "assistant_message",
+        messageId: "m-role-same",
+        effectiveMessageId: "m-role-same#1",
+        previousEffectiveMessageId: "m-role-same",
+        text: "Draft",
+        delta: "Draft",
+      },
+    ]);
   });
 });

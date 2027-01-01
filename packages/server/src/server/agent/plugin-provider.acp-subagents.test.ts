@@ -62,7 +62,24 @@ rl.on("line", async (line) => {
       id: msg.id,
       result: {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true },
+        agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === "session/list") {
+    send({
+      id: msg.id,
+      result: {
+        sessions: [
+          {
+            sessionId: "shared-native-root",
+            cwd: msg.params?.cwd ?? process.cwd(),
+            title: "Shared root",
+            updatedAt: "2027-01-01T12:00:00.000Z",
+          },
+        ],
       },
     });
     return;
@@ -400,6 +417,19 @@ describe("ACP v1 plugin subagents through PluginAgentClient + AgentManager", () 
       expect(resA.finalText).toBe("root-a-done");
       expect(resB.finalText).toBe("root-b-done");
       expect(approvedPermissions).toHaveLength(1);
+
+      // Listing sessions must return the exact same providerHandleId as newly created root handles
+      // so Import deduplication recognizes existing conversations instead of duplicating them.
+      const listed = await plugins1.clients()[providerId]!.listImportableSessions?.({
+        cwd: workspaceDir,
+      });
+      expect(listed).toEqual([
+        expect.objectContaining({
+          providerHandleId: agentA.persistence?.sessionId,
+          cwd: workspaceDir,
+        }),
+      ]);
+      expect(agentB.persistence?.sessionId).toBe(agentA.persistence?.sessionId);
 
       // Both concurrent roots have distinct persistent child IDs even though both ACP subprocesses
       // returned the exact same native root sessionId ("shared-native-root") and childId ("worker").

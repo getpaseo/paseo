@@ -97,14 +97,22 @@ function childIdFor(
   rootSessionId: string,
   nativeChildId: string,
 ): string {
-  const opened = events.find(
+  const openedChild = events.find(
+    (e): e is Extract<ProviderEvent, { type: "session.opened" }> =>
+      e.type === "session.opened" &&
+      e.parentSessionId === rootSessionId &&
+      e.sessionId.endsWith(`,${JSON.stringify(nativeChildId)}]`),
+  );
+  if (openedChild) return openedChild.sessionId;
+  const rootOpened = events.find(
     (e): e is Extract<ProviderEvent, { type: "session.opened" }> =>
       e.type === "session.opened" && e.sessionId === rootSessionId,
   );
-  const data = opened?.persistence?.data as
-    | { sessionId?: string; childNamespace?: string }
-    | undefined;
-  const scope = data?.childNamespace ?? data?.sessionId ?? rootSessionId;
+  const data = rootOpened?.persistence?.data as { sessionId?: string } | undefined;
+  const scope =
+    rootOpened?.capabilities.includes("session.persistence") && data?.sessionId
+      ? data.sessionId
+      : rootSessionId;
   return JSON.stringify([scope, nativeChildId]);
 }
 
@@ -1201,11 +1209,17 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
 
       const agentA = harness.instances[1]!;
       const agentB = harness.instances[2]!;
-      const childAId = childIdFor(events, "root-a", "child-1");
-      const childBId = childIdFor(events, "root-b", "child-1");
-      expect(childAId).not.toBe(childBId);
+      // Root persistence stays strictly { sessionId } so session/list handles match without drift.
+      const rootAOpened = events.find(
+        (e): e is Extract<ProviderEvent, { type: "session.opened" }> =>
+          e.type === "session.opened" && e.sessionId === "root-a",
+      );
+      expect(rootAOpened?.persistence).toEqual({
+        version: 1,
+        data: { sessionId: "native-root" },
+      });
 
-      // Both ACP processes return identical "native-root" and announce "child-1"; child namespaces stay disjoint.
+      // Both ACP processes return identical "native-root" and announce "child-1"; child scopes stay disjoint.
       agentA.notify("session/update", {
         sessionId: "native-root",
         update: {
@@ -1260,11 +1274,22 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         },
       });
 
+      const childAOpened = (await waitForEvent(
+        events,
+        (e) => e.type === "session.opened" && e.parentSessionId === "root-a",
+      )) as Extract<ProviderEvent, { type: "session.opened" }>;
+      const childBOpened = (await waitForEvent(
+        events,
+        (e) => e.type === "session.opened" && e.parentSessionId === "root-b",
+      )) as Extract<ProviderEvent, { type: "session.opened" }>;
+      const childAId = childAOpened.sessionId;
+      const childBId = childBOpened.sessionId;
+      expect(childAId).not.toBe(childBId);
+
       await waitForEvent(
         events,
         (e) => e.type === "session.turn" && e.sessionId === childAId && e.state === "canceled",
       );
-      await waitForEvent(events, (e) => e.type === "session.opened" && e.sessionId === childBId);
 
       // Buffered user_message_chunk emitted exactly once.
       const userMsgs = events.filter(
@@ -1318,7 +1343,6 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       await waitForEvent(events, (e) => e.type === "session.ready");
 
       const childRId = childIdFor(events, "paseo-root", "child-r");
-      const childLiveId = childIdFor(events, "paseo-root", "child-live");
       // Replayed child dropped Draft and cleared Temp before emitting.
       const replayedAssistant = events
         .filter(
@@ -1344,6 +1368,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         (e) => e.type === "session.turn" && e.sessionId === "paseo-root" && e.state === "completed",
       );
 
+      const childLiveId = childIdFor(events, "paseo-root", "child-live");
       // Live replacement bumped both item.id and messageId so plugin-provider never merges Draft+Final.
       const liveItems = events
         .filter(
@@ -1397,7 +1422,6 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       await waitForEvent(events, (e) => e.type === "session.ready");
 
       const childTurnsId = childIdFor(events, "paseo-root", "child-turns");
-      const childEarlyId = childIdFor(events, "paseo-root", "child-early");
 
       // Repeated running update keeps Reply A on one ID; idle->running starts a distinct ID for Reply B.
       const replayedReplies = events
@@ -1436,6 +1460,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         (e) => e.type === "session.turn" && e.sessionId === "paseo-root" && e.state === "completed",
       );
 
+      const childEarlyId = childIdFor(events, "paseo-root", "child-early");
       // Early session tool call before subagent_update carries the exact scoped ID matching session.opened.
       const earlyTool = events.find(
         (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
