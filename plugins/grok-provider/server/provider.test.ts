@@ -40,6 +40,8 @@ interface FakeGrokSession {
 }
 
 interface FakeGrok {
+  /** What the Paseo host offers beyond the usual. */
+  hostCapabilities?: string[];
   version?: string;
   authenticated?: boolean;
   /** Stdout of `grok update --check --json`; the command fails when absent. */
@@ -280,11 +282,7 @@ function isFailure(event: ProviderEvent): boolean {
   );
 }
 
-async function connect(
-  grok: FakeGrok,
-  env: Record<string, string> = {},
-  hostCapabilities: string[] = [],
-) {
+async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
   const { directory, launch } = await fakeGrok(grok, env);
   const connection = await createGrokProvider().connect({
     launch,
@@ -296,7 +294,7 @@ async function connect(
       "prompt.image",
       "prompt.steer",
       "permission",
-      ...hostCapabilities,
+      ...(grok.hostCapabilities ?? []),
     ],
   });
   connections.push(connection);
@@ -1149,7 +1147,7 @@ describe("Grok Build subagents", () => {
   }
 
   async function run(grok: FakeGrok) {
-    const session = await connect(grok, {}, ["session.subsession"]);
+    const session = await connect({ ...grok, hostCapabilities: ["session.subsession"] });
     await session.open();
     await session.prompt();
     return session;
@@ -1292,6 +1290,28 @@ describe("Grok Build subagents", () => {
     ]);
   });
 
+  it("keeps the spawn link when a subagent's call with the same ID fails", async () => {
+    const childFailure = update("first", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call-2",
+      status: "failed",
+    });
+    const session = await run({
+      notifications: [
+        ...spawnRow(parent, "call-1"),
+        spawned("first"),
+        ...spawnRow(parent, "call-2"),
+        childFailure,
+        spawned("second"),
+      ],
+    });
+
+    expect(opened(session.events)).toMatchObject([
+      { sessionId: "first", toolCallId: "call-1" },
+      { sessionId: "second", toolCallId: "call-2" },
+    ]);
+  });
+
   it.each([
     { streamed: "I'll look.", published: ["I'll look.", "SUB_OK"] },
     { streamed: "SUB_OK", published: ["SUB_OK"] },
@@ -1353,21 +1373,22 @@ describe("Grok Build subagents", () => {
     expect(opened(session.events)).toMatchObject([{ toolCallId: "call-2" }]);
   });
 
+  const outOfTurns = [{ type: "error", message: "Out of turns" }];
+
   it.each([
-    ["success", "completed"],
-    ["failed", "failed"],
-    ["error", "failed"],
-    ["cancelled", "canceled"],
-    ["killed", "canceled"],
-    ["stopped", "canceled"],
-  ])("ends a subagent reported %s as %s", async (status, state) => {
+    ["success", "completed", []],
+    ["failed", "failed", outOfTurns],
+    ["error", "failed", outOfTurns],
+    ["cancelled", "canceled", []],
+    ["killed", "canceled", []],
+    ["stopped", "canceled", []],
+  ])("ends a subagent reported %s as %s", async (status, state, shown) => {
     const session = await run({
       notifications: [spawned(), finished({ status, output: null, error: "Out of turns" })],
     });
 
     expect(turns(session.events)).toEqual(["started", state]);
-    const errors = state === "failed" ? [{ type: "error", message: "Out of turns" }] : [];
-    expect(rows(session.events, child)).toMatchObject(errors);
+    expect(rows(session.events, child)).toMatchObject(shown);
   });
 
   it("ends a subagent that finishes after the cancelled turn does", async () => {
@@ -1377,17 +1398,14 @@ describe("Grok Build subagents", () => {
       title: "run_terminal_command",
       rawInput: { variant: "Bash", command: "sleep 60" },
     });
-    const session = await connect(
-      {
-        notifications: [spawned(), running],
-        asks: [runCommand],
-        afterCancel: [
-          finished({ status: "cancelled", output: null, error: "Subagent was cancelled" }),
-        ],
-      },
-      {},
-      ["session.subsession"],
-    );
+    const session = await connect({
+      hostCapabilities: ["session.subsession"],
+      notifications: [spawned(), running],
+      asks: [runCommand],
+      afterCancel: [
+        finished({ status: "cancelled", output: null, error: "Subagent was cancelled" }),
+      ],
+    });
     await session.open();
     await session.startPrompt();
     await session.until("session.permission");
@@ -1437,35 +1455,32 @@ describe("Grok Build subagents", () => {
     const saved = "saved-session";
     const replayed = "_x.ai/session/update";
     const interrupted = "interrupted";
-    const session = await connect(
-      {
-        sessions: {
-          [saved]: {
-            replay: [
-              ...spawnRow(saved),
-              update(saved, {
-                sessionUpdate: "tool_call_update",
-                toolCallId: spawnCall,
-                status: "completed",
-                rawOutput: { type: "SubagentCompleted", subagent_id: child, output: "SUB_OK" },
-              }),
-              spawned(child, parent, replayed),
-              reply("SUB_OK"),
-              finished({}, replayed),
-              spawned(interrupted, parent, replayed),
-            ].map(({ method, params }) => ({
-              method,
-              // The loaded session has its own ID.
-              params: JSON.parse(
-                JSON.stringify(params).replaceAll(`"${parent}"`, `"${saved}"`),
-              ) as unknown,
-            })),
-          },
+    const session = await connect({
+      hostCapabilities: ["session.subsession"],
+      sessions: {
+        [saved]: {
+          replay: [
+            ...spawnRow(saved),
+            update(saved, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: spawnCall,
+              status: "completed",
+              rawOutput: { type: "SubagentCompleted", subagent_id: child, output: "SUB_OK" },
+            }),
+            spawned(child, parent, replayed),
+            reply("SUB_OK"),
+            finished({}, replayed),
+            spawned(interrupted, parent, replayed),
+          ].map(({ method, params }) => ({
+            method,
+            // The loaded session has its own ID.
+            params: JSON.parse(
+              JSON.stringify(params).replaceAll(`"${parent}"`, `"${saved}"`),
+            ) as unknown,
+          })),
         },
       },
-      {},
-      ["session.subsession"],
-    );
+    });
 
     await session.open({
       persistence: { version: 1, data: { sessionId: saved } },

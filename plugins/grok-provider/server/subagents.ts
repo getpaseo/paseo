@@ -286,7 +286,8 @@ class GrokSubagentObserver implements AcpSessionObserver {
   private recordSpawn(owner: string, call: AcpToolCallSnapshot): void {
     // A failed spawn started nothing; a retry with the same description must not claim it.
     if (call.status === "failed") {
-      this.spawnCalls.delete(call.id);
+      // Call IDs are per session, so another session's failure leaves this entry alone.
+      if (this.spawnCalls.get(call.id)?.owner === owner) this.spawnCalls.delete(call.id);
       return;
     }
     if (call.detail?.type !== "sub_agent") return;
