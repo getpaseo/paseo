@@ -166,10 +166,9 @@ function buildRunWorkspaceSource(options: AgentRunOptions, cwd: string) {
   });
 }
 
-function toRunResult(
-  agent: AgentSnapshotPayload,
-  statusOverride?: AgentRunResult["status"],
-): AgentRunResult {
+type RunAgent = Pick<AgentSnapshotPayload, "id" | "status" | "provider" | "cwd" | "title">;
+
+function toRunResult(agent: RunAgent, statusOverride?: AgentRunResult["status"]): AgentRunResult {
   return {
     agentId: agent.id,
     status: statusOverride ?? (agent.status === "running" ? "running" : "created"),
@@ -276,6 +275,21 @@ async function fetchStructuredOutput(
 }
 
 type ConnectedDaemonClient = Awaited<ReturnType<typeof connectToDaemon>>;
+
+export interface RunClient
+  extends
+    RunWorkspaceLookupClient,
+    Pick<
+      ConnectedDaemonClient,
+      | "close"
+      | "createWorkspace"
+      | "fetchAgent"
+      | "fetchAgentTimeline"
+      | "sendMessage"
+      | "waitForFinish"
+    > {
+  createAgent(options: Parameters<ConnectedDaemonClient["createAgent"]>[0]): Promise<RunAgent>;
+}
 
 export interface StructuredResponseTimelineClient {
   fetchAgentTimeline: ConnectedDaemonClient["fetchAgentTimeline"];
@@ -462,7 +476,7 @@ function loadRunImages(
   });
 }
 
-function parseRunLabels(labelFlags: string[] | undefined): Record<string, string> {
+function parseRunLabels(labelFlags: string[] | undefined) {
   return parseKeyValueFlags(labelFlags, {
     flagName: "--label",
     code: "INVALID_LABEL",
@@ -471,7 +485,7 @@ function parseRunLabels(labelFlags: string[] | undefined): Record<string, string
   });
 }
 
-function parseRunEnv(envFlags: string[] | undefined): Record<string, string> {
+function parseRunEnv(envFlags: string[] | undefined) {
   return parseKeyValueFlags(envFlags, {
     flagName: "--env",
     code: "INVALID_ENV",
@@ -488,9 +502,9 @@ function parseKeyValueFlags(
     noun: string;
     pluralNoun: string;
   },
-): Record<string, string> {
+): Record<string, string> | undefined {
+  if (!flags) return undefined;
   const labels: Record<string, string> = {};
-  if (!flags) return labels;
   for (const labelStr of flags) {
     const eqIndex = labelStr.indexOf("=");
     if (eqIndex === -1) {
@@ -503,7 +517,7 @@ function parseKeyValueFlags(
     const key = labelStr.slice(0, eqIndex);
     labels[key] = labelStr.slice(eqIndex + 1);
   }
-  return labels;
+  return Object.keys(labels).length > 0 ? labels : undefined;
 }
 
 // A workspace is the explicit home of a run: it owns the directory the agent
@@ -547,7 +561,7 @@ export async function resolveExistingRunWorkspace(
 //   4. --new-workspace <kind>      -> mint a new workspace explicitly
 //   5. bare run                    -> mint a new local-backed workspace for cwd
 async function resolveRunWorkspace(
-  client: ConnectedDaemonClient,
+  client: RunClient,
   options: AgentRunOptions,
   cwd: string,
   callerAgentId: string | undefined,
@@ -598,6 +612,7 @@ export async function runRunCommand(
   prompt: string,
   options: AgentRunOptions,
   _command: Command,
+  connect: (options: Parameters<typeof connectToDaemon>[0]) => Promise<RunClient> = connectToDaemon,
 ): Promise<SingleResult<AgentRunResult>> {
   const outputSchema = options.outputSchema ? loadOutputSchema(options.outputSchema) : undefined;
 
@@ -607,7 +622,7 @@ export async function runRunCommand(
   const resolvedProviderModel = resolveProviderAndModel(options);
   const resolvedTitle = options.title ?? options.name;
 
-  const client = await connectToDaemon({ target: options.daemonTarget });
+  const client = await connect({ target: options.daemonTarget });
 
   try {
     // Resolve working directory
@@ -627,7 +642,6 @@ export async function runRunCommand(
 
     const labels = parseRunLabels(options.label);
     const env = parseRunEnv(options.env);
-    const requestEnv = Object.keys(env).length > 0 ? env : undefined;
 
     const callerAgentId = await resolveCallerAgentId(client);
     const workspace = await resolveRunWorkspace(client, options, cwd, callerAgentId);
@@ -635,7 +649,7 @@ export async function runRunCommand(
     const runCwd = workspace.cwd;
 
     if (outputSchema) {
-      let structuredAgent: AgentSnapshotPayload | null = null;
+      let structuredAgent: RunAgent | null = null;
 
       const callStructuredTurn = async (structuredPrompt: string): Promise<string> => {
         if (!structuredAgent) {
@@ -651,8 +665,8 @@ export async function runRunCommand(
             initialPrompt: structuredPrompt,
             outputSchema,
             images,
-            env: requestEnv,
-            labels: Object.keys(labels).length > 0 ? labels : undefined,
+            env,
+            labels,
           });
         } else {
           await client.sendMessage(structuredAgent.id, structuredPrompt);
@@ -722,8 +736,8 @@ export async function runRunCommand(
       initialPrompt: prompt,
       clientMessageId: messageId,
       images,
-      env: requestEnv,
-      labels: Object.keys(labels).length > 0 ? labels : undefined,
+      env,
+      labels,
     });
 
     // Default run behavior is foreground: wait for completion unless --no-wait is set.

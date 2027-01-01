@@ -714,7 +714,7 @@ test("a message the saved timeline holds is not sent again after a crash mid-dis
   });
 }, 60000);
 
-test("message wait collects A after B and again from the same saved home", async () => {
+test("message wait collects A after B and after restart prunes its receipt", async () => {
   await withDaemons(async ({ start, connect }) => {
     const first = await start();
     const sender = await connect(first.port);
@@ -744,9 +744,31 @@ test("message wait collects A after B and again from the same saved home", async
     });
     await stopFixture(first.child, true);
 
-    const second = await start();
-    const later = await connect(second.port);
-    expect(await later.waitForAgentMessage(id, "A")).toEqual(a);
+    const database = openDaemonDatabase({
+      path: path.join(first.paseoHome, "paseo.db"),
+      modules: [],
+      logger: createTestLogger(),
+    });
+    try {
+      const aged = database.write((sql) =>
+        sql.run(
+          "UPDATE message_receipts SET updated_at_ms = 0 WHERE agent_id = ? AND state = 'completed'",
+          id,
+        ),
+      );
+      expect(aged.changes).toBe(2);
+
+      const second = await start();
+      expect(
+        database.read((sql) =>
+          sql.get("SELECT COUNT(*) AS count FROM message_receipts WHERE agent_id = ?", id),
+        ),
+      ).toEqual({ count: 0 });
+      const later = await connect(second.port);
+      expect(await later.waitForAgentMessage(id, "A")).toEqual(a);
+    } finally {
+      database.close();
+    }
   });
 }, 120_000);
 
@@ -810,7 +832,7 @@ async function savedAgentStatus(home: string, id: string) {
   return (await withHomeAgentStorage(home, (storage) => storage.get(id)))?.lastStatus;
 }
 
-test("message wait reports unknown after SIGKILL and after the automatic resume finishes", async () => {
+test("message wait reports unknown after SIGKILL and follows the queued message through resume", async () => {
   await withDaemons(async ({ root, start, connect }) => {
     const first = await start({ resumeOnStartup: true });
     const sender = await connect(first.port);
@@ -819,91 +841,34 @@ test("message wait reports unknown after SIGKILL and after the automatic resume 
     const active = await sender.waitForAgentMessage(id, "interrupted-by-crash", { timeoutMs: 25 });
     expect(active).toMatchObject({ status: "running", turnId: expect.any(String), reply: null });
     await expect.poll(() => savedAgentStatus(first.paseoHome, id), SETTLE).toBe("running");
+    await sender.sendMessage(id, "Respond with exactly: Queued and delivered.", {
+      messageId: "queued-A",
+      activeTurnBehavior: "queue",
+    });
     await stopFixture(first.child, true);
 
     const second = await start({ resumeOnStartup: true }, { holdResume: true });
     const later = await connect(second.port);
     const unknown = { ...active, status: "unknown" };
     expect(await later.waitForAgentMessage(id, "interrupted-by-crash")).toEqual(unknown);
-    second.child.send("release-resume");
-    await expect.poll(() => promptsContaining(root, "Resume working."), SETTLE).toHaveLength(1);
-    expect((await later.waitForFinish(id, SETTLE.timeout)).status).toBe("idle");
-    expect(await later.waitForAgentMessage(id, "interrupted-by-crash")).toEqual(unknown);
-  });
-}, 120_000);
-
-test("message wait follows a saved queued message through a restart", async () => {
-  await withDaemons(async ({ start, connect }) => {
-    const first = await start();
-    const sender = await connect(first.port);
-    const id = await createBusyAgent(sender, first.paseoHome, first.cwd);
-    await sender.sendMessage(id, "Respond with exactly: Queued and delivered.", {
-      messageId: "queued-A",
-      activeTurnBehavior: "queue",
-    });
-    await stopFixture(first.child, true);
-    const second = await start({ resumeOnStartup: true }, { holdResume: true });
-    const collector = await connect(second.port);
-    expect(await collector.waitForAgentMessage(id, "queued-A", { timeoutMs: 25 })).toMatchObject({
+    expect(await later.waitForAgentMessage(id, "queued-A", { timeoutMs: 25 })).toMatchObject({
       status: "queued",
       turnId: null,
       error: null,
     });
     second.child.send("release-resume");
-    expect(
-      await collector.waitForAgentMessage(id, "queued-A", { timeoutMs: SETTLE.timeout }),
-    ).toMatchObject({
+    await expect.poll(() => promptsContaining(root, "Resume working."), SETTLE).toHaveLength(1);
+    const delivered = await later.waitForAgentMessage(id, "queued-A", {
+      timeoutMs: SETTLE.timeout,
+    });
+    expect(delivered).toMatchObject({
       status: "completed",
       reply: "Queued and delivered.",
+      turnId: expect.any(String),
     });
-  });
-}, 120_000);
-
-test("message wait keeps the reply after pruning the send receipt and records the latest delivery", async () => {
-  await withDaemons(async ({ start, connect }) => {
-    const first = await start();
-    const sender = await connect(first.port);
-    const { id } = await sender.createAgent({ provider: "claude", cwd: first.cwd });
-    await sender.sendMessage(id, "Respond with exactly: Original delivery.", {
-      messageId: "pruned",
-    });
-    const original = await sender.waitForAgentMessage(id, "pruned");
-    await stopFixture(first.child, false);
-    const database = openDaemonDatabase({
-      path: path.join(first.paseoHome, "paseo.db"),
-      modules: [],
-      logger: createTestLogger(),
-    });
-    try {
-      expect(
-        database.write((sql) =>
-          sql.run(
-            "UPDATE message_receipts SET updated_at_ms = 0 WHERE agent_id = ? AND state = 'completed'",
-            id,
-          ),
-        ).changes,
-      ).toBe(1);
-
-      const second = await start();
-      expect(
-        database.read((sql) =>
-          sql.get("SELECT COUNT(*) AS count FROM message_receipts WHERE agent_id = ?", id),
-        ),
-      ).toEqual({ count: 0 });
-      const collector = await connect(second.port);
-      expect(await collector.waitForAgentMessage(id, "pruned")).toEqual(original);
-      await collector.sendMessage(id, "Respond with exactly: Latest delivery.", {
-        messageId: "pruned",
-      });
-      expect((await collector.waitForFinish(id, SETTLE.timeout)).lastMessage).toBe(
-        "Latest delivery.",
-      );
-      const latest = await collector.waitForAgentMessage(id, "pruned");
-      expect(latest).toMatchObject({ status: "completed", reply: "Latest delivery." });
-      expect(latest.turnId).not.toBe(original.turnId);
-    } finally {
-      database.close();
-    }
+    expect(delivered.turnId).not.toBe(active.turnId);
+    expect((await later.waitForFinish(id, SETTLE.timeout)).status).toBe("idle");
+    expect(await later.waitForAgentMessage(id, "interrupted-by-crash")).toEqual(unknown);
   });
 }, 120_000);
 

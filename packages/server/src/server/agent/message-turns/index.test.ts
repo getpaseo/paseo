@@ -21,7 +21,14 @@ import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import { createStoredAgentTimeline, timelineSchema } from "../timeline/index.js";
 import { agentMessageTurnsSchema, MessageTurns, waitForMessageTurn } from "./index.js";
 
-async function fixture(options: TestAgentClientOptions = {}, agentStreamCoalesceWindowMs?: number) {
+async function fixture({
+  gates = [],
+  agentStreamCoalesceWindowMs,
+  ...options
+}: TestAgentClientOptions & {
+  gates?: ReturnType<typeof gate>[];
+  agentStreamCoalesceWindowMs?: number;
+} = {}) {
   const logger = createTestLogger();
   const db = openDaemonDatabase({
     path: ":memory:",
@@ -72,11 +79,17 @@ async function fixture(options: TestAgentClientOptions = {}, agentStreamCoalesce
     undefined,
     {},
   );
+  const cleanups: Array<() => Promise<unknown>> = [];
   onTestFinished(async () => {
-    await manager.closeAgent(id);
-    await manager.flush();
-    receipts.close();
-    db.close();
+    for (const blocker of gates) blocker.release();
+    try {
+      for (const cleanup of cleanups) await cleanup();
+    } finally {
+      await manager.closeAgent(id);
+      await manager.flush();
+      receipts.close();
+      db.close();
+    }
   });
 
   const queue = {
@@ -87,8 +100,10 @@ async function fixture(options: TestAgentClientOptions = {}, agentStreamCoalesce
     id,
     turns,
     manager,
-    timeline,
     receipts,
+    onCleanup: (cleanup: () => Promise<unknown>) => {
+      cleanups.push(cleanup);
+    },
     pruneCompletedReceipts: () => new MessageReceiptsTable(db).pruneCompleted(Date.now() + 1, 1),
     failWrites: () => {
       rejectWrites = true;
@@ -126,68 +141,55 @@ test.each(["before completion", "in the completion flush"] as const)(
   async (timing) => {
     const providerFinish = gate();
     const failBeforeCompletion = timing === "before completion";
-    const f = await fixture(
-      { beforeTurnComplete: () => providerFinish.pass() },
-      failBeforeCompletion ? 0 : 60_000,
-    );
+    const f = await fixture({
+      gates: [providerFinish],
+      beforeTurnComplete: providerFinish.pass,
+      agentStreamCoalesceWindowMs: failBeforeCompletion ? 0 : 60_000,
+    });
     const error = "Conversation history could not be saved: disk full for the final reply";
-    try {
-      // The fixture emits replies of six characters or fewer in one chunk.
-      await f.start("history-error", "Respond with exactly: First.");
-      await providerFinish.entered;
-      await f.manager.flush();
-      expect(await f.manager.getLastAssistantMessage(f.id)).toBe("First.");
+    // The fixture emits replies of six characters or fewer in one chunk.
+    await f.start("history-error", "Respond with exactly: First.");
+    await providerFinish.entered;
+    await f.manager.flush();
+    expect(await f.manager.getLastAssistantMessage(f.id)).toBe("First.");
 
-      f.failNextTimelineWrite();
-      f.emit({
-        type: "timeline",
-        provider: "claude",
-        item: { type: "assistant_message", messageId: "final", text: "Final reply." },
-      });
-      if (failBeforeCompletion) await f.manager.flush();
-      else await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(f.manager.getAgent(f.id)?.lastError).toBe(failBeforeCompletion ? error : undefined);
+    f.failNextTimelineWrite();
+    f.emit({
+      type: "timeline",
+      provider: "claude",
+      item: { type: "assistant_message", messageId: "final", text: "Final reply." },
+    });
+    if (failBeforeCompletion) await f.manager.flush();
+    else await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.manager.getAgent(f.id)?.lastError).toBe(failBeforeCompletion ? error : undefined);
 
-      const waiter = f.wait("history-error");
-      providerFinish.release();
-      expect(await waiter).toMatchObject({ status: "unknown", reply: null, error });
-      expect(await f.manager.getLastAssistantMessage(f.id)).toBe("First.");
-    } finally {
-      providerFinish.release();
-    }
+    const waiter = f.wait("history-error");
+    providerFinish.release();
+    expect(await waiter).toMatchObject({ status: "unknown", reply: null, error });
+    expect(await f.manager.getLastAssistantMessage(f.id)).toBe("First.");
   },
 );
 
 test.each(["turn_failed", "turn_canceled"] as const)(
   "%s leaves partial output in the timeline without returning a reply",
   async (type) => {
-    const replyWritten = Promise.withResolvers<void>();
-    const providerCanFinish = Promise.withResolvers<void>();
-    const f = await fixture({
-      beforeTurnComplete: () => {
-        replyWritten.resolve();
-        return providerCanFinish.promise;
-      },
+    const finish = gate();
+    const f = await fixture({ gates: [finish], beforeTurnComplete: finish.pass });
+    await f.start("partial");
+    await finish.entered;
+    await f.manager.flush();
+    expect(await f.manager.getLastAssistantMessage(f.id)).toBe("Full reply.");
+    f.emit(
+      type === "turn_failed"
+        ? { type, provider: "claude", error: "fixture failure" }
+        : { type, provider: "claude", reason: "interrupted" },
+    );
+    const error = type === "turn_failed" ? "fixture failure" : null;
+    expect(await f.wait("partial")).toMatchObject({
+      status: type === "turn_failed" ? "failed" : "canceled",
+      reply: null,
+      error,
     });
-    try {
-      await f.start("partial");
-      await replyWritten.promise;
-      await f.manager.flush();
-      expect(await f.manager.getLastAssistantMessage(f.id)).toBe("Full reply.");
-      f.emit(
-        type === "turn_failed"
-          ? { type, provider: "claude", error: "fixture failure" }
-          : { type, provider: "claude", reason: "interrupted" },
-      );
-      const error = type === "turn_failed" ? "fixture failure" : null;
-      expect(await f.wait("partial")).toMatchObject({
-        status: type === "turn_failed" ? "failed" : "canceled",
-        reply: null,
-        error,
-      });
-    } finally {
-      providerCanFinish.resolve();
-    }
   },
 );
 
@@ -221,6 +223,7 @@ test("a waiter follows a refused start back to the held queue", async () => {
   const handBack = gate();
   const logger = createTestLogger();
   const f = await fixture({
+    gates: [handBack],
     onStartTurn: () => {
       throw new Error("Provider refused the queued start");
     },
@@ -241,40 +244,37 @@ test("a waiter follows a refused start back to the held queue", async () => {
     onError: () => {},
   });
 
-  try {
-    await queue.enqueue({
-      recipientId: f.id,
-      messageId: "refused",
-      text: "Queued prompt",
-      activeTurnBehavior: "queue",
-    });
-    const result = f.wait("refused", 3_000, queue);
-    busy = false;
-    queue.notifyTurnEnded(f.id);
-    await handBack.enteredDuring(result);
-    expect(f.turns.get(f.id, "refused")?.status).toBe("failed");
-    expect(await f.wait("refused", 10, queue)).toMatchObject({
-      status: "running",
-      turnId: null,
-      error: null,
-    });
-    handBack.release();
-    expect(await result).toMatchObject({
-      status: "queued",
-      error: "Message is held until another prompt is sent",
-    });
-    expect(await queue.list(f.id)).toMatchObject({
-      held: true,
-      items: [{ id: "refused", state: "queued" }],
-    });
-  } finally {
-    handBack.release();
-    await queue.close();
-  }
+  f.onCleanup(() => queue.close());
+  await queue.enqueue({
+    recipientId: f.id,
+    messageId: "refused",
+    text: "Queued prompt",
+    activeTurnBehavior: "queue",
+  });
+  const result = f.wait("refused", 3_000, queue);
+  busy = false;
+  queue.notifyTurnEnded(f.id);
+  await handBack.enteredDuring(result);
+  expect(f.turns.get(f.id, "refused")?.status).toBe("failed");
+  expect(await f.wait("refused", 10, queue)).toMatchObject({
+    status: "running",
+    turnId: null,
+    error: null,
+  });
+  handBack.release();
+  expect(await result).toMatchObject({
+    status: "queued",
+    error: "Message is held until another prompt is sent",
+  });
+  expect(await queue.list(f.id)).toMatchObject({
+    held: true,
+    items: [{ id: "refused", state: "queued" }],
+  });
 });
 
 test("a wait during a reused ID's pending send collects the new reply", async () => {
-  const f = await fixture();
+  const deliver = gate();
+  const f = await fixture({ gates: [deliver] });
   const messageId = "reused";
   const originalPrompt = "Respond with exactly: Original reply.";
   await f.receipts.send({
@@ -291,7 +291,6 @@ test("a wait during a reused ID's pending send collects the new reply", async ()
   expect(f.pruneCompletedReceipts()).toBe(1);
 
   const newPrompt = "Respond with exactly: New reply.";
-  const deliver = gate();
   const sending = f.receipts.send({
     agentId: f.id,
     messageId,
@@ -302,116 +301,102 @@ test("a wait during a reused ID's pending send collects the new reply", async ()
       await f.start(messageId, newPrompt);
     },
   });
-  try {
-    await deliver.enteredDuring(sending);
-    const result = f.wait(messageId);
-    expect(await f.wait(messageId, 10)).toMatchObject({
-      status: "running",
-      turnId: null,
-      reply: null,
-    });
-    deliver.release();
-    await sending;
-    const latest = await result;
-    expect(latest).toMatchObject({ status: "completed", reply: "New reply." });
-    expect(latest.turnId).not.toBe(original.turnId);
-  } finally {
-    deliver.release();
-    await sending;
-  }
+  f.onCleanup(() => sending);
+  await deliver.enteredDuring(sending);
+  const result = f.wait(messageId);
+  expect(await f.wait(messageId, 10)).toMatchObject({
+    status: "running",
+    turnId: null,
+    reply: null,
+  });
+  deliver.release();
+  await sending;
+  const latest = await result;
+  expect(latest).toMatchObject({ status: "completed", reply: "New reply." });
+  expect(latest.turnId).not.toBe(original.turnId);
 });
 
-test("an out-of-band command reports an unknown outcome while its handler is running", async () => {
+test("an out-of-band command reports unknown during and after its handler", async () => {
   const handler = gate();
   const f = await fixture({
+    gates: [handler],
     tryHandleOutOfBand: (prompt) => (prompt === "/goal pause" ? { run: handler.pass } : null),
   });
-  try {
-    await f.start("pause-goal", "/goal pause");
-    await handler.entered;
-    expect(await f.wait("pause-goal")).toMatchObject({
-      status: "unknown",
-      turnId: null,
-      reply: null,
-      error: "Out-of-band command outcomes are not tracked",
-    });
-  } finally {
-    handler.release();
+  await f.start("pause-goal", "/goal pause");
+  await handler.entered;
+  const unknown = await f.wait("pause-goal");
+  expect(unknown).toMatchObject({
+    status: "unknown",
+    turnId: null,
+    reply: null,
+    error: "Out-of-band command outcomes are not tracked",
+  });
+  handler.release();
+  await handler.released;
+  await f.manager.flush();
+  expect(await f.wait("pause-goal")).toEqual(unknown);
+});
+
+test("a steer with an ID joins an already shared batch turn", async () => {
+  const finish = gate();
+  const f = await fixture({
+    gates: [finish],
+    beforeTurnComplete: finish.pass,
+    steerActiveTurn: async () => ({ status: "accepted" }),
+  });
+  const batch = [
+    formatAgentMessage({ id: "human", source: null, text: "Continue." }),
+    formatAgentMessage({
+      id: "peer",
+      source: { kind: "agent-message", agentId: "sender" },
+      text: "Respond with exactly: Shared answer.",
+    }),
+  ].join("\n");
+  await f.start("human", batch);
+  const running = await f.wait("human", 10);
+  expect(running).toMatchObject({
+    status: "running",
+    turnId: expect.any(String),
+    sharedTurn: true,
+  });
+  expect(await f.wait("peer", 10)).toEqual({ ...running, messageId: "peer" });
+  expect(
+    await f.manager.steerAgentRun(f.id, "And this.", { clientMessageId: "steered" }),
+  ).toMatchObject({ status: "accepted" });
+  finish.release();
+  const result = await f.wait("human");
+  expect(result).toMatchObject({ status: "completed", turnId: running.turnId, sharedTurn: true });
+  for (const id of ["peer", "steered"]) {
+    expect(await f.wait(id)).toEqual({ ...result, messageId: id });
   }
 });
 
-test.each([undefined, "steered"])(
-  "a steer (%s) shares the turn with every ID in the batch",
-  async (steerId) => {
-    const providerCanFinish = Promise.withResolvers<void>();
-    const f = await fixture({
-      beforeTurnComplete: () => providerCanFinish.promise,
-      steerActiveTurn: async () => ({ status: "accepted" }),
-    });
-    const batch = [
-      formatAgentMessage({ id: "human", source: null, text: "Continue." }),
-      formatAgentMessage({
-        id: "peer",
-        source: { kind: "agent-message", agentId: "sender" },
-        text: "Respond with exactly: Shared answer.",
-      }),
-    ].join("\n");
-    try {
-      await f.start("human", batch);
-      expect(
-        await f.manager.steerAgentRun(f.id, "And this.", { clientMessageId: steerId }),
-      ).toMatchObject({
-        status: "accepted",
-      });
-      providerCanFinish.resolve();
-      const result = await f.wait("human");
-      expect(result).toMatchObject({
-        status: "completed",
-        turnId: expect.any(String),
-        sharedTurn: true,
-      });
-      for (const id of steerId ? ["peer", steerId] : ["peer"]) {
-        expect(await f.wait(id)).toEqual({ ...result, messageId: id });
-      }
-    } finally {
-      providerCanFinish.resolve();
-    }
-  },
-);
-
 test("an ID-less steer marks a turn that started with just one message as shared", async () => {
-  const finish = Promise.withResolvers<void>();
+  const finish = gate();
   const f = await fixture({
-    beforeTurnComplete: () => finish.promise,
+    gates: [finish],
+    beforeTurnComplete: finish.pass,
     steerActiveTurn: async () => ({ status: "accepted" }),
   });
-  try {
-    await f.start("A");
-    expect((await f.wait("A", 10)).sharedTurn).toBe(false);
-    await f.manager.steerAgentRun(f.id, "steer with no ID");
-    finish.resolve();
-    expect(await f.wait("A")).toMatchObject({ status: "completed", sharedTurn: true });
-  } finally {
-    finish.resolve();
-  }
+  await f.start("A");
+  expect((await f.wait("A", 10)).sharedTurn).toBe(false);
+  await f.manager.steerAgentRun(f.id, "steer with no ID");
+  finish.release();
+  expect(await f.wait("A")).toMatchObject({ status: "completed", sharedTurn: true });
 });
 
 test("a late ending for A only settles A while B is in flight", async () => {
-  const finish = Promise.withResolvers<void>();
-  const f = await fixture({ beforeTurnComplete: () => finish.promise });
+  const finish = gate();
+  const f = await fixture({ gates: [finish], beforeTurnComplete: finish.pass });
   f.turns.bind(f.id, ["A"], { turnId: "turn-A", status: "running", error: null });
-  try {
-    await f.start("B", "Respond with exactly: Reply B.");
-    const b = await f.wait("B", 10);
-    expect(b).toMatchObject({ status: "running", turnId: expect.any(String) });
-    f.emit({ type: "turn_completed", provider: "claude", turnId: "turn-A" });
-    expect(await f.wait("A")).toMatchObject({ turnId: "turn-A", status: "completed", reply: null });
-    expect(await f.wait("B", 10)).toEqual(b);
-    finish.resolve();
-    expect(await f.wait("B")).toMatchObject({ status: "completed", reply: "Reply B." });
-  } finally {
-    finish.resolve();
-  }
+  await f.start("B", "Respond with exactly: Reply B.");
+  const b = await f.wait("B", 10);
+  expect(b).toMatchObject({ status: "running", turnId: expect.any(String) });
+  f.emit({ type: "turn_completed", provider: "claude", turnId: "turn-A" });
+  expect(await f.wait("A")).toMatchObject({ turnId: "turn-A", status: "completed", reply: null });
+  expect(await f.wait("B", 10)).toEqual(b);
+  finish.release();
+  expect(await f.wait("B")).toMatchObject({ status: "completed", reply: "Reply B." });
 });
 
 test("wait returns a permission checkpoint, then its reply after the caller answers", async () => {
@@ -448,40 +433,32 @@ test("message wait sees a terminal record written during subscription", async ()
 });
 
 test("a close makes a still-running record unknown, and deletion removes it", async () => {
-  const finish = Promise.withResolvers<void>();
-  const f = await fixture({ beforeTurnComplete: () => finish.promise });
-  try {
-    await f.start("close");
-    await f.manager.closeAgent(f.id);
-    expect(await f.wait("close")).toMatchObject({
-      status: "unknown",
-      turnId: expect.any(String),
-      reply: null,
-    });
-    await f.manager.deleteAgentState(f.id);
-    expect(await f.wait("close")).toMatchObject({ status: "not_found" });
-  } finally {
-    finish.resolve();
-  }
+  const finish = gate();
+  const f = await fixture({ gates: [finish], beforeTurnComplete: finish.pass });
+  await f.start("close");
+  await f.manager.closeAgent(f.id);
+  expect(await f.wait("close")).toMatchObject({
+    status: "unknown",
+    turnId: expect.any(String),
+    reply: null,
+  });
+  await f.manager.deleteAgentState(f.id);
+  expect(await f.wait("close")).toMatchObject({ status: "not_found" });
 });
 
 test("a failed terminal database write leaves the run intact and releases the message waiter", async () => {
-  const finish = Promise.withResolvers<void>();
-  const f = await fixture({ beforeTurnComplete: () => finish.promise });
-  try {
-    await f.start("failed-write");
-    f.failWrites();
-    const waiter = f.wait("failed-write");
-    finish.resolve();
-    expect(await waiter).toMatchObject({
-      status: "unknown",
-      turnId: expect.any(String),
-      reply: null,
-    });
-    expect(await f.manager.getLastAssistantMessage(f.id)).toBe("Full reply.");
-  } finally {
-    finish.resolve();
-  }
+  const finish = gate();
+  const f = await fixture({ gates: [finish], beforeTurnComplete: finish.pass });
+  await f.start("failed-write");
+  f.failWrites();
+  const waiter = f.wait("failed-write");
+  finish.release();
+  expect(await waiter).toMatchObject({
+    status: "unknown",
+    turnId: expect.any(String),
+    reply: null,
+  });
+  expect(await f.manager.getLastAssistantMessage(f.id)).toBe("Full reply.");
 });
 
 test("the full reply stays within the existing timeline budget and keeps its truncation marker", async () => {
@@ -495,29 +472,24 @@ test("the full reply stays within the existing timeline budget and keeps its tru
 });
 
 test("a receipt with no binding waits for live dispatch, then reports an unproven outcome", async () => {
-  const f = await fixture();
-  const providerAccepted = Promise.withResolvers<void>();
-  const crash = Promise.withResolvers<void>();
+  const crash = gate();
+  const f = await fixture({ gates: [crash] });
   const send = f.receipts.send({
     agentId: f.id,
     messageId: "no-binding",
     request: "prompt",
     send: async (beforeDispatch) => {
       await beforeDispatch();
-      providerAccepted.resolve();
-      await crash.promise;
+      await crash.pass();
       throw new Error("Lost connection after provider acceptance");
     },
   });
   const rejected = expect(send).rejects.toThrow("Lost connection");
-  try {
-    await providerAccepted.promise;
-    expect(await f.wait("no-binding", 10)).toMatchObject({ status: "running", turnId: null });
-    const result = f.wait("no-binding");
-    crash.resolve();
-    await rejected;
-    expect(await result).toMatchObject({ status: "unknown", turnId: null });
-  } finally {
-    crash.resolve();
-  }
+  f.onCleanup(() => rejected);
+  await crash.entered;
+  expect(await f.wait("no-binding", 10)).toMatchObject({ status: "running", turnId: null });
+  const result = f.wait("no-binding");
+  crash.release();
+  await rejected;
+  expect(await result).toMatchObject({ status: "unknown", turnId: null });
 });

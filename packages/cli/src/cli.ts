@@ -1,3 +1,4 @@
+import type { AgentRunResult } from "./commands/agent/run.js";
 import type { AgentWaitOutput } from "./commands/agent/wait.js";
 import { Command, Option } from "commander";
 import { withOutput } from "./output/with-output.js";
@@ -46,7 +47,7 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => {
       const { addRunOptions, runRunCommand } = await import("./commands/agent/run.js");
       return addJsonAndDaemonHostOptions(addRunOptions(new Command("run"))).action(
-        withOutput(runRunCommand),
+        withOutput<AgentRunResult, [string]>(runRunCommand),
       );
     },
   },

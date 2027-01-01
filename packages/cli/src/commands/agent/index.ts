@@ -3,7 +3,7 @@ import { runModeCommand } from "./mode.js";
 import { addArchiveOptions, runArchiveCommand } from "./archive.js";
 import { addDeleteOptions, runDeleteCommand } from "./delete.js";
 import { addLsOptions, runLsCommand } from "./ls.js";
-import { addRunOptions, runRunCommand } from "./run.js";
+import { addRunOptions, runRunCommand, type AgentRunResult } from "./run.js";
 import { addLogsOptions, runLogsCommand } from "./logs.js";
 import { addStopOptions, runStopCommand } from "./stop.js";
 import { addSendOptions, runSendCommand } from "./send.js";
@@ -30,7 +30,7 @@ export function createAgentCommand(): Command {
   addJsonAndDaemonHostOptions(addLsOptions(agent.command("ls"))).action(withOutput(runLsCommand));
 
   addJsonAndDaemonHostOptions(addRunOptions(agent.command("run"))).action(
-    withOutput(runRunCommand),
+    withOutput<AgentRunResult, [string]>(runRunCommand),
   );
 
   addJsonAndDaemonHostOptions(addImportOptions(agent.command("import"))).action(

@@ -27,7 +27,6 @@ import { agentStorageSchema, parseStoredAgentRecord } from "./agent-storage.js";
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { interceptDatabase } from "../test-utils/database.js";
-import { agentMessageTurnsSchema, MessageTurns } from "./message-turns/index.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
 import { seedCommittedProviderSwitch } from "./test-utils/agent-loading.js";
@@ -15818,13 +15817,6 @@ test("authoritative timeline records a daemon-handled submitted prompt before it
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
   const commandCompleted = deferred<void>();
-  const database = openDaemonDatabase({
-    path: ":memory:",
-    modules: [agentMessageTurnsSchema],
-    logger,
-  });
-  const messageTurns = new MessageTurns(database, logger);
-  onTestFinished(() => database.close());
 
   class DaemonHandledPromptSession extends TestAgentSession {
     override readonly capabilities = {
@@ -15855,7 +15847,6 @@ test("authoritative timeline records a daemon-handled submitted prompt before it
 
   const manager = new AgentManager({
     clients: { codex: new DaemonHandledPromptClient() },
-    messageTurns,
     registry: storage,
     logger,
     idFactory: () => "00000000-0000-4000-8000-000000000403",
@@ -15877,12 +15868,6 @@ test("authoritative timeline records a daemon-handled submitted prompt before it
     await commandCompleted.promise;
     // The command's output publishes once the timeline commits it.
     await manager.flush();
-    expect(messageTurns.get(snapshot.id, "msg-client-daemon-handled")).toMatchObject({
-      status: "unknown",
-      turnId: null,
-      replySeqStart: null,
-      error: "Out-of-band command outcomes are not tracked",
-    });
 
     expect(
       events.flatMap((event) =>

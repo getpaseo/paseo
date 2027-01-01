@@ -87,22 +87,17 @@ Most commands print human-readable tables by default. Use the global output flag
 
 To enforce structured output from an agent run, pass `--output-schema` to `paseo run` with either a JSON Schema file path or an inline JSON Schema object. The command prints only the validated JSON payload to stdout and cannot be combined with `--no-wait`.
 
-Save the agent and message IDs to collect the initial reply later, even after another message completes on that agent.
+Capture an agent ID, wait for completion, verify that it reached `idle`, and inspect the result:
 
 ```bash
-sent=$(paseo run --provider codex --no-wait --json "Run the API tests and summarize the result")
-agent_id=$(jq -er .agentId <<< "$sent")
-id=$(jq -er .messageId <<< "$sent")
-paseo wait "$agent_id" --message-id "$id" --timeout 300 --json |
-  jq -er 'select(.status == "completed").reply'
-```
-
-For an existing agent, choose a unique ID before sending. Use that ID to collect the reply if the send response is lost.
-
-```bash
-id=$(uuidgen)
-paseo send "$agent_id" --message-id "$id" --no-wait --json --prompt-file task.md
-paseo wait "$agent_id" --message-id "$id" --timeout 300 --json
+agent_id=$(paseo run --provider codex --no-wait -q --title api-tests "run the API test suite and fix failures")
+status=$(paseo wait "$agent_id" --json | jq -r '.status')
+if [ "$status" = "idle" ]; then
+  paseo logs "$agent_id" --tail 10
+else
+  echo "Agent stopped with status: $status" >&2
+  exit 1
+fi
 ```
 
 Stream live timeline entries as newline-delimited JSON (NDJSON):

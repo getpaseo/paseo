@@ -109,9 +109,11 @@ function parseWaitTimeout(timeout: string | undefined): {
   }
 }
 
-type WaitFinishState = Awaited<
-  ReturnType<Awaited<ReturnType<typeof connectToDaemon>>["waitForFinish"]>
+export type WaitClient = Pick<
+  DaemonClientCore,
+  "close" | "fetchAgentTimeline" | "waitForAgentMessage" | "waitForFinish"
 >;
+type WaitFinishState = Awaited<ReturnType<WaitClient["waitForFinish"]>>;
 
 /**
  * Turn the daemon's wait reply into the command result. Throws AGENT_NOT_FOUND when the
@@ -189,6 +191,9 @@ export async function runWaitCommand(
   agentIdArg: string,
   options: AgentWaitOptions,
   _command: Command,
+  connect: (
+    options: Parameters<typeof connectToDaemon>[0],
+  ) => Promise<WaitClient> = connectToDaemon,
 ): Promise<SingleResult<AgentWaitResult> | SingleResult<AgentMessageWaitResult>> {
   if (!agentIdArg || agentIdArg.trim().length === 0) {
     throw {
@@ -207,7 +212,7 @@ export async function runWaitCommand(
   }
   const { timeoutMs, timeoutLabel } = parseWaitTimeout(options.timeout);
 
-  const client = await connectToDaemon({ target: options.daemonTarget });
+  const client = await connect({ target: options.daemonTarget });
 
   if (messageId) {
     try {
