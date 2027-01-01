@@ -1,49 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { createFakeFrames } from "@/test-utils/fake-frames";
 import {
   createPromptJumpSettleController,
+  PROMPT_JUMP_TOP_INSET_PX,
   type PromptJumpSettleViewport,
 } from "./prompt-jump-settle";
-
-interface FakeFrameScheduler {
-  requestFrame(callback: () => void): number;
-  cancelFrame(frameId: number): void;
-  runNextFrame(): void;
-  pendingFrames(): number;
-}
 
 interface FakeViewport extends PromptJumpSettleViewport {
   emitUserIntent(): void;
   setTargetTop(itemId: string, top: number | null): void;
   scrollWrites(): number[];
   requestedTargets(): string[];
-}
-
-function createFakeFrameScheduler(): FakeFrameScheduler {
-  const frames = new Map<number, () => void>();
-  let nextFrameId = 1;
-  return {
-    requestFrame(callback) {
-      const frameId = nextFrameId;
-      nextFrameId += 1;
-      frames.set(frameId, callback);
-      return frameId;
-    },
-    cancelFrame(frameId) {
-      frames.delete(frameId);
-    },
-    runNextFrame() {
-      const next = frames.entries().next().value;
-      if (!next) {
-        throw new Error("Expected a pending prompt jump frame");
-      }
-      const [frameId, callback] = next;
-      frames.delete(frameId);
-      callback();
-    },
-    pendingFrames() {
-      return frames.size;
-    },
-  };
 }
 
 function createFakeViewport(input?: {
@@ -57,27 +24,25 @@ function createFakeViewport(input?: {
   const userIntentListeners = new Set<() => void>();
   const clientHeight = input?.clientHeight ?? 100;
   const scrollHeight = input?.scrollHeight ?? 1_000;
+  const maxScrollTop = scrollHeight - clientHeight;
   let scrollTop = input?.scrollTop ?? 100;
   return {
-    findTargetTop(itemId) {
+    measureDistance(itemId) {
       requestedTargets.push(itemId);
-      return targets.get(itemId) ?? null;
+      const top = targets.get(itemId);
+      return top === undefined ? null : top - PROMPT_JUMP_TOP_INSET_PX;
     },
-    getContainerTop() {
-      return 0;
-    },
-    getScrollMetrics() {
-      return { clientHeight, scrollHeight, scrollTop };
-    },
-    setScrollTop(nextScrollTop) {
+    scrollTowardTarget(_itemId, distance) {
       const previousScrollTop = scrollTop;
-      const maxScrollTop = scrollHeight - clientHeight;
-      scrollTop = Math.max(0, Math.min(nextScrollTop, maxScrollTop));
+      scrollTop = Math.max(0, Math.min(scrollTop + distance, maxScrollTop));
       const appliedDelta = scrollTop - previousScrollTop;
       for (const [itemId, top] of targets) {
         targets.set(itemId, top - appliedDelta);
       }
       scrollWrites.push(scrollTop);
+    },
+    isAtScrollEnd() {
+      return scrollTop >= maxScrollTop;
     },
     subscribeToUserIntent(listener) {
       userIntentListeners.add(listener);
@@ -102,7 +67,7 @@ function createFakeViewport(input?: {
   };
 }
 
-function createController(viewport: FakeViewport, frames: FakeFrameScheduler) {
+function createController(viewport: FakeViewport, frames: ReturnType<typeof createFakeFrames>) {
   return createPromptJumpSettleController({
     viewport,
     requestFrame: frames.requestFrame,
@@ -112,7 +77,7 @@ function createController(viewport: FakeViewport, frames: FakeFrameScheduler) {
 
 describe("prompt jump settle", () => {
   it("re-pins the target when geometry shifts between frames", () => {
-    const frames = createFakeFrameScheduler();
+    const frames = createFakeFrames();
     const viewport = createFakeViewport();
     const controller = createController(viewport, frames);
     viewport.setTargetTop("target", 48);
@@ -126,7 +91,7 @@ describe("prompt jump settle", () => {
   });
 
   it("succeeds after two consecutive in-position frames", () => {
-    const frames = createFakeFrameScheduler();
+    const frames = createFakeFrames();
     const viewport = createFakeViewport();
     const controller = createController(viewport, frames);
     viewport.setTargetTop("target", 8);
@@ -139,7 +104,7 @@ describe("prompt jump settle", () => {
   });
 
   it("succeeds when the target remains below the top at maximum scroll", () => {
-    const frames = createFakeFrameScheduler();
+    const frames = createFakeFrames();
     const viewport = createFakeViewport({ clientHeight: 100, scrollHeight: 220, scrollTop: 100 });
     const controller = createController(viewport, frames);
     viewport.setTargetTop("target", 50);
@@ -154,21 +119,21 @@ describe("prompt jump settle", () => {
   });
 
   it("aborts on user intent", () => {
-    const frames = createFakeFrameScheduler();
+    const frames = createFakeFrames();
     const viewport = createFakeViewport();
     const controller = createController(viewport, frames);
 
     controller.start("target");
     viewport.emitUserIntent();
 
-    expect({ active: controller.isActive(), frames: frames.pendingFrames() }).toEqual({
+    expect({ active: controller.isActive(), frames: frames.pendingCount() }).toEqual({
       active: false,
       frames: 0,
     });
   });
 
   it("expires after its frame budget", () => {
-    const frames = createFakeFrameScheduler();
+    const frames = createFakeFrames();
     const viewport = createFakeViewport();
     const controller = createController(viewport, frames);
 
@@ -179,7 +144,7 @@ describe("prompt jump settle", () => {
   });
 
   it("cancels the previous target when a newer jump starts", () => {
-    const frames = createFakeFrameScheduler();
+    const frames = createFakeFrames();
     const viewport = createFakeViewport();
     const controller = createController(viewport, frames);
     viewport.setTargetTop("new", 8);

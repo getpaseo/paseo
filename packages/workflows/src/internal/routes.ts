@@ -1,4 +1,16 @@
-import type { StepIR, TransitionTargetIR } from "../ir.js";
+import type { JsonObject, StepIR, TransitionTargetIR, TriggerIR } from "../ir.js";
+
+/** True when a trigger declares at least one filter entry. */
+export function hasTriggerFilters(
+  trigger: TriggerIR,
+): trigger is TriggerIR & { readonly filters: JsonObject } {
+  return trigger.filters !== undefined && Object.keys(trigger.filters).length > 0;
+}
+
+/** True when a trigger constrains which events of its `event` type it matches. */
+export function hasTriggerConditions(trigger: TriggerIR): boolean {
+  return trigger.connection !== undefined || hasTriggerFilters(trigger);
+}
 
 /** The route `on` gives an outcome: its own, else the catch-all. */
 export function outcomeRoute(on: StepIR["on"], outcome: string): TransitionTargetIR | undefined {
@@ -12,6 +24,11 @@ export function outcomeRoute(on: StepIR["on"], outcome: string): TransitionTarge
 /** Only a gate, integration or wait_workflow step can time out. */
 export function timeoutRoute(step: StepIR): TransitionTargetIR | undefined {
   return "onTimeout" in step ? step.onTimeout : undefined;
+}
+
+/** Only agent and integration steps can route errors. */
+export function errorRoute(step: StepIR): TransitionTargetIR | undefined {
+  return "onError" in step ? step.onError : undefined;
 }
 
 export function untimedStepRefusal(kind: "agent" | "sleep", field: string): string {
@@ -35,6 +52,7 @@ export function routesOf(step: StepIR): readonly StepRoute[] {
     { path: "on_timeout", target: timeoutRoute(step) },
     { path: "on_skipped", target: step.onSkipped },
     { path: "on_max_loops_exceeded", target: step.onMaxLoopsExceeded },
+    { path: "on_error", target: errorRoute(step) },
   ];
   for (const { path, target } of engineRoutes) {
     if (target !== undefined) {

@@ -33,7 +33,9 @@ Browse [published plugins](https://paseo.sh/plugins), then install one on your d
 paseo plugin add owner/slug
 ```
 
-Or paste `owner/slug` into **Settings → Plugins → Plugin source** and select **Install plugin**.
+Or open **Plugins** (from the sidebar or **Settings → Plugins**), open the **⋯** menu, choose
+**Install from source**, paste `owner/slug`, check the selected hosts under **Install on** if you
+have multiple hosts (every eligible host is preselected), and select **Install**.
 Paseo installs the registry's reviewed artifact. Use `git:owner/repository` or a full Git URL
 when you want to install directly from a Git repository.
 
@@ -124,7 +126,9 @@ Plugins are trusted, unsandboxed code: server code and preparation commands run 
 user's access on the daemon machine, and client code runs inside the Paseo app. Installing a plugin
 means you trust that codebase, its dependencies, and its future updates.
 
-Turn on **Enable plugins** under **Settings → Plugins** on the daemon you are installing into. It is
+Open **Plugins** (from the sidebar or **Settings → Plugins**), open the **⋯** menu, and turn on
+**Enable plugins** (or **Enable plugins on `<host>`** when multiple hosts are configured) for the
+daemon you are installing into. It is
 the global switch for every plugin on that daemon. It is also the root `pluginsEnabled` field in the
 daemon's `config.json`; after editing the file, apply it with `paseo reload --json`. An automated
 tool must read the current value and get your explicit permission before turning it on.
@@ -139,9 +143,11 @@ paseo plugin ls
 
 Or install the directory from the app:
 
-1. Open **Settings → Plugins** on the target host.
-2. Paste `/absolute/path/to/workspace-plugin` into **Plugin source**.
-3. Select **Install plugin**. The app uses the plugin ID from `paseo-plugin.json`.
+1. Open **Plugins** from the sidebar or **Settings → Plugins**.
+2. Open the **⋯** menu and choose **Install from source**.
+3. Paste `/absolute/path/to/workspace-plugin` into **Plugin source**.
+4. When multiple hosts are configured, keep only the target host checked under **Install on** (every eligible host is preselected).
+5. Select **Install** (or **Install on `<host>`**). The app uses the plugin ID from `paseo-plugin.json`.
 
 The source field also accepts Git repositories, npm packages, and plugin subdirectories. See
 [Plugin sources](/docs/reference/plugins#plugin-sources) for the accepted syntax and resolution
@@ -255,8 +261,11 @@ Install a trusted npm plugin using npm on the daemon host:
 paseo plugin install npm:@acme/paseo-review@1.2.0
 ```
 
-Or paste the same identifier into **Settings → Plugins → Plugin source** and select **Install
-plugin**. The installed row uses the manifest ID and provides the same enable switch, Logs, Reload,
+Or open **Plugins** (from the sidebar or **Settings → Plugins**), open the **⋯** menu, choose
+**Install from source**, paste the same identifier into **Plugin source**, check the selected hosts
+under **Install on** if you have multiple hosts (every eligible host is preselected), and select
+**Install**.
+The installed row uses the manifest ID and provides the same enable switch, Logs, Reload,
 and Remove actions as a directory plugin. npm is needed for acquisition; subsequent loading and
 reload use the installed files.
 
@@ -298,8 +307,9 @@ console.log("Refreshing issues");
 console.error("Issue refresh failed", error);
 ```
 
-Read the recent output by opening the plugin's three-dot menu under **Settings → Plugins** and
-selecting **Logs**, or use the CLI:
+Read the recent output by opening the plugin in **Plugins** (from the sidebar or
+**Settings → Plugins**), opening its **⋯** menu (or the target host row's **⋯** menu under **Hosts**
+when multiple hosts are configured), and selecting **Logs**, or use the CLI:
 
 ```bash
 paseo plugin logs workspace-plugin

@@ -354,23 +354,28 @@ export function createMemoryWorkflowStore(): WorkflowStore {
   };
 
   /**
-   * The one way an attempt starts, new or resumed. With `limits`, one that is over a limit is
-   * parked, and one whose run has paused or ended is refused.
+   * The one way an attempt starts, new or resumed. One whose run is not running or waiting is
+   * refused; with `limits`, one that is over a limit is parked.
    */
   const admit = (
     run: MutableRun,
     attempt: MutableAttempt,
-    limits: StepLimitsIR | undefined,
+    options: { readonly limits?: StepLimitsIR; readonly park?: StepWaitSpec },
     now: Date,
   ): void => {
-    const live = run.status === "running" || run.status === "waiting";
-    if (limits !== undefined && !live) {
+    const { limits, park } = options;
+    if (run.status !== "running" && run.status !== "waiting") {
       attempt.status = "cancelled";
       attempt.error = run.terminalReason ?? run.status;
       attempt.finishedAt = new Date(now.getTime());
       return;
     }
-    const wait = limits === undefined ? undefined : limitWait(run.workflowId, attempt, limits, now);
+    let wait: StepWaitSpec | undefined;
+    if (park !== undefined) {
+      wait = structuredClone(park);
+    } else if (limits !== undefined) {
+      wait = limitWait(run.workflowId, attempt, limits, now);
+    }
     if (wait === undefined) {
       attempt.status = "running";
       attempt.wait = undefined;
@@ -381,15 +386,13 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       attempt.wait = wait;
       attempt.admittedAt = undefined;
     }
-    // A cancelled or paused run stays that way.
-    if (live) {
-      run.status = wait === undefined ? "running" : "waiting";
-      run.currentState = attempt.stepId;
-    }
+    run.status = wait === undefined ? "running" : "waiting";
+    run.currentState = attempt.stepId;
   };
 
   return {
     enforcesStepLimits: true,
+    supportsStepRetry: true,
 
     async acceptRun(input: AcceptWorkflowRunInput): Promise<AcceptWorkflowRunResult> {
       const existing =
@@ -548,7 +551,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       run.attempts.push(attempt);
       run.updatedAt = new Date(input.now.getTime());
       attemptsById.set(attemptId, attempt);
-      admit(run, attempt, input.limits, input.now);
+      admit(run, attempt, { limits: input.limits, park: input.park }, input.now);
       return cloneAttempt(attempt);
     },
 
@@ -607,7 +610,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       // Without limits or a time, the attempt keeps the start it had.
       const unstated = options.limits === undefined ? attempt.startedAt : new Date();
       const now = options.now ?? unstated;
-      admit(run, attempt, options.limits, now);
+      admit(run, attempt, { limits: options.limits }, now);
       if (options.now !== undefined) {
         run.updatedAt = new Date(options.now.getTime());
       }

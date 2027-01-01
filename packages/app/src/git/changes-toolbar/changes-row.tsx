@@ -41,6 +41,8 @@ export function ChangesRow({
   const { baseRef } = comparison;
   // Only a worktree is measured against a base of its own, and uncommitted changes against none.
   const comparesToBase = checkout.isPaseoOwnedWorktree && comparison.mode !== "uncommitted";
+  // The tree toggle is the row's last control where there is one. Without it the picker is.
+  const lastControl = view.treeToggle ? "glyph" : "label";
   const controls = (
     <>
       {baseRef && comparesToBase ? (
@@ -50,6 +52,7 @@ export function ChangesRow({
           cwd={cwd}
           baseRef={baseRef}
           hasRemote={checkout.hasRemote}
+          endsRow={lastControl === "label"}
         />
       ) : null}
       {view.treeToggle ? (
@@ -65,7 +68,7 @@ export function ChangesRow({
     <ChangesToolbarRow
       compact={compact}
       testID="changes-header"
-      trailing={view.treeToggle ? "glyph" : "label"}
+      trailing={lastControl}
       controls={controls}
     >
       <ViewMenu comparison={comparison} view={view} />

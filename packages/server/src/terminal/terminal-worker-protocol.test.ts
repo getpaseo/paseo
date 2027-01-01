@@ -28,8 +28,14 @@ describe("classifyTerminalWorkerProtocol", () => {
   });
 });
 
-it("drains v8 terminals while v9 removes legacy activity token plumbing", () => {
-  expect(TERMINAL_WORKER_PROTOCOL_VERSION).toBe(9);
+it("drains v8 (0.23.x) and v9 workers under v10 neutral framing and cuts <= v7", () => {
+  expect(TERMINAL_WORKER_PROTOCOL_VERSION).toBe(10);
+  expect(classifyTerminalWorkerProtocol(10)).toBe("current");
+  expect(classifyTerminalWorkerProtocol(9)).toBe("previous");
   expect(classifyTerminalWorkerProtocol(8)).toBe("previous");
   expect(classifyTerminalWorkerProtocol(7)).toBe("obsolete");
+  expect(classifyTerminalWorkerProtocol(11)).toBe("newer");
+  // Downgrade safety: older v8 and v9 daemons classify a v10 worker as newer and never connect.
+  expect(classifyTerminalWorkerProtocol(10, 8)).toBe("newer");
+  expect(classifyTerminalWorkerProtocol(10, 9)).toBe("newer");
 });

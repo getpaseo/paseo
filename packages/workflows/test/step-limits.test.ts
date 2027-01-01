@@ -130,8 +130,8 @@ function lastAttempt(run: WorkflowRunSnapshot) {
 function limitedAgent(id: string, limits: { concurrency?: number; pace?: string }): WorkflowIR {
   return defineWorkflow({
     id,
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
+
     steps: {
       work: step.agent({
         prompt: "work",
@@ -162,8 +162,7 @@ function issuesOf(compile: () => unknown): string {
 function yamlAgent(...lines: string[]): string {
   return [
     "id: limited",
-    "on: { manual.run: {} }",
-    "initial: work",
+    "on: [{ event: manual.run, next: work }]",
     "states:",
     "  work:",
     "    kind: agent",
@@ -203,8 +202,8 @@ const UNLIMITABLE = {
 function defineUnlimitable(work: StepBlueprint): WorkflowIR {
   return defineWorkflow({
     id: "limited",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
+
     steps: { work },
   });
 }
@@ -231,8 +230,8 @@ describe("declaring step limits", () => {
     const fromYaml = compileWorkflowYaml(yamlAgent("concurrency: 2", 'pace: "3/1h"'));
     const fromDsl = defineWorkflow({
       id: "limited",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -264,16 +263,15 @@ describe("declaring step limits", () => {
     const fromYaml = compileWorkflowYaml(
       [
         "id: limited",
-        "on: { manual.run: {} }",
-        "initial: work",
+        "on: [{ event: manual.run, next: work }]",
         "states:",
         "  work: { kind: acme.hold, concurrency: 1, pace: 1 / 5m, on: { ok: { terminal: done } } }",
       ].join("\n"),
     );
     const fromDsl = defineWorkflow({
       id: "limited",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.integration("acme.hold", {
           concurrency: 1,
@@ -284,11 +282,11 @@ describe("declaring step limits", () => {
     });
     const trigger = defineTrigger({
       name: "trigger",
-      on: { "manual.run": {} },
+      on: [{ event: "manual.run" }],
       run: { prompt: "work", concurrency: 4 },
     });
     const shorthand = compileWorkflowYaml(
-      "name: short\non: { manual.run: {} }\nrun: { prompt: work, concurrency: 4 }",
+      "name: short\non: [{ event: manual.run }]\nrun: { prompt: work, concurrency: 4 }",
     );
 
     expect(fromYaml.states["work"]).toMatchObject({
@@ -337,8 +335,8 @@ describe("declaring step limits", () => {
     expect(() =>
       defineWorkflow({
         id: "limited",
-        on: { "manual.run": {} },
-        initial: "work",
+        on: [{ event: "manual.run", next: "work" }],
+
         steps: { work: step.agent({ prompt: "work", ...limits, on: { ok: terminal.done() } }) },
       }),
     ).toThrow(/concurrency|pace/u);
@@ -366,7 +364,7 @@ describe("declaring step limits", () => {
 
   it.each(refused)("refuses $line on a step without outside work", ({ source, field, line }) => {
     const body = [...source.yaml, line].join("\n    ");
-    const yaml = `id: limited\non: { manual.run: {} }\ninitial: work\nstates:\n  work:\n    ${body}`;
+    const yaml = `id: limited\non: [{ event: manual.run, next: work }]\nstates:\n  work:\n    ${body}`;
 
     const refusal = issuesOf(() => compileWorkflowYaml(yaml));
 
@@ -470,8 +468,8 @@ describe("step concurrency", () => {
   it("keeps each step of a workflow to its own cap", async () => {
     const chain = defineWorkflow({
       id: "chain",
-      on: { "manual.run": {} },
-      initial: "first",
+      on: [{ event: "manual.run", next: "first" }],
+
       steps: {
         first: step.agent({ prompt: "first", concurrency: 1, on: { ok: "second" } }),
         second: step.agent({ prompt: "second", concurrency: 1, on: { ok: terminal.done() } }),
@@ -526,9 +524,9 @@ describe("step concurrency", () => {
   it("hands the slot on when a new run supersedes the running one", async () => {
     const replacing = defineWorkflow({
       id: "replacing",
-      on: { "manual.run": {} },
+      on: [{ event: "manual.run", next: "work" }],
       subject: { key: "one", onConflict: "cancel_previous" },
-      initial: "work",
+
       steps: {
         work: step.agent({ prompt: "work", concurrency: 1, on: { ok: terminal.done() } }),
       },
@@ -607,8 +605,8 @@ describe("step concurrency", () => {
   it("holds the slot while an integration call is in flight", async () => {
     const calling = defineWorkflow({
       id: "calling",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.integration("acme.hold", {
           concurrency: 1,
@@ -640,8 +638,8 @@ describe("step concurrency", () => {
   it("hands the slot on when an integration step suspends to wait", async () => {
     const calling = defineWorkflow({
       id: "calling",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.integration("acme.hold", { concurrency: 1, on: { ok: terminal.done() } }),
       },
@@ -664,8 +662,8 @@ describe("step concurrency", () => {
   it("still advances a suspended run whose event lands while the next run starts", async () => {
     const calling = defineWorkflow({
       id: "calling",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.integration("acme.hold", { concurrency: 1, on: { ok: "after" } }),
         after: step.agent({ prompt: "after", on: { ok: terminal.done() } }),
@@ -714,9 +712,9 @@ describe("step concurrency", () => {
   it("publishes a finished run's result before the next run publishes its own", async () => {
     const publishing = defineWorkflow({
       id: "publishing",
-      on: { "manual.run": {} },
+      on: [{ event: "manual.run", next: "work" }],
       inputs: { name: { type: "string" } },
-      initial: "work",
+
       steps: {
         work: step.agent({ prompt: "work", concurrency: 1, on: { ok: terminal.done() } }),
       },
@@ -881,9 +879,9 @@ describe("step pace", () => {
   it("does not count a skipped step", async () => {
     const conditional = defineWorkflow({
       id: "conditional",
-      on: { "manual.run": {} },
+      on: [{ event: "manual.run", next: "work" }],
       inputs: { go: { type: "boolean" } },
-      initial: "work",
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1023,4 +1021,39 @@ describe("memory store step admission", () => {
     expect(attempt.status).toBe("cancelled");
     expect((await store.loadRun(runId))?.status).toBe("cancelled");
   });
+
+  it.each(["paused", "cancelled", "done", "failed"] as const)(
+    "refuses an unlimited attempt on a %s run without consuming pace",
+    async (status) => {
+      const clock = createFakeClock();
+      const store = createMemoryWorkflowStore();
+      const nonLiveRunId = await acceptRun(store, clock.now());
+      await store.transitionRun({ runId: nonLiveRunId, status, now: clock.now() });
+
+      const refused = await store.beginStepAttempt({
+        runId: nonLiveRunId,
+        stepId: "work",
+        incrementLoop: true,
+        now: clock.now(),
+      });
+
+      expect(refused.status).toBe("cancelled");
+      expect(refused.error).toBe(status);
+      expect(refused.finishedAt).toEqual(clock.now());
+      const nonLiveRun = await store.loadRun(nonLiveRunId);
+      expect(nonLiveRun?.status).toBe(status);
+      expect(nonLiveRun?.attempts.some((attempt) => attempt.status === "running")).toBe(false);
+
+      const liveRunId = await acceptRun(store, clock.now());
+      const admitted = await store.beginStepAttempt({
+        runId: liveRunId,
+        stepId: "work",
+        incrementLoop: true,
+        limits: { pace: { max: 1, windowMs: HOUR } },
+        now: clock.now(),
+      });
+
+      expect(admitted.status).toBe("running");
+    },
+  );
 });

@@ -2,14 +2,13 @@ import { router, type Href } from "expo-router";
 import { navigateToLastWorkspace } from "@/stores/navigation-active-workspace-store";
 import {
   buildAgentProfileSettingsRoute,
-  buildClientHostSettingsRoute,
   buildNewWorkspaceRoute,
   buildProjectSettingsRoute,
   buildProjectsSettingsRoute,
   buildProviderSettingsRoute,
+  buildSettingsHostRoute,
   buildSettingsHostSectionRoute,
   buildSettingsRoute,
-  buildSettingsSectionRoute,
   type HostSectionSlug,
   type SettingsSectionSlug,
 } from "@/utils/host-routes";
@@ -65,21 +64,14 @@ export function openSettingsFromSidebar(
 export type SettingsView =
   | { kind: "root" }
   | { kind: "section"; section: SettingsSectionSlug }
-  | { kind: "clientHost"; serverId: string }
+  /** A phone's list of one host's pages. */
+  | { kind: "hostRoot"; serverId: string }
   /** Plugins has its own screen outside Settings. */
   | { kind: "host"; serverId: string; section: Exclude<HostSectionSlug, "plugins"> }
   | { kind: "project"; serverId: string; projectId: string }
   | { kind: "provider"; serverId: string; providerId: string }
   /** A null `profileId` is the page for a new profile. */
   | { kind: "agentProfile"; serverId: string; profileId: string | null };
-
-export function openHostOverview(serverId: string): void {
-  router.push(buildSettingsHostSectionRoute(serverId, "daemon"));
-}
-
-export function openClientHostSettings(serverId: string): void {
-  router.push(buildClientHostSettingsRoute(serverId));
-}
 
 export interface SettingsItemOptions {
   /**
@@ -146,9 +138,9 @@ export function openAgentProfileSettings(
   router.replace(route);
 }
 
-/** Leaves a settings page about a removed host for the list of hosts. */
+/** Leaves a settings page about a removed host for the Settings root. */
 export function leaveRemovedHostSettings({ isCompact }: { isCompact: boolean }): void {
-  const target = buildSettingsSectionRoute("hosts");
+  const target = buildSettingsRoute();
   if (isCompact) {
     router.dismissTo(target);
   } else {
@@ -178,8 +170,8 @@ const DEFAULT_RETURN_FROM_SETTINGS_DEPS: ReturnFromSettingsDeps = {
 
 function resolveSettingsParentRoute(view: Exclude<SettingsView, { kind: "root" }>): Href {
   switch (view.kind) {
-    case "clientHost":
-      return buildSettingsSectionRoute("hosts");
+    case "host":
+      return buildSettingsHostRoute(view.serverId);
     case "project":
       return buildProjectsSettingsRoute(view.serverId);
     case "provider":

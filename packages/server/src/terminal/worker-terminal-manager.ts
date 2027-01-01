@@ -1186,6 +1186,7 @@ export async function startWorkerTerminalManager(
             return await connectTerminalWorker({
               socketPath: record.socketPath,
               secret: record.secret,
+              protocolVersion: record.protocolVersion,
               timeoutMs: 500,
             });
           } catch {
@@ -1236,6 +1237,7 @@ export async function startWorkerTerminalManager(
       connection = await connectTerminalWorker({
         socketPath: entry.record.socketPath,
         secret: entry.record.secret,
+        protocolVersion: entry.record.protocolVersion,
       });
     } catch (error) {
       logger.warn(
@@ -1275,6 +1277,7 @@ export async function startWorkerTerminalManager(
     const connection = await connectTerminalWorker({
       socketPath: launched.record.socketPath,
       secret: launched.record.secret,
+      protocolVersion: launched.record.protocolVersion,
     });
     logger.info(
       { pid: launched.record.pid, runtime: launched.record.runtime ?? null },

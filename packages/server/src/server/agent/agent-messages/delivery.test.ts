@@ -1,3 +1,4 @@
+import { gate as createGate } from "../../test-utils/gate.js";
 import {
   AgentModeUnavailableError,
   AgentTurnBusyError,
@@ -625,6 +626,37 @@ test("each interrupt releases at admission and keeps its own mode choice", async
   await delivery.close();
 });
 
+test("a held retry does not hide a rejected mode from the dispatch wait", async () => {
+  const clock = createClock();
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    onError: () => {},
+    dispatch: async (request) => {
+      if (request.sessionMode) throw new AgentModeUnavailableError("Invalid mode");
+      throw new Error("Temporary failure");
+    },
+  });
+  const message = {
+    recipientId: "agent",
+    source: { kind: "agent-message" as const, agentId: "sender" },
+    activeTurnBehavior: "queue" as const,
+  };
+  const bad = await delivery.enqueue({
+    ...message,
+    messageId: "bad",
+    text: "bad",
+    sessionMode: "missing",
+  });
+  await delivery.enqueue({ ...message, messageId: "retry", text: "retry" });
+  const wait = delivery.waitForDispatch("agent", new AbortController().signal);
+  clock.advance(2000);
+  await expect(bad.dispatched).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  clock.advance(2000);
+  await expect(wait).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  await delivery.close();
+});
+
 test("a queued message whose session mode the agent rejects is dropped alone and later messages still deliver", async () => {
   const clock = createClock();
   const store = createMemoryAgentMessageQueueStore();
@@ -656,11 +688,19 @@ test("a queued message whose session mode the agent rejects is dropped alone and
     sessionMode: "code",
   });
   const rejection = expect(bad.dispatched).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  const rejectedWait = expect(
+    delivery.waitForDispatch("agent", new AbortController().signal),
+  ).rejects.toBeInstanceOf(AgentModeUnavailableError);
   const good = await delivery.enqueue({ ...message, messageId: "good", text: "good" });
+  const drained = expect(
+    delivery.waitForDispatch("agent", new AbortController().signal),
+  ).resolves.toBeUndefined();
   clock.advance(2000);
   await rejection;
   clock.advance(2000);
   await good.dispatched;
+  await rejectedWait;
+  await drained;
 
   await delivery.close();
   expect(sent).toEqual([{ ids: ["good"], mode: undefined }]);
@@ -2127,6 +2167,20 @@ test("an interrupt the provider runs as a command beside the turn takes no queue
     ids: ["another-report", "pause"],
     behavior: "interrupt",
   });
+  await recipient.delivery.close();
+});
+
+test("an idle agent receives a queued /compact and the next question in separate turns", async () => {
+  const recipient = createRecipient({ running: false });
+  recipient.send("queue", "/compact");
+  recipient.send("queue", "What changed?");
+
+  await recipient.tick();
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["/compact"]]);
+
+  await recipient.endTurn();
+  await recipient.tick();
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["/compact"], ["What changed?"]]);
   await recipient.delivery.close();
 });
 
@@ -5066,4 +5120,53 @@ test("mixed batch carried by an interrupt reports the applied interrupt behavior
 
   deliveredGate.resolve();
   await delivery.close();
+});
+
+test("a second send during archive rollback survives the clear and dispatches once", async () => {
+  const archive = createGate();
+  const clock = createClock();
+  const delivered: string[] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    onError(error) {
+      throw error;
+    },
+    dispatch: async (batch) => {
+      if (batch.messageIds.includes("wake")) {
+        if (batch.rearchiveOnLoadFailure?.()) {
+          await archive.pass();
+          await delivery.clearRecipient(batch.recipientId, "archived");
+        }
+        throw new Error("history failed");
+      }
+      delivered.push(...batch.messageIds);
+      return { disposition: "steered" };
+    },
+  });
+  onTestFinished(() => delivery.close());
+  const first = delivery.enqueue({
+    recipientId: "chat",
+    messageId: "wake",
+    text: "Wake up",
+    direct: true,
+    activeTurnBehavior: "steer",
+  });
+  await archive.entered;
+  const second = delivery.enqueue({
+    recipientId: "chat",
+    messageId: "next",
+    text: "Keep me",
+    activeTurnBehavior: "queue",
+  });
+  archive.release();
+  await expect(first).rejects.toThrow("history failed");
+  const receipt = await second;
+  expect((await delivery.list("chat")).items).toMatchObject([{ id: "next" }]);
+  clock.advance(2000);
+  await receipt.dispatched;
+  await expect
+    .poll(async () => (await delivery.list("chat")).items, { timeout: 10_000 })
+    .toEqual([]);
+  expect(delivered).toEqual(["next"]);
 });

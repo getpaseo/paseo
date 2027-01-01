@@ -1,12 +1,12 @@
 import type { ChatFindProps, ChatFindExpansionProps } from "./types";
 
+export { ChatFindRow } from "./surface";
+
 export function ChatFind({ children }: ChatFindProps) {
   return children;
 }
 export function ChatFindExpansion({ children }: ChatFindExpansionProps) {
   return children(false);
 }
-/** Native has no chat find, so no message is ever selected by one. */
-export function useChatFindSelectedMessageId(): string | null {
-  return null;
-}
+/** Native has no chat find of its own, so nothing is selected unless a caller provides it. */
+export { ChatFindSelectionProvider, useChatFindSelectedMessageId } from "./selection";

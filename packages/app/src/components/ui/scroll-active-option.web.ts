@@ -13,6 +13,8 @@ function resolveScrollableElement(target: unknown): HTMLElement | null {
   return null;
 }
 
+export function registerActiveOptionNode(_optionId: string, _node: unknown): void {}
+
 export function scrollActiveOptionIntoView(
   scrollRef: { current: unknown },
   optionId: string | undefined,

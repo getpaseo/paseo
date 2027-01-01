@@ -4,6 +4,9 @@ import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
   addDirectHostFromSettings,
   openSettingsHostSection,
+  expectDaemonPagesUnavailable,
+  expectHostConnectionPage,
+  pressSettingsHost,
   selectSettingsHost,
 } from "../support/helpers/settings";
 import { test } from "../support/fixtures";
@@ -52,7 +55,10 @@ import {
   openSetupMobileStep,
   refreshTailscaleAvailability,
   slowConnectionToHost,
+  expandWaysToConnect,
   expectTailscaleUpdateRequired,
+  expectWaysToConnectFolded,
+  foldWaysToConnect,
   expectCompletePairingQr,
   expectConnectedClientRow,
   expandConnectedClientRow,
@@ -97,7 +103,6 @@ import {
   expectNoConnection,
   expectRelayInvitesOffer,
   expectAccessControlSheetSays,
-  expectDevicesNeverLoadedOffline,
   expectDevicesPageOnline,
   expectDevicesPageStayedMountedOffline,
   expectDisconnectedByAccessControl,
@@ -621,8 +626,8 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       gate.restore();
       await expectDevicesPageOnline(page);
 
-      // Add a second host, stop it, return to the loaded host's Devices page, then switch directly
-      // to the stopped host's Devices page to prove retained state never leaks across hosts.
+      // Add a second host and stop it. Switching to it from the loaded host's Devices page opens
+      // its Connection page, with its own Devices page out of reach until it answers again.
       const offlineDaemon = await startIsolatedHostDaemon("pair-device-browser-offline-host", {
         mutableRelay: { enabled: true },
       });
@@ -634,12 +639,14 @@ test("a sheet stays open and says so when the connection to the host is lost", a
         await selectSettingsHost(page, daemon.serverId);
         await openSettingsHostSection(page, daemon.serverId, "devices");
         await expectPersonListed(page, "Alex");
-        await selectSettingsHost(page, offlineServerId);
-        await expectDevicesNeverLoadedOffline(page);
+        await pressSettingsHost(page, offlineServerId);
+        await expectHostConnectionPage(page, offlineServerId);
+        await expectDaemonPagesUnavailable(page);
       } finally {
         await offlineDaemon.close();
       }
       await selectSettingsHost(page, daemon.serverId);
+      await openSettingsHostSection(page, daemon.serverId, "devices");
       await expectPersonListed(page, "Alex");
     });
 
@@ -1174,6 +1181,17 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
     await enableTailscale(page);
     await expectTailscaleAddress(page, daemon.tailscaleAddress);
     await page.screenshot({ path: testInfo.outputPath("devices.png") });
+
+    await test.step("Folded, Ways to connect names the ways that are on", async () => {
+      await foldWaysToConnect(page);
+      await expectWaysToConnectFolded(page, "Tailscale");
+      await expandWaysToConnect(page);
+      await disableTailscale(page, daemon.tailscaleAddress);
+      await foldWaysToConnect(page);
+      await expectWaysToConnectFolded(page, "Off");
+      await expandWaysToConnect(page);
+      await enableTailscale(page);
+    });
 
     await test.step("While its status loads, the row never shows Tailscale off", async () => {
       const address = daemon.tailscaleAddress;

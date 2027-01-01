@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { View, Text, type PressableStateCallbackType } from "react-native";
 import { useIsFocused } from "expo-router/react-navigation";
@@ -9,6 +9,7 @@ import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { useSettingsRowLayout } from "@/components/settings/row-density";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -16,7 +17,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { SearchField } from "@/components/ui/search-field";
 import { Shortcut } from "@/components/ui/shortcut";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { useHeightHeldWhileSearching } from "@/hooks/use-height-held-while-searching";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
 import { usePluginShortcutSections } from "@/plugins/shortcuts";
 import { useInstalledPlugins } from "@/plugins/registry";
@@ -52,6 +56,12 @@ import {
   collisionNoticesFor,
   type ShortcutNotice,
 } from "./shortcut-notices";
+import {
+  holdShortcut,
+  NO_SHORTCUT_SEARCH,
+  searchShortcuts,
+  visibleShortcutSections,
+} from "./shortcut-search";
 
 const EMPTY_CAPTURED_COMBOS: string[] = [];
 
@@ -77,6 +87,23 @@ function ShortcutNoticeText({ rowId, notice }: { rowId: string; notice: Shortcut
     <Text style={styles.collisionText} testID={`shortcut-notice-${rowId}`}>
       {t("settings.shortcuts.collidesWith", { actions: notice.actionLabels.join(", ") })}
     </Text>
+  );
+}
+
+/** What a row says under its label: when its shortcut works, and what is wrong with its keys. */
+function ShortcutRowHint({
+  row,
+  notice,
+}: {
+  row: ShortcutRowModel;
+  notice: ShortcutNotice | null;
+}) {
+  const layout = useSettingsRowLayout();
+  return (
+    <>
+      {row.note ? <Text style={layout.hint}>{row.note}</Text> : null}
+      {notice !== null ? <ShortcutNoticeText rowId={row.id} notice={notice} /> : null}
+    </>
   );
 }
 
@@ -316,9 +343,9 @@ function ShortcutRow({
   onReset: () => void;
 }) {
   const { t } = useTranslation();
-  const noticeHint = useMemo(
-    () => (notice !== null ? <ShortcutNoticeText rowId={row.id} notice={notice} /> : undefined),
-    [notice, row.id],
+  const hint = useMemo(
+    () => (row.note || notice !== null ? <ShortcutRowHint row={row} notice={notice} /> : undefined),
+    [notice, row],
   );
 
   const displayChord = row.chord;
@@ -336,7 +363,7 @@ function ShortcutRow({
 
   return (
     <View style={isCapturing ? styles.rowCapturing : undefined}>
-      <SettingsRow label={row.label} hint={noticeHint} testID={`shortcut-row-${row.id}`}>
+      <SettingsRow label={row.label} hint={hint} testID={`shortcut-row-${row.id}`}>
         <View style={styles.rowActions}>
           <View style={styles.rowKeys}>
             <ShortcutRowKeys
@@ -382,14 +409,30 @@ function ShortcutRow({
   );
 }
 
+/** Resets every shortcut, from the page's title row so a search never hides or narrows it. */
+export function ResetAllShortcutsAction() {
+  const { t } = useTranslation();
+  const hardwareKeyboardPresent = useHardwareKeyboardPresent();
+  const { hasOverrides, resetAll } = useKeyboardShortcutOverrides();
+  const handleResetAll = useCallback(() => void resetAll(), [resetAll]);
+
+  if (!hardwareKeyboardPresent || !hasOverrides) return null;
+  return (
+    <Button variant="ghost" onPress={handleResetAll}>
+      {t("settings.shortcuts.actions.resetAll")}
+    </Button>
+  );
+}
+
 export function KeyboardShortcutsSection() {
   const { t } = useTranslation();
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
   const [capturingBindingId, setCapturingBindingId] = useState<string | null>(null);
   const [capturedCombos, setCapturedCombos] = useState<string[]>([]);
   const [heldModifiers, setHeldModifiers] = useState<string | null>(null);
-  const { overrides, hasOverrides, setOverride, clearOverride, removeOverride, resetAll } =
-    useKeyboardShortcutOverrides();
+  const [search, setSearch] = useState(NO_SHORTCUT_SEARCH);
+  const searchRef = useRef<EditingTextInputHandle | null>(null);
+  const { overrides, setOverride, clearOverride, removeOverride } = useKeyboardShortcutOverrides();
   const setCapturingShortcut = useKeyboardShortcutsStore((s) => s.setCapturingShortcut);
   const capturing = useKeyboardShortcutsStore((s) => s.capturingShortcut);
 
@@ -408,6 +451,15 @@ export function KeyboardShortcutsSection() {
       }),
     [bindings, pluginSections, t],
   );
+  const visibleSections = useMemo(
+    () => visibleShortcutSections({ sections, search, shortcutOs: getShortcutOs() }),
+    [search, sections],
+  );
+  const handleSearch = useCallback(
+    (query: string) => setSearch(searchShortcuts({ sections, query, shortcutOs: getShortcutOs() })),
+    [sections],
+  );
+  const heldResults = useHeightHeldWhileSearching(search.query.trim() !== "");
   const menuNames = useMemo(
     () => menuNamesByRow(sections.flatMap(rowsOfSection), getShortcutOs()),
     [sections],
@@ -440,6 +492,8 @@ export function KeyboardShortcutsSection() {
 
   const startCapture = useCallback(
     (bindingId: string) => {
+      // A focused text control on a phone or tablet types a key before the recording sees it.
+      searchRef.current?.blur();
       setCapturedCombos([]);
       setHeldModifiers(null);
       setCapturingBindingId(bindingId);
@@ -456,6 +510,7 @@ export function KeyboardShortcutsSection() {
     ) {
       return;
     }
+    setSearch((current) => holdShortcut(current, capturingBinding.id));
     void setOverride(capturingBinding.id, capturedCombos.join(" "));
     cancelCapture();
   }, [capturingBinding, capturedCombos, captureCheck, setOverride, cancelCapture]);
@@ -507,33 +562,42 @@ export function KeyboardShortcutsSection() {
     };
   }, [capturing]);
 
-  const handleResetAll = useCallback(() => void resetAll(), [resetAll]);
   const handleClearOverride = useCallback(
-    (bindingId: string) => void clearOverride(bindingId),
+    (bindingId: string) => {
+      setSearch((current) => holdShortcut(current, bindingId));
+      void clearOverride(bindingId);
+    },
     [clearOverride],
   );
   const handleRemoveOverride = useCallback(
-    (bindingId: string) => void removeOverride(bindingId),
+    (bindingId: string) => {
+      setSearch((current) => holdShortcut(current, bindingId));
+      void removeOverride(bindingId);
+    },
     [removeOverride],
   );
 
   if (!hardwareKeyboardPresent) return null;
 
-  const resetAllButton = hasOverrides ? (
-    <Button variant="ghost" onPress={handleResetAll}>
-      {t("settings.shortcuts.actions.resetAll")}
-    </Button>
-  ) : undefined;
-
   return (
     <>
-      {sections.map(function (section, sectionIndex) {
-        return (
-          <SettingsSection
-            key={section.id}
-            title={section.title}
-            trailing={sectionIndex === 0 ? resetAllButton : undefined}
-          >
+      <SettingsSection>
+        <View style={styles.searchRow}>
+          <SearchField
+            ref={searchRef}
+            value={search.query}
+            onChangeText={handleSearch}
+            onFocus={cancelCapture}
+            placeholder={t("settings.shortcuts.searchPlaceholder")}
+            clearAccessibilityLabel={t("settings.shortcuts.clearSearch")}
+            clearOnEscape
+            testID="shortcuts-search"
+          />
+        </View>
+      </SettingsSection>
+      <View style={heldResults.style} onLayout={heldResults.onLayout}>
+        {visibleSections.map((section) => (
+          <SettingsSection key={section.id} title={section.title}>
             <SettingsCard>
               {section.rows.map(function (row) {
                 const bindingId = row.binding.id;
@@ -572,13 +636,29 @@ export function KeyboardShortcutsSection() {
               })}
             </SettingsCard>
           </SettingsSection>
-        );
-      })}
+        ))}
+        {visibleSections.length === 0 ? (
+          <SettingsCard>
+            <Text style={styles.noMatches}>
+              {t("settings.shortcuts.noSearchMatches", { query: search.query.trim() })}
+            </Text>
+          </SettingsCard>
+        ) : null}
+      </View>
     </>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  searchRow: {
+    flexDirection: "row",
+  },
+  noMatches: {
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[6],
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
   rowCapturing: {
     backgroundColor: theme.colors.surface2,
   },

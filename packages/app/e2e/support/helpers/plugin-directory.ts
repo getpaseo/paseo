@@ -18,7 +18,7 @@ import {
   selectInstalledTab,
   selectPluginPageAction,
 } from "./plugin-gallery";
-import { openSettingsSection, selectSettingsHost } from "./settings";
+import { openSettingsSection } from "./settings";
 import { startHostDaemon } from "./versioned-host-daemon";
 
 /**
@@ -567,7 +567,6 @@ export async function verifyLocalizedMediaInDirectory(
   await page.getByRole("menuitem", { name: "简体中文 - Simplified Chinese", exact: true }).click();
   await expect(page.getByText("语言", { exact: true }).first()).toBeVisible();
 
-  await selectSettingsHost(page, host.serverId);
   await openHostPlugins(page);
   await page.getByTestId("plugin-tab-browse").filter({ visible: true }).click();
 

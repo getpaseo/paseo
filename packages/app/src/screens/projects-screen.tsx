@@ -3,7 +3,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ProjectIconView } from "@/components/project-icon-view";
-import { SettingsCard, SettingsItemRow } from "@/components/settings";
+import { SettingsCard, SettingsItemRow, SettingsSection } from "@/components/settings";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useProjects, type ProjectHostError } from "@/hooks/use-projects";
 import { useProjectIcons } from "@/projects/icons";
@@ -92,16 +92,18 @@ export default function ProjectsScreen({
 function HostErrorsBanner({ errors }: { errors: ProjectHostError[] }) {
   const { t } = useTranslation();
   return (
-    <View style={styles.errorsBanner} testID="projects-host-errors">
-      {errors.map((error) => (
-        <Text key={error.serverId} style={styles.errorsBannerText}>
-          {t("settings.projectList.hostLoadFailed", {
-            hostName: error.serverName,
-            message: error.message,
-          })}
-        </Text>
-      ))}
-    </View>
+    <SettingsSection>
+      <View style={styles.errorsBanner} testID="projects-host-errors">
+        {errors.map((error) => (
+          <Text key={error.serverId} style={styles.errorsBannerText}>
+            {t("settings.projectList.hostLoadFailed", {
+              hostName: error.serverName,
+              message: error.message,
+            })}
+          </Text>
+        ))}
+      </View>
+    </SettingsSection>
   );
 }
 
@@ -183,7 +185,6 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.lg,
     padding: theme.spacing[3],
-    marginBottom: theme.spacing[3],
     gap: theme.spacing[1],
   },
   errorsBannerText: {

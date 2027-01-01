@@ -473,3 +473,74 @@ fn matches_are_outlined_in_the_colors_of_each_theme(cx: &mut TestAppContext) {
     assert_eq!(outlines(&surface, LIGHT.0, cx), []);
     assert_eq!(outlines(&surface, LIGHT.1, cx), []);
 }
+
+fn last_cursor_style() -> Option<gpui::CursorStyle> {
+    LAST_CURSOR_STYLE.with(Cell::get)
+}
+
+fn repaint_cursor(
+    surface: &Entity<TerminalSurface>,
+    cx: &mut VisualTestContext,
+) -> Option<gpui::CursorStyle> {
+    LAST_CURSOR_STYLE.with(|slot| slot.set(None));
+    surface.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    last_cursor_style()
+}
+
+#[gpui::test]
+fn pointer_cursor_is_ibeam_over_grid_and_pointing_hand_over_link(cx: &mut TestAppContext) {
+    let (registry, surface, _repaints, cx) = mounted(cx);
+    let hovered_line = Rc::new(Cell::new(None));
+    let hovered_slot = hovered_line.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&surface, move |_, event, _| {
+            if let SurfaceEvent::LinkLine(line) = event {
+                hovered_slot.set(Some(line.id));
+            }
+        })
+        .detach();
+    });
+    let session = registry.get("a").unwrap();
+    session.write(b"visit https://paseo.sh today");
+    settle(cx);
+
+    let (origin, cell_width, line_height) = surface.read_with(cx, |surface, _| {
+        let bounds = surface.bounds.get();
+        let metrics = surface.cell();
+        (bounds.origin, metrics.width, metrics.height)
+    });
+    let point_at_cell = |col: f32, row: f32| {
+        gpui::point(
+            origin.x + cell_width * (col + 0.5),
+            origin.y + line_height * (row + 0.5),
+        )
+    };
+
+    surface.update(cx, |surface, cx| {
+        surface.point_at(Some(point_at_cell(0.0, 0.0)), cx);
+    });
+    assert_eq!(repaint_cursor(&surface, cx), Some(gpui::CursorStyle::IBeam));
+
+    surface.update(cx, |surface, cx| {
+        surface.point_at(Some(point_at_cell(6.0, 0.0)), cx);
+    });
+    let line_id = hovered_line.get().expect("line reported on hover");
+    surface.update(cx, |surface, cx| {
+        surface.set_links(line_id, &[6, 22], cx);
+    });
+    assert_eq!(
+        repaint_cursor(&surface, cx),
+        Some(gpui::CursorStyle::PointingHand)
+    );
+
+    surface.update(cx, |surface, cx| {
+        surface.point_at(Some(point_at_cell(0.0, 0.0)), cx);
+    });
+    assert_eq!(repaint_cursor(&surface, cx), Some(gpui::CursorStyle::IBeam));
+
+    surface.update(cx, |surface, cx| {
+        surface.point_at(None, cx);
+    });
+    assert_eq!(repaint_cursor(&surface, cx), Some(gpui::CursorStyle::IBeam));
+}

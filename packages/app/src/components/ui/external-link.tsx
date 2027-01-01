@@ -41,6 +41,7 @@ export function ExternalLink({
       accessibilityRole="link"
       accessibilityLabel={accessibilityLabel ?? label}
       testID={testID}
+      style={styles.pressable}
     >
       {({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => (
         <ExternalLinkLabel hovered={hovered}>{children ?? label}</ExternalLinkLabel>
@@ -76,7 +77,9 @@ export function ExternalLinkLabel({
   return (
     <View style={styles.trigger}>
       {children ? <Text style={[styles.label, hovered && styles.hovered]}>{children}</Text> : null}
-      <ThemedArrowUpRight size={12} uniProps={hovered ? hoveredIconColor : iconColor} />
+      <View style={styles.arrow}>
+        <ThemedArrowUpRight size={12} uniProps={hovered ? hoveredIconColor : iconColor} />
+      </View>
     </View>
   );
 }
@@ -86,6 +89,9 @@ const hoveredIconColor = (theme: Theme) => ({ color: theme.colors.foreground });
 const ThemedArrowUpRight = withUnistyles(ArrowUpRight);
 
 const styles = StyleSheet.create((theme) => ({
+  pressable: {
+    cursor: "pointer",
+  },
   trigger: {
     flexDirection: "row",
     alignItems: "center",
@@ -94,6 +100,10 @@ const styles = StyleSheet.create((theme) => ({
   label: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  // Optical: the arrow's ink ends about 3px inside its box; this puts the ink on the trailing rail.
+  arrow: {
+    marginRight: -3,
   },
   hovered: {
     color: theme.colors.foreground,

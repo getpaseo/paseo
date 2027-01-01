@@ -14,10 +14,12 @@ import { useTranslation } from "react-i18next";
 import { decodeString } from "micromark-util-decode-string";
 import {
   EnrichedMarkdownText,
+  type ImageContextMenuEvent,
   type LinkPressEvent,
   type MarkdownStyle,
 } from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
+import { useFindSurface } from "@/agent-stream/chat-find/surface";
 import {
   useAssistantFileLinkActions,
   useAssistantFileLinkEnvironment,
@@ -34,6 +36,7 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import type { MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { useOptionalToast } from "@/contexts/toast-context";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
+import { supportsImageContextMenu, useImageContextMenu } from "@/components/image-context-menu";
 import type { Theme } from "@/styles/theme";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
@@ -45,6 +48,7 @@ import {
   type LinkMenuSubject,
   type LinkMenuWorkspace,
 } from "./link-menu";
+import { LinkHover, useLinkHover, type LinkHoverSubject } from "./link-hover";
 import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
 import {
@@ -323,10 +327,14 @@ function linkModeOf({ kind }: ReadMarkdownLink): LinkMode {
   return kind === "matcher" || kind === "command" ? "press" : "navigate";
 }
 
-/** The text view, with the link menu's native gestures. */
+/** The text view, with the link menu's native gestures and GPUI hover tooltips. */
 function MarkdownText(props: ComponentProps<typeof ThemedMarkdown> & { markdown: string }) {
   const linkMenuGestures = useLinkMenuLongPress(props.markdown);
-  return <ThemedMarkdown {...props} {...linkMenuGestures} />;
+  const linkHoverHandlers = useLinkHover();
+  const findSurface = useFindSurface();
+  return (
+    <ThemedMarkdown {...props} {...linkMenuGestures} {...linkHoverHandlers} {...findSurface} />
+  );
 }
 
 function resolveHostMarkdownWorkspaceRoot(
@@ -505,7 +513,22 @@ function MarkdownPartBody({
     if (!inspection || !linkWorkspace) return null;
     return { kind: "path", source: link.source, inspection, workspace: linkWorkspace };
   });
+  const describeHover = useStableEvent((hovered: LinkPressEvent): LinkHoverSubject | null => {
+    const link = readLink(hovered);
+    if (link.kind === "web") {
+      const isForgeShorthand =
+        hovered.sourceType === "text" && Boolean(activeForgeShorthand?.resolve(hovered.url));
+      return isForgeShorthand ? { kind: "forge", url: link.url } : { kind: "web", url: link.url };
+    }
+    if (link.kind === "source") return { kind: "source", source: link.source };
+    return null;
+  });
   const isCompactLayout = useIsCompactFormFactor();
+  const imageMenu = useImageContextMenu("markdown-image-menu");
+  const handleImageContextMenu = useStableEvent(({ url, pageX, pageY }: ImageContextMenuEvent) => {
+    if (url === PENDING_MARKDOWN_IMAGE) return;
+    imageMenu.open({ uri: url, pageX, pageY, suggestedFileName: imageSources[url] });
+  });
   const textStyle = useMatcherStyle(
     pickMarkdownStyle({ compact, muted, isCompactLayout }),
     activeMatchers,
@@ -516,31 +539,37 @@ function MarkdownPartBody({
     <LinkModeContext.Provider value={linkMode}>
       <CodeFenceDocument markdown={markdown} streaming={streaming} messagePhase={messagePhase}>
         <LinkMenu describeLink={describeLink}>
-          <MarkdownBlockStack imageSources={imageSources}>
-            {segments.map((segment) =>
-              segment.kind === "fence" ? (
-                <Fragment key={segment.key}>{segment.element}</Fragment>
-              ) : (
-                <MarkdownText
-                  key={segment.key}
-                  markdown={segment.source}
-                  uniProps={textStyle}
-                  flavor="github"
-                  selectable={selectable}
-                  md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
-                  linkRecognition={linkRecognition}
-                  enableTaskListItemToggle={false}
-                  enableLinkPreview={false}
-                  enableBlockContextMenu={false}
-                  // JS reveal owns pacing; native fade animation is a separate experiment.
-                  streamingAnimation={false}
-                  onLinkPress={pressLink}
-                  onImagePress={onImagePress}
-                  renderers={isWeb ? WEB_RENDERERS : undefined}
-                />
-              ),
-            )}
-          </MarkdownBlockStack>
+          <LinkHover markdown={markdown} describeHover={describeHover}>
+            <MarkdownBlockStack imageSources={imageSources}>
+              {segments.map((segment) =>
+                segment.kind === "fence" ? (
+                  <Fragment key={segment.key}>{segment.element}</Fragment>
+                ) : (
+                  <MarkdownText
+                    key={segment.key}
+                    markdown={segment.source}
+                    uniProps={textStyle}
+                    flavor="github"
+                    selectable={selectable}
+                    md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
+                    linkRecognition={linkRecognition}
+                    enableTaskListItemToggle={false}
+                    enableLinkPreview={false}
+                    enableBlockContextMenu={false}
+                    // JS reveal owns pacing; native fade animation is a separate experiment.
+                    streamingAnimation={false}
+                    onLinkPress={pressLink}
+                    onImagePress={onImagePress}
+                    onImageContextMenu={
+                      supportsImageContextMenu ? handleImageContextMenu : undefined
+                    }
+                    renderers={isWeb ? WEB_RENDERERS : undefined}
+                  />
+                ),
+              )}
+            </MarkdownBlockStack>
+          </LinkHover>
+          {imageMenu.menu}
         </LinkMenu>
       </CodeFenceDocument>
     </LinkModeContext.Provider>
@@ -570,7 +599,13 @@ function MarkdownPartWithImages({
   );
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
   const pressImage = useStableEvent(({ url }: { url: string }) => {
-    if (url !== PENDING_MARKDOWN_IMAGE) setImage({ type: "uri", uri: url });
+    if (url !== PENDING_MARKDOWN_IMAGE) {
+      setImage({
+        type: "uri",
+        uri: url,
+        suggestedFileName: source.imageSources[url],
+      });
+    }
   });
   const closeImage = useStableEvent(() => setImage(null));
   return (

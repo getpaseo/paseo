@@ -145,11 +145,9 @@ test("unassigning a shortcut leaves it inert until it is reset", async ({ page }
   await expect(dialog).not.toBeVisible({ timeout: 5_000 });
 
   // The unassignment has to survive a restart, or "cleared" is only a UI state.
-  // A reload lands back on the app shell, so Settings has to be reopened before
-  // the section is reachable.
+  // Reloading stays on the Settings Shortcuts section once startup settles.
   await page.reload();
-  await openSettings(page);
-  await openSettingsSection(page, "shortcuts");
+  await expect(page).toHaveURL(/\/settings\/shortcuts$/);
   await expect(notSet).toBeVisible({ timeout: 30_000 });
   await page.keyboard.press("Shift+?");
   await expect(dialog).not.toBeVisible({ timeout: 5_000 });
