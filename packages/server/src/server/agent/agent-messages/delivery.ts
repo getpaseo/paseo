@@ -2261,22 +2261,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     },
     async waitForDispatch(recipientId, signal) {
       signal.throwIfAborted();
-      const waiting = Array.from(inboxes.get(recipientId)?.messages ?? [], (message) =>
-        message.receipt.dispatched.catch((error) => {
-          if (message.state === "withdrawn") return undefined;
-          if (error instanceof AgentModeUnavailableError) return error;
-          throw error;
-        }),
-      );
-      // A rejected mode belongs to its sender. Only fail the agent-wide wait if
-      // no other message dispatched successfully.
-      const dispatched = Promise.all(waiting).then((results) => {
-        const rejected = results.find((result) => result instanceof AgentModeUnavailableError);
-        const delivered = results.some((result) => typeof result === "string");
-        if (rejected && !delivered) {
-          throw rejected;
+      let rejectedMode: AgentModeUnavailableError | undefined;
+      let delivered = false;
+      const waiting = Array.from(inboxes.get(recipientId)?.messages ?? [], async (message) => {
+        try {
+          await message.receipt.dispatched;
+          delivered = true;
+        } catch (error) {
+          if (message.state === "withdrawn") return;
+          if (!(error instanceof AgentModeUnavailableError)) throw error;
+          rejectedMode = error;
         }
-        return undefined;
       });
       let unsubscribeCheckpoint: (() => void) | undefined;
       let onChange: ((agentId: string) => void) | undefined;
@@ -2298,10 +2293,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       });
       try {
         await Promise.race([
-          Promise.all([releasing.get(recipientId), dispatched]),
+          Promise.all([releasing.get(recipientId), ...waiting]),
           cancellation,
           checkpoint,
         ]);
+        // A hold or permission checkpoint can end the wait before a retry dispatches.
+        if (rejectedMode && !delivered) throw rejectedMode;
       } finally {
         signal.removeEventListener("abort", aborted);
         unsubscribeCheckpoint?.();

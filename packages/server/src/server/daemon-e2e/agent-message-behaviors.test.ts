@@ -267,6 +267,11 @@ async function createModeBoundaryRecipient(input: {
   const gateFor = (prompt: string) => [...gates].find(([needle]) => prompt.includes(needle))?.[1];
   const daemon = await createTestPaseoDaemon({
     agentClients: createTestAgentClients({
+      availableModes: [
+        { id: "default", label: "Default" },
+        { id: "plan", label: "Plan" },
+        { id: "bypassPermissions", label: "Bypass" },
+      ],
       onStartTurn: (prompt, config) => {
         executedTurns.push({ prompt: String(prompt), modeId: config.modeId });
       },
@@ -317,6 +322,29 @@ async function createModeBoundaryRecipient(input: {
     throw error;
   }
 }
+
+test("a queued send rejects an unlisted mode before another sender can mask it", async () => {
+  const { agent, client, close } = await createModeBoundaryRecipient({
+    initialModeId: "default",
+    title: "Mode validation",
+    initialPrompt: "Initial work",
+    heldPrompts: [],
+  });
+  try {
+    await client.sendAgentMessage(agent.id, "Valid follow-up", { activeTurnBehavior: "queue" });
+    await expect(
+      client.sendAgentMessage(agent.id, "Invalid follow-up", {
+        activeTurnBehavior: "queue",
+        sessionMode: "missing",
+      }),
+    ).rejects.toThrow(/Invalid mode/);
+    expect((await client.listAgentQueue(agent.id)).items).toMatchObject([
+      { text: "Valid follow-up" },
+    ]);
+  } finally {
+    await close();
+  }
+});
 
 test("a direct broader-mode send while a plan-mode message is queued runs as two separate turns in their respective modes", async () => {
   const { agent, client, releaseTurn, waitForTurn, close } = await createModeBoundaryRecipient({
