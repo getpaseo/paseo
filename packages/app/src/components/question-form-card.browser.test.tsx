@@ -43,6 +43,7 @@ afterEach(() => {
 function buildPermission(
   question: Record<string, unknown>,
   following: Record<string, unknown>[] = [],
+  includeStructuredAnswers = false,
 ): PendingPermission {
   return {
     key: "perm-1",
@@ -52,12 +53,19 @@ function buildPermission(
       provider: "claude",
       name: "AskUserQuestion",
       kind: "question",
-      input: { questions: [question, ...following] },
+      input: {
+        questions: [question, ...following],
+        ...(includeStructuredAnswers ? { includeStructuredAnswers: true } : {}),
+      },
     },
   };
 }
 
-function mountCard(question: Record<string, unknown>, following: Record<string, unknown>[] = []) {
+function mountCard(
+  question: Record<string, unknown>,
+  following: Record<string, unknown>[] = [],
+  includeStructuredAnswers = false,
+) {
   const onRespond = vi.fn<(response: AgentPermissionResponse) => void>();
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -65,7 +73,7 @@ function mountCard(question: Record<string, unknown>, following: Record<string, 
   act(() =>
     root.render(
       <QuestionFormCard
-        permission={buildPermission(question, following)}
+        permission={buildPermission(question, following, includeStructuredAnswers)}
         onRespond={onRespond}
         isResponding={false}
         responseError={null}
@@ -195,6 +203,58 @@ describe("QuestionFormCard other answers", () => {
 });
 
 describe("QuestionFormCard explicit navigation", () => {
+  it("keeps the legacy response shape unless structured answers are requested", () => {
+    const card = mountCard(singleSelectQuestion);
+    card.check("Codex");
+    card.submit();
+    expect(card.onRespond.mock.calls[0][0]).toEqual({
+      behavior: "allow",
+      updatedInput: {
+        questions: [singleSelectQuestion],
+        answers: { Provider: "Codex", "Which provider?": "Codex" },
+      },
+    });
+  });
+  it("retains answers across tabs and sends one lossless final submission", async () => {
+    const card = mountCard(singleSelectQuestion, [multiSelectQuestion], true);
+    card.check("Codex");
+    act(() => card.view.getByRole("button", { name: "Next" }).click());
+    card.check("Cherry");
+    card.check("Apple");
+    await userEvent.fill(
+      card.view.getByRole("textbox", { name: multiSelectQuestion.question }),
+      "custom, text",
+    );
+    act(() => card.view.getByRole("tab", { name: "Question 1 of 2" }).click());
+    expect(card.view.getByRole("radio", { name: "Codex" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    card.check("Claude Code");
+    expect(card.onRespond).not.toHaveBeenCalled();
+    act(() => card.view.getByRole("tab", { name: "Question 2 of 2" }).click());
+    expect(card.view.getByRole("checkbox", { name: "Apple" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(card.view.getByRole("checkbox", { name: "Cherry" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(
+      card.view.getByRole<HTMLInputElement>("textbox", { name: multiSelectQuestion.question })
+        .value,
+    ).toBe("custom, text");
+    expect(card.onRespond).not.toHaveBeenCalled();
+    card.submit();
+    expect(card.onRespond).toHaveBeenCalledTimes(1);
+    expect(card.onRespond.mock.calls[0][0]).toMatchObject({
+      behavior: "allow",
+      updatedInput: {
+        questionResponses: [
+          { selectedOptions: [0], otherText: "" },
+          { selectedOptions: [0, 2], otherText: "custom, text" },
+        ],
+      },
+    });
+  });
   it("selects radio and checkbox answers with Enter without submitting", async () => {
     const card = mountCard(singleSelectQuestion, [multiSelectQuestion]);
     act(() => card.view.getByRole<HTMLElement>("radio", { name: "Codex" }).focus());

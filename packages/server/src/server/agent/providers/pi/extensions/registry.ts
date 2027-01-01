@@ -1,5 +1,6 @@
 import { piCodemode } from "./codemode/index.js";
 import { piAskUser } from "./pi-ask-user/index.js";
+import { piQuestionnaire } from "./pi-questionnaire/index.js";
 import { piSubagents } from "./pi-subagents/index.js";
 import { edxethPiSubagents } from "./edxeth-pi-subagents/index.js";
 import { piMcpAdapter } from "./pi-mcp-adapter/index.js";
@@ -11,6 +12,7 @@ import { gotgenesPiSubagents } from "./gotgenes-pi-subagents/index.js";
 import { rpivAskUserQuestion } from "./rpiv-ask-user-question/index.js";
 
 export const piExtensions = [
+  piQuestionnaire, // Versioned native questionnaire transport
   piAskUser, // Dialog correlation
   edxethPiSubagents, // Structured results before the generic subagent tool matcher
   piSubagents, // Delegation calls

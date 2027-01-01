@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   areQuestionsAnswered,
   buildQuestionFormAnswers,
+  buildQuestionFormResponses,
   parseQuestionFormQuestions,
   questionShowsTextInput,
   resolveDismissLabel,
@@ -9,6 +10,38 @@ import {
 } from "./question-form-card-core";
 
 describe("question form card core", () => {
+  test("returns lossless selections separately from legacy display strings", () => {
+    const questions = parseQuestionFormQuestions({
+      questions: [
+        {
+          question: "Same prompt",
+          header: "Same",
+          options: [{ label: "A, B" }, { label: "A, B" }],
+          multiSelect: true,
+          allowOther: true,
+        },
+        {
+          question: "Same prompt",
+          header: "Same",
+          options: [{ label: "Preset" }],
+          allowOther: true,
+        },
+        { question: "No Other", header: "Fixed", options: [{ label: "Fixed" }] },
+      ],
+    });
+    if (!questions) throw new Error("questions did not parse");
+    expect(
+      buildQuestionFormResponses(
+        questions,
+        { 0: new Set([1, 0]), 1: new Set([0]), 2: new Set([0]) },
+        { 0: " custom, text ", 1: "replacement", 2: "stale" },
+      ),
+    ).toEqual([
+      { selectedOptions: [0, 1], otherText: "custom, text" },
+      { selectedOptions: [], otherText: "replacement" },
+      { selectedOptions: [0], otherText: "" },
+    ]);
+  });
   test("treats optional input prompts as skippable empty answers", () => {
     const questions = parseQuestionFormQuestions({
       questions: [

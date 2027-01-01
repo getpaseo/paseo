@@ -31,6 +31,7 @@ import { MarkdownRenderer } from "@/components/markdown/renderer";
 import {
   areQuestionsAnswered,
   buildQuestionFormAnswers,
+  buildQuestionFormResponses,
   isQuestionAnswered,
   parseQuestionFormQuestions,
   questionShowsTextInput,
@@ -449,6 +450,9 @@ export function QuestionFormCard({
       updatedInput: {
         ...permission.request.input,
         answers: buildQuestionFormAnswers(questions, selections, otherTexts),
+        ...(permission.request.input?.includeStructuredAnswers === true
+          ? { questionResponses: buildQuestionFormResponses(questions, selections, otherTexts) }
+          : {}),
       },
     });
   }, [
@@ -470,6 +474,9 @@ export function QuestionFormCard({
         updatedInput: {
           ...permission.request.input,
           answers: buildQuestionFormAnswers(questions, selections, otherTexts),
+          ...(permission.request.input?.includeStructuredAnswers === true
+            ? { questionResponses: buildQuestionFormResponses(questions, selections, otherTexts) }
+            : {}),
         },
       });
       return;

@@ -103,6 +103,25 @@ export function areQuestionsAnswered(
   );
 }
 
+// Keep indices and custom text separate: display strings cannot distinguish duplicate
+// labels, commas in labels, or a custom answer that equals an offered option.
+export function buildQuestionFormResponses(
+  questions: QuestionFormQuestion[],
+  selections: QuestionSelections,
+  otherTexts: QuestionOtherTexts,
+): Array<{ selectedOptions: number[]; otherText: string }> {
+  return questions.map((question, index) => {
+    const otherText = questionShowsTextInput(question) ? (otherTexts[index]?.trim() ?? "") : "";
+    return {
+      selectedOptions:
+        otherText && !question.multiSelect
+          ? []
+          : [...(selections[index] ?? [])].sort((a, b) => a - b),
+      otherText,
+    };
+  });
+}
+
 export function buildQuestionFormAnswers(
   questions: QuestionFormQuestion[],
   selections: QuestionSelections,
