@@ -3855,6 +3855,7 @@ function toProviderConfigState(
   const listed = listedSessionModels(options, sessionModels);
   const thinking = options.find((option) => option.category === "thought_level");
   const modeConfig = modeOption(options);
+  const modelMetadata = listed ? undefined : sessionModelMetadata(sessionModels);
   return {
     model: listed ? listed.currentModelId : selectedValue(model),
     mode: selectedValue(modeConfig) ?? modes?.currentModeId,
@@ -3862,7 +3863,8 @@ function toProviderConfigState(
     models: (listed ? sessionModelChoices(listed) : selectOptions(model)).map((option) => {
       const mapped: ProviderModel = { id: option.value, label: option.label };
       if (option.description !== undefined) mapped.description = option.description;
-      if (option.metadata !== undefined) mapped.metadata = option.metadata;
+      const metadata = option.metadata ?? modelMetadata?.get(option.value);
+      if (metadata !== undefined) mapped.metadata = metadata;
       return mapped;
     }),
     modes: modeConfig
@@ -3973,6 +3975,18 @@ function sessionModelChoices(models: AcpSessionModels): ReturnType<typeof select
     description: model.description ?? undefined,
     metadata: optionalJsonRecord(model._meta),
   }));
+}
+
+function sessionModelMetadata(
+  models: AcpSessionModels | null,
+): ReadonlyMap<string, Record<string, ReturnType<typeof jsonValue>>> | undefined {
+  if (!models) return undefined;
+  const byId = new Map<string, Record<string, ReturnType<typeof jsonValue>>>();
+  for (const model of models.availableModels) {
+    const metadata = optionalJsonRecord(model._meta);
+    if (metadata !== undefined) byId.set(model.modelId, metadata);
+  }
+  return byId.size > 0 ? byId : undefined;
 }
 
 function selectedValue(option: SessionConfigOption | undefined): string | undefined {

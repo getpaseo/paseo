@@ -2,6 +2,8 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type {
+  ProviderConnection,
+  ProviderContent,
   ProviderEvent,
   ProviderInstallationLaunch,
   ProviderPermissionResponse,
@@ -10,8 +12,9 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { createGrokInstallation } from "./installation.js";
-import { createGrokProvider } from "./provider.js";
+import { attachGrokSessionCleanup, createGrokProvider } from "./provider.js";
 import { checkGrokStatus } from "./status.js";
+import { createGrokTurnUsage } from "./turn-usage.js";
 
 const directories: string[] = [];
 const connections: Array<{ close(): Promise<void> }> = [];
@@ -25,6 +28,14 @@ afterEach(async () => {
       .map((directory) => rm(directory, { recursive: true, force: true, maxRetries: 10 })),
   );
 });
+
+interface FakeGrokSession {
+  configOptions?: unknown[];
+  models?: unknown;
+  /** Notifications sent right before the prompt result. */
+  notifications?: Array<{ method: string; params: unknown }>;
+  promptResult?: { stopReason: string; _meta?: unknown };
+}
 
 interface FakeGrok {
   version?: string;
@@ -41,6 +52,16 @@ interface FakeGrok {
   /** The `_x.ai/models/update` params sent when a session opens. */
   modelsUpdate?: unknown;
   promptError?: { code: number; message: string; data?: unknown };
+  /** Notifications sent before a prompt ends (in addition to `toolUpdates`). */
+  notifications?: Array<{ method: string; params: unknown }>;
+  /** Custom `session/prompt` result for the default session. */
+  promptResult?: { stopReason: string; _meta?: unknown };
+  /** Sequential `session/prompt` results for multi-turn tests (falls back to `promptResult`). */
+  promptResults?: Array<{ stopReason: string; _meta?: unknown }>;
+  /** Reply to `_x.ai/interject`; omitted means unknown method. */
+  interject?: { result: unknown } | { error: { code: number; message: string } };
+  /** Per-session setup and replies keyed by `sessionId` for `session/load`. */
+  sessions?: Record<string, FakeGrokSession>;
   /** `session/update` payloads sent before a prompt ends. */
   toolUpdates?: unknown[];
   /**
@@ -75,26 +96,37 @@ function fakeGrokSource(grok: FakeGrok): string {
       log({ args, disabled: process.env.GROK_DISABLE_AUTOUPDATER ?? null });
       let authenticated = !grok.requireAuth;
       let promptId;
+      let activeSessionId = "grok-session";
       const asks = grok.asks ?? [];
       let sent = 0;
       let asked;
       let cancelled = false;
+      const sessionFor = (id) => (grok.sessions && grok.sessions[id]) || undefined;
+      let promptCount = 0;
+      const promptResult = () => {
+        if (grok.promptResults && promptCount < grok.promptResults.length) {
+          return grok.promptResults[promptCount++];
+        }
+        const custom = sessionFor(activeSessionId)?.promptResult ?? grok.promptResult;
+        return custom ?? { stopReason: "end_turn" };
+      };
       const ask = () => {
         asked = asks[sent];
-        if (!asked) return send({ id: promptId, result: { stopReason: "end_turn" } });
+        if (!asked) return send({ id: promptId, result: promptResult() });
         send({ id: "ask-" + sent++, method: asked.method, params: asked.params });
       };
       const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
       const update = (sessionId, body) => send({ method: "session/update", params: { sessionId, update: body } });
+      const defaultModes = {
+        currentModeId: "default",
+        availableModes: [
+          { id: "default", name: "Agent" },
+          { id: "plan", name: "Plan" },
+          { id: "ask", name: "Ask" },
+        ],
+      };
       const session = {
-        modes: {
-          currentModeId: "default",
-          availableModes: [
-            { id: "default", name: "Agent" },
-            { id: "plan", name: "Plan" },
-            { id: "ask", name: "Ask" },
-          ],
-        },
+        modes: defaultModes,
         configOptions: [
           {
             id: "model",
@@ -114,7 +146,7 @@ function fakeGrokSource(grok: FakeGrok): string {
         if (method === undefined) {
           if (!asked || id !== "ask-" + (sent - 1)) return;
           if (cancelled) return send({ id: promptId, result: { stopReason: "cancelled" } });
-          for (const body of asked.after ?? []) update("grok-session", body);
+          for (const body of asked.after ?? []) update(activeSessionId, body);
           ask();
         } else if (method === "session/cancel" && asked) {
           // Like Grok, end the cancelled turn only once the pending request has its reply.
@@ -122,7 +154,7 @@ function fakeGrokSource(grok: FakeGrok): string {
         } else if (method === "initialize") {
           reply({
             protocolVersion: params.protocolVersion,
-            agentCapabilities: { loadSession: true },
+            agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
             authMethods: (grok.authMethods ?? ["cached_token", "grok.com"]).map((name) => ({ id: name, name })),
           });
         } else if (method === "authenticate") {
@@ -131,6 +163,7 @@ function fakeGrokSource(grok: FakeGrok): string {
         } else if (method === "session/new") {
           if (!authenticated) return fail({ code: -32000, message: "Authentication required" });
           if (grok.modelsUpdate) send({ method: "_x.ai/models/update", params: grok.modelsUpdate });
+          activeSessionId = "grok-session";
           reply({ sessionId: "grok-session", ...session });
           update("grok-session", {
             sessionUpdate: "available_commands_update",
@@ -140,12 +173,23 @@ function fakeGrokSource(grok: FakeGrok): string {
             ],
           });
         } else if (method === "session/load") {
-          reply(session);
+          activeSessionId = params.sessionId;
+          const custom = sessionFor(params.sessionId);
+          reply({
+            modes: defaultModes,
+            configOptions: custom?.configOptions ?? session.configOptions,
+            ...(custom?.models ? { models: custom.models } : {}),
+          });
         } else if (method === "_x.ai/models/list" && grok.models) {
           reply({ result: grok.models });
+        } else if (method === "_x.ai/interject" && grok.interject) {
+          if ("error" in grok.interject) fail(grok.interject.error);
+          else reply(grok.interject.result);
         } else if (method === "session/prompt") {
           if (grok.promptError) return fail(grok.promptError);
-          for (const body of grok.toolUpdates ?? []) update("grok-session", body);
+          for (const body of grok.toolUpdates ?? []) update(activeSessionId, body);
+          const customNotifications = sessionFor(activeSessionId)?.notifications ?? grok.notifications ?? [];
+          for (const note of customNotifications) send(note);
           promptId = id;
           ask();
         } else if (method === "session/close") {
@@ -232,7 +276,14 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
   const connection = await createGrokProvider().connect({
     launch,
     versions: [1],
-    capabilities: ["session.configure", "session.persistence", "prompt.message", "permission"],
+    capabilities: [
+      "session.configure",
+      "session.persistence",
+      "prompt.message",
+      "prompt.image",
+      "prompt.steer",
+      "permission",
+    ],
   });
   connections.push(connection);
   const events: ProviderEvent[] = [];
@@ -261,33 +312,37 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
     return (await until("catalog")).catalog;
   }
   async function open({
+    sessionId = "session",
     mode,
     persistence,
-  }: { mode?: string; persistence?: ProviderPersistence } = {}) {
+  }: { sessionId?: string; mode?: string; persistence?: ProviderPersistence } = {}) {
     await connection.send({
       type: "session.open",
-      requestId: "open",
-      sessionId: "session",
+      requestId: `open-${sessionId}`,
+      sessionId,
       config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, mode, persist: false },
       persistence,
       history: "skip",
     });
-    await until("session.ready");
+    await until("session.ready", (event) => event.sessionId === sessionId);
   }
-  async function startPrompt() {
+  async function startPrompt(sessionId = "session") {
     await connection.send({
       type: "session.prompt",
-      sessionId: "session",
+      sessionId,
       prompt: {
-        clientMessageId: "message",
+        clientMessageId: `message-${sessionId}`,
         delivery: "auto",
         input: { type: "message", content: [{ type: "text", text: "hello" }] },
       },
     });
   }
-  async function prompt() {
-    await startPrompt();
-    return until("session.turn", (event) => event.state !== "started");
+  async function prompt(sessionId = "session") {
+    await startPrompt(sessionId);
+    return until(
+      "session.turn",
+      (event) => event.sessionId === sessionId && event.state !== "started",
+    );
   }
   return { connection, directory, events, until, discover, open, startPrompt, prompt };
 }
@@ -975,6 +1030,608 @@ describe("Grok Build plan approval", () => {
     expect(toolRows(session.events)).toMatchObject([
       { name: "plan_approval", detail: { text: plan }, metadata: { approved: true } },
     ]);
+  });
+});
+
+describe("Grok Build mid-turn steering", () => {
+  async function openPendingTurn(grok: FakeGrok) {
+    const session = await connect({ asks: [runCommand], ...grok });
+    await session.open();
+    await session.startPrompt();
+    await session.until("session.permission");
+    return session;
+  }
+
+  async function steer(
+    session: Awaited<ReturnType<typeof openPendingTurn>>,
+    content: ProviderContent[],
+  ) {
+    await session.connection.send({
+      type: "session.prompt",
+      sessionId: "session",
+      prompt: {
+        clientMessageId: "steer-1",
+        delivery: "steer",
+        input: { type: "message", content },
+      },
+    });
+    return session.until("session.prompt_result", (event) => event.clientMessageId === "steer-1");
+  }
+
+  it.each([
+    ["double-wrapped", { result: { status: "queued" } }],
+    ["unwrapped", { status: "queued" }],
+  ])("steers a text-only follow-up via _x.ai/interject (%s reply)", async (_shape, reply) => {
+    const session = await openPendingTurn({ interject: { result: reply } });
+
+    const outcome = await steer(session, [{ type: "text", text: "Actually do B" }]);
+
+    expect(outcome.result).toEqual({ type: "steer", turnId: expect.any(String) });
+    expect(
+      (await readLog(session.directory)).find((entry) => entry.method === "_x.ai/interject"),
+    ).toMatchObject({
+      params: { sessionId: "grok-session", text: "Actually do B" },
+    });
+  });
+
+  it("passes non-text prompts without calling _x.ai/interject", async () => {
+    const session = await openPendingTurn({
+      interject: { result: { result: { status: "queued" } } },
+    });
+
+    const outcome = await steer(session, [
+      { type: "text", text: "Look at this" },
+      { type: "image", data: "AA==", mimeType: "image/png" },
+    ]);
+
+    expect(outcome.result).toMatchObject({ type: "failed" });
+    expect(
+      (await readLog(session.directory)).some((entry) => entry.method === "_x.ai/interject"),
+    ).toBe(false);
+  });
+
+  it("passes empty text prompts without calling _x.ai/interject", async () => {
+    const session = await openPendingTurn({
+      interject: { result: { result: { status: "queued" } } },
+    });
+
+    const outcome = await steer(session, [{ type: "text", text: "   " }]);
+
+    expect(outcome.result).toMatchObject({ type: "failed" });
+    expect(
+      (await readLog(session.directory)).some((entry) => entry.method === "_x.ai/interject"),
+    ).toBe(false);
+  });
+
+  it("passes when _x.ai/interject returns an RPC error", async () => {
+    const session = await openPendingTurn({
+      interject: { error: { code: -32601, message: "Method not found" } },
+    });
+
+    const outcome = await steer(session, [{ type: "text", text: "Follow up" }]);
+
+    expect(outcome.result).toMatchObject({ type: "failed" });
+  });
+});
+
+describe("Grok Build turn usage, context window, HookDenied, and retry notices", () => {
+  const modelOption = (
+    id: string,
+    name: string,
+    extra: Array<{ value: string; name: string }> = [],
+  ) => [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: id,
+      options: [{ value: id, name }, ...extra],
+    },
+  ];
+
+  const persistence = (sessionId: string): ProviderPersistence => ({
+    version: 1,
+    data: { sessionId },
+  });
+
+  it("isolates per-session model context windows across one connection and prefers resultMeta.modelId", async () => {
+    const session = await connect({
+      sessions: {
+        "saved-a": {
+          configOptions: modelOption("grok-4.7", "Grok 4.7"),
+          models: { currentModelId: "grok-4.7", availableModels: [grok47] },
+          promptResult: {
+            stopReason: "end_turn",
+            _meta: { totalTokens: 12000 },
+          },
+        },
+        "saved-b": {
+          configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
+          models: { currentModelId: "grok-5-beta", availableModels: [grok5] },
+          promptResult: {
+            stopReason: "end_turn",
+            _meta: { totalTokens: 34000 },
+          },
+        },
+      },
+    });
+
+    await session.open({ sessionId: "session-a", persistence: persistence("saved-a") });
+    await session.open({ sessionId: "session-b", persistence: persistence("saved-b") });
+
+    await session.prompt("session-b");
+    const usageB = await session.until("session.usage", (event) => event.sessionId === "session-b");
+    expect(usageB.usage).toMatchObject({
+      contextWindowUsedTokens: 34000,
+      contextWindowMaxTokens: 576000,
+    });
+
+    await session.prompt("session-a");
+    const usageA = await session.until("session.usage", (event) => event.sessionId === "session-a");
+    expect(usageA.usage).toMatchObject({
+      contextWindowUsedTokens: 12000,
+      contextWindowMaxTokens: 256000,
+    });
+
+    const override = await connect({
+      sessions: {
+        "saved-override": {
+          configOptions: modelOption("grok-4.7", "Grok 4.7", [
+            { value: "grok-5-beta", name: "Grok 5 Beta" },
+          ]),
+          models: { currentModelId: "grok-4.7", availableModels: [grok47, grok5] },
+          promptResult: {
+            stopReason: "end_turn",
+            _meta: { modelId: "grok-5-beta", totalTokens: 20000 },
+          },
+        },
+      },
+    });
+    await override.open({ sessionId: "s", persistence: persistence("saved-override") });
+    await override.prompt("s");
+    const overrideUsage = await override.until("session.usage");
+    expect(overrideUsage.usage).toMatchObject({
+      contextWindowUsedTokens: 20000,
+      contextWindowMaxTokens: 576000,
+    });
+  });
+
+  it("isolates context limits when two sessions share a model ID with different metadata", async () => {
+    const sharedSmall = {
+      modelId: "grok-5-beta",
+      name: "Grok 5 Beta",
+      _meta: { totalContextTokens: 256000 },
+    };
+    const session = await connect({
+      sessions: {
+        "shared-a": {
+          configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
+          models: { currentModelId: "grok-5-beta", availableModels: [sharedSmall] },
+          promptResult: { stopReason: "end_turn", _meta: { totalTokens: 10000 } },
+        },
+        "shared-b": {
+          configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
+          models: { currentModelId: "grok-5-beta", availableModels: [grok5] },
+          promptResult: { stopReason: "end_turn", _meta: { totalTokens: 30000 } },
+        },
+      },
+    });
+
+    await session.open({ sessionId: "session-a", persistence: persistence("shared-a") });
+    await session.open({ sessionId: "session-b", persistence: persistence("shared-b") });
+
+    await session.prompt("session-b");
+    const usageB = await session.until("session.usage", (event) => event.sessionId === "session-b");
+    expect(usageB.usage).toMatchObject({
+      contextWindowUsedTokens: 30000,
+      contextWindowMaxTokens: 576000,
+    });
+
+    await session.prompt("session-a");
+    const usageA = await session.until("session.usage", (event) => event.sessionId === "session-a");
+    expect(usageA.usage).toMatchObject({
+      contextWindowUsedTokens: 10000,
+      contextWindowMaxTokens: 256000,
+    });
+  });
+
+  it.each(["_x.ai/session_notification", "_x.ai/session/update"])(
+    "reads %s turn_completed usage and ignores all-zero response_completed",
+    async (method) => {
+      const session = await connect({
+        sessions: {
+          "saved-u": {
+            configOptions: modelOption("grok-4.7", "Grok 4.7"),
+            models: { currentModelId: "grok-4.7", availableModels: [grok47] },
+            notifications: [
+              {
+                method,
+                params: {
+                  sessionId: "saved-u",
+                  update: {
+                    sessionUpdate: "turn_completed",
+                    usage: {
+                      inputTokens: 74666,
+                      outputTokens: 657,
+                      cachedReadTokens: 2560,
+                      cacheCreationTokens: 0,
+                      reasoningTokens: 500,
+                      totalTokens: 75323,
+                    },
+                  },
+                },
+              },
+              {
+                method,
+                params: {
+                  sessionId: "saved-u",
+                  update: {
+                    sessionUpdate: "response_completed",
+                    usage: {
+                      input_tokens: 0,
+                      output_tokens: 0,
+                      cache_read_input_tokens: 0,
+                      cache_creation_input_tokens: 0,
+                      reasoning_tokens: 0,
+                    },
+                  },
+                },
+              },
+            ],
+            // Omit `_meta.usage` so cumulative counts can only come from `turn_completed`.
+            promptResult: {
+              stopReason: "end_turn",
+              _meta: { modelId: "grok-4.7", totalTokens: 25324 },
+            },
+          },
+        },
+      });
+
+      await session.open({ persistence: persistence("saved-u") });
+      await session.prompt();
+      const usages = session.events.filter((event) => event.type === "session.usage");
+
+      expect(usages[0]?.usage).toEqual({
+        inputTokens: 74666,
+        outputTokens: 657,
+        cachedInputTokens: 2560,
+      });
+      expect(usages.at(-1)?.usage).toEqual({
+        inputTokens: 74666,
+        outputTokens: 657,
+        cachedInputTokens: 2560,
+        contextWindowUsedTokens: 25324,
+        contextWindowMaxTokens: 256000,
+      });
+    },
+  );
+
+  it("keeps resultMeta.totalTokens separate from cumulative resultMeta.usage.totalTokens", async () => {
+    const session = await connect({
+      sessions: {
+        "saved-result-only": {
+          configOptions: modelOption("grok-4.7", "Grok 4.7"),
+          models: { currentModelId: "grok-4.7", availableModels: [grok47] },
+          promptResult: {
+            stopReason: "end_turn",
+            _meta: {
+              modelId: "grok-4.7",
+              totalTokens: 25324,
+              usage: {
+                inputTokens: 74666,
+                outputTokens: 657,
+                cachedReadTokens: 2560,
+                totalTokens: 75323,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    await session.open({ persistence: persistence("saved-result-only") });
+    await session.prompt();
+    const latest = session.events.findLast((event) => event.type === "session.usage");
+
+    expect(latest?.usage).toEqual({
+      inputTokens: 74666,
+      outputTokens: 657,
+      cachedInputTokens: 2560,
+      contextWindowUsedTokens: 25324,
+      contextWindowMaxTokens: 256000,
+    });
+  });
+
+  it("omits context occupancy when resultMeta.totalTokens is 0", async () => {
+    const session = await connect({
+      promptResult: {
+        stopReason: "cancelled",
+        _meta: { modelId: "grok-4.7", totalTokens: 0, cancellationCategory: "MidTurnAbort" },
+      },
+    });
+    await session.open();
+    const turn = await session.prompt();
+
+    expect(turn.state).toBe("canceled");
+    expect(session.events.some((event) => event.type === "session.usage")).toBe(false);
+  });
+
+  it.each([
+    ["Blocked by policy", "Blocked by policy"],
+    [undefined, "Blocked by hook"],
+  ])("maps HookDenied cancellation (%j) to a failed turn", async (reason, expected) => {
+    const session = await connect({
+      promptResult: {
+        stopReason: "cancelled",
+        _meta: {
+          cancellationCategory: "HookDenied",
+          ...(reason ? { cancellationContext: { reason } } : {}),
+        },
+      },
+    });
+    await session.open();
+    const turn = await session.prompt();
+
+    expect(turn).toMatchObject({ state: "failed", error: { message: expected } });
+  });
+
+  it.each(["_x.ai/session_notification", "_x.ai/session/update"])(
+    "surfaces %s retry_state failure as an error notice",
+    async (method) => {
+      const session = await connect({
+        notifications: [
+          {
+            method,
+            params: {
+              sessionId: "grok-session",
+              update: {
+                sessionUpdate: "retry_state",
+                type: "failed",
+                message: "Upstream 503 after 3 retries",
+              },
+            },
+          },
+        ],
+      });
+      await session.open();
+      await session.prompt();
+      const notice = await session.until("session.notice");
+
+      expect(notice.notice).toMatchObject({
+        severity: "error",
+        description: "Upstream 503 after 3 retries",
+      });
+    },
+  );
+
+  it("clears stale cachedInputTokens on the next turn through ACP usage merging", async () => {
+    const session = await connect({
+      promptResults: [
+        {
+          stopReason: "end_turn",
+          _meta: { usage: { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 2560 } },
+        },
+        {
+          stopReason: "end_turn",
+          _meta: { usage: { inputTokens: 500, outputTokens: 20 } },
+        },
+      ],
+    });
+    await session.open();
+    await session.prompt();
+    await session.connection.send({
+      type: "session.prompt",
+      sessionId: "session",
+      prompt: {
+        clientMessageId: "message-2",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "second" }] },
+      },
+    });
+    await session.until(
+      "session.turn",
+      (event) => event.turnId === "acp:message-2" && event.state !== "started",
+    );
+
+    const usages = session.events.filter((event) => event.type === "session.usage");
+    expect(usages[0]?.usage.cachedInputTokens).toBe(2560);
+    expect(usages.at(-1)?.usage.inputTokens).toBe(500);
+    expect(usages.at(-1)?.usage.outputTokens).toBe(20);
+    expect(usages.at(-1)?.usage.cachedInputTokens).toBeUndefined();
+  });
+
+  it("preserves same-turn cachedInputTokens only when prompt IDs match", () => {
+    const emitted: unknown[] = [];
+    const usage = createGrokTurnUsage(() => 256000);
+    usage.recordSessionConfig("s", "grok-4.7", [
+      { id: "grok-4.7", label: "Grok 4.7", contextWindowMaxTokens: 256000 },
+    ]);
+    const fromNotification = usage.notification(
+      {
+        method: "_x.ai/session_notification",
+        params: {
+          update: {
+            sessionUpdate: "turn_completed",
+            prompt_id: "prompt-a",
+            usage: { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 2560 },
+          },
+        },
+      },
+      { sessionId: "s" },
+    );
+    expect(fromNotification).toEqual({
+      type: "usage",
+      usage: { inputTokens: 1000, outputTokens: 50, cachedInputTokens: 2560 },
+    });
+    usage.turnEnd({
+      sessionId: "s",
+      stopReason: "end_turn",
+      resultMeta: {
+        promptId: "prompt-a",
+        modelId: "grok-4.7",
+        totalTokens: 1050,
+        usage: { inputTokens: 1000, outputTokens: 50 },
+      },
+      emit: (update) => emitted.push(update),
+    });
+    expect(emitted).toEqual([
+      {
+        type: "usage",
+        usage: {
+          inputTokens: 1000,
+          outputTokens: 50,
+          cachedInputTokens: 2560,
+          contextWindowUsedTokens: 1050,
+          contextWindowMaxTokens: 256000,
+        },
+      },
+    ]);
+
+    // Turn A with missing `_meta` followed by Turn B omitting cachedReadTokens never inherits A's cache.
+    usage.notification(
+      {
+        method: "_x.ai/session_notification",
+        params: {
+          update: {
+            sessionUpdate: "turn_completed",
+            prompt_id: "prompt-c",
+            usage: { inputTokens: 800, outputTokens: 40, cachedReadTokens: 2560 },
+          },
+        },
+      },
+      { sessionId: "s" },
+    );
+    usage.turnEnd({ sessionId: "s", stopReason: "end_turn", emit: (u) => emitted.push(u) });
+    // Also simulate explicit Stop skipping turnEnd between prompt-d and prompt-e.
+    usage.notification(
+      {
+        method: "_x.ai/session_notification",
+        params: {
+          update: {
+            sessionUpdate: "turn_completed",
+            prompt_id: "prompt-d",
+            usage: { inputTokens: 800, outputTokens: 40, cachedReadTokens: 2560 },
+          },
+        },
+      },
+      { sessionId: "s" },
+    );
+    usage.turnEnd({
+      sessionId: "s",
+      stopReason: "end_turn",
+      resultMeta: {
+        promptId: "prompt-e",
+        usage: { inputTokens: 500, outputTokens: 20 },
+      },
+      emit: (update) => emitted.push(update),
+    });
+    expect(emitted.at(-1)).toStrictEqual({
+      type: "usage",
+      usage: { inputTokens: 500, outputTokens: 20, cachedInputTokens: undefined },
+    });
+  });
+
+  it("releases session limits on retirement, failed open, send rejection, and close", async () => {
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: ProviderEvent) => {
+      for (const listener of listeners) listener(event);
+    };
+    const fakeConnection: ProviderConnection = {
+      version: 1,
+      capabilities: [],
+      async send(input) {
+        if (input.type === "session.open" && input.sessionId === "reject-open") {
+          throw new Error("boom");
+        }
+        if (input.type === "session.open" && input.requestId === "r-duplicate") {
+          throw new Error("Session already exists: live");
+        }
+      },
+      onEvent(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      async close() {
+        listeners.clear();
+      },
+    };
+    const usage = createGrokTurnUsage((modelId) =>
+      modelId === "grok-5-beta" ? 256000 : undefined,
+    );
+    const connection = attachGrokSessionCleanup(fakeConnection, usage);
+    const maxWindowFor = (sessionId: string) => {
+      let maxTokens: number | undefined;
+      usage.turnEnd({
+        sessionId,
+        stopReason: "end_turn",
+        resultMeta: { modelId: "grok-5-beta", totalTokens: 10000 },
+        emit: (update) => {
+          if (update.type === "usage") maxTokens = update.usage.contextWindowMaxTokens;
+        },
+      });
+      return maxTokens;
+    };
+    const configure = (sessionId: string) =>
+      usage.recordSessionConfig(sessionId, "grok-5-beta", [
+        { id: "grok-5-beta", label: "Grok 5 Beta", contextWindowMaxTokens: 576000 },
+      ]);
+    const openInput = (requestId: string, sessionId: string) => ({
+      type: "session.open" as const,
+      requestId,
+      sessionId,
+      config: { cwd: "/", env: {}, mcpServers: {}, settings: {}, persist: false },
+      history: "skip" as const,
+    });
+
+    // Live session stays at 576k while retired session drops back to catalog 256k.
+    await connection.send(openInput("r-live", "live"));
+    configure("live");
+    emit({ type: "session.ready", requestId: "r-live", sessionId: "live" });
+
+    await connection.send(openInput("r-closed", "closed"));
+    configure("closed");
+    emit({ type: "session.ready", requestId: "r-closed", sessionId: "closed" });
+    emit({ type: "session.closed", sessionId: "closed" });
+    expect(maxWindowFor("closed")).toBe(256000);
+    expect(maxWindowFor("live")).toBe(576000);
+
+    // Failed open after config releases that session without touching the live one.
+    await connection.send(openInput("r-fail", "failed-open"));
+    configure("failed-open");
+    emit({ type: "request.failed", requestId: "r-fail", error: { message: "load failed" } });
+    expect(maxWindowFor("failed-open")).toBe(256000);
+    expect(maxWindowFor("live")).toBe(576000);
+
+    // Rejected session.open send releases that session too.
+    configure("reject-open");
+    await expect(connection.send(openInput("r-reject", "reject-open"))).rejects.toThrow("boom");
+    expect(maxWindowFor("reject-open")).toBe(256000);
+    expect(maxWindowFor("live")).toBe(576000);
+
+    // Duplicate session.open rejection leaves the existing live session intact.
+    await expect(connection.send(openInput("r-duplicate", "live"))).rejects.toThrow(
+      "Session already exists: live",
+    );
+    expect(maxWindowFor("live")).toBe(576000);
+
+    // Connection close clears all remaining sessions.
+    await connection.close();
+    expect(maxWindowFor("live")).toBe(256000);
+    expect(listeners.size).toBe(0);
+  });
+
+  it("closes retired sessions cleanly without advertising subsession support", async () => {
+    const session = await connect({});
+    await session.open({ sessionId: "session-close-me" });
+
+    expect(session.connection.capabilities).not.toContain("session.subsession");
+    await session.connection.send({
+      type: "session.close",
+      requestId: "close-1",
+      sessionId: "session-close-me",
+    });
+    await session.until("session.closed", (event) => event.sessionId === "session-close-me");
   });
 });
 
