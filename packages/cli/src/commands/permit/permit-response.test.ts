@@ -5,6 +5,7 @@ import type {
   AgentPermissionResponse,
 } from "@getpaseo/protocol/agent-types";
 import { describe, expect, it } from "vitest";
+import { render } from "../../output/render.js";
 import { createAllowCommand } from "./allow.js";
 import { createDenyCommand } from "./deny.js";
 import { createPermitCommand } from "./index.js";
@@ -251,6 +252,8 @@ for (const action of actions) {
           result: action.result,
         },
       ]);
+      expect(client.responses.get(requests[0].id)).toEqual({ behavior: action.name });
+      expect(render(result, { format: "table", noColor: true })).toContain(requests[0].id);
       expect(client.closed).toBe(true);
       expect(client.pending).toEqual([requests[1]]);
     });
@@ -277,6 +280,8 @@ for (const action of actions) {
       client.confirm(requests[1].id);
       const result = await command;
       expect(result.data.map((item) => item.result)).toEqual([action.result, action.result]);
+      expect(client.responses.get(requests[0].id)).toEqual({ behavior: action.name });
+      expect(client.responses.get(requests[1].id)).toEqual({ behavior: action.name });
       expect(client.closed).toBe(true);
       expect(client.pending).toEqual([]);
     });

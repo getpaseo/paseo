@@ -1,5 +1,3 @@
-import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
-import { connectToDaemon } from "../../utils/client.js";
 import {
   createPermissionResponseCommand,
   type PermitClientConnector,
@@ -14,19 +12,17 @@ export interface PermitDenyOptions extends PermitResponseOptions {
   interrupt?: boolean;
 }
 
-function buildDenyResponse(options: PermitDenyOptions): AgentPermissionResponse {
+function buildDenyFields(options: PermitDenyOptions) {
   return {
-    behavior: "deny",
     ...(options.message ? { message: options.message } : {}),
     ...(options.interrupt ? { interrupt: true } : {}),
   };
 }
 
-export function createDenyCommand(connect: PermitClientConnector = connectToDaemon) {
+export function createDenyCommand(connect?: PermitClientConnector) {
   return createPermissionResponseCommand<PermitDenyOptions>({
     action: "deny",
-    result: "denied",
-    prepareResponse: buildDenyResponse,
+    prepareFields: buildDenyFields,
     connect,
   });
 }

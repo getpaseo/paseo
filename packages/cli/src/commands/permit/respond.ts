@@ -81,6 +81,14 @@ function usageDetails(action: PermitAction): string {
   return `Usage: paseo permit ${action} <agent> <req_id> or paseo permit ${action} <agent> --all`;
 }
 
+function missingArgumentError(action?: PermitAction): CommandError {
+  return {
+    code: "MISSING_ARGUMENT",
+    message: "Request ID is required unless --all is specified",
+    ...(action ? { details: usageDetails(action) } : {}),
+  };
+}
+
 export function parsePermissionTarget(
   action: PermitAction,
   reqId: string | undefined,
@@ -90,12 +98,7 @@ export function parsePermissionTarget(
   const details = usageDetails(action);
 
   if (!id && !all) {
-    const error: CommandError = {
-      code: "MISSING_ARGUMENT",
-      message: "Request ID is required unless --all is specified",
-      details,
-    };
-    throw error;
+    throw missingArgumentError(action);
   }
 
   if (id && all) {
@@ -116,11 +119,7 @@ export function resolvePermission(
 ): AgentPermissionRequest {
   const id = reqId.trim();
   if (!id) {
-    const error: CommandError = {
-      code: "MISSING_ARGUMENT",
-      message: "Request ID is required unless --all is specified",
-    };
-    throw error;
+    throw missingArgumentError();
   }
 
   const exact = pendingPermissions.find((p) => p.id === id);
@@ -150,13 +149,29 @@ export function resolvePermission(
   throw error;
 }
 
-export function createPermissionResponseCommand<TOptions extends PermitResponseOptions>(config: {
-  action: PermitAction;
-  result: "allowed" | "denied";
-  prepareResponse: (options: TOptions) => AgentPermissionResponse;
-  connect?: PermitClientConnector;
-}) {
+type AllowResponseFields = Omit<
+  Extract<AgentPermissionResponse, { behavior: "allow" }>,
+  "behavior"
+>;
+type DenyResponseFields = Omit<Extract<AgentPermissionResponse, { behavior: "deny" }>, "behavior">;
+
+export type PermitResponseCommandConfig<TOptions extends PermitResponseOptions> =
+  | {
+      action: "allow";
+      prepareFields: (options: TOptions) => AllowResponseFields;
+      connect?: PermitClientConnector;
+    }
+  | {
+      action: "deny";
+      prepareFields: (options: TOptions) => DenyResponseFields;
+      connect?: PermitClientConnector;
+    };
+
+export function createPermissionResponseCommand<TOptions extends PermitResponseOptions>(
+  config: PermitResponseCommandConfig<TOptions>,
+) {
   const connect = config.connect ?? connectToDaemon;
+  const resultLabel = config.action === "allow" ? "allowed" : "denied";
   const failedCode =
     config.action === "allow" ? "ALLOW_PERMISSION_FAILED" : "DENY_PERMISSION_FAILED";
 
@@ -167,13 +182,15 @@ export function createPermissionResponseCommand<TOptions extends PermitResponseO
     _command: Command,
   ): Promise<PermitResponseResult> {
     const target = parsePermissionTarget(config.action, reqId, options.all);
-    const response = config.prepareResponse(options);
+    const response: AgentPermissionResponse =
+      config.action === "allow"
+        ? { behavior: "allow", ...config.prepareFields(options) }
+        : { behavior: "deny", ...config.prepareFields(options) };
     const client = await connect({ target: options.daemonTarget });
 
     try {
       const fetchResult = await client.fetchAgent({ agentId: agentIdOrPrefix });
       if (!fetchResult) {
-        await client.close();
         const error: CommandError = {
           code: "AGENT_NOT_FOUND",
           message: `Agent not found: ${agentIdOrPrefix}`,
@@ -186,7 +203,6 @@ export function createPermissionResponseCommand<TOptions extends PermitResponseO
 
       const pendingPermissions = agent.pendingPermissions || [];
       if (pendingPermissions.length === 0) {
-        await client.close();
         const error: CommandError = {
           code: "NO_PENDING_PERMISSIONS",
           message: `No pending permissions for agent ${agent.id.slice(0, 7)}`,
@@ -212,7 +228,7 @@ export function createPermissionResponseCommand<TOptions extends PermitResponseO
             };
             throw error;
           }
-          return toPermissionResponseItem(resolvedAgentId, permission, config.result);
+          return toPermissionResponseItem(resolvedAgentId, permission, resultLabel);
         }),
       );
 

@@ -1,5 +1,3 @@
-import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
-import { connectToDaemon } from "../../utils/client.js";
 import type { CommandError } from "../../output/index.js";
 import {
   createPermissionResponseCommand,
@@ -14,7 +12,7 @@ export interface PermitAllowOptions extends PermitResponseOptions {
   input?: string;
 }
 
-function buildAllowResponse(options: PermitAllowOptions): AgentPermissionResponse {
+function buildAllowFields(options: PermitAllowOptions) {
   let updatedInput: Record<string, unknown> | undefined;
   if (options.input) {
     try {
@@ -29,17 +27,13 @@ function buildAllowResponse(options: PermitAllowOptions): AgentPermissionRespons
     }
   }
 
-  return {
-    behavior: "allow",
-    ...(updatedInput ? { updatedInput } : {}),
-  };
+  return updatedInput ? { updatedInput } : {};
 }
 
-export function createAllowCommand(connect: PermitClientConnector = connectToDaemon) {
+export function createAllowCommand(connect?: PermitClientConnector) {
   return createPermissionResponseCommand<PermitAllowOptions>({
     action: "allow",
-    result: "allowed",
-    prepareResponse: buildAllowResponse,
+    prepareFields: buildAllowFields,
     connect,
   });
 }
