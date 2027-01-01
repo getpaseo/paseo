@@ -5,6 +5,7 @@ import {
   timelineNoticeDelivery,
   TimelineNoticeLedger,
   type TimelineDelivery,
+  type TimelineNoticeLedgerEntry,
 } from "../../timeline-delivery.js";
 import { randomUUID } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
@@ -1007,36 +1008,14 @@ export class AgentTimeline {
     scope: TimelineScope,
     ledger: TimelineNoticeLedger,
   ): Promise<void> {
-    const backend = this.backendFor(scope);
-    let trailing: Array<{ seq: number; key: string | null }> = [];
-    let beforeSeq: number | undefined;
-    let floorSeq = 0;
-    const batchSize = 64;
-    for (;;) {
-      const rows = await backend.rowsBefore(scope, { beforeSeq, limit: batchSize });
-      if (rows.length === 0) break;
-      let hitActivity = false;
-      for (const row of rows) {
-        if (isTimelineNoticeResetActivity(row.item)) {
-          // A projected tool call or assistant message that updated after a notice (for example
-          // `tool running (seq 1) -> notice (seq 2) -> tool completed (seq 3)`) is anchored at its
-          // earlier `seqStart`, so drop any notices with seq < row.seq that it already superseded.
-          trailing = trailing.filter((entry) => entry.seq > row.seq);
-          trailing.push({ seq: row.seq, key: null });
-          floorSeq = row.seq;
-          hitActivity = true;
-          break;
-        }
-        const key = timelineNoticeDedupeKey(row.item);
-        if (key !== null) {
-          trailing.push({ seq: row.seq, key });
-        }
-      }
-      if (hitActivity || rows.length < batchSize) break;
-      beforeSeq = rows[rows.length - 1]!.seqStart;
+    const { floorSeq, notices } = await this.backendFor(scope).trailingNotices(scope);
+    const entries: TimelineNoticeLedgerEntry[] = [];
+    if (floorSeq > 0) entries.push({ seq: floorSeq, key: null });
+    for (const notice of notices) {
+      const key = timelineNoticeDedupeKey(notice.item);
+      if (key !== null) entries.push({ seq: notice.seq, key });
     }
-    trailing.reverse();
-    ledger.seed(trailing, floorSeq);
+    ledger.seed(entries, floorSeq);
   }
 
   private async commit(

@@ -256,6 +256,9 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   lastItem(scope: TimelineScope): Promise<AgentTimelineItem | null> {
     return this.defer(() => this.inner.lastItem(scope));
   }
+  trailingNotices(scope: TimelineScope) {
+    return this.defer(() => this.inner.trailingNotices(scope));
+  }
   lastAssistantMessage(scope: TimelineScope, turnId?: string): Promise<string | null> {
     return this.defer(() => this.inner.lastAssistantMessage(scope, turnId));
   }

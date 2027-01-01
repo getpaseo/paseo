@@ -5679,6 +5679,13 @@ describe("ClaudeAgentSession context window usage", () => {
       { timelineOwner: true },
     );
 
+    const observerNotifications: string[] = [];
+    const unsubscribeObserver = session.subscribe((event) => {
+      if (event.type === "timeline" && event.item.type === "notification") {
+        observerNotifications.push(event.item.message);
+      }
+    });
+
     try {
       await timeline.ingest(scope, {
         provider: "claude",
@@ -5697,6 +5704,11 @@ describe("ClaudeAgentSession context window usage", () => {
           level: "warning",
           message: 'MCP server "github" failed (attempt 1)',
         },
+      ]);
+      // Direct observers attached alongside a timeline owner still see every raw occurrence.
+      expect(observerNotifications).toEqual([
+        'MCP server "github" failed (attempt 1)',
+        'MCP server "github" failed (attempt 2)',
       ]);
 
       // Rewind to before u1 so the recorded claude-key is retired.
@@ -5723,6 +5735,7 @@ describe("ClaudeAgentSession context window usage", () => {
         },
       ]);
     } finally {
+      unsubscribeObserver();
       unsubscribe();
       await session.close();
     }

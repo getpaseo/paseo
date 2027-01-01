@@ -3,12 +3,7 @@ import { readCodexModelPages } from "./codex-model-pages.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
-import {
-  consumeStreamRetryStatusLine,
-  mapStreamRetryToStatusLine,
-  type StreamRetryOutcome,
-  type StreamRetrySlot,
-} from "./stream-retry-status.js";
+import { StreamRetryTracker, type StreamRetryTerminalOutcome } from "./stream-retry-status.js";
 import { CodexBackgroundInventory } from "./codex/background-inventory.js";
 import {
   type CodexPromptInput,
@@ -1401,6 +1396,7 @@ export function mapCodexPlanToToolCall(params: {
 const CODEX_STREAM_RETRY_IDENTITY = {
   name: "codex_retry",
   source: "codex_stream_retry",
+  callIdPrefix: "codex-retry",
 } as const;
 
 function buildPlanPermissionActions(options?: {
@@ -4151,7 +4147,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private pendingFileChangeOutputDeltas = new Map<string, string[]>();
   private pendingToolCallDetails = new Map<string, ToolCallTimelineItem["detail"]>();
   // The root turn's model-stream reconnect run that has not yet resumed or ended.
-  private readonly activeStreamRetry: StreamRetrySlot = { current: null };
+  private readonly streamRetry = new StreamRetryTracker(CODEX_STREAM_RETRY_IDENTITY);
   private readonly shownWarningMessages = new Set<string>();
   private terminalCommandByProcessId = new Map<string, string>();
   // The root thread's still-running command process ids, keyed by the native turn that
@@ -7921,19 +7917,13 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!parsed.willRetry) {
       return;
     }
-    this.activeStreamRetry.current = {
-      callId: this.activeStreamRetry.current?.callId ?? `codex-retry:${randomUUID()}`,
-      message: parsed.message,
-      details: parsed.details,
-    };
     this.emitEvent({
       type: "timeline",
       provider: CODEX_PROVIDER,
-      item: mapStreamRetryToStatusLine(
-        this.activeStreamRetry.current,
-        { status: "running" },
-        CODEX_STREAM_RETRY_IDENTITY,
-      ),
+      item: this.streamRetry.update({
+        message: parsed.message,
+        details: parsed.details,
+      }),
     });
   }
 
@@ -7952,12 +7942,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
-  private settleStreamRetry(outcome: StreamRetryOutcome): void {
-    const item = consumeStreamRetryStatusLine(
-      this.activeStreamRetry,
-      outcome,
-      CODEX_STREAM_RETRY_IDENTITY,
-    );
+  private settleStreamRetry(outcome: StreamRetryTerminalOutcome): void {
+    const item = this.streamRetry.settle(outcome);
     if (!item) {
       return;
     }

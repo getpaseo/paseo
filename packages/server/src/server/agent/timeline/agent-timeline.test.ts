@@ -3202,6 +3202,53 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
           })
         ).kind,
       ).toBe("recorded");
+
+      // Parallel tools: start A (seq 1) and B (seq 2), emit notice (seq 3), complete A (seq 4).
+      // Even though B is anchored after A by seqStart, A's completion is the latest event by seq,
+      // so reopening must allow a fresh notice.
+      const parallelScope = root("reopen-after-parallel-tool-completion");
+      await first.create(parallelScope);
+      await first.ingest(parallelScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-parallel-a",
+          name: "read",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      await first.ingest(parallelScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-parallel-b",
+          name: "read",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      await first.ingest(parallelScope, {
+        item: { type: "notification", level: "warning", message: "MCP offline" },
+      });
+      await first.ingest(parallelScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-parallel-a",
+          name: "read",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      const reopenedAfterParallelTool = new AgentTimeline(backend);
+      expect(
+        (
+          await reopenedAfterParallelTool.ingest(parallelScope, {
+            item: { type: "notification", level: "warning", message: "MCP offline" },
+          })
+        ).kind,
+      ).toBe("recorded");
     });
   },
 );

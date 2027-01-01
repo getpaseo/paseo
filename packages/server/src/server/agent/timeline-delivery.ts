@@ -1,4 +1,5 @@
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
+import type { AgentStreamEvent } from "./agent-sdk-types.js";
 
 interface Rewindable {
   rewind(retireFromSeq: number): void;
@@ -45,6 +46,11 @@ export function timelineNoticeDedupeKey(item: AgentTimelineItem): string | null 
   return null;
 }
 
+export interface TimelineNoticeLedgerEntry {
+  seq: number;
+  key: string | null;
+}
+
 /**
  * Rewind-safe ledger of notices emitted since the last conversation activity
  * (`user_message`, `assistant_message`, or `tool_call`).
@@ -53,7 +59,7 @@ export function timelineNoticeDedupeKey(item: AgentTimelineItem): string | null 
  * `rewind(retireFromSeq)` restores the exact notice window at the cut.
  */
 export class TimelineNoticeLedger implements Rewindable {
-  private readonly entries: Array<{ seq: number; key: string | null }> = [];
+  private readonly entries: TimelineNoticeLedgerEntry[] = [];
   private seeded = false;
   private seedFloorSeq = 0;
 
@@ -61,10 +67,7 @@ export class TimelineNoticeLedger implements Rewindable {
     return this.seeded;
   }
 
-  seed(
-    entries: readonly Array<{ seq: number; key: string | null }>[number][],
-    floorSeq: number,
-  ): void {
+  seed(entries: readonly TimelineNoticeLedgerEntry[], floorSeq: number): void {
     this.entries.length = 0;
     for (const entry of entries) {
       if (entry.key === null) {
@@ -149,4 +152,71 @@ export function timelineNoticeDelivery(
   replacementKey?: string,
 ): TimelineDelivery {
   return (history) => history.state(TimelineNoticeLedger).admit(item, replacementKey);
+}
+
+/**
+ * Shared subscription and delivery boundary for sessions that attach a `TimelineDelivery` policy.
+ *
+ * When a `timelineOwner` is attached, the owner decides what reaches timeline history while direct
+ * observers still see raw events. Without an owner, direct observers share the fallback delivery
+ * history so standalone consumers receive deduplicated notices.
+ */
+export class TimelineSessionSubscribers {
+  private readonly observers = new Set<(event: AgentStreamEvent) => void>();
+  private owner?: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void;
+
+  constructor(
+    private readonly providerLabel: string,
+    private readonly directHistory: () => TimelineDeliveryHistory,
+    private readonly onError?: (error: unknown) => void,
+  ) {}
+
+  subscribe(
+    callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
+    options?: { timelineOwner: true },
+  ): () => void {
+    if (options?.timelineOwner) {
+      if (this.owner) throw new Error(`${this.providerLabel} session already has a timeline owner`);
+      this.owner = callback;
+      return () => {
+        if (this.owner === callback) this.owner = undefined;
+      };
+    }
+    this.observers.add(callback);
+    return () => {
+      this.observers.delete(callback);
+    };
+  }
+
+  publish(event: AgentStreamEvent, delivery?: TimelineDelivery): void {
+    const owner = this.owner;
+    if (owner) {
+      this.invoke(() => owner(event, delivery));
+    }
+    if (delivery && this.observers.size > 0) {
+      const record = delivery(this.directHistory());
+      if (!owner && !record) return;
+      record?.();
+    }
+    for (const observer of this.observers) {
+      this.invoke(() => observer(event));
+    }
+  }
+
+  clear(): void {
+    this.owner = undefined;
+    this.observers.clear();
+  }
+
+  private invoke(fn: () => void): void {
+    if (!this.onError) {
+      fn();
+      return;
+    }
+    try {
+      fn();
+    } catch (error) {
+      this.onError(error);
+    }
+  }
 }

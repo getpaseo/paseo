@@ -2,10 +2,14 @@ import pino from "pino";
 import { afterEach, describe, expect, test } from "vitest";
 import { createTestPaseoDaemon, DaemonClient } from "../test-utils/index.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
-import { createMessageCollector } from "../test-utils/message-collector.js";
+import { createMessageCollector, type MessageCollector } from "../test-utils/message-collector.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
-import type { AgentSession, AgentSessionConfig, AgentStreamEvent } from "./agent-sdk-types.js";
+import type {
+  AgentStreamEvent,
+  AgentTimelineItem,
+  ToolCallTimelineItem,
+} from "./agent-sdk-types.js";
 
 interface CapturedLogEntry {
   level: number;
@@ -17,57 +21,43 @@ interface CapturedLogEntry {
   message?: string;
 }
 
-class NoticeBurstSession implements AgentSession {
-  readonly provider = "codex" as const;
-  readonly id = "notice-burst-session";
-  readonly capabilities = {
-    supportsStreaming: true,
-    supportsSessionPersistence: false,
-    supportsDynamicModes: false,
-    supportsMcpServers: false,
-    supportsReasoningStream: false,
-    supportsToolInvocations: false,
-    supportsRewindConversation: false,
-    supportsRewindFiles: false,
-    supportsRewindBoth: false,
-  };
-  private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
+function collectLiveTimelineItems(
+  collector: MessageCollector,
+  agentId: string,
+): AgentTimelineItem[] {
+  const items: AgentTimelineItem[] = [];
+  for (const message of collector.messages) {
+    if (
+      message.type === "agent_stream" &&
+      message.payload.agentId === agentId &&
+      message.payload.event.type === "timeline"
+    ) {
+      items.push(message.payload.event.item);
+    }
+  }
+  return items;
+}
 
-  constructor(private readonly config: AgentSessionConfig) {}
+function filterNamedToolCalls(
+  items: readonly AgentTimelineItem[],
+  name: string,
+): ToolCallTimelineItem[] {
+  return items.filter(
+    (item): item is ToolCallTimelineItem => item.type === "tool_call" && item.name === name,
+  );
+}
 
-  emit(event: AgentStreamEvent): void {
-    for (const subscriber of this.subscribers) subscriber(event);
-  }
-
-  async run(): Promise<{ sessionId: string; finalText: string; items: [] }> {
-    return { sessionId: this.id, finalText: "", items: [] };
-  }
-
-  async *stream(): AsyncGenerator<AgentStreamEvent> {}
-  async *streamHistory(): AsyncGenerator<AgentStreamEvent> {}
-  async startTurn(): Promise<void> {}
-  async interrupt(): Promise<void> {}
-  async respondToPermission(): Promise<void> {}
-  async setMode(): Promise<void> {}
-  async listSlashCommands() {
-    return [];
-  }
-  async getRuntimeInfo() {
-    return { provider: this.provider, sessionId: this.id, model: this.config.model ?? null };
-  }
-  getPersistenceHandle() {
-    return null;
-  }
-  describePersistence() {
-    return null;
-  }
-  subscribe(callback: (event: AgentStreamEvent) => void): () => void {
-    this.subscribers.add(callback);
-    return () => this.subscribers.delete(callback);
-  }
-  async close(): Promise<void> {
-    this.subscribers.clear();
-  }
+function createInfoLogCapture() {
+  const logs: CapturedLogEntry[] = [];
+  const logger = pino(
+    { level: "info" },
+    {
+      write: (line: string) => {
+        logs.push(JSON.parse(line) as CapturedLogEntry);
+      },
+    },
+  );
+  return { logger, logs };
 }
 
 describe("live daemon notice deduplication and retry status updates", () => {
@@ -151,21 +141,10 @@ describe("live daemon notice deduplication and retry status updates", () => {
 
     await client.waitForFinish(agent.id, 10_000);
 
-    const liveItemsAfterRecovery = collector.messages.flatMap((message) =>
-      message.type === "agent_stream" &&
-      message.payload.agentId === agent.id &&
-      message.payload.event.type === "timeline"
-        ? [message.payload.event.item]
-        : [],
-    );
-    const liveRetries = liveItemsAfterRecovery.filter(
-      (item) => item.type === "tool_call" && item.name === "pi_retry",
-    );
+    const liveItemsAfterRecovery = collectLiveTimelineItems(collector, agent.id);
+    const liveRetries = filterNamedToolCalls(liveItemsAfterRecovery, "pi_retry");
     expect(liveRetries.length).toBeGreaterThanOrEqual(2);
-    const callIds = new Set(
-      liveRetries.map((item) => (item.type === "tool_call" ? item.callId : "")),
-    );
-    expect(callIds.size).toBe(1);
+    expect(new Set(liveRetries.map((item) => item.callId)).size).toBe(1);
     expect(liveRetries.at(-1)).toMatchObject({
       type: "tool_call",
       name: "pi_retry",
@@ -179,9 +158,10 @@ describe("live daemon notice deduplication and retry status updates", () => {
       direction: "tail",
       projection: "canonical",
     });
-    const storedRetriesAfterRecovery = timelineAfterRecovery.entries
-      .map((entry) => entry.item)
-      .filter((item) => item.type === "tool_call" && item.name === "pi_retry");
+    const storedRetriesAfterRecovery = filterNamedToolCalls(
+      timelineAfterRecovery.entries.map((entry) => entry.item),
+      "pi_retry",
+    );
     expect(storedRetriesAfterRecovery).toHaveLength(1);
     expect(storedRetriesAfterRecovery[0]).toMatchObject({
       status: "completed",
@@ -218,9 +198,10 @@ describe("live daemon notice deduplication and retry status updates", () => {
       direction: "tail",
       projection: "canonical",
     });
-    const storedRetriesAfterCancel = timelineAfterCancel.entries
-      .map((entry) => entry.item)
-      .filter((item) => item.type === "tool_call" && item.name === "pi_retry");
+    const storedRetriesAfterCancel = filterNamedToolCalls(
+      timelineAfterCancel.entries.map((entry) => entry.item),
+      "pi_retry",
+    );
     expect(storedRetriesAfterCancel).toHaveLength(2);
     expect(storedRetriesAfterCancel[1]).toMatchObject({
       type: "tool_call",
@@ -232,31 +213,16 @@ describe("live daemon notice deduplication and retry status updates", () => {
   });
 
   test("deduplicates idle notice bursts for connected clients while logging every raw occurrence at info level", async () => {
-    const logs: CapturedLogEntry[] = [];
-    const logger = pino(
-      { level: "info" },
-      {
-        write: (line: string) => {
-          try {
-            logs.push(JSON.parse(line) as CapturedLogEntry);
-          } catch {
-            /* ignore non-JSON output */
-          }
-        },
-      },
-    );
+    const { logger, logs } = createInfoLogCapture();
 
-    let session!: NoticeBurstSession;
-    const baseClients = createTestAgentClients();
-    const codexClient = baseClients.codex!;
-    codexClient.createSession = async (config) => {
-      session = new NoticeBurstSession(config);
-      return session;
-    };
-
+    let session!: { id: string; emit: (event: AgentStreamEvent) => void };
     const daemon = await createTestPaseoDaemon({
       logger,
-      agentClients: baseClients,
+      agentClients: createTestAgentClients({
+        onSession: (created) => {
+          session = created;
+        },
+      }),
     });
     cleanups.push(() => daemon.close());
 
@@ -308,20 +274,10 @@ describe("live daemon notice deduplication and retry status updates", () => {
       direction: "tail",
       projection: "canonical",
     });
-    const storedNotifications = timeline.entries.filter(
-      (entry) => entry.item.type === "notification",
-    );
-    const storedErrors = timeline.entries.filter((entry) => entry.item.type === "error");
-    expect(storedNotifications).toHaveLength(1);
-    expect(storedErrors).toHaveLength(1);
+    expect(timeline.entries.filter((entry) => entry.item.type === "notification")).toHaveLength(1);
+    expect(timeline.entries.filter((entry) => entry.item.type === "error")).toHaveLength(1);
 
-    const liveItems = collector.messages.flatMap((message) =>
-      message.type === "agent_stream" &&
-      message.payload.agentId === agent.id &&
-      message.payload.event.type === "timeline"
-        ? [message.payload.event.item]
-        : [],
-    );
+    const liveItems = collectLiveTimelineItems(collector, agent.id);
     expect(liveItems.filter((item) => item.type === "notification")).toHaveLength(1);
     expect(liveItems.filter((item) => item.type === "error")).toHaveLength(1);
 

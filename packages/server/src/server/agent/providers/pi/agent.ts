@@ -1,11 +1,9 @@
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
-  consumeStreamRetryStatusLine,
   formatProviderRetryMessage,
-  mapStreamRetryToStatusLine,
-  type StreamRetryOutcome,
-  type StreamRetrySlot,
+  StreamRetryTracker,
+  type StreamRetryTerminalOutcome,
 } from "../stream-retry-status.js";
 import {
   MessageContentStream,
@@ -1078,6 +1076,7 @@ function isExtensionUiRequestEvent(
 const PI_STREAM_RETRY_IDENTITY = {
   name: "pi_retry",
   source: "pi_stream_retry",
+  callIdPrefix: "pi-retry",
 } as const;
 
 function isProcessExitEvent(
@@ -1261,7 +1260,7 @@ export class PiRpcAgentSession implements AgentSession {
   private activeClientMessageId: string | null = null;
   private activeAssistantMessageId: string | null = null;
   private readonly activeAssistantContent = new MessageContentStream();
-  private readonly activeStreamRetry: StreamRetrySlot = { current: null };
+  private readonly streamRetry = new StreamRetryTracker(PI_STREAM_RETRY_IDENTITY);
   private activeTurnStarted = false;
   private activeTurnStartedEmitted = false;
   // A run Pi starts by itself (extension message, process exit notice, answered ask) has no
@@ -2404,7 +2403,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.interruptingTurn = null;
     if (!this.activeTurnId && !this.activeTurnStarted) {
       this.activeAssistantContent.reset();
-      this.activeStreamRetry.current = null;
+      this.streamRetry.clear();
       return;
     }
     const turnId = this.currentTurnIdForEvent();
@@ -2421,7 +2420,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.clearNoTurnBuffers();
     // Shutdown preserves unfinished work, but a timed-out Stop still cancels it.
     if (this.closed && !stopped) {
-      this.activeStreamRetry.current = null;
+      this.streamRetry.clear();
       return;
     }
     this.settleStreamRetry(stopped ? { status: "canceled" } : { status: "failed", error }, turnId);
@@ -2686,19 +2685,13 @@ export class PiRpcAgentSession implements AgentSession {
     event: Extract<PiAgentSessionEvent, { type: "auto_retry_start" }>,
     turnId: string | undefined,
   ): void {
-    this.activeStreamRetry.current = {
-      callId: this.activeStreamRetry.current?.callId ?? `pi-retry:${randomUUID()}`,
-      message: formatProviderRetryMessage(event.attempt, event.errorMessage),
-    };
     this.emit({
       type: "timeline",
       provider: this.provider,
       turnId,
-      item: mapStreamRetryToStatusLine(
-        this.activeStreamRetry.current,
-        { status: "running" },
-        PI_STREAM_RETRY_IDENTITY,
-      ),
+      item: this.streamRetry.update({
+        message: formatProviderRetryMessage(event.attempt, event.errorMessage),
+      }),
     });
   }
 
@@ -2706,26 +2699,17 @@ export class PiRpcAgentSession implements AgentSession {
     event: Extract<PiAgentSessionEvent, { type: "auto_retry_end" }>,
     turnId: string | undefined,
   ): void {
-    this.settleStreamRetry(
-      event.success
-        ? { status: "completed" }
-        : {
-            status: "failed",
-            error:
-              event.finalError?.trim() ||
-              this.activeStreamRetry.current?.message ||
-              "Provider retry failed",
-          },
-      turnId,
-    );
+    if (event.success) {
+      this.settleStreamRetry({ status: "completed" }, turnId);
+      return;
+    }
+    const error =
+      event.finalError?.trim() || this.streamRetry.currentMessage || "Provider retry failed";
+    this.settleStreamRetry({ status: "failed", error }, turnId);
   }
 
-  private settleStreamRetry(outcome: StreamRetryOutcome, turnId: string | undefined): void {
-    const item = consumeStreamRetryStatusLine(
-      this.activeStreamRetry,
-      outcome,
-      PI_STREAM_RETRY_IDENTITY,
-    );
+  private settleStreamRetry(outcome: StreamRetryTerminalOutcome, turnId: string | undefined): void {
+    const item = this.streamRetry.settle(outcome);
     if (!item) return;
     this.emit({
       type: "timeline",

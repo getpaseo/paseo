@@ -651,6 +651,44 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
+  trailingNotices(scope: TimelineScope): {
+    floorSeq: number;
+    notices: Array<{ seq: number; item: AgentTimelineItem }>;
+  } {
+    return this.database.read((sql) => {
+      const { id } = requireScope(sql, scope);
+      const ranges = sql.iterate<SourceRangeRecord>(
+        "SELECT start_seq, end_seq, row_seq_start FROM timeline_source_ranges " +
+          "WHERE scope_id = ? ORDER BY start_seq DESC",
+        id,
+      );
+      const notices: Array<{ seq: number; item: AgentTimelineItem }> = [];
+      let floorSeq = 0;
+      for (const range of ranges) {
+        if (range.row_seq_start === null) continue;
+        const record = sql.get<Pick<RowRecord, "item_type" | "row">>(
+          `SELECT item_type, row FROM timeline_rows WHERE ${ACTIVE} AND seq_start = ?`,
+          id,
+          range.row_seq_start,
+        );
+        if (!record) continue;
+        if (
+          record.item_type === "user_message" ||
+          record.item_type === "assistant_message" ||
+          record.item_type === "tool_call"
+        ) {
+          floorSeq = range.end_seq;
+          break;
+        }
+        if (record.item_type === "notification" || record.item_type === "error") {
+          notices.push({ seq: range.end_seq, item: parseRow(record).item });
+        }
+      }
+      notices.reverse();
+      return { floorSeq, notices };
+    });
+  }
+
   lastAssistantMessage(scope: TimelineScope, turnId?: string): string | null {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);

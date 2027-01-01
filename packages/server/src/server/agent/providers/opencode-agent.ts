@@ -2,11 +2,9 @@ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import {
-  consumeStreamRetryStatusLine,
   formatProviderRetryMessage,
-  mapStreamRetryToStatusLine,
-  type StreamRetryOutcome,
-  type StreamRetrySlot,
+  StreamRetryTracker,
+  type StreamRetryTerminalOutcome,
 } from "./stream-retry-status.js";
 import {
   createOpencodeClient,
@@ -2040,7 +2038,7 @@ export interface OpenCodeEventTranslationState {
   hydratedMessageFingerprints?: Map<string, string>;
   hydratedPartFingerprints?: Map<string, string>;
   suppressAssistantMessagesUntilIdle?: { active: boolean };
-  activeStreamRetry?: StreamRetrySlot;
+  streamRetry?: StreamRetryTracker;
   partTypes: Map<string, string>;
   subAgentsByCallId?: Map<string, OpenCodeSubAgentActivityState>;
   subAgentCallIdByChildSessionId?: Map<string, string>;
@@ -2571,34 +2569,47 @@ function resetOpenCodeTurnTrackingState(state: OpenCodeEventTranslationState): v
   if (state.suppressAssistantMessagesUntilIdle) {
     state.suppressAssistantMessagesUntilIdle.active = false;
   }
-  if (state.activeStreamRetry) {
-    state.activeStreamRetry.current = null;
-  }
+  state.streamRetry?.clear();
 }
 
 const OPENCODE_STREAM_RETRY_IDENTITY = {
   name: "opencode_retry",
   source: "opencode_stream_retry",
+  callIdPrefix: "opencode-retry",
 } as const;
 
 function streamRetryOutcomeForTurnTerminal(
   event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
-): StreamRetryOutcome {
+): StreamRetryTerminalOutcome {
   if (event.type === "turn_completed") return { status: "completed" };
   if (event.type === "turn_canceled") return { status: "canceled" };
   return { status: "failed", error: event.error };
 }
 
+function resolveRecoveredChildRetryOutcome(
+  recoveredStatus: "completed" | "failed",
+  latestAssistant?: OpenCodeSessionMessage,
+): StreamRetryTerminalOutcome {
+  if (recoveredStatus === "completed") return { status: "completed" };
+  const assistantError =
+    latestAssistant && "error" in latestAssistant.info ? latestAssistant.info.error : undefined;
+  if (
+    typeof assistantError === "object" &&
+    assistantError !== null &&
+    "name" in assistantError &&
+    assistantError.name === "MessageAbortedError"
+  ) {
+    return { status: "canceled" };
+  }
+  return { status: "failed", error: "Provider retry failed" };
+}
+
 function settleOpenCodeStreamRetry(
   state: OpenCodeEventTranslationState,
-  outcome: StreamRetryOutcome,
+  outcome: StreamRetryTerminalOutcome,
   events: AgentStreamEvent[],
 ): void {
-  const item = consumeStreamRetryStatusLine(
-    state.activeStreamRetry,
-    outcome,
-    OPENCODE_STREAM_RETRY_IDENTITY,
-  );
+  const item = state.streamRetry?.settle(outcome);
   if (!item) return;
   events.push({ type: "timeline", provider: "opencode", item });
 }
@@ -3428,23 +3439,15 @@ function appendOpenCodeSessionStatus(
     // Mirror what opencode's TUI shows: retry attempts are visible activity, not
     // terminal. Update one synthetic status line in place per retry run (matching
     // Codex's stream-retry status row) instead of accumulating repeated error cards.
-    state.activeStreamRetry ??= { current: null };
+    state.streamRetry ??= new StreamRetryTracker(OPENCODE_STREAM_RETRY_IDENTITY);
     const message = formatProviderRetryMessage(
       status.attempt,
       typeof status.message === "string" ? status.message : "",
     );
-    state.activeStreamRetry.current = {
-      callId: state.activeStreamRetry.current?.callId ?? `opencode-retry:${randomUUID()}`,
-      message,
-    };
     events.push({
       type: "timeline",
       provider: "opencode",
-      item: mapStreamRetryToStatusLine(
-        state.activeStreamRetry.current,
-        { status: "running" },
-        OPENCODE_STREAM_RETRY_IDENTITY,
-      ),
+      item: state.streamRetry.update({ message }),
     });
     return;
   }
@@ -3666,7 +3669,7 @@ class OpenCodeAgentSession implements AgentSession {
   private compactionSummaryMessageIds = new Set<string>();
   private emittedCompactionPartIds = new Set<string>();
   private suppressAssistantMessagesUntilIdle = { active: false };
-  private readonly activeStreamRetry: StreamRetrySlot = { current: null };
+  private readonly streamRetry = new StreamRetryTracker(OPENCODE_STREAM_RETRY_IDENTITY);
   private partTypes = new Map<string, string>();
   private availableModesCache: AgentMode[] | null = null;
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
@@ -4564,24 +4567,7 @@ class OpenCodeAgentSession implements AgentSession {
     const latestAssistant = messages?.findLast((message) => message.info.role === "assistant");
     const recoveredStatus = recoverChildStatus(snapshot !== null, status?.type, latestAssistant);
     if (!recoveredStatus) return;
-    if (recoveredStatus !== "running") {
-      const childRetryItem = consumeStreamRetryStatusLine(
-        this.childTranslationStates.get(child.id)?.activeStreamRetry,
-        recoveredStatus === "failed"
-          ? { status: "failed", error: "Provider retry failed" }
-          : { status: "completed" },
-        OPENCODE_STREAM_RETRY_IDENTITY,
-      );
-      if (childRetryItem) {
-        const retryEvent: AgentStreamEvent = {
-          type: "provider_subagent",
-          provider: "opencode",
-          event: { type: "timeline", id: child.id, item: childRetryItem },
-        };
-        this.recordProviderInternalEvent(retryEvent);
-        this.notifySubscribers(retryEvent, null);
-      }
-    }
+    this.settleRecoveredChildStreamRetry(child.id, recoveredStatus, latestAssistant);
     const statusEvent: AgentStreamEvent = {
       type: "provider_subagent",
       provider: "opencode",
@@ -4589,6 +4575,24 @@ class OpenCodeAgentSession implements AgentSession {
     };
     this.recordProviderInternalEvent(statusEvent);
     this.notifySubscribers(statusEvent, null);
+  }
+
+  private settleRecoveredChildStreamRetry(
+    childId: string,
+    recoveredStatus: "running" | "completed" | "failed",
+    latestAssistant?: OpenCodeSessionMessage,
+  ): void {
+    if (recoveredStatus === "running") return;
+    const outcome = resolveRecoveredChildRetryOutcome(recoveredStatus, latestAssistant);
+    const childRetryItem = this.childTranslationStates.get(childId)?.streamRetry?.settle(outcome);
+    if (!childRetryItem) return;
+    const retryEvent: AgentStreamEvent = {
+      type: "provider_subagent",
+      provider: "opencode",
+      event: { type: "timeline", id: childId, item: childRetryItem },
+    };
+    this.recordProviderInternalEvent(retryEvent);
+    this.notifySubscribers(retryEvent, null);
   }
 
   private async hydrateChildSessionTimeline(
@@ -5163,12 +5167,8 @@ class OpenCodeAgentSession implements AgentSession {
     stop.terminal.resolve();
   }
 
-  private settleSessionStreamRetry(outcome: StreamRetryOutcome, turnId: string): void {
-    const item = consumeStreamRetryStatusLine(
-      this.activeStreamRetry,
-      outcome,
-      OPENCODE_STREAM_RETRY_IDENTITY,
-    );
+  private settleSessionStreamRetry(outcome: StreamRetryTerminalOutcome, turnId: string): void {
+    const item = this.streamRetry.settle(outcome);
     if (!item) return;
     this.notifySubscribers({ type: "timeline", provider: "opencode", item }, turnId);
   }
@@ -5652,7 +5652,7 @@ class OpenCodeAgentSession implements AgentSession {
       compactionSummaryMessageIds: this.compactionSummaryMessageIds,
       emittedCompactionPartIds: this.emittedCompactionPartIds,
       suppressAssistantMessagesUntilIdle: this.suppressAssistantMessagesUntilIdle,
-      activeStreamRetry: this.activeStreamRetry,
+      streamRetry: this.streamRetry,
       partTypes: this.partTypes,
       subAgentsByCallId: this.subAgentsByCallId,
       subAgentCallIdByChildSessionId: this.subAgentCallIdByChildSessionId,
@@ -5693,7 +5693,7 @@ class OpenCodeAgentSession implements AgentSession {
       hydratedMessageFingerprints: new Map(),
       hydratedPartFingerprints: new Map(),
       suppressAssistantMessagesUntilIdle: { active: false },
-      activeStreamRetry: { current: null },
+      streamRetry: new StreamRetryTracker(OPENCODE_STREAM_RETRY_IDENTITY),
       partTypes: new Map(),
       subAgentsByCallId: new Map(),
       subAgentCallIdByChildSessionId: new Map(),

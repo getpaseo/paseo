@@ -313,6 +313,10 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     return state.projection.getLastItem(state.nextSeq - 1);
   }
 
+  trailingNotices(scope: TimelineScope) {
+    return this.requireState(scope).projection.getTrailingNotices();
+  }
+
   lastAssistantMessage(scope: TimelineScope, turnId?: string): string | null {
     return this.requireState(scope).projection.getLastAssistantMessage(turnId);
   }

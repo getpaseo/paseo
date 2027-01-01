@@ -137,6 +137,7 @@ import {
   TimelineDeliveryHistory,
   TimelineNoticeLedger,
   timelineNoticeDelivery,
+  TimelineSessionSubscribers,
   type TimelineDelivery,
 } from "../../timeline-delivery.js";
 import { runUpdateCommand, updatedForNewAgents } from "../update-command.js";
@@ -2860,8 +2861,14 @@ class ClaudeAgentSession implements AgentSession {
   private toolUseInputBuffers = new Map<string, string>();
   private subagentHandbackIds = new Set<string>();
   private pendingPermissions = new Map<string, PendingPermission>();
-  private timelineOwner?: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void;
   private readonly directDeliveryHistory = new TimelineDeliveryHistory();
+  private readonly subscribers = new TimelineSessionSubscribers(
+    "Claude",
+    () => this.directDeliveryHistory,
+    (error) => {
+      this.logger.warn({ err: error }, "Subscriber callback threw");
+    },
+  );
   private activeForegroundTurnId: string | null = null;
   /** The prompt the foreground turn answers. Null for a turn that never reaches Claude (/rewind). */
   private foregroundPrompt: ForegroundPrompt | null = null;
@@ -2874,7 +2881,6 @@ class ClaudeAgentSession implements AgentSession {
    * a turn in itself. See observeNotificationTurn.
    */
   private notificationTurnId: string | null = null;
-  private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private readonly timelineAssembler = new TimelineAssembler();
   private readonly taskState = new ClaudeTaskState();
   private readonly taskProtocolSource = new ClaudeTaskProtocolSource({
@@ -3240,17 +3246,7 @@ class ClaudeAgentSession implements AgentSession {
     callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
     options?: { timelineOwner: true },
   ): () => void {
-    if (options?.timelineOwner) {
-      if (this.timelineOwner) throw new Error("Claude session already has a timeline owner");
-      this.timelineOwner = callback;
-      return () => {
-        if (this.timelineOwner === callback) this.timelineOwner = undefined;
-      };
-    }
-    this.subscribers.add(callback);
-    return () => {
-      this.subscribers.delete(callback);
-    };
+    return this.subscribers.subscribe(callback, options);
   }
 
   async stopBackgroundWork(id: string): Promise<void> {
@@ -6717,29 +6713,10 @@ class ClaudeAgentSession implements AgentSession {
       },
       "provider.claude.event_emit",
     );
-    const owner = this.timelineOwner;
-    if (owner) {
-      try {
-        owner(tagged, delivery);
-      } catch (error) {
-        this.logger.warn({ err: error }, "Subscriber callback threw");
-      }
-    }
     if (tagged.type === "timeline" && isTimelineNoticeResetActivity(tagged.item)) {
       this.directDeliveryHistory.state(TimelineNoticeLedger).observeActivity();
     }
-    if (delivery && this.subscribers.size > 0) {
-      const record = delivery(this.directDeliveryHistory);
-      if (!record) return;
-      record();
-    }
-    for (const callback of this.subscribers) {
-      try {
-        callback(tagged);
-      } catch (error) {
-        this.logger.warn({ err: error }, "Subscriber callback threw");
-      }
-    }
+    this.subscribers.publish(tagged, delivery);
   }
 
   private normalizePermissionUpdates(

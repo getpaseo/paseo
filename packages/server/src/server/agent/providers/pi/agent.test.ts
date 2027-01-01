@@ -2250,11 +2250,22 @@ describe("PiRpcAgentSession", () => {
     await session.startTurn("hello");
 
     fakeSession.emit({ type: "turn_start" });
+    // Keep contentIndex 0 open so contentIndex 1 stays buffered inside MessageContentStream
+    // until interrupt() flushes it via finish().
     fakeSession.emit({
       type: "message_update",
-      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "partial " },
+      assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
       message: { role: "assistant", responseId: "resp-1" },
     });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "buffered partial" },
+      message: { role: "assistant", responseId: "resp-1" },
+    });
+    expect(events.timelineItems().filter((item) => item.type === "assistant_message")).toHaveLength(
+      0,
+    );
+
     fakeSession.emit({
       type: "auto_retry_start",
       attempt: 1,
@@ -2265,6 +2276,9 @@ describe("PiRpcAgentSession", () => {
 
     await session.interrupt();
 
+    expect(events.timelineItems().filter((item) => item.type === "assistant_message")).toEqual([
+      expect.objectContaining({ type: "assistant_message", text: "buffered partial" }),
+    ]);
     const retryRows = events
       .timelineItems()
       .filter((item) => item.type === "tool_call" && item.name === "pi_retry");

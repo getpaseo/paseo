@@ -3,6 +3,7 @@ import {
   continuesMetricTurn,
   isTimelineTurnTrigger,
 } from "@getpaseo/protocol/timeline-turn";
+import { isTimelineNoticeResetActivity } from "./timeline-delivery.js";
 import type {
   AgentMetric,
   AgentProvider,
@@ -741,6 +742,29 @@ export class TimelineProjection {
   getLastItem(seq: number): AgentTimelineItem | null {
     const last = this.sourceRanges.at(-1);
     return last?.endSeq === seq && last.rowIndex >= 0 ? this.rows[last.rowIndex].item : null;
+  }
+
+  getTrailingNotices(): {
+    floorSeq: number;
+    notices: Array<{ seq: number; item: AgentTimelineItem }>;
+  } {
+    const notices: Array<{ seq: number; item: AgentTimelineItem }> = [];
+    let floorSeq = 0;
+    for (let i = this.sourceRanges.length - 1; i >= 0; i -= 1) {
+      const range = this.sourceRanges[i]!;
+      if (range.rowIndex < 0) continue;
+      const row = this.rows[range.rowIndex];
+      if (!row) continue;
+      if (isTimelineNoticeResetActivity(row.item)) {
+        floorSeq = range.endSeq;
+        break;
+      }
+      if (row.item.type === "notification" || row.item.type === "error") {
+        notices.push({ seq: range.endSeq, item: row.item });
+      }
+    }
+    notices.reverse();
+    return { floorSeq, notices };
   }
 
   getLastAssistantMessage(turnId?: string): string | null {

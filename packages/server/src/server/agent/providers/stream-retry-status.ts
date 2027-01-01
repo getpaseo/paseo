@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ToolCallTimelineItem } from "../agent-sdk-types.js";
 
 export interface StreamRetryState {
@@ -6,17 +7,17 @@ export interface StreamRetryState {
   details?: string | null;
 }
 
-export interface StreamRetrySlot {
-  current: StreamRetryState | null;
-}
-
-export type StreamRetryOutcome =
-  | { status: "running" | "completed" | "canceled" }
+export type StreamRetryTerminalOutcome =
+  | { status: "completed" }
+  | { status: "canceled" }
   | { status: "failed"; error: string };
+
+export type StreamRetryOutcome = { status: "running" } | StreamRetryTerminalOutcome;
 
 export interface StreamRetryIdentity {
   name: string;
   source: string;
+  callIdPrefix: string;
 }
 
 export function formatProviderRetryMessage(attempt: number, message: string): string {
@@ -33,7 +34,7 @@ export function formatProviderRetryMessage(attempt: number, message: string): st
 export function mapStreamRetryToStatusLine(
   retry: StreamRetryState,
   outcome: StreamRetryOutcome,
-  identity: StreamRetryIdentity,
+  identity: Pick<StreamRetryIdentity, "name" | "source">,
 ): ToolCallTimelineItem {
   const base = {
     type: "tool_call" as const,
@@ -53,14 +54,36 @@ export function mapStreamRetryToStatusLine(
   return { ...base, status: outcome.status, error: null };
 }
 
-/** Clears the active retry slot and returns its settled status row, or null when no retry is active. */
-export function consumeStreamRetryStatusLine(
-  slot: StreamRetrySlot | undefined,
-  outcome: StreamRetryOutcome,
-  identity: StreamRetryIdentity,
-): ToolCallTimelineItem | null {
-  const retry = slot?.current;
-  if (!retry) return null;
-  slot.current = null;
-  return mapStreamRetryToStatusLine(retry, outcome, identity);
+/**
+ * Owns retry row identity and lifecycle for one provider session: reuses one call ID across
+ * attempts within a burst and accepts only terminal outcomes on settlement.
+ */
+export class StreamRetryTracker {
+  private active: StreamRetryState | null = null;
+
+  constructor(private readonly identity: StreamRetryIdentity) {}
+
+  get currentMessage(): string | undefined {
+    return this.active?.message;
+  }
+
+  update(input: { message: string; details?: string | null }): ToolCallTimelineItem {
+    this.active = {
+      callId: this.active?.callId ?? `${this.identity.callIdPrefix}:${randomUUID()}`,
+      message: input.message,
+      ...(input.details !== undefined ? { details: input.details } : {}),
+    };
+    return mapStreamRetryToStatusLine(this.active, { status: "running" }, this.identity);
+  }
+
+  settle(outcome: StreamRetryTerminalOutcome): ToolCallTimelineItem | null {
+    const retry = this.active;
+    if (!retry) return null;
+    this.active = null;
+    return mapStreamRetryToStatusLine(retry, outcome, this.identity);
+  }
+
+  clear(): void {
+    this.active = null;
+  }
 }
