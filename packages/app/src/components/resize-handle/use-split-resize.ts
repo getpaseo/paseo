@@ -137,8 +137,12 @@ export function useSplitResize({
   }, [pendingSizes, sizes, startIndex]);
 
   const commit = useStableEvent((settled: SettledSplitDrag, success: boolean) => {
+    // When `sizes` is a plain React array, check its live JS length so closing a trailing pane
+    // between UI-thread release and `scheduleOnRN` commit still drops stale ratios without doing
+    // a JS-thread SharedValue read.
+    const currentLength = Array.isArray(sizes) ? sizes.length : settled.currentLength;
     const topologyUnchanged =
-      settled.startIndex === index && settled.sizes.length === settled.currentLength;
+      settled.startIndex === index && settled.sizes.length === currentLength;
     if (success && topologyUnchanged) {
       onResize(settled.sizes);
     } else {

@@ -300,6 +300,52 @@ describe("useSplitResize through SplitLayout", () => {
       );
     });
     expect(onResize).not.toHaveBeenCalled();
+
+    // Closing a trailing pane while dragging A/B keeps index 0 unchanged, so length mismatch alone
+    // must also drop the 3-pane ratios instead of committing 3 ratios for 2 panes.
+    await mountSplit({
+      root: group("columns", "horizontal", [pane("a"), pane("b"), pane("c")]),
+      onResize,
+    });
+    await expect.poll(() => dividerSeparators().length).toBe(2);
+    const abSeparator = dividerSeparators()[0]!;
+    const abX = Math.round(abSeparator.getBoundingClientRect().left);
+    act(() => {
+      abSeparator.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 3,
+          button: 0,
+          clientX: abX,
+          clientY: 200,
+        }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerId: 3,
+          button: 0,
+          clientX: abX + 40,
+          clientY: 200,
+        }),
+      );
+    });
+    await mountSplit({
+      root: group("columns", "horizontal", [pane("a"), pane("b")]),
+      onResize,
+    });
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 3,
+          button: 0,
+          clientX: abX + 40,
+          clientY: 200,
+        }),
+      );
+    });
+    expect(onResize).not.toHaveBeenCalled();
   });
 
   it("tracks gesture-pan drags with zero React commits during moves and commits once on release", async () => {

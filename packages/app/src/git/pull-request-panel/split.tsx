@@ -1,13 +1,11 @@
 import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
-import { Children, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { Children, useCallback, useMemo, useState, type ReactNode } from "react";
 import { ScrollView, View, type LayoutChangeEvent } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SplitResizeHandle } from "@/components/resize-handle";
-
-/** Most of the pane the overview may take before it scrolls, until the user drags the separator. */
-const DEFAULT_OVERVIEW_SHARE = 0.5;
+import { createPullRequestSplitLayoutState, DEFAULT_OVERVIEW_SHARE } from "./split-state";
 
 interface PullRequestPaneSplitProps {
   /**
@@ -34,44 +32,43 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
   const insets = useSafeAreaInsets();
   const [overviewShare, setOverviewShare] = useState(DEFAULT_OVERVIEW_SHARE);
   // `splitHeight` and `drawnShare` drive numeric pixel `maxHeight` on the UI thread with zero
-  // React commits during drag or container resize. JS-side layout measurements stay in plain refs
-  // so `onLayout` and `handleResize` never read back freshly written SharedValues synchronously
-  // (on native/GPUI, JS writes to a SharedValue enqueue onto the UI thread asynchronously).
+  // React commits during drag or container resize. JS-side layout measurements live in
+  // `layoutState` behind a write-only sink so callbacks never read back freshly written
+  // SharedValues synchronously.
   const splitHeight = useSharedValue(0);
-  const splitHeightRef = useRef(0);
-  const overviewHeightRef = useRef(0);
   const drawnShare = useSharedValue(DEFAULT_OVERVIEW_SHARE);
   // The overview stops at its content height, so a drag starts from where the separator is
   // drawn rather than from the share the overview may grow to.
   const separatorSizes = useSharedValue([DEFAULT_OVERVIEW_SHARE, 1 - DEFAULT_OVERVIEW_SHARE]);
-  const overviewContentHeightRef = useRef(0);
-
-  const syncSeparatorSizes = useCallback(() => {
-    const total = splitHeightRef.current;
-    const measuredOverview = overviewHeightRef.current;
-    const share = total > 0 && measuredOverview > 0 ? measuredOverview / total : overviewShare;
-    separatorSizes.value = [share, 1 - share];
-  }, [overviewShare, separatorSizes]);
+  const [layoutState] = useState(() =>
+    createPullRequestSplitLayoutState({
+      setSplitHeight: (height) => {
+        splitHeight.value = height;
+      },
+      setSeparatorSizes: (sizes) => {
+        separatorSizes.value = sizes;
+      },
+    }),
+  );
 
   const handleSplitLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      const height = event.nativeEvent.layout.height;
-      splitHeightRef.current = height;
-      splitHeight.value = height;
-      syncSeparatorSizes();
+      layoutState.recordSplitHeight(event.nativeEvent.layout.height, overviewShare);
     },
-    [splitHeight, syncSeparatorSizes],
+    [layoutState, overviewShare],
   );
   const handleOverviewLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      overviewHeightRef.current = event.nativeEvent.layout.height;
-      syncSeparatorSizes();
+      layoutState.recordOverviewHeight(event.nativeEvent.layout.height, overviewShare);
     },
-    [syncSeparatorSizes],
+    [layoutState, overviewShare],
   );
-  const handleOverviewContentSizeChange = useCallback((_width: number, height: number) => {
-    overviewContentHeightRef.current = height;
-  }, []);
+  const handleOverviewContentSizeChange = useCallback(
+    (_width: number, height: number) => {
+      layoutState.recordOverviewContentHeight(height);
+    },
+    [layoutState],
+  );
   const handlePreviewResize = useCallback(
     (nextSizes: number[]) => {
       "worklet";
@@ -84,18 +81,11 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
   );
   const handleResize = useCallback(
     (nextSizes: number[]) => {
-      const share = nextSizes[0];
-      const totalHeight = splitHeightRef.current;
-      if (share === undefined || totalHeight <= 0) {
-        drawnShare.value = overviewShare;
-        return;
-      }
-      const contentShare = overviewContentHeightRef.current / totalHeight;
-      const resolved = resolveDraggedShare(share, overviewShare, contentShare);
+      const resolved = layoutState.resolveReleaseShare(nextSizes[0], overviewShare);
       drawnShare.value = resolved;
       setOverviewShare(resolved);
     },
-    [drawnShare, overviewShare],
+    [drawnShare, layoutState, overviewShare],
   );
   const handleCancelResize = useCallback(() => {
     drawnShare.value = overviewShare;
@@ -167,17 +157,6 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
       </View>
     </View>
   );
-}
-
-/**
- * The share a drag leaves the overview. Short content stops the separator at the content's
- * bottom, so a drag that ends there or below saves what was drawn and keeps any larger share
- * the overview already had. The separator then neither jumps to the pointer nor stays pinned
- * at the old content height when the content grows.
- */
-function resolveDraggedShare(pointerShare: number, currentShare: number, contentShare: number) {
-  if (pointerShare < contentShare) return pointerShare;
-  return Math.max(currentShare, contentShare);
 }
 
 const styles = StyleSheet.create((theme) => ({
