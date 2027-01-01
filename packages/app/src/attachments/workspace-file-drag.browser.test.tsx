@@ -42,6 +42,8 @@ const LINE_RANGE_SELECTION: WorkspaceFileSelection = {
 const layoutStyles = RNStyleSheet.create({
   stage: { position: "relative", width: 700, height: 420 },
   source: { position: "absolute", left: 24, top: 24, width: 180, height: 36 },
+  rows: { position: "absolute", left: 24, top: 24, width: 180 },
+  row: { height: 36 },
   target: { position: "absolute", left: 260, top: 24, width: 320, height: 260 },
   fill: { flex: 1 },
 });
@@ -178,7 +180,7 @@ function TouchProviders({ children }: { children: ReactNode }) {
 function FileRowWithMenu({ name }: { name: string }) {
   return (
     <ContextMenu>
-      <ContextMenuTrigger style={layoutStyles.source}>
+      <ContextMenuTrigger style={layoutStyles.row}>
         <WorkspaceFileDraggable
           serverId="srv-1"
           workspaceId="ws-1"
@@ -200,8 +202,10 @@ function FileRowsWithMenuHarness() {
   return (
     <TouchProviders>
       <View style={layoutStyles.stage}>
-        <FileRowWithMenu name="held" />
-        <FileRowWithMenu name="other" />
+        <View style={layoutStyles.rows}>
+          <FileRowWithMenu name="held" />
+          <FileRowWithMenu name="other" />
+        </View>
         <WorkspaceFileDropZone style={layoutStyles.target} testID="held-drop">
           <DropConsumer serverId="srv-1" workspaceId="ws-1" onWorkspaceDrop={recordWorkspaceDrop} />
         </WorkspaceFileDropZone>
@@ -258,7 +262,9 @@ describe("holding a file row with a finger", () => {
     let browserMenuOpens = false;
     act(() => {
       const { x, y } = elementCenter(target);
-      browserMenuOpens = target.dispatchEvent(
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || !target.contains(hit)) throw new Error("Something covers the right-click target");
+      browserMenuOpens = hit.dispatchEvent(
         new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }),
       );
     });
