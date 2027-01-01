@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineWorkflow, expr, ref, step, terminal, tpl } from "../src/dsl.js";
+import { defineWorkflow, expr, ref, step, finish, tpl } from "../src/dsl.js";
 import {
   buildExpressionContext,
   createWorkflowEngine,
@@ -46,7 +46,7 @@ const quickWorkflow = defineWorkflow({
   steps: {
     check: step.integration("acme.check", {
       input: { ticket: "ACME-1" },
-      on: { ok: terminal.done() },
+      on: { ok: finish.success() },
     }),
   },
 });
@@ -54,13 +54,13 @@ const quickWorkflow = defineWorkflow({
 const sleepyWorkflow = defineWorkflow({
   id: "sleepy",
   on: [{ event: "acme.ping", next: "nap" }],
-  steps: { nap: step.sleep({ duration: "10m", on: { done: terminal.done() } }) },
+  steps: { nap: step.sleep({ duration: "10m", on: { done: finish.success() } }) },
 });
 
 const agentWorkflow = defineWorkflow({
   id: "agentic",
   on: [{ event: "acme.ping", next: "work" }],
-  steps: { work: step.agent({ prompt: "do the work", on: { ok: terminal.done() } }) },
+  steps: { work: step.agent({ prompt: "do the work", on: { ok: finish.success() } }) },
 });
 
 function createHarness(workflows: readonly WorkflowIR[]) {
@@ -104,7 +104,7 @@ describe("engine.advance", () => {
 
     const advanced = await engine.advance(accepted.id);
 
-    expect(advanced?.status).toBe("done");
+    expect(advanced?.status).toBe("succeeded");
     expect(advanced?.attempts.map((a) => [a.stepId, a.outcome])).toEqual([["check", "ok"]]);
   });
 
@@ -168,7 +168,7 @@ const emptyWorkflow = (values?: Record<string, ExprNode>): WorkflowIR =>
     id: "empty",
     on: [{ event: "acme.ping", next: "nap" }],
     values,
-    steps: { nap: step.sleep({ duration: "1m", on: { done: terminal.done() } }) },
+    steps: { nap: step.sleep({ duration: "1m", on: { done: finish.success() } }) },
   });
 
 const baselineRun: WorkflowRunSnapshot = {
@@ -194,7 +194,7 @@ describe("public expression evaluation", () => {
         check: step.integration("acme.check", {
           input: { ticket: tpl`T-${ref("inputs.n")}` },
           on: {
-            ok: terminal.done({
+            ok: finish.success({
               outputs: {
                 seen: ref("steps.check.outputs.seen"),
                 outcome: ref("steps.check.outcome"),
@@ -227,12 +227,13 @@ describe("public expression evaluation", () => {
         occurredAt: new Date("2026-01-01T00:00:00.000Z"),
       },
     });
-    expect(run.status).toBe("done");
+    expect(run.status).toBe("succeeded");
 
     const context = buildExpressionContext(workflow, run);
-    const target = workflow.states["check"]?.on["ok"];
-    if (target === undefined || !("terminal" in target)) {
-      throw new Error("expected check.ok to be a terminal target");
+    const check = workflow.states["check"];
+    const target = check?.kind === "integration" ? check.on["ok"] : undefined;
+    if (target === undefined || !("finish" in target) || target.finish !== "success") {
+      throw new Error("expected check.ok to finish as success");
     }
     const evaluated = Object.fromEntries(
       Object.entries(target.outputs ?? {}).map(([key, node]) => [

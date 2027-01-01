@@ -153,6 +153,85 @@ function finiteChoices(
   return undefined;
 }
 
+/** Keywords that may sit beside `$ref` without narrowing or widening what it accepts. */
+const REF_SIBLINGS = new Set([
+  "$ref",
+  "$defs",
+  "definitions",
+  "$comment",
+  "title",
+  "description",
+  "default",
+  "examples",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+]);
+
+/** Keywords that let a property be declared somewhere other than `properties`. */
+const OPENING_KEYWORDS = [
+  "$ref",
+  "$dynamicRef",
+  "$recursiveRef",
+  "allOf",
+  "anyOf",
+  "oneOf",
+  "not",
+  "if",
+  "then",
+  "else",
+  "patternProperties",
+  "dependentSchemas",
+  "dependencies",
+  "unevaluatedProperties",
+];
+
+/**
+ * The first segment of `path` that `schema` says cannot be there, or `undefined` when the path may
+ * exist. Only plain object schemas and `$ref` are read. Anything that combines schemas counts as
+ * open, so a path that could resolve is never refused.
+ */
+export function findUndeclaredProperty(
+  schema: JsonSchema,
+  path: readonly string[],
+): string | undefined {
+  let node: unknown = schema;
+  for (const segment of path) {
+    const object = plainObjectSchema(node, schema);
+    if (object === undefined) {
+      return undefined;
+    }
+    const properties = isRecord(object["properties"]) ? object["properties"] : undefined;
+    if (properties !== undefined && Object.hasOwn(properties, segment)) {
+      node = properties[segment];
+      continue;
+    }
+    // Listing properties declares the object's shape, even without `additionalProperties`.
+    const additional = object["additionalProperties"];
+    if (additional === false || (additional === undefined && properties !== undefined)) {
+      return segment;
+    }
+    node = additional;
+  }
+  return undefined;
+}
+
+function plainObjectSchema(schema: unknown, root: unknown): Record<string, unknown> | undefined {
+  const seen = new Set<unknown>();
+  let node = schema;
+  while (isRecord(node) && typeof node["$ref"] === "string") {
+    if (seen.has(node) || Object.keys(node).some((key) => !REF_SIBLINGS.has(key))) {
+      return undefined;
+    }
+    seen.add(node);
+    node = resolveLocalReference(root, node["$ref"]);
+  }
+  if (!isRecord(node) || node["type"] !== "object") {
+    return undefined;
+  }
+  return OPENING_KEYWORDS.some((keyword) => Object.hasOwn(node, keyword)) ? undefined : node;
+}
+
 function resolveSchema(schema: unknown, root: unknown, seen: Set<unknown>): unknown {
   if (!isRecord(schema)) {
     return undefined;

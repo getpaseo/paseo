@@ -30,6 +30,7 @@ import type {
   StepLimitsIR,
   StepLimitWaitReason,
 } from "./index.js";
+import { isRunOver } from "./internal/step-ending.js";
 
 export interface FakeClock extends Clock {
   advance(ms: number): Date;
@@ -218,6 +219,7 @@ interface MutableRun {
   loopCounts: Record<string, number>;
   attempts: MutableAttempt[];
   lastGate?: WorkflowRunSnapshot["lastGate"];
+  finishOutcome?: string;
   terminalReason?: string;
   terminalOutputs?: WorkflowRunSnapshot["terminalOutputs"];
   createdAt: Date;
@@ -262,10 +264,6 @@ interface MutableGate {
   resolution?: GateResolution;
 }
 
-function isTerminalStatus(status: WorkflowRunSnapshot["status"]): boolean {
-  return status === "done" || status === "failed" || status === "cancelled";
-}
-
 function cloneRun({ attempts, ...run }: MutableRun): WorkflowRunSnapshot {
   return { ...structuredClone(run), attempts: attempts.map(cloneAttempt) };
 }
@@ -304,7 +302,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       if (
         run.workflowId === workflowId &&
         run.subjectKey === subjectKey &&
-        !isTerminalStatus(run.status) &&
+        !isRunOver(run.status) &&
         run.status !== "queued"
       ) {
         return run;
@@ -339,11 +337,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
     }
     const windowStart = now.getTime() - pace.windowMs;
     const starts = others
-      .flatMap((other) =>
-        other.status === "skipped" || other.admittedAt === undefined
-          ? []
-          : [other.admittedAt.getTime()],
-      )
+      .flatMap((other) => (other.admittedAt === undefined ? [] : [other.admittedAt.getTime()]))
       .filter((startedAt) => startedAt > windowStart && startedAt <= now.getTime())
       .sort((left, right) => left - right);
     if (starts.length < pace.max) {
@@ -626,6 +620,10 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       if (attempt === undefined) {
         throw new Error(`attempt "${input.attemptId}" not found`);
       }
+      // What has ended stays ended, as in a durable store.
+      if (isRunOver(run.status) || (attempt.status !== "running" && attempt.status !== "waiting")) {
+        return cloneRun(run);
+      }
       attempt.status = input.status;
       attempt.outcome = input.outcome;
       attempt.output = input.output === undefined ? undefined : structuredClone(input.output);
@@ -641,6 +639,9 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       if (run === undefined) {
         throw new Error(`run "${input.runId}" not found`);
       }
+      if (isRunOver(run.status)) {
+        return cloneRun(run);
+      }
       run.status = input.status;
       if (input.status === "paused") {
         run.pausedFromStatus = input.pausedFromStatus;
@@ -653,6 +654,9 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       if (input.lastGate !== undefined) {
         run.lastGate = { ...input.lastGate };
       }
+      if (input.finishOutcome !== undefined) {
+        run.finishOutcome = input.finishOutcome;
+      }
       if (input.terminalReason !== undefined) {
         run.terminalReason = input.terminalReason;
       }
@@ -660,7 +664,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
         run.terminalOutputs = structuredClone(input.terminalOutputs);
       }
       run.updatedAt = new Date(input.now.getTime());
-      if (isTerminalStatus(input.status)) {
+      if (isRunOver(input.status)) {
         run.completedAt = new Date(input.now.getTime());
       }
       return cloneRun(run);

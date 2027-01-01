@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineTrigger, defineWorkflow, step, terminal } from "../src/dsl.js";
+import { defineTrigger, defineWorkflow, step, finish } from "../src/dsl.js";
 import {
   createWorkflowEngine,
   validateWorkflowIR,
@@ -90,7 +90,7 @@ const triage = defineWorkflow({
       auth: { vault: {} },
       outcomes: ["bug", "duplicate"],
       output: z.object({ summary: z.string(), outcome: z.string().optional() }),
-      on: { bug: terminal.done("bug"), duplicate: terminal.done("duplicate") },
+      on: { bug: finish.success("bug"), duplicate: finish.success("duplicate") },
     }),
   },
 });
@@ -170,7 +170,7 @@ describe("agent step outcomes", () => {
       output: { outcome: "approved" },
     });
 
-    expect(done.status).toBe("done");
+    expect(done.status).toBe("succeeded");
     expect(lastAttempt(done).outcome).toBe("ok");
   });
 
@@ -198,7 +198,7 @@ describe("agent step outcomes", () => {
           work: step.agent({
             prompt: "work",
             outcomes: ["yes", "no"],
-            on: { yes: terminal.done("yes"), "*": terminal.done("other") },
+            on: { yes: finish.success("yes"), "*": finish.success("other") },
           }),
         },
       }),
@@ -226,11 +226,11 @@ describe("agent step outcomes", () => {
             maxLoops: 2,
             outcomes: ["timeout", "skipped", "max_loops_exceeded"],
             on: {
-              timeout: terminal.done("reported timeout"),
-              skipped: terminal.done("reported skipped"),
-              max_loops_exceeded: terminal.done("reported limit"),
+              timeout: finish.success("reported timeout"),
+              skipped: finish.success("reported skipped"),
+              max_loops_exceeded: finish.success("reported limit"),
             },
-            onMaxLoopsExceeded: terminal.failed("real limit"),
+            onMaxLoopsExceeded: finish.failed("real limit"),
           }),
         },
       }),
@@ -267,7 +267,7 @@ states:
   });
 
   it("routes through * like any other outcome", async () => {
-    const { engine } = createHost([compile('{ "*": cancelled }')()]);
+    const { engine } = createHost([compile('{ "*": skipped }')()]);
     const run = await engine.start({ workflowId: "inherited" });
 
     const done = await engine.completeAgentStep({
@@ -276,7 +276,7 @@ states:
       outcome: "constructor",
     });
 
-    expect(done.status).toBe("cancelled");
+    expect(done.status).toBe("skipped");
   });
 });
 
@@ -289,7 +289,7 @@ describe("integration step outcomes", () => {
       steps: {
         check: step.integration("acme.check", {
           input: { report },
-          on: { found: terminal.done("found"), "*": terminal.done("other") },
+          on: { found: finish.success("found"), "*": finish.success("other") },
         }),
       },
     });
@@ -310,7 +310,7 @@ describe("integration step outcomes", () => {
 
       steps: {
         check: step.integration("acme.check", {
-          on: { found: terminal.done(), lost: terminal.done() },
+          on: { found: finish.success(), lost: finish.success() },
         }),
       },
     });
@@ -340,7 +340,7 @@ describe("a suspended integration that reports an outcome it does not list", () 
     id: "waiting",
     on: [{ event: "manual.run", next: "ci" }],
 
-    steps: { ci: step.integration("acme.wait", { on: { green: terminal.done() } }) },
+    steps: { ci: step.integration("acme.wait", { on: { green: finish.success() } }) },
   });
   const event = {
     id: "evt-1",
@@ -389,14 +389,17 @@ describe("engine results", () => {
         title: "Go?",
         choices: [{ id: "timeout", label: "A choice that happens to be called timeout" }],
         timeout: "1m",
-        onTimeout: "after",
-        on: { timeout: terminal.failed("chose timeout") },
+        onTimeout: "unanswered",
+        on: { timeout: finish.failed("chose timeout") },
+      }),
+      unanswered: step.branch({
+        cases: [{ if: "steps.ask.outcome == null", next: "after" }],
+        else: finish.failed("the timed out gate kept an outcome"),
       }),
       after: step.gate({
         title: "Again?",
         choices: [{ id: "go", label: "Go" }],
-        when: "steps.ask.outcome == null",
-        on: { go: terminal.done("after") },
+        on: { go: finish.success("after") },
       }),
     },
   });
@@ -409,13 +412,13 @@ describe("engine results", () => {
       ci: step.integration("acme.wait", {
         timeout: "1m",
         onTimeout: "review",
-        on: { green: terminal.done() },
+        on: { green: finish.success() },
       }),
       review: step.waitWorkflow({
         workflow: "missing",
         outputKey: "key",
         timeout: "1m",
-        onTimeout: terminal.done("both timed out"),
+        onTimeout: finish.success("both timed out"),
       }),
     },
   });
@@ -472,30 +475,6 @@ describe("engine results", () => {
     expect(resumed.status).toBe("waiting");
   });
 
-  it("stores a skipped step with no outcome and follows onSkipped", async () => {
-    const { engine } = createHost([
-      defineWorkflow({
-        id: "skip",
-        on: [{ event: "manual.run", next: "maybe" }],
-
-        steps: {
-          maybe: step.agent({
-            prompt: "maybe",
-            when: "false",
-            onSkipped: terminal.done("skipped"),
-            on: { ok: terminal.failed("ran") },
-          }),
-        },
-      }),
-    ]);
-
-    const run = await engine.start({ workflowId: "skip" });
-
-    expect(run.terminalReason).toBe("skipped");
-    expect(lastAttempt(run).status).toBe("skipped");
-    expect(lastAttempt(run).outcome).toBeUndefined();
-  });
-
   it.each([
     ["the step routes back into itself", { again: "work" }],
     ["another step routes back to it", { again: "other" }],
@@ -510,7 +489,7 @@ describe("engine results", () => {
             prompt: "work",
             maxLoops: 2,
             outcomes: ["again"],
-            onMaxLoopsExceeded: terminal.failed("limit"),
+            onMaxLoopsExceeded: finish.failed("limit"),
             on,
           }),
           other: step.sleep({ duration: "1m", on: { done: "work" } }),
@@ -532,28 +511,6 @@ describe("engine results", () => {
   });
 
   // `*` is for outcomes. Each engine result has only its own field.
-  it("does not catch a skip with *", async () => {
-    const { engine } = createHost([
-      defineWorkflow({
-        id: "star-skip",
-        on: [{ event: "manual.run", next: "maybe" }],
-
-        steps: {
-          maybe: step.agent({
-            prompt: "maybe",
-            when: "false",
-            on: { "*": terminal.done("caught") },
-          }),
-        },
-      }),
-    ]);
-
-    const run = await engine.start({ workflowId: "star-skip" });
-
-    expect(run.status).toBe("failed");
-    expect(run.terminalReason).toBe('step "maybe" was skipped and has no on_skipped route');
-  });
-
   it("does not catch a timeout with *", async () => {
     const { engine, clock } = createHost([
       defineWorkflow({
@@ -565,7 +522,7 @@ describe("engine results", () => {
             title: "Go?",
             choices: [{ id: "go", label: "Go" }],
             timeout: "1m",
-            on: { "*": terminal.done("caught") },
+            on: { "*": finish.success("caught") },
           }),
         },
       }),
@@ -597,7 +554,7 @@ ${body.replace(/^/gm, "    ")}
       `kind: agent
 prompt: work
 outcomes: [bug]
-on: { bug: done, nope: done }`,
+on: { bug: success, nope: success }`,
       'states.work.on.nope: step "work": "nope" is not a declared outcome',
     ],
     [
@@ -605,7 +562,7 @@ on: { bug: done, nope: done }`,
       `kind: agent
 prompt: work
 outcomes: [bug, duplicate]
-on: { bug: done }`,
+on: { bug: success }`,
       'states.work.on: step "work": outcome "duplicate" has no route',
     ],
     [
@@ -613,7 +570,7 @@ on: { bug: done }`,
       `kind: agent
 prompt: work
 max_loops: 3
-on: { ok: done }`,
+on: { ok: success }`,
       'states.work: step "work": max_loops needs on_max_loops_exceeded',
     ],
     [
@@ -621,7 +578,7 @@ on: { ok: done }`,
       `kind: agent
 prompt: work
 max_loops: 3
-on: { ok: done, max_loops_exceeded: failed }`,
+on: { ok: success, max_loops_exceeded: failed }`,
       'states.work.on.max_loops_exceeded: step "work": "max_loops_exceeded" is not a declared outcome; route the loop limit with on_max_loops_exceeded',
     ],
     [
@@ -630,16 +587,8 @@ on: { ok: done, max_loops_exceeded: failed }`,
 title: Go?
 choices: [{ id: go, label: Go }]
 timeout: 1m
-on: { go: done, timeout: failed }`,
+on: { go: success, timeout: failed }`,
       'states.work.on.timeout: step "work": "timeout" is not a declared outcome; route a timeout with on_timeout',
-    ],
-    [
-      "skipped in on:",
-      `kind: agent
-prompt: work
-when: "false"
-on: { ok: done, skipped: failed }`,
-      'states.work.on.skipped: step "work": "skipped" is not a declared outcome; route a skipped step with on_skipped',
     ],
     [
       "timeout in a workflow wait's on:",
@@ -647,14 +596,14 @@ on: { ok: done, skipped: failed }`,
 workflow: child
 output_key: key
 timeout: 1m
-on: { approved: done, timeout: failed }`,
+on: { approved: success, timeout: failed }`,
       'states.work.on.timeout: step "work": "on" routes outcomes; route a timeout with on_timeout',
     ],
     [
       "timeout in an integration wait's on:",
       `kind: acme.wait
 timeout: 1m
-on: { green: done, timeout: failed }`,
+on: { green: success, timeout: failed }`,
       'states.work.on.timeout: step "work": "on" routes outcomes; route a timeout with on_timeout',
     ],
     [
@@ -662,7 +611,7 @@ on: { green: done, timeout: failed }`,
       `kind: agent
 prompt: work
 outcomes: [bug, bug]
-on: { bug: done }`,
+on: { bug: success }`,
       'states.work.outcomes: step "work": duplicate outcome "bug"',
     ],
     [
@@ -670,7 +619,7 @@ on: { bug: done }`,
       `kind: agent
 prompt: work
 outcomes: ["*"]
-on: { "*": done }`,
+on: { "*": success }`,
       'states.work.outcomes: step "work": "*" is the catch-all route, not an outcome name',
     ],
   ])("refuses %s", (_name, body, issue) => {
@@ -683,7 +632,7 @@ on: { "*": done }`,
         compile(`kind: gate
 title: Go?
 choices: [{ id: go, label: Go }, { id: stop, label: Stop }]
-on: { go: done }`),
+on: { go: success }`),
       ),
     ).toEqual(['states.work.on: step "work": outcome "stop" has no route']);
     expect(issuesOf(compile(`kind: sleep\nduration: 1m`))).toEqual([
@@ -703,14 +652,12 @@ on: { ok: work }`),
       issuesOf(
         compile(`kind: agent
 prompt: work
-when: "true"
 max_loops: 1
 on_max_loops_exceeded: work
-on_skipped: nowhere
-on: { ok: done }`),
+on: { ok: nowhere }`),
       ),
     ).toEqual([
-      'states.work.on_skipped: transition target "nowhere" does not exist in states',
+      'states.work.on.ok: transition target "nowhere" does not exist in states',
       'states.work.on_max_loops_exceeded: on_max_loops_exceeded on "work" cannot target itself',
     ]);
   });
@@ -723,12 +670,10 @@ states:
   rework:
     kind: agent
     prompt: rework
-    when: "true"
     max_loops: 3
     outcomes: [pr_ready, needs_maintainer]
-    on: { pr_ready: done, needs_maintainer: failed }
-    on_max_loops_exceeded: cancelled
-    on_skipped: done
+    on: { pr_ready: success, needs_maintainer: failed }
+    on_max_loops_exceeded: skipped
 `);
     const fromTypeScript = defineWorkflow({
       id: "same",
@@ -737,12 +682,10 @@ states:
       steps: {
         rework: step.agent({
           prompt: "rework",
-          when: "true",
           maxLoops: 3,
           outcomes: ["pr_ready", "needs_maintainer"],
-          on: { pr_ready: "done", needs_maintainer: "failed" },
-          onMaxLoopsExceeded: "cancelled",
-          onSkipped: "done",
+          on: { pr_ready: "success", needs_maintainer: "failed" },
+          onMaxLoopsExceeded: "skipped",
         }),
       },
     });
@@ -750,8 +693,7 @@ states:
     expect(fromTypeScript).toEqual(fromYaml);
     expect(fromYaml.states["rework"]).toMatchObject({
       outcomes: [{ id: "pr_ready" }, { id: "needs_maintainer" }],
-      onMaxLoopsExceeded: { terminal: "cancelled" },
-      onSkipped: { terminal: "done" },
+      onMaxLoopsExceeded: { finish: "skipped" },
     });
   });
 
@@ -761,27 +703,27 @@ states:
       prompt: "work",
       outcomes: ["pr_ready"],
       // @ts-expect-error -- "merged" is not a declared outcome
-      on: { pr_ready: "done", merged: "done" },
+      on: { pr_ready: "success", merged: "success" },
     });
     step.agent("work", {
       prompt: "work",
       outcomes: ["pr_ready"],
       // @ts-expect-error -- "ok" is only the outcome of a step that declares none
-      on: { ok: "done" },
+      on: { ok: "success" },
     });
     step.agent({
       prompt: "work",
       // @ts-expect-error -- a step that declares no outcomes has only "ok"
-      on: { pr_ready: "done" },
+      on: { pr_ready: "success" },
     });
     step.gate({
       title: "Go?",
       choices: [{ id: "go", label: "Go" }],
       // @ts-expect-error -- "timeout" is not a choice; it is routed with onTimeout
-      on: { go: "done", timeout: "failed" },
+      on: { go: "success", timeout: "failed" },
     });
     // @ts-expect-error -- a sleep reports only "done"
-    step.sleep({ duration: "1m", on: { ok: "done" } });
+    step.sleep({ duration: "1m", on: { ok: "success" } });
     expect(() =>
       defineTrigger({
         name: "typed",
@@ -790,7 +732,7 @@ states:
           prompt: "work",
           outcomes: ["pr_ready"],
           // @ts-expect-error -- "merged" is not a declared outcome
-          on: { pr_ready: "done", merged: "done" },
+          on: { pr_ready: "success", merged: "success" },
         },
       }),
     ).toThrow('"merged" is not a declared outcome');
@@ -810,8 +752,8 @@ ${body.replace(/^/gm, "    ")}
   it.each([
     ["agent", "on_timeout", "kind: agent\nprompt: work\non_timeout: failed"],
     ["agent", "on_timeout", "kind: agent\nprompt: work\nonTimeout: failed"],
-    ["sleep", "on_timeout", "kind: sleep\nduration: 1m\non: { done: done }\non_timeout: failed"],
-    ["sleep", "on_timeout", "kind: sleep\nduration: 1m\non: { done: done }\nonTimeout: failed"],
+    ["sleep", "on_timeout", "kind: sleep\nduration: 1m\non: { done: success }\non_timeout: failed"],
+    ["sleep", "on_timeout", "kind: sleep\nduration: 1m\non: { done: success }\nonTimeout: failed"],
   ])("refuses a workflow file that sets %s %s", (kind, _field, body) => {
     expect(file(body)).toThrow(
       `cannot time out; on_timeout is for gate, integration and wait_workflow steps`,
@@ -837,7 +779,7 @@ run:
         name: "untimed",
         on: [{ event: "manual.run" }],
         // @ts-expect-error an agent step cannot time out
-        run: { prompt: "work", onTimeout: terminal.failed() },
+        run: { prompt: "work", onTimeout: finish.failed() },
       }),
     ).toThrow("an agent step cannot time out; onTimeout is for gate, integration");
   });
@@ -850,17 +792,17 @@ run:
 
         steps: {
           // @ts-expect-error a sleep step cannot time out
-          nap: step.sleep({ duration: "1m", on: { done: "done" }, onTimeout: "failed" }),
+          nap: step.sleep({ duration: "1m", on: { done: "success" }, onTimeout: "failed" }),
         },
       }),
     ).toThrow("a sleep step cannot time out; onTimeout is for gate, integration");
   });
 
   it("refuses a compiled agent step that carries onTimeout", () => {
-    const compiled = file("kind: agent\nprompt: work\non: { ok: done }")();
+    const compiled = file("kind: agent\nprompt: work\non: { ok: success }")();
     const withTimeout = {
       ...compiled,
-      states: { work: { ...compiled.states["work"], onTimeout: { terminal: "failed" } } },
+      states: { work: { ...compiled.states["work"], onTimeout: { finish: "failed" } } },
     };
 
     expect(() => validateWorkflowIR(withTimeout)).toThrow(WorkflowValidationError);
@@ -878,10 +820,8 @@ describe("the attempt the engine writes", () => {
       { ...ids, status: "completed" },
       // @ts-expect-error a timed out attempt has none
       { ...ids, status: "timed_out", outcome: "ok" },
-      // @ts-expect-error a skipped attempt has none
-      { ...ids, status: "skipped", outcome: "ok" },
     ];
 
-    expect(writes).toHaveLength(5);
+    expect(writes).toHaveLength(4);
   });
 });
