@@ -16,6 +16,7 @@ import type { PluginSidebarNavItem, SidebarPlace } from "@/sidebar-nav";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { darkPureBlackTheme, darkTheme, lightTheme, type Theme } from "@/styles/theme";
 import { UsageSidebarRoot } from "@/usage";
+import { toCssColor } from "@/test/highlight-dom";
 import { SidebarSurfaceProvider, useSidebarSurface } from "./sidebar-surface";
 import { PhoneFloatingControls } from "./sidebar/phone/internal/floating-controls";
 import { ProjectStatusIndicator } from "./sidebar/project-leading-visual";
@@ -59,15 +60,6 @@ const EMPTY_MORE_PLACE: SidebarPlace<PluginSidebarNavItem<"footer">> = {
   info: undefined,
   entries: [],
 };
-
-function normalizeColor(value: string): string {
-  const probe = document.createElement("div");
-  probe.style.color = value;
-  document.body.appendChild(probe);
-  const computed = getComputedStyle(probe).color;
-  probe.remove();
-  return computed;
-}
 
 function makeViewport(input: {
   width: number;
@@ -118,7 +110,7 @@ function readGradientStopColor(container: Element, testID: string): string {
   const host = container.querySelector(`[data-testid="${testID}"]`);
   const stop = host?.querySelector("stop");
   const color = stop?.getAttribute("stop-color") ?? "";
-  return color ? normalizeColor(color) : "";
+  return color ? toCssColor(document.body, color) : "";
 }
 
 let mounted: { root: Root; container: HTMLDivElement }[] = [];
@@ -225,7 +217,7 @@ describe.each(THEMES)(
             rightInset: 84,
           }),
           expectedSurface: "surface0",
-          expectedColor: normalizeColor(theme.colors.surface0),
+          expectedColor: toCssColor(document.body, theme.colors.surface0),
         },
         {
           label: "unfolded landscape docked touching trailing bar",
@@ -236,13 +228,13 @@ describe.each(THEMES)(
             rightInset: 84,
           }),
           expectedSurface: "surface0",
-          expectedColor: normalizeColor(theme.colors.surface0),
+          expectedColor: toCssColor(document.body, theme.colors.surface0),
         },
         {
           label: "desktop docked without vertical bar",
           viewport: makeViewport({ width: 1280, height: 800, verticalBarEdge: "none" }),
           expectedSurface: "surfaceSidebar",
-          expectedColor: normalizeColor(theme.colors.surfaceSidebar),
+          expectedColor: toCssColor(document.body, theme.colors.surfaceSidebar),
         },
       ];
 
@@ -272,23 +264,19 @@ describe.each(THEMES)(
       const queryClient = new QueryClient();
 
       for (const surface of ["surface0", "surfaceSidebar"] as const) {
-        const expectedBase = normalizeColor(
+        const expectedBase = toCssColor(
+          document.body,
           surface === "surface0" ? theme.colors.surface0 : theme.colors.surfaceSidebar,
         );
-        // test-stubs/react-native-unistyles.ts evaluates StyleSheet.create once with lightTheme,
-        // while withUnistyles (ExplorerFrame, EdgeFade) tracks UnistylesRuntime.setTheme live.
-        const expectedBadgeBase = normalizeColor(
-          surface === "surface0" ? lightTheme.colors.surface0 : lightTheme.colors.surfaceSidebar,
+        const expectedBadgeHover = toCssColor(
+          document.body,
+          surface === "surface0" ? theme.colors.surfaceHover : theme.colors.surfaceSidebarHover,
         );
-        const expectedBadgeHover = normalizeColor(
+        const expectedBadgeSelected = toCssColor(
+          document.body,
           surface === "surface0"
-            ? lightTheme.colors.surfaceHover
-            : lightTheme.colors.surfaceSidebarHover,
-        );
-        const expectedBadgeSelected = normalizeColor(
-          surface === "surface0"
-            ? lightTheme.colors.surfaceSelected
-            : lightTheme.colors.surfaceSidebarSelected,
+            ? theme.colors.surfaceSelected
+            : theme.colors.surfaceSidebarSelected,
         );
 
         const container = mount(
@@ -315,7 +303,7 @@ describe.each(THEMES)(
           '[data-testid="badge-selected"] [data-testid="project-status-badge"]',
         ) as HTMLElement;
 
-        expect(getComputedStyle(baseBadge).backgroundColor).toBe(expectedBadgeBase);
+        expect(getComputedStyle(baseBadge).backgroundColor).toBe(expectedBase);
         expect(getComputedStyle(hoverBadge).backgroundColor).toBe(expectedBadgeHover);
         expect(getComputedStyle(selectedBadge).backgroundColor).toBe(expectedBadgeSelected);
         expect(readGradientStopColor(container, "sidebar-top-scrim")).toBe(expectedBase);

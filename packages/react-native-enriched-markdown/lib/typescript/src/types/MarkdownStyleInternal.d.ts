@@ -214,6 +214,10 @@ interface HighlightStyleInternal {
     color: string;
     backgroundColor: string;
 }
+interface FindMatchStyleInternal {
+    color: string;
+    backgroundColor: string;
+}
 export interface MarkdownStyleInternal {
     paragraph: ParagraphStyleInternal;
     h1: HeadingStyleInternal;
@@ -244,6 +248,7 @@ export interface MarkdownStyleInternal {
     superscript: SuperscriptStyleInternal;
     subscript: SubscriptStyleInternal;
     highlight: HighlightStyleInternal;
+    findMatch: FindMatchStyleInternal;
 }
 export {};
 //# sourceMappingURL=MarkdownStyleInternal.d.ts.map

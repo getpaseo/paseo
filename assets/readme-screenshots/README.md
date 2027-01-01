@@ -1,6 +1,6 @@
 # README screenshots
 
-The images in the repository README, made from captures of the Mac app and the iOS app. The demo tells the story of the paseo.sh homepage: the homepage is ready to ship, and an agent starts three more agents on two machines.
+The images in the repository README and `packages/website/public/hero-mockup.png`, the picture on the website's comparison pages, made from captures of the Mac app and the iOS app. The demo tells the story of the paseo.sh homepage: the homepage is ready to ship, and an agent starts three more agents on two machines.
 
 | Image                  | Shows                                                                                     |
 | ---------------------- | ----------------------------------------------------------------------------------------- |
@@ -36,6 +36,6 @@ Use the default theme. System resolves to Pure Black on a dark device. If the Ma
 
 4. Capture the phone with the dev client, as described in [store screenshots](../store-screenshots/README.md#recapture), at `--pixel-density 3`. Run Metro in development mode, because the dev client's Tools button and error toasts can be dismissed there.
 
-5. Capture the Mac terminals before the phone terminal. A terminal takes the size of the client that opened it last, so run its commands again after you switch.
+5. Capture the Mac terminals before the phone terminal. A terminal takes the size of the client that opened it last, so run its commands again after you switch. Vitest prints the checkout path at the top of a run; use `--reporter=verbose` on the phone so the path scrolls off.
 
 Before you commit, open every image at full size. Check that no real host, account, path or development control is visible.

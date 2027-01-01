@@ -18,14 +18,12 @@ import {
 const WAITING_WORKFLOWS = {
   sleep: defineWorkflow({
     id: "wait-sleep",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: { work: step.sleep({ duration: "1m", on: { done: terminal.done("woke") } }) },
   }),
   gate: defineWorkflow({
     id: "wait-gate",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: {
       work: step.gate({
         title: "Go?",
@@ -38,8 +36,7 @@ const WAITING_WORKFLOWS = {
   }),
   integration: defineWorkflow({
     id: "wait-integration",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: {
       work: step.integration("host.wait", {
         timeout: "1m",
@@ -50,8 +47,7 @@ const WAITING_WORKFLOWS = {
   }),
   wait_workflow: defineWorkflow({
     id: "wait-workflow",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: {
       work: step.waitWorkflow({
         workflow: "wait-sleep",
@@ -64,8 +60,7 @@ const WAITING_WORKFLOWS = {
   }),
   pending: defineWorkflow({
     id: "wait-pending",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: { work: step.agent({ prompt: "work", on: { ok: terminal.done("woke") } }) },
   }),
 } satisfies Record<string, WorkflowIR>;

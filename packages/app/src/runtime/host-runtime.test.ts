@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AppStateStatus } from "react-native";
 import {
   bindHostRuntimeAppState,
+  bindHostRuntimeNetworkRecovery,
   startHostRuntimeBootstrap,
 } from "@/navigation/host-runtime-bootstrap";
 import type {
@@ -31,7 +32,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { queryClient } from "@/data/query-client";
 import { checkoutStatusQueryKey } from "@/git/query-keys";
-import { upsertDesktopDaemonConnection } from "./daemon-start-service";
+import { DaemonStartService, upsertDesktopDaemonConnection } from "./daemon-start-service";
 import {
   buildRoutedProbeClientConfig,
   buildRuntimeClientConfig,
@@ -608,6 +609,36 @@ function nextHostConfirmationChange(store: HostRuntimeStore): Promise<void> {
       resolve();
     });
   });
+}
+
+/** Relay dials that never settle, as while the daemon behind the relay is down. */
+function withUnansweredRelay(onDial: () => void) {
+  return (base: HostRuntimeControllerDeps): HostRuntimeControllerDeps => ({
+    ...base,
+    connectToDaemon: (input) => {
+      if (input.connection.type !== "relay") return base.connectToDaemon(input);
+      onDial();
+      return new Promise(() => {});
+    },
+  });
+}
+
+/** What the desktop start command returns for a managed daemon that is up. */
+function runningDaemonStatus(input: { serverId: string; ownerEndpoint: string }) {
+  return {
+    status: "running" as const,
+    home: "/home",
+    desktopManaged: true,
+    ownedByDesktop: true,
+    startedAt: "2026-01-01T00:00:00.000Z",
+    pid: 1234,
+    listen: "127.0.0.1:6767",
+    ownerEndpoint: input.ownerEndpoint,
+    serverId: input.serverId,
+    hostname: "desktop",
+    version: "1.0.0",
+    error: null,
+  };
 }
 
 /** A dial that hangs until its attempt aborts, as a host that never answers does. */
@@ -2473,20 +2504,10 @@ describe("HostRuntimeController", () => {
           if (snap) observedStatuses.push(snap.connectionStatus);
         });
 
-        const result = await upsertDesktopDaemonConnection(store, {
-          status: "running",
-          home: "/home",
-          desktopManaged: true,
-          ownedByDesktop: true,
-          startedAt: "2026-01-01T00:00:00.000Z",
-          pid: 1234,
-          listen: "127.0.0.1:6767",
-          ownerEndpoint,
-          serverId: initialHost.serverId,
-          hostname: "desktop",
-          version: "1.0.0",
-          error: null,
-        });
+        const result = await upsertDesktopDaemonConnection(
+          store,
+          runningDaemonStatus({ serverId: initialHost.serverId, ownerEndpoint }),
+        );
         expect(result).toEqual({ ok: true });
         await vi.advanceTimersByTimeAsync(0);
 
@@ -2508,6 +2529,112 @@ describe("HostRuntimeController", () => {
       }
     },
   );
+
+  describe("when the managed daemon reports ready for a saved host", () => {
+    const ownerEndpoint = "/run/user/1000/paseo/owner-managed.sock";
+    const ownerSocket: HostConnection = {
+      id: `socket:${ownerEndpoint}`,
+      type: "directSocket",
+      path: ownerEndpoint,
+    };
+    const loopbackTcp: HostConnection = {
+      id: "direct:localhost:6767",
+      type: "directTcp",
+      endpoint: "localhost:6767",
+    };
+
+    async function launchSavedHost(
+      connections: HostConnection[],
+      latencies: Record<string, number | Error>,
+      deps: (base: HostRuntimeControllerDeps) => HostRuntimeControllerDeps = (base) => base,
+    ) {
+      const host = makeHost({
+        serverId: "srv_managed",
+        connections,
+        preferredConnectionId: ownerSocket.id,
+      });
+      const clients: FakeDaemonClient[] = [];
+      const base = makeDeps(latencies, clients);
+      const store = new HostRuntimeStore({
+        storage: createMemoryHostRuntimeStorage({
+          "@paseo:daemon-registry": JSON.stringify([host]),
+          "@paseo:e2e": "1",
+        }),
+        deps: deps(base),
+      });
+      onTestFinished(() => store.syncHosts([]));
+      await store.boot();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const daemonStart = new DaemonStartService({
+        store,
+        startDesktopDaemon: async () =>
+          runningDaemonStatus({ serverId: host.serverId, ownerEndpoint }),
+      });
+      return {
+        clients,
+        snapshot: () => store.getSnapshot(host.serverId),
+        async daemonReportsReady() {
+          expect(await daemonStart.start()).toEqual({ ok: true });
+          await vi.advanceTimersByTimeAsync(0);
+        },
+      };
+    }
+
+    beforeEach(useHostRuntimeClock);
+
+    it("connects without waiting for the retry timer", async () => {
+      const latencies: Record<string, number | Error> = { [ownerSocket.id]: new Error("ENOENT") };
+      const app = await launchSavedHost([ownerSocket], latencies);
+      expect(app.snapshot()?.connectionStatus).not.toBe("online");
+
+      latencies[ownerSocket.id] = 1;
+      await app.daemonReportsReady();
+
+      expect(app.snapshot()?.activeConnectionId).toBe(ownerSocket.id);
+      expect(app.snapshot()?.connectionStatus).toBe("online");
+    });
+
+    it("does not wait for another route that is still being probed from launch", async () => {
+      const relay: HostConnection = {
+        id: "relay:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        daemonPublicKeyB64: "pk_test",
+      };
+      const latencies: Record<string, number | Error> = { [ownerSocket.id]: new Error("ENOENT") };
+      let relayDials = 0;
+      const countDial = () => {
+        relayDials += 1;
+      };
+      const app = await launchSavedHost(
+        [ownerSocket, relay],
+        latencies,
+        withUnansweredRelay(countDial),
+      );
+      expect(relayDials).toBe(1);
+
+      latencies[ownerSocket.id] = 1;
+      await app.daemonReportsReady();
+
+      expect(app.snapshot()?.activeConnectionId).toBe(ownerSocket.id);
+      expect(app.snapshot()?.connectionStatus).toBe("online");
+    });
+
+    it("probes nothing for a host that already connected to a running daemon", async () => {
+      const app = await launchSavedHost([ownerSocket, loopbackTcp], {
+        [ownerSocket.id]: 1,
+        [loopbackTcp.id]: 3,
+      });
+      expect(app.snapshot()?.connectionStatus).toBe("online");
+      const dialedAtLaunch = app.clients.length;
+
+      await app.daemonReportsReady();
+
+      expect(app.clients).toHaveLength(dialedAtLaunch);
+      expect(app.snapshot()?.activeConnectionId).toBe(ownerSocket.id);
+    });
+  });
 
   it("switches to an already-saved local IPC route when preferredConnectionId updates to it", async () => {
     useHostRuntimeClock();
@@ -3865,6 +3992,185 @@ describe("HostRuntimeStore", () => {
       store.syncHosts([]);
     },
   );
+
+  it("recovers disconnected, connected, and unconnected hosts on network recovery without clearing refusals", async () => {
+    const disconnectedHost = makeHost({
+      serverId: "srv_disconnected",
+      connections: [{ id: "direct:disconnected:6767", type: "directTcp", endpoint: "d:6767" }],
+    });
+    const connectedHost = makeHost({
+      serverId: "srv_connected",
+      connections: [{ id: "direct:connected:6767", type: "directTcp", endpoint: "c:6767" }],
+    });
+    const offlineHost = makeHost({
+      serverId: "srv_offline",
+      connections: [{ id: "direct:offline:6767", type: "directTcp", endpoint: "o:6767" }],
+    });
+    const refusedHost = makeHost({
+      serverId: "srv_refused",
+      connections: [{ id: "direct:refused:6767", type: "directTcp", endpoint: "r:6767" }],
+    });
+
+    const disconnectedClient = new FakeDaemonClient();
+    const connectedClient = new FakeDaemonClient();
+    disconnectedClient.setConnectionState({ status: "connected" });
+    connectedClient.setConnectionState({ status: "connected" });
+
+    let offlineProbeAttempts = 0;
+    let refusedProbeAttempts = 0;
+    let offlineShouldSucceed = false;
+
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host, connection }) => {
+          if (host.serverId === offlineHost.serverId) {
+            offlineProbeAttempts += 1;
+            if (!offlineShouldSucceed) {
+              throw new Error("Network unreachable");
+            }
+            const client = makeConnectedProbeClient(4);
+            return {
+              client: client as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: host.label ?? null,
+            };
+          }
+          if (host.serverId === refusedHost.serverId) {
+            refusedProbeAttempts += 1;
+            throw new DaemonAuthenticationError("password_required");
+          }
+          throw new Error(`Unexpected probe for ${host.serverId}:${connection.id}`);
+        },
+        getClientId: async () => "cid_network_recovery",
+      },
+    });
+
+    let emitRecovery: (() => void) | undefined;
+    const unbind = bindHostRuntimeNetworkRecovery(store, (onRecovery) => {
+      emitRecovery = onRecovery;
+      return () => {};
+    });
+
+    try {
+      store.syncHosts([disconnectedHost, connectedHost, offlineHost, refusedHost], {
+        initialConnectionByServerId: new Map([
+          [
+            disconnectedHost.serverId,
+            {
+              connectionId: disconnectedHost.connections[0]!.id,
+              existingClient: disconnectedClient as unknown as DaemonClient,
+            },
+          ],
+          [
+            connectedHost.serverId,
+            {
+              connectionId: connectedHost.connections[0]!.id,
+              existingClient: connectedClient as unknown as DaemonClient,
+            },
+          ],
+        ]),
+      });
+
+      await waitForHostOnline(store, disconnectedHost.serverId);
+      await waitForHostOnline(store, connectedHost.serverId);
+      await vi.waitFor(() => {
+        expect(offlineProbeAttempts).toBe(1);
+        expect(store.getSnapshot(refusedHost.serverId)?.helloRejection?.reason).toBe(
+          "password_required",
+        );
+      });
+      expect(refusedProbeAttempts).toBe(1);
+      const rejectionEpisodeBefore = store.getSnapshot(refusedHost.serverId)?.helloRejectionEpisode;
+
+      // Put disconnectedHost into backed-off disconnected state; keep connectedHost online.
+      disconnectedClient.setConnectionState({
+        status: "disconnected",
+        reason: "vpn switch",
+        nextRetryAt: new Date(Date.now() + 30_000).toISOString(),
+      });
+      offlineShouldSucceed = true;
+
+      emitRecovery?.();
+
+      // Disconnected host wakes immediately with verify: true.
+      expect(disconnectedClient.ensureConnectedCalls).toBe(1);
+      expect(disconnectedClient.connectionVerifications).toBe(1);
+      // Connected host runs safe verify: true without dropping its healthy connection.
+      expect(connectedClient.ensureConnectedCalls).toBe(1);
+      expect(connectedClient.connectionVerifications).toBe(1);
+      expect(store.getSnapshot(connectedHost.serverId)?.connectionStatus).toBe("online");
+
+      // Unconnected non-refused host re-probes immediately (bypassing backoff interval).
+      await vi.waitFor(() => {
+        expect(offlineProbeAttempts).toBe(2);
+        expect(store.getSnapshot(offlineHost.serverId)?.connectionStatus).toBe("online");
+      });
+
+      // Refused host keeps its refusal state and helloRejection untouched without re-probing.
+      expect(refusedProbeAttempts).toBe(1);
+      expect(store.getSnapshot(refusedHost.serverId)?.helloRejection?.reason).toBe(
+        "password_required",
+      );
+      expect(store.getSnapshot(refusedHost.serverId)?.helloRejectionEpisode).toBe(
+        rejectionEpisodeBefore,
+      );
+    } finally {
+      unbind();
+      store.syncHosts([]);
+    }
+  });
+
+  it("re-probes only non-refused connections on a mixed host and preserves helloRejection until connected", async () => {
+    const refusedConn: HostConnection = {
+      id: "direct:refused:6767",
+      type: "directTcp",
+      endpoint: "refused:6767",
+    };
+    const fallbackConn: HostConnection = {
+      id: "direct:fallback:6767",
+      type: "directTcp",
+      endpoint: "fallback:6767",
+    };
+    const host = makeHost({
+      serverId: "srv_mixed_recovery",
+      connections: [refusedConn, fallbackConn],
+    });
+    const probeCounts = new Map<string, number>();
+
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ connection }) => {
+          probeCounts.set(connection.id, (probeCounts.get(connection.id) ?? 0) + 1);
+          if (connection.id === refusedConn.id) {
+            throw new DaemonAuthenticationError("password_required");
+          }
+          throw new Error("Fallback temporarily unreachable");
+        },
+        getClientId: async () => "cid_mixed_recovery",
+      },
+    });
+
+    try {
+      store.syncHosts([host]);
+      await vi.waitFor(() => {
+        expect(probeCounts.get(refusedConn.id)).toBe(1);
+        expect(probeCounts.get(fallbackConn.id)).toBe(1);
+        expect(store.getSnapshot(host.serverId)?.helloRejection?.reason).toBe("password_required");
+      });
+
+      await store.recoverFromNetworkChange();
+
+      expect(probeCounts.get(refusedConn.id)).toBe(1);
+      expect(probeCounts.get(fallbackConn.id)).toBe(2);
+      expect(store.getSnapshot(host.serverId)?.helloRejection?.reason).toBe("password_required");
+    } finally {
+      store.syncHosts([]);
+    }
+  });
 
   it("revokes push notifications before removing a host", async () => {
     const host = makeHost({ connections: [makeHost().connections[0]!] });
@@ -9329,6 +9635,55 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       expect(snapshot?.connectionStatus).toBe("online");
       expect(snapshot?.helloRejection).toBeNull();
     } finally {
+      store.dispose();
+      store.syncHosts([]);
+    }
+  });
+
+  it("starts device keypair migration concurrently with reading the stored host registry", async () => {
+    const registryRead = createDeferred<string | null>();
+    const baseStorage = createMemoryHostRuntimeStorage({
+      "@paseo:e2e": "1",
+    });
+    const storage: HostRuntimeStorage = {
+      ...baseStorage,
+      getItem: (key) =>
+        key === "@paseo:daemon-registry" ? registryRead.promise : baseStorage.getItem(key),
+    };
+    const migrationStarted = createDeferred<void>();
+    const deviceKeys = {
+      ...createAppDeviceKeyStore({ storage: inMemoryDeviceKeyStorage().storage }),
+      migrateSharedKeypair: vi.fn(async (getSavedServerIds: () => Promise<readonly string[]>) => {
+        migrationStarted.resolve();
+        await getSavedServerIds();
+      }),
+    };
+
+    const store = new HostRuntimeStore({
+      storage,
+      deviceKeys,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          throw new Error("Unexpected connection probe");
+        },
+        getClientId: async () => "cid_parallel_boot",
+      },
+    });
+
+    try {
+      let registryResolved = false;
+      const bootPromise = store.boot();
+      // Migration must start before the host registry read resolves.
+      await migrationStarted.promise;
+      expect(registryResolved).toBe(false);
+
+      registryResolved = true;
+      registryRead.resolve(JSON.stringify([]));
+      await bootPromise;
+      expect(store.getHostRegistryStatus()).toBe("ready");
+    } finally {
+      registryRead.resolve(null);
       store.dispose();
       store.syncHosts([]);
     }

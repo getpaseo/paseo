@@ -55,7 +55,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
+import { useChatColumnRailPadding } from "@/chat-rail";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import {
@@ -81,6 +81,7 @@ import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
 import Square from "lucide-react-native/icons/square";
 import AudioLines from "lucide-react-native/icons/audio-lines";
 import ImageIcon from "lucide-react-native/icons/image";
+import Camera from "lucide-react-native/icons/camera";
 import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
 import Paperclip from "lucide-react-native/icons/paperclip";
 import * as Clipboard from "expo-clipboard";
@@ -110,7 +111,12 @@ import type { ImageAttachment, MessagePayload, TextReplacement } from "./types";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { DraftCommandTarget } from "@/agent-commands";
 import { normalizePickedImageAssets } from "@/hooks/image-attachment-picker";
-import { focusWithRetries } from "@/utils/web-focus";
+import { supportsPhotoCapture } from "@/photo-capture";
+import {
+  focusComposerInput,
+  focusMessageInputWithPlatformStrategy,
+  takeMessageInputFocus,
+} from "./focus";
 import {
   cancelComposerAgent,
   dispatchComposerAgentMessage,
@@ -142,6 +148,7 @@ import {
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   deleteAttachments,
+  holdSavedAttachments,
   persistAttachmentFromBlob,
   persistAttachmentFromDataUrl,
   persistAttachmentFromFileUri,
@@ -471,28 +478,15 @@ function attemptStartRealtimeVoice(args: AttemptStartRealtimeVoiceArgs): void {
   });
 }
 
-function focusMessageInputWithPlatformStrategy(messageInputRef: {
-  current: MessageInputRef | null;
-}): void {
-  if (isNative) {
-    messageInputRef.current?.focus();
-    return;
-  }
-  focusWithRetries({
-    focus: () => messageInputRef.current?.focus(),
-    isFocused: () => messageInputRef.current?.isFocused() ?? false,
-  });
-}
-
 const DECLINED: ActionDeclined = { handled: false };
 
 const COMPOSER_KEYBOARD_ACTIONS = [
-  "paseo/agent.interrupt",
-  "paseo/message-input.focus",
-  "paseo/message-input.dictation-toggle",
-  "paseo/message-input.dictation-confirm",
-  "paseo/message-input.voice-toggle",
-  "paseo/message-input.voice-mute-toggle",
+  "paseo.agent.interrupt",
+  "paseo.message-input.focus",
+  "paseo.message-input.dictation-toggle",
+  "paseo.message-input.dictation-confirm",
+  "paseo.message-input.voice-toggle",
+  "paseo.message-input.voice-mute-toggle",
 ] as const;
 
 interface ComposerKeyboardActionArgs {
@@ -515,14 +509,14 @@ function runComposerKeyboardAction(
     focusMessageInputForKeyboardAction,
   } = args;
 
-  if (invocation.actionId === "paseo/agent.interrupt") {
+  if (invocation.actionId === "paseo.agent.interrupt") {
     if (messageInputRef.current?.runKeyboardAction("dictation-cancel")) return;
     if (!isAgentRunning || !isConnected) return DECLINED;
     handleCancelAgent();
     return;
   }
 
-  if (invocation.actionId === "paseo/message-input.focus") {
+  if (invocation.actionId === "paseo.message-input.focus") {
     focusMessageInputForKeyboardAction();
     return;
   }
@@ -550,13 +544,13 @@ function resolveMessageInputPassthroughAction(
   actionId: string,
 ): MessageInputKeyboardActionKind | null {
   switch (actionId) {
-    case "paseo/message-input.dictation-confirm":
+    case "paseo.message-input.dictation-confirm":
       return "dictation-confirm";
-    case "paseo/message-input.dictation-toggle":
+    case "paseo.message-input.dictation-toggle":
       return "dictation-toggle";
-    case "paseo/message-input.voice-toggle":
+    case "paseo.message-input.voice-toggle":
       return "voice-toggle";
-    case "paseo/message-input.voice-mute-toggle":
+    case "paseo.message-input.voice-mute-toggle":
       return "voice-mute-toggle";
     default:
       return null;
@@ -1113,8 +1107,8 @@ function ComposerContentImpl({
   toastErrorRef.current = toast.error;
   const lastDockHeightRef = useRef<number | null>(null);
   const voice = useVoiceOptional();
-  const voiceToggleKeys = useShortcutKeys("paseo/message-input.voice-toggle");
-  const agentInterruptKeys = useShortcutKeys("paseo/agent.interrupt");
+  const voiceToggleKeys = useShortcutKeys("paseo.message-input.voice-toggle");
+  const agentInterruptKeys = useShortcutKeys("paseo.agent.interrupt");
   const isDictationReady = useIsDictationReady({
     serverId,
   });
@@ -1271,14 +1265,11 @@ function ComposerContentImpl({
   );
   const nextPendingFileId = useRef(0);
   const isUploadingFile = pendingFiles.length > 0;
-  const [imagePasteTargets, setImagePasteTargets] = useState<readonly string[]>([]);
-  const pendingNativeImagePastes = imagePasteTargets.filter(
-    (target) => target === targetKey,
-  ).length;
+  const [attachingImageTargets, setAttachingImageTargets] = useState<readonly string[]>([]);
+  const isAttachingImages = attachingImageTargets.includes(targetKey);
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
-  const trayOccupied =
-    selectedAttachments.length > 0 || isUploadingFile || pendingNativeImagePastes > 0;
+  const trayOccupied = selectedAttachments.length > 0 || isUploadingFile || isAttachingImages;
   useLayoutEffect(() => {
     editingSession.setAttachmentTrayOccupied(trayOccupied);
     return () => editingSession.setAttachmentTrayOccupied(false);
@@ -1382,20 +1373,7 @@ function ComposerContentImpl({
           // A newer request decides where the cursor goes, and this one ends with it.
           const latest = latestFocusRef.current;
           if (latest && latest !== request) return latest;
-          if (isNative) {
-            place();
-            // A native input refuses focus without saying so, such as while dictation holds it.
-            if (!isFocused()) throw new Error("The composer input could not take focus.");
-            return;
-          }
-          return new Promise<void>((resolve, reject) => {
-            focusWithRetries({
-              focus: place,
-              isFocused,
-              onSuccess: resolve,
-              onTimeout: () => reject(new Error("The composer input could not take focus.")),
-            });
-          });
+          return takeMessageInputFocus({ place, isFocused });
         },
       );
       latestFocusRef.current = request;
@@ -1526,7 +1504,7 @@ function ComposerContentImpl({
     [pluginClientSlashCommands, runClientSlashCommand, runPluginClientSlashCommand],
   );
 
-  const { pickImages } = useImageAttachmentPicker();
+  const { pickImages, takePhoto } = useImageAttachmentPicker();
   const { pickFiles } = useFilePicker();
   const agentIdRef = useRef(agentId);
   const sendAgentMessageRef = useRef<
@@ -1558,11 +1536,7 @@ function ComposerContentImpl({
   );
 
   const focusInput = useCallback(() => {
-    if (isNative) return;
-    focusWithRetries({
-      focus: () => messageInputRef.current?.focus(),
-      isFocused: () => messageInputRef.current?.isFocused() ?? false,
-    });
+    focusComposerInput(messageInputRef);
   }, []);
 
   const handleImagesDropped = useCallback(
@@ -1829,81 +1803,81 @@ function ComposerContentImpl({
     ],
   );
 
-  const handlePickImage = useCallback(async () => {
-    const newImages = await pickAndPersistImages({
-      pickImages,
-      persister: composerImageAttachmentPersister,
-    });
-    if (newImages.length === 0) return;
-    addImages(newImages);
-  }, [addImages, pickImages]);
-
-  const handlePasteImage = useCallback(async () => {
-    try {
-      const newImages = await pickAndPersistImages({
-        pickImages: async () => {
-          const image = await readClipboardImage(Clipboard);
-          return image ? [image] : null;
-        },
-        persister: composerImageAttachmentPersister,
-      });
-      if (newImages.length === 0) {
-        toastErrorRef.current(t("composer.errors.noClipboardImage"));
-        return;
-      }
-      addImages(newImages);
-    } catch (error) {
-      console.error("[Composer] Failed to paste clipboard image:", error);
-      toastErrorRef.current(t("composer.errors.pasteImageFailed"));
-    }
-  }, [addImages, t]);
-
-  const handleNativePasteImages = useCallback(
-    (files: readonly NativePastedFile[]) => {
-      setImagePasteTargets((targets) => [...targets, targetKey]);
-      void pickAndPersistImages({
-        pickImages: async () => {
-          const pasted = normalizeNativePastedImages(files);
-          const result = [];
-          for (const item of pasted) {
-            if (
-              item.source.kind === "file_uri" &&
-              (item.mimeType === "image/heic" || item.mimeType === "image/heif")
-            ) {
-              const converted = await normalizePickedImageAssets([
-                { uri: item.source.uri, mimeType: item.mimeType, fileName: item.fileName },
-              ]);
-              result.push(...converted);
-            } else {
-              result.push(item);
-            }
-          }
-          return result;
-        },
-        persister: composerImageAttachmentPersister,
-      })
-        .then((newImages) => {
+  /** Holds this chat's Send until the images are attached, so none miss the message or land in the next draft. */
+  const attachImages = useCallback(
+    async (
+      pickSource: Parameters<typeof pickAndPersistImages>[0]["pickImages"],
+      failureMessage: string,
+    ) => {
+      setAttachingImageTargets((targets) => [...targets, targetKey]);
+      try {
+        await holdSavedAttachments(async () => {
+          const newImages = await pickAndPersistImages({
+            pickImages: pickSource,
+            persister: composerImageAttachmentPersister,
+          });
           if (newImages.length > 0) {
             addImages(newImages);
           }
-          return undefined;
-        })
-        .catch((error) => {
-          console.error("[Composer] Failed to persist pasted image:", error);
-          toastErrorRef.current(t("composer.errors.pasteImageFailed"));
-        })
-        .finally(() => {
-          setImagePasteTargets((targets) => withoutOne(targets, targetKey));
         });
+      } catch (error) {
+        console.error("[Composer] Failed to attach images:", error);
+        toastErrorRef.current(failureMessage);
+      } finally {
+        setAttachingImageTargets((targets) => withoutOne(targets, targetKey));
+      }
     },
-    [addImages, t, targetKey],
+    [addImages, targetKey],
+  );
+
+  const handlePickImage = useCallback(() => {
+    void attachImages(pickImages, t("imageAttachmentPicker.failedToSelect"));
+  }, [attachImages, pickImages, t]);
+
+  const handleTakePhoto = useCallback(() => {
+    void attachImages(takePhoto, t("imageAttachmentPicker.failedToCapture"));
+  }, [attachImages, t, takePhoto]);
+
+  const handlePasteImage = useCallback(() => {
+    void attachImages(async () => {
+      const image = await readClipboardImage(Clipboard);
+      if (!image) {
+        toastErrorRef.current(t("composer.errors.noClipboardImage"));
+        return null;
+      }
+      return [image];
+    }, t("composer.errors.pasteImageFailed"));
+  }, [attachImages, t]);
+
+  const handleNativePasteImages = useCallback(
+    (files: readonly NativePastedFile[]) => {
+      void attachImages(async () => {
+        const pasted = normalizeNativePastedImages(files);
+        const result = [];
+        for (const item of pasted) {
+          if (
+            item.source.kind === "file_uri" &&
+            (item.mimeType === "image/heic" || item.mimeType === "image/heif")
+          ) {
+            const converted = await normalizePickedImageAssets([
+              { uri: item.source.uri, mimeType: item.mimeType, fileName: item.fileName },
+            ]);
+            result.push(...converted);
+          } else {
+            result.push(item);
+          }
+        }
+        return result;
+      }, t("composer.errors.pasteImageFailed"));
+    },
+    [attachImages, t],
   );
 
   const uploadSelectedFiles = useCallback(
     async (files: SelectedFile[]) => {
       if (files.length === 0) return;
       if (!client) {
-        toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
+        toastErrorRef.current(t("common.errors.daemonClientDisconnected"));
         return;
       }
 
@@ -1937,7 +1911,7 @@ function ComposerContentImpl({
 
   const handlePickFile = useCallback(async () => {
     if (!client) {
-      toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
+      toastErrorRef.current(t("common.errors.daemonClientDisconnected"));
       return;
     }
     try {
@@ -1958,7 +1932,7 @@ function ComposerContentImpl({
         const files = droppedItemsToSelectedFiles(items);
         if (files.length === 0) return;
         if (!client || !isConnected) {
-          toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
+          toastErrorRef.current(t("common.errors.daemonClientDisconnected"));
           return;
         }
         focusInput();
@@ -2214,19 +2188,23 @@ function ComposerContentImpl({
         id: "image",
         label: t("composer.attachments.addImage"),
         icon: <ThemedImageIcon size={ICON_SIZE.md} uniProps={iconForegroundMutedMapping} />,
-        onSelect: () => {
-          void handlePickImage();
-        },
+        onSelect: handlePickImage,
       },
     ];
+    if (supportsPhotoCapture) {
+      items.push({
+        id: "take-photo",
+        label: t("composer.attachments.takePhoto"),
+        icon: <ThemedCamera size={ICON_SIZE.md} uniProps={iconForegroundMutedMapping} />,
+        onSelect: handleTakePhoto,
+      });
+    }
     if (isNative) {
       items.push({
         id: "paste-image",
         label: t("composer.attachments.pasteImage"),
         icon: <ThemedClipboardPaste size={ICON_SIZE.md} uniProps={iconForegroundMutedMapping} />,
-        onSelect: () => {
-          void handlePasteImage();
-        },
+        onSelect: handlePasteImage,
       });
     }
     items.push(
@@ -2330,6 +2308,7 @@ function ComposerContentImpl({
     [setGithubSearchQuery, setIsGithubPickerOpen],
   );
 
+  const railPadding = useChatColumnRailPadding();
   // Fullscreen fills the dock slot: the chain down to the input stretches and drops
   // the inline padding, which the fullscreen presentation supplies itself.
   const inputAreaContainerStyle = useMemo(
@@ -2337,8 +2316,9 @@ function ComposerContentImpl({
       styles.inputAreaContainer,
       isComposerLocked && styles.inputAreaLocked,
       isFullscreen && styles.inputAreaFullscreen,
+      !isFullscreen && railPadding,
     ],
-    [isComposerLocked, isFullscreen],
+    [isComposerLocked, isFullscreen, railPadding],
   );
   const inputAreaContentStyle = useMemo(
     () => [styles.inputAreaContent, isFullscreen && styles.fullscreenFill],
@@ -2403,8 +2383,8 @@ function ComposerContentImpl({
     ],
   );
 
-  const isSubmitLoadingVisible =
-    isProcessing || isSubmitLoading || isUploadingFile || pendingNativeImagePastes > 0;
+  const isSubmitting = isProcessing || isSubmitLoading;
+  const isSubmitLoadingVisible = isSubmitting || isUploadingFile || isAttachingImages;
   const isSubmitDisabled =
     isSubmitBlocked ||
     isSubmitLoadingVisible ||
@@ -2431,7 +2411,9 @@ function ComposerContentImpl({
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
-  const submitLoadingPressHandler = isAgentRunning ? stableHandleCancelAgent : undefined;
+  // Send also shows loading while a file or image is being added. A tap then must not stop the agent.
+  const submitLoadingPressHandler =
+    isAgentRunning && isSubmitting ? stableHandleCancelAgent : undefined;
   // The message and its buttons come from one source. A command error is shown first; dismissing
   // it reveals any failed startup settings with their Retry and Dismiss.
   const commandError = useMemo<ComposerError | null>(() => {
@@ -2599,11 +2581,7 @@ function ComposerContentImpl({
           <AttachmentLightbox source={lightboxSource} onClose={handleLightboxClose} />
         </AfterWorkspaceSwitch>
         {/* Input area */}
-        <View
-          style={inputAreaContainerStyle}
-          dataSet={isFullscreen ? undefined : CHAT_COLUMN_RAIL_DATASET}
-          onLayout={handleDockLayout}
-        >
+        <View style={inputAreaContainerStyle} onLayout={handleDockLayout}>
           <View style={inputAreaContentStyle}>
             {!isFullscreen && hasAgent ? (
               <ComposerQueueTrack
@@ -2814,6 +2792,7 @@ const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
 const ThemedAudioLines = withUnistyles(AudioLines);
 const ThemedPaperclip = withUnistyles(Paperclip);
 const ThemedImageIcon = withUnistyles(ImageIcon);
+const ThemedCamera = withUnistyles(Camera);
 const ThemedClipboardPaste = withUnistyles(ClipboardPaste);
 const iconForegroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const iconForegroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });

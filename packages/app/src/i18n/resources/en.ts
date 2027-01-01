@@ -289,6 +289,7 @@ export const en = {
     attachments: {
       addImage: "Add image",
       pasteImage: "Paste image",
+      takePhoto: "Take photo",
       addFile: "Upload file",
       addIssueOrPr: "Add issue or PR",
       addIssueOrPr_mr: "Add issue or MR",
@@ -647,6 +648,13 @@ export const en = {
       linkCopiedLabel: "Link",
       openFailed: "Couldn't open link",
     },
+    imageActions: {
+      copyImage: "Copy Image",
+      saveImageAs: "Save Image As…",
+      imageCopiedLabel: "Image",
+      copyFailed: "Couldn't copy image",
+      saveFailed: "Couldn't save image",
+    },
     fileActions: {
       revealInFiles: "Reveal in Files",
       openInDefaultApp: "Open in default app",
@@ -784,6 +792,7 @@ export const en = {
         reservedName: "This name is reserved",
         invalidName: "Use up to 80 characters",
         notFound: "Profile not found",
+        loadFailed: "Unable to load browser profiles",
         saveFailed: "Unable to save profile",
         attachFailed: "Unable to open browser profile",
       },
@@ -1037,6 +1046,7 @@ export const en = {
       actions: {
         moreOptions: "More options",
         moreActions: "More actions",
+        gitActions: "Git actions",
         commit: {
           label: "Commit",
           pending: "Committing...",
@@ -1052,10 +1062,48 @@ export const en = {
           pending: "Pushing...",
           success: "Pushed",
         },
-        pullAndPush: {
-          label: "Pull and push",
-          pending: "Pulling and pushing...",
-          success: "Pulled and pushed",
+        fetch: {
+          label: "Fetch",
+          pending: "Fetching...",
+          success: "Fetched",
+        },
+        pullRebase: {
+          label: "Pull (Rebase)",
+          pending: "Pulling...",
+          success: "Pulled",
+        },
+        publish: {
+          label: "Publish",
+          pending: "Publishing...",
+          success: "Published",
+        },
+        republish: {
+          label: "Republish",
+          pending: "Publishing...",
+          success: "Published",
+        },
+        forcePush: {
+          label: "Force Push",
+          pending: "Pushing...",
+          success: "Pushed",
+        },
+        sync: {
+          label: "Sync",
+          pending: "Syncing...",
+          success: "Synced",
+        },
+        commitAndPush: {
+          label: "Commit & Push",
+          pending: "Committing and pushing...",
+          success: "Committed and pushed",
+        },
+        commitPushAndCreatePr: {
+          label: "Commit, Push & Create PR",
+          pending: "Creating PR...",
+          success: "PR Created",
+          label_mr: "Commit, Push & Create MR",
+          pending_mr: "Creating MR...",
+          success_mr: "MR Created",
         },
         viewPr: "View PR",
         viewPr_mr: "View MR",
@@ -1068,21 +1116,22 @@ export const en = {
           success_mr: "MR Created",
         },
         mergeBranch: {
-          label: "Merge locally",
+          label: "Merge branch",
           pending: "Merging...",
           success: "Merged",
         },
         mergeFromBase: {
           label: "Update from {{baseRef}}",
+          commandLabel: "Update from base branch",
           pending: "Updating...",
           success: "Updated",
         },
         archive: {
           label: "Archive workspace",
-          pending: "Archiving...",
-          success: "Archived",
         },
         mergePr: {
+          label: "Merge PR",
+          label_mr: "Merge MR",
           squash: "Merge PR (squash)",
           merge: "Merge PR (merge)",
           rebase: "Merge PR (rebase)",
@@ -1104,6 +1153,17 @@ export const en = {
           disabled: "Auto-merge disabled",
         },
         unavailable: {
+          commitNothing: "No changes to commit.",
+          commitConflicts: "Resolve merge conflicts before committing",
+          createPrExists: "This branch already has a {{noun}}.",
+          forcePushUnpublished: "Publish the branch before force pushing.",
+          syncNoRemote: "No remote configured for this branch.",
+          syncDirty: "Commit or discard local changes before syncing.",
+          syncConflicts: "Resolve merge conflicts before syncing.",
+          syncUnpublished: "Publish the branch before syncing.",
+          syncInSync: "Branch is already in sync.",
+          busy: "Another Git operation is still running.",
+          branchChanged: "The checked-out branch changed, so the remaining steps did not run.",
           viewPrNoForge: "Connect {{brand}} to view {{noun}}s.",
           pullNoRemote: "No remote configured for this branch.",
           pullDirty: "Commit or stash local changes before pulling.",
@@ -1111,12 +1171,6 @@ export const en = {
           pushNoRemote: "No remote configured for this branch.",
           pushBehind: "Pull newer changes before pushing.",
           pushNothing: "Nothing to push.",
-          pushUpstreamGone: "The upstream branch no longer exists.",
-          pullAndPushNoRemote: "No remote configured for this branch.",
-          pullAndPushDirty: "Commit or stash local changes before pulling and pushing.",
-          pullAndPushNoIncoming: "No incoming changes to pull.",
-          pullAndPushInSync: "Branch is already in sync.",
-          pullAndPushNothingToPush: "Nothing to push after pulling.",
           createPrNoForge: "Connect {{brand}} to create {{noun}}s.",
           createPrNoCommits: "No new commits on this branch yet.",
           mergeNoBase: "Couldn't find the base branch.",
@@ -1125,23 +1179,18 @@ export const en = {
           updateNoBase: "Couldn't find the base branch.",
           updateDirty: "Commit or stash local changes before updating.",
           updateCurrent: "Already up to date with {{baseRef}}.",
-          mergePrNoGithub: "Connect GitHub to merge this PR.",
           archiveNotWorktree: "Only Paseo worktrees can be archived here.",
-          mergePrNoForge: "Connect {{brand}} to merge this {{noun}}.",
-          mergePrMissing: "No pull request yet.",
-          mergePrDraft: "Pull request is still a draft.",
-          mergePrMerged: "Pull request is already merged.",
-          mergePrClosed: "Pull request is closed.",
-          mergePrConflicts: "Pull request has merge conflicts.",
-          mergePrQueue: "This repository uses a merge queue.",
-          mergePrNotReady: "{{brand}} hasn't marked this {{noun}} ready to merge.",
           autoMergeCannotDisable: "Auto-merge is enabled, but this account can't disable it.",
         },
         toasts: {
+          failedFetch: "Failed to fetch",
+          failedSync: "Failed to sync",
+          failedForcePush: "Failed to force push",
+          failedCommitAndPush: "Failed to commit and push",
+          failedCommitPushAndCreatePr: "Failed to commit, push and create PR",
           failedCommit: "Failed to commit",
           failedPull: "Failed to pull",
           failedPush: "Failed to push",
-          failedPullAndPush: "Failed to pull and push",
           failedCreatePr: "Failed to create PR",
           failedMergePr: "Failed to merge PR",
           failedEnableAutoMerge: "Failed to enable auto-merge",
@@ -1149,6 +1198,13 @@ export const en = {
           baseRefUnavailable: "Base ref unavailable",
           failedMerge: "Failed to merge",
           failedMergeFromBase: "Failed to merge from base",
+        },
+        log: {
+          view: "View Log",
+          title: "Git output",
+          copy: "Copy log",
+          copied: "Log",
+          copyFailed: "Couldn't copy the log",
         },
         archiveWarning: {
           title: 'Archive "{{workspaceName}}"?',
@@ -1177,9 +1233,19 @@ export const en = {
           pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
+      branch: {
+        notPublished: "Not published",
+        upstreamGone: "Upstream gone",
+        detached: "Detached",
+        signInFailed: "Sign-in failed",
+        fetchFailed: "Fetch failed",
+        fetchedAgo: "Fetched {{time}}",
+        lastFetched: "Last fetched {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "Change base",
+          comparedTo: "vs {{baseRef}}",
         },
         openChangesTab: "Open Changes tab",
         openDiffTab: "Open Diff tab",
@@ -1195,7 +1261,6 @@ export const en = {
         split: "Side-by-side diff",
         switchToUnified: "Switch to unified diff",
         switchToSplit: "Switch to side-by-side diff",
-        options: "Diff options",
         inlineDiff: "Inline diff",
         hideWhitespace: "Hide whitespace",
         showWhitespace: "Show whitespace",
@@ -1217,7 +1282,8 @@ export const en = {
         all: "All changes",
         uncommitted: "Uncommitted",
         committed: "Committed",
-        branchUnknown: "Unknown",
+        conflicts_one: "{{count}} conflict",
+        conflicts_other: "{{count}} conflicts",
         base: "base",
         newFile: "New",
         deletedFile: "Deleted",
@@ -1308,6 +1374,11 @@ export const en = {
           noActivity: "No activity yet",
         },
         approvals: "{{given}} of {{required}} approvals",
+        readyToMerge: "Ready to merge",
+        mergeConflicts: {
+          title: "Merge conflicts",
+          hint: "Update from {{baseRef}} and resolve them",
+        },
         accessibility: {
           pullRequest: "Pull request #{{number}}",
           pullRequest_mr: "Merge request !{{number}}",
@@ -1954,8 +2025,9 @@ export const en = {
     openPath: "Open path",
   },
   branchSwitcher: {
-    triggerTooltip: "Switch workspace branch",
     currentBranch: "Current branch: {{branchName}}. Press to switch branch.",
+    detachedHead: "Detached at {{commit}}. Press to switch branch.",
+    unknown: "Unknown branch",
     placeholder: "Switch branch...",
     searchPlaceholder: "Filter branches...",
     empty: "No branches found.",
@@ -1993,8 +2065,10 @@ export const en = {
   imageAttachmentPicker: {
     permissionTitle: "Permission required",
     permissionMessage: "Please allow access to your photo library to attach images.",
-    errorTitle: "Error",
+    cameraPermissionMessage: "Please allow camera access to take a photo.",
+    openSettings: "Open Settings",
     failedToSelect: "Failed to select image",
+    failedToCapture: "Failed to take photo",
     dialogTitle: "Attach images",
     dialogFilterName: "Images",
   },
@@ -2176,22 +2250,81 @@ export const en = {
   devices: {
     title: "Devices",
     waysToConnect: "Ways to connect",
+    waysToConnectOff: "Off",
     docs: "Docs",
     docsAccessibility: "Open connectivity documentation",
-    relay: { title: "Relay", hint: "No setup, end-to-end encrypted, scan a QR code" },
+    refresh: "Refresh",
+    refreshing: "Refreshing...",
+    updateDocs: "How to update",
+    launchSource: "Set by {{source}}",
+    relay: {
+      title: "Relay",
+      hint: "No setup, end-to-end encrypted, scan a QR code",
+      connected: "Connected",
+      connecting: "Connecting...",
+      reconnecting: "Reconnecting...",
+      unreachable: "Can't connect",
+      off: "Off",
+      launch: "Set by PASEO_RELAY_ENABLED or --relay",
+      update: "Update this host to control Relay",
+      statusError: "Couldn't check Relay",
+      turnOnError: "Couldn't turn on Relay",
+      turnOffError: "Couldn't turn off Relay",
+      turnOff: {
+        title: "Turn off Relay?",
+        confirm: "Turn off Relay",
+        confirming: "Turning off...",
+        thisDevice:
+          "This device uses Relay and will disconnect right away. You'll need local or direct access to turn Relay back on.",
+        allDevices: "All listed devices will disconnect until you turn Relay back on.",
+        devices: "These devices will disconnect until you turn Relay back on.",
+        deviceCount_one: "{{count}} connected device will disconnect until you turn Relay back on.",
+        deviceCount_other:
+          "{{count}} connected devices will disconnect until you turn Relay back on.",
+      },
+      server: {
+        title: "Relay server",
+        default: "Default",
+        defaultHint: "relay.paseo.sh (hosted by Paseo)",
+        custom: "Custom",
+        customHint: "Your own relay server",
+        encryption: "Traffic is end-to-end encrypted. The relay can't read it.",
+        encryptionDocs: "How relay encryption works",
+        endpoint: "Endpoint",
+        endpointEmpty: "Enter a relay address",
+        endpointTls: "Uses wss://{{endpoint}} (TLS)",
+        endpointNoTls: "Uses ws://{{endpoint}} (no TLS)",
+        publicDisclosure: "Different address for other devices",
+        publicEndpoint: "Address for other devices",
+        publicTls: "Invite links will use wss://{{endpoint}} (TLS)",
+        publicNoTls: "Invite links will use ws://{{endpoint}} (no TLS)",
+        saving: "Saving...",
+        saveError: "Couldn't save relay server",
+        needsNewInvite: {
+          onlyThisDevice: "This device will disconnect and need a new invite link to reconnect.",
+          thisDevice:
+            "This device and the devices below will disconnect and need a new invite link to reconnect.",
+          devices: "These devices will disconnect and need a new invite link to reconnect.",
+        },
+        reconnects: {
+          onlyThisDevice: "This device will disconnect briefly while the host reconnects.",
+          thisDevice:
+            "This device and the devices below will disconnect briefly while the host reconnects.",
+          devices: "These devices will disconnect briefly while the host reconnects.",
+        },
+        deviceCount_one: "{{count}} device is connected through Relay.",
+        deviceCount_other: "{{count}} devices are connected through Relay.",
+      },
+    },
     tailscale: {
       hint: "Direct over your tailnet, enter an address",
       unavailable: "Tailscale is not running on this host",
       install: "Get Tailscale",
-      refresh: "Refresh",
-      refreshing: "Refreshing...",
       waiting: "Waiting for Tailscale to start on this host",
       alwaysOn: "Always on. This host already listens on Tailscale.",
       socket: "Unavailable on a local socket",
       launch: "Set by PASEO_LISTEN or --listen",
-      launchSource: "Set by {{source}}",
       update: "Update this host to use Tailscale",
-      updateDocs: "How to update",
       address: "On a phone with Tailscale, add a host at this address",
       statusError: "Could not check Tailscale",
       turnOnError: "Could not turn on Tailscale",
@@ -3055,12 +3188,9 @@ export const en = {
     loading: "Loading settings...",
     loadFailed: "Unable to load settings",
     groups: {
-      app: "This device",
-      host: "Host",
-    },
-    hostPicker: {
-      switchHost: "Switch host",
-      local: "Local",
+      app: "This app",
+      onThisDevice: "On this device",
+      onThisHost: "On this host",
     },
     backToWorkspace: "Back",
     addHost: "Add host",
@@ -3091,9 +3221,6 @@ export const en = {
       about: "About",
     },
     clientHosts: {
-      title: "Saved hosts",
-      info: "Hosts this device connects to. Names, icons, badges, and routes here only affect this device.",
-      backToHosts: "Back to hosts",
       routesTitle: "How this device connects",
       routesInfo:
         "Saved routes this device uses to reach this host. Paseo picks the fastest available route.",
@@ -3219,7 +3346,7 @@ export const en = {
     },
     hostSections: {
       projects: "Projects",
-      connections: "Connections",
+      connection: "Connection",
       agents: "Agents",
       tools: "Tools & prompts",
       agentProfiles: "Agent profiles",
@@ -3317,6 +3444,13 @@ export const en = {
       removeConfirmTitle: "Uninstall {{name}}?",
       removeConfirmMessage: "Its download and settings on this host are deleted.",
       removeConfirmLocalMessage: "Its settings are deleted. Its folder stays on disk.",
+      disableRequiredTitle: "Disable {{name}}?",
+      disableRequiredMessage:
+        "{{name}} is marked as required. Disabling it removes that mark, so new and reopened agents can run without it.",
+      disableRequiredHostsMessage:
+        "{{name}} is marked as required on {{hosts}}. Disabling it removes that mark, so new and reopened agents can run without it.",
+      removeRequiredNote:
+        "{{name}} is marked as required. New and reopened agents can run without it.",
       states: {
         offlineDescription: "Reconnect to this host to manage its plugins.",
         updateTitle: "Update this host to manage plugins",
@@ -3731,6 +3865,8 @@ export const en = {
     shortcuts: {
       dialogTitle: "Shortcuts",
       searchPlaceholder: "Search shortcuts",
+      clearSearch: "Clear search",
+      noSearchMatches: 'No shortcuts match "{{query}}"',
       unavailableOnMobile: "Keyboard shortcuts are only available on desktop",
       capturePrompt: "Press shortcut...",
       captureIndexPrompt: "End with a number from 1 to 9.",
@@ -3752,6 +3888,7 @@ export const en = {
         workspaces: "Projects & Workspaces",
         tabsPanes: "Tabs & Panes",
         layout: "Layout",
+        git: "Git",
         agentInput: "Agent Input",
       },
       help: {
@@ -3838,7 +3975,7 @@ export const en = {
         guidance: "Remove this host and add it again with its password.",
       },
       appearance: {
-        title: "Appearance",
+        title: "Name & icon",
         name: {
           label: "Name",
         },
@@ -3993,6 +4130,10 @@ export const en = {
           accessibilityLabel: "Enable tools",
           updateFailed: "Unable to update tools.",
         },
+        defaultSystemPrompt: {
+          title: "Default system prompt",
+          hint: "Tell agents they are running in Paseo and which Paseo features are enabled",
+        },
         systemPrompt: {
           title: "System prompt",
           hint: "Adds a system prompt to all agents",
@@ -4028,14 +4169,6 @@ export const en = {
             "Automatically archive clean Paseo workspaces after their pull request is merged",
         },
         unavailable: "Connect to this host to manage workspaces",
-      },
-      terminalAgents: {
-        title: "Terminal agents",
-        hooks: {
-          label: "Enable terminal agent hooks",
-          description:
-            "Get notifications and status from terminal agents. This installs hooks in your agent config files.",
-        },
       },
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
@@ -4524,6 +4657,7 @@ type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
 type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
 type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 type WorkspaceTabsBulkUnsavedPluralKey = `bulkUnsaved_${PluralCategory}`;
+type DiffConflictsPluralKey = `conflicts_${PluralCategory}`;
 type WorkspaceTabsBulkPluralKey =
   `${"archiveAgents" | "closeTerminals" | "closeTabs"}_${PluralCategory}`;
 
@@ -4531,6 +4665,10 @@ type WorkspaceTabsBulkPluralKey =
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
 export type TranslationResources = TranslationResourcesBase & {
   workspace: TranslationResourcesBase["workspace"] & {
+    git: TranslationResourcesBase["workspace"]["git"] & {
+      diff: TranslationResourcesBase["workspace"]["git"]["diff"] &
+        Partial<Record<DiffConflictsPluralKey, string>>;
+    };
     tabs: TranslationResourcesBase["workspace"]["tabs"] & {
       confirmations: TranslationResourcesBase["workspace"]["tabs"]["confirmations"] &
         Partial<Record<WorkspaceTabsBulkUnsavedPluralKey, string>> & {
@@ -4559,6 +4697,10 @@ export type TranslationResources = TranslationResourcesBase & {
       };
     };
   devices: TranslationResourcesBase["devices"] & {
+    relay: {
+      turnOff: Partial<Record<DeviceCountPluralKey, string>>;
+      server: Partial<Record<DeviceCountPluralKey, string>>;
+    };
     access: TranslationResourcesBase["devices"]["access"] &
       Partial<Record<DeviceCountPluralKey, string>>;
   };

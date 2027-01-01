@@ -179,6 +179,31 @@ test.describe("file explorer collapse and refresh", () => {
     });
   });
 
+  test("Files Refresh drops an expanded folder deleted outside Paseo", async ({ page }) => {
+    await gotoWorkspace(page, workspace.workspaceId);
+    await openFileExplorer(page);
+    await expandFolder(page, "assets");
+    await expectExplorerEntryVisible(page, "logo.png");
+    await expandFolder(page, "docs");
+    await expectExplorerEntryVisible(page, "guide.md");
+
+    const docs = path.join(workspace.repoPath, "docs");
+    await rm(docs, { recursive: true });
+    await createFileOutsidePaseo("assets/NEW.md");
+    await refreshFiles(page);
+    await expectExplorerEntryVisible(page, "NEW.md");
+    await expectExplorerEntryHidden(page, "docs");
+
+    await mkdir(docs);
+    await createFileOutsidePaseo("docs/replacement.md");
+    await refreshFiles(page);
+    await expectExplorerEntryVisible(page, "docs");
+    await expectExplorerEntryHidden(page, "replacement.md");
+    await expandFolder(page, "docs");
+    await expectExplorerEntryVisible(page, "replacement.md");
+    await expectExplorerEntryHidden(page, "guide.md");
+  });
+
   test("Files Refresh ignores an old reply for a folder collapsed while loading", async ({
     page,
   }) => {

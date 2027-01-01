@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { useShallow } from "zustand/shallow";
 import { useHostQuery, type HostQueryInput } from "@/data/host-query";
+import { useAppSettings } from "@/hooks/use-settings";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
@@ -38,6 +39,7 @@ import {
   type UsageRefresh,
   upsertReport,
 } from "./model";
+import { usageReportsOn } from "./preferences";
 import type { UsageReportEntry, UsageView } from "./types";
 
 // The daemon caches each report for five minutes, so re-reading it is cheap.
@@ -355,7 +357,15 @@ export function useAgentUsage(serverId: string, agentId: string): AgentUsageView
   });
   useLiveUsageReports(serverId, isConnected && canReport);
   const { t } = useTranslation();
-  return resolveAgentUsageView({ canReport, isConnected, query: toQueryState(query) }, t);
+  const { settings } = useAppSettings();
+  const data = useMemo(
+    () => (query.data ? usageReportsOn(query.data, settings.usage) : undefined),
+    [query.data, settings.usage],
+  );
+  return resolveAgentUsageView(
+    { canReport, isConnected, query: { ...toQueryState(query), data } },
+    t,
+  );
 }
 
 /** Whether a host reports usage (even while transiently away), read without fetching anything. */

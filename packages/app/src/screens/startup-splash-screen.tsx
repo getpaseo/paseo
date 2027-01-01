@@ -18,11 +18,13 @@ import { useNativeSplashHold } from "@/native-splash";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { StartupSplashLogo } from "./startup-splash-logo";
 
+export interface StartupSplashBootstrapState {
+  splashError: string | null;
+  retry: () => void;
+}
+
 interface StartupSplashScreenProps {
-  bootstrapState?: {
-    splashError: string | null;
-    retry: () => void;
-  };
+  bootstrapState?: StartupSplashBootstrapState;
 }
 
 const DOCS_URL = "https://paseo.sh/docs";

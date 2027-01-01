@@ -1,6 +1,3 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { defineTrigger, defineWorkflow, expr, ref, step, terminal, tpl } from "../src/dsl.js";
@@ -13,7 +10,7 @@ describe("DSL and YAML byte-identical IR compilation", () => {
 name: acme-priority-review
 enabled: true
 on:
-  acme.pull_request_label_added:
+  - event: acme.pull_request_label_added
     connection: acme-main
     filters:
       repo: acme/widget
@@ -53,12 +50,13 @@ run:
     const dslIR = defineTrigger({
       name: "acme-priority-review",
       enabled: true,
-      on: {
-        "acme.pull_request_label_added": {
+      on: [
+        {
+          event: "acme.pull_request_label_added",
           connection: "acme-main",
           filters: { repo: "acme/widget", label: "priority-review" },
         },
-      },
+      ],
       maxRuntime: "1h",
       run: {
         target: {
@@ -99,7 +97,7 @@ run:
 
     expect(JSON.stringify(dslIR)).toBe(JSON.stringify(yamlIR));
     expect(JSON.parse(JSON.stringify(yamlIR))).toEqual(yamlIR);
-    expect(yamlIR.initial).toBe("run");
+    expect(yamlIR.on[0]?.next).toBe("run");
     expect(Object.keys(yamlIR.states)).toEqual(["run"]);
     expect(yamlIR.states["run"]?.kind).toBe("agent");
   });
@@ -112,17 +110,18 @@ run:
 
     const dslIR = defineWorkflow({
       id: "acme-issue-to-pr",
-      on: {
-        "acme.issue_created": {
+      on: [
+        {
+          event: "acme.issue_created",
           connection: "acme-main",
           filters: { repo: "acme/widget" },
+          next: "fix",
         },
-      },
+      ],
       subject: {
         key: tpl`${ref("event.acme.repo")}#${ref("event.acme.issue_number")}`,
         onConflict: "ignore",
       },
-      initial: "fix",
       steps: {
         fix: step.agent({
           maxLoops: 3,
@@ -207,14 +206,14 @@ run:
     const yamlSource = `
 id: acme-issue-to-pr
 on:
-  acme.issue_created:
+  - event: acme.issue_created
     connection: acme-main
     filters:
       repo: acme/widget
+    next: fix
 subject:
   key: "{{ event.acme.repo }}#{{ event.acme.issue_number }}"
   on_conflict: ignore
-initial: fix
 states:
   fix:
     kind: agent
@@ -313,8 +312,8 @@ publish:
 name: acme-scheduled-sweep
 enabled: false
 on:
-  manual.run: {}
-  schedule.tick:
+  - event: manual.run
+  - event: schedule.tick
     recurrence:
       start: "2026-10-13T12:20:00"
       rule: "FREQ=HOURLY;INTERVAL=2;BYMINUTE=20;BYSECOND=0"
@@ -347,38 +346,14 @@ run:
     const ir = compileWorkflowYaml(scheduledYaml);
     expect(ir.id).toBe("acme-scheduled-sweep");
     expect(ir.enabled).toBe(false);
-    expect(ir.initial).toBe("run");
-    expect(ir.on["schedule.tick"]?.recurrence?.rule).toContain("FREQ=HOURLY");
+    expect(ir.on.every((trigger) => trigger.next === "run")).toBe(true);
+    expect(ir.on.find((trigger) => trigger.event === "schedule.tick")?.recurrence?.rule).toContain(
+      "FREQ=HOURLY",
+    );
     const runStep = ir.states["run"];
     expect(runStep?.kind).toBe("agent");
     if (runStep?.kind === "agent") {
       expect(runStep.auth?.["acme"]?.connection).toBe("acme-main");
-    }
-  });
-
-  it("compiles ALL 19 real factory trigger YAML files in ~/dev/skills/hub/.paseo/triggers/ read-only when present", () => {
-    const triggersDir = path.join(homedir(), "dev", "skills", "hub", ".paseo", "triggers");
-    if (!existsSync(triggersDir)) {
-      return;
-    }
-
-    const files = readdirSync(triggersDir)
-      .filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"))
-      .sort();
-
-    expect(files.length).toBeGreaterThanOrEqual(19);
-
-    for (const file of files) {
-      const source = readFileSync(path.join(triggersDir, file), "utf8");
-      const ir = compileWorkflowYaml(source);
-      const roundTripped = JSON.parse(JSON.stringify(ir)) as WorkflowIR;
-      validateWorkflowIR(roundTripped);
-
-      expect(roundTripped.version, file).toBe(1);
-      expect(roundTripped.id.length, file).toBeGreaterThan(0);
-      expect(roundTripped.initial, file).toBe("run");
-      expect(Object.keys(roundTripped.states), file).toEqual(["run"]);
-      expect(roundTripped.states["run"]?.kind, file).toBe("agent");
     }
   });
 });

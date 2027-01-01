@@ -126,6 +126,40 @@ describe("the shared microphone", () => {
     microphone.triggerInterruption();
     expect(outputMute.calls).toEqual(["acquire", "release", "acquire", "release"]);
   });
+
+  it("keeps the screen awake while recording and releases it on confirm, cancel, and interruption", async () => {
+    const { store, microphone, recordingWake, input } = createDictationStoreHarness(
+      createFakeDictationDaemon({ connected: false }),
+    );
+    const composer = openComposer(store, dictationTarget("A"));
+
+    // Failed capture open never acquires a wake lock.
+    microphone.setNextStart(async () => {
+      throw new AudioCaptureStartError("permissionDenied", "Permission denied");
+    });
+    expect(await store.start(input("A"))).toBe("permissionDenied");
+    expect(recordingWake.active).toBe(0);
+
+    // Active recording acquires a wake lock and keeps it even when the composer leaves the screen.
+    await store.start(input("A"));
+    expect(recordingWake.active).toBe(1);
+    composer.close();
+    expect(recordingWake.active).toBe(1);
+    await store.confirm("A", { autoSend: false });
+    expect(recordingWake.active).toBe(0);
+
+    // Cancel releases the wake lock.
+    await store.start(input("B"));
+    expect(recordingWake.active).toBe(1);
+    await store.cancel("B");
+    expect(recordingWake.active).toBe(0);
+
+    // Audio interruption releases the wake lock.
+    await store.start(input("C"));
+    expect(recordingWake.active).toBe(1);
+    microphone.triggerInterruption();
+    expect(recordingWake.active).toBe(0);
+  });
 });
 
 describe("a dictation whose composer leaves", () => {

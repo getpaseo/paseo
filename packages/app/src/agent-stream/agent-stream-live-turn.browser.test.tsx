@@ -818,6 +818,93 @@ describe("AgentStreamView completed turn collapse with a scrolled reader", () =>
     await nextFrames();
     expect(container.textContent).not.toContain(SHELL_COMMAND);
   });
+
+  it("holds each per-stretch summary trigger in place when expanded and collapsed independently", async () => {
+    const history = historyTurns(10);
+    const prompt = userPrompt("u-multi", "Audit the failure and update the plan file");
+    const stretchOneCall = shellTool("c-stretch-1", "git log -n 3", "commit 1\ncommit 2\ncommit 3");
+    const stretchOneNarration = assistantReply("a-narration", "Checking the config first.");
+    const stretchOneCall2 = shellTool("c-stretch-1b", "cat package.json", '{"name":"paseo"}');
+    const substantiveReply = assistantReply(
+      "a-substantive",
+      "## Root Cause Analysis\n\n" +
+        "Confirmed the collapse root cause and listed every step needed to fix it cleanly. ".repeat(
+          8,
+        ),
+    );
+    const stretchTwoCall = shellTool("c-stretch-2", "echo updated > plan.txt", "updated");
+    const closingLine = assistantReply(
+      "a-closing",
+      "The plan file now records the work list above.",
+    );
+    const items = [
+      ...history,
+      prompt,
+      stretchOneCall,
+      stretchOneNarration,
+      stretchOneCall2,
+      substantiveReply,
+      stretchTwoCall,
+      closingLine,
+    ];
+
+    mountScrollable(baseProps("agent-multi-stretch-hold", items, [], false));
+    await nextFrames();
+
+    const scroll = chatScroll();
+    // Scroll slightly above the bottom so both per-stretch summary buttons are inside the viewport.
+    scrollUpBy(scroll, 40);
+    await nextFrames();
+
+    const summaryButtons = () =>
+      Array.from(
+        container.querySelectorAll('[data-testid="turn-summary"] [role="button"]'),
+      ) as HTMLElement[];
+    expect(summaryButtons()).toHaveLength(2);
+    expect(container.textContent).toContain("Root Cause Analysis");
+    expect(container.textContent).toContain("The plan file now records the work list above.");
+    expect(container.textContent).not.toContain("git log -n 3");
+    expect(container.textContent).not.toContain("echo updated > plan.txt");
+
+    const topInViewport = (el: HTMLElement) =>
+      el.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    const clickSummary = (index: number) => () => {
+      act(() => {
+        summaryButtons()[index]!.click();
+      });
+    };
+
+    // Expand stretch 1 independently: stretch 1 trigger stays anchored, stretch 2 stays collapsed.
+    const firstTopBefore = topInViewport(summaryButtons()[0]!);
+    const firstExpandSamples = await sampleFrames(clickSummary(0), () =>
+      topInViewport(summaryButtons()[0]!),
+    );
+    expect(container.textContent).toContain("git log -n 3");
+    expect(container.textContent).toContain("Checking the config first.");
+    expect(container.textContent).not.toContain("echo updated > plan.txt");
+    for (const sample of firstExpandSamples) {
+      expect(Math.abs(sample - firstTopBefore)).toBeLessThanOrEqual(1);
+    }
+
+    // Collapse stretch 1 and expand stretch 2 independently: stretch 2 trigger stays anchored.
+    const firstCollapseSamples = await sampleFrames(clickSummary(0), () =>
+      topInViewport(summaryButtons()[0]!),
+    );
+    expect(container.textContent).not.toContain("git log -n 3");
+    for (const sample of firstCollapseSamples) {
+      expect(Math.abs(sample - firstTopBefore)).toBeLessThanOrEqual(1);
+    }
+
+    const secondTopBefore = topInViewport(summaryButtons()[1]!);
+    const secondExpandSamples = await sampleFrames(clickSummary(1), () =>
+      topInViewport(summaryButtons()[1]!),
+    );
+    expect(container.textContent).toContain("echo updated > plan.txt");
+    expect(container.textContent).not.toContain("git log -n 3");
+    for (const sample of secondExpandSamples) {
+      expect(Math.abs(sample - secondTopBefore)).toBeLessThanOrEqual(1);
+    }
+  });
 });
 
 describe("AgentStreamView optimistic steer footer geometry", () => {

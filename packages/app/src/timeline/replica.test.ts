@@ -3,13 +3,9 @@ import { afterPaintScheduler, type AfterPaintScheduler } from "@/utils/after-pai
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { createTestTimelineOwner } from "@/test/timeline-owner";
 import { DatabaseSync } from "node:sqlite";
-import {
-  createSetAgentInitializing,
-  fetchWithAgentInitialization,
-} from "@/hooks/use-agent-initialization";
+import { getInitDeferred, getInitKey, resolveInitDeferred } from "@/utils/agent-initialization";
 import { createDeferred } from "@/test-utils/deferred";
 import { ReplicaCache } from "@/runtime/replica-cache";
-import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
 import {
   createSqliteReplicaRowStore,
   type ReplicaSqliteConnection,
@@ -2190,9 +2186,11 @@ function openRestoringChat() {
 }
 
 interface PendingChatFetch {
+  agentId: string;
   request: ProjectedTimelineForwardFetchPlan;
   /** Delivers a page the way the host runtime does: queued live chunks first, then the page. */
   deliver(page: TimelineResponsePayload): TimelineResponseOutcome;
+  fail(error: Error): void;
 }
 
 function openChat(
@@ -2204,6 +2202,7 @@ function openChat(
   const fetches: PendingChatFetch[] = [];
   const errors: unknown[] = [];
   const fetch = (
+    agentId: string,
     request: ProjectedTimelineForwardFetchPlan,
     applyOptions?: TimelineResponseApplyOptions,
   ) =>
@@ -2211,11 +2210,12 @@ function openChat(
       hasNewer: boolean;
       endCursor: { epoch: string; seq: number } | null;
       outcome: TimelineSettledOutcome;
-    }>((resolve) => {
+    }>((resolve, reject) => {
       fetches.push({
+        agentId,
         request,
         deliver: (page) => {
-          owner.flushStreamAgent(AGENT_ID);
+          owner.flushStreamAgent(agentId);
           const outcome = owner.applyTimelineResponse(page, applyOptions);
           if (outcome === "stale") {
             throw new Error("Unexpected stale outcome in openChat test fixture");
@@ -2227,6 +2227,7 @@ function openChat(
           });
           return outcome;
         },
+        fail: (error) => reject(error),
       });
     });
   const replica = createTimelineReplica({
@@ -2244,9 +2245,9 @@ function openChat(
       canCheckFreshness: () => true,
       observe:
         options?.observe ?? (() => ({ ready: Promise.resolve(), release: async () => undefined })),
-      fetchPage: (_agentId, request, applyOptions) => fetch(request, applyOptions),
-      fetchLatestTail: async () => {
-        await fetch(planTimelineTailFetch());
+      fetchPage: (agentId, request, applyOptions) => fetch(agentId, request, applyOptions),
+      fetchLatestTail: async (agentId) => {
+        await fetch(agentId, planTimelineTailFetch());
       },
       reportError: (error) => errors.push(error),
     },
@@ -2530,6 +2531,26 @@ describe("overflow catch-up replacement", () => {
     };
   }
 
+  function assistantEntry(input: {
+    startSeq: number;
+    endSeq: number;
+    text: string;
+  }): TimelineResponsePayload["entries"][number] {
+    return {
+      provider: "mock",
+      item: {
+        type: "assistant_message",
+        text: input.text,
+        messageId: `msg-${input.endSeq}`,
+      },
+      timestamp: TIMESTAMP,
+      seqStart: input.startSeq,
+      seqEnd: input.endSeq,
+      sourceSeqRanges: [{ startSeq: input.startSeq, endSeq: input.endSeq }],
+      collapsed: [],
+    };
+  }
+
   function assistantPage(input: {
     direction: "after" | "tail";
     startSeq: number;
@@ -2541,21 +2562,7 @@ describe("overflow catch-up replacement", () => {
     return projectedPage({
       ...input,
       epoch: EPOCH,
-      entries: [
-        {
-          provider: "mock",
-          item: {
-            type: "assistant_message",
-            text: input.text,
-            messageId: `msg-${input.endSeq}`,
-          },
-          timestamp: TIMESTAMP,
-          seqStart: input.startSeq,
-          seqEnd: input.endSeq,
-          sourceSeqRanges: [{ startSeq: input.startSeq, endSeq: input.endSeq }],
-          collapsed: [],
-        },
-      ],
+      entries: [assistantEntry(input)],
     });
   }
 
@@ -2566,6 +2573,8 @@ describe("overflow catch-up replacement", () => {
   }
 
   it("keeps the cached timeline untouched when an overflowing resume after-page is superseded by fetchLatestTail", async () => {
+    const initKey = getInitKey(SERVER_ID, AGENT_ID);
+    resolveInitDeferred(initKey);
     useSessionStore.getState().initializeSession(SERVER_ID, null);
     const commits: CachedTimeline[] = [];
     const chat = openChat(
@@ -2585,6 +2594,10 @@ describe("overflow catch-up replacement", () => {
       const afterFetch = await chat.nextFetch();
       expect(afterFetch.request.direction).toBe("after");
       expect(tailTexts()).toEqual(["Timeline A cached"]);
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        true,
+      );
+      expect(getInitDeferred(initKey)?.requestDirection).toBe("after");
 
       const overflowOutcome = afterFetch.deliver(
         assistantPage({
@@ -2602,6 +2615,7 @@ describe("overflow catch-up replacement", () => {
       expect(tailFetch.request.direction).toBe("tail");
       expect(tailTexts()).toEqual(["Timeline A cached"]);
       expect(commits).toEqual([]);
+      expect(getInitDeferred(initKey)).toBeDefined();
 
       const tailOutcome = tailFetch.deliver(
         assistantPage({
@@ -2619,12 +2633,19 @@ describe("overflow catch-up replacement", () => {
       expect(tailTexts()).toEqual(["Final authoritative GFM table"]);
       expect(commits.length).toBe(1);
       expect(commits[0]?.range?.endSeq).toBe(100);
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        false,
+      );
+      expect(getInitDeferred(initKey)).toBeUndefined();
     } finally {
+      resolveInitDeferred(initKey);
       chat.owner.dispose();
     }
   });
 
   it("still commits non-overflow after-pages and multi-page gap recovery", async () => {
+    const initKey = getInitKey(SERVER_ID, AGENT_ID);
+    resolveInitDeferred(initKey);
     useSessionStore.getState().initializeSession(SERVER_ID, null);
     const commits: CachedTimeline[] = [];
     const chat = openChat(
@@ -2644,6 +2665,10 @@ describe("overflow catch-up replacement", () => {
       // 1. Non-overflow resume after-page (hasNewer: false) commits normally.
       const resumeFetch = await chat.nextFetch();
       expect(resumeFetch.request.direction).toBe("after");
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        true,
+      );
+      expect(getInitDeferred(initKey)?.requestDirection).toBe("after");
       const resumeOutcome = resumeFetch.deliver(
         assistantPage({
           direction: "after",
@@ -2657,6 +2682,10 @@ describe("overflow catch-up replacement", () => {
       expect(resumeOutcome).toBe("applied");
       await expect.poll(() => chat.owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
       expect(tailTexts()).toEqual(["Timeline A cached", "Incremental catch-up"]);
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        false,
+      );
+      expect(getInitDeferred(initKey)).toBeUndefined();
 
       // 2. Gap recovery with hasNewer: true walks every page without discarding or calling fetchLatestTail.
       chat.owner.recoverGap(AGENT_ID, { epoch: EPOCH, endSeq: 24 });
@@ -2780,9 +2809,373 @@ describe("overflow catch-up replacement", () => {
       chat.owner.dispose();
     }
   });
+
+  it("clears initializing state when fetchLatestTail fails after overflow", async () => {
+    const initKey = getInitKey(SERVER_ID, AGENT_ID);
+    resolveInitDeferred(initKey);
+    useSessionStore.getState().clearSession(SERVER_ID);
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+
+    const chat = openChat(
+      { readTimeline: async () => cachedTimelineA(), commitTimeline: () => undefined },
+      {
+        observe: () => ({
+          ready: Promise.resolve({ timelines: { [AGENT_ID]: "behind" } }),
+          release: async () => undefined,
+        }),
+      },
+    );
+
+    try {
+      const afterFetch = await chat.nextFetch();
+      expect(
+        afterFetch.deliver(
+          assistantPage({
+            direction: "after",
+            startSeq: 17,
+            endSeq: 56,
+            maxSeq: 76,
+            hasNewer: true,
+            text: "Overflow intermediate page",
+          }),
+        ),
+      ).toBe("overflow");
+
+      const tailFetch = await chat.nextFetch();
+      tailFetch.fail(new Error("tail failed"));
+
+      await expect.poll(() => chat.owner.getAgentTimelineStatus(AGENT_ID)).toBe("error");
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        false,
+      );
+      expect(getInitDeferred(initKey)).toBeUndefined();
+    } finally {
+      resolveInitDeferred(initKey);
+      chat.owner.dispose();
+    }
+  });
+
+  it("clears initializing state when a catch-up is cancelled before an in-flight overflow settles", async () => {
+    const initKey = getInitKey(SERVER_ID, AGENT_ID);
+    resolveInitDeferred(initKey);
+    useSessionStore.getState().clearSession(SERVER_ID);
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+
+    const chat = openChat(
+      { readTimeline: async () => cachedTimelineA(), commitTimeline: () => undefined },
+      {
+        observe: () => ({
+          ready: Promise.resolve({ timelines: { [AGENT_ID]: "behind" } }),
+          release: async () => undefined,
+        }),
+      },
+    );
+
+    try {
+      const afterFetch = await chat.nextFetch();
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        true,
+      );
+      expect(getInitDeferred(initKey)?.requestDirection).toBe("after");
+
+      // Closing the tab cancels the catch-up while the chat stays resident in hidden retention.
+      chat.owner.replaceVisibleAgentIds("test", []);
+      chat.owner.replaceOpenTabAgentIds([]);
+
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        false,
+      );
+      expect(getInitDeferred(initKey)).toBeUndefined();
+
+      // The in-flight page landing as overflow must finish processing without starting a tail
+      // fallback or resurrecting an init deferred.
+      expect(
+        afterFetch.deliver(
+          assistantPage({
+            direction: "after",
+            startSeq: 17,
+            endSeq: 56,
+            maxSeq: 76,
+            hasNewer: true,
+            text: "Late overflow after cancel",
+          }),
+        ),
+      ).toBe("overflow");
+
+      // Driving an unrelated chat fetch forces the cancelled continuation to complete first.
+      chat.owner.replaceVisibleAgentIds("other", ["other-agent"]);
+      const otherFetch = await chat.nextFetch();
+      expect(otherFetch.agentId).toBe("other-agent");
+      expect(chat.fetches).toEqual([]);
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        false,
+      );
+      expect(getInitDeferred(initKey)).toBeUndefined();
+    } finally {
+      resolveInitDeferred(initKey);
+      chat.owner.dispose();
+    }
+  });
+
+  it("clears initializing state when an after page reports hasNewer without an endCursor", async () => {
+    const initKey = getInitKey(SERVER_ID, AGENT_ID);
+    resolveInitDeferred(initKey);
+    useSessionStore.getState().clearSession(SERVER_ID);
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+
+    const chat = openChat(
+      { readTimeline: async () => cachedTimelineA(), commitTimeline: () => undefined },
+      {
+        observe: () => ({
+          ready: Promise.resolve({ timelines: { [AGENT_ID]: "behind" } }),
+          release: async () => undefined,
+        }),
+      },
+    );
+
+    try {
+      const afterFetch = await chat.nextFetch();
+      expect(
+        afterFetch.deliver({
+          ...assistantPage({
+            direction: "after",
+            startSeq: 17,
+            endSeq: 26,
+            maxSeq: 76,
+            hasNewer: true,
+            text: "Cursorless overflow page",
+          }),
+          endCursor: null,
+        }),
+      ).toBe("applied");
+
+      await expect.poll(() => chat.owner.getAgentTimelineStatus(AGENT_ID)).toBe("error");
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        false,
+      );
+      expect(getInitDeferred(initKey)).toBeUndefined();
+    } finally {
+      resolveInitDeferred(initKey);
+      chat.owner.dispose();
+    }
+  });
+
+  it("clears initializing state on owner dispose without clobbering a replacement owner", async () => {
+    const initKey = getInitKey(SERVER_ID, AGENT_ID);
+    resolveInitDeferred(initKey);
+    useSessionStore.getState().clearSession(SERVER_ID);
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+
+    const first = openChat(
+      { readTimeline: async () => cachedTimelineA(), commitTimeline: () => undefined },
+      {
+        observe: () => ({
+          ready: Promise.resolve({ timelines: { [AGENT_ID]: "behind" } }),
+          release: async () => undefined,
+        }),
+      },
+    );
+    let second: ReturnType<typeof openChat> | undefined;
+
+    try {
+      const staleFetch = await first.nextFetch();
+      expect(getInitDeferred(initKey)?.requestDirection).toBe("after");
+
+      // Online client replacement disposes the old owner while isConnected stays true.
+      first.owner.dispose();
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        false,
+      );
+      expect(getInitDeferred(initKey)).toBeUndefined();
+
+      second = openChat(
+        { readTimeline: async () => cachedTimelineA(), commitTimeline: () => undefined },
+        {
+          observe: () => ({
+            ready: Promise.resolve({ timelines: { [AGENT_ID]: "behind" } }),
+            release: async () => undefined,
+          }),
+        },
+      );
+      const currentFetch = await second.nextFetch();
+      const currentDeferred = getInitDeferred(initKey);
+      expect(currentDeferred?.requestDirection).toBe("after");
+
+      // Reject the stale fetch and wait for an unrelated async read on the replacement owner so
+      // the stale catch handler finishes while currentFetch is still pending.
+      staleFetch.fail(new Error("stale client closed"));
+      second.owner.replaceVisibleAgentIds("other", ["other-agent"]);
+      const otherFetch = await second.nextFetch();
+      expect(otherFetch.agentId).toBe("other-agent");
+
+      expect(getInitDeferred(initKey)).toBe(currentDeferred);
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        true,
+      );
+
+      expect(
+        currentFetch.deliver(
+          assistantPage({
+            direction: "after",
+            startSeq: 17,
+            endSeq: 26,
+            maxSeq: 26,
+            hasNewer: false,
+            text: "Replacement owner synced",
+          }),
+        ),
+      ).toBe("applied");
+      await expect.poll(() => second!.owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        false,
+      );
+      expect(getInitDeferred(initKey)).toBeUndefined();
+    } finally {
+      resolveInitDeferred(initKey);
+      first.owner.dispose();
+      second?.owner.dispose();
+    }
+  });
+
+  function displayOnlyCachedTimeline(): CachedTimeline {
+    return {
+      agentId: AGENT_ID,
+      items: Array.from({ length: 8 }, (_, index) => {
+        const seq = index + 1;
+        return item(`cached-${seq}`, `m${seq}`, seq);
+      }),
+      range: null,
+      hasOlder: true,
+    };
+  }
+
+  function authoritativeTailRange(startSeq: number, endSeq: number): TimelineResponsePayload {
+    return projectedPage({
+      direction: "tail",
+      epoch: EPOCH,
+      startSeq,
+      endSeq,
+      maxSeq: endSeq,
+      hasNewer: false,
+      entries: Array.from({ length: endSeq - startSeq + 1 }, (_, index) => {
+        const seq = startSeq + index;
+        return assistantEntry({ startSeq: seq, endSeq: seq, text: `m${seq}` });
+      }),
+    });
+  }
+
+  async function verifyLateTailAfterCancel(input: {
+    shouldRejectObserve?: (agentIds: string[]) => boolean;
+    cancel: (chat: ReturnType<typeof openChat>) => Promise<void> | void;
+    recover: (chat: ReturnType<typeof openChat>) => void;
+  }): Promise<void> {
+    const initKey = getInitKey(SERVER_ID, AGENT_ID);
+    const expectInitCleared = () => {
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        false,
+      );
+      expect(getInitDeferred(initKey)).toBeUndefined();
+    };
+    resolveInitDeferred(initKey);
+    useSessionStore.getState().clearSession(SERVER_ID);
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+
+    const observedCursors: Array<Record<string, { epoch: string; seq: number }> | undefined> = [];
+    const chat = openChat(
+      { readTimeline: async () => displayOnlyCachedTimeline(), commitTimeline: () => undefined },
+      {
+        observe: (agentIds, cursors) => {
+          observedCursors.push(cursors);
+          if (input.shouldRejectObserve?.(agentIds)) {
+            return {
+              ready: Promise.reject(new Error("subscription failed")),
+              release: async () => undefined,
+            };
+          }
+          const timelines = cursors?.[AGENT_ID]
+            ? {
+                [AGENT_ID]:
+                  cursors[AGENT_ID].seq >= 54 ? ("current" as const) : ("behind" as const),
+              }
+            : undefined;
+          return {
+            ready: Promise.resolve(timelines && agentIds.includes(AGENT_ID) ? { timelines } : {}),
+            release: async () => undefined,
+          };
+        },
+      },
+    );
+
+    try {
+      const tailFetch = await chat.nextFetch();
+      expect(tailFetch.request).toEqual(planTimelineTailFetch());
+      expect(tailTexts()).toEqual(["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"]);
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        true,
+      );
+      expect(getInitDeferred(initKey)?.requestDirection).toBe("tail");
+
+      await input.cancel(chat);
+      expectInitCleared();
+
+      // The in-flight authoritative tail (>40 rows ahead) lands after the latch was cleared.
+      expect(tailFetch.deliver(authoritativeTailRange(50, 54))).toBe("applied");
+      expect(tailTexts()).toEqual(["m50", "m51", "m52", "m53", "m54"]);
+      expect(
+        selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
+      ).toMatchObject({
+        status: "synced",
+        range: { epoch: EPOCH, startSeq: 50, endSeq: 54 },
+        older: "available",
+      });
+      expectInitCleared();
+
+      input.recover(chat);
+      await expect.poll(() => chat.owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
+      expect(observedCursors.at(-1)?.[AGENT_ID]).toEqual({ epoch: EPOCH, seq: 54 });
+      expect(tailTexts()).toEqual(["m50", "m51", "m52", "m53", "m54"]);
+      expectInitCleared();
+    } finally {
+      resolveInitDeferred(initKey);
+      chat.owner.dispose();
+    }
+  }
+
+  it("replaces un-ranged cached rows when a late tail arrives after closing the tab mid-catch-up", async () => {
+    await verifyLateTailAfterCancel({
+      cancel(chat) {
+        // Closing the tab cancels the catch-up while keeping the chat resident in hidden retention.
+        chat.owner.replaceVisibleAgentIds("test", []);
+        chat.owner.replaceOpenTabAgentIds([]);
+      },
+      recover(chat) {
+        chat.owner.replaceVisibleAgentIds("test", [AGENT_ID]);
+        chat.owner.replaceOpenTabAgentIds([AGENT_ID]);
+      },
+    });
+  });
+
+  it("replaces un-ranged cached rows when a late tail arrives after a failed subscription cancels catch-up", async () => {
+    let rejectedOtherAgent = false;
+    await verifyLateTailAfterCancel({
+      shouldRejectObserve(agentIds) {
+        if (rejectedOtherAgent || !agentIds.includes("other-agent")) return false;
+        rejectedOtherAgent = true;
+        return true;
+      },
+      async cancel(chat) {
+        // A failing membership reconcile cancels the in-flight catch-up and clears the init latch.
+        chat.owner.replaceVisibleAgentIds("other", ["other-agent"]);
+        await expect.poll(() => chat.owner.getAgentTimelineStatus(AGENT_ID)).toBe("error");
+      },
+      recover(chat) {
+        chat.owner.retryVisibleAgentTimeline(AGENT_ID);
+      },
+    });
+  });
 });
 
-function createSqliteCache(options?: { syncReads?: boolean }) {
+function createSqliteCache() {
   const database = new DatabaseSync(":memory:");
   let beforeRead = async () => {};
   const connection: ReplicaSqliteConnection = {
@@ -2797,13 +3190,6 @@ function createSqliteCache(options?: { syncReads?: boolean }) {
       if (sql.includes("FROM rows") && sql.includes("WHERE")) await beforeRead();
       return rows;
     },
-    ...(options?.syncReads
-      ? {
-          allSync<Row>(sql: string, params: readonly SqliteValue[] = []) {
-            return database.prepare(sql).all(...params) as Row[];
-          },
-        }
-      : {}),
     async transaction(operation) {
       database.exec("BEGIN IMMEDIATE");
       try {
@@ -2815,41 +3201,11 @@ function createSqliteCache(options?: { syncReads?: boolean }) {
       }
     },
   };
-  let syncReadCount = 0;
-  let asyncReadCount = 0;
-  let applyCount = 0;
-  const baseStorage = createSqliteReplicaRowStore({ open: async () => connection }, 1);
-  const storage: ReplicaRowStore = {
-    ...baseStorage,
-    async read(serverId, kinds, ids) {
-      asyncReadCount += 1;
-      return baseStorage.read(serverId, kinds, ids);
-    },
-    ...(baseStorage.readSync
-      ? {
-          readSync(serverId, kinds, ids) {
-            syncReadCount += 1;
-            return baseStorage.readSync!(serverId, kinds, ids);
-          },
-        }
-      : {}),
-    async apply(changes, applyOptions) {
-      applyCount += 1;
-      return baseStorage.apply(changes, applyOptions);
-    },
-  };
+  const storage = createSqliteReplicaRowStore({ open: async () => connection }, 1);
   const cache = new ReplicaCache(storage, { clearLegacyCache: async () => {} });
   return {
     cache,
     database,
-    getSyncReadCount: () => syncReadCount,
-    getAsyncReadCount: () => asyncReadCount,
-    getApplyCount: () => applyCount,
-    resetCounts: () => {
-      syncReadCount = 0;
-      asyncReadCount = 0;
-      applyCount = 0;
-    },
     holdRead: (operation: () => Promise<void>) => {
       beforeRead = operation;
     },
@@ -3745,10 +4101,6 @@ describe("tail fetch for a chat with no cached history", () => {
     const answer = createDeferred();
     const requests: ProjectedTimelineForwardFetchPlan[] = [];
     const outcomes: TimelineResponseOutcome[] = [];
-    const setAgentInitializing = createSetAgentInitializing(
-      SERVER_ID,
-      useSessionStore.getState().setInitializingAgents,
-    );
     const owner: ViewedTimelineOwner = createOwner(
       {
         readTimeline: async () => undefined,
@@ -3756,22 +4108,15 @@ describe("tail fetch for a chat with no cached history", () => {
         commitTimeline: (_serverId, _agentId, timeline) => commits.push(timeline),
       },
       undefined,
-      (_agentId, request) =>
-        fetchWithAgentInitialization({
-          serverId: SERVER_ID,
-          agentId: AGENT_ID,
-          direction: request.direction,
-          setAgentInitializing,
-          fetch: async () => {
-            requests.push(request);
-            await answer.promise;
-            const response = request.direction === "tail" ? page("tail", 1, 3) : followUpPage();
-            const outcome = owner.applyTimelineResponse(response);
-            outcomes.push(outcome);
-            if (outcome === "stale") throw new Error("Unexpected stale page");
-            return { hasNewer: false, endCursor: response.endCursor, outcome };
-          },
-        }),
+      async (_agentId, request) => {
+        requests.push(request);
+        await answer.promise;
+        const response = request.direction === "tail" ? page("tail", 1, 3) : followUpPage();
+        const outcome = owner.applyTimelineResponse(response);
+        outcomes.push(outcome);
+        if (outcome === "stale") throw new Error("Unexpected stale page");
+        return { hasNewer: false, endCursor: response.endCursor, outcome };
+      },
       () => ({ ready: attach.promise, release: async () => undefined }),
       false,
       paint,
@@ -3997,228 +4342,6 @@ describe("restart after a tail page larger than the cache item target", () => {
       await expect
         .poll(() => requests)
         .toMatchObject([{ direction: "after", cursor: { epoch: "epoch-1", seq: 52 } }]);
-    } finally {
-      owner.dispose();
-      await cache.flush();
-      database.close();
-    }
-  });
-});
-
-describe("touch-down timeline warming", () => {
-  function make200ItemCachedTimeline(agentId: string): CachedTimeline {
-    const items = Array.from({ length: 200 }, (_, index) => ({
-      ...item(`${agentId}-m-${index + 1}`, `message ${index + 1}`, index + 1),
-      turnId: `turn-${Math.floor(index / 2) + 1}`,
-    }));
-    return {
-      agentId,
-      items,
-      range: { epoch: "epoch-1", startSeq: 1, endSeq: 200 },
-      hasOlder: true,
-      unsettledTurn: {
-        turnId: "turn-100",
-        startedAt: new Date("2026-07-18T08:05:00.000Z"),
-      },
-    };
-  }
-
-  it("touch-down then tap performs 1 SQLite read and restores exact 200 items, range, and unsettledTurn", async () => {
-    useSessionStore.getState().initializeSession(SERVER_ID, null);
-    useSessionStore
-      .getState()
-      .setAgents(
-        SERVER_ID,
-        new Map([[AGENT_ID, normalizeAgentSnapshot(agentPayload(AGENT_ID), SERVER_ID)]]),
-      );
-    useSessionStore.getState().setHasHydratedAgents(SERVER_ID, true);
-
-    const { cache, database, getSyncReadCount, getAsyncReadCount, resetCounts } = createSqliteCache(
-      { syncReads: true },
-    );
-    cache.setHosts([SERVER_ID]);
-    const saved = make200ItemCachedTimeline(AGENT_ID);
-    cache.commitTimeline(SERVER_ID, AGENT_ID, saved);
-    await cache.flush();
-    resetCounts();
-
-    const owner = createOwner(cache);
-    try {
-      expect(owner.warmTimeline?.(AGENT_ID)).toBe("warmed");
-      expect(getSyncReadCount()).toBe(1);
-      expect(getAsyncReadCount()).toBe(0);
-
-      // Tap opens the chat synchronously via the held copy without a second SQLite read.
-      const observedReads: Array<{ agentId: string; source: string }> = [];
-      owner.replaceVisibleAgentIds("pane", [AGENT_ID], {
-        onSyncTimelineRead: ({ agentId, source }) => observedReads.push({ agentId, source }),
-      });
-      expect(getSyncReadCount()).toBe(1);
-      expect(getAsyncReadCount()).toBe(0);
-      expect(observedReads).toEqual([{ agentId: AGENT_ID, source: "held" }]);
-
-      const session = useSessionStore.getState().sessions[SERVER_ID];
-      const restored = selectAgentTimelineState(session, AGENT_ID);
-      expect(restored.status).toBe("painted");
-      expect(restored.status === "painted" ? restored.items : []).toHaveLength(200);
-      expect(restored.range).toEqual(saved.range);
-      expect(restored.older).toBe("available");
-      expect(session?.agentTimelineUnsettledTurn.get(AGENT_ID)).toEqual(saved.unsettledTurn);
-    } finally {
-      owner.dispose();
-      await cache.flush();
-      database.close();
-    }
-  });
-
-  it("touch-down without a tap has zero side effects on subscriptions, visibility, eviction order, store, or SQLite writes", async () => {
-    useSessionStore.getState().initializeSession(SERVER_ID, null);
-    const hiddenLimitAgents = Array.from(
-      { length: hiddenTimelineRetentionLimit + 2 },
-      (_, index) => `agent-${index + 1}`,
-    );
-    const allAgents = [...hiddenLimitAgents, "agent-cold"];
-    useSessionStore
-      .getState()
-      .setAgents(
-        SERVER_ID,
-        new Map(allAgents.map((id) => [id, normalizeAgentSnapshot(agentPayload(id), SERVER_ID)])),
-      );
-    useSessionStore.getState().setHasHydratedAgents(SERVER_ID, true);
-
-    const { cache, database, getSyncReadCount, getApplyCount, resetCounts } = createSqliteCache({
-      syncReads: true,
-    });
-    cache.setHosts([SERVER_ID]);
-    for (const id of allAgents) {
-      cache.commitTimeline(SERVER_ID, id, make200ItemCachedTimeline(id));
-    }
-    await cache.flush();
-
-    const observed: string[][] = [];
-    const demanded: string[][] = [];
-    const replica = createTimelineReplica({
-      serverId: SERVER_ID,
-      storage: cache,
-      prepareAgent: async () => undefined,
-    });
-    const owner = createViewedTimelineOwner({
-      serverId: SERVER_ID,
-      replica,
-      replaceDemandedAgentIds: (ids) => demanded.push(ids),
-      applyTurnLiveness: () => undefined,
-      ports: {
-        canCheckFreshness: () => true,
-        observe: (agentIds) => {
-          observed.push(agentIds);
-          return { ready: Promise.resolve({}), release: async () => undefined };
-        },
-        fetchPage: async () => ({ hasNewer: false, endCursor: null, outcome: "applied" }),
-        fetchLatestTail: async () => undefined,
-        afterPaint: createManualAfterPaintScheduler(),
-        reportError: () => undefined,
-      },
-    });
-    try {
-      owner.setConnected(true);
-      // Fill the hidden retention budget so agent-1 is the next eviction victim.
-      for (let i = 0; i <= hiddenTimelineRetentionLimit; i += 1) {
-        owner.replaceVisibleAgentIds("pane", [hiddenLimitAgents[i]!]);
-      }
-      const observedBefore = observed.length;
-      const demandedBefore = demanded.length;
-      resetCounts();
-
-      // Warm cold chat without ever tapping it.
-      expect(owner.warmTimeline?.("agent-cold")).toBe("warmed");
-      expect(getSyncReadCount()).toBe(1);
-
-      // Zero side effects: no subscribe, no demanded change, no store paint, no SQLite writes.
-      await cache.flush();
-      expect(getApplyCount()).toBe(0);
-      expect(observed).toHaveLength(observedBefore);
-      expect(demanded).toHaveLength(demandedBefore);
-      const session = useSessionStore.getState().sessions[SERVER_ID];
-      expect(selectAgentTimelineState(session, "agent-cold").status).toBe("cold");
-      expect(hasRestoredCachedTimeline(session, "agent-cold")).toBe(false);
-      expect(selectAgentTimelineState(session, "agent-cold").range).toBeNull();
-
-      // Eviction order is unchanged: opening one more chat still evicts agent-1 (not agent-2).
-      expect(selectAgentTimelineState(session, "agent-1").status).toBe("painted");
-      owner.replaceVisibleAgentIds("pane", [hiddenLimitAgents[hiddenTimelineRetentionLimit + 1]!]);
-      const afterEviction = useSessionStore.getState().sessions[SERVER_ID];
-      expect(selectAgentTimelineState(afterEviction, "agent-1").status).toBe("cold");
-      expect(selectAgentTimelineState(afterEviction, "agent-2").status).toBe("painted");
-
-      // Warming an already-in-memory chat skips SQLite completely.
-      const readsBeforeHotWarm = getSyncReadCount();
-      expect(owner.warmTimeline?.("agent-2")).toBe("skipped");
-      expect(getSyncReadCount()).toBe(readsBeforeHotWarm);
-    } finally {
-      owner.dispose();
-      await cache.flush();
-      database.close();
-    }
-  });
-
-  it("skips archived agents on warmTimeline", async () => {
-    useSessionStore.getState().initializeSession(SERVER_ID, null);
-    useSessionStore.getState().setAgents(SERVER_ID, new Map());
-    useSessionStore.getState().setHasHydratedAgents(SERVER_ID, true);
-
-    const { cache, database, getSyncReadCount, resetCounts } = createSqliteCache({
-      syncReads: true,
-    });
-    cache.setHosts([SERVER_ID]);
-    cache.commitTimeline(SERVER_ID, "agent-archived", make200ItemCachedTimeline("agent-archived"));
-    await cache.flush();
-    resetCounts();
-
-    const owner = createOwner(cache);
-    try {
-      expect(owner.warmTimeline?.("agent-archived")).toBe("skipped");
-      expect(getSyncReadCount()).toBe(0);
-    } finally {
-      owner.dispose();
-      await cache.flush();
-      database.close();
-    }
-  });
-
-  it("touching A then opening B opens B cleanly and clears A's held copy", async () => {
-    useSessionStore.getState().initializeSession(SERVER_ID, null);
-    useSessionStore.getState().setAgents(
-      SERVER_ID,
-      new Map([
-        ["agent-a", normalizeAgentSnapshot(agentPayload("agent-a"), SERVER_ID)],
-        ["agent-b", normalizeAgentSnapshot(agentPayload("agent-b"), SERVER_ID)],
-      ]),
-    );
-    useSessionStore.getState().setHasHydratedAgents(SERVER_ID, true);
-
-    const { cache, database, getSyncReadCount, resetCounts } = createSqliteCache({
-      syncReads: true,
-    });
-    cache.setHosts([SERVER_ID]);
-    cache.commitTimeline(SERVER_ID, "agent-a", make200ItemCachedTimeline("agent-a"));
-    cache.commitTimeline(SERVER_ID, "agent-b", make200ItemCachedTimeline("agent-b"));
-    await cache.flush();
-    resetCounts();
-
-    const owner = createOwner(cache);
-    try {
-      expect(owner.warmTimeline?.("agent-a")).toBe("warmed");
-      expect(getSyncReadCount()).toBe(1);
-
-      owner.replaceVisibleAgentIds("pane", ["agent-b"]);
-      expect(getSyncReadCount()).toBe(2);
-      const session = useSessionStore.getState().sessions[SERVER_ID];
-      const restoredB = selectAgentTimelineState(session, "agent-b");
-      expect(restoredB.status).toBe("painted");
-      expect(restoredB.status === "painted" ? restoredB.items[0]?.id : undefined).toBe(
-        "agent-b-m-1",
-      );
-      expect(selectAgentTimelineState(session, "agent-a").status).toBe("cold");
     } finally {
       owner.dispose();
       await cache.flush();

@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { View, Text } from "react-native";
 import { useTranslation } from "react-i18next";
 import ArchiveRestore from "lucide-react-native/icons/archive-restore";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
+import { useChatColumnRailPadding } from "@/chat-rail";
 import { FOOTER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { useUnarchiveAgent } from "@/hooks/use-unarchive-agent";
@@ -83,6 +83,8 @@ export function ArchivedAgentCallout({
 }: ArchivedAgentCalloutProps) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
+  const railPadding = useChatColumnRailPadding();
+  const containerStyle = useMemo(() => [styles.inputAreaContainer, railPadding], [railPadding]);
   const targetKey = `${serverId}:${agentId}`;
   const toast = useToast();
   const { unarchive, isUnarchiving, canUnarchive } = useUnarchiveAgent({ serverId, agentId });
@@ -135,7 +137,7 @@ export function ArchivedAgentCallout({
 
   return (
     <KeyboardTranslateView style={styles.container}>
-      <View style={styles.inputAreaContainer} dataSet={CHAT_COLUMN_RAIL_DATASET}>
+      <View style={containerStyle}>
         <View style={styles.inputAreaContent}>
           <View style={styles.calloutStack}>
             <View

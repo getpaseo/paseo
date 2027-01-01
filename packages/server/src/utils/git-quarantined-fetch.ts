@@ -20,6 +20,8 @@ export interface QuarantinedGitFetchOptions {
   cwd: string;
   remote: string;
   prune?: boolean;
+  /** `-c key=value` arguments for the fetch commands. */
+  config?: readonly string[];
   refspecs?: readonly string[];
   envOverlay?: ProcessEnvRecord;
   timeout?: number;
@@ -183,6 +185,7 @@ interface FetchArgsInput {
 function fetchArgs({ options, mode }: FetchArgsInput): string[] {
   return [
     ...QUIET_CONFIG,
+    ...(options.config ?? []),
     "fetch",
     ...mode,
     ...(options.prune ? ["--prune"] : []),

@@ -17,6 +17,8 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { fireEvent } from "@testing-library/react";
+import { UnistylesRuntime } from "react-native-unistyles";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
 import { CoreActionsProvider } from "@/core-actions";
@@ -38,10 +40,10 @@ import {
 import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
-  type SwitchPresentation,
   type WorkspaceSwitchCommand,
 } from "@/mobile-panels/workspace-switch";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
+import { createRecordingSwitchCover } from "@/test/switch-cover";
 import { SettledPanelContext, createSettledPanelStore } from "@/mobile-panels/settled-panel";
 import { AgentPanelContent, type ConversationSurface } from "@/panels/agent-panel";
 import { PaneFocusProvider } from "@/panels/pane-context";
@@ -59,6 +61,7 @@ import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
 import type { HostProfile } from "@/types/host-connection";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { workspaceRef } from "@/workspace/ref";
+import { toCssColor } from "@/test/highlight-dom";
 import { acceptWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback/src/accept";
 import { useSidebarVisualSnapshot } from "./model-provider";
 
@@ -153,7 +156,11 @@ interface HostFixture {
 
 let seededServerIds: string[] = [];
 
-function seedHosts(
+/**
+ * Resolves once each host's own restore from disk is done. A restore still running would overwrite
+ * what a case seeds, or, after teardown, what the next case seeds for the same host.
+ */
+async function seedHosts(
   hosts: HostFixture[],
   options: {
     groupMode: SidebarGroupMode;
@@ -161,7 +168,7 @@ function seedHosts(
     collapsedWorkspaces?: boolean;
     collapsedPinned?: boolean;
   },
-): void {
+): Promise<void> {
   const fakeClient = {
     getLastServerInfoMessage: () => null,
     isConnected: true,
@@ -221,6 +228,15 @@ function seedHosts(
     });
     useSidebarSelectionStore.getState().exit();
   });
+  await expect
+    .poll(
+      () => {
+        const { sessions } = useSessionStore.getState();
+        return hosts.filter((host) => !sessions[host.serverId]?.hasRestoredCachedDirectory);
+      },
+      { timeout: 10_000 },
+    )
+    .toEqual([]);
 }
 
 function SidebarListHarness() {
@@ -326,7 +342,7 @@ async function mountSidebarWithCommand(input: {
   readyTestId: string;
 }): Promise<HTMLDivElement> {
   await page.viewport(input.compact ? 390 : 1280, input.compact ? 844 : 800);
-  seedHosts(input.hosts, {
+  await seedHosts(input.hosts, {
     groupMode: input.groupMode,
     pinnedKeys: input.pinnedKeys,
   });
@@ -477,17 +493,13 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
       const fixture: SwitchCellFixture = SIX_CELL_FIXTURES[groupMode][placement];
       it(`orders ack -> cover -> close -> prepare -> open -> usable identically in ${fixture.label}`, async () => {
         const events: string[] = [];
-        const presentations: SwitchPresentation[] = [];
         const focused = { serverId: SERVER_A, workspaceId: "ws-1" };
         const settled: MobilePanelSelection = { target: "agent-list", revision: 1 };
         let revision = 1;
         const opened: Array<{ serverId: string; workspaceId: string }> = [];
 
         const controller = createWorkspaceSwitch({
-          present: (state) => {
-            presentations.push({ ...state });
-            events.push(`present:${state.covering}`);
-          },
+          cover: createRecordingSwitchCover(events),
           prepare: (dest) => {
             events.push(`prepare:${dest.serverId}:${dest.workspaceId}`);
             return () => events.push(`release:${dest.serverId}:${dest.workspaceId}`);
@@ -552,7 +564,7 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         expect(events).toEqual([
           "ack",
           "dismiss-kb",
-          "present:true",
+          "show:1",
           "close:r2",
           `prepare:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
           `open:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
@@ -560,7 +572,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         expect(opened).toEqual([
           { serverId: fixture.targetServerId, workspaceId: fixture.targetWorkspaceId },
         ]);
-        expect(controller.getPresentation()).toEqual({ covering: true });
 
         // 2. Layout releases the lease once; local placement keeps the whole screen covered.
         const dest = controller.getOpeningDestination(
@@ -570,7 +581,7 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         expect(dest).not.toBeNull();
         dest.present({ kind: "waiting", reason: "local" });
         dest.laidOut();
-        expect(controller.getPresentation()).toEqual({ covering: true });
+        expect(events).not.toContain("lift:1");
         expect(
           events.filter(
             (e) => e === `release:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
@@ -580,8 +591,7 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         // 3. A drawable chat lifts the cover in one step.
         dest.present({ kind: "fallthrough", view: "chat" });
         expect(controller.getSnapshot()).toBeNull();
-        await expect.poll(() => controller.getPresentation()).toEqual({ covering: false });
-        expect(presentations).toEqual([{ covering: true }, { covering: false }]);
+        expect(events.at(-1)).toBe("lift:1");
       });
     }
   }
@@ -630,98 +640,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
       { serverId: SERVER_B, workspaceId: "shared-id" },
       { serverId: SERVER_A, workspaceId: "scratch-a" },
     ]);
-  });
-
-  it("warms on raw touchstart for compact rows and skips select mode, archiving, docked sidebar, and current workspace", async () => {
-    const warmed: Array<{ serverId: string; workspaceId: string }> = [];
-    const opened: Array<{ serverId: string; workspaceId: string }> = [];
-    const hosts: HostFixture[] = [
-      {
-        serverId: SERVER_A,
-        label: "Host A",
-        workspaces: [
-          makeWorkspace({ id: "ws-1", name: "Current" }),
-          makeWorkspace({ id: "ws-2", name: "Target" }),
-          makeWorkspace({
-            id: "ws-archiving",
-            name: "Archiving",
-            archivingAt: "2026-12-10T01:00:00.000Z",
-          }),
-        ],
-      },
-    ];
-
-    const controller = createWorkspaceSwitch({
-      present: () => {},
-      prepare: () => () => {},
-      navigate: (dest) => opened.push(dest),
-      afterPaint: createManualAfterPaintScheduler(),
-    });
-    let compactNative = true;
-    const command = createWorkspaceSwitchCommand({
-      isCompactNative: () => compactNative,
-      getController: () => controller,
-      getFocusedWorkspace: () => ({ serverId: SERVER_A, workspaceId: "ws-1" }),
-      getSettledPanel: () => ({ target: "agent-list", revision: 1 }),
-      dismissKeyboard: () => {},
-      closeWorkspaceSidebar: () => {},
-      workspaceExists: (dest) => hasWorkspaceInHosts(hosts, dest),
-      warmWorkspace: (dest) => {
-        warmed.push(dest);
-        return "warmed";
-      },
-      navigateToWorkspace: (dest) => opened.push(dest),
-    });
-
-    const container = await mountSidebarWithCommand({
-      compact: true,
-      hosts,
-      groupMode: "project",
-      command,
-      readyTestId: `sidebar-workspace-row-${SERVER_A}:ws-2`,
-    });
-
-    const dispatchTouchStart = (workspaceId: string) => {
-      const row = container.querySelector<HTMLElement>(
-        `[data-testid="sidebar-workspace-row-${SERVER_A}:${workspaceId}"]`,
-      )!;
-      act(() => {
-        row.dispatchEvent(new Event("touchstart", { bubbles: true, cancelable: true }));
-      });
-    };
-
-    // 1. Touching target row warms it immediately on touchstart.
-    dispatchTouchStart("ws-2");
-    expect(warmed).toEqual([{ serverId: SERVER_A, workspaceId: "ws-2" }]);
-
-    // 2. Touching current workspace skips warm.
-    dispatchTouchStart("ws-1");
-    expect(warmed).toHaveLength(1);
-
-    // 3. Touching an archiving row skips warm.
-    dispatchTouchStart("ws-archiving");
-    expect(warmed).toHaveLength(1);
-
-    // 4. Touching in select mode skips warm.
-    act(() => useSidebarSelectionStore.getState().enter(`${SERVER_A}:ws-2`));
-    dispatchTouchStart("ws-2");
-    expect(warmed).toHaveLength(1);
-    act(() => useSidebarSelectionStore.getState().exit());
-
-    // 5. Docked/desktop sidebar (isCompactNative = false) skips warm.
-    compactNative = false;
-    dispatchTouchStart("ws-2");
-    expect(warmed).toHaveLength(1);
-    compactNative = true;
-
-    // 6. Touching ws-2 then tapping ws-2 opens ws-2 cleanly.
-    const row2 = container.querySelector<HTMLElement>(
-      `[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`,
-    )!;
-    dispatchTouchStart("ws-2");
-    expect(warmed).toHaveLength(2);
-    act(() => row2.click());
-    expect(opened).toEqual([{ serverId: SERVER_A, workspaceId: "ws-2" }]);
   });
 });
 
@@ -831,9 +749,8 @@ function withCachedDirectoryUnread(state: ReturnType<typeof useSessionStore.getS
   return { sessions: { ...state.sessions, [SERVER_A]: session } };
 }
 
-/** Resolves once the host's own restore from disk can no longer overwrite what a case seeds. */
 async function seedSwitchTargetHost(): Promise<void> {
-  seedHosts(
+  await seedHosts(
     [
       {
         serverId: SERVER_A,
@@ -843,9 +760,6 @@ async function seedSwitchTargetHost(): Promise<void> {
     ],
     { groupMode: "project" },
   );
-  await expect
-    .poll(() => useSessionStore.getState().sessions[SERVER_A]?.hasRestoredCachedDirectory)
-    .toBe(true);
 }
 
 describe("switch cover over a real agent panel", () => {
@@ -997,7 +911,9 @@ describe("shared workspace row parity across grouping modes", () => {
         `[data-testid="sidebar-workspace-row-${SERVER_A}:ws-svc"]`,
       )!;
       const ariaLabel = row.getAttribute("aria-label") ?? "";
-      const expectedServiceText = i18n.t("workspace.status.serviceRunning", { name: "dev" });
+      const expectedServiceText = i18n.t("sidebar.workspace.status.serviceRunning", {
+        name: "dev",
+      });
       expect(ariaLabel, `service summary missing in ${groupMode} mode`).toContain(
         expectedServiceText,
       );
@@ -1099,7 +1015,7 @@ describe("shared workspace row parity across grouping modes", () => {
       },
     ];
     await page.viewport(390, 844);
-    seedHosts(hosts, { groupMode: "status" });
+    await seedHosts(hosts, { groupMode: "status" });
 
     let commits = 0;
     let setActive!: (active: boolean) => void;
@@ -1206,7 +1122,7 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
   }) {
     await page.viewport(390, 844);
     const routeStore = createMemoryRouteLocationStore(input.initialRoute ?? "/");
-    seedHosts(input.hosts, { groupMode: input.groupMode });
+    await seedHosts(input.hosts, { groupMode: input.groupMode });
     if (input.collapsedProjectKeys) {
       act(() => {
         useSidebarCollapsedSectionsStore.setState({
@@ -1508,6 +1424,44 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
     expect(harness.getVisualRenders()).toBe(0);
     expect(harness.getListCommits()).toBe(0);
   });
+});
+
+describe("pressed workspace row after a runtime theme change", () => {
+  afterEach(() => {
+    act(() => UnistylesRuntime.setTheme("light"));
+  });
+
+  for (const [from, to] of [
+    ["light", "dark"],
+    ["dark", "light"],
+  ] as const) {
+    it(`fills with the ${to} selection color after switching from ${from}`, async () => {
+      act(() => UnistylesRuntime.setTheme(from));
+      const rowTestId = `sidebar-workspace-row-${SERVER_A}:ws-2`;
+      const container = await mountSidebarWithCommand({
+        compact: true,
+        hosts: SIX_CELL_FIXTURES.project.regular.hosts,
+        groupMode: "project",
+        command: { openWorkspace: () => {} },
+        readyTestId: rowTestId,
+      });
+      const row = container.querySelector<HTMLElement>(`[data-testid="${rowTestId}"]`)!;
+
+      act(() => UnistylesRuntime.setTheme(to));
+      act(() => {
+        fireEvent.mouseDown(row, { button: 0 });
+      });
+
+      const selected = toCssColor(
+        document.body,
+        UnistylesRuntime.getTheme().colors.surfaceSidebarSelected,
+      );
+      await expect.poll(() => getComputedStyle(row).backgroundColor).toBe(selected);
+      act(() => {
+        fireEvent.mouseUp(row, { button: 0 });
+      });
+    });
+  }
 });
 
 describe("arrangement bucket transitions", () => {

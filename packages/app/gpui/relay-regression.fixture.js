@@ -39,6 +39,16 @@ async function pair(store, link) {
 async function pingOverRelay(store, serverId) {
   const client = await waitFor(() => store.getClient(serverId), "a connected relay client");
   await client.ping({ timeoutMs: 10_000 });
+  return client;
+}
+
+async function roundTripCompressedPayload(store, serverId) {
+  const client = await waitFor(() => store.getClient(serverId), "a connected relay client");
+  const requestId = `deflate-${'{"agent":"demo","text":"repeated relay payload"},'.repeat(5200)}`;
+  const pong = await client.ping({ requestId, timeoutMs: 15_000 });
+  if (pong.requestId !== requestId) {
+    throw new Error(`compressed ping requestId mismatch: got ${pong.requestId.length} chars`);
+  }
 }
 
 // The app's own E2E switch: boot() loads the saved hosts and stops, instead of
@@ -46,7 +56,7 @@ async function pingOverRelay(store, serverId) {
 // only its fixture daemons whatever is running on the developer's machine.
 const E2E_STORAGE_KEY = "@paseo:e2e";
 
-async function verify(name, { link, hostLabel }) {
+async function verify(name, { link, hostLabel, expectCompression }) {
   await AsyncStorage.setItem(E2E_STORAGE_KEY, "1");
   const store = new HostRuntimeStore();
   await store.boot();
@@ -56,6 +66,11 @@ async function verify(name, { link, hostLabel }) {
 
   await pingOverRelay(store, outcome.serverId);
   console.log(`RELAY_REGRESSION_PASS ${name} encrypted-round-trip`);
+
+  if (expectCompression) {
+    await roundTripCompressedPayload(store, outcome.serverId);
+    console.log(`RELAY_REGRESSION_PASS ${name} deflate-raw-round-trip`);
+  }
 
   // A second store reads the saved registry, the way the app does after a restart.
   const restarted = new HostRuntimeStore();

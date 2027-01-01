@@ -48,7 +48,7 @@ function reloadableConfig(
     providers: (agents.providers ?? {}) as MutableDaemonConfig["providers"],
     metadataGeneration: { providers: agents.metadataGeneration?.providers ?? [] },
     autoArchiveAfterMerge: daemon.autoArchiveAfterMerge ?? false,
-    enableTerminalAgentHooks: daemon.enableTerminalAgentHooks ?? false,
+    enableTerminalAgentHooks: false,
     idleRuntimeCleanup: agents.idleRuntimeCleanup !== false,
     appendSystemPrompt: daemon.appendSystemPrompt ?? "",
     terminalProfiles: daemon.terminalProfiles,
@@ -1325,7 +1325,7 @@ describe("DaemonConfigStore", () => {
     expect(persisted.daemon?.appendSystemPrompt).toBe("Prefer terse replies.");
   });
 
-  test("patch persists enable terminal agent hooks into config.json", async () => {
+  test("patch accepts deprecated enableTerminalAgentHooks without persisting or flipping it", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);
 
@@ -1342,10 +1342,32 @@ describe("DaemonConfigStore", () => {
       undefined,
     );
 
-    await store.patch({ enableTerminalAgentHooks: true });
+    const updated = await store.patch({ enableTerminalAgentHooks: true });
+
+    expect(updated.enableTerminalAgentHooks).toBe(false);
+    const persisted = loadPersistedConfig(paseoHome);
+    expect(persisted.daemon?.enableTerminalAgentHooks).toBeUndefined();
+  });
+
+  test("strict persisted config accepts legacy daemon.enableTerminalAgentHooks: true and ignores it", () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: {
+          enableTerminalAgentHooks: true,
+        },
+      }),
+      "utf8",
+    );
 
     const persisted = loadPersistedConfig(paseoHome);
     expect(persisted.daemon?.enableTerminalAgentHooks).toBe(true);
+    const config = loadConfig(paseoHome);
+    expect(config).not.toHaveProperty("enableTerminalAgentHooks");
+    expect(toWireDaemonConfig(config).enableTerminalAgentHooks).toBe(false);
   });
 
   test("patch persists metadata generation providers into config.json", async () => {

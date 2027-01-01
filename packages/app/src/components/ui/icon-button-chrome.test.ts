@@ -67,4 +67,24 @@ describe("iconButtonChrome", () => {
       FLOATING_CAPSULE_PITCH + (verticalHitSlop?.left ?? 0) + (verticalHitSlop?.right ?? 0),
     ).toBe(FLOATING_CONTROL_CONTENT_SIZE);
   });
+
+  it("suppresses hover and press highlights when disabled while keeping active state", () => {
+    const enabledHovered = StyleSheet.flatten(
+      iconButtonChromeStyle({ size: "small", disabled: false, state: { hovered: true } }),
+    );
+    const disabledHovered = StyleSheet.flatten(
+      iconButtonChromeStyle({ size: "small", disabled: true, state: { hovered: true } }),
+    );
+    const disabledPressed = StyleSheet.flatten(
+      iconButtonChromeStyle({ size: "small", disabled: true, state: { pressed: true } }),
+    );
+    const disabledActive = StyleSheet.flatten(
+      iconButtonChromeStyle({ size: "small", disabled: true, state: { active: true } }),
+    );
+
+    expect(enabledHovered.backgroundColor).toBeTruthy();
+    expect(disabledHovered.backgroundColor).toBeUndefined();
+    expect(disabledPressed.backgroundColor).toBeUndefined();
+    expect(disabledActive.backgroundColor).toBeTruthy();
+  });
 });

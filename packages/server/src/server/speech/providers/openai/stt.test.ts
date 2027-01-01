@@ -85,11 +85,14 @@ describe("OpenAISTT", () => {
     transcriptionsCreateMock.mockReset();
   });
 
-  test("passes configured custom baseUrl with org and project isolation", () => {
+  test("passes configured custom baseUrl with org and project isolation", async () => {
+    stubReadableTranscription({ text: "" });
     const provider = new OpenAISTT(
       { apiKey: "sk-test", baseUrl: "https://speech.example.com/v1" },
       pino({ level: "silent" }),
     );
+
+    await runSingleCommit(provider);
 
     expect(provider.id).toBe("openai");
     expect(openAiConstructorOptionsMock).toHaveBeenCalledWith({

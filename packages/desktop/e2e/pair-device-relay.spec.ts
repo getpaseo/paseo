@@ -21,6 +21,7 @@ import {
   prepareLocalPairingHost,
   selectDevicesHost,
 } from "../../app/e2e/support/helpers/pair-device";
+import { expectRelayLockedOffInPairOrInvite } from "../../app/e2e/support/helpers/relay-controls";
 
 test.describe("local device relay pairing", () => {
   let relayOffDaemon: IsolatedHostDaemon;
@@ -102,15 +103,12 @@ test.describe("local device relay pairing", () => {
     await closePairOrInviteSheet(page);
   });
 
-  test("keeps relay actionable when a launch override rejects enable", async ({ page }) => {
-    const launchOverrideError =
-      "Relay is set by PASEO_RELAY_ENABLED. Remove it and restart the daemon to change it here.";
-    const configWrites = observeDaemonConfigWrites(page, relayOverrideDaemon);
+  test("says what turned relay off at startup instead of offering to enable it", async ({
+    page,
+  }) => {
     await prepareLocalPairingHost(page, relayOverrideDaemon);
     await openConnectAnotherDevice(page);
-    await expectRelayOffInPairOrInvite(page);
-    await expectEnableRelayFailure(page, configWrites, launchOverrideError);
-    await expectEnableRelayFailure(page, configWrites, launchOverrideError);
+    await expectRelayLockedOffInPairOrInvite(page, "PASEO_RELAY_ENABLED");
   });
 
   test("keeps relay actionable after a failed save, and turns on a relay it cannot reach", async ({

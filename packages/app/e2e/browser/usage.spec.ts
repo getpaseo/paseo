@@ -17,6 +17,7 @@ import { getServerId } from "../support/helpers/server-id";
 import {
   closeCompactSidebar,
   openCompactSettings,
+  openCompactSettingsHost,
   openSettingsHostSection,
   openSettingsSection,
 } from "../support/helpers/settings";
@@ -1533,6 +1534,7 @@ test.describe("sidebar usage item and polling", () => {
     await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
     await gotoAppShell(page);
     await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: getServerId() }));
+    await openCompactSettingsHost(page, getServerId());
     await openSettingsHostSection(page, getServerId(), "usage");
     await expect(page.getByTestId("usage-card").getByText("31% used")).toBeVisible();
     await expect(usageItem(page)).toHaveCount(0);

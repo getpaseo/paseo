@@ -8,7 +8,7 @@ const initialPanelState = usePanelStore.getState();
 
 afterEach(() => {
   usePanelStore.setState(initialPanelState, true);
-  settingsPresentation.enterRoute({ key: "reset", pathname: "/new" }, null);
+  settingsPresentation.enterRoute("/new");
   settingsPresentation.clearSidebarVisit();
 });
 
@@ -70,7 +70,7 @@ describe("settings navigation sidebar handoff", () => {
     const dismissedTo: unknown[] = [];
 
     openSettingsFromSidebar(
-      { workspace: origin, isCompact: true, currentPathname: "/settings/hosts" },
+      { workspace: origin, isCompact: true, currentPathname: "/settings/appearance" },
       {
         push: (route) => pushed.push(route),
         dismissTo: (route) => dismissedTo.push(route),
@@ -138,5 +138,20 @@ describe("settings navigation sidebar handoff", () => {
 
     expect(dismissed).toBe(true);
     expect(replaced).toEqual(["/new"]);
+  });
+
+  it("walks a phone back from a host's page through the host to the Settings root", () => {
+    const dismissedTo: unknown[] = [];
+    const deps = { dismissTo: (route: unknown) => dismissedTo.push(route) };
+
+    returnFromSettings({ kind: "provider", serverId: "host-a", providerId: "claude" }, deps);
+    returnFromSettings({ kind: "host", serverId: "host-a", section: "providers" }, deps);
+    returnFromSettings({ kind: "hostRoot", serverId: "host-a" }, deps);
+
+    expect(dismissedTo).toEqual([
+      "/settings/hosts/host-a/providers",
+      "/settings/hosts/host-a",
+      "/settings",
+    ]);
   });
 });

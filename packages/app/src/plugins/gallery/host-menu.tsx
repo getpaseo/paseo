@@ -111,7 +111,9 @@ function InstalledHostRow({ copy, status }: { copy: HostCopy; status: RowStatus 
   const glyphSize = useIconButtonChromeGlyphSize("small", compact);
   const { host, plugin } = copy;
   const { serverId, label } = host;
-  const { anchorRef, anchorProps, isOpen, open } = useDropdownMenuSubTrigger({ id: serverId });
+  const { anchorRef, anchorProps, subMenu, isOpen } = useDropdownMenuSubTrigger({
+    id: serverId,
+  });
   const actions = useInstalledActions(serverId, plugin, host.canManage);
   if (actions.length === 0)
     return (
@@ -122,9 +124,7 @@ function InstalledHostRow({ copy, status }: { copy: HostCopy; status: RowStatus 
   return (
     <View ref={anchorRef} collapsable={false} {...anchorProps}>
       <DropdownMenuItem
-        active={isOpen}
-        closeOnSelect={false}
-        onSelect={open}
+        subMenu={subMenu}
         accessibilityLabel={`${t("settings.plugins.gallery.hosts.actions", { host: label })}: ${status.detail} · ${status.status}`}
         testID={`plugin-host-${serverId}`}
       >
