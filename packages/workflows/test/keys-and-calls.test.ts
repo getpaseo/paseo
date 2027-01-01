@@ -435,6 +435,28 @@ states:
     expect((await host.load(run.id)).status).toBe("succeeded");
   });
 
+  it("settles the caller when a replacement finishes during a failed cleanup", async () => {
+    let launches = 0;
+    const runner = createFakeAgentRunner((request) => {
+      launches += 1;
+      return launches === 1
+        ? { status: "running", executionId: request.executionId }
+        : { status: "completed", outcome: "approved" };
+    });
+    runner.cancel = () => Promise.reject(new Error("runner unreachable"));
+    const replacing = review.replace(
+      "on_conflict: { active: keep, success: keep }",
+      "on_conflict: { active: replace }",
+    );
+    const host = createHost([replacing, caller], { engine: { runner } });
+    await host.engine.start({ workflowId: "review", inputs: { pr: "1" } });
+
+    await expect(host.engine.start({ workflowId: "caller" })).rejects.toThrow("runner unreachable");
+
+    const [run] = await host.runsOf("caller");
+    expect(run!.status).toBe("succeeded");
+  });
+
   it("does not settle against a target that was replaced after it was read", async () => {
     const hooked = interleave(createMemoryWorkflowStore(), "loadRun");
     const host = createHost([review, caller], { store: hooked.store });
@@ -1052,6 +1074,80 @@ states:
 
     expect((await host.load(run.id)).status).toBe("running");
     expect(await statuses(host, run.id)).toEqual(["failed", "running"]);
+  });
+
+  it("takes the route a branch chose, even one that reads its own status", async () => {
+    const hooked = interleave(createMemoryWorkflowStore(), "transitionRun");
+    const host = createHost(
+      [
+        `
+id: self
+on: [{ event: manual.run, next: prepare }]
+states:
+  prepare: { kind: agent, prompt: prepare, on: { ok: { next: check } } }
+  check:
+    kind: branch
+    cases: [{ if: "steps.check.status == 'running'", next: work }]
+    else: success
+  work: { kind: agent, prompt: work, on: { ok: success } }
+`,
+      ],
+      { store: hooked.store },
+    );
+    const run = await host.engine.start({ workflowId: "self" });
+    const pause = async (): Promise<void> => {
+      await host.engine.pause(run.id);
+    };
+    hooked.arm(async () => hooked.arm(pause));
+    await host.report(run.id, "ok");
+
+    await host.engine.resume(run.id);
+
+    expect(await host.load(run.id)).toMatchObject({ status: "running", currentState: "work" });
+  });
+
+  it("runs a retry that a resume finds while the run is still being advanced", async () => {
+    const memory = createMemoryWorkflowStore();
+    let host!: Host;
+    // The pause read the run before its agent started, so it cancels nothing. The resume lands
+    // while the call that started the run is still advancing it.
+    const store: WorkflowStore = {
+      ...memory,
+      async completeStepAttempt(input) {
+        await memory.transitionRun({
+          runId: input.runId,
+          expectedStatus: ["running"],
+          status: "paused",
+          pausedFromStatus: "running",
+          now: input.now,
+        });
+        const written = await memory.completeStepAttempt(input);
+        await host.engine.resume(input.runId);
+        return written;
+      },
+    };
+    let launches = 0;
+    const runner = createFakeAgentRunner((request) => {
+      launches += 1;
+      return launches === 1
+        ? { status: "failed", error: "rate limited" }
+        : { status: "running", executionId: request.executionId };
+    });
+    host = createHost(
+      [
+        `
+id: eager
+on: [{ event: manual.run, next: work }]
+states:
+  work: { kind: agent, prompt: work, retry: { max: 1, backoff: 0s }, on: { ok: success } }
+`,
+      ],
+      { store, engine: { runner } },
+    );
+
+    await host.engine.start({ workflowId: "eager" });
+
+    expect(launches).toBe(2);
   });
 
   it("stays paused instead of settling a call, and settles when resumed", async () => {

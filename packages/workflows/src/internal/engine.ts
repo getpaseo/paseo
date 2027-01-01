@@ -341,8 +341,6 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
   const wake = async (runId: string): Promise<void> => {
     if (options.scheduleRunWakeup !== undefined) {
       await options.scheduleRunWakeup(runId, clock.now());
-    } else if (advancingRuns.has(runId)) {
-      rewake.add(runId);
     } else {
       await advanceRun(runId);
     }
@@ -1196,9 +1194,11 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return;
     }
     let ending = endingOf(attempt);
-    // A branch records no route, so its cases are read again.
+    // A branch records no route, so its cases are read again, with its attempt as it was then.
     if (step.kind === "branch" && ending !== undefined) {
-      ending = { target: selectBranchTarget(workflow, restored, step, attempt) };
+      const running = { ...attempt, status: "running" as const };
+      const attempts = [...restored.attempts.slice(0, -1), running];
+      ending = { target: selectBranchTarget(workflow, { ...restored, attempts }, step, running) };
     }
     if (ending !== undefined) {
       await transitionAfterStep(workflow, restored.id, attempt.stepId, ending);
@@ -1271,6 +1271,8 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
   const advanceRun = async (runId: string): Promise<WorkflowRunSnapshot> => {
     if (advancingRuns.has(runId)) {
+      // The advance in progress may already be past what this call saw, so it looks again.
+      rewake.add(runId);
       const existing = await store.loadRun(runId);
       if (existing === undefined) {
         throw new Error(`run "${runId}" not found`);
@@ -1288,7 +1290,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       } while (rewake.delete(runId));
     } finally {
       advancingRuns.delete(runId);
-      rewake.delete(runId);
+      // Still set only when the advance failed. The wake is served before the error is reported.
+      if (rewake.delete(runId)) {
+        await advanceRun(runId);
+      }
     }
     // Nudge only now: an event for this run's wait can arrive while the next run starts, and it
     // has to be able to advance this one.
