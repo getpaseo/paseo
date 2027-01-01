@@ -145,13 +145,8 @@ export function createGrokInstallation(
             });
             return;
           }
-          resolve({
-            status: "failed",
-            message:
-              code === null
-                ? `${commandLine} stopped by ${exitSignal}`
-                : `${commandLine} exited with code ${code}`,
-          });
+          const outcome = code === null ? `stopped by ${exitSignal}` : `exited with code ${code}`;
+          resolve({ status: "failed", message: `${commandLine} ${outcome}` });
         });
       });
     },

@@ -83,14 +83,13 @@ function editDetail({ call, input, text }: ToolCallParts): ProviderToolCallDetai
       unifiedDiff: text,
     };
   }
+  // A diff's `oldText: null` is a new file, whose old side is empty rather than unknown.
+  const newFileSide = diff?.createsFile ? "" : undefined;
+  const oldString = diff?.oldText ?? fileText(input, "oldString", "oldText") ?? newFileSide;
   return {
     type: "edit",
     filePath,
-    // A diff's `oldText: null` is a new file, whose old side is empty rather than unknown.
-    oldString:
-      diff?.oldText ??
-      fileText(input, "oldString", "oldText") ??
-      (diff?.createsFile ? "" : undefined),
+    oldString,
     newString: diff?.newText ?? fileText(input, "newString", "newText"),
     unifiedDiff: string(input, "unifiedDiff") ?? text,
   };

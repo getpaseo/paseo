@@ -79,11 +79,8 @@ function createGrokTransformer(): AcpTransformer {
         // The session's own model list stands in when the extension fails.
         .catch(() => null);
       if (listed?.length) remember(listed);
-      const models = listed?.length
-        ? listed.map((model) =>
-            Object.assign(model, { isDefault: model.id === catalog.defaultModel }),
-          )
-        : catalog.models;
+      for (const model of listed ?? []) model.isDefault = model.id === catalog.defaultModel;
+      const models = listed?.length ? listed : catalog.models;
       return { ...catalog, models: models.map(decorate) };
     },
     notification({ method, params }) {

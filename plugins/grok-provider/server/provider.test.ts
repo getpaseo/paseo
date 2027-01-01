@@ -655,6 +655,16 @@ describe("Grok Build health", () => {
     expect(status.diagnostic).toContain(diagnostic);
   });
 
+  it("says why the CLI could not be run", async () => {
+    const { launch } = await fakeGrok();
+
+    const status = await checkGrokStatus({
+      launch: { ...launch, command: path.join(tmpdir(), "no-such-grok") },
+    });
+
+    expect(status.diagnostic).toContain("ENOENT");
+  });
+
   it("points at the install page when the CLI is missing", async () => {
     const status = await checkGrokStatus({});
 

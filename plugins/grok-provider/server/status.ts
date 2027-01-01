@@ -25,7 +25,13 @@ export async function checkGrokStatus({ launch }: ProviderStatusRequest): Promis
   if (!launch) {
     return unavailable(`Grok Build CLI was not found. Install it from ${GROK_INSTALL_URL}.`);
   }
-  const version = await readGrokVersion(launch).catch(() => undefined);
+  let version: string | undefined;
+  try {
+    version = await readGrokVersion(launch);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return unavailable(`Could not read the Grok Build version: ${message}`);
+  }
   if (!version) {
     return unavailable(`Grok Build CLI did not report its version. ${UPGRADE_HINT}`);
   }

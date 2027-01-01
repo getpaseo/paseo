@@ -72,10 +72,12 @@ function shellDetail(parts: Parts): ProviderToolCallDetail {
 // The `content` blocks number each line; `raw_output` is the file as written.
 function readDetail(parts: Parts): ProviderToolCallDetail {
   const { call, input, output } = parts;
+  const filePath = call.locations[0] ?? input.target_file ?? input.target_directory ?? call.title;
+  const content = output.FileContent?.raw_output ?? contentText(parts);
   return {
     type: "read",
-    filePath: call.locations[0] ?? input.target_file ?? input.target_directory ?? call.title,
-    content: output.FileContent?.raw_output ?? contentText(parts),
+    filePath,
+    content,
     offset: input.offset,
     limit: input.limit,
   };
@@ -87,13 +89,15 @@ function searchDetail(parts: Parts): ProviderToolCallDetail {
   const matchLines = files?.flatMap(({ path, matches }) =>
     matches.map((match) => `${path}:${match.line_number}: ${match.content}`),
   );
+  // A failed search has no matches, only the text that explains why.
+  const content = matchLines?.join("\n") ?? contentText(parts);
+  const filePaths = files?.map((file) => file.path);
   return {
     type: "search",
     toolName: "grep",
     query: input.pattern ?? call.title,
-    // A failed search has no matches, only the text that explains why.
-    content: matchLines?.join("\n") ?? contentText(parts),
-    filePaths: files?.map((file) => file.path),
+    content,
+    filePaths,
     numMatches: output.match_count,
   };
 }
@@ -108,12 +112,10 @@ const DETAILS: Readonly<Record<string, (parts: Parts) => ProviderToolCallDetail>
 };
 
 function detailFor(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefined {
-  const parts: Parts = {
-    call,
-    input: inputSchema.safeParse(call.input).data ?? {},
-    output: outputSchema.safeParse(call.output).data ?? {},
-    content: contentSchema.safeParse(call.content).data ?? [],
-  };
+  const input = inputSchema.safeParse(call.input).data ?? {};
+  const output = outputSchema.safeParse(call.output).data ?? {};
+  const content = contentSchema.safeParse(call.content).data ?? [];
+  const parts: Parts = { call, input, output, content };
   const tool = parts.output.type ?? parts.input.variant ?? "";
   return Object.hasOwn(DETAILS, tool) ? DETAILS[tool](parts) : undefined;
 }
