@@ -36,16 +36,21 @@ class AudioEngine internal constructor(
     private val STOP_DRAIN_TIMEOUT_MS = 250L
     private val SWITCH_DRAIN_WAIT_MS = 600L
 
+    enum class FallbackReason(val wireValue: String) {
+        DISCONNECTED("disconnected"),
+        CONNECT_FAILED("connect_failed"),
+    }
+
     data class InputRouteState(
         val activeDevice: AudioInputDevice?,
         val switching: Boolean,
-        val fallbackReason: String? = null,
+        val fallbackReason: FallbackReason? = null,
         val targetDevice: AudioInputDevice? = null,
     ) {
         fun toMap(): Map<String, Any?> = mapOf(
             "activeDevice" to activeDevice?.toMap(),
             "switching" to switching,
-            "fallbackReason" to fallbackReason,
+            "fallbackReason" to fallbackReason?.wireValue,
             "targetDevice" to targetDevice?.toMap(),
         )
     }
@@ -342,13 +347,17 @@ class AudioEngine internal constructor(
      */
     private fun startCapture(mode: CaptureMode, inputDeviceId: String?): Boolean {
         val requested = CaptureSession(mode, inputDeviceId)
-        val (attempt, replaced) = synchronized(captureLock) {
+        val (attempt, replaced, previousMode) = synchronized(captureLock) {
             val live = liveCapture
-            if (live != null && !live.draining && session?.mode == mode) return true
+            val previousMode = session?.mode
+            if (live != null && !live.draining && previousMode == mode) return true
             session = requested
-            Pair(beginAttemptLocked(requested), detachCaptureLocked())
+            Triple(beginAttemptLocked(requested), detachCaptureLocked(), previousMode)
         }
         replaced?.let(::discard)
+        if (mode == CaptureMode.DICTATION && previousMode == CaptureMode.CONVERSATION) {
+            route.releaseVoice { synchronized(captureLock) { session === requested } }
+        }
         if (attempt != null) {
             try {
                 openCapture(attempt)
@@ -531,7 +540,7 @@ class AudioEngine internal constructor(
         val inputId = attempt.inputDeviceId
         val input = inputId?.let { catalog.findDevice(it) }
         if (inputId != null && input == null) {
-            return fallBackToPhoneMic(attempt, "disconnected", target = null)
+            return fallBackToPhoneMic(attempt, FallbackReason.DISCONNECTED, target = null)
         }
         val preferredId = input?.let { catalog.findInputSystemId(it.id) }
         val live = synchronized(captureLock) {
@@ -549,7 +558,7 @@ class AudioEngine internal constructor(
             drainForSwitch(attempt) && open(attempt, recognition(preferredId), input)
         } catch (e: Exception) {
             Log.w("AudioEngine", "Could not open ${input?.id ?: "the default input"}", e)
-            return fallBackToPhoneMic(attempt, "connect_failed", input)
+            return fallBackToPhoneMic(attempt, FallbackReason.CONNECT_FAILED, input)
         }
         return if (opened) settle(attempt, input) else null
     }
@@ -558,7 +567,7 @@ class AudioEngine internal constructor(
         val catalog = platform.readInputDevices()
         val input = catalog.findDevice(inputId) ?: attempt.target
         val headset = catalog.findCommunicationDevice(inputId)
-            ?: return fallBackToPhoneMic(attempt, "connect_failed", input)
+            ?: return fallBackToPhoneMic(attempt, FallbackReason.CONNECT_FAILED, input)
         val current = liveCapture?.route
         if (current != null && current.deviceId == headset.systemId && route.isConnected(current)) {
             return settle(attempt, input)
@@ -567,7 +576,7 @@ class AudioEngine internal constructor(
         // Speech keeps recording from the phone while the headset connects.
         if (!recordFromPhoneMic(attempt, catalog)) return null
         val claim = connectHeadset(attempt, headset)
-            ?: return settle(attempt, input, fallbackReason = "connect_failed")
+            ?: return settle(attempt, input, fallbackReason = FallbackReason.CONNECT_FAILED)
         val opened = try {
             val headsetInputId = platform.readInputDevices().findInputSystemId(inputId)
             val config = RecorderConfig(MediaRecorder.AudioSource.VOICE_COMMUNICATION, headsetInputId)
@@ -575,13 +584,13 @@ class AudioEngine internal constructor(
         } catch (e: Exception) {
             Log.w("AudioEngine", "Could not open the headset microphone", e)
             route.release(claim)
-            return fallBackToPhoneMic(attempt, "connect_failed", input)
+            return fallBackToPhoneMic(attempt, FallbackReason.CONNECT_FAILED, input)
         }
         if (!opened) {
             route.release(claim)
             return null
         }
-        if (!route.isConnected(claim)) return fallBackToPhoneMic(attempt, "disconnected", input)
+        if (!route.isConnected(claim)) return fallBackToPhoneMic(attempt, FallbackReason.DISCONNECTED, input)
         return settle(attempt, input)
     }
 
@@ -612,12 +621,12 @@ class AudioEngine internal constructor(
             if (live == null || live.draining || live.selectedInput != selected) return
             beginAttemptLocked(dictation)
         } ?: return
-        launchSwitch(attempt) { fallBackToPhoneMic(attempt, "disconnected", selected) }
+        launchSwitch(attempt) { fallBackToPhoneMic(attempt, FallbackReason.DISCONNECTED, selected) }
     }
 
     private fun fallBackToPhoneMic(
         attempt: CaptureAttempt,
-        reason: String,
+        reason: FallbackReason,
         target: AudioInputDevice?,
     ): InputRouteState? {
         if (!recordFromPhoneMic(attempt, platform.readInputDevices())) return null
@@ -695,7 +704,7 @@ class AudioEngine internal constructor(
     private fun settle(
         attempt: CaptureAttempt,
         target: AudioInputDevice? = null,
-        fallbackReason: String? = null,
+        fallbackReason: FallbackReason? = null,
     ): InputRouteState? {
         val state = synchronized(routeReportLock) {
             val capture = synchronized(captureLock) {

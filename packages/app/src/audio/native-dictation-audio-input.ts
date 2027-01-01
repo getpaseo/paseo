@@ -69,7 +69,6 @@ export function createNativeDictationAudioInputController(
   let routeSub: Subscription | null = null;
   let switchSequence = 0;
   let inFlightSwitch: {
-    sequence: number;
     deviceId: string | null;
     hasConfirmedActiveDevice: boolean;
     confirmedActiveDevice: AudioInputDevice | null;
@@ -241,7 +240,6 @@ export function createNativeDictationAudioInputController(
       const sequence = switchSequence;
       lastRequestedDeviceId = deviceId;
       const currentSwitch = {
-        sequence,
         deviceId,
         hasConfirmedActiveDevice: false,
         confirmedActiveDevice: null as AudioInputDevice | null,

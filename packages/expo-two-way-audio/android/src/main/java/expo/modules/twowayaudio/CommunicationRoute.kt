@@ -42,7 +42,11 @@ internal class CommunicationRoute(private val platform: AudioPlatform) {
         }
     }
 
-    fun releaseVoice() = release(voice)
+    fun releaseVoice(isWanted: () -> Boolean = { true }) {
+        synchronized(this) {
+            if (isWanted()) release(voice)
+        }
+    }
 
     fun release(claim: Claim?) {
         synchronized(this) {

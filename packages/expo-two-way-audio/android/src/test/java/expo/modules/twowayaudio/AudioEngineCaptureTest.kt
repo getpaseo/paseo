@@ -1,6 +1,7 @@
 package expo.modules.twowayaudio
 
 import AudioEngine
+import AudioEngine.FallbackReason
 import android.media.MediaRecorder.AudioSource
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -267,7 +268,7 @@ class AudioEngineCaptureTest {
         assertEquals("first words", heard.poll(5, TimeUnit.SECONDS)) // The held read has reported.
 
         assertFalse("The chooser kept spinning", routes.last().switching)
-        assertEquals("connect_failed", routes.last().fallbackReason)
+        assertEquals(FallbackReason.CONNECT_FAILED, routes.last().fallbackReason)
     }
 
     @Test fun secondHeadsetChosenWhileTheFirstConnectsKeepsItsOwnRoute() {
@@ -335,6 +336,22 @@ class AudioEngineCaptureTest {
         assertEquals(Route.VOICE, platform.route)
     }
 
+    @Test fun dictationReplacingVoiceModeLeavesCallAudio() {
+        engine.toggleRecording(true)
+        assertTrue(engine.startDictation())
+        assertEquals(AudioSource.VOICE_RECOGNITION, recorder().config.audioSource)
+        assertEquals(Route.NONE, platform.route)
+    }
+
+    @Test fun dictationReplacingPausedVoiceModeLeavesCallAudio() {
+        engine.toggleRecording(true)
+        engine.pauseRecordingAndPlayer()
+        assertTrue(engine.startDictation())
+        engine.resumeRecordingAndPlayer()
+        assertEquals(AudioSource.VOICE_RECOGNITION, recorder().config.audioSource)
+        assertEquals(Route.NONE, platform.route)
+    }
+
     @Test fun staleClaimsAndReleasesNeverTouchANewerRoute() {
         val route = CommunicationRoute(platform)
         val stale = route.claimForDevice(BUDS.systemId) { true }
@@ -362,7 +379,7 @@ class AudioEngineCaptureTest {
         platform.connect(BUDS)
         finishSwitches()
 
-        assertEquals("connect_failed", routes.last().fallbackReason)
+        assertEquals(FallbackReason.CONNECT_FAILED, routes.last().fallbackReason)
         assertEquals(PHONE_ID, routes.last().activeDevice?.id)
         assertEquals(Route.NONE, platform.route)
         assertHears("from the phone")
@@ -373,7 +390,7 @@ class AudioEngineCaptureTest {
         engine.startDictation(BUDS_ID)
         finishSwitches()
 
-        assertEquals("connect_failed", routes.last().fallbackReason)
+        assertEquals(FallbackReason.CONNECT_FAILED, routes.last().fallbackReason)
         assertFalse(routes.last().switching)
         assertEquals(Route.NONE, platform.route)
         assertEquals(1, platform.recorders.size)
@@ -383,7 +400,7 @@ class AudioEngineCaptureTest {
     @Test fun absentHeadsetKeepsRecordingAndReportsTheFailure() {
         engine.startDictation()
         platform.unplug(BUDS, BUDS_MIC)
-        assertEquals("connect_failed", switchTo(BUDS_ID).fallbackReason)
+        assertEquals(FallbackReason.CONNECT_FAILED, switchTo(BUDS_ID).fallbackReason)
         assertHears("from the phone")
         assertEquals(1, platform.recorders.size)
     }
@@ -393,7 +410,7 @@ class AudioEngineCaptureTest {
         platform.unplug(BUDS, BUDS_MIC)
         finishSwitches()
 
-        assertEquals("disconnected", routes.last().fallbackReason)
+        assertEquals(FallbackReason.DISCONNECTED, routes.last().fallbackReason)
         assertEquals(PHONE.systemId, recorder().config.preferredInputId)
         assertEquals(Route.NONE, platform.route)
         assertHears("from the phone")
@@ -404,7 +421,7 @@ class AudioEngineCaptureTest {
         platform.onNextRecorderStart = { platform.unplug(WIRED) }
         switchTo(WIRED_ID)
         finishSwitches()
-        assertEquals("disconnected", routes.last().fallbackReason)
+        assertEquals(FallbackReason.DISCONNECTED, routes.last().fallbackReason)
         assertEquals(PHONE.systemId, recorder().config.preferredInputId)
     }
 
