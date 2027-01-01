@@ -4315,6 +4315,96 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("restores an in-progress turn when resuming an active thread and allows interrupting it", async () => {
+    const readParams: unknown[] = [];
+    const interruptParams: unknown[] = [];
+    const events: string[] = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: ["thread-active"] }),
+      "thread/resume": () => ({
+        thread: {
+          id: "thread-active",
+          status: { type: "active", activeFlags: [] },
+          turns: [],
+        },
+      }),
+      "thread/read": (params) => {
+        readParams.push(params);
+        return {
+          thread: {
+            id: "thread-active",
+            status: { type: "active", activeFlags: [] },
+            turns: [{ id: "turn-active-1", status: "inProgress" }],
+          },
+        };
+      },
+      "turn/interrupt": (params) => {
+        interruptParams.push(params);
+        setTimeout(() => {
+          appServer.completeTurn({ threadId: "thread-active", status: "interrupted" });
+        }, 0);
+        return {};
+      },
+    });
+    const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+      ...archivedThreadHandle(),
+      sessionId: "thread-active",
+    });
+
+    try {
+      const unsubscribe = session.subscribe((event) => {
+        events.push(event.type);
+      });
+      expect(events).toContain("turn_started");
+      expect(readParams).toEqual([{ threadId: "thread-active", includeTurns: true }]);
+
+      const canceled = waitForNextEvent(session, "turn_canceled");
+      await session.interrupt();
+      await canceled;
+      unsubscribe();
+      expect(interruptParams).toEqual([{ threadId: "thread-active", turnId: "turn-active-1" }]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("does not call thread/read when resuming an idle thread", async () => {
+    const readParams: unknown[] = [];
+    const events: string[] = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: ["thread-idle"] }),
+      "thread/resume": () => ({
+        thread: {
+          id: "thread-idle",
+          status: { type: "idle" },
+          turns: [],
+        },
+      }),
+      "thread/read": (params) => {
+        readParams.push(params);
+        return { thread: { id: "thread-idle", turns: [] } };
+      },
+    });
+    const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+      ...archivedThreadHandle(),
+      sessionId: "thread-idle",
+    });
+
+    try {
+      const unsubscribe = session.subscribe((event) => {
+        events.push(event.type);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      unsubscribe();
+      expect(readParams).toEqual([]);
+      expect(events).not.toContain("turn_started");
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
   test("loads archived Codex history without resuming the native thread", async () => {
     const threadRequests: string[] = [];
     const appServer = createFakeCodexAppServer({

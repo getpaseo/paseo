@@ -201,6 +201,27 @@ function isCodexAlreadyUnarchivedError(error: unknown, threadId: string): boolea
   return message === expected || message === `failed to unarchive thread: ${expected}`;
 }
 
+function isActiveCodexThreadStatus(response: unknown): boolean {
+  const status = toObjectRecord(toObjectRecord(toObjectRecord(response)?.thread)?.status);
+  return status?.type === "active";
+}
+
+function readActiveCodexTurnId(response: unknown): string | null {
+  const turns = toObjectRecord(toObjectRecord(response)?.thread)?.turns;
+  if (!Array.isArray(turns)) return null;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = toObjectRecord(turns[i]);
+    if (
+      (turn?.status === "inProgress" || turn?.status === "in_progress") &&
+      typeof turn.id === "string" &&
+      turn.id.length > 0
+    ) {
+      return turn.id;
+    }
+  }
+  return null;
+}
+
 const TURN_START_TIMEOUT_MS = 90 * 1000;
 const TURN_IDENTIFICATION_WAIT_MS = 2_000;
 // `turn/interrupt` ends a turn but leaves the shell commands it started running.
@@ -5026,6 +5047,53 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.rememberResolvedSandboxPolicy(response);
     this.rememberRestoredCollaborationMode(response);
     this.applyImportedThreadSettings(response);
+    await this.restoreActiveTurnFromResume(client, threadId, response);
+  }
+
+  private async restoreActiveTurnFromResume(
+    client: CodexAppServerClient,
+    threadId: string,
+    resumeResponse: unknown,
+  ): Promise<void> {
+    if (
+      this.closed ||
+      this.client !== client ||
+      this.currentTurnId !== null ||
+      this.activeForegroundTurnId !== null ||
+      this.pendingForegroundStart !== null
+    ) {
+      return;
+    }
+    let activeTurnId = readActiveCodexTurnId(resumeResponse);
+    if (!activeTurnId) {
+      if (!isActiveCodexThreadStatus(resumeResponse)) return;
+      let readResponse: unknown;
+      try {
+        readResponse = await client.request("thread/read", { threadId, includeTurns: true });
+      } catch (error) {
+        this.logger.debug(
+          { error, threadId },
+          "Failed to inspect active Codex thread turns after resume",
+        );
+        return;
+      }
+      if (
+        this.closed ||
+        this.client !== client ||
+        this.currentThreadId !== threadId ||
+        this.currentTurnId !== null ||
+        this.activeForegroundTurnId !== null ||
+        this.pendingForegroundStart !== null
+      ) {
+        return;
+      }
+      activeTurnId = readActiveCodexTurnId(readResponse);
+    }
+    if (!activeTurnId) return;
+    this.currentTurnId = activeTurnId;
+    this.activeForegroundTurnId = this.createTurnId();
+    this.resetTurnTrackingState();
+    this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER });
   }
 
   private rememberRestoredCollaborationMode(response: unknown): void {
