@@ -304,10 +304,7 @@ function parseBranchStep(
     maxLoops: parseOptionalPositiveInt(raw["max_loops"] ?? raw["maxLoops"], `${path}.max_loops`),
     cases: cases.map((entry, index) => parseBranchCase(entry, `${path}.cases.${index}`)),
     else: parseTransitionTarget(raw["else"], `${path}.else`),
-    onMaxLoopsExceeded: parseOptionalRoute(
-      raw["on_max_loops_exceeded"] ?? raw["onMaxLoopsExceeded"],
-      `${path}.on_max_loops_exceeded`,
-    ),
+    ...parseEngineRoutes(raw, path),
   }) as BranchStepIR;
 }
 

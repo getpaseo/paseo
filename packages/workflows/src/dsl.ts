@@ -16,7 +16,11 @@ import { isZodSchema, normalizeJsonSchema, zodToJsonSchema } from "./internal/js
 import { untimedStepRefusal } from "./internal/routes.js";
 import { PACE_FORMAT_REFUSAL, parsePace, UNLIMITED_STEP_REFUSAL } from "./internal/step-limits.js";
 import { normalizeStepRetry, UNRETRYABLE_STEP_REFUSAL } from "./internal/step-retry.js";
-import { readTransitionTarget } from "./internal/transition-target.js";
+import {
+  readFinishTarget,
+  readTransitionTarget,
+  type TargetReader,
+} from "./internal/transition-target.js";
 import {
   validateWorkflowIR,
   type AgentSpecIR,
@@ -39,6 +43,7 @@ import {
   type StepRetryIR,
   type SubjectConflictPolicy,
   type FinishStatus,
+  type FinishTargetIR,
   type TransitionTargetIR,
   type TriggerIR,
   type WaitWorkflowStepIR,
@@ -203,21 +208,21 @@ export const expr = {
 function makeFinish(
   status: FinishStatus,
   reasonOrOptions: string | FinishOptions = {},
-): TransitionTargetIR {
+): FinishTargetIR {
   const options =
     typeof reasonOrOptions === "string" ? { reason: reasonOrOptions } : reasonOrOptions;
-  return compileTransitionTarget({ ...options, finish: status } as FinishInput, "finish");
+  return readFinishTarget({ ...options, finish: status }, targetReader("finish"));
 }
 
 /** Ends the run. Cancellation is external, so there is no way to finish as cancelled. */
 export const finish = {
-  success(reasonOrOptions?: string | FinishOptions): TransitionTargetIR {
+  success(reasonOrOptions?: string | FinishOptions): FinishTargetIR {
     return makeFinish("success", reasonOrOptions);
   },
-  failed(reasonOrOptions?: string | Pick<FinishOptions, "reason">): TransitionTargetIR {
+  failed(reasonOrOptions?: string | Pick<FinishOptions, "reason">): FinishTargetIR {
     return makeFinish("failed", reasonOrOptions);
   },
-  skipped(reasonOrOptions?: string | FinishOptions): TransitionTargetIR {
+  skipped(reasonOrOptions?: string | FinishOptions): FinishTargetIR {
     return makeFinish("skipped", reasonOrOptions);
   },
 } as const;
@@ -665,8 +670,11 @@ function buildBranchBlueprint(config: BranchStepConfig): StepBlueprint {
         maxLoops: config.maxLoops,
         cases: config.cases.map(({ if: condition, ...target }, index) => ({
           if: toConditionExpr(condition),
+          // The handle becomes its id, so that the rest of the case is still checked.
           target: compileTransitionTarget(
-            "next" in target && isStepHandle(target.next) ? target.next : (target as FinishInput),
+            "next" in target && isStepHandle(target.next)
+              ? { ...target, next: target.next.id }
+              : (target as TransitionTargetInput),
             `states.${id}.cases.${index}`,
           ),
         })),
@@ -1353,13 +1361,17 @@ function compileTransitionTarget(target: TransitionTargetInput, path: string): T
   if (isStepHandle(target)) {
     return { next: target.id };
   }
-  return readTransitionTarget(target, {
+  return readTransitionTarget(target, targetReader(path));
+}
+
+function targetReader(path: string): TargetReader {
+  return {
     refuse: (field, message) => {
       const refusedAt = field === "" ? path : `${path}.${field}`;
       throw new WorkflowValidationError([{ path: refusedAt, message }]);
     },
     output: (value) => toExprNode(value as ExprInput),
-  });
+  };
 }
 
 function compileSchemaInput(schema: z.ZodType | JsonSchema): JsonSchema {

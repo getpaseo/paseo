@@ -479,7 +479,8 @@ export interface WorkflowStore {
    * Adds an attempt. With `limits`, the same atomic write decides admission across every run of the
    * workflow, so concurrent callers cannot both take the last place:
    *
-   * - `concurrency` attempts of the step are `running`: the attempt is `waiting` on
+   * - `concurrency` attempts of the step are `running` in runs that have not ended: the attempt is
+   *   `waiting` on
    *   `{ kind: "pending", reason: "step_concurrency_limit" }`, with `wakeAt` 60 seconds out as a
    *   backstop for a lost wakeup.
    * - `pace.max` starts fall in `(now - pace.windowMs, now]`: `waiting` on `step_pace_limit`, with

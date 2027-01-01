@@ -200,7 +200,7 @@ A held run is `waiting`, with a `pending` wait whose reason is `step_concurrency
 
 Your store enforces the limits. `createWorkflowEngine` refuses a workflow with a limit unless the store sets `enforcesStepLimits: true`. Before you set it:
 
-- Check `limits` in `beginStepAttempt` and `resumeStepAttempt`, in the same transaction that marks the attempt running, and admit nothing for a run that has paused or ended.
+- Check `limits` in `beginStepAttempt` and `resumeStepAttempt`, in the same transaction that marks the attempt running, and admit nothing for a run that has paused or ended. Count only `running` attempts of runs that have not ended towards `concurrency`.
 - Implement `findNextStepLimitWait`. Without it a held run waits until its `wakeAt`.
 - If your host lets only one process advance a run at a time, pass `scheduleRunWakeup` to `createWorkflowEngine`. Without it the engine advances the woken run inside the current call.
 

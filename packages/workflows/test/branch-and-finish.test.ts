@@ -213,20 +213,52 @@ states:
     ).toThrow(`states.decide.${key}`);
   });
 
+  const work = step.agent("work", { prompt: "work", on: { ok: finish.success() } });
+
   it.each([
-    ["neither next nor finish", { cases: [{ if: "true" }], else: "failed" }],
-    ["both next and finish", { cases: [{ if: "true", next: "a", finish: "success" }] }],
-    ["no condition", { cases: [{ finish: "success" }], else: "failed" }],
-    ["no cases", { cases: [], else: "failed" }],
-    ["no else", { cases: [{ if: "true", finish: "success" }] }],
-  ])("refuses a branch with %s", (_name, branch) => {
+    ["neither next nor finish", { cases: [{ if: "true" }], else: "failed" }, "cases.0"],
+    [
+      "both next and finish",
+      { cases: [{ if: "true", next: "work", finish: "success" }], else: "failed" },
+      "cases.0.next",
+    ],
+    ["no condition", { cases: [{ finish: "success" }], else: "failed" }, "cases.0.if"],
+    ["no cases", { cases: [], else: "failed" }, "cases"],
+    ["no else", { cases: [{ if: "true", finish: "success" }] }, "else"],
+  ])("refuses a branch with %s", (_name, branch, at) => {
     expect(() =>
       compileWorkflowObject({
         id: "bad-branch",
         on: [{ event: "manual.run", next: "decide" }],
-        states: { decide: { kind: "branch", ...branch } },
+        states: {
+          decide: { kind: "branch", ...branch },
+          work: { kind: "agent", prompt: "work", on: { ok: "success" } },
+        },
       }),
-    ).toThrow();
+    ).toThrow(`states.decide.${at}:`);
+  });
+
+  it("refuses a case that names a step by handle and also finishes", () => {
+    expect(() =>
+      defineWorkflow({
+        id: "bad-handle",
+        on: [{ event: "manual.run", next: "decide" }],
+        steps: {
+          decide: step.branch({
+            cases: [{ if: "true", next: work, finish: "success" }],
+            else: "failed",
+          }),
+          work,
+        },
+      }),
+    ).toThrow('"next" does not apply to a "finish" target');
+  });
+
+  // `npm run typecheck` is the assertion: the helpers promise a finish, never a next step.
+  it("types a finish helper as a finish", () => {
+    const targets = [finish.success(), finish.failed(), finish.skipped()];
+
+    expect(targets.map((target) => target.finish)).toEqual(["success", "failed", "skipped"]);
   });
 
   it("refuses DSL outcome routes, which would never run", () => {
@@ -585,7 +617,11 @@ states:
   /** Runs `interrupt` once, just before or just after the store saves the branch's end. */
   function startInterrupted(
     moment: "before" | "after",
-    interrupt: (engine: ReturnType<typeof createEngine>["engine"], runId: string) => unknown,
+    interrupt: (
+      engine: ReturnType<typeof createEngine>["engine"],
+      runId: string,
+      store: WorkflowStore,
+    ) => unknown,
   ) {
     const memory = createMemoryWorkflowStore();
     let interrupted = false;
@@ -595,11 +631,11 @@ states:
         const first = !interrupted;
         interrupted = true;
         if (first && moment === "before") {
-          await interrupt(host.engine, input.runId);
+          await interrupt(host.engine, input.runId, memory);
         }
         const saved = await memory.completeStepAttempt(input);
         if (first && moment === "after") {
-          await interrupt(host.engine, input.runId);
+          await interrupt(host.engine, input.runId, memory);
         }
         return saved;
       },
@@ -637,46 +673,19 @@ states:
       expect(host.runner.requests.map((request) => request.stepId)).toEqual(["work"]);
     },
   );
-});
 
-describe("a branch step resumed after a late pause", () => {
   it("continues when the pause had read the run while it was still waiting", async () => {
-    const memory = createMemoryWorkflowStore();
-    const clock = createFakeClock();
-    let paused = false;
-    const store: WorkflowStore = {
-      ...memory,
-      async completeStepAttempt(input) {
-        const saved = await memory.completeStepAttempt(input);
-        if (!paused) {
-          paused = true;
-          await memory.transitionRun({
-            runId: input.runId,
-            status: "paused",
-            pausedFromStatus: "waiting",
-            now: clock.now(),
-          });
-        }
-        return saved;
-      },
-    };
-    const workflow = compileWorkflowYaml(`
-id: late-pause
-on: [{ event: manual.run, next: decide }]
-states:
-  decide:
-    kind: branch
-    cases: [{ if: "true", next: work }]
-    else: failed
-  work:
-    kind: agent
-    prompt: work
-    on: { ok: success }
-`);
-    const { engine } = createEngine(workflow, { store });
-    const run = await engine.start({ workflowId: "late-pause" });
+    const host = startInterrupted("after", (_engine, runId, store) =>
+      store.transitionRun({
+        runId,
+        status: "paused",
+        pausedFromStatus: "waiting",
+        now: new Date(0),
+      }),
+    );
+    const run = await host.start();
 
-    const resumed = await engine.resume(run.id);
+    const resumed = await host.engine.resume(run.id);
 
     expect(resumed.status).toBe("succeeded");
   });

@@ -877,6 +877,18 @@ describe("step pace", () => {
     expect(runs.map((run) => run.status)).toEqual(["running", "running"]);
   });
 
+  it("frees the place of a run that ended with its attempt still open", async () => {
+    const host = createHost([serial]);
+    const first = await host.start(serial);
+    const held = await host.start(serial);
+    // A host ended the run and left the attempt as it was.
+    await host.store.transitionRun({ runId: first.id, status: "cancelled", now: host.clock.now() });
+
+    await host.engine.cancel(first.id);
+
+    expect(host.started()).toEqual([first.id, held.id]);
+  });
+
   it("applies the pace and the cap together", async () => {
     const host = createHost([both]);
     const firstStartedAt = host.clock.now();

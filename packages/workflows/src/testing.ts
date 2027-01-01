@@ -316,6 +316,12 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       (attempt) => attempt.stepId === stepId && runs.get(attempt.runId)?.workflowId === workflowId,
     );
 
+  /** An ended run holds no place, even if the store could no longer close its attempt. */
+  const holdsPlace = (attempt: MutableAttempt): boolean => {
+    const run = runs.get(attempt.runId);
+    return attempt.status === "running" && run !== undefined && !isRunOver(run.status);
+  };
+
   /** The wait that holds this attempt back, if a limit does. */
   const limitWait = (
     workflowId: string,
@@ -325,10 +331,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
   ): StepWaitSpec | undefined => {
     const others = attemptsOfStep(workflowId, attempt.stepId).filter((other) => other !== attempt);
     const { concurrency, pace } = limits;
-    if (
-      concurrency !== undefined &&
-      others.filter((other) => other.status === "running").length >= concurrency
-    ) {
+    if (concurrency !== undefined && others.filter(holdsPlace).length >= concurrency) {
       const wakeAt = new Date(now.getTime() + CONCURRENCY_RETRY_MS);
       return { kind: "pending", reason: "step_concurrency_limit", wakeAt };
     }

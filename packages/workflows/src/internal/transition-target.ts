@@ -52,7 +52,10 @@ export function readTransitionTarget(raw: unknown, reader: TargetReader): Transi
   return { next };
 }
 
-function readFinishTarget(raw: Record<string, unknown>, reader: TargetReader): FinishTargetIR {
+export function readFinishTarget(
+  raw: Record<string, unknown>,
+  reader: TargetReader,
+): FinishTargetIR {
   const status = raw["finish"];
   if (!isFinishStatus(status)) {
     return reader.refuse(
