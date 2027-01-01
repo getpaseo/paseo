@@ -121,6 +121,7 @@ export function WorkspaceLinkEnvironment({
       toast={toast}
     >
       <ForgeShorthandProvider
+        serverId={serverId}
         forge={descriptor?.forge}
         remoteUrl={descriptor?.gitRuntime?.remoteUrl}
         forgeWeb={descriptor?.forgeWeb}

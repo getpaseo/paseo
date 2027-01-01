@@ -39,3 +39,10 @@ A built-in can import only host modules and Node built-ins. It ships outside the
 ## Provider protocol
 
 Both sides ignore fields and event kinds they do not know. An input the provider must act on therefore needs a connection capability.
+
+## Local plugin extensions
+
+- Plugin overlays and image previews mount at the app root. The host supplies safe-area insets and chunked file reads. See the [host UI contract](../public-docs/reference/plugins.md#host-ui).
+- The agent launch journal binds a launch to a device and a draft. Emptying text keeps the binding. Closing the draft tab before submission discards it.
+- Settings handles serialize updates. Secrets stay in the server-side `_secrets.json` file. The presence API uses the daemon's client activity policy.
+- Forge providers register per host. See [forge providers](forge-providers.md).

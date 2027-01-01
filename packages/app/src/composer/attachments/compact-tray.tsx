@@ -23,6 +23,7 @@ import {
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { getWorkspaceFileAttachmentKey } from "@/attachments/workspace-file";
 import { getAttachmentKey } from "@/composer/attachments/workspace-cleanup";
+import { type ClientForgeHostSnapshot, useClientForgeHost } from "@/git/client-forge-registry";
 import { getPluginResourcePillContent } from "@/plugins/attachments/pill";
 import { useInstalledPlugins } from "@/plugins/registry";
 import type { InstalledPlugin } from "@/plugins/types";
@@ -50,6 +51,7 @@ interface ComposerCompactAttachmentsProps {
   isComposerLocked: boolean;
   onOpen: (attachment: ComposerAttachment) => void;
   onRemove: (index: number) => void;
+  clientForgeHost?: ClientForgeHostSnapshot;
   labels: ComposerAttachmentLabels;
 }
 
@@ -83,10 +85,13 @@ function useComposerAttachmentEntries({
   pendingIcon,
   onOpen,
   onRemove,
+  clientForgeHost: explicitClientForgeHost,
   labels,
 }: ComposerCompactAttachmentsProps): AttachmentEntry[] {
   const { t } = useTranslation();
   const plugins = useInstalledPlugins();
+  const hostForgeSnapshot = useClientForgeHost(serverId);
+  const clientForgeHost = explicitClientForgeHost ?? hostForgeSnapshot;
   const client = useHostRuntimeClient(serverId);
   const restoredUploads = useMemo(
     () => attachments.flatMap((attachment) => restoredUploadedImage(attachment) ?? []),
@@ -117,6 +122,7 @@ function useComposerAttachmentEntries({
         attachment,
         downloadedImage: upload ? (downloaded.get(upload.id) ?? null) : null,
         plugins,
+        clientForgeHost,
         labels,
         t,
         index,
@@ -143,6 +149,7 @@ function useComposerAttachmentEntries({
     return [...drafts.filter(isImage), ...drafts.filter((entry) => !isImage(entry)), ...uploading];
   }, [
     attachments,
+    clientForgeHost,
     labels,
     onOpen,
     onRemove,
@@ -162,6 +169,7 @@ interface DescribeComposerAttachmentInput {
   /** The host's copy of a restored image, once downloaded. */
   downloadedImage: AttachmentMetadata | null;
   plugins: readonly InstalledPlugin[];
+  clientForgeHost: ClientForgeHostSnapshot;
   labels: ComposerAttachmentLabels;
   t: TFunction;
   index: number;
@@ -170,7 +178,18 @@ interface DescribeComposerAttachmentInput {
 }
 
 function describeComposerAttachment(input: DescribeComposerAttachmentInput): AttachmentEntry {
-  const { serverId, attachment, downloadedImage, plugins, labels, t, index, open, remove } = input;
+  const {
+    serverId,
+    attachment,
+    downloadedImage,
+    plugins,
+    clientForgeHost,
+    labels,
+    t,
+    index,
+    open,
+    remove,
+  } = input;
   const call = { type: "call", run: open } as const;
 
   if (attachment.kind === "image") {
@@ -250,7 +269,7 @@ function describeComposerAttachment(input: DescribeComposerAttachmentInput): Att
         testID: "composer-image-attachment-pill",
       });
     }
-    const content = getAgentAttachmentPillContent(wire, t);
+    const content = getAgentAttachmentPillContent(wire, t, clientForgeHost);
     return contentEntry({
       key: `restored:${wire.type}:${index}`,
       content,
@@ -268,10 +287,10 @@ function describeComposerAttachment(input: DescribeComposerAttachmentInput): Att
       ) ?? null;
     return pluginEntry({ attachment, plugin, labels, open: call, remove });
   }
-  const { kindLabel, numberLabel } = getForgeItemReference(attachment.item);
+  const { kindLabel, numberLabel } = getForgeItemReference(attachment.item, clientForgeHost);
   return contentEntry({
     key: `${attachment.item.kind}:${attachment.item.number}`,
-    content: getForgeItemPillContent(attachment.item),
+    content: getForgeItemPillContent(attachment.item, clientForgeHost),
     open: call,
     openLabel: labels.openGithub(kindLabel, numberLabel),
     onRemove: remove,

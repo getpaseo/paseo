@@ -22,6 +22,7 @@ interface FakeSpawnController {
   peakActiveCount: number;
   processes: FakeChildProcess[];
   queue: FakeSpawnBehavior[];
+  spawnArgs: string[][];
   reset: () => void;
 }
 
@@ -30,6 +31,7 @@ const fakeSpawnController = vi.hoisted<FakeSpawnController>(() => ({
   peakActiveCount: 0,
   processes: [],
   queue: [],
+  spawnArgs: [],
   reset() {
     for (const process of this.processes) {
       process.dispose();
@@ -39,6 +41,7 @@ const fakeSpawnController = vi.hoisted<FakeSpawnController>(() => ({
     this.peakActiveCount = 0;
     this.processes = [];
     this.queue = [];
+    this.spawnArgs = [];
   },
 }));
 
@@ -208,11 +211,12 @@ vi.mock("node:child_process", async () => {
 
   return {
     ...actual,
-    spawn: vi.fn(() => {
+    spawn: vi.fn((_command: string, args: string[]) => {
       const behavior = fakeSpawnController.queue.shift() ?? {};
       if (behavior.spawnError) {
         throw behavior.spawnError;
       }
+      fakeSpawnController.spawnArgs.push([...args]);
       const child = new FakeChildProcess(behavior);
       fakeSpawnController.processes.push(child);
       return child as unknown as ReturnType<typeof actual.spawn>;
@@ -303,6 +307,63 @@ describe("runGitCommand", () => {
       exitCode: 0,
       truncated: false,
     });
+  });
+
+  it("executes credential/signed URLs intact while redacting errors, stderr, trace, and metrics", async () => {
+    const { runGitCommand, startGitCommandMetrics, stopGitCommandMetrics } =
+      await loadRunGitCommand(1);
+    const trace = vi.fn();
+    const remoteUrl =
+      "https://forge-user:forge-secret@forge.example.com/acme/repo.git?token=query-secret";
+    enqueueSpawnBehaviors({ delayMs: 5_000 });
+    startGitCommandMetrics();
+
+    const timeoutErr = await runGitCommand(["fetch", remoteUrl, "refs/heads/main"], {
+      cwd: process.cwd(),
+      logger: { trace } as never,
+      timeout: 20,
+    }).catch((r: unknown) => r);
+    await vi.waitFor(() => expect(fakeSpawnController.activeCount).toBe(0));
+    const metrics = stopGitCommandMetrics();
+
+    expect(fakeSpawnController.spawnArgs[0]?.slice(-3)).toEqual([
+      "fetch",
+      remoteUrl,
+      "refs/heads/main",
+    ]);
+    expect((timeoutErr as Error).message).toContain(
+      "git fetch https://[REDACTED]@forge.example.com/acme/repo.git?[REDACTED] refs/heads/main",
+    );
+    expect(JSON.stringify({ timeoutErr, trace: trace.mock.calls, metrics })).not.toMatch(
+      /forge-user|forge-secret|query-secret/,
+    );
+    expect(metrics.submissions[0]?.args).toEqual([
+      "fetch",
+      "https://[REDACTED]@forge.example.com/acme/repo.git?[REDACTED]",
+      "refs/heads/main",
+    ]);
+
+    const signedUrl =
+      "https://forge.example.com/acme/repo.git?X-Amz-Credential=cred-sec&X-Amz-Signature=sig-sec";
+    enqueueSpawnBehaviors({
+      exitCode: 128,
+      stderrData: `fatal: unable to access '${signedUrl}': denied`,
+    });
+    const failErr = await runGitCommand(["config", "remote.paseo-pr-7.url", signedUrl], {
+      cwd: process.cwd(),
+    }).catch((r: unknown) => r);
+    expect((failErr as Error).message).toContain(
+      "git config remote.paseo-pr-7.url https://forge.example.com/acme/repo.git?[REDACTED]",
+    );
+    expect((failErr as Error).message).not.toMatch(/cred-sec|sig-sec/);
+
+    enqueueSpawnBehaviors({ exitCode: 128, stderrData: signedUrl });
+    await expect(
+      runGitCommand(["fetch", signedUrl, "refs/heads/main"], {
+        acceptExitCodes: [0, 128],
+        cwd: process.cwd(),
+      }),
+    ).resolves.toMatchObject({ stderr: "https://forge.example.com/acme/repo.git?[REDACTED]" });
   });
 
   it("holds the limiter slot until a timed out process exits without waiting for close", async () => {

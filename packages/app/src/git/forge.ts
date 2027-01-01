@@ -11,7 +11,10 @@
  * still maps to GitHub so old daemons (which never send a forge) render exactly
  * as before.
  */
-import { FORGE_DEFINITIONS, getForgeDefinitionOrNeutral } from "@getpaseo/protocol/forge-manifest";
+import {
+  getForgeDefinitionOrNeutral as getProtocolForgeDefinitionOrNeutral,
+  type ForgeSetupSurface,
+} from "@getpaseo/protocol/forge-manifest";
 import { normalizeHost, parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import type { ForgeAuthState } from "@getpaseo/protocol/messages";
 import {
@@ -21,6 +24,11 @@ import {
   type ForgeBlobUrlInput,
   type ForgeBranchTreeUrlInput,
 } from "@/git/forge-url";
+import {
+  BUILTIN_CLIENT_FORGE_HOST,
+  getClientForgeDefinition,
+  type ClientForgeHostSnapshot,
+} from "@/git/client-forge-registry";
 
 /**
  * A forge id. Open by design: any id the daemon reports is valid, and the
@@ -46,21 +54,28 @@ export function parseForgeAuthState(value: unknown): ForgeAuthState | undefined 
   }
 }
 
-export function forgeFromRemoteUrl(remoteUrl: string | null | undefined): string | null {
+export function forgeFromRemoteUrl(
+  remoteUrl: string | null | undefined,
+  clientForgeHost: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
+): string | null {
   if (!remoteUrl) {
     return null;
   }
-  const host = parseGitRemoteLocation(remoteUrl)?.host;
-  if (!host) {
+  const remoteHost = parseGitRemoteLocation(remoteUrl)?.host;
+  if (!remoteHost) {
     return null;
   }
-  const normalized = normalizeHost(host);
-  for (const definition of FORGE_DEFINITIONS) {
+  const normalized = normalizeHost(remoteHost);
+  let match: string | null = null;
+  for (const definition of clientForgeHost.definitionsById.values()) {
     if (definition.cloudHosts?.some((cloudHost) => normalizeHost(cloudHost) === normalized)) {
-      return definition.id;
+      if (match !== null) {
+        return null;
+      }
+      match = definition.id;
     }
   }
-  return null;
+  return match;
 }
 
 export interface ForgePresentation {
@@ -79,6 +94,8 @@ export interface ForgePresentation {
   issueNumberPrefix: string;
   /** Auth CLI binary for the install hint, or null for a forge with no Paseo-driven sign-in. */
   signInCli: string | null;
+  /** Settings screen that completes setup when there is no CLI to sign into. */
+  setup: ForgeSetupSurface | null;
   /**
    * i18next context selecting the change-request vocabulary family for any key
    * that carries an `_mr` variant: `t(key, { context: changeRequestContext })`
@@ -90,10 +107,16 @@ export interface ForgePresentation {
   buildBranchTreeUrl: ((input: ForgeBranchTreeUrlInput) => string | null) | null;
 }
 
-export function getForgePresentation(forge: string): ForgePresentation {
-  const definition = getForgeDefinitionOrNeutral(forge);
+const getForgeDefinitionOrNeutral = (forge: string, host: ClientForgeHostSnapshot) =>
+  getClientForgeDefinition(host, forge) ?? getProtocolForgeDefinitionOrNeutral(forge);
+
+export function getForgePresentation(
+  forge: string,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
+): ForgePresentation {
+  const definition = getForgeDefinitionOrNeutral(forge, host);
   const isMergeRequest = definition.changeRequestAbbrev === "MR";
-  const hasWebUrls = hasForgeWebUrls(definition.id);
+  const hasWebUrls = hasForgeWebUrls(definition.id, host);
   return {
     forge: definition.id,
     icon: definition.iconKind,
@@ -103,24 +126,29 @@ export function getForgePresentation(forge: string): ForgePresentation {
     numberPrefix: definition.changeRequestNumberPrefix,
     issueNumberPrefix: definition.issueNumberPrefix,
     signInCli: definition.signIn?.cli ?? null,
+    setup: definition.setup ?? null,
     changeRequestContext: isMergeRequest ? "mr" : undefined,
-    buildBlobUrl: hasWebUrls ? (input) => buildForgeBlobUrl(definition.id, input) : null,
+    buildBlobUrl: hasWebUrls ? (input) => buildForgeBlobUrl(definition.id, input, host) : null,
     buildBranchTreeUrl: hasWebUrls
-      ? (input) => buildForgeBranchTreeUrl(definition.id, input)
+      ? (input) => buildForgeBranchTreeUrl(definition.id, input, host)
       : null,
   };
 }
 
-export function buildForgeSignInCommand(forge: string, host: string | null): string | null {
-  const signIn = getForgeDefinitionOrNeutral(forge).signIn;
+export function buildForgeSignInCommand(
+  forge: string,
+  remoteHost: string | null,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
+): string | null {
+  const signIn = getForgeDefinitionOrNeutral(forge, host).signIn;
   if (!signIn) {
     return null;
   }
   // A forge that needs a --hostname only gets it when a host is known; forges
   // whose command already targets the right API host (e.g. github's plain
   // `gh auth login`, which must NOT receive ssh.github.com) omit hostnameFlag.
-  if (signIn.hostnameFlag && host) {
-    return `${signIn.command} ${signIn.hostnameFlag} ${host}`;
+  if (signIn.hostnameFlag && remoteHost) {
+    return `${signIn.command} ${signIn.hostnameFlag} ${remoteHost}`;
   }
   return signIn.command;
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createForgeService } from "./forge-registry.js";
+import { createForgeService, ForgeRegistry } from "./forge-registry.js";
 import { createForgeResolver, forgeForHost, parseRemoteHost } from "./forge-resolver.js";
 import { findTeaLoginNameForHost } from "./gitea-checks.js";
 
@@ -253,6 +253,128 @@ describe("createForgeResolver", () => {
     expect(built).toBe(1);
     expect(probeForge).toHaveBeenCalledTimes(1);
     expect(first?.service).toBe(second?.service);
+  });
+
+  it("tracks dynamic adapter replacement and evicts positive probes on removal", async () => {
+    const registry = new ForgeRegistry();
+    const [firstService, secondService] = [
+      createForgeService("github")!,
+      createForgeService("github")!,
+    ];
+    const unregisterFirst = registry.register("dynamic", {
+      createService: () => firstService,
+      matchesHost: (host) => host === "dynamic.example.com",
+    });
+    const resolver = createForgeResolver({
+      registry,
+      resolveSshHostname: resolveSshHostnameAsLiteralHost,
+    });
+    expect(resolver.resolveFromRemoteUrl("git@dynamic.example.com:acme/repo.git")?.service).toBe(
+      firstService,
+    );
+    unregisterFirst();
+    expect(resolver.resolveFromRemoteUrl("git@dynamic.example.com:acme/repo.git")).toBeNull();
+
+    const unregisterSecond = registry.register("dynamic", {
+      createService: () => secondService,
+      matchesHost: (host) => host === "dynamic.example.com",
+      probeHost: async (host) => host === "git.acme.internal",
+    });
+    expect(resolver.resolveFromRemoteUrl("git@dynamic.example.com:acme/repo.git")?.service).toBe(
+      secondService,
+    );
+    await expect(
+      resolver.resolveFromRemoteUrlAsync("git@git.acme.internal:acme/repo.git"),
+    ).resolves.toMatchObject({ forge: "dynamic" });
+    expect(resolver.resolveFromRemoteUrl("git@git.acme.internal:acme/repo.git")).toMatchObject({
+      forge: "dynamic",
+    });
+    unregisterSecond();
+    expect(resolver.resolveFromRemoteUrl("git@git.acme.internal:acme/repo.git")).toBeNull();
+    await expect(
+      resolver.resolveFromRemoteUrlAsync("git@git.acme.internal:acme/repo.git"),
+    ).resolves.toBeNull();
+  });
+
+  it("isolates stale probes across registry revisions and preserves current in-flight coalescing", async () => {
+    const deferredProbe = () => {
+      let release!: (recognized: boolean) => void;
+      const fn = vi.fn(
+        () =>
+          new Promise<boolean>((r) => {
+            release = r;
+          }),
+      );
+      return { fn, release: (v: boolean) => release(v) };
+    };
+    const oldProbe = deferredProbe();
+    const currentProbe = deferredProbe();
+    const registry = new ForgeRegistry();
+    const service = createForgeService("github")!;
+    const unregisterOld = registry.register("old", {
+      createService: () => service,
+      probeHost: oldProbe.fn,
+    });
+    const resolver = createForgeResolver({
+      registry,
+      resolveSshHostname: resolveSshHostnameAsLiteralHost,
+    });
+    const remoteUrl = "git@git.acme.internal:acme/repo.git";
+
+    const stale = resolver.resolveFromRemoteUrlAsync(remoteUrl);
+    await vi.waitFor(() => expect(oldProbe.fn).toHaveBeenCalledTimes(1));
+    unregisterOld();
+    const unregisterCurrent = registry.register("dynamic", {
+      createService: () => service,
+      probeHost: currentProbe.fn,
+    });
+    try {
+      const current = resolver.resolveFromRemoteUrlAsync(remoteUrl);
+      await vi.waitFor(() => expect(currentProbe.fn).toHaveBeenCalledTimes(1));
+      oldProbe.release(true);
+      await expect(stale).resolves.toBeNull();
+
+      const coalesced = resolver.resolveFromRemoteUrlAsync(remoteUrl);
+      expect(currentProbe.fn).toHaveBeenCalledTimes(1);
+      currentProbe.release(true);
+      await expect(Promise.all([current, coalesced])).resolves.toEqual([
+        expect.objectContaining({ forge: "dynamic" }),
+        expect.objectContaining({ forge: "dynamic" }),
+      ]);
+    } finally {
+      unregisterCurrent();
+    }
+  });
+
+  it("fails closed without probing on ambiguous direct or SSH-aliased host matches", async () => {
+    const probe = vi.fn(async () => true);
+    const service = createForgeService("github")!;
+    const entry = {
+      createService: () => service,
+      matchesHost: (host: string) => host === "forge.example.com",
+      probeHost: probe,
+    };
+    const registry = new ForgeRegistry([
+      ["first", entry],
+      ["second", entry],
+    ]);
+    const resolver = createForgeResolver({
+      registry,
+      resolveSshHostname: createSshHostnameResolver({ "forge-work": "forge.example.com" }),
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(resolver.resolveFromRemoteUrl("https://forge.example.com/acme/repo.git")).toBeNull();
+      await expect(
+        resolver.resolveFromRemoteUrlAsync("https://forge.example.com/acme/repo.git"),
+      ).resolves.toBeNull();
+      await expect(
+        resolver.resolveFromRemoteUrlAsync("git@forge-work:acme/repo.git"),
+      ).resolves.toBeNull();
+      expect(probe).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("memoizes the remote-url resolution per cwd", async () => {

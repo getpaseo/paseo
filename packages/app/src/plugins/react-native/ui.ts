@@ -36,3 +36,7 @@ export { StreamedText } from "./streamed-text";
 
 export { Markdown } from "./markdown";
 export { AgentChat } from "./agent-chat";
+
+export { Overlay } from "./overlay";
+export { pickFiles, pickImages } from "./media-picker";
+export { openImagePreview } from "../image-preview/store";

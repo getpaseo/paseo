@@ -896,6 +896,53 @@ test("keeps reload and enable responsive while compiling a real plugin", async (
   for (const result of results) expect(result.blockingMs).toBeLessThan(20);
 });
 
+test("plugins read client presence from app heartbeats", async () => {
+  const source = `import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+const read = defineRpc({ name: "read", input: z.object({}), output: z.unknown() });
+export default function contribute(server: any) { server.handle(read, () => server.presence()); return () => undefined; }`;
+  const { client, close } = await installServerPlugin({ id: "presence", source });
+  const readPresence = () => client.invokePluginRpc("presence", "read", {});
+  try {
+    await expect(readPresence()).resolves.toEqual({ userPresent: false, clients: [] });
+
+    const activeAt = new Date().toISOString();
+    client.sendHeartbeat({
+      deviceType: "mobile",
+      focusedAgentId: "agent-1",
+      lastActivityAt: activeAt,
+      appVisible: true,
+    });
+    await expect.poll(readPresence, { timeout: 10_000 }).toEqual({
+      userPresent: true,
+      clients: [
+        {
+          deviceType: "mobile",
+          appVisible: true,
+          focusedAgentId: "agent-1",
+          lastActivityAt: activeAt,
+        },
+      ],
+    });
+
+    const idleAt = new Date(Date.now() - 10 * 60_000).toISOString();
+    client.sendHeartbeat({
+      deviceType: "mobile",
+      focusedAgentId: null,
+      lastActivityAt: idleAt,
+      appVisible: false,
+    });
+    await expect.poll(readPresence, { timeout: 10_000 }).toEqual({
+      userPresent: false,
+      clients: [
+        { deviceType: "mobile", appVisible: false, focusedAgentId: null, lastActivityAt: idleAt },
+      ],
+    });
+  } finally {
+    await close();
+  }
+});
+
 /** Plugin source for waiting on an event without polling. */
 const WITHIN_SOURCE = `/** Waits for an event that is already being recorded; a missing one is reported by name. */
 async function within(arrival, name) {

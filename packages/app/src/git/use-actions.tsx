@@ -27,6 +27,7 @@ import {
   type SyncRemotes,
 } from "@/git/policy";
 import { deriveMergeCapability } from "@/git/merge-capability";
+import { type ClientForgeHostSnapshot, useClientForgeHost } from "@/git/client-forge-registry";
 import type { CheckoutPrMergeMethod } from "@getpaseo/protocol/messages";
 import { openForgeUrl } from "@/git/open-forge-url";
 import { useToast } from "@/contexts/toast-context";
@@ -64,19 +65,23 @@ export function useGitActionRunner(): (action: GitAction) => void {
  * GitHub and unknown forges have no brand color and render in a neutral tone.
  * The merge variants all share this one icon, so we build it once.
  */
-function renderForgePrIcon(forge: Forge): ReactElement {
-  const icon = getForgePresentation(forge).icon;
+function renderForgePrIcon(forge: Forge, host: ClientForgeHostSnapshot): ReactElement {
+  const icon = getForgePresentation(forge, host).icon;
   return (
     <ForgeBrandIcon
       iconKind={icon}
       size={16}
-      uniProps={getForgeBrandColorMapping(icon) ?? forgeMutedColorMapping}
+      uniProps={getForgeBrandColorMapping(icon, host) ?? forgeMutedColorMapping}
+      host={host}
     />
   );
 }
 
-function forgeVocabulary(forge: Forge): { context: "mr" | undefined } {
-  return { context: getForgePresentation(forge).changeRequestContext };
+function forgeVocabulary(
+  forge: Forge,
+  host: ClientForgeHostSnapshot,
+): { context: "mr" | undefined } {
+  return { context: getForgePresentation(forge, host).changeRequestContext };
 }
 
 function openURLInNewTab(url: string): void {
@@ -121,6 +126,7 @@ type PullRequestFacts = Pick<
 >;
 
 function readPullRequestFacts(
+  host: ClientForgeHostSnapshot,
   prStatus: ReturnType<typeof useCheckoutPrStatusQuery>["status"],
 ): PullRequestFacts {
   return {
@@ -130,7 +136,7 @@ function readPullRequestFacts(
     pullRequestIsDraft: prStatus?.isDraft ?? false,
     pullRequestIsMerged: prStatus?.isMerged ?? false,
     pullRequestMergeable: prStatus?.mergeable ?? "UNKNOWN",
-    mergeCapability: deriveMergeCapability(prStatus?.forgeSpecific, prStatus?.github),
+    mergeCapability: deriveMergeCapability(prStatus?.forgeSpecific, prStatus?.github, host),
   };
 }
 
@@ -170,6 +176,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
   const toast = useToast();
   const reportError = useGitErrorToast();
   const [shipDefault, setShipDefault] = useState<"merge" | "pr">("pr");
+  const clientForgeHost = useClientForgeHost(serverId);
 
   const { status, isLoading: isStatusLoading } = useCheckoutStatusQuery({ serverId, cwd });
   const gitStatus = status && status.isGit ? status : null;
@@ -185,7 +192,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
     cwd,
     enabled: isGit,
   });
-  const prIcon = useMemo(() => renderForgePrIcon(forge), [forge]);
+  const prIcon = useMemo(() => renderForgePrIcon(forge, clientForgeHost), [clientForgeHost, forge]);
   const baseRefLabel = useMemo(
     () => formatBaseRefLabel(baseRef, t("workspace.git.diff.base")),
     [baseRef, t],
@@ -253,7 +260,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
   const handlers = useMemo(() => {
     const store = useCheckoutGitActionsStore.getState();
     const target = { serverId, cwd };
-    const vocabulary = forgeVocabulary(forge);
+    const vocabulary = forgeVocabulary(forge, clientForgeHost);
 
     function report(operation: Promise<void>, { success, failure }: OperationToasts) {
       void operation
@@ -343,6 +350,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
   }, [
     baseRef,
     cwd,
+    clientForgeHost,
     forge,
     persistShipDefault,
     prStatus?.url,
@@ -422,7 +430,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
   }, [actionsDisabled, handlers, isBusy, prIcon, pushIcon, statuses]);
 
   const gitActions = useMemo<GitActions>(() => {
-    const presentation = getForgePresentation(forge);
+    const presentation = getForgePresentation(forge, clientForgeHost);
     return buildGitActions({
       ...readCheckoutFacts(gitStatus),
       isGit,
@@ -432,7 +440,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
       changeRequestContext: presentation.changeRequestContext,
       githubAutoMergeActionsEnabled,
       supportsRemoteOps,
-      ...readPullRequestFacts(prStatus),
+      ...readPullRequestFacts(clientForgeHost, prStatus),
       baseRefAvailable: Boolean(baseRef),
       baseRefLabel,
       shipDefault,
@@ -441,6 +449,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
   }, [
     baseRef,
     baseRefLabel,
+    clientForgeHost,
     forge,
     gitStatus,
     githubAutoMergeActionsEnabled,

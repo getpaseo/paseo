@@ -5,6 +5,7 @@ import {
   getForgePresentation,
   normalizeForge,
 } from "./forge";
+import { ClientForgeRegistry } from "./client-forge-registry";
 
 describe("normalizeForge", () => {
   it("maps the gitlab discriminant to gitlab", () => {
@@ -80,6 +81,36 @@ describe("forgeFromRemoteUrl", () => {
     expect(forgeFromRemoteUrl("git@gitlab.example.org:example/repo.git")).toBeNull();
     expect(forgeFromRemoteUrl("git@forgejo.example.org:example/repo.git")).toBeNull();
     expect(forgeFromRemoteUrl("https://notgitlab.example.org/example/repo.git")).toBeNull();
+  });
+
+  it("does not choose a provider when multiple definitions claim one cloud host", () => {
+    const registry = new ClientForgeRegistry();
+    const definition = {
+      displayName: "Acme",
+      changeRequestAbbrev: "PR",
+      changeRequestNoun: "pull request",
+      changeRequestNumberPrefix: "#",
+      issueNumberPrefix: "#",
+      signIn: null,
+      cloudHosts: ["git.acme.example"],
+    };
+    registry.replaceHost("host-a", [
+      {
+        pluginId: "first-plugin",
+        contribution: { definition: { ...definition, id: "first" } },
+      },
+      {
+        pluginId: "second-plugin",
+        contribution: { definition: { ...definition, id: "second" } },
+      },
+    ]);
+
+    expect(
+      forgeFromRemoteUrl(
+        "https://git.acme.example/example/repo.git",
+        registry.getHostSnapshot("host-a"),
+      ),
+    ).toBeNull();
   });
 });
 

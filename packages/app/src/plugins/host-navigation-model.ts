@@ -1,4 +1,4 @@
-import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
+import type { PluginPendingAgentMessage, PluginSurfaceProps } from "@getpaseo/plugin/client";
 import type { NavigateToWorkspaceInput } from "@/stores/navigation-active-workspace-store";
 import { parseServerIdFromPathname } from "@/utils/host-routes";
 import { isHttpUrl } from "@/utils/http-url";
@@ -6,11 +6,23 @@ import { isHttpUrl } from "@/utils/http-url";
 interface HostNavigationOwner {
   browserAvailable: boolean;
   isHostRegistered(serverId: string): boolean;
-  openAgent(input: { serverId: string; agentId: string }): string;
+  openAgent(input: {
+    serverId: string;
+    agentId: string;
+    pendingMessage?: PluginPendingAgentMessage;
+  }): string;
+  withdrawPendingAgentMessage(input: {
+    serverId: string;
+    agentId: string;
+    clientMessageId: string;
+  }): void;
   openWorkspace(input: NavigateToWorkspaceInput): string;
   resolveWorkspace(input: { serverId: string; workspaceId: string }): string | null;
   createBrowser(input: { initialUrl: string }): { browserId: string };
   focusHost(serverId: string): void;
+  /** Whether the navigating plugin currently registers this surface. */
+  hasSurface(surfaceId: string): boolean;
+  openSurface(surfaceId: string): void;
   /**
    * Runs after each navigation that succeeds, so the caller can dismiss what covers the
    * destination. A rejected target throws first, and the plugin can show the error where it is.
@@ -31,14 +43,30 @@ export function createPluginHostNavigation(
 
   return {
     supportsFocusHost: true,
-    openAgent: ({ agentId, serverId: targetServerId, focusHost }) => {
-      const route = owner.openAgent({ serverId: targetServerId ?? serverId, agentId });
+    openAgent: ({ agentId, serverId: targetServerId, pendingMessage, focusHost }) => {
+      const route = owner.openAgent({
+        serverId: targetServerId ?? serverId,
+        agentId,
+        ...(pendingMessage ? { pendingMessage } : {}),
+      });
       if (focusHost) focusRouteHost(route);
       owner.onNavigate?.();
     },
+    withdrawPendingAgentMessage: ({ agentId, clientMessageId, serverId: targetServerId }) =>
+      owner.withdrawPendingAgentMessage({
+        serverId: targetServerId ?? serverId,
+        agentId,
+        clientMessageId,
+      }),
     openWorkspace: ({ workspaceId, serverId: targetServerId, focusHost }) => {
       const route = owner.openWorkspace({ serverId: targetServerId ?? serverId, workspaceId });
       if (focusHost) focusRouteHost(route);
+      owner.onNavigate?.();
+    },
+    openSurface: (id) => {
+      const surfaceId = id.trim();
+      if (!owner.hasSurface(surfaceId)) throw new Error(`Plugin surface is unavailable: ${id}`);
+      owner.openSurface(surfaceId);
       owner.onNavigate?.();
     },
     openBrowser: owner.browserAvailable

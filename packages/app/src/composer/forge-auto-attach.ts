@@ -12,6 +12,10 @@ import {
 import type { ComposerAttachment, UserComposerAttachment } from "@/attachments/types";
 import { buildForgeSearchQueryOptions, type ForgeSearchClient } from "@/git/use-forge-search-query";
 import { extractForgeRefs, type ForgeRef } from "@/git/forge-refs";
+import {
+  BUILTIN_CLIENT_FORGE_HOST,
+  type ClientForgeHostSnapshot,
+} from "@/git/client-forge-registry";
 import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
 import { isAttachmentSelectedForForgeItem, toggleForgeAttachment } from "./actions";
 import { forgeItemKey } from "./attachments/forge-item-key";
@@ -23,6 +27,7 @@ interface ComposerForgeAutoAttachInput {
   enabled: boolean;
   text: string;
   remoteUrl: string | null | undefined;
+  clientForgeHost?: ClientForgeHostSnapshot;
   attachments: UserComposerAttachment[];
   client: ForgeSearchClient | null;
   isConnected: boolean;
@@ -168,7 +173,7 @@ export function useComposerForgeAutoAttach(
 
 /** The forge links in the text that auto-attach would act on. */
 function linkedForgeRefs(params: ComposerForgeAutoAttachInput): ForgeRef[] {
-  return params.enabled ? extractForgeRefs(params.text, params.remoteUrl) : [];
+  return params.enabled ? extractInputForgeRefs(params) : [];
 }
 
 function getLookupCandidateKey(
@@ -506,7 +511,16 @@ function isSameLookupTarget(
   return (
     initial.serverId === current.serverId &&
     initial.cwd === current.cwd &&
-    initial.remoteUrl === current.remoteUrl
+    initial.remoteUrl === current.remoteUrl &&
+    initial.clientForgeHost === current.clientForgeHost
+  );
+}
+
+function extractInputForgeRefs(params: ComposerForgeAutoAttachInput): ForgeRef[] {
+  return extractForgeRefs(
+    params.text,
+    params.remoteUrl,
+    params.clientForgeHost ?? BUILTIN_CLIENT_FORGE_HOST,
   );
 }
 

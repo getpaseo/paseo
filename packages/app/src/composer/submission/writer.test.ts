@@ -1,10 +1,17 @@
 import { afterEach, expect, test } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { useSessionStore } from "@/stores/session-store";
+import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import type { UserMessageItem } from "@/types/stream";
-import { createMessageSubmissionWriter } from "./writer";
+import { getActiveMessageSubmissions } from "./model";
+import {
+  createMessageSubmissionWriter,
+  showDaemonSentAgentMessage,
+  updateShownAgentMessage,
+  withdrawDaemonSentAgentMessage,
+} from "./writer";
 
 const CANONICAL_ONLY_SERVER_ID = "canonical-only";
+const DAEMON_SENT_SERVER_ID = "daemon-sent";
 
 function submittedMessage(clientMessageId: string): UserMessageItem {
   return {
@@ -35,6 +42,7 @@ function submissionIds(serverId: string): string[] {
 
 afterEach(() => {
   useSessionStore.getState().clearSession(CANONICAL_ONLY_SERVER_ID);
+  useSessionStore.getState().clearSession(DAEMON_SENT_SERVER_ID);
 });
 
 test("tracks submissions when canonical prompts are supported", () => {
@@ -46,4 +54,68 @@ test("tracks submissions when canonical prompts are supported", () => {
   );
 
   expect(submissionIds(CANONICAL_ONLY_SERVER_ID)).toEqual(["canonical-only-message"]);
+});
+
+test("daemon-sent messages track, deduplicate, attach images, withdraw before ack, and persist after ack", () => {
+  const reset = () => {
+    useSessionStore.getState().clearSession(DAEMON_SENT_SERVER_ID);
+    initializeSession(DAEMON_SENT_SERVER_ID, { canonicalSubmittedPrompts: true });
+  };
+  const session = () => useSessionStore.getState().sessions[DAEMON_SENT_SERVER_ID]!;
+  const tailIds = () =>
+    session()
+      .agentStreamTail.get("agent-1")
+      ?.map((item) => item.id) ?? [];
+
+  reset();
+  showDaemonSentAgentMessage(DAEMON_SENT_SERVER_ID, "agent-1", submittedMessage("first-prompt"));
+  showDaemonSentAgentMessage(DAEMON_SENT_SERVER_ID, "agent-1", submittedMessage("first-prompt"));
+  expect(tailIds()).toEqual(["first-prompt"]);
+  expect(
+    getActiveMessageSubmissions(session().messageSubmissions.get("agent-1")).map(
+      (s) => s.clientMessageId,
+    ),
+  ).toEqual(["first-prompt"]);
+  expect(selectAgentTurnPresentation(session(), "agent-1").isActive).toBe(true);
+
+  withdrawDaemonSentAgentMessage(DAEMON_SENT_SERVER_ID, "agent-1", "first-prompt");
+  expect(submissionIds(DAEMON_SENT_SERVER_ID)).toEqual([]);
+  expect(tailIds()).toEqual([]);
+  expect(selectAgentTurnPresentation(session(), "agent-1").isActive).toBe(false);
+
+  // After canonical ack, withdraw keeps the message and re-showing is a no-op.
+  showDaemonSentAgentMessage(DAEMON_SENT_SERVER_ID, "agent-1", submittedMessage("first-prompt"));
+  useSessionStore.getState().setAgentStreamState(DAEMON_SENT_SERVER_ID, "agent-1", {
+    acknowledgedClientMessageIds: ["first-prompt"],
+  });
+  expect(submissionIds(DAEMON_SENT_SERVER_ID)).toEqual([]);
+  withdrawDaemonSentAgentMessage(DAEMON_SENT_SERVER_ID, "agent-1", "first-prompt");
+  expect(tailIds()).toEqual(["first-prompt"]);
+
+  // Updating images preserves canonical messageId and ignores unknown ids.
+  reset();
+  const image = {
+    id: "image-1",
+    mimeType: "image/png",
+    storageType: "web-indexeddb" as const,
+    storageKey: "image-1",
+    createdAt: 1,
+  };
+  useSessionStore.getState().setAgentStreamState(DAEMON_SENT_SERVER_ID, "agent-1", {
+    tail: [{ ...submittedMessage("first-prompt"), messageId: "canonical-1" }],
+  });
+  showDaemonSentAgentMessage(DAEMON_SENT_SERVER_ID, "agent-1", submittedMessage("first-prompt"));
+  expect(submissionIds(DAEMON_SENT_SERVER_ID)).toEqual([]);
+  updateShownAgentMessage(DAEMON_SENT_SERVER_ID, "agent-1", {
+    ...submittedMessage("first-prompt"),
+    images: [image],
+  });
+  updateShownAgentMessage(DAEMON_SENT_SERVER_ID, "agent-1", submittedMessage("other-prompt"));
+  expect(session().agentStreamTail.get("agent-1")).toEqual([
+    expect.objectContaining({
+      clientMessageId: "first-prompt",
+      messageId: "canonical-1",
+      images: [image],
+    }),
+  ]);
 });

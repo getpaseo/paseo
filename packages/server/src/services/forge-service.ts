@@ -1,3 +1,4 @@
+import type { PluginForgeServerService } from "@getpaseo/plugin/server";
 import type { ForgeSearchKind } from "@getpaseo/protocol/messages";
 import type { ChangeRequestSource } from "./change-request-source.js";
 
@@ -40,6 +41,7 @@ export interface PullRequestCheckoutTarget {
   headRefName: string;
   checkoutRefs?: PullRequestCheckoutRef[];
   headOwnerLogin: string | null;
+  preferredPushUrl?: string;
   headRepositorySshUrl: string | null;
   headRepositoryUrl: string | null;
   isCrossRepository: boolean;
@@ -51,6 +53,7 @@ export interface PullRequestCheckoutTarget {
 
 export interface PullRequestCheckoutRef {
   remoteName?: string;
+  remoteUrl?: string;
   remoteRef: string;
 }
 
@@ -493,7 +496,7 @@ export async function resolveForgeRemoteUrlOrLoad(input: {
   return input.loadRemoteUrl(input.cwd);
 }
 
-export interface ForgeService {
+export interface ForgeService extends PluginForgeServerService {
   listPullRequests(options: ListPullRequestsOptions): Promise<PullRequestSummary[]>;
   listIssues(options: ListIssuesOptions): Promise<IssueSummary[]>;
   getPullRequest(options: GetPullRequestOptions): Promise<PullRequestSummary>;
@@ -508,7 +511,7 @@ export interface ForgeService {
   defaultCheckoutRefs?(params: {
     changeRequestNumber: number;
     headRef: string;
-  }): PullRequestCheckoutRef[];
+  }): PullRequestCheckoutRef[] | Promise<PullRequestCheckoutRef[]>;
   /**
    * Local branch name for a checked-out change request when the adapter
    * disambiguates cross-repository heads (prefixes the fork owner).
@@ -517,7 +520,7 @@ export interface ForgeService {
   buildPrLocalBranchName?(params: {
     headRef: string;
     checkoutTarget: PullRequestCheckoutTarget;
-  }): string | undefined;
+  }): string | undefined | Promise<string | undefined>;
   /**
    * True when the adapter can fetch a cross-repository change-request head with
    * no explicit refs on the checkout target (GitHub via refs/pull/N/head).
@@ -577,7 +580,7 @@ export interface ForgeService {
   /** Exact-URL change request observation adapter for watches, when supported by the forge. */
   changeRequests?: ChangeRequestSource;
   invalidate(options: { cwd: string }): void;
-  dispose?(): void;
+  dispose?(): void | Promise<void>;
 }
 
 /** Parse an optional ISO timestamp to epoch ms, 0 when absent or unparseable. */

@@ -10,12 +10,12 @@ import { isWeb } from "@/constants/platform";
 import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { PluginTimelineStreamItem } from "@/types/stream";
+import { usePluginHostNavigation } from "../host-navigation";
 import { useInstalledPlugin } from "../registry";
 import { PluginInstallationProvider } from "../installation-provider";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
-import { resolvePluginPlatform } from "../platform";
-import { usePluginHostNavigation } from "../host-navigation";
+import { usePluginLayout } from "../layout";
 import { usePluginOpenScreen } from "../navigation";
 
 const pluginThemeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
@@ -63,11 +63,11 @@ function PluginTimelineItemBody({
   );
   const parsed = parseRendererData(renderer, item.data);
   const compact = useIsCompactFormFactor();
+  const navigation = usePluginHostNavigation(serverId, { pluginId: item.pluginId });
   const hosts = useHosts();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
-  const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
-  const navigation = usePluginHostNavigation(serverId);
+  const layout = usePluginLayout(compact);
   const openScreen = usePluginOpenScreen(plugin);
   const itemTimestampMs = item.timestamp.getTime();
   const occurrenceContext = useMemo(

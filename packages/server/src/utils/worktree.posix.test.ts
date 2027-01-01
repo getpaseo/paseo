@@ -620,6 +620,73 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       expect(currentBranch).toBe("Feature.X");
     });
 
+    it("fetches a cross-repo change request from a direct remote URL and masks it on failure", async () => {
+      const [originDir, forkDir, forkCloneDir] = [
+        join(tempDir, "origin.git"),
+        join(tempDir, "fork.git"),
+        join(tempDir, "fork-clone"),
+      ];
+      const git = (args: string[], cwd?: string) =>
+        execFileSync("git", args, cwd ? { cwd } : undefined);
+      git(["clone", "--bare", repoDir, originDir]);
+      git(["clone", "--bare", repoDir, forkDir]);
+      git(["remote", "add", "origin", originDir], repoDir);
+      git(["clone", forkDir, forkCloneDir]);
+      git(["config", "user.email", "test@test.com"], forkCloneDir);
+      git(["config", "user.name", "Test"], forkCloneDir);
+      git(["checkout", "-b", "contributor/acme"], forkCloneDir);
+      writeFileSync(join(forkCloneDir, "file.txt"), "from-acme-fork\n");
+      git(["add", "file.txt"], forkCloneDir);
+      git(["-c", "commit.gpgsign=false", "commit", "-m", "cross repository branch"], forkCloneDir);
+      git(["push", "origin", "contributor/acme"], forkCloneDir);
+
+      const result = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        worktreeSlug: "acme-cross-repo",
+        source: {
+          kind: "checkout-change-request",
+          forge: "acme",
+          changeRequestNumber: 7,
+          headRef: "contributor/acme",
+          headRepositoryOwner: "contributor/repo",
+          baseRefName: "main",
+          checkoutRefs: [{ remoteUrl: forkDir, remoteRef: "refs/heads/contributor/acme" }],
+          pushRemoteUrl: forkDir,
+        },
+        runSetup: false,
+        paseoHome,
+      });
+      expect(readFileSync(join(result.worktreePath, "file.txt"), "utf8")).toBe("from-acme-fork\n");
+      expect(git(["branch", "--show-current"], result.worktreePath).toString().trim()).toBe(
+        "contributor/acme",
+      );
+
+      const err = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        worktreeSlug: "acme-private-remote",
+        source: {
+          kind: "checkout-change-request",
+          forge: "acme",
+          changeRequestNumber: 8,
+          headRef: "contributor/private",
+          baseRefName: "main",
+          checkoutRefs: [
+            {
+              remoteUrl:
+                "http://forge-user:forge-secret@127.0.0.1:1/example/repo.git?token=query-secret",
+              remoteRef: "refs/heads/contributor/private",
+            },
+          ],
+        },
+        runSetup: false,
+        paseoHome,
+      }).catch((r: unknown) => r);
+      expect((err as Error).message).toContain(
+        "Unable to fetch change request refs into refs/heads/contributor/private: <direct remote> refs/heads/contributor/private",
+      );
+      expect((err as Error).message).not.toMatch(/forge-secret|query-secret/);
+    });
+
     it("uses the selected local or origin ref when both exist", async () => {
       const remoteDir = join(tempDir, "remote.git");
       const remoteCloneDir = join(tempDir, "remote-clone");

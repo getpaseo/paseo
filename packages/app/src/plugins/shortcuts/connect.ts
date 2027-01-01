@@ -62,7 +62,10 @@ export function connectPluginShortcuts<Plugin extends PluginShortcutInstallation
     return {
       version: "",
       dispose: keybindings.registerBinding({
-        id: pluginRegistryId(plugin.id, binding.id),
+        // COMPAT(pluginCommandShortcut): added in v0.20.1, remove after 2027-06-10.
+        id: binding.legacyCommandId
+          ? `plugin:${plugin.id}:${binding.legacyCommandId}`
+          : pluginRegistryId(plugin.id, binding.id),
         actionId: pluginRegistryId(plugin.id, binding.action),
         combo: binding.combo,
         owner: plugin.serverId,

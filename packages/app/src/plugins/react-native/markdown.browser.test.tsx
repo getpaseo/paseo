@@ -563,7 +563,12 @@ function AmbientWorkspace({
       workspaceRoot={`/repo/${workspaceId}`}
       onOpenWorkspaceFile={openFile}
     >
-      <ForgeShorthandProvider forge="github" remoteUrl={`${REPO_WEB_URL}.git`} forgeWeb={null}>
+      <ForgeShorthandProvider
+        serverId={serverId}
+        forge="github"
+        remoteUrl={`${REPO_WEB_URL}.git`}
+        forgeWeb={null}
+      >
         {children}
       </ForgeShorthandProvider>
     </AssistantFileLinkResolverProvider>

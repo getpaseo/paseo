@@ -66,6 +66,22 @@ describe("connectPluginShortcuts", () => {
     expect(ran).toEqual(["laptop:open"]);
   });
 
+  it("applies saved overrides to a shortcut declared on a Command Center item", () => {
+    const { keybindings } = setup([
+      installation("laptop", {
+        keybindings: [
+          { id: "open", action: "open", combo: "Mod+Shift+I", legacyCommandId: "review" },
+        ],
+      }),
+    ]);
+    keybindings.setOverrides({ "plugin:inbox:review": "Alt+R" });
+    expect(keybindings.getBinding("plugin:inbox:review")).toMatchObject({
+      actionId: "inbox.open",
+      defaultCombo: "Mod+Shift+I",
+      combo: "Alt+R",
+    });
+  });
+
   it("applies a rebind saved before ids were dot-only", () => {
     const { keybindings } = setup([installation("laptop")]);
 

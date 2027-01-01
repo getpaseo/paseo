@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   createCachedCliPathResolver,
   createForgeCliRunner,
+  ForgeCommandError,
+  normalizeCliCommandError,
   probeHostViaCliAuthStatus,
 } from "./forge-cli-command.js";
 import { isPlatform } from "../test-utils/platform.js";
@@ -455,6 +457,53 @@ describe.runIf(isPlatform("win32"))("createForgeCliRunner (Windows)", () => {
         process.env.PASEO_FORGE_ARG_LITERAL = originalVar;
       }
     }
+  });
+});
+
+describe("ForgeCommandError", () => {
+  it("keeps diagnostics non-enumerable and sanitizes raw messages and ETIMEDOUT failures", () => {
+    const err = new ForgeCommandError(
+      { brand: "Acme", binary: "acme" },
+      {
+        args: ["merge", "--body", "sensitive body"],
+        cwd: "/sensitive/repo",
+        exitCode: 1,
+        stderr: "sensitive stderr",
+      },
+    );
+    expect(err).toMatchObject({
+      message: "Acme CLI command failed: acme",
+      args: ["merge", "--body", "sensitive body"],
+      cwd: "/sensitive/repo",
+      stderr: "sensitive stderr",
+    });
+    expect(Object.keys(err)).not.toEqual(expect.arrayContaining(["args", "cwd", "stderr"]));
+
+    const normalize = (error: Error, timeoutMs?: number) =>
+      normalizeCliCommandError({
+        error,
+        args: ["merge", "--body", "sensitive body"],
+        cwd: "/repo",
+        commandName: "acme",
+        ...(timeoutMs ? { timeoutMs } : {}),
+        isAlreadyClassified: () => false,
+        isCommandError: () => false,
+        isAuthFailureText: () => false,
+        createAuthError: (s) => new Error(s),
+        createMissingError: () => new Error("missing"),
+        createCommandError: (p) => new ForgeCommandError({ brand: "Acme", binary: "acme" }, p),
+      });
+
+    const generic = normalize(new Error("Command failed: acme merge --body sensitive body"));
+    expect((generic as ForgeCommandError).stderr).toBe("acme command failed without stderr");
+    const timedOut = normalize(
+      Object.assign(new Error("Command failed: acme merge --body sensitive body"), {
+        code: "ETIMEDOUT",
+      }),
+      10000,
+    );
+    expect(timedOut).toBeInstanceOf(ForgeCommandError);
+    expect(timedOut).toMatchObject({ stderr: "request timed out after 10000ms" });
   });
 });
 

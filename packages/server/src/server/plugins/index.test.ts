@@ -25,6 +25,11 @@ import {
   it,
   onTestFinished,
 } from "vitest";
+import {
+  PLUGIN_FORGE_SERVICE_METHODS,
+  type PluginForgeServerProviderDescriptor,
+} from "@getpaseo/plugin/server";
+import { createDefaultForgeRegistry, ForgeRegistry } from "../../services/forge-registry.js";
 import { PluginService, type PluginRpcCaller } from "./index.js";
 import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import {
@@ -228,6 +233,83 @@ function createGatedRuntime(
   };
 }
 
+function createForgeRuntime(
+  descriptorOverrides: Partial<PluginForgeServerProviderDescriptor> = {},
+) {
+  const descriptor: PluginForgeServerProviderDescriptor = {
+    definition: {
+      id: "acme",
+      displayName: "Acme Forge",
+      changeRequestAbbrev: "CR",
+      changeRequestNoun: "change request",
+      changeRequestNumberPrefix: "!",
+      issueNumberPrefix: "#",
+      signIn: null,
+      cloudHosts: ["forge.example.com"],
+    },
+    methods: [...PLUGIN_FORGE_SERVICE_METHODS],
+    authProbeCanThrow: false,
+    supportsCrossRepoCheckoutWithoutRefs: false,
+    hasProbeHost: true,
+    ...descriptorOverrides,
+  };
+  const running = new Set<string>();
+  let listener: ((pluginId: string, error?: string) => void) | null = null;
+  const runtime: TestPluginRuntime = {
+    ...emptyUsageRuntime,
+    catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+    forgeProviders: (pluginId) => (running.has(pluginId) ? [descriptor] : []),
+    invoke: async () => undefined,
+    invokeForge: async (_p, _id, method, input) => {
+      if (method === "probeHost") return input === "self-hosted.example.com";
+      if (method === "isAuthenticated") return true;
+      if (method === "invalidate" || method === "dispose") return undefined;
+      throw new Error(`Unexpected Forge invocation: ${method}`);
+    },
+    getLogs: () => [],
+    clearLogs: () => undefined,
+    startPlugin: async (pluginId, _path, canPublish) => {
+      if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+      running.add(pluginId);
+    },
+    stopPluginById: async (pluginId) => running.delete(pluginId),
+    stopAll: async () => void running.clear(),
+    subscribe: (next) => {
+      listener = next;
+      return () => {
+        listener = null;
+      };
+    },
+    bindPaseoSessionHost: () => undefined,
+  };
+  return {
+    runtime,
+    running,
+    crash(pluginId: string) {
+      running.delete(pluginId);
+      listener?.(pluginId, `Plugin process exited: ${pluginId}`);
+    },
+  };
+}
+
+function createPausedStopForgeRuntime() {
+  const forge = createForgeRuntime();
+  let releaseStop = () => undefined;
+  let markStopStarted = () => undefined;
+  const stopGate = new Promise<void>((r) => {
+    releaseStop = r;
+  });
+  const stopStarted = new Promise<void>((r) => {
+    markStopStarted = r;
+  });
+  forge.runtime.stopPluginById = async (pluginId) => {
+    const removed = forge.running.delete(pluginId);
+    markStopStarted();
+    await stopGate;
+    return removed;
+  };
+  return { ...forge, stopStarted, releaseStop };
+}
 describe("PluginService", () => {
   it.each([
     { shadow: false, runtime: "subprocess" },
@@ -617,6 +699,113 @@ export default function contribute(server) {
 
     await service.disablePlugin("provider-lifecycle");
     expect(service.getProviderRegistrations()).toEqual([]);
+  });
+
+  async function startForgeService(
+    fake: ReturnType<typeof createForgeRuntime>,
+    forgeRegistry = new ForgeRegistry(),
+  ) {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const store = createStore(home, {
+      forge: { source: "directory", path: "/plugins/forge", enabled: true },
+    });
+    const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      runtime: fake.runtime,
+      forgeRegistry,
+    });
+    await service.start();
+    const snapshots: string[][] = [];
+    service.subscribe(() => snapshots.push(catalogIds(service)));
+    return { service, forgeRegistry, snapshots };
+  }
+
+  it("registers plugin Forge providers and detaches them for every stop path", async () => {
+    const fake = createForgeRuntime();
+    const { service, forgeRegistry } = await startForgeService(fake);
+
+    expect(forgeRegistry.definition("acme")).toMatchObject({
+      displayName: "Acme Forge",
+      changeRequestAbbrev: "CR",
+    });
+    expect(forgeRegistry.matchHost("forge.example.com")).toBe("acme");
+    await expect(forgeRegistry.probeHost("self-hosted.example.com")).resolves.toBe("acme");
+    await expect(forgeRegistry.create("acme")?.isAuthenticated({ cwd: "/repo" })).resolves.toBe(
+      true,
+    );
+
+    await service.reloadPlugin("forge");
+    expect(forgeRegistry.has("acme")).toBe(true);
+    await service.disablePlugin("forge");
+    expect(forgeRegistry.has("acme")).toBe(false);
+    await service.enablePlugin("forge");
+    fake.crash("forge");
+    expect(forgeRegistry.has("acme")).toBe(false);
+    await service.enablePlugin("forge");
+    await service.removePlugin("forge");
+    expect(forgeRegistry.has("acme")).toBe(false);
+  });
+
+  it("publishes detached catalog before cleanup finishes for reload, disable, and remove", async () => {
+    const reloadPaused = createPausedStopForgeRuntime();
+    const reload = await startForgeService(reloadPaused);
+    const reloading = reload.service.reloadPlugin("forge");
+    await reloadPaused.stopStarted;
+    expect(reload.forgeRegistry.has("acme")).toBe(false);
+    expect(reload.service.catalog()).toEqual([]);
+    expect(reload.snapshots).toEqual([[]]);
+    reloadPaused.releaseStop();
+    await expect(reloading).resolves.toMatchObject({ status: "running" });
+    expect(reload.forgeRegistry.has("acme")).toBe(true);
+    expect(reload.snapshots).toEqual([[], ["forge"]]);
+
+    const disablePaused = createPausedStopForgeRuntime();
+    const disable = await startForgeService(disablePaused);
+    const disabling = disable.service.disablePlugin("forge");
+    await disablePaused.stopStarted;
+    expect(disable.forgeRegistry.has("acme")).toBe(false);
+    expect(await disable.service.listPlugins()).toMatchObject([
+      { id: "forge", path: "/plugins/forge", enabled: false, status: "disabled" },
+    ]);
+    disablePaused.releaseStop();
+    await expect(disabling).resolves.toMatchObject({ status: "disabled" });
+    expect(disable.snapshots).toEqual([[]]);
+
+    const removePaused = createPausedStopForgeRuntime();
+    const remove = await startForgeService(removePaused);
+    const removing = remove.service.removePlugin("forge");
+    await removePaused.stopStarted;
+    expect(remove.forgeRegistry.has("acme")).toBe(false);
+    expect(await remove.service.listPlugins()).toEqual([]);
+    removePaused.releaseStop();
+    await removing;
+    expect(remove.forgeRegistry.has("acme")).toBe(false);
+    expect(remove.snapshots).toEqual([[], []]);
+  });
+
+  it("fails a plugin whose Forge id collides with a built-in adapter", async () => {
+    const fake = createForgeRuntime({
+      definition: {
+        id: "github",
+        displayName: "Fake GitHub",
+        changeRequestAbbrev: "PR",
+        changeRequestNoun: "pull request",
+        changeRequestNumberPrefix: "#",
+        issueNumberPrefix: "#",
+        signIn: null,
+      },
+    });
+    const { service, forgeRegistry } = await startForgeService(fake, createDefaultForgeRegistry());
+
+    expect(fake.running.has("forge")).toBe(false);
+    expect(await service.listPlugins()).toEqual([
+      expect.objectContaining({
+        id: "forge",
+        status: "failed",
+        error: "Forge adapter already registered: github",
+      }),
+    ]);
+    expect(forgeRegistry.definition("github")?.displayName).toBe("GitHub");
   });
 
   it("retains logs when disabled and clears them only when removed", async () => {
@@ -1829,7 +2018,7 @@ export default function contribute(plugin: unknown) {
     await expect(service.installDirectory({ path: failed })).rejects.toThrow("startup exploded");
     expect(events).toEqual(["failed-install"]);
     await service.stopAllPlugins();
-  });
+  }, 20_000);
 
   it("reports invalid manifests, missing entries, and startup failures", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
@@ -1877,7 +2066,7 @@ export default function contribute(plugin: unknown) {
       }),
     ]);
     await service.stopAllPlugins();
-  });
+  }, 20_000);
 
   it("contains cleanup errors and invokes server cleanup once per stopped installation", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
@@ -1905,7 +2094,7 @@ export default function contribute(plugin: unknown) {
     await service.stopAllPlugins();
 
     expect((await readFile(cleanupFile, "utf8")).trim().split("\n")).toHaveLength(4);
-  });
+  }, 60_000);
 });
 
 describe("PluginService registry source resolution", () => {

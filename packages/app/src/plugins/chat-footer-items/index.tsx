@@ -81,7 +81,7 @@ function ChatFooterItemHost({
 }) {
   const { environment, props: hostProps } = usePluginItemHost(plugin, theme);
   const openScreen = usePluginOpenScreen(plugin);
-  const navigation = usePluginHostNavigation(plugin.serverId);
+  const navigation = usePluginHostNavigation(plugin.serverId, { pluginId: plugin.id });
   const props = useMemo<PluginChatFooterItemProps>(
     () => ({ ...hostProps, agentId, workspaceId, openScreen, navigation }),
     [agentId, hostProps, navigation, openScreen, workspaceId],

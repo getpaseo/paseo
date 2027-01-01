@@ -7,6 +7,7 @@ import { z } from "zod";
 import { defineRpc, settingsRpc } from "@getpaseo/plugin";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 
 test("server reads saved settings after daemon restart before any client connects", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "settings-restart-"));
@@ -186,5 +187,59 @@ export default function(server) {
     await second.close();
     await daemon.close();
     await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("server settings document is shared by startup, RPC, lifecycle, and client reads", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "server-settings-plugin-"));
+  const wsDir = await mkdtemp(path.join(tmpdir(), "server-settings-workspace-"));
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.8.0" });
+  const rpc = settingsRpc("state");
+  const read = async () =>
+    rpc.read.output.parse(await client.invokePluginRpc("server-settings", rpc.read.name, {}));
+  try {
+    await writeFile(
+      path.join(dir, "paseo-plugin.json"),
+      JSON.stringify({
+        id: "server-settings",
+        requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+      }),
+    );
+    await writeFile(
+      path.join(dir, "index.server.ts"),
+      `import { defineRpc, defineSettings } from "@getpaseo/plugin";
+import { z } from "zod";
+const state = defineSettings({ id: "state", scope: "host", version: 1, schema: z.object({ count: z.number().int().default(0) }) });
+const bump = defineRpc({ name: "bump", input: z.object({}), output: z.object({ count: z.number() }) });
+const create = defineRpc({ name: "create", input: z.object({ path: z.string() }), output: z.object({ agentId: z.string() }) });
+export default function contribute(server) {
+  const doc = server.registerSettings(state);
+  const inc = () => doc.update((c) => ({ status: "commit", values: { count: c.count + 1 }, result: null }));
+  void inc();
+  server.handle(bump, async () => { const r = await inc(); if (r.status === "invalid") throw new Error(r.code); return { count: r.values.count }; });
+  server.handle(create, async ({ path }) => {
+    const ws = await server.paseo.workspaces.create({ source: { kind: "directory", path } });
+    return { agentId: (await ws.agents.create({ config: { provider: "pi/test" }, prompt: "settings lifecycle" })).id };
+  });
+  return server.on("agent.created", inc);
+}`,
+    );
+    await client.connect();
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(dir);
+    await expect.poll(read).toMatchObject({ status: "ready", values: { count: 1 } });
+    await expect(client.invokePluginRpc("server-settings", "bump", {})).resolves.toEqual({
+      count: 2,
+    });
+    await client.invokePluginRpc("server-settings", "create", { path: wsDir });
+    await expect.poll(read).toMatchObject({ status: "ready", values: { count: 3 } });
+  } finally {
+    await client.close().catch(() => undefined);
+    await daemon.close();
+    await rm(dir, { recursive: true, force: true });
+    await rm(wsDir, { recursive: true, force: true });
   }
 }, 60_000);

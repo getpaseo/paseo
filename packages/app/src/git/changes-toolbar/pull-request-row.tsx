@@ -11,7 +11,8 @@ import { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/
 import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ToolbarLabelTrigger } from "@/components/ui/toolbar-label-trigger";
 import { CheckPresentationIcon } from "@/git/check-presentation.view";
-import { getForgePresentation } from "@/git/forge";
+import { useClientForgeHost } from "@/git/client-forge-registry";
+import { getForgePresentation, type ForgePresentation } from "@/git/forge";
 import { openForgeUrl } from "@/git/open-forge-url";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
@@ -48,30 +49,42 @@ export function PullRequestRow({
 }) {
   const { status, resolvedForge, payloadError } = useCheckoutPrStatusQuery({ serverId, cwd });
   const saved = useWorkspaceFields(serverId, workspaceId, selectSavedPullRequest);
+  const clientForgeHost = useClientForgeHost(serverId);
   const pullRequest = readBranchPullRequest({
+    clientForgeHost,
     live: resolvedForge ? { status, forge: resolvedForge, error: payloadError } : null,
     saved,
   });
   if (!pullRequest) {
     return null;
   }
-  return <PullRequestTargets pullRequest={pullRequest} compact={compact} onOpen={onOpen} />;
+  return (
+    <PullRequestTargets
+      presentation={getForgePresentation(pullRequest.forge, clientForgeHost)}
+      pullRequest={pullRequest}
+      compact={compact}
+      onOpen={onOpen}
+    />
+  );
 }
 
 /** The two places a pull request opens: its tab in Paseo, and its page on the web. */
 function PullRequestTargets({
   pullRequest,
+  presentation,
   compact,
   onOpen,
 }: {
   pullRequest: BranchPullRequest;
+  presentation: ForgePresentation;
   compact: boolean;
   onOpen: () => void;
 }) {
-  const { url, forge } = pullRequest;
+  const { url } = pullRequest;
+  const { brandLabel } = presentation;
   const externalLink = useMemo(
-    () => <ExternalPullRequestLink url={url} forge={forge} compact={compact} />,
-    [url, forge, compact],
+    () => <ExternalPullRequestLink url={url} brandLabel={brandLabel} compact={compact} />,
+    [url, brandLabel, compact],
   );
   return (
     <ChangesToolbarRow
@@ -81,21 +94,22 @@ function PullRequestTargets({
       yields="leading"
       controls={externalLink}
     >
-      <PullRequestLink pullRequest={pullRequest} onOpen={onOpen} />
+      <PullRequestLink presentation={presentation} pullRequest={pullRequest} onOpen={onOpen} />
     </ChangesToolbarRow>
   );
 }
 
 function PullRequestLink({
   pullRequest,
+  presentation,
   onOpen,
 }: {
   pullRequest: BranchPullRequest;
+  presentation: ForgePresentation;
   onOpen: () => void;
 }) {
   const { t } = useTranslation();
   const { state, status } = pullRequest;
-  const presentation = getForgePresentation(pullRequest.forge);
   const name = t("workspace.git.pr.accessibility.pullRequest", {
     number: pullRequest.number,
     context: presentation.changeRequestContext,
@@ -135,9 +149,13 @@ function PullRequestLink({
 
 function ExternalPullRequestLink({
   url,
-  forge,
+  brandLabel,
   compact,
-}: Pick<BranchPullRequest, "url" | "forge"> & { compact: boolean }) {
+}: {
+  url: string;
+  brandLabel: string;
+  compact: boolean;
+}) {
   const { t } = useTranslation();
   const handlePress = useCallback(() => {
     void openForgeUrl(url);
@@ -146,7 +164,7 @@ function ExternalPullRequestLink({
     <ToolbarButton
       compact={compact}
       label={t("workspace.git.pr.actions.openOn", {
-        brand: getForgePresentation(forge).brandLabel,
+        brand: brandLabel,
       })}
       onPress={handlePress}
       testID="changes-open-pull-request-external"

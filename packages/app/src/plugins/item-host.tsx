@@ -5,7 +5,7 @@ import { useToast } from "@/contexts/toast-api-context";
 import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "./client-state/source";
-import { resolvePluginPlatform } from "./platform";
+import { usePluginLayout } from "./layout";
 import type { PluginEnvironment } from "./popover";
 import { SurfaceErrorBoundary } from "./surface-error-boundary";
 import { toPluginTheme } from "./theme";
@@ -34,7 +34,7 @@ export function usePluginHostProps(
   theme: PluginHostProps["theme"] | null,
   enabled = true,
 ): PluginHostProps | null {
-  const compact = useIsCompactFormFactor();
+  const layout = usePluginLayout(useIsCompactFormFactor());
   const hosts = useHosts(enabled);
   const label = enabled
     ? (hosts.find((host) => host.serverId === serverId)?.label ?? serverId)
@@ -44,9 +44,9 @@ export function usePluginHostProps(
     return {
       theme,
       host: { id: serverId, label },
-      layout: { compact, platform: resolvePluginPlatform() },
+      layout,
     };
-  }, [compact, enabled, label, serverId, theme]);
+  }, [layout, enabled, label, serverId, theme]);
 }
 
 /** What a plugin's items on a host surface (composer, New workspace) share: environment and props. */

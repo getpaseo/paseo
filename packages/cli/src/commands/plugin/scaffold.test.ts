@@ -370,6 +370,127 @@ export default function contribute(client: PluginClientContext) {
     await expect(check).rejects.toThrow("has no call signatures");
   }, 20_000);
 
+  it("typechecks Forge client and server providers", async () => {
+    const parent = await mkdtemp(path.join(process.cwd(), ".plugin-scaffold-"));
+    directories.push(parent);
+    const directory = path.join(parent, "forge-plugin");
+    await scaffoldPluginDirectory(directory);
+    await Promise.all([
+      writeFile(
+        path.join(directory, "forge-definition.shared.ts"),
+        `import type {
+  PluginForgeClientProviderContribution,
+  PluginForgeClientView,
+  PluginForgeDefinition,
+  PluginForgeFactsRegistration,
+  PluginForgeSignInCommand,
+} from "@getpaseo/plugin";
+import type { PluginForgeServerService } from "@getpaseo/plugin/server";
+// @ts-expect-error Client Forge presentation types are exported from the root module.
+import type { PluginForgeClientView as InvalidClientView } from "@getpaseo/plugin/server";
+// @ts-expect-error Server Forge service types are exported from the server module.
+import type { PluginForgeServerService as InvalidServerService } from "@getpaseo/plugin";
+
+export type ForgeModuleBoundarySmoke = [
+  PluginForgeClientProviderContribution,
+  PluginForgeClientView,
+  PluginForgeFactsRegistration,
+  PluginForgeSignInCommand,
+  PluginForgeDefinition,
+  PluginForgeServerService,
+];
+
+export const forgeDefinition = {
+  id: "example",
+  displayName: "Example Forge",
+  changeRequestAbbrev: "MR",
+  changeRequestNoun: "merge request",
+  changeRequestNumberPrefix: "!",
+  issueNumberPrefix: "#",
+  signIn: null,
+  cloudHosts: ["forge.example.com"],
+} satisfies PluginForgeDefinition;
+`,
+      ),
+      writeFile(
+        path.join(directory, "index.client.tsx"),
+        `import {
+  defineForgeClientProvider,
+  defineForgeFacts,
+  GITLAB_LINE_ANCHOR,
+  type PluginForgeMergeCapability,
+} from "@getpaseo/plugin";
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { z } from "zod";
+import { forgeDefinition } from "./forge-definition.shared";
+
+const mergeCapability: PluginForgeMergeCapability = {
+  directMergeReady: true,
+  canEnableAutoMerge: false,
+  autoMergeEnabled: false,
+  canDisableAutoMerge: false,
+  mergeBlockedByQueue: false,
+  allowedMethods: ["merge"],
+  preferredMethod: "merge",
+};
+
+const forgeClientProvider = defineForgeClientProvider({
+  definition: forgeDefinition,
+  facts: defineForgeFacts({
+    family: "example",
+    schema: z.object({ forge: z.literal("example"), ready: z.boolean() }),
+    deriveMergeCapability: ({ ready }) => ({ ...mergeCapability, directMergeReady: ready }),
+  }),
+  urlGrammar: { treeInfix: "/tree/", blobInfix: "/blob/", lineAnchor: GITLAB_LINE_ANCHOR },
+  view: {
+    icon: { kind: "svg-path", viewBox: [0, 0, 24, 24] as const, path: "M4 4h16v16H4z" },
+    brandColor: { light: "#123456", dark: "#abcdef" },
+  },
+});
+
+export default function contribute(client: PluginClientContext) {
+  client.addForgeClientProvider(forgeClientProvider);
+  return () => {};
+}
+`,
+      ),
+      writeFile(
+        path.join(directory, "index.server.ts"),
+        `import {
+  createUnavailableSearchResult,
+  defineForgeServerProvider,
+  type PluginForgeServerService,
+  type PluginServerContext,
+  type PullRequestCheck,
+} from "@getpaseo/plugin/server";
+import { forgeDefinition } from "./forge-definition.shared";
+
+export const manualCheck: PullRequestCheck = {
+  name: "Deploy approval",
+  status: "skipped",
+  url: null,
+  traits: ["manual", "future-forge-trait"],
+};
+export const unavailable = createUnavailableSearchResult("unauthenticated");
+declare const service: PluginForgeServerService;
+
+export default function contribute(server: PluginServerContext) {
+  server.addForgeServerProvider(
+    defineForgeServerProvider({
+      definition: forgeDefinition,
+      service,
+      probeHost: (host) => host === "forge.example.com",
+    }),
+  );
+  return () => {};
+}
+`,
+      ),
+    ]);
+
+    await expect(typecheckPlugin(directory)).resolves.toBeUndefined();
+  }, 20_000);
+
   it("refuses to write into a non-empty directory", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-scaffold-"));
     directories.push(directory);

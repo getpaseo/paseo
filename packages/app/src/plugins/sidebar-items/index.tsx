@@ -274,7 +274,10 @@ function SidebarItemContent({
     showPopover(null);
     onBeforeNavigate?.();
   }, [onBeforeNavigate, showPopover]);
-  const navigation = usePluginHostNavigation(plugin.serverId, { onNavigate: dismiss });
+  const navigation = usePluginHostNavigation(plugin.serverId, {
+    pluginId: plugin.id,
+    onNavigate: dismiss,
+  });
 
   const hostProps = useMemo<PluginSurfaceProps>(
     () => ({

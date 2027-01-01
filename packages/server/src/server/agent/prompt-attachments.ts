@@ -1,3 +1,7 @@
+import {
+  getForgeDefinitionOrNeutral,
+  type ForgeDefinition,
+} from "@getpaseo/protocol/forge-manifest";
 import type {
   AgentAttachment,
   FirstAgentContext,
@@ -141,12 +145,15 @@ export async function resolveAgentPrompt(input: {
   };
 }
 
+export type ForgeDefinitionLookup = (forge: string) => ForgeDefinition;
+
 export type WorkspaceNamingContext = FirstAgentContext & { imageCount?: number };
 
 export function buildAgentBranchNameSeed(
   firstAgentContext:
     | { prompt?: string; imageCount?: number; attachments?: readonly AgentAttachment[] }
     | undefined,
+  resolveForgeDefinition: ForgeDefinitionLookup = getForgeDefinitionOrNeutral,
 ): string | undefined {
   if (!firstAgentContext) {
     return undefined;
@@ -164,7 +171,7 @@ export function buildAgentBranchNameSeed(
     );
   }
   for (const attachment of firstAgentContext.attachments ?? []) {
-    const rendered = renderPromptAttachmentAsText(attachment).trim();
+    const rendered = renderPromptAttachmentAsText(attachment, resolveForgeDefinition).trim();
     if (rendered) {
       renderedAttachments.push(rendered);
     }
@@ -173,4 +180,20 @@ export function buildAgentBranchNameSeed(
     parts.push(["<attachments>", renderedAttachments.join("\n\n"), "</attachments>"].join("\n"));
   }
   return parts.length > 0 ? parts.join("\n\n") : undefined;
+}
+
+export function renderForgePromptAttachments(
+  prompt: AgentPromptInput,
+  resolveForgeDefinition: ForgeDefinitionLookup,
+): AgentPromptInput {
+  if (typeof prompt === "string") return prompt;
+  return prompt.map(
+    (block): AgentPromptContentBlock =>
+      block.type === "forge_change_request" ||
+      block.type === "github_pr" ||
+      block.type === "forge_issue" ||
+      block.type === "github_issue"
+        ? { type: "text", text: renderPromptAttachmentAsText(block, resolveForgeDefinition) }
+        : block,
+  );
 }

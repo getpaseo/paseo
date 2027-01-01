@@ -17,6 +17,8 @@ const entries = {
   "./internal/lifecycle": "server",
   "./internal/process-backend": "server",
   "./internal/windows-command": "server",
+  "./internal/forge": "shared",
+  "./server/forge-toolkit": "server",
   "./client": "client",
   "./client/host": "client",
   "./client/ui": "client",
@@ -115,8 +117,19 @@ describe("plugin SDK import boundaries", () => {
   it("publishes server capabilities without their Windows implementation helpers", () => {
     expect(Object.keys(server).sort()).toEqual([
       "AuthenticationError",
+      "ForgeAuthenticationError",
+      "ForgeCliMissingError",
+      "ForgeCommandError",
+      "PLUGIN_FORGE_SERVICE_METHODS",
+      "compareTimelineItems",
+      "computeChecksStatus",
+      "createUnavailableSearchResult",
       "defineAgentTool",
+      "defineForgeServerProvider",
       "execCommand",
+      "formatCheckDuration",
+      "normalizeForgeSearchKinds",
+      "parseOptionalTime",
       "spawnProcess",
       "terminateProcess",
     ]);

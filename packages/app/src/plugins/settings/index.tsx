@@ -112,7 +112,7 @@ function SettingsContent({
     [retry, t],
   );
   const hostProps = usePluginHostProps(serverId, theme);
-  const navigation = usePluginHostNavigation(serverId);
+  const navigation = usePluginHostNavigation(serverId, { pluginId });
   // COMPAT(pluginSettings): added in v0.8, remove after 2027-03-05.
   if (!plugin || !screen) {
     if (!connected)

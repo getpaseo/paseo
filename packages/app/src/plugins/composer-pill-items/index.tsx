@@ -195,7 +195,10 @@ function ComposerPillItemContent({
   );
 
   const close = useCallback(() => showPopover(null), [showPopover]);
-  const navigation = usePluginHostNavigation(plugin.serverId, { onNavigate: close });
+  const navigation = usePluginHostNavigation(plugin.serverId, {
+    pluginId: plugin.id,
+    onNavigate: close,
+  });
   const isAnchoredTo = useCallback(
     (node: View | null) => triggerRef.current === node,
     [triggerRef],

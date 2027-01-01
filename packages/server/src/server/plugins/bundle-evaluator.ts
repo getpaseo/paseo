@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import * as pluginSharedRuntime from "@getpaseo/plugin";
 import * as pluginProviderRuntime from "@getpaseo/plugin/server/provider";
 import * as pluginAcpRuntime from "@getpaseo/plugin/server/acp";
+import * as pluginForgeToolkitRuntime from "@getpaseo/plugin/server/forge-toolkit";
 import * as pluginUsageRuntime from "@getpaseo/plugin/server/usage";
 import * as pluginServerRuntime from "@getpaseo/plugin/server";
 import type { PluginServerContribution } from "@getpaseo/plugin/server";
@@ -21,6 +22,7 @@ function runtimeRequire(name: string): unknown {
   if (name === "@getpaseo/plugin/server/acp") return pluginAcpRuntime;
   if (name === "@getpaseo/plugin/server/authentication") return pluginAuthenticationRuntime;
   if (name === "@getpaseo/plugin/server/usage") return pluginUsageRuntime;
+  if (name === "@getpaseo/plugin/server/forge-toolkit") return pluginForgeToolkitRuntime;
   if (name === "zod") return zod;
   if (name === "@getpaseo/plugin/client/host")
     throw new Error(`${name} is private to the app host`);

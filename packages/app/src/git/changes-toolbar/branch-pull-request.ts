@@ -1,4 +1,5 @@
 import { normalizeForge, type Forge } from "@/git/forge";
+import type { ClientForgeHostSnapshot } from "@/git/client-forge-registry";
 import { deriveMergeCapability } from "@/git/merge-capability";
 import { readPullRequestNumber } from "@/git/pr-hint";
 import type { CheckoutPrStatusPayload } from "@/git/pr-status";
@@ -22,20 +23,26 @@ type SavedPullRequest = Pick<WorkspaceDescriptor, "githubRuntime" | "forge">;
  * the one saved with the workspace stands in, so its row is there from the first frame.
  */
 export function readBranchPullRequest(input: {
+  clientForgeHost?: ClientForgeHostSnapshot;
   live: LivePullRequest | null;
   saved: SavedPullRequest | null;
 }): BranchPullRequest | null {
   const { live, saved } = input;
   if (live && (live.status || !live.error)) {
-    return live.status && describeLive(live.status, normalizeForge(live.forge));
+    return (
+      live.status && describeLive(live.status, normalizeForge(live.forge), input.clientForgeHost)
+    );
   }
   const savedPullRequest = saved?.githubRuntime?.pullRequest;
-  return savedPullRequest ? describeSaved(savedPullRequest, normalizeForge(saved.forge)) : null;
+  return savedPullRequest
+    ? describeSaved(savedPullRequest, normalizeForge(saved.forge), input.clientForgeHost)
+    : null;
 }
 
 function describeLive(
   pullRequest: NonNullable<LivePullRequest["status"]>,
   forge: Forge,
+  clientForgeHost?: ClientForgeHostSnapshot,
 ): BranchPullRequest | null {
   const number = readPullRequestNumber(pullRequest);
   if (number === null) {
@@ -48,7 +55,11 @@ function describeLive(
     state: readPullRequestState(pullRequest),
     status: readPullRequestStatus({
       ...pullRequest,
-      mergeCapability: deriveMergeCapability(pullRequest.forgeSpecific, pullRequest.github),
+      mergeCapability: deriveMergeCapability(
+        pullRequest.forgeSpecific,
+        pullRequest.github,
+        clientForgeHost,
+      ),
     }),
   };
 }
@@ -56,6 +67,7 @@ function describeLive(
 function describeSaved(
   pullRequest: NonNullable<NonNullable<SavedPullRequest["githubRuntime"]>["pullRequest"]>,
   forge: Forge,
+  clientForgeHost?: ClientForgeHostSnapshot,
 ): BranchPullRequest | null {
   const number = readPullRequestNumber(pullRequest);
   if (number === null) {
@@ -76,6 +88,7 @@ function describeSaved(
       mergeCapability: deriveMergeCapability(
         undefined,
         typeof github === "object" ? github : undefined,
+        clientForgeHost,
       ),
     }),
   };

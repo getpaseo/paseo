@@ -114,7 +114,7 @@ function renderLinkHover(options?: {
           workspaceRoot={options?.workspaceRoot ?? "/repo"}
           client={client}
         >
-          <ForgeShorthandProvider forge={null} remoteUrl={null} forgeWeb={null}>
+          <ForgeShorthandProvider serverId="srv-1" forge={null} remoteUrl={null} forgeWeb={null}>
             <LinkHover
               markdown={markdown}
               describeHover={options?.describeHover ?? defaultDescribe}
@@ -301,7 +301,7 @@ describe("GPUI Markdown LinkHover", () => {
       <QueryClientProvider client={queryClient}>
         <I18nextProvider i18n={i18n}>
           <AssistantFileLinkResolverProvider serverId="srv-1" workspaceRoot="/repo" client={null}>
-            <ForgeShorthandProvider forge={null} remoteUrl={null} forgeWeb={null}>
+            <ForgeShorthandProvider serverId="srv-1" forge={null} remoteUrl={null} forgeWeb={null}>
               <LinkHover markdown="before ```code``` after" describeHover={describeWeb}>
                 <SegmentA />
                 <SegmentB />
