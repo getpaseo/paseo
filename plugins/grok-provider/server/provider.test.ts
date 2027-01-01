@@ -1266,23 +1266,28 @@ describe("Grok Build subagents", () => {
         "</subagent_result>",
       ],
       output: "Done.",
-      shown: "Done.",
+      published: ["Done."],
     },
     // Only wrappers streamed, so the reply is the finished output.
-    { chunks: ["<subagent_", "meta>id=1</subagent_meta>"], output: "SUB_OK", shown: "SUB_OK" },
+    {
+      chunks: ["<subagent_", "meta>id=1</subagent_meta>"],
+      output: "SUB_OK",
+      published: ["SUB_OK"],
+    },
     // A wrapper the turn cut short is dropped.
-    { chunks: ["Done.\n<subagent_result>\nsubagent_id: 1"], output: "Done.", shown: "Done." },
+    { chunks: ["Done.\n<subagent_result>\nsubagent_id: 1"], output: "Done.", published: ["Done."] },
     // Text that only looked like a tag arrives once the turn ends.
-    { chunks: ["a <sub"], output: "a <sub", shown: "a <sub" },
-  ])("never shows Grok's wrapper in $chunks", async ({ chunks, output, shown }) => {
+    { chunks: ["a <sub"], output: "a <sub", published: ["a", "a <sub"] },
+  ])("never shows Grok's wrapper in $chunks", async ({ chunks, output, published }) => {
     const session = await run({
       notifications: [spawned(), ...chunks.map((chunk) => reply(chunk)), finished({ output })],
     });
 
-    const texts = replies(session.events);
-    expect(texts.filter((value) => value.includes("subagent"))).toEqual([]);
-    expect(texts.at(-1)).toBe(shown);
-    expect(rows(session.events, child)).toMatchObject([{ type: "assistant_message", text: shown }]);
+    // Every publish, not only the last: a tag shown and then taken back is still shown.
+    expect(replies(session.events)).toEqual(published);
+    expect(rows(session.events, child)).toMatchObject([
+      { type: "assistant_message", text: published.at(-1) },
+    ]);
   });
 
   it.each([
@@ -1343,9 +1348,10 @@ describe("Grok Build subagents", () => {
         ...spawnRow(parent, "call-1"),
         ...spawnRow(parent, "call-2"),
         spawned("first"),
-        spawned("second"),
+        // A nested spawn announced while the root still has one waiting for its subagent.
         ...spawnRow("first", "call-nested"),
         spawned("nested", "first"),
+        spawned("second"),
         // A session Grok never introduced stays out of the timeline.
         reply("stray", "unknown"),
       ],
@@ -1353,8 +1359,8 @@ describe("Grok Build subagents", () => {
 
     expect(opened(session.events)).toMatchObject([
       { sessionId: "first", parentSessionId: "session", toolCallId: "call-1" },
-      { sessionId: "second", parentSessionId: "session", toolCallId: "call-2" },
       { sessionId: "nested", parentSessionId: "first", toolCallId: "call-nested" },
+      { sessionId: "second", parentSessionId: "session", toolCallId: "call-2" },
     ]);
     expect(rows(session.events, "session").map((item) => item.type)).toEqual([
       "user_message",

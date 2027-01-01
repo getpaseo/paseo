@@ -69,9 +69,6 @@ const chunkSchema = z.object({ content: z.object({ type: z.literal("text"), text
 
 const toolCallIdSchema = z.object({ toolCallId: z.string(), content: z.unknown().optional() });
 
-const spawnInputSchema = z.object({ description: optionalText });
-const spawnOutputSchema = z.object({ subagent_id: optionalText });
-
 interface Message {
   kind: ChunkKind;
   id: string;
@@ -211,6 +208,8 @@ class Subagent {
 }
 
 interface SpawnCall {
+  /** The native ID of the session that made the call. */
+  owner: string;
   description?: string;
   subagentId?: string;
   claimed: boolean;
@@ -224,14 +223,9 @@ class GrokSubagentObserver implements AcpSessionObserver {
 
   constructor(private readonly context: AcpSessionObserverContext) {}
 
+  /** The parent session's calls; a subagent's arrive with its transcript. */
   onToolCall(call: AcpToolCallSnapshot): void {
-    if (call.name !== "spawn_subagent") return;
-    const known = this.spawnCalls.get(call.id);
-    this.spawnCalls.set(call.id, {
-      description: spawnInputSchema.safeParse(call.input).data?.description ?? known?.description,
-      subagentId: spawnOutputSchema.safeParse(call.output).data?.subagent_id ?? known?.subagentId,
-      claimed: known?.claimed ?? false,
-    });
+    this.recordSpawn(this.context.nativeSessionId, call);
   }
 
   onNotification({ method, params }: { method: string; params: JsonValue }): void {
@@ -282,7 +276,7 @@ class GrokSubagentObserver implements AcpSessionObserver {
       type: "session.opened",
       sessionId: childId,
       parentSessionId,
-      toolCallId: this.claimSpawnCall(data.subagent_id, description),
+      toolCallId: this.claimSpawnCall(parentId, data.subagent_id, description),
       capabilities: ["session.subsession"],
       restoration: "parent",
       // `title` is the kind of subagent and `description` its task, which names its row.
@@ -295,9 +289,24 @@ class GrokSubagentObserver implements AcpSessionObserver {
     subagent.start();
   }
 
+  private recordSpawn(owner: string, call: AcpToolCallSnapshot): void {
+    if (call.detail?.type !== "sub_agent") return;
+    const known = this.spawnCalls.get(call.id);
+    this.spawnCalls.set(call.id, {
+      owner,
+      description: call.detail.description ?? known?.description,
+      subagentId: call.detail.childSessionId ?? known?.subagentId,
+      claimed: known?.claimed ?? false,
+    });
+  }
+
   // Grok names the spawning call only by the description both carry, until the call's result.
-  private claimSpawnCall(subagentId: string, description?: string): string | undefined {
-    const calls = [...this.spawnCalls];
+  private claimSpawnCall(
+    owner: string,
+    subagentId: string,
+    description?: string,
+  ): string | undefined {
+    const calls = [...this.spawnCalls].filter(([, call]) => call.owner === owner);
     const match =
       calls.find(([, call]) => call.subagentId === subagentId) ??
       calls.find(
@@ -326,7 +335,7 @@ class GrokSubagentObserver implements AcpSessionObserver {
     } else if (kind === "tool_call" || kind === "tool_call_update") {
       const call = subagent.toolCall(update as JsonValue);
       // A subagent's own spawns are only visible here.
-      if (call) this.onToolCall(call);
+      if (call) this.recordSpawn(subagent.sessionId, call);
     } else if (kind === "turn_completed") {
       // `subagent_finished` carries the outcome; this only ends the streamed reply.
       subagent.endMessage();
