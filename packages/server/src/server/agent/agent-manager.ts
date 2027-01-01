@@ -273,11 +273,12 @@ function toSerializableAgentConfig(config: AgentSessionConfig): SerializableAgen
 }
 
 /** The session lists the modes it accepts. A mode it does not list can never succeed. */
-function assertModeListed(
-  agent: Pick<ManagedAgent, "provider" | "availableModes" | "availableModesLoaded">,
-  modeId: string,
-  cause?: unknown,
-): void {
+function assertModeListed(params: {
+  agent: Pick<ManagedAgent, "provider" | "availableModes" | "availableModesLoaded">;
+  modeId: string;
+  cause?: unknown;
+}): void {
+  const { agent, modeId, cause } = params;
   if (!agent.availableModesLoaded) return;
   if (agent.availableModes.length === 0) {
     const message =
@@ -5077,7 +5078,7 @@ export class AgentManager {
         throw error;
       }
       // The provider refused the mode. If the session has loaded its modes and does not list it, no retry can succeed.
-      assertModeListed(agent, modeId, error);
+      assertModeListed({ agent, modeId, cause: error });
       throw error;
     }
     await this.drainSessionEvents(agent.id);
