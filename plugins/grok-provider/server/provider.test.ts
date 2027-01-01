@@ -1189,6 +1189,45 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
     });
   });
 
+  it("isolates context limits when two sessions share a model ID with different metadata", async () => {
+    const sharedSmall = {
+      modelId: "grok-5-beta",
+      name: "Grok 5 Beta",
+      _meta: { totalContextTokens: 256000 },
+    };
+    const session = await connect({
+      sessions: {
+        "shared-a": {
+          configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
+          models: { currentModelId: "grok-5-beta", availableModels: [sharedSmall] },
+          promptResult: { stopReason: "end_turn", _meta: { totalTokens: 10000 } },
+        },
+        "shared-b": {
+          configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
+          models: { currentModelId: "grok-5-beta", availableModels: [grok5] },
+          promptResult: { stopReason: "end_turn", _meta: { totalTokens: 30000 } },
+        },
+      },
+    });
+
+    await session.open({ sessionId: "session-a", persistence: persistence("shared-a") });
+    await session.open({ sessionId: "session-b", persistence: persistence("shared-b") });
+
+    await session.prompt("session-b");
+    const usageB = await session.until("session.usage", (event) => event.sessionId === "session-b");
+    expect(usageB.usage).toMatchObject({
+      contextWindowUsedTokens: 30000,
+      contextWindowMaxTokens: 576000,
+    });
+
+    await session.prompt("session-a");
+    const usageA = await session.until("session.usage", (event) => event.sessionId === "session-a");
+    expect(usageA.usage).toMatchObject({
+      contextWindowUsedTokens: 10000,
+      contextWindowMaxTokens: 256000,
+    });
+  });
+
   it.each(["_x.ai/session_notification", "_x.ai/session/update"])(
     "reads %s turn_completed usage and ignores all-zero response_completed",
     async (method) => {
@@ -1232,18 +1271,10 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
                 },
               },
             ],
+            // Omit `_meta.usage` so cumulative counts can only come from `turn_completed`.
             promptResult: {
               stopReason: "end_turn",
-              _meta: {
-                modelId: "grok-4.7",
-                totalTokens: 25324,
-                usage: {
-                  inputTokens: 74666,
-                  outputTokens: 657,
-                  cachedReadTokens: 2560,
-                  totalTokens: 75323,
-                },
-              },
+              _meta: { modelId: "grok-4.7", totalTokens: 25324 },
             },
           },
         },
@@ -1251,9 +1282,14 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
 
       await session.open({ persistence: persistence("saved-u") });
       await session.prompt();
-      const latest = session.events.findLast((event) => event.type === "session.usage");
+      const usages = session.events.filter((event) => event.type === "session.usage");
 
-      expect(latest?.usage).toEqual({
+      expect(usages[0]?.usage).toEqual({
+        inputTokens: 74666,
+        outputTokens: 657,
+        cachedInputTokens: 2560,
+      });
+      expect(usages.at(-1)?.usage).toEqual({
         inputTokens: 74666,
         outputTokens: 657,
         cachedInputTokens: 2560,
@@ -1262,6 +1298,42 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
       });
     },
   );
+
+  it("keeps resultMeta.totalTokens separate from cumulative resultMeta.usage.totalTokens", async () => {
+    const session = await connect({
+      sessions: {
+        "saved-result-only": {
+          configOptions: modelOption("grok-4.7", "Grok 4.7"),
+          models: { currentModelId: "grok-4.7", availableModels: [grok47] },
+          promptResult: {
+            stopReason: "end_turn",
+            _meta: {
+              modelId: "grok-4.7",
+              totalTokens: 25324,
+              usage: {
+                inputTokens: 74666,
+                outputTokens: 657,
+                cachedReadTokens: 2560,
+                totalTokens: 75323,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    await session.open({ persistence: persistence("saved-result-only") });
+    await session.prompt();
+    const latest = session.events.findLast((event) => event.type === "session.usage");
+
+    expect(latest?.usage).toEqual({
+      inputTokens: 74666,
+      outputTokens: 657,
+      cachedInputTokens: 2560,
+      contextWindowUsedTokens: 25324,
+      contextWindowMaxTokens: 256000,
+    });
+  });
 
   it("omits context occupancy when resultMeta.totalTokens is 0", async () => {
     const session = await connect({

@@ -129,9 +129,9 @@ function createGrokTransformer(): AcpTransformer {
       return turnUsage.notification(notification, context);
     },
     config: (state, context) => {
-      remember(state.models);
-      turnUsage.setSessionModel(context.sessionId, state.model);
       const models = state.models.map(decorate);
+      // Keep session model metadata local so sibling sessions sharing a model ID never collide.
+      turnUsage.recordSessionConfig(context.sessionId, state.model, models);
       return { ...state, models };
     },
     command: (command) => {

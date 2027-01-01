@@ -1,5 +1,5 @@
 import type { AcpContext, AcpTurnEndContext, AcpVendorUpdate } from "@getpaseo/plugin/server/acp";
-import type { ProviderError, ProviderUsage } from "@getpaseo/plugin/server/provider";
+import type { ProviderError, ProviderModel, ProviderUsage } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 
 const SESSION_NOTIFICATION_METHODS = new Set([
@@ -50,8 +50,17 @@ function toCumulativeUsage(raw: z.infer<typeof usageSchema>): ProviderUsage | nu
   return usage;
 }
 
+interface SessionModelState {
+  modelId: string | undefined;
+  contextWindows: Map<string, number>;
+}
+
 export interface GrokTurnUsage {
-  setSessionModel(sessionId: string, modelId: string | undefined): void;
+  recordSessionConfig(
+    sessionId: string,
+    modelId: string | undefined,
+    models: readonly ProviderModel[],
+  ): void;
   notification(
     notification: { method: string; params: unknown },
     context: AcpContext,
@@ -59,16 +68,21 @@ export interface GrokTurnUsage {
   turnEnd(context: AcpTurnEndContext): { state: "failed"; error: ProviderError } | undefined;
 }
 
-/** Tracks per-session model IDs and maps Grok notifications and prompt results to usage/errors. */
+/** Tracks per-session model IDs and context windows, mapping notifications and results to usage/errors. */
 export function createGrokTurnUsage(
   contextWindowFor: (modelId: string | undefined) => number | undefined,
 ): GrokTurnUsage {
-  const sessionModels = new Map<string, string>();
+  const sessions = new Map<string, SessionModelState>();
 
   return {
-    setSessionModel(sessionId, modelId) {
-      if (modelId) sessionModels.set(sessionId, modelId);
-      else sessionModels.delete(sessionId);
+    recordSessionConfig(sessionId, modelId, models) {
+      const contextWindows = new Map<string, number>();
+      for (const model of models) {
+        if (model.contextWindowMaxTokens !== undefined) {
+          contextWindows.set(model.id, model.contextWindowMaxTokens);
+        }
+      }
+      sessions.set(sessionId, { modelId, contextWindows });
     },
 
     notification({ method, params }, context) {
@@ -105,8 +119,10 @@ export function createGrokTurnUsage(
       // On 2.0.31, `_meta.totalTokens` is last-call context size, not cumulative total tokens.
       if ((meta.totalTokens ?? 0) > 0) {
         usage.contextWindowUsedTokens = meta.totalTokens;
-        const modelId = meta.modelId ?? sessionModels.get(context.sessionId);
-        usage.contextWindowMaxTokens = contextWindowFor(modelId);
+        const session = sessions.get(context.sessionId);
+        const modelId = meta.modelId ?? session?.modelId;
+        const sessionWindow = modelId ? session?.contextWindows.get(modelId) : undefined;
+        usage.contextWindowMaxTokens = sessionWindow ?? contextWindowFor(modelId);
       }
       if (Object.keys(usage).length > 0) {
         context.emit?.({ type: "usage", usage });
