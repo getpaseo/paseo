@@ -1,6 +1,10 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import {
+  useSessionStore,
+  type ProjectDescriptor,
+  type WorkspaceDescriptor,
+} from "@/stores/session-store";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
@@ -89,5 +93,53 @@ describe("readWorkspaceSwitcherCandidates", () => {
       ["scratch", null],
       ["main", "Paseo"],
     ]);
+  });
+
+  it("reuses candidates until a workspace or project map changes", () => {
+    const project: ProjectDescriptor = {
+      projectId: "project",
+      projectKey: "project",
+      projectDisplayName: "Project",
+      projectCustomName: null,
+      projectRootPath: "/project",
+      projectKind: "git",
+    };
+    const ws = workspace({
+      id: "workspace",
+      projectId: "project",
+      projectDisplayName: "Project",
+      projectCustomName: null,
+      projectRootPath: "/project",
+      workspaceDirectory: "/project",
+      name: "Workspace",
+    });
+    seedSessionWorkspaces(SERVER_ID, new Map([[ws.id, ws]]));
+    useSessionStore.setState((state) => ({
+      sessions: {
+        ...state.sessions,
+        [SERVER_ID]: {
+          ...state.sessions[SERVER_ID]!,
+          projects: new Map([[project.projectId, project]]),
+        },
+      },
+    }));
+    const read = () => readWorkspaceSwitcherCandidates({ mru: [], currentWorkspace: null });
+    const [initial] = read();
+    expect(initial?.project?.name).toBe("Project");
+    expect(read()[0]).toBe(initial);
+
+    useSessionStore.setState((state) => ({
+      sessions: {
+        ...state.sessions,
+        [SERVER_ID]: {
+          ...state.sessions[SERVER_ID]!,
+          projects: new Map([[project.projectId, { ...project, projectDisplayName: "Renamed" }]]),
+        },
+      },
+    }));
+    expect(read()[0]?.project?.name).toBe("Renamed");
+
+    seedSessionWorkspaces(SERVER_ID, new Map([[ws.id, { ...ws, background: true }]]));
+    expect(read()).toEqual([]);
   });
 });
