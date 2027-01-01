@@ -13743,19 +13743,38 @@ describe("AcpTransformer.steer", () => {
     const entered = new Promise<void>((resolve) => {
       enteredResolve = resolve;
     });
+    const resolved = new Promise<"steered" | "pass">((resolve) => {
+      resolveSteer = resolve;
+    });
     const transformer: AcpTransformer = {
       steer() {
         enteredResolve();
-        return new Promise<"steered" | "pass">((resolve) => {
-          resolveSteer = resolve;
-        });
+        return resolved;
       },
     };
     return {
       transformer,
       entered,
+      resolved,
       resolve: (outcome: "steered" | "pass") => resolveSteer(outcome),
     };
+  }
+
+  async function expectLateSteerIgnored(
+    events: ProviderEvent[],
+    deferred: ReturnType<typeof deferredSteerTransformer>,
+  ): Promise<void> {
+    deferred.resolve("steered");
+    await deferred.resolved;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const results = events.filter(
+      (event) => event.type === "session.prompt_result" && event.clientMessageId === "m-2",
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ result: { type: "failed" } });
+    expect(events.some((event) => event.type === "timeline.item" && event.item.id === "m-2")).toBe(
+      false,
+    );
   }
 
   it("ignores a late steered reply when the turn ends while steer is pending", async () => {
@@ -13775,19 +13794,7 @@ describe("AcpTransformer.steer", () => {
     expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "completed" });
     expect(await promptResult(events, "m-2")).toMatchObject({ result: { type: "failed" } });
 
-    deferred.resolve("steered");
-    await Promise.resolve();
-    expect(
-      events.some(
-        (event) =>
-          event.type === "session.prompt_result" &&
-          event.clientMessageId === "m-2" &&
-          event.result.type === "steer",
-      ),
-    ).toBe(false);
-    expect(events.some((event) => event.type === "timeline.item" && event.item.id === "m-2")).toBe(
-      false,
-    );
+    await expectLateSteerIgnored(events, deferred);
   });
 
   it("ignores a late steered reply when Stop fires while steer is pending", async () => {
@@ -13818,19 +13825,7 @@ describe("AcpTransformer.steer", () => {
     expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "canceled" });
     expect(await promptResult(events, "m-2")).toMatchObject({ result: { type: "failed" } });
 
-    deferred.resolve("steered");
-    await Promise.resolve();
-    expect(
-      events.some(
-        (event) =>
-          event.type === "session.prompt_result" &&
-          event.clientMessageId === "m-2" &&
-          event.result.type === "steer",
-      ),
-    ).toBe(false);
-    expect(events.some((event) => event.type === "timeline.item" && event.item.id === "m-2")).toBe(
-      false,
-    );
+    await expectLateSteerIgnored(events, deferred);
   });
 
   it("completes connection close while steer awaits a held native request", async () => {

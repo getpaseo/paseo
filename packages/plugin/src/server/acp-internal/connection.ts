@@ -297,12 +297,9 @@ export async function createAcpProviderConnection(
         for (const controller of cancellable.values()) {
           controller.abort(reason);
         }
+        await Promise.all(inFlight);
         const active = [...sessions.values()];
         sessions.clear();
-        for (const { runtime } of active) {
-          runtime.cancelPendingSteers();
-        }
-        await Promise.all(inFlight);
         await Promise.all([
           closingWarmProbe,
           ...retiring,
@@ -603,8 +600,6 @@ async function openSession(
     signal: shutdownSignal,
     onRetired: (error) => state.retireSession(input.sessionId, error),
   });
-  const closeOnAbort = () => void runtime.close().catch(() => undefined);
-  shutdownSignal.addEventListener("abort", closeOnAbort, { once: true });
   try {
     shutdownSignal.throwIfAborted();
     const capabilities = await runtime.open(input, state.capabilities, state.isClosed);
@@ -621,8 +616,6 @@ async function openSession(
   } catch (error) {
     await runtime.close();
     throw error;
-  } finally {
-    shutdownSignal.removeEventListener("abort", closeOnAbort);
   }
 }
 
@@ -823,7 +816,6 @@ class AcpRuntime {
   private lastLoadHistoryAt = 0;
   private lastPartialWireAt = 0;
   private closing = false;
-  private connectionClosing = false;
   private closePromise: Promise<void> | null = null;
   private activeInterrupt: Promise<InterruptResult> | null = null;
   private activeRetirement: Promise<InterruptResult> | null = null;
@@ -913,9 +905,6 @@ class AcpRuntime {
     );
     onPartialWireRead = () => runtime.notePartialWireRead();
     onStreamLimit = (error) => runtime.handleStreamLimit(error);
-    // Closing ends the transport, which fails the pending handshake below.
-    const closeOnAbort = () => void runtime.close().catch(() => undefined);
-    options.signal?.addEventListener("abort", closeOnAbort, { once: true });
     try {
       await runtime.handshake(spawnFailure);
       return runtime;
@@ -923,8 +912,6 @@ class AcpRuntime {
       await runtime.close();
       options.signal?.throwIfAborted();
       throw error;
-    } finally {
-      options.signal?.removeEventListener("abort", closeOnAbort);
     }
   }
 
@@ -1053,6 +1040,21 @@ class AcpRuntime {
     child?.once("close", (code, signal) => {
       this.handleUnexpectedExit(`ACP process exited (${signal ?? code ?? "unknown"})`);
     });
+    if (options.signal?.aborted) this.onShutdown();
+    else options.signal?.addEventListener("abort", this.onShutdown, { once: true });
+  }
+
+  private readonly onShutdown = () => {
+    const reason = this.options.signal
+      ? abortError(this.options.signal)
+      : new Error("ACP provider connection closed");
+    this.activePrompt?.steerAbort.abort(reason);
+    if (!this.isOpen) void this.close().catch(() => undefined);
+  };
+
+  private isShuttingDown(): boolean {
+    if (this.closing || this.processFailed) return true;
+    return this.options.signal?.aborted === true;
   }
 
   isUsable(): boolean {
@@ -1885,6 +1887,7 @@ class AcpRuntime {
     timeoutMs?: number;
     killGraceMs?: number;
   }): Promise<void> {
+    this.options.signal?.removeEventListener("abort", this.onShutdown);
     this.orderedLoad?.releaseLive(false);
     this.orderedLoad = null;
     const closingObservers = this.closeObservers();
@@ -2079,10 +2082,18 @@ class AcpRuntime {
     };
   }
 
-  private readonly request: AcpRequest = async (method, params) =>
-    jsonValue(
-      await this.call(this.connection.extMethod(method, params as Record<string, unknown>)),
+  private async extRequest(
+    method: string,
+    params: unknown,
+    signal?: AbortSignal,
+  ): Promise<JsonValue> {
+    signal?.throwIfAborted();
+    return jsonValue(
+      await this.call(this.connection.extMethod(method, params as Record<string, unknown>), signal),
     );
+  }
+
+  private readonly request: AcpRequest = (method, params) => this.extRequest(method, params);
 
   private configAccess(): AcpConfigAccess {
     return {
@@ -2916,33 +2927,15 @@ class AcpRuntime {
     });
   }
 
-  cancelPendingSteers(): void {
-    this.connectionClosing = true;
-    this.activePrompt?.steerAbort.abort(new Error("ACP provider connection closed"));
-  }
-
   private call<Value>(operation: Promise<Value>, signal?: AbortSignal): Promise<Value> {
     if (this.connection.signal.aborted) {
       return Promise.reject(this.transportClosedError("ACP transport is closed"));
     }
-    if (signal?.aborted) {
-      return Promise.reject(abortError(signal));
-    }
     const closed = this.connection.closed.then(() => {
       throw this.transportClosedError("ACP transport closed unexpectedly");
     });
-    if (!signal) {
-      return Promise.race([operation, closed]);
-    }
-    return new Promise<Value>((resolve, reject) => {
-      const onAbort = () => reject(abortError(signal));
-      signal.addEventListener("abort", onAbort, { once: true });
-      Promise.race([operation, closed])
-        .then(resolve, reject)
-        .finally(() => {
-          signal.removeEventListener("abort", onAbort);
-        });
-    });
+    const pending = Promise.race([operation, closed]);
+    return signal ? withAbortSignal(pending, signal) : pending;
   }
 
   private transportClosedError(fallback: string): Error {
@@ -3101,55 +3094,47 @@ class AcpRuntime {
       const { signal } = running.steerAbort;
       // An agent waiting on a permission may not accept a follow-up until it is answered.
       if (input.clearPendingPermissions) this.finishTurnPermissions(running.turnId);
-      const request: AcpRequest = async (method, params) => {
-        signal.throwIfAborted();
-        const result = await this.call(
-          this.connection.extMethod(method, params as Record<string, unknown>),
-          signal,
-        );
-        return jsonValue(result);
-      };
       const context: AcpSteerContext = {
         sessionId: this.options.boundarySessionId,
         nativeSessionId: this.nativeSessionId,
-        request,
+        request: (method, params) => this.extRequest(method, params, signal),
         emit: (update) => {
           if (!signal.aborted) this.emitVendorUpdate(update);
         },
         agentMetadata: this.agentMetadata(),
       };
       for (const transformer of transformers) {
-        if (this.isSteerStale(running, stops)) break;
-        const result = await raceWithAbort(
-          Promise.resolve().then(() => transformer.steer?.(input, context)),
-          signal,
-        );
-        if (result.aborted || this.isSteerStale(running, stops)) break;
-        if (result.value === "steered") {
+        if (!this.canSteerTurn(running, stops)) break;
+        let outcome: "steered" | "pass" | void;
+        try {
+          outcome = await withAbortSignal(
+            Promise.resolve().then(() => transformer.steer?.(input, context)),
+            signal,
+          );
+        } catch (error) {
+          if (signal.aborted) break;
+          throw error;
+        }
+        if (!this.canSteerTurn(running, stops)) break;
+        if (outcome === "steered") {
           this.acceptPrompt(input, running.turnId);
           return;
         }
       }
     }
-    if (this.closing || this.connectionClosing) return;
+    if (this.isShuttingDown()) return;
     this.steerWithPrompt(input);
   }
 
-  private isSteerStale(running: ActivePrompt, stops: number): boolean {
-    const turnChanged = this.activePrompt !== running || this.stopCount !== stops;
-    const turnEnding = running.outcome !== null || running.explicitStop;
-    if (turnChanged || turnEnding) return true;
-    const shuttingDown = this.closing || this.connectionClosing;
-    return shuttingDown || this.processFailed;
+  private canSteerTurn(active: ActivePrompt, stops: number): boolean {
+    if (this.isShuttingDown()) return false;
+    if (this.activePrompt !== active || this.stopCount !== stops) return false;
+    return !active.cancelling && active.outcome === null;
   }
 
   private steerableTurn(): ActivePrompt | null {
     const active = this.activePrompt;
-    if (!active) return null;
-    const isEnding = active.cancelling || active.outcome !== null;
-    const isShuttingDown = this.closing || this.connectionClosing;
-    if (isEnding || isShuttingDown) return null;
-    return this.processFailed ? null : active;
+    return active && this.canSteerTurn(active, this.stopCount) ? active : null;
   }
 
   /** Steers with a second `session/prompt`, which `deferTurnOnRunningTools` allows. */
@@ -4142,30 +4127,26 @@ function abortError(signal: AbortSignal): Error {
     : new Error(String(signal.reason ?? "Operation aborted"));
 }
 
-async function raceWithAbort<Value>(
-  operation: Promise<Value>,
-  signal: AbortSignal,
-): Promise<{ aborted: true } | { aborted: false; value: Value }> {
+function withAbortSignal<Value>(operation: Promise<Value>, signal: AbortSignal): Promise<Value> {
   if (signal.aborted) {
     void operation.catch(() => undefined);
-    return { aborted: true };
+    return Promise.reject(abortError(signal));
   }
-  return new Promise((resolve, reject) => {
+  return new Promise<Value>((resolve, reject) => {
     const onAbort = () => {
       void operation.catch(() => undefined);
-      resolve({ aborted: true });
+      reject(abortError(signal));
     };
     signal.addEventListener("abort", onAbort, { once: true });
     operation.then(
       (value) => {
         signal.removeEventListener("abort", onAbort);
-        resolve({ aborted: false, value });
+        resolve(value);
         return undefined;
       },
       (error) => {
         signal.removeEventListener("abort", onAbort);
-        if (signal.aborted) resolve({ aborted: true });
-        else reject(error);
+        reject(error);
         return undefined;
       },
     );
