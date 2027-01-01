@@ -351,11 +351,15 @@ export interface MenuItemProps {
   testID?: string;
   tooltip?: string;
   accessibilityLabel?: string;
+  accessibilityRole?: "menuitem" | "checkbox";
   "aria-busy"?: boolean;
 }
 
-export function MenuItem(props: PropsWithChildren<MenuItemProps>): ReactElement {
-  return <MenuRow {...props} accessibilityRole="menuitem" />;
+export function MenuItem({
+  accessibilityRole = "menuitem",
+  ...props
+}: PropsWithChildren<MenuItemProps>): ReactElement {
+  return <MenuRow {...props} accessibilityRole={accessibilityRole} />;
 }
 
 export interface MenuCheckboxItemProps extends Omit<MenuItemProps, "selected" | "onSelect"> {

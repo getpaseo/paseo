@@ -892,6 +892,90 @@ describe("createTerminal", () => {
   );
 });
 
+describe("buildTerminalEnvironment", () => {
+  it("strips inherited COLORFGBG, omits default COLORFGBG, honors explicit env, and sets TERM_PROGRAM=paseo", () => {
+    const baseEnv = { PATH: "/usr/bin:/bin", COLORFGBG: "9;9" };
+    const defaultEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv,
+      paseoCliBinDir: null,
+    });
+    expect("COLORFGBG" in defaultEnv).toBe(false);
+    expect(baseEnv.COLORFGBG).toBe("9;9");
+    expect(defaultEnv.TERM_PROGRAM).toBe("paseo");
+
+    const caseInsensitiveEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", colorfgbg: "15;0" },
+      paseoCliBinDir: null,
+    });
+    expect("colorfgbg" in caseInsensitiveEnv).toBe(false);
+    expect("COLORFGBG" in caseInsensitiveEnv).toBe(false);
+
+    const explicitEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: { COLORFGBG: "7;0" },
+      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "15;0" },
+      paseoCliBinDir: null,
+    });
+    expect(explicitEnv.COLORFGBG).toBe("7;0");
+  });
+
+  it("defaults COLORTERM to truecolor and strips inherited NO_COLOR", () => {
+    const baseEnv = { PATH: "/usr/bin:/bin", NO_COLOR: "1" };
+    const env = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv,
+      paseoCliBinDir: null,
+    });
+    expect(env.COLORTERM).toBe("truecolor");
+    expect("NO_COLOR" in env).toBe(false);
+    expect(baseEnv.NO_COLOR).toBe("1");
+  });
+
+  it("strips inherited NO_COLOR case-insensitively and preserves explicit terminal NO_COLOR", () => {
+    const stripped = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", no_color: "1" },
+      paseoCliBinDir: null,
+    });
+    expect("no_color" in stripped).toBe(false);
+    expect("NO_COLOR" in stripped).toBe(false);
+
+    const explicit = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: { NO_COLOR: "1" },
+      baseEnv: { PATH: "/usr/bin:/bin", NO_COLOR: "1" },
+      paseoCliBinDir: null,
+    });
+    expect(explicit.NO_COLOR).toBe("1");
+  });
+
+  it("preserves an inherited COLORTERM", () => {
+    const env = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", COLORTERM: "24bit" },
+      paseoCliBinDir: null,
+    });
+    expect(env.COLORTERM).toBe("24bit");
+  });
+
+  it("prefers an explicit terminal COLORTERM over the inherited one", () => {
+    const env = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: { COLORTERM: "24bit" },
+      baseEnv: { PATH: "/usr/bin:/bin", COLORTERM: "truecolor" },
+      paseoCliBinDir: null,
+    });
+    expect(env.COLORTERM).toBe("24bit");
+  });
+});
+
 describe.skipIf(isPlatform("win32"))("terminal title", () => {
   it.skipIf(!hasZsh || !isPlatform("linux"))(
     "strips AppImage runtime vars and ARGV0 before spawning zsh terminals",
@@ -932,43 +1016,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       expect(result.stdout.trim()).toBe("sh");
     },
   );
-
-  it("derives COLORFGBG from defaultColors unless already set in env", () => {
-    const defaultEnv = buildTerminalEnvironment({
-      shell: "/bin/sh",
-      env: {},
-      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "9;9" },
-      paseoCliBinDir: null,
-    });
-    expect(defaultEnv.COLORFGBG).toBe("15;0");
-
-    const lightEnv = buildTerminalEnvironment({
-      shell: "/bin/sh",
-      env: {},
-      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "15;0" },
-      defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
-      paseoCliBinDir: null,
-    });
-    expect(lightEnv.COLORFGBG).toBe("0;15");
-
-    const darkEnv = buildTerminalEnvironment({
-      shell: "/bin/sh",
-      env: {},
-      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "0;15" },
-      defaultColors: { foreground: "#fafafa", background: "#181b1a" },
-      paseoCliBinDir: null,
-    });
-    expect(darkEnv.COLORFGBG).toBe("15;0");
-
-    const explicitEnv = buildTerminalEnvironment({
-      shell: "/bin/sh",
-      env: { COLORFGBG: "7;0" },
-      baseEnv: { PATH: "/usr/bin:/bin" },
-      defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
-      paseoCliBinDir: null,
-    });
-    expect(explicitEnv.COLORFGBG).toBe("7;0");
-  });
 
   it("clears already scheduled OSC title debounce timers when setting a user title", async () => {
     const session = trackSession(

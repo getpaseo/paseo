@@ -622,6 +622,22 @@ const CASES = [
     native: path.join(APP_DIR, "src/hooks/use-window-exit.ts"),
     web: path.join(APP_DIR, "src/hooks/use-window-exit.web.ts"),
   },
+  {
+    label: "prompt editor",
+    origin: path.join(APP_DIR, "src/rich-text/index.ts"),
+    specifier: "./prompt/prompt-editor",
+    gpui: path.join(APP_DIR, "src/rich-text/prompt/prompt-editor.gpui.tsx"),
+    native: path.join(APP_DIR, "src/rich-text/prompt/prompt-editor.tsx"),
+    web: path.join(APP_DIR, "src/rich-text/prompt/prompt-editor.web.tsx"),
+  },
+  {
+    label: "prompt text",
+    origin: path.join(APP_DIR, "src/rich-text/index.ts"),
+    specifier: "./internal/prompt-text",
+    gpui: path.join(APP_DIR, "src/rich-text/internal/prompt-text.gpui.tsx"),
+    native: path.join(APP_DIR, "src/rich-text/internal/prompt-text.tsx"),
+    web: path.join(APP_DIR, "src/rich-text/internal/prompt-text.web.tsx"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
@@ -785,6 +801,7 @@ describe("GPUI Metro platform rule", () => {
     const sourceRoots = [
       path.join(APP_DIR, "src") + path.sep,
       path.join(APP_DIR, "../paseo-code-editor/src") + path.sep,
+      path.join(APP_DIR, "../paseo-rich-prompt/src") + path.sep,
       path.join(APP_DIR, "../paseo-ghostty-terminal/src") + path.sep,
       ...extraSourceRoots,
     ];
@@ -979,6 +996,27 @@ describe("GPUI Metro platform rule", () => {
     ).toEqual([]);
   });
 
+  test("the GPUI rich prompt seams reach paseo-rich-prompt and never reach TipTap or paste-input", () => {
+    const editorGraph = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/rich-text/prompt/prompt-editor.gpui.tsx"),
+    );
+    const textGraph = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/rich-text/internal/prompt-text.gpui.tsx"),
+    );
+
+    const richPromptEntry = path.join(APP_DIR, "../paseo-rich-prompt/src/index.ts");
+    expect(editorGraph.visited).toContain(richPromptEntry);
+    expect(textGraph.visited).toContain(richPromptEntry);
+
+    for (const graph of [editorGraph, textGraph]) {
+      expect(
+        [...graph.specifiers].filter(
+          (name) => name.startsWith("@tiptap/") || name === "@mattermost/react-native-paste-input",
+        ),
+      ).toEqual([]);
+    }
+  });
+
   // Only a bundle runs this plugin, and it rejects some export shapes that typecheck.
   test("React Native codegen accepts the native GPUI packages' bindings", () => {
     const { transformSync } = require("@babel/core") as typeof import("@babel/core");
@@ -994,6 +1032,14 @@ describe("GPUI Metro platform rule", () => {
       {
         sources: path.join(GPUI_DIR, "lucide-icon/src"),
         files: ["index.ts", "create-icon.ts", "PaseoLucideIconViewNativeComponent.ts"],
+      },
+      {
+        sources: path.join(APP_DIR, "../paseo-rich-prompt/src"),
+        files: [
+          "index.ts",
+          "PromptEditorViewNativeComponent.ts",
+          "PromptTextViewNativeComponent.ts",
+        ],
       },
     ];
 

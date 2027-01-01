@@ -7,7 +7,7 @@ import {
   expr,
   ref,
   step,
-  terminal,
+  finish,
   tpl,
 } from "../src/dsl.js";
 import {
@@ -79,7 +79,7 @@ describe("multi-trigger compilation", () => {
     });
     const diagnose = step.agent("diagnose", {
       prompt: tpl`Diagnose #${ref("event.number")}: ${expr.coalesce(ref("steps.triage.outputs.summary"), "none")}`,
-      on: { ok: terminal.done() },
+      on: { ok: finish.success() },
     });
 
     const dslIR = defineWorkflow({
@@ -135,7 +135,7 @@ states:
     kind: agent
     prompt: "Diagnose #\${{ event.number }}: \${{ steps.triage.outputs.summary ?? 'none' }}"
     on:
-      ok: done
+      ok: success
 `);
 
     expect(JSON.stringify(dslIR)).toBe(JSON.stringify(yamlIR));
@@ -209,7 +209,7 @@ run:
       defineWorkflow({
         id: "old-map",
         on: { "manual.run": {} } as never,
-        steps: { work: step.agent({ prompt: "hi", on: { ok: terminal.done() } }) },
+        steps: { work: step.agent({ prompt: "hi", on: { ok: finish.success() } }) },
       }),
     ).toThrow(WorkflowValidationError);
   });
@@ -234,13 +234,13 @@ describe("multi-trigger static validation", () => {
       id: "a",
       kind: "agent",
       prompt: { kind: "literal", value: "a" },
-      on: { ok: { terminal: "done" } },
+      on: { ok: { finish: "success" } },
     },
     b: {
       id: "b",
       kind: "agent",
       prompt: { kind: "literal", value: "b" },
-      on: { ok: { terminal: "done" } },
+      on: { ok: { finish: "success" } },
     },
   };
 
@@ -292,7 +292,7 @@ describe("multi-trigger static validation", () => {
           { event: "acme.b", next: "ghost" },
         ],
         steps: {
-          a: step.agent({ prompt: "a", on: { ok: terminal.done() } }),
+          a: step.agent({ prompt: "a", on: { ok: finish.success() } }),
         },
       }),
     );
@@ -310,8 +310,8 @@ describe("multi-trigger static validation", () => {
           { event: "acme.issue", filters: { repo: "acme/widget" }, next: "b" },
         ],
         steps: {
-          a: step.agent({ prompt: "a", on: { ok: terminal.done() } }),
-          b: step.agent({ prompt: "b", on: { ok: terminal.done() } }),
+          a: step.agent({ prompt: "a", on: { ok: finish.success() } }),
+          b: step.agent({ prompt: "b", on: { ok: finish.success() } }),
         },
       }),
     );
@@ -330,8 +330,8 @@ describe("multi-trigger static validation", () => {
           { event: "acme.issue", connection: "acme-main", next: "b" },
         ],
         steps: {
-          a: step.agent({ prompt: "a", on: { ok: terminal.done() } }),
-          b: step.agent({ prompt: "b", on: { ok: terminal.done() } }),
+          a: step.agent({ prompt: "a", on: { ok: finish.success() } }),
+          b: step.agent({ prompt: "b", on: { ok: finish.success() } }),
         },
       }),
     );
@@ -345,8 +345,8 @@ describe("multi-trigger static validation", () => {
           { event: "manual.run", next: "b" },
         ],
         steps: {
-          a: step.agent({ prompt: "a", on: { ok: terminal.done() } }),
-          b: step.agent({ prompt: "b", on: { ok: terminal.done() } }),
+          a: step.agent({ prompt: "a", on: { ok: finish.success() } }),
+          b: step.agent({ prompt: "b", on: { ok: finish.success() } }),
         },
       }),
     );
@@ -367,8 +367,8 @@ describe("multi-trigger static validation", () => {
         { event: "acme.issue", next: "a" },
       ],
       steps: {
-        a: step.agent({ prompt: "a", on: { ok: terminal.done() } }),
-        b: step.agent({ prompt: "b", on: { ok: terminal.done() } }),
+        a: step.agent({ prompt: "a", on: { ok: finish.success() } }),
+        b: step.agent({ prompt: "b", on: { ok: finish.success() } }),
       },
     });
     expect(ir.on).toHaveLength(3);
@@ -383,7 +383,7 @@ describe("multi-trigger static validation", () => {
           { event: "acme.loop", next: "loop_a" },
         ],
         steps: {
-          safe: step.agent({ prompt: "safe", on: { ok: terminal.done() } }),
+          safe: step.agent({ prompt: "safe", on: { ok: finish.success() } }),
           loop_a: step.agent({ prompt: "a", on: { ok: "loop_b" } }),
           loop_b: step.agent({ prompt: "b", on: { ok: "loop_a" } }),
         },
@@ -411,11 +411,11 @@ describe("multi-trigger runtime routing", () => {
         }),
         diagnose: step.agent({
           prompt: tpl`diagnose:${expr.coalesce(ref("steps.triage.outputs.summary"), "fallback")}`,
-          on: { ok: terminal.done("diagnosed") },
+          on: { ok: finish.success("diagnosed") },
         }),
         escalate: step.agent({
           prompt: "escalate",
-          on: { ok: terminal.done("escalated") },
+          on: { ok: finish.success("escalated") },
         }),
       },
     }),
@@ -466,9 +466,9 @@ describe("multi-trigger runtime routing", () => {
           },
         ],
         steps: {
-          first: step.agent({ prompt: "first", on: { ok: terminal.done("first") } }),
-          second: step.agent({ prompt: "second", on: { ok: terminal.done("second") } }),
-          fallback: step.agent({ prompt: "fallback", on: { ok: terminal.done("fallback") } }),
+          first: step.agent({ prompt: "first", on: { ok: finish.success("first") } }),
+          second: step.agent({ prompt: "second", on: { ok: finish.success("second") } }),
+          fallback: step.agent({ prompt: "fallback", on: { ok: finish.success("fallback") } }),
         },
       }),
     );
@@ -498,7 +498,7 @@ describe("multi-trigger runtime routing", () => {
         id: "event-only",
         on: [{ event: "acme.ping", connection: "acme-main", next: "work" }],
         steps: {
-          work: step.agent({ prompt: "work", on: { ok: terminal.done() } }),
+          work: step.agent({ prompt: "work", on: { ok: finish.success() } }),
         },
       }),
     );
@@ -525,7 +525,7 @@ describe("multi-trigger runtime routing", () => {
       workflowId: "event-only",
       event: makeEvent("acme.ping", {}, { connection: "acme-main" }),
     });
-    expect(matched.status).toBe("done");
+    expect(matched.status).toBe("succeeded");
   });
 
   it("skips disabled workflows during ingest while allowing explicit engine.start", async () => {
@@ -538,7 +538,7 @@ describe("multi-trigger runtime routing", () => {
           { event: "manual.run", next: "work" },
         ],
         steps: {
-          work: step.agent({ prompt: "work", on: { ok: terminal.done("ok") } }),
+          work: step.agent({ prompt: "work", on: { ok: finish.success("ok") } }),
         },
       }),
     );
@@ -549,7 +549,7 @@ describe("multi-trigger runtime routing", () => {
     expect(ingested.matchedRuns).toHaveLength(0);
 
     const started = await engine.start({ workflowId: "disabled-wf" });
-    expect(started.status).toBe("done");
+    expect(started.status).toBe("succeeded");
   });
 
   it("fails the parent run cleanly when wait_workflow dispatchIfMissing targets an event-only child", async () => {
@@ -558,7 +558,7 @@ describe("multi-trigger runtime routing", () => {
         id: "event-only-child",
         on: [{ event: "acme.ping", next: "work" }],
         steps: {
-          work: step.agent({ prompt: "work", on: { ok: terminal.done() } }),
+          work: step.agent({ prompt: "work", on: { ok: finish.success() } }),
         },
         publish: { key: "child-key", payload: { verdict: "ok" } },
       }),
@@ -572,7 +572,7 @@ describe("multi-trigger runtime routing", () => {
             workflow: "event-only-child",
             outputKey: "child-key",
             dispatchIfMissing: true,
-            on: { ok: terminal.done() },
+            on: { ok: finish.success() },
           }),
         },
       }),
@@ -616,7 +616,7 @@ describe("multi-trigger runtime routing", () => {
         id: "manual-child",
         on: [{ event: "manual.run", next: "work" }],
         steps: {
-          work: step.agent({ prompt: "work", on: { ok: terminal.done() } }),
+          work: step.agent({ prompt: "work", on: { ok: finish.success() } }),
         },
         publish: { key: "child-key", payload: { verdict: "ok" } },
       }),
@@ -630,7 +630,7 @@ describe("multi-trigger runtime routing", () => {
             workflow: "manual-child",
             outputKey: "child-key",
             dispatchIfMissing: true,
-            on: { ok: terminal.done() },
+            on: { ok: finish.success() },
           }),
         },
       }),
@@ -702,7 +702,7 @@ describe("multi-trigger runtime routing", () => {
         id: "manual-child",
         on: [{ event: "manual.run", next: "work" }],
         steps: {
-          work: step.agent({ prompt: "work", on: { ok: terminal.done() } }),
+          work: step.agent({ prompt: "work", on: { ok: finish.success() } }),
         },
         publish: { key: "child-key", payload: { verdict: "ok" } },
       }),
@@ -716,7 +716,7 @@ describe("multi-trigger runtime routing", () => {
             workflow: "manual-child",
             outputKey: "child-key",
             dispatchIfMissing: true,
-            on: { ok: terminal.done() },
+            on: { ok: finish.success() },
           }),
         },
       }),

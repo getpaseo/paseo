@@ -32,7 +32,11 @@ import type {
   PluginSessionOpenRequest,
 } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { basename, resolve } from "node:path";
+import { resolve } from "node:path";
+import {
+  matchesSessionQuery,
+  normalizeImportSessionQuery,
+} from "@getpaseo/plugin/internal/session-search";
 import { stat } from "node:fs/promises";
 import {
   AGENT_LIFECYCLE_STATUSES,
@@ -67,6 +71,7 @@ import {
   type AgentLaunchContext,
   type AgentSlashCommand,
   type AgentMode,
+  type AgentModelDefinition,
   type AgentPermissionRequest,
   type AgentPermissionResponse,
   type AgentPermissionResult,
@@ -131,7 +136,6 @@ import {
 } from "./agent-storage.js";
 import {
   buildProviderSwitchHandoff,
-  HANDOFF_TAIL_LIMIT,
   prependHandoffAttachment,
   promptHasChatHistoryAttachment,
   renderProviderPromptText,
@@ -273,15 +277,25 @@ function toSerializableAgentConfig(config: AgentSessionConfig): SerializableAgen
 }
 
 /** The session lists the modes it accepts. A mode it does not list can never succeed. */
-function assertModeListed(
-  agent: Pick<ManagedAgent, "provider" | "availableModes">,
-  modeId: string,
-): void {
-  if (agent.availableModes.length === 0) return;
+function assertModeListed(params: {
+  agent: Pick<ManagedAgent, "provider" | "availableModes" | "availableModesLoaded">;
+  modeId: string;
+  cause?: unknown;
+}): void {
+  const { agent, modeId, cause } = params;
+  if (!agent.availableModesLoaded) return;
+  if (agent.availableModes.length === 0) {
+    const message =
+      cause instanceof Error && cause.message
+        ? cause.message
+        : `${agent.provider} does not expose selectable modes`;
+    throw new AgentModeUnavailableError(message, cause !== undefined ? { cause } : undefined);
+  }
   if (agent.availableModes.some((mode) => mode.id === modeId)) return;
   const valid = agent.availableModes.map((mode) => mode.id).join(", ");
   throw new AgentModeUnavailableError(
     `Invalid mode "${modeId}" for ${agent.provider}. Valid modes are: ${valid}`,
+    cause !== undefined ? { cause } : undefined,
   );
 }
 
@@ -2392,6 +2406,7 @@ export class AgentManager {
   async listImportableSessions(
     options?: ImportablePersistedAgentQueryOptions,
   ): Promise<ManagedImportableSessionsResult> {
+    const query = normalizeImportSessionQuery(options?.query);
     const providerEntries = Array.from(this.clients.entries()).filter(
       ([provider, client]) =>
         client.capabilities.supportsSessionListing &&
@@ -2415,7 +2430,7 @@ export class AgentManager {
           );
           return {
             sessions: sessions
-              .filter((session) => matchesImportableSessionQuery(session, options?.query))
+              .filter((session) => matchesImportableSessionQuery(session, query))
               .map((session) => Object.assign(session, { provider })),
             error: null,
           };
@@ -3787,11 +3802,6 @@ export class AgentManager {
     agentTitle: string | null,
     cwd: string,
   ) {
-    const beforePage = await this.timeline.fetch(scope, {
-      direction: "before",
-      cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq },
-      limit: HANDOFF_TAIL_LIMIT,
-    });
     const markerPage = await this.timeline.fetch(scope, {
       direction: "before",
       cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq + 1 },
@@ -3805,8 +3815,7 @@ export class AgentManager {
         ? markerRow.item.fromProvider
         : fallbackFromProvider;
     return buildProviderSwitchHandoff({
-      rows: beforePage.rows,
-      hasOlder: beforePage.hasOlder,
+      newestFirst: this.timeline.walkBack(scope, { beforeSeq: head.activeSegmentStartSeq }),
       fromProvider,
       toProvider,
       agentTitle,
@@ -3823,13 +3832,8 @@ export class AgentManager {
     if (existingLive) {
       await this.settleOpenRewind(existingLive, { judge: false });
     }
-    const tail = await this.timeline.fetch(scope, {
-      direction: "tail",
-      limit: HANDOFF_TAIL_LIMIT,
-    });
     return buildProviderSwitchHandoff({
-      rows: tail.rows,
-      hasOlder: tail.hasOlder,
+      newestFirst: this.timeline.walkBack(scope),
       fromProvider: source.fromProvider,
       toProvider,
       agentTitle: source.persistedTitle,
@@ -4933,12 +4937,6 @@ export class AgentManager {
     }
   }
 
-  /** Throws AgentModeUnavailableError when the loaded agent's session does not list the mode. */
-  assertModeAvailable(agentId: string, modeId: string): void {
-    const agent = this.getAgent(agentId);
-    if (agent) assertModeListed(agent, modeId);
-  }
-
   async applyAgentConfig(
     agentId: string,
     patch: AgentConfigPatch,
@@ -4946,7 +4944,7 @@ export class AgentManager {
   ): Promise<AgentProviderNotice | null> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
     if (patch.modeId !== undefined && patch.modeId !== null && patch.modeId.trim().length === 0) {
-      throw new Error("Mode ID cannot be empty");
+      throw new AgentModeUnavailableError("Mode ID cannot be empty");
     }
     return this.runLifecycleMutation(agentId, async () => {
       const target = await this.resolveConfigTargetUnlocked(agentId, options);
@@ -5083,7 +5081,17 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     modeId: string,
   ): Promise<AgentProviderNotice | null> {
-    const notice = (await agent.session.setMode(modeId)) ?? null;
+    let notice: AgentProviderNotice | null;
+    try {
+      notice = (await agent.session.setMode(modeId)) ?? null;
+    } catch (error) {
+      if (isStaleProviderSessionError(error)) {
+        throw error;
+      }
+      // The provider refused the mode. If the session has loaded its modes and does not list it, no retry can succeed.
+      assertModeListed({ agent, modeId, cause: error });
+      throw error;
+    }
     await this.drainSessionEvents(agent.id);
     const currentMode = (await agent.session.getCurrentMode()) ?? modeId;
     agent.config.modeId = currentMode ?? undefined;
@@ -9659,6 +9667,19 @@ export class AgentManager {
       provider,
       ...(turnId !== undefined ? { turnId } : {}),
     };
+    if (item.type === "notification" || item.type === "error") {
+      this.logger.info(
+        {
+          agentId,
+          provider,
+          ...(turnId !== undefined ? { turnId } : {}),
+          itemType: item.type,
+          ...(item.type === "notification" ? { noticeLevel: item.level } : {}),
+          message: item.message,
+        },
+        "agent.timeline.notice",
+      );
+    }
     const result = await this.timeline.ingest(
       { agentId },
       {
@@ -10243,17 +10264,10 @@ export class AgentManager {
       }
     }
 
-    if (typeof normalized.model === "string") {
-      const trimmed = normalized.model.trim();
-      normalized.model = trimmed.length > 0 && trimmed !== "default" ? trimmed : undefined;
-    }
-
-    const shouldResolveDefaultModel = options.resolveDefaultModel ?? true;
-    if (shouldResolveDefaultModel && !normalized.model) {
-      const defaultModelId = await this.resolveDefaultModelId(normalized);
-      if (defaultModelId) {
-        normalized.model = defaultModelId;
-      }
+    const resolveDefaultModel = options.resolveDefaultModel ?? true;
+    const model = await this.resolveModel(normalized, { resolveDefaultModel });
+    if (model || typeof normalized.model === "string") {
+      normalized.model = model;
     }
 
     this.validateToolPolicyServers(normalized);
@@ -10272,10 +10286,26 @@ export class AgentManager {
     }
   }
 
-  private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
+  /** The model a config runs on, reading the provider's catalog at most once. */
+  private async resolveModel(
+    config: AgentSessionConfig,
+    { resolveDefaultModel }: { resolveDefaultModel: boolean },
+  ): Promise<string | undefined> {
+    const requested = config.model?.trim() || undefined;
+    if (requested && requested !== "default") return requested;
+    if (!requested && !resolveDefaultModel) return undefined;
+
+    const models = await this.listProviderModels(config);
+    // "default" means "no choice" unless the provider lists a model by that ID, such as a router.
+    if (requested && models.some((model) => model.id === requested)) return requested;
+    if (!resolveDefaultModel) return undefined;
+    return (models.find((model) => model.isDefault) ?? models[0])?.id;
+  }
+
+  private async listProviderModels(config: AgentSessionConfig): Promise<AgentModelDefinition[]> {
     const client = this.clients.get(config.provider);
     if (!client) {
-      return undefined;
+      return [];
     }
     try {
       const catalog = await client.fetchCatalog({
@@ -10283,10 +10313,10 @@ export class AgentManager {
         cwd: config.cwd,
         force: false,
       });
-      return (catalog.models.find((model) => model.isDefault) ?? catalog.models[0])?.id;
+      return catalog.models;
     } catch {
-      // Provider may not support model listing — leave model undefined.
-      return undefined;
+      // Provider may not support model listing.
+      return [];
     }
   }
 
@@ -10734,13 +10764,11 @@ export class AgentManager {
 
 function matchesImportableSessionQuery(
   session: ImportableProviderSession,
-  rawQuery: string | undefined,
+  query: string | undefined,
 ): boolean {
-  const query = rawQuery?.trim().toLowerCase();
-  if (!query) return true;
-  const cwdBasename = basename(session.cwd.replaceAll("\\", "/"));
-  return [session.title, session.firstPromptPreview, session.lastPromptPreview, cwdBasename].some(
-    (value) => value?.toLowerCase().includes(query),
+  if (!query || matchesSessionQuery(session, query)) return true;
+  return [session.firstPromptPreview, session.lastPromptPreview].some((value) =>
+    value?.toLowerCase().includes(query),
   );
 }
 

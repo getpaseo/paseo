@@ -1,0 +1,246 @@
+import {
+  runAcpProvider,
+  type AcpModeMetadata,
+  type AcpRequestContext,
+  type AcpRequestResult,
+  type AcpTransformer,
+} from "@getpaseo/plugin/server/acp";
+import type {
+  ProviderConnectRequest,
+  ProviderConnection,
+  ProviderLaunch,
+  ProviderModel,
+  ProviderRegistration,
+} from "@getpaseo/plugin/server/provider";
+import { z } from "zod";
+import { selectGrokAuthMethod } from "./auth.js";
+import { grokEnv } from "./cli.js";
+import { mapGrokError } from "./errors.js";
+import { createGrokInstallation } from "./installation.js";
+import { decorateGrokModel, readGrokModelList } from "./models.js";
+import { approveGrokPlan, grokPlanTimeline } from "./plan.js";
+import { askGrokQuestions } from "./questions.js";
+import { checkGrokStatus } from "./status.js";
+import { steerGrokPrompt } from "./steer.js";
+import { createGrokSubagentObserver } from "./subagents.js";
+import { mapGrokToolCall } from "./tool-calls.js";
+import { createGrokTurnUsage } from "./turn-usage.js";
+
+const GROK_DOCS_URL = "https://paseo.sh/docs/providers/grok";
+
+// Built into Grok; everything else in available_commands_update is a skill.
+const builtInCommands = new Set([
+  "compact",
+  "always-approve",
+  "memory",
+  "flush",
+  "dream",
+  "context",
+  "session-info",
+  "feedback",
+]);
+
+const unrestricted: AcpModeMetadata = {
+  permissionTier: "dangerous",
+  colorTier: "dangerous",
+  isUnattended: true,
+  icon: "ShieldOff",
+};
+
+const modeMetadata: Readonly<Record<string, AcpModeMetadata>> = {
+  default: { permissionTier: "safe", colorTier: "safe", icon: "Shield" },
+  plan: { permissionTier: "safe", colorTier: "safe", icon: "ShieldEllipsis" },
+  ask: { permissionTier: "safe", colorTier: "safe", icon: "ShieldQuestionMark" },
+  acceptEdits: { permissionTier: "moderate", colorTier: "moderate", icon: "ShieldPlus" },
+  auto: { permissionTier: "moderate", colorTier: "moderate", icon: "ShieldCheck" },
+  // Never prompts: it refuses what no rule already allows.
+  dontAsk: { permissionTier: "safe", colorTier: "safe", isUnattended: true, icon: "ShieldCheck" },
+  bypassPermissions: unrestricted,
+  "always-approve": unrestricted,
+};
+
+const fullAccessMode = {
+  id: "full-access",
+  label: "Full access",
+  description: "Approve tool requests without asking.",
+  icon: "ShieldOff",
+  colorTier: "dangerous",
+  permissionTier: "dangerous",
+} as const;
+
+type ExtensionAnswer = (
+  params: unknown,
+  context: AcpRequestContext,
+) => Promise<Extract<AcpRequestResult, { handled: true }>["result"]>;
+
+// What Grok asks the client, under either spelling of its extension prefix.
+const extensionRequests = new Map<string, ExtensionAnswer>([
+  ["_x.ai/ask_user_question", askGrokQuestions],
+  ["x.ai/ask_user_question", askGrokQuestions],
+  ["_x.ai/exit_plan_mode", approveGrokPlan],
+  ["x.ai/exit_plan_mode", approveGrokPlan],
+]);
+
+// Grok answers extension requests with the payload under a second `result`.
+const extensionResultSchema = z.object({ result: z.json() });
+
+/** One connection's view of Grok. It keeps the model `_meta` that config options leave out. */
+function createGrokTransformer() {
+  const metadata = new Map<string, ProviderModel["metadata"]>();
+  function remember(models: readonly ProviderModel[]): void {
+    for (const model of models) {
+      if (model.metadata !== undefined) metadata.set(model.id, model.metadata);
+    }
+  }
+  function decorate(model: ProviderModel): ProviderModel {
+    const known = model.metadata ?? metadata.get(model.id);
+    return decorateGrokModel({ ...model, metadata: known });
+  }
+  function contextWindowFor(modelId: string | undefined): number | undefined {
+    if (!modelId) return undefined;
+    const known = metadata.get(modelId);
+    if (!known) return undefined;
+    return decorateGrokModel({ id: modelId, label: modelId, metadata: known })
+      .contextWindowMaxTokens;
+  }
+  const turnUsage = createGrokTurnUsage(contextWindowFor);
+
+  const transformer: AcpTransformer = {
+    async discover(catalog, { request }) {
+      const listed = await request("_x.ai/models/list", {})
+        .then((response) => readGrokModelList(extensionResultSchema.parse(response).result))
+        // The session's own model list stands in when the extension fails.
+        .catch(() => null);
+      if (listed?.length) remember(listed);
+      for (const model of listed ?? []) model.isDefault = model.id === catalog.defaultModel;
+      const available = listed?.length ? listed : catalog.models;
+      const models = available.map(decorate);
+      return { ...catalog, models };
+    },
+    async request({ method, params }, context) {
+      const answer = extensionRequests.get(method);
+      if (!answer) return { handled: false };
+      return { handled: true, result: await answer(params, context) };
+    },
+    steer: steerGrokPrompt,
+    notification(notification, context) {
+      if (notification.method === "_x.ai/models/update") {
+        remember(readGrokModelList(notification.params) ?? []);
+        return null;
+      }
+      return turnUsage.notification(notification, context);
+    },
+    config: (state, context) => {
+      const models = state.models.map(decorate);
+      // Keep session model metadata local so sibling sessions sharing a model ID never collide.
+      turnUsage.recordSessionConfig(context.sessionId, state.model, models);
+      return { ...state, models };
+    },
+    command: (command) => {
+      const kind = builtInCommands.has(command.name) ? "command" : "skill";
+      return { ...command, kind };
+    },
+    toolCall: mapGrokToolCall,
+    toolCallTimeline: grokPlanTimeline,
+    createSessionObserver: createGrokSubagentObserver,
+    turnEnd: turnUsage.turnEnd,
+    error: mapGrokError,
+  };
+
+  return {
+    transformer,
+    forgetSession: turnUsage.forgetSession,
+    clear: turnUsage.clear,
+  };
+}
+
+function toGrokLaunch(launch: ProviderLaunch): ProviderLaunch {
+  const env = grokEnv(launch.env);
+  return { ...launch, env };
+}
+
+/** Releases per-session state when ACP retires a session, fails an open, or closes the connection. */
+export function attachGrokSessionCleanup(
+  connection: ProviderConnection,
+  cleanup: { forgetSession(sessionId: string): void; clear(): void },
+): ProviderConnection {
+  const openingSessions = new Map<string, string>();
+  const liveSessions = new Set<string>();
+  const stopWatching = connection.onEvent((event) => {
+    if (event.type === "session.closed") {
+      liveSessions.delete(event.sessionId);
+      cleanup.forgetSession(event.sessionId);
+    } else if (event.type === "session.ready") {
+      liveSessions.add(event.sessionId);
+      if (event.requestId !== undefined) openingSessions.delete(event.requestId);
+    } else if (event.type === "request.failed") {
+      const sessionId = openingSessions.get(event.requestId);
+      if (sessionId !== undefined) {
+        openingSessions.delete(event.requestId);
+        if (!liveSessions.has(sessionId)) cleanup.forgetSession(sessionId);
+      }
+    }
+  });
+  return {
+    ...connection,
+    async send(input) {
+      const tracksOpen = input.type === "session.open" && !liveSessions.has(input.sessionId);
+      if (tracksOpen) openingSessions.set(input.requestId, input.sessionId);
+      try {
+        await connection.send(input);
+      } catch (error) {
+        if (tracksOpen) {
+          openingSessions.delete(input.requestId);
+          if (!liveSessions.has(input.sessionId)) cleanup.forgetSession(input.sessionId);
+        }
+        throw error;
+      }
+    },
+    async close() {
+      stopWatching();
+      openingSessions.clear();
+      liveSessions.clear();
+      cleanup.clear();
+      await connection.close();
+    },
+  };
+}
+
+export function createGrokProvider(): ProviderRegistration {
+  // Built per connection: sign-in depends on that launch's environment.
+  function acpProvider(
+    env: Readonly<Record<string, string | undefined>>,
+    transformer: AcpTransformer,
+  ): ProviderRegistration {
+    return runAcpProvider({
+      id: "grok",
+      label: "Grok Build",
+      description: "xAI's agentic coding CLI",
+      icon: "icon.svg",
+      command: ["grok", "--no-auto-update", "agent", "--no-leader", "stdio"],
+      acpOptions: {
+        selectAuthMethod: (context) => selectGrokAuthMethod(env, context),
+        waitForInitialCommands: true,
+        autoAcceptMode: { mode: fullAccessMode, nativeMode: "default" },
+        modeMetadata,
+      },
+      transformers: [transformer],
+    });
+  }
+
+  return {
+    ...acpProvider(process.env, createGrokTransformer().transformer),
+    docsUrl: GROK_DOCS_URL,
+    installation: createGrokInstallation(),
+    status: checkGrokStatus,
+    async connect(request: ProviderConnectRequest) {
+      const launch = request.launch && toGrokLaunch(request.launch);
+      const grok = createGrokTransformer();
+      const connection = await acpProvider(launch?.env ?? process.env, grok.transformer).connect({
+        ...request,
+        launch,
+      });
+      return attachGrokSessionCleanup(connection, grok);
+    },
+  };
+}

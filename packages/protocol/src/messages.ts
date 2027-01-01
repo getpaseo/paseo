@@ -3965,8 +3965,9 @@ export const CreateTerminalRequestSchema = z.object({
   command: z.string().optional(),
   args: z.array(z.string()).optional(),
   // Initial active palette sent by the client when this terminal is created so
-  // OSC 10/11/12 queries, DSR 996/997, and COLORFGBG match the active theme from
-  // the first byte. Omitted by CLI/MCP/older clients, which retain dark defaults.
+  // OSC 10/11/12 queries and DSR 996/997 match the active theme from
+  // the first byte. Omitted by CLI/MCP/older clients, leaving those queries
+  // unanswered until a client claims palette ownership.
   defaultColors: TerminalDefaultColorsSchema.optional(),
   // Initial PTY size. Added in v0.1.107; the app no longer sends it (the estimate cache that fed
   // it was removed — the pane-focus resize claim sizes the PTY instead). Kept and honored
@@ -5400,6 +5401,8 @@ export const WorkspaceGitHubRuntimePayloadSchema = z
         state: z.string(),
         baseRefName: z.string(),
         headRefName: z.string(),
+        headSha: z.string().optional(),
+        projectPath: z.string().optional(),
         isMerged: z.boolean(),
         isDraft: z.boolean().optional(),
         mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]).catch("UNKNOWN").optional(),
@@ -5411,6 +5414,8 @@ export const WorkspaceGitHubRuntimePayloadSchema = z
               url: z.string().nullable(),
               workflow: z.string().optional(),
               duration: z.string().optional(),
+              checkRunId: z.number().optional(),
+              workflowRunId: z.number().optional(),
               // Open so future forge-neutral refinements remain parse-compatible.
               traits: z.array(z.string()).optional(),
             }),
@@ -5421,6 +5426,7 @@ export const WorkspaceGitHubRuntimePayloadSchema = z
         repoOwner: z.string().optional(),
         repoName: z.string().optional(),
         github: z.unknown().optional(),
+        forgeSpecific: z.unknown().optional(),
       })
       .nullable()
       .optional(),

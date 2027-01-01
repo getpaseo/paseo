@@ -141,7 +141,7 @@ test.skipIf(!endpoint || appearanceFixture || !allowSend)(
     await expect
       .poll(
         async () => {
-          const current = (await driver.nodes()).find((node) => node.component === "TextInput");
+          const current = await driver.visibleComposerInput();
           return current ? driver.getText(current.tag) : null;
         },
         { timeout: 15_000 },

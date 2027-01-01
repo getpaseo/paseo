@@ -163,6 +163,108 @@ assigning an existing label keeps its color. The label-folder example adds the d
 before removing the source, so a failed assignment preserves the original folder. It owns the
 move gesture and error display.
 
+## Add row menus
+
+Use `ContextMenu` and `DropdownMenu` from `@getpaseo/plugin/client/ui` to attach right-click and
+button-triggered menus to sidebar rows. Share one lazy `getItems` function so closed rows allocate
+nothing and the same menu works on browsers, Electron, native GPUI desktop, iOS, and Android:
+
+```tsx
+import {
+  usePaseo,
+  useWorkspace,
+  type PluginSidebarViewProps,
+  type WorkspaceRef,
+} from "@getpaseo/plugin/client";
+import {
+  ContextMenu,
+  DropdownMenu,
+  Icon,
+  useToast,
+  type MenuEntry,
+} from "@getpaseo/plugin/client/ui";
+import { Pressable, Text, View } from "react-native";
+
+function WorkspaceRow({
+  reference,
+  navigation,
+  theme,
+}: {
+  reference: WorkspaceRef;
+  navigation: PluginSidebarViewProps["navigation"];
+  theme: PluginSidebarViewProps["theme"];
+}) {
+  const workspace = useWorkspace(reference);
+  const paseo = usePaseo();
+  const toast = useToast();
+  if (!workspace) return null;
+
+  const title = workspace.title ?? workspace.name;
+  const getItems = (): readonly MenuEntry[] => [
+    {
+      kind: "item",
+      id: "pin",
+      title: workspace.pinnedAt ? "Unpin" : "Pin",
+      icon: "Pin",
+      checked: Boolean(workspace.pinnedAt),
+      onPress: async () => {
+        await paseo.workspaces.ref(reference).setPinned(!workspace.pinnedAt);
+      },
+    },
+    {
+      kind: "menu",
+      id: "labels",
+      title: "Labels",
+      icon: "Tag",
+      items: ["Inbox", "Later"].map((label) => ({
+        kind: "item",
+        id: `label-${label}`,
+        title: label,
+        checked: workspace.labels.includes(label),
+        onPress: async () => {
+          const assigned = !workspace.labels.includes(label);
+          await paseo.workspaces.ref(reference).setLabel(label, { assigned });
+          toast.show(assigned ? `Added "${label}"` : `Removed "${label}"`, { variant: "success" });
+        },
+      })),
+    },
+    { kind: "separator", id: "sep-danger" },
+    {
+      kind: "item",
+      id: "archive",
+      title: "Archive",
+      icon: "Archive",
+      tone: "danger",
+      onPress: async () => {
+        const result = await paseo.workspaces.ref(reference).archive();
+        if (!result.archivedAt) {
+          toast.error(result.error ?? `Could not archive "${title}"`);
+        }
+      },
+    },
+  ];
+
+  return (
+    <ContextMenu title={title} items={getItems}>
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        <Pressable onPress={() => navigation.openWorkspace(reference)} style={{ flex: 1 }}>
+          <Text style={{ color: theme.colors.foreground }}>{title}</Text>
+        </Pressable>
+        <DropdownMenu title={title} items={getItems}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${title}`}>
+            <Icon name="Ellipsis" size={14} color={theme.colors.foregroundMuted} />
+          </Pressable>
+        </DropdownMenu>
+      </View>
+    </ContextMenu>
+  );
+}
+```
+
+See [ContextMenu and DropdownMenu](/docs/reference/plugins#contextmenu-and-dropdownmenu) for the
+full `MenuEntry` contract, and inspect `plugin-examples/sidebar-views/client/workspaces.tsx` for a
+runnable example.
+
 ## Keep layout choices on the device
 
 Define a [settings document](/docs/reference/plugins#settings-screens) with `scope: "device"` for collapsed

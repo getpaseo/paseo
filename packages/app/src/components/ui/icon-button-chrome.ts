@@ -147,13 +147,17 @@ export function useIconButtonChromeGlyphSize(size: IconButtonChromeSize, compact
 /**
  * The margin that pulls a button out by how far its frame reaches past its glyph. A row that hangs
  * its edge buttons by it keeps their glyphs, not their frames, on the row's content rail.
+ * `inkInset` is how far a glyph's ink stops short of its box, so the ink reaches the rail too.
  */
-export function iconButtonChromeHang(size: IconButtonChromeSize): LayoutValue {
+export function iconButtonChromeHang(
+  size: IconButtonChromeSize,
+  inkInset: SizingValue = { touch: 0, pointer: 0 },
+): LayoutValue {
   const frame = ICON_BUTTON_SIZES[size];
   const glyph = GLYPH_SIZES[size];
   return bySizing({
-    touch: (glyph.touch - frame.touch) / 2,
-    pointer: (glyph.pointer - frame.pointer) / 2,
+    touch: (glyph.touch - frame.touch) / 2 - inkInset.touch,
+    pointer: (glyph.pointer - frame.pointer) / 2 - inkInset.pointer,
   });
 }
 

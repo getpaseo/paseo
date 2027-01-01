@@ -974,9 +974,17 @@ impl PaseoPromptTextViewSpec for PromptTextView {
             }
         };
 
+        let a11y_label = if props.accessibility_label().is_empty() {
+            source.clone()
+        } else {
+            Arc::from(props.accessibility_label())
+        };
+
         div()
+            .id(("paseo-prompt-text", self.tag as u64))
             .size_full()
             .cursor(CursorStyle::IBeam)
+            .aria_label(a11y_label.to_string())
             .child(PromptTextElement {
                 tag: self.tag,
                 source,

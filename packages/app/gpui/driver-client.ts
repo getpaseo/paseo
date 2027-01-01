@@ -143,6 +143,8 @@ export interface GpuiDriver {
   setClipboardFiles(input: SetClipboardFilesInput): Promise<void>;
   openWorkspace(workspaceRow: DriverNode): Promise<void>;
   openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode>;
+  /** The visible composer's input right now, if mounted. */
+  visibleComposerInput(): Promise<DriverNode | undefined>;
   /** The visible composer's input, once draft hydration has stopped replacing it. */
   waitForComposer(): Promise<DriverNode>;
   openCommandCenter(): Promise<void>;
@@ -285,7 +287,12 @@ export async function connectGpuiDriver(options: {
   async function visibleComposerInput(): Promise<DriverNode | undefined> {
     const [composer] = await query("testID", "message-input-root");
     const root = composer && (await nodes()).find((node) => node.tag === composer.tag);
-    return root && flatten(root).find((node) => node.component === "TextInput");
+    return (
+      root &&
+      flatten(root).find(
+        (node) => node.component === "TextInput" || node.component === "PaseoPromptEditorView",
+      )
+    );
   }
 
   async function waitForComposer(): Promise<DriverNode> {
@@ -405,6 +412,7 @@ export async function connectGpuiDriver(options: {
     setClipboardFiles,
     openWorkspace,
     openWorkspaceAndWaitForComposer,
+    visibleComposerInput,
     waitForComposer,
     openCommandCenter,
     closeCommandCenter,

@@ -14,7 +14,7 @@ import type {
   StepPaceIR,
   StepRetryBackoffStrategy,
   StepRetryIR,
-  TerminalStatus,
+  FinishStatus,
   WorkflowIR,
 } from "./ir.js";
 
@@ -32,7 +32,7 @@ export type {
   StepPaceIR,
   StepRetryBackoffStrategy,
   StepRetryIR,
-  TerminalStatus,
+  FinishStatus,
   WorkflowIR,
 };
 export {
@@ -213,14 +213,15 @@ export interface ActiveAuthLease {
   readonly leaseId: string;
 }
 
+/** A run ends once. `cancelled` is an external stop, never something a workflow chooses. */
+export type TerminalWorkflowRunStatus = "succeeded" | "failed" | "skipped" | "cancelled";
+
 export type WorkflowRunStatus =
   | "queued"
   | "running"
   | "waiting"
   | "paused"
-  | "done"
-  | "failed"
-  | "cancelled";
+  | TerminalWorkflowRunStatus;
 
 export type StepAttemptStatus =
   | "running"
@@ -228,7 +229,6 @@ export type StepAttemptStatus =
   | "completed"
   | "failed"
   | "cancelled"
-  | "skipped"
   | "timed_out";
 
 export type StepWaitSpec =
@@ -347,6 +347,9 @@ export interface WorkflowRunSnapshot {
     readonly note: string | null;
     readonly actor: string | null;
   };
+  /** Names how a `succeeded` or `skipped` run ended. */
+  readonly finishOutcome?: string;
+  /** A diagnostic for people. */
   readonly terminalReason?: string;
   readonly terminalOutputs?: JsonObject;
   readonly createdAt: Date;
@@ -410,7 +413,7 @@ export type CompleteStepAttemptInput = {
 } & (
   | { readonly status: "completed"; readonly outcome: string }
   | {
-      readonly status: "failed" | "cancelled" | "skipped" | "timed_out";
+      readonly status: "failed" | "cancelled" | "timed_out";
       readonly outcome?: never;
     }
 );
@@ -421,6 +424,7 @@ export interface TransitionRunInput {
   readonly currentState?: string;
   readonly pausedFromStatus?: "running" | "waiting";
   readonly lastGate?: WorkflowRunSnapshot["lastGate"];
+  readonly finishOutcome?: string;
   readonly terminalReason?: string;
   readonly terminalOutputs?: JsonObject;
   readonly now: Date;
@@ -475,17 +479,17 @@ export interface WorkflowStore {
    * Adds an attempt. With `limits`, the same atomic write decides admission across every run of the
    * workflow, so concurrent callers cannot both take the last place:
    *
-   * - `concurrency` attempts of the step are `running`: the attempt is `waiting` on
+   * - `concurrency` attempts of the step are `running` in runs that have not ended: the attempt is
+   *   `waiting` on
    *   `{ kind: "pending", reason: "step_concurrency_limit" }`, with `wakeAt` 60 seconds out as a
    *   backstop for a lost wakeup.
    * - `pace.max` starts fall in `(now - pace.windowMs, now]`: `waiting` on `step_pace_limit`, with
    *   `wakeAt` when the oldest of them leaves the window.
    * - Otherwise it is `running`, started at `now`.
    *
-   * A start is an admitted attempt. A `skipped` attempt is not one, nor is an attempt parked on a
-   * `pending` wait, even if it is cancelled there. A waiting or running run takes the attempt's
-   * status. A paused or ended run keeps its own, and its attempt is recorded `cancelled`, so it
-   * holds no place.
+   * A start is an admitted attempt. An attempt parked on a `pending` wait is not one, even if it
+   * is cancelled there. A waiting or running run takes the attempt's status. A paused or ended
+   * run keeps its own, and its attempt is recorded `cancelled`, so it holds no place.
    */
   beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord>;
   setAttemptLeases(attemptId: string, leases: readonly ActiveAuthLease[]): Promise<void>;
@@ -521,7 +525,9 @@ export interface WorkflowStore {
     stepId: string,
     reasons: readonly StepLimitWaitReason[],
   ): Promise<SuspendedWaitRecord | undefined>;
+  /** Changes nothing when the run has ended or the attempt has. */
   completeStepAttempt(input: CompleteStepAttemptInput): Promise<WorkflowRunSnapshot>;
+  /** Changes nothing when the run has ended. */
   transitionRun(input: TransitionRunInput): Promise<WorkflowRunSnapshot>;
 
   listSuspendedWaits(
@@ -690,8 +696,8 @@ export interface WorkflowEngine {
   resume(runId: string): Promise<WorkflowRunSnapshot>;
   /**
    * Ends the run and releases its agents, leases and gates. Repeat it on a cancelled run to release
-   * what is still held: the run keeps its end time and no queued run starts. A run that is done or
-   * failed is returned unchanged.
+   * what is still held: the run keeps its end time and no queued run starts. A run that ended any
+   * other way is returned unchanged.
    */
   cancel(runId: string, reason?: string): Promise<WorkflowRunSnapshot>;
   tick(): Promise<TickResult>;

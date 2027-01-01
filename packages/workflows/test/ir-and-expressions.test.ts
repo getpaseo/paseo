@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defineWorkflow, expr, ref, step, terminal, tpl } from "../src/dsl.js";
+import { defineWorkflow, expr, ref, step, finish, tpl } from "../src/dsl.js";
 import {
   evaluateExpression,
   evaluateStringExpression,
@@ -23,11 +23,15 @@ const sampleContext: ExpressionContext = {
     reproduce: {
       outcome: "reproduced",
       outputs: { root_cause: "race condition", contributor_pr: null },
+      status: "completed",
+      error: null,
       attempts: 1,
     },
     fix: {
       outcome: "pr_ready",
       outputs: { pr_number: 108, head_sha: "abc123" },
+      status: "completed",
+      error: null,
       attempts: 2,
     },
   },
@@ -112,7 +116,7 @@ describe("static WorkflowIR validation", () => {
           b: step.agent({
             prompt: "b",
             outcomes: ["retry", "ok"],
-            on: { retry: "a", ok: terminal.done() },
+            on: { retry: "a", ok: finish.success() },
           }),
         },
       }),
@@ -129,7 +133,7 @@ describe("static WorkflowIR validation", () => {
           b: step.agent({
             prompt: "b",
             outcomes: ["retry", "ok"],
-            on: { retry: "a", ok: terminal.done() },
+            on: { retry: "a", ok: finish.success() },
           }),
         },
       }),
@@ -145,12 +149,12 @@ describe("static WorkflowIR validation", () => {
           prompt: "a",
           maxLoops: 3,
           on: { ok: "b" },
-          onMaxLoopsExceeded: terminal.failed("loop_limit"),
+          onMaxLoopsExceeded: finish.failed("loop_limit"),
         }),
         b: step.agent({
           prompt: "b",
           outcomes: ["retry", "ok"],
-          on: { retry: "a", ok: terminal.done() },
+          on: { retry: "a", ok: finish.success() },
         }),
       },
     });
@@ -165,7 +169,7 @@ describe("static WorkflowIR validation", () => {
         steps: {
           first: step.agent({
             prompt: tpl`Look at ${ref("steps.ghost.outputs.pr_number")}`,
-            on: { ok: terminal.done() },
+            on: { ok: finish.success() },
           }),
         },
       }),
@@ -182,7 +186,7 @@ describe("static WorkflowIR validation", () => {
             title: "Decide",
             recommended: "missing",
             choices: [{ id: "yes", label: "Yes" }],
-            on: { yes: terminal.done() },
+            on: { yes: finish.success() },
           }),
         },
       }),
@@ -197,7 +201,7 @@ describe("static WorkflowIR validation", () => {
         nap: {
           id: "nap",
           kind: "sleep",
-          on: { done: { terminal: "done" } },
+          on: { done: { finish: "success" } },
         },
       },
     };

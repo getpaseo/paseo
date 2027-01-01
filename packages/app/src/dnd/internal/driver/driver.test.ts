@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { createTouchHolds } from "@/components/ui/touch-hold";
 import type { DragAxis, DragPayload } from "../../types";
-import { createDragSession } from "../session";
+import { createDragSession, type DragSession } from "../session";
 import {
   createWebPointerController,
   decideNativePanMove,
@@ -46,17 +47,43 @@ function fakeClockTimers() {
   };
 }
 
+/** A scroll view around the dragged items. It scrolls again once every lock is released. */
+function fakeScroll() {
+  const locks = new Set<symbol>();
+  let taken = 0;
+  return {
+    lock: () => {
+      const lock = Symbol("scroll lock");
+      locks.add(lock);
+      taken += 1;
+      return () => void locks.delete(lock);
+    },
+    isLocked: () => locks.size > 0,
+    locksTaken: () => taken,
+  };
+}
+
 describe("WebPointerController", () => {
-  function setup(
+  function setup({
     session = createDragSession(),
-    payload: DragPayload = ITEM_1,
+    payload = ITEM_1,
     handleOnly = false,
-    onDragEnd?: (r: { dropped: boolean }) => void,
-  ) {
+    onDragEnd,
+    axis = "both",
+  }: {
+    session?: DragSession;
+    payload?: DragPayload;
+    handleOnly?: boolean;
+    onDragEnd?: (r: { dropped: boolean }) => void;
+    axis?: DragAxis;
+  } = {}) {
     const timers = fakeClockTimers();
     let captures = 0;
     let suspensions = 0;
     let tracking = false;
+    let touchClaims = 0;
+    const closed: string[] = [];
+    const touchHolds = createTouchHolds();
     const id = payload.kind === "sortable-item" ? payload.itemId : "x";
     const ctrl = createWebPointerController(
       session,
@@ -64,11 +91,20 @@ describe("WebPointerController", () => {
         ...timers,
         capturePointer: () => ((captures += 1), () => void (captures -= 1)),
         suspendSurfaces: () => ((suspensions += 1), () => void (suspensions -= 1)),
+        claimTouch: () => ((touchClaims += 1), () => void (touchClaims -= 1)),
         bindTracking: (active) => void (tracking = active),
       },
-      { id, payload, disabled: false, handleOnly, axis: "both", onDragEnd },
+      { id, payload, disabled: false, handleOnly, touchHolds, axis, onDragEnd },
     );
-    return { session, ctrl, timers, counts: () => [captures, suspensions, tracking] };
+    return {
+      session,
+      ctrl,
+      timers,
+      counts: () => [captures, suspensions, tracking],
+      closed,
+      openMenu: () => touchHolds.openMenu(() => void closed.push("menu")),
+      touchClaims: () => touchClaims,
+    };
   }
 
   it("arms mouse drag at 6px (not 5px), captures/suspends, cancels on Escape/blur, and isolates competing sources", () => {
@@ -85,8 +121,8 @@ describe("WebPointerController", () => {
       match: (p) =>
         p.kind === "sortable-item" ? { onDrop: () => void dropped.push(p.itemId) } : null,
     });
-    const env1 = setup(session, ITEM_1, false, ({ dropped: d }) => ends.push(d));
-    const env2 = setup(session, ITEM_2, false);
+    const env1 = setup({ session, onDragEnd: ({ dropped: d }) => ends.push(d) });
+    const env2 = setup({ session, payload: ITEM_2 });
     const pt = (x: number, y = 10, id = 1) => ({
       pointerId: id,
       pointerType: "mouse",
@@ -131,7 +167,7 @@ describe("WebPointerController", () => {
   });
 
   it("enforces exact 180ms touch hold (not 179ms) with 6px slop, handleOnly gating, and unmount cleanup", () => {
-    const env = setup(createDragSession(), ITEM_1, true);
+    const env = setup({ handleOnly: true });
     const t = (id: number, y: number) => ({
       pointerId: id,
       pointerType: "touch",
@@ -152,6 +188,111 @@ describe("WebPointerController", () => {
     env.ctrl.dispose();
     expect([env.session.getStatus(), ...env.counts()]).toEqual(["idle", 0, 0, false]);
   });
+
+  describe("touch on an item body", () => {
+    const touch = (x: number, y = 0) => ({
+      pointerId: 1,
+      pointerType: "touch",
+      button: 0,
+      clientX: x,
+      clientY: y,
+    });
+
+    it("opens the menu on a still or trembling hold and never lifts the item", () => {
+      const env = setup();
+      env.ctrl.onPointerDown(touch(100), false);
+      env.timers.advance(180);
+      expect([env.session.getStatus(), ...env.counts()]).toEqual(["idle", 0, 0, true]);
+      env.ctrl.onPointerMove(touch(102, 1));
+      expect(env.openMenu()).toBe(true);
+      env.ctrl.onPointerMove(touch(101, 2));
+      env.ctrl.onPointerUp(touch(101, 2));
+      expect([env.session.getStatus(), env.closed, env.timers.pending(), ...env.counts()]).toEqual([
+        "idle",
+        [],
+        0,
+        0,
+        0,
+        false,
+      ]);
+    });
+
+    it("leaves a swipe before the hold to the browser", () => {
+      const env = setup();
+      env.ctrl.onPointerDown(touch(100), false);
+      env.timers.advance(100);
+      env.ctrl.onPointerMove(touch(107));
+      env.timers.advance(500);
+      env.ctrl.onPointerMove(touch(160));
+      expect([env.session.getStatus(), env.touchClaims(), ...env.counts()]).toEqual([
+        "idle",
+        0,
+        0,
+        0,
+        false,
+      ]);
+    });
+
+    it("drags after a 10px move from the hold and refuses a late menu", () => {
+      const env = setup();
+      env.ctrl.onPointerDown(touch(100), false);
+      env.timers.advance(180);
+      expect(env.touchClaims()).toBe(1);
+      env.ctrl.onPointerMove(touch(109));
+      expect(env.session.getStatus()).toBe("idle");
+      env.ctrl.onPointerMove(touch(110));
+      expect([env.session.getStatus(), ...env.counts()]).toEqual(["active", 1, 1, true]);
+      expect(env.openMenu()).toBe(false);
+      env.ctrl.onPointerUp(touch(140));
+      expect([env.session.getStatus(), env.touchClaims(), ...env.counts()]).toEqual([
+        "idle",
+        0,
+        0,
+        0,
+        false,
+      ]);
+      expect(env.openMenu()).toBe(true);
+    });
+
+    it("locks a horizontal drag to where the item was held when the finger slants off the strip", () => {
+      const session = createDragSession();
+      const drops: Array<{ x: number; y: number }> = [];
+      session.registerTarget({
+        id: "strip",
+        disabled: false,
+        priority: 0,
+        depth: 0,
+        scrollContainerIds: [],
+        measure: (cb) => cb({ x: 0, y: 0, width: 400, height: 36 }),
+        match: () => ({ onDrop: ({ pointer }) => void drops.push({ x: pointer.x, y: pointer.y }) }),
+      });
+      const env = setup({ session, axis: "horizontal" });
+      env.ctrl.onPointerDown(touch(100, 18), false);
+      env.timers.advance(180);
+      env.ctrl.onPointerMove(touch(140, 60));
+      env.ctrl.onPointerUp(touch(200, 60));
+      expect(drops).toEqual([{ x: 200, y: 18 }]);
+    });
+
+    it("closes an open menu and drags after a 30px move", () => {
+      const env = setup();
+      env.ctrl.onPointerDown(touch(100), false);
+      env.timers.advance(180);
+      env.openMenu();
+      env.ctrl.onPointerMove(touch(129));
+      expect([env.session.getStatus(), env.closed]).toEqual(["idle", []]);
+      env.ctrl.onPointerMove(touch(130));
+      expect([env.session.getStatus(), env.closed]).toEqual(["active", ["menu"]]);
+      env.ctrl.onPointerCancel(1);
+      expect([env.session.getStatus(), env.touchClaims(), ...env.counts()]).toEqual([
+        "idle",
+        0,
+        0,
+        0,
+        false,
+      ]);
+    });
+  });
 });
 
 describe("NativeDragController", () => {
@@ -163,8 +304,7 @@ describe("NativeDragController", () => {
     });
     let haptics = 0;
     let disarms1 = 0;
-    let scrollLocked = false;
-    const locks: boolean[] = [];
+    const scroll = fakeScroll();
     const armed: number[] = [];
     const mkCtrl = (id: string, payload: DragPayload, handleOnly: boolean, onDisarm = () => {}) =>
       createNativeDragController(
@@ -172,12 +312,10 @@ describe("NativeDragController", () => {
         {
           ...timers,
           triggerHaptic: () => void (haptics += 1),
-          setContentDragActive: (active) => {
-            scrollLocked = active;
-            locks.push(active);
-          },
+          lockScroll: scroll.lock,
           canDriveOverlayOnUI: () => true,
           seedOverlayOnUI: () => {},
+          setActivationDistanceOnUI: () => {},
           markArmedOnUI: (sid: number) => void armed.push(sid),
           disarmOnUI: onDisarm,
         },
@@ -194,10 +332,10 @@ describe("NativeDragController", () => {
     timers.advance(179);
     expect(session.getStatus()).toBe("idle");
     timers.advance(1);
-    expect([haptics, armed, locks, session.getStatus(), overlayWrites]).toEqual([
+    expect([haptics, armed, scroll.locksTaken(), session.getStatus(), overlayWrites]).toEqual([
       1,
       [2],
-      [true],
+      1,
       "active",
       [],
     ]);
@@ -209,16 +347,23 @@ describe("NativeDragController", () => {
     expect(session.getStatus()).toBe("active");
     ctrl2.beginPanTouch(1, 20, 20);
     timers.advance(180);
-    expect([session.isDraggingSource("r2"), scrollLocked, disarms1, locks]).toEqual([
-      true,
-      true,
-      1,
-      [true, false, true],
-    ]);
+    ctrl2.move(1, 20, 30);
+    expect([session.isDraggingSource("r2"), scroll.isLocked(), disarms1]).toEqual([true, true, 1]);
     ctrl.finalize(2);
-    expect([session.isDraggingSource("r2"), scrollLocked]).toEqual([true, true]);
+    expect([session.isDraggingSource("r2"), scroll.isLocked()]).toEqual([true, true]);
     ctrl2.end(1, true, 20, 60);
-    expect([session.getStatus(), scrollLocked]).toEqual(["idle", false]);
+    expect([session.getStatus(), scroll.isLocked()]).toEqual(["idle", false]);
+
+    // A drag that ends while another item is still held leaves the scroll to that item.
+    ctrl.onHandleTouch("start", 10, 10);
+    ctrl.beginPanTouch(4, 10, 10);
+    timers.advance(180);
+    ctrl2.beginPanTouch(2, 20, 20);
+    timers.advance(180);
+    ctrl.end(4, false, 10, 10);
+    expect([session.getStatus(), scroll.isLocked()]).toEqual(["idle", true]);
+    ctrl2.finalize(2);
+    expect([session.getStatus(), scroll.isLocked()]).toEqual(["idle", false]);
   });
 
   it("ignores stale sid finalize/end/failPendingOnScroll during a new pending hold", () => {
@@ -230,9 +375,10 @@ describe("NativeDragController", () => {
       {
         ...timers,
         triggerHaptic: () => {},
-        setContentDragActive: () => {},
+        lockScroll: () => () => {},
         canDriveOverlayOnUI: () => true,
         seedOverlayOnUI: () => {},
+        setActivationDistanceOnUI: () => {},
         markArmedOnUI: (sid: number) => void armed.push(sid),
         disarmOnUI: () => {},
       },
@@ -262,7 +408,7 @@ describe("decideNativePanMove", () => {
   it.each<
     [
       label: string,
-      input: Parameters<typeof decideNativePanMove>[0],
+      input: Omit<Parameters<typeof decideNativePanMove>[0], "activationDistance">,
       expected: NativePanMoveDecision,
     ]
   >([
@@ -327,7 +473,7 @@ describe("decideNativePanMove", () => {
       "activate",
     ],
   ])("%s", (_label, input, expected) => {
-    expect(decideNativePanMove(input)).toBe(expected);
+    expect(decideNativePanMove({ ...input, activationDistance: 0 })).toBe(expected);
   });
 });
 
@@ -356,18 +502,15 @@ describe("NativeDragGroupController", () => {
     });
     let haptics = 0;
     let disarms = 0;
-    let scrollLocked = false;
-    const locks: boolean[] = [];
+    const scroll = fakeScroll();
     const armed: Array<{ sid: number; x: number; y: number; axis: DragAxis }> = [];
     const group = createNativeDragGroupController({
       ...timers,
       triggerHaptic: () => void (haptics += 1),
-      setContentDragActive: (active) => {
-        scrollLocked = active;
-        locks.push(active);
-      },
+      lockScroll: scroll.lock,
       canDriveOverlayOnUI: () => true,
       seedOverlayOnUI: () => {},
+      setActivationDistanceOnUI: () => {},
       markArmedOnUI: (sid, x, y, armedAxis) => void armed.push({ sid, x, y, axis: armedAxis }),
       disarmOnUI: () => void (disarms += 1),
     });
@@ -410,11 +553,11 @@ describe("NativeDragGroupController", () => {
       ends,
       overlayWrites,
       armed,
-      locks,
+      locksTaken: scroll.locksTaken,
       state: () => ({
         haptics,
         disarms,
-        scrollLocked,
+        scrollLocked: scroll.isLocked(),
         idle: group.isIdle(),
         status: session.getStatus(),
       }),
@@ -483,6 +626,7 @@ describe("NativeDragGroupController", () => {
 
     // Hold completes for Row A at Finger 1's coordinates — never hijacked by Row B.
     env.timers.advance(180);
+    env.group.move(1, 15, 60);
     expect(env.session.isDraggingSource("r1")).toBe(true);
     expect(env.armed).toEqual([{ sid: 1, x: 15, y: 50, axis: "vertical" }]);
 
@@ -515,6 +659,7 @@ describe("NativeDragGroupController", () => {
     env.group.beginPanTouch(2, 20, 80);
     env.group.onRowTouch(env.rowA, "start", false, 20, 80);
     env.timers.advance(180);
+    env.group.move(2, 20, 90);
     expect(env.session.isDraggingSource("r1")).toBe(true);
     env.group.finalize(2);
     expect(env.ends).toEqual([{ id: "r1", dropped: false }]);
@@ -555,6 +700,7 @@ describe("NativeDragGroupController", () => {
     env.group.beginPanTouch(5, 10, 10);
     env.group.onRowTouch(rowA2, "start", false, 10, 10);
     env.timers.advance(180);
+    env.group.move(5, 10, 20);
     expect(env.session.isDraggingSource("r1")).toBe(true);
     env.group.dispose();
     expect([env.session.getStatus(), env.state().scrollLocked, env.group.isIdle()]).toEqual([
@@ -624,15 +770,15 @@ describe("NativeDragGroupController", () => {
     env.group.onRowTouch(rowCancel, "start", false, 10, 20);
     env.group.beginPanTouch(1, 10, 20);
     env.timers.advance(180);
+    env.group.move(1, 10, 30);
     expect(env.state()).toEqual({
-      haptics: 0,
-      disarms: 0,
+      haptics: 1,
+      disarms: 1,
       scrollLocked: false,
       idle: true,
       status: "idle",
     });
-    expect(env.locks).toEqual([]);
-    expect(env.armed).toEqual([]);
+    expect(env.locksTaken()).toBe(1);
   });
 });
 
@@ -661,13 +807,15 @@ describe("Native pan worklet pipeline", () => {
       activated: cell(false),
       startX: cell(0),
       startY: cell(0),
+      activationDistance: cell(0),
     };
-    let scrollLocked = false;
+    const scroll = fakeScroll();
+    let haptics = 0;
     const host = createNativePanHost({
       state,
       getOverlay: () => groupOverlay,
-      triggerHaptic: () => {},
-      setContentDragActive: (active) => void (scrollLocked = active),
+      triggerHaptic: () => void (haptics += 1),
+      lockScroll: scroll.lock,
       setTimer: timers.setTimer,
       clearTimer: timers.clearTimer,
     });
@@ -679,7 +827,8 @@ describe("Native pan worklet pipeline", () => {
       state,
       group,
       groupOverlay,
-      isScrollLocked: () => scrollLocked,
+      isScrollLocked: scroll.isLocked,
+      haptics: () => haptics,
       touchesDown: (id: number, x: number, y: number, numberOfTouches = 1) => {
         const started = stepNativePanTouchesDown(state, {
           changedTouches: [{ id, absoluteX: x, absoluteY: y }],
@@ -695,6 +844,10 @@ describe("Native pan worklet pipeline", () => {
         );
         if (res.action === "fail" && res.failPendingSid !== null) {
           group.failPendingOnScroll(res.failPendingSid);
+        }
+        if (res.action === "activate") {
+          const lifted = stepNativePanUpdate(state, groupOverlay);
+          if (lifted) group.move(lifted.sid, lifted.x, lifted.y);
         }
         return res.action;
       },
@@ -746,7 +899,7 @@ describe("Native pan worklet pipeline", () => {
       source: { id: "r1", payload: ITEM_1, disabled: false, handleOnly: false, axis: "vertical" },
     });
 
-    // Unarmed touch down must not clobber existing overlay coordinates.
+    // Neither a touch down nor a hold may move the preview: another drag may be using it.
     groupOverlay.x.value = 77;
     groupOverlay.y.value = 88;
     env.group.onRowTouch(rowA, "start", false, 20, 100, 1, "f1");
@@ -756,11 +909,12 @@ describe("Native pan worklet pipeline", () => {
     // Hold 180ms to arm, then move Finger 1 vertically to activate.
     env.timers.advance(180);
     expect([groupOverlay.x.value, groupOverlay.y.value, env.isScrollLocked()]).toEqual([
-      20,
-      100,
+      77,
+      88,
       true,
     ]);
     expect(env.touchesMove(1, 20, 112)).toBe("activate");
+    expect([groupOverlay.x.value, groupOverlay.y.value]).toEqual([20, 112]);
     env.update();
     expect([groupOverlay.x.value, groupOverlay.y.value]).toEqual([20, 112]);
 
@@ -838,6 +992,7 @@ describe("Native pan worklet pipeline", () => {
     expect([groupOverlay.x.value, groupOverlay.y.value]).toEqual([11, 22]);
     expect(provider2Overlay).toEqual([
       [40, 80],
+      [55, 80],
       [55, 80],
     ]);
     env.end(true);
@@ -942,5 +1097,144 @@ describe("Native pan worklet pipeline", () => {
     env.finalize();
     expect([session.getStatus(), env.isScrollLocked()]).toEqual(["idle", false]);
     expect(drops).toEqual([{ x: 40, y: 620 }]);
+  });
+
+  describe("touch on an item body", () => {
+    function setupItem() {
+      const overlay = { x: cell(0), y: cell(0) };
+      const env = setupPanPipeline({
+        initialAxis: "horizontal",
+        hasSimultaneous: false,
+        overlay,
+      });
+      const session = createDragSession();
+      const drops: Array<{ x: number; y: number }> = [];
+      const touchHolds = createTouchHolds();
+      const closed: string[] = [];
+      session.registerTarget({
+        id: "strip",
+        disabled: false,
+        priority: 0,
+        depth: 0,
+        scrollContainerIds: [],
+        measure: (cb) => cb({ x: 0, y: 0, width: 800, height: 400 }),
+        match: () => ({ onDrop: (ctx) => void drops.push({ x: ctx.pointer.x, y: ctx.pointer.y }) }),
+      });
+      const row = env.group.allocateRowToken();
+      env.group.upsertRow(row, {
+        session,
+        overlay,
+        source: {
+          id: "tab",
+          payload: ITEM_1,
+          disabled: false,
+          handleOnly: false,
+          touchHolds,
+          axis: "horizontal",
+        },
+      });
+      return {
+        ...env,
+        session,
+        overlay,
+        drops,
+        closed,
+        press: () => {
+          env.group.onRowTouch(row, "start", false, 100, 20);
+          env.touchesDown(1, 100, 20);
+        },
+        openMenu: () => touchHolds.openMenu(() => void closed.push("menu")),
+        release: (x: number, y: number) => {
+          env.touchesMove(1, x, y);
+          const action = env.touchesUp(1, x, y, 0);
+          if (action === "none") env.end(true);
+          env.finalize();
+        },
+        settled: () => [session.getStatus(), env.group.isIdle(), env.isScrollLocked()],
+      };
+    }
+
+    it("opens the menu on a still or trembling hold and never lifts the item", () => {
+      const env = setupItem();
+      env.press();
+      env.timers.advance(180);
+      expect([env.haptics(), env.session.getStatus(), env.isScrollLocked()]).toEqual([
+        1,
+        "idle",
+        true,
+      ]);
+      expect(env.touchesMove(1, 102, 21)).toBe("none");
+      expect(env.openMenu()).toBe(true);
+      expect(env.touchesMove(1, 99, 22)).toBe("none");
+      env.release(101, 20);
+      expect([...env.settled(), env.closed, env.drops]).toEqual(["idle", true, false, [], []]);
+    });
+
+    it("leaves a swipe before the hold to the scroll view", () => {
+      const env = setupItem();
+      env.press();
+      env.timers.advance(100);
+      expect(env.touchesMove(1, 105, 20)).toBe("fail");
+      env.finalize();
+      env.timers.advance(500);
+      expect([env.haptics(), ...env.settled()]).toEqual([0, "idle", true, false]);
+    });
+
+    it("drags after a 10px move from the hold, tracks the finger, and refuses a late menu", () => {
+      const env = setupItem();
+      env.press();
+      env.timers.advance(180);
+      expect(env.touchesMove(1, 109, 20)).toBe("none");
+      expect(env.session.getStatus()).toBe("idle");
+      expect(env.touchesMove(1, 110, 20)).toBe("activate");
+      expect([env.haptics(), env.session.getStatus(), env.overlay.x.value]).toEqual([
+        1,
+        "active",
+        110,
+      ]);
+      expect(env.openMenu()).toBe(false);
+      env.touchesMove(1, 160, 44);
+      env.update();
+      expect([env.overlay.x.value, env.overlay.y.value]).toEqual([160, 20]);
+      env.release(200, 44);
+      expect([...env.settled(), env.drops]).toEqual(["idle", true, false, [{ x: 200, y: 20 }]]);
+      expect(env.openMenu()).toBe(true);
+    });
+
+    it("closes an open menu and drags after a 30px move", () => {
+      const env = setupItem();
+      env.press();
+      env.timers.advance(180);
+      env.openMenu();
+      expect(env.touchesMove(1, 129, 20)).toBe("none");
+      expect([env.session.getStatus(), env.closed]).toEqual(["idle", []]);
+      expect(env.touchesMove(1, 130, 20)).toBe("activate");
+      expect([env.session.getStatus(), env.closed]).toEqual(["active", ["menu"]]);
+      env.release(180, 20);
+      expect([...env.settled(), env.drops]).toEqual(["idle", true, false, [{ x: 180, y: 20 }]]);
+    });
+
+    it("cleans up a cancelled hold and ignores a second finger", () => {
+      const env = setupItem();
+      env.press();
+      env.timers.advance(180);
+      env.touchesDown(2, 300, 20, 2);
+      expect(env.touchesMove(2, 400, 20, 2)).toBe("none");
+      expect(env.session.getStatus()).toBe("idle");
+      expect(env.touchesCancelled()).toBe("fail");
+      env.finalize();
+      expect([...env.settled(), env.closed]).toEqual(["idle", true, false, []]);
+
+      // The next hold starts from the short distance again, even after a menu raised it.
+      env.press();
+      env.timers.advance(180);
+      env.openMenu();
+      env.release(100, 20);
+      env.press();
+      env.timers.advance(180);
+      expect(env.touchesMove(1, 110, 20)).toBe("activate");
+      env.release(110, 20);
+      expect(env.settled()).toEqual(["idle", true, false]);
+    });
   });
 });

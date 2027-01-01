@@ -4,8 +4,14 @@ import { render } from "@testing-library/react";
 import { createRef, forwardRef, useLayoutEffect } from "react";
 import { Animated, type ScrollView, View } from "react-native";
 import { describe, expect, it, vi } from "vitest";
-import { EndPinnedScrollView, type EndPinMode, resolveInitialEndPinMode } from "./native-end-pin";
 import {
+  END_PIN_FOLLOWS_VIEWPORT_RESIZE as DEFAULT_END_PIN_FOLLOWS_VIEWPORT_RESIZE,
+  EndPinnedScrollView,
+  type EndPinMode,
+  resolveInitialEndPinMode,
+} from "./native-end-pin";
+import {
+  END_PIN_FOLLOWS_VIEWPORT_RESIZE as GPUI_END_PIN_FOLLOWS_VIEWPORT_RESIZE,
   createGpuiEndPinnedScrollView,
   getInitialEndPinMode as getGpuiInitialEndPinMode,
   type GpuiAnimatedScrollViewProps,
@@ -31,6 +37,7 @@ describe("native-end-pin (default)", () => {
     expect(resolveInitialEndPinMode("android")).toBe("native");
     expect(resolveInitialEndPinMode("ios")).toBe("none");
     expect(resolveInitialEndPinMode("web")).toBe("none");
+    expect(DEFAULT_END_PIN_FOLLOWS_VIEWPORT_RESIZE).toBe(false);
   });
 
   it("renders dummy anchor views for initial and following modes and omits them when off", () => {
@@ -149,8 +156,9 @@ describe("post-commit committed content size reporting", () => {
 });
 
 describe("native-end-pin (gpui)", () => {
-  it("reports synchronous initial end-pinning", () => {
+  it("reports synchronous initial end-pinning and viewport-resize end-pinning", () => {
     expect(getGpuiInitialEndPinMode()).toBe("synchronous");
+    expect(GPUI_END_PIN_FOLLOWS_VIEWPORT_RESIZE).toBe(true);
   });
 
   it.each<{ mode: EndPinMode; expectedPinToEnd: boolean }>([
