@@ -89,6 +89,7 @@ describe("cursor usage source", () => {
     for (const key of [
       "APPDATA",
       "XDG_CONFIG_HOME",
+      "CURSOR_CONFIG_DIR",
       "COPILOT_TOKEN",
       "GITHUB_TOKEN",
       "GITHUB_PAT",
@@ -824,6 +825,28 @@ describe("cross-platform credential discovery and encrypted token handling", () 
         ).toEqual([]);
       },
     );
+
+    it("keeps independent Cursor desktop and env accounts when the CLI switch is active", async () => {
+      writeCursorAuthJson(homeDir, "cursor_cli_jwt");
+      writeCursorStateDb(homeDir, { "cursorAuth/accessToken": "cursor_desktop_jwt" });
+      writeGrokSwitch(join(homeDir, ".cursor"), JSON.stringify({ schema: 1, state: "active" }));
+      process.env["CURSOR_ACCESS_TOKEN"] = "cursor_env_jwt";
+
+      const accounts = await discover({ platform: "linux", readKeychain: noKeychain });
+      expect(accounts).toEqual([
+        {
+          key: expect.stringMatching(/^store-[a-f0-9]{64}$/),
+          input: { store: "env", locator: "CURSOR_ACCESS_TOKEN" },
+        },
+        {
+          key: expect.stringMatching(/^store-[a-f0-9]{64}$/),
+          input: {
+            store: "sqlite",
+            locator: join(homeDir, ".config", "Cursor", "User", "globalStorage", "state.vscdb"),
+          },
+        },
+      ]);
+    });
 
     it("honors CURSOR_CONFIG_DIR over XDG_CONFIG_HOME and ~/.cursor", async () => {
       const explicitDir = join(homeDir, "custom-cursor");

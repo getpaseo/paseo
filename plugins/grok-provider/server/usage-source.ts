@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -18,6 +19,7 @@ import {
 import { GROK_INSTALL_URL, GROK_SIGN_IN_HINT, runGrok } from "./cli.js";
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 18_000;
+const MAX_ACCOUNTS = 64;
 const USAGE_ARGS = ["usage", "--json"] as const;
 const OPENCODE_GROK_PROVIDERS = new Set(["xai", "grok"]);
 
@@ -26,7 +28,7 @@ const NOT_SIGNED_IN_PATTERN =
 const UNSUPPORTED_USAGE_PATTERN =
   /(?:unexpected|unknown|unrecognized)\s+(?:argument|subcommand|command)\s+["'`]?usage["'`]?/i;
 
-const inputSchema = z.object({ launch: z.string().min(1) }).strict();
+const inputSchema = z.object({ account: z.string().min(1) }).strict();
 
 const payAsYouGoSchema = z.object({
   mode: z.string(),
@@ -63,17 +65,12 @@ function resolveGrokHome(env: Readonly<Record<string, string | undefined>>): str
   return path.resolve(env.HOME ?? env.USERPROFILE ?? homedir(), ".grok");
 }
 
-export function grokAccountKey(env: Readonly<Record<string, string | undefined>>): string {
-  return hashAccountKey(resolveGrokHome(env));
+function hasGrokLogin(grokHome: string): boolean {
+  return existsSync(path.join(grokHome, "auth.json"));
 }
 
-function stableLaunchLocator(launch: ProviderLaunch): string {
-  const sortedEnv = Object.fromEntries(
-    Object.entries(launch.env).sort(([left], [right]) => (left < right ? -1 : 1)),
-  );
-  return hashAccountKey(
-    JSON.stringify({ command: launch.command, args: launch.args, env: sortedEnv }),
-  );
+export function grokAccountKey(env: Readonly<Record<string, string | undefined>>): string {
+  return hashAccountKey(resolveGrokHome(env));
 }
 
 function normalizeResetTime(value: string | null | undefined): string | null {
@@ -318,7 +315,14 @@ export type RunGrokUsageFn = (
 
 export interface GrokUsageSourceOptions {
   commandTimeoutMs?: number;
+  maxAccounts?: number;
   runUsage?: RunGrokUsageFn;
+  hasLogin?: (grokHome: string) => boolean;
+}
+
+interface AccountEntry {
+  grokHome: string;
+  launch?: ProviderLaunch;
 }
 
 function isMatchingOpenCodeSession(scope: Extract<UsageScope, { kind: "session" }>): boolean {
@@ -327,17 +331,30 @@ function isMatchingOpenCodeSession(scope: Extract<UsageScope, { kind: "session" 
   return OPENCODE_GROK_PROVIDERS.has(modelProvider ?? "");
 }
 
+function fallbackLaunch(grokHome: string): ProviderLaunch {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) env[key] = value;
+  }
+  env.GROK_HOME = grokHome;
+  return { command: "grok", args: [], env };
+}
+
 export class GrokUsageSource {
-  private readonly launches = new Map<string, ProviderLaunch>();
-  private readonly locatorByAccount = new Map<string, string>();
+  // Keyed by account hash so rotating launch env replaces prior credentials in place.
+  private readonly entries = new Map<string, AccountEntry>();
   private readonly commandTimeoutMs: number;
+  private readonly maxAccounts: number;
   private readonly runUsage: RunGrokUsageFn;
+  private readonly hasLogin: (grokHome: string) => boolean;
 
   constructor(options: GrokUsageSourceOptions = {}) {
     this.commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+    this.maxAccounts = options.maxAccounts ?? MAX_ACCOUNTS;
     this.runUsage =
       options.runUsage ??
       ((launch, runOptions) => runGrok(launch, USAGE_ARGS, { timeoutMs: runOptions.timeoutMs }));
+    this.hasLogin = options.hasLogin ?? hasGrokLogin;
   }
 
   registration(): UsageSourceRegistration {
@@ -351,26 +368,36 @@ export class GrokUsageSource {
       input: inputSchema,
       discover: async (scope) => {
         if (scope.kind === "global") {
-          if (!scope.launch) return [];
-          return [this.rememberLaunch(scope.launch)];
+          if (scope.launch) {
+            return [this.rememberAccount(resolveGrokHome(scope.launch.env), scope.launch)];
+          }
+          const grokHome = resolveGrokHome(process.env);
+          return this.hasLogin(grokHome) ? [this.rememberAccount(grokHome)] : [];
         }
         if (scope.provider === "grok") {
-          if (scope.launch) return [this.rememberLaunch(scope.launch)];
-          const key = grokAccountKey(scope.env);
-          const locator = this.locatorByAccount.get(key);
-          return locator ? [{ key, input: { launch: locator } }] : [];
+          if (scope.launch) {
+            return [this.rememberAccount(resolveGrokHome(scope.launch.env), scope.launch)];
+          }
+          const grokHome = resolveGrokHome(scope.env);
+          const key = hashAccountKey(grokHome);
+          return this.entries.has(key) || this.hasLogin(grokHome)
+            ? [this.rememberAccount(grokHome)]
+            : [];
         }
         if (isMatchingOpenCodeSession(scope)) {
-          const key = grokAccountKey(scope.env);
-          const locator = this.locatorByAccount.get(key);
-          return locator ? [{ key, input: { launch: locator } }] : [];
+          const grokHome = resolveGrokHome(scope.env);
+          const key = hashAccountKey(grokHome);
+          return this.entries.has(key) || this.hasLogin(grokHome)
+            ? [this.rememberAccount(grokHome)]
+            : [];
         }
         return [];
       },
       fetch: async (value) => {
-        const { launch: locator } = inputSchema.parse(value);
-        const launch = this.launches.get(locator);
-        if (!launch) throw new Error("Grok Build launch no longer exists");
+        const { account } = inputSchema.parse(value);
+        const entry = this.entries.get(account);
+        if (!entry) throw new Error("Grok Build launch no longer exists");
+        const launch = entry.launch ?? fallbackLaunch(entry.grokHome);
 
         let stdout: string;
         try {
@@ -392,12 +419,20 @@ export class GrokUsageSource {
     };
   }
 
-  private rememberLaunch(launch: ProviderLaunch): { key: string; input: { launch: string } } {
-    const key = grokAccountKey(launch.env);
-    const locator = stableLaunchLocator(launch);
-    this.launches.set(locator, launch);
-    this.locatorByAccount.set(key, locator);
-    return { key, input: { launch: locator } };
+  private rememberAccount(
+    grokHome: string,
+    launch?: ProviderLaunch,
+  ): { key: string; input: { account: string } } {
+    const key = hashAccountKey(grokHome);
+    const existing = this.entries.get(key);
+    this.entries.delete(key);
+    this.entries.set(key, { grokHome, launch: launch ?? existing?.launch });
+    while (this.entries.size > this.maxAccounts) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+    return { key, input: { account: key } };
   }
 }
 

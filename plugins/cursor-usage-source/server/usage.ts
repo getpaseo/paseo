@@ -416,10 +416,12 @@ function globalCandidates(lookup: CursorCredentialLookup): UsageInput[] {
 export async function discover(lookup: CursorCredentialLookup = {}): Promise<UsageAccount[]> {
   const env = lookup.env ?? process.env;
   const home = lookup.home ?? env.HOME ?? env.USERPROFILE ?? homedir();
-  if (await isGrokSwitchActive(env, home)) return [];
+  const cliSwitched = await isGrokSwitchActive(env, home);
   const accounts: UsageAccount[] = [];
   const seenTokens = new Set<string>();
   for (const input of globalCandidates(lookup)) {
+    // grok-switch.json migrates cursor-agent CLI stores only; keep desktop and env accounts.
+    if (cliSwitched && (input.store === "file" || input.store === "keychain")) continue;
     const token = await readToken(input, lookup);
     if (!token || seenTokens.has(token)) continue;
     seenTokens.add(token);
