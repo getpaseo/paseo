@@ -30,6 +30,8 @@ interface FakeGrok {
   authenticated?: boolean;
   /** Stdout of `grok update --check --json`; the command fails when absent. */
   updateCheck?: unknown;
+  /** Why `update --check` refuses when `updateCheck` is unset. Defaults to having no channel. */
+  updateRefusal?: string;
   authMethods?: string[];
   /** Refuse `session/new` until the client authenticates. */
   requireAuth?: boolean;
@@ -58,7 +60,8 @@ function fakeGrokSource(grok: FakeGrok): string {
       print(JSON.stringify({ isAuthenticated: grok.authenticated ?? true }));
     } else if (args.includes("--check")) {
       if (grok.updateCheck === undefined) {
-        process.stderr.write('Error: Grok is not updating: config defines no custom channel with binary = "agent-host"\\n');
+        const reason = grok.updateRefusal ?? 'config defines no custom channel with binary = "agent-host"';
+        process.stderr.write("Error: Grok is not updating: " + reason + "\\n");
         process.exitCode = 1;
       } else print(JSON.stringify(grok.updateCheck));
     } else if (args.includes("update")) {
@@ -735,6 +738,17 @@ describe("Grok Build installation", () => {
 
     await expect(installation.checkForUpdates!({ launch, signal })).resolves.toMatchObject({
       status: "unknown",
+    });
+  });
+
+  it("does not answer from the unified release when the CLI refuses for another reason", async () => {
+    const updateRefusal = 'config defines several custom channels with binary = "agent-host"';
+    const { launch } = await fakeGrok({ updateRefusal });
+    const installation = createGrokInstallation({ fetchImpl: releasePointer("2.1.0") });
+
+    await expect(installation.checkForUpdates!({ launch, signal })).resolves.toEqual({
+      status: "unknown",
+      message: expect.stringContaining(updateRefusal),
     });
   });
 

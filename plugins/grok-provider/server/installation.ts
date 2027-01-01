@@ -36,6 +36,9 @@ function compareReleases(installed: string, latest: string): ProviderUpdateCheck
   return { status: "available", versions: [latest] };
 }
 
+// The CLI refuses to check for other reasons under the same "Grok is not updating" prefix.
+const NO_CHANNEL_REFUSAL = "Grok is not updating: config defines no custom channel";
+
 /**
  * `grok update --check` follows the configured channel. Null when config.toml names no channel,
  * which the CLI refuses to check.
@@ -56,7 +59,7 @@ async function checkWithCli(
   } catch (error) {
     if (signal.aborted) throw signal.reason ?? error;
     const message = error instanceof Error ? error.message : String(error);
-    if (message.includes("Grok is not updating")) return null;
+    if (message.includes(NO_CHANNEL_REFUSAL)) return null;
     return { status: "unknown", message: `Could not check for Grok Build updates: ${message}` };
   }
 }
