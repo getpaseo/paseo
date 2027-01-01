@@ -242,6 +242,7 @@ interface MutableAttempt {
   outcome?: string;
   output?: StepAttemptRecord["output"];
   error?: string;
+  retryable?: boolean;
   wait?: StepWaitSpec;
   activeLeases: ActiveAuthLease[];
   startedAt: Date;
@@ -719,6 +720,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       attempt.outcome = input.outcome;
       attempt.output = input.output === undefined ? undefined : structuredClone(input.output);
       attempt.error = input.error;
+      attempt.retryable = input.retryable;
       attempt.wait = undefined;
       attempt.finishedAt = new Date(input.now.getTime());
       run.updatedAt = new Date(input.now.getTime());

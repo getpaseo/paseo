@@ -47,7 +47,11 @@ export function readCallResult(
     const reason = target.terminalReason ?? "no reason given";
     return { status: "failed", error: `called ${callee} ${target.status}: ${reason}` };
   }
-  const outcome = target.finishOutcome ?? (target.status === "succeeded" ? "success" : "skipped");
+  const outcome = target.finishOutcome;
+  if (outcome === undefined) {
+    const error = `called ${callee} ${target.status}, but its store recorded no finishOutcome`;
+    return { status: "failed", error };
+  }
   if (outcomeRoute(step.on, outcome) === undefined) {
     return { status: "failed", error: `unhandled outcome "${outcome}" from ${callee}` };
   }

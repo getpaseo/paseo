@@ -76,23 +76,30 @@ function createHost(
   return { engine, store, clock, runner, report, load, runsOf };
 }
 
-/** A store that runs `before` ahead of the first call of `method` made while armed. */
+type Host = ReturnType<typeof createHost>;
+
+/** A store that runs `before` ahead of the first matching call of `method` made while armed. */
 function interleave<Method extends keyof WorkflowStore>(store: WorkflowStore, method: Method) {
   let before: ((...args: unknown[]) => Promise<void>) | undefined;
+  let matches: (...args: unknown[]) => boolean = () => true;
   const original = (store[method] as (...args: unknown[]) => Promise<unknown>).bind(store);
   const wrapped = {
     ...store,
     async [method](...args: unknown[]) {
-      const hook = before;
-      before = undefined;
+      let hook: typeof before;
+      if (matches(...args)) {
+        hook = before;
+        before = undefined;
+      }
       await hook?.(...args);
       return original(...args);
     },
   } as WorkflowStore;
   return {
     store: wrapped,
-    arm(hook: (...args: unknown[]) => Promise<void>) {
+    arm(hook: (...args: unknown[]) => Promise<void>, when: typeof matches = () => true) {
       before = hook;
+      matches = when;
     },
   };
 }
@@ -233,14 +240,125 @@ describe("calling a workflow", () => {
     expect((await host.load(target!.id)).status).toBe("running");
   });
 
-  it("maps a callee outcome named timeout apart from the step's own timeout", () => {
-    expect(() =>
-      compileWorkflowYaml(
-        caller
-          .replace("draft: {", "timeout: {")
-          .replace("    on_error:", "    timeout: 1m\n    on_error:"),
-      ),
-    ).not.toThrow();
+  it("does not time out a later call with the expiry of an earlier one", async () => {
+    const memory = createMemoryWorkflowStore();
+    let afterListing: (() => Promise<unknown>) | undefined;
+    const store: WorkflowStore = {
+      ...memory,
+      async findExpiredWaits(now) {
+        const expired = await memory.findExpiredWaits(now);
+        const hook = afterListing;
+        afterListing = undefined;
+        await hook?.();
+        return expired;
+      },
+    };
+    const twice = `
+id: twice
+on: [{ event: manual.run, next: first }]
+states:
+  first:
+    kind: workflow
+    workflow: review
+    inputs: { pr: "1" }
+    timeout: 1m
+    on_timeout: { finish: failed, reason: first_timed_out }
+    on: { approved: { next: second } }
+  second:
+    kind: workflow
+    workflow: review
+    inputs: { pr: "2" }
+    on: { approved: success }
+`;
+    const host = createHost([review, twice], { store });
+    const run = await host.engine.start({ workflowId: "twice" });
+    const [target] = await host.runsOf("review");
+
+    host.clock.advance(60_000);
+    afterListing = () => host.report(target!.id, "approved");
+    await host.engine.tick();
+
+    expect(await host.load(run.id)).toMatchObject({ status: "waiting", currentState: "second" });
+  });
+
+  it("fails the call when the store lost how the called run ended", async () => {
+    const memory = createMemoryWorkflowStore();
+    const store: WorkflowStore = {
+      ...memory,
+      async loadRun(runId) {
+        const run = await memory.loadRun(runId);
+        return run && { ...run, finishOutcome: undefined };
+      },
+    };
+    const host = createHost([review, caller.replace("      approved:", "      success:")], {
+      store,
+    });
+    const run = await host.engine.start({ workflowId: "caller" });
+    const [target] = await host.runsOf("review");
+
+    await host.report(target!.id, "approved");
+
+    const ended = await host.load(run.id);
+    expect(ended).toMatchObject({ status: "failed", terminalReason: "call_failed" });
+    expect(ended.attempts[0]?.error).toContain("finishOutcome");
+  });
+
+  it("calls again on advance after the call was never recorded", async () => {
+    const hooked = interleave(createMemoryWorkflowStore(), "callWorkflow");
+    hooked.arm(() => Promise.reject(new Error("database unavailable")));
+    const host = createHost([review, caller], { store: hooked.store });
+    await expect(host.engine.start({ workflowId: "caller" })).rejects.toThrow(
+      "database unavailable",
+    );
+    const [stranded] = await host.runsOf("caller");
+
+    await host.engine.advance(stranded!.id);
+    const [target] = await host.runsOf("review");
+    await host.report(target!.id, "approved");
+
+    expect((await host.load(stranded!.id)).status).toBe("succeeded");
+  });
+
+  it.each([
+    {
+      callee: "ends with an outcome named timeout",
+      end: (host: Host, targetId: string) => host.report(targetId, "timeout"),
+      status: "succeeded",
+      finishOutcome: "callee_said_timeout",
+    },
+    {
+      callee: "outlives the step's timeout",
+      end: async (host: Host) => {
+        host.clock.advance(60_000);
+        await host.engine.tick();
+      },
+      status: "skipped",
+      finishOutcome: "gave_up",
+    },
+  ])("routes a callee that $callee", async ({ end, status, finishOutcome }) => {
+    const host = createHost([
+      review
+        .replace("rejected, draft, broken]", "rejected, draft, broken, timeout]")
+        .replace(
+          "      broken:",
+          "      timeout: { finish: success, outcome: timeout }\n      broken:",
+        ),
+      caller
+        .replace(
+          "      draft:",
+          "      timeout: { finish: success, outcome: callee_said_timeout }\n      draft:",
+        )
+        .replace(
+          "    on_error:",
+          "    timeout: 1m\n    on_timeout: { finish: skipped, outcome: gave_up }\n    on_error:",
+        ),
+    ]);
+    const run = await host.engine.start({ workflowId: "caller" });
+    const [target] = await host.runsOf("review");
+
+    await end(host, target!.id);
+
+    expect(await host.load(run.id)).toMatchObject({ status, finishOutcome });
   });
 
   it("joins an active run, and reuses only a latest finished run that succeeded", async () => {
@@ -302,24 +420,37 @@ describe("calling a workflow", () => {
     expect((await host.load(run.id)).status).toBe("succeeded");
   });
 
+  it("starts the replacement when cleaning up the replaced run fails", async () => {
+    const host = createHost([review, caller]);
+    const run = await host.engine.start({ workflowId: "caller" });
+    host.runner.cancel = () => Promise.reject(new Error("runner unreachable"));
+
+    await expect(host.engine.start({ workflowId: "review", inputs: { pr: "1" } })).rejects.toThrow(
+      "runner unreachable",
+    );
+
+    const replacement = (await host.runsOf("review"))[1]!;
+    await host.report(replacement.id, "approved");
+    expect((await host.load(run.id)).status).toBe("succeeded");
+  });
+
   it("does not settle against a target that was replaced after it was read", async () => {
     const hooked = interleave(createMemoryWorkflowStore(), "loadRun");
     const host = createHost([review, caller], { store: hooked.store });
     const run = await host.engine.start({ workflowId: "caller" });
     const [target] = await host.runsOf("review");
 
-    let replacement: WorkflowRunSnapshot | undefined;
-    const replaceWhenTargetIsRead = async (runId: unknown): Promise<void> => {
-      if (runId !== target!.id) {
-        hooked.arm(replaceWhenTargetIsRead);
-        return;
-      }
-      replacement = await host.engine.start({ workflowId: "review", inputs: { pr: "1" } });
-    };
-    hooked.arm(replaceWhenTargetIsRead);
+    const replacements: WorkflowRunSnapshot[] = [];
+    hooked.arm(
+      async () => {
+        replacements.push(await host.engine.start({ workflowId: "review", inputs: { pr: "1" } }));
+      },
+      (runId) => runId === target!.id,
+    );
     await host.engine.advance(run.id);
 
-    expect(replacement).toBeDefined();
+    expect(replacements).toHaveLength(1);
+    const [replacement] = replacements;
     expect(await host.load(run.id)).toMatchObject({
       status: "waiting",
       attempts: [{ status: "waiting", wait: { targetRunId: replacement!.id } }],
@@ -345,23 +476,17 @@ describe("calling a workflow", () => {
 
   it("settles after a crash that follows the reuse of a finished run", async () => {
     const memory = createMemoryWorkflowStore();
-    let crash = false;
-    const store: WorkflowStore = {
-      ...memory,
-      async callWorkflow(input) {
-        const result = await memory.callWorkflow(input);
-        if (crash) {
-          throw new Error("process died");
-        }
-        return result;
-      },
-    };
+    let callWorkflow = memory.callWorkflow;
+    const store: WorkflowStore = { ...memory, callWorkflow: (input) => callWorkflow(input) };
     const host = createHost([review, caller], { store });
     await host.engine.start({ workflowId: "caller" });
     const [target] = await host.runsOf("review");
     await host.report(target!.id, "approved");
 
-    crash = true;
+    callWorkflow = async (input) => {
+      await memory.callWorkflow(input);
+      throw new Error("process died");
+    };
     await expect(host.engine.start({ workflowId: "caller" })).rejects.toThrow("process died");
     const stranded = (await host.runsOf("caller"))[1]!;
     expect(stranded.attempts[0]?.wait).toMatchObject({ targetRunId: target!.id });
@@ -372,13 +497,11 @@ describe("calling a workflow", () => {
 
   it("wakes the remaining callers when one wakeup fails", async () => {
     const woken: string[] = [];
-    let refused: string | undefined;
+    const refusals = new Map<string, () => Promise<never>>();
     const host = createHost([review, caller], {
       engine: {
         async scheduleRunWakeup(runId) {
-          if (runId === refused) {
-            throw new Error("queue unavailable");
-          }
+          await refusals.get(runId)?.();
           woken.push(runId);
         },
       },
@@ -387,7 +510,7 @@ describe("calling a workflow", () => {
     const second = await host.engine.start({ workflowId: "caller" });
     const [target] = await host.runsOf("review");
     await host.engine.advance(target!.id);
-    refused = first.id;
+    refusals.set(first.id, () => Promise.reject(new Error("queue unavailable")));
 
     await expect(host.report(target!.id, "approved")).rejects.toThrow("queue unavailable");
 
@@ -654,6 +777,73 @@ states:
     expect(host.runner.requests).toHaveLength(1);
   });
 
+  it("follows a completed branch on resume without counting another loop", async () => {
+    const hooked = interleave(createMemoryWorkflowStore(), "transitionRun");
+    const host = createHost(
+      [
+        `
+id: gated
+on: [{ event: manual.run, next: prepare }]
+states:
+  prepare: { kind: agent, prompt: prepare, on: { ok: { next: check } } }
+  check:
+    kind: branch
+    max_loops: 1
+    on_max_loops_exceeded: { finish: failed, reason: looped }
+    cases: [{ if: "true", next: work }]
+    else: success
+  work: { kind: agent, prompt: work, on: { ok: success } }
+`,
+      ],
+      { store: hooked.store },
+    );
+    const run = await host.engine.start({ workflowId: "gated" });
+
+    // The first transition enters the branch; the second leaves it.
+    const pause = async (): Promise<void> => {
+      await host.engine.pause(run.id);
+    };
+    hooked.arm(async () => hooked.arm(pause));
+    await host.report(run.id, "ok");
+    expect((await host.load(run.id)).currentState).toBe("check");
+
+    await host.engine.resume(run.id);
+
+    expect(await host.load(run.id)).toMatchObject({ status: "running", currentState: "work" });
+  });
+
+  it("does not retry a permanent failure that landed during a pause", async () => {
+    const hooked = interleave(createMemoryWorkflowStore(), "finishRun");
+    const host = createHost(
+      [
+        `
+id: denied
+on: [{ event: manual.run, next: work }]
+states:
+  work: { kind: agent, prompt: work, retry: { max: 2 }, on: { ok: success } }
+`,
+      ],
+      { store: hooked.store },
+    );
+    const run = await host.engine.start({ workflowId: "denied" });
+
+    hooked.arm(async () => {
+      await host.engine.pause(run.id);
+    });
+    await host.engine.completeAgentStep({
+      runId: run.id,
+      executionId: host.runner.requests[0]!.executionId,
+      error: "permission denied",
+      retryable: false,
+    });
+    expect((await host.load(run.id)).status).toBe("paused");
+
+    const resumed = await host.engine.resume(run.id);
+
+    expect(resumed).toMatchObject({ status: "failed", terminalReason: "permission denied" });
+    expect(host.runner.requests).toHaveLength(1);
+  });
+
   it("stays paused instead of settling a call, and settles when resumed", async () => {
     const hooked = interleave(createMemoryWorkflowStore(), "settleWorkflowCall");
     const host = createHost([review, caller], { store: hooked.store });
@@ -687,5 +877,13 @@ states:
     ["wait.workflow", base.replace("kind: agent, prompt: work", "kind: wait.workflow")],
   ])("refuses %s", (name, source) => {
     expect(() => compileWorkflowYaml(source)).toThrow(name);
+  });
+
+  it.each([
+    ["workflow", review.replace("on_conflict: { active: keep, success: keep }", "on_conflict:")],
+    ["trigger", review.replace("on_conflict: replace", "on_conflict:")],
+    ["call step", caller.replace("    on_error:", "    on_conflict:\n    on_error:")],
+  ])("refuses an empty on_conflict on a %s instead of using the default", (_place, source) => {
+    expect(() => compileWorkflowYaml(source)).toThrow("on_conflict");
   });
 });

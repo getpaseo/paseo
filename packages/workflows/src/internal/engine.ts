@@ -524,6 +524,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       attemptId: attempt.id,
       status: "failed",
       error,
+      retryable,
       now: clock.now(),
     });
 
@@ -846,7 +847,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
   const settleCall = async (
     workflow: WorkflowIR,
     runId: string,
-    { expired = false }: { readonly expired?: boolean } = {},
+    { expiredAttemptId }: { readonly expiredAttemptId?: string } = {},
   ): Promise<boolean> => {
     const run = await store.loadRun(runId);
     const call = run === undefined ? undefined : findWorkflowCall(run);
@@ -858,7 +859,8 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     const { targetRunId } = call.wait;
     const target = targetRunId === null ? undefined : await store.loadRun(targetRunId);
     let result: SettleWorkflowCallInput["attempt"] | undefined = readCallResult(step, target);
-    if (result === undefined && expired) {
+    // An expiry is for the attempt it was listed for: the run may have moved on to a later call.
+    if (result === undefined && call.attempt.id === expiredAttemptId) {
       result = { status: "timed_out" };
     }
     if (result === undefined) {
@@ -945,9 +947,9 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return { done: false };
     }
     if (accepted.action === "replaced") {
-      await cleanupSupersededRun(accepted.cancelledRun);
+      await supersede(accepted.cancelledRun, () => wake(accepted.run.id));
     }
-    if (accepted.action === "started" || accepted.action === "replaced") {
+    if (accepted.action === "started") {
       await wake(accepted.run.id);
     }
     return { done: await settleCall(workflow, run.id) };
@@ -1048,8 +1050,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     step: BranchStepIR,
     attempt: StepAttemptRecord,
   ): Promise<{ readonly done: boolean }> => {
-    const ctx = buildExpressionContext(workflow, run, attempt);
-    const taken = step.cases.find((item) => isTruthyJson(evaluateExpression(item.if, ctx)));
+    const target = selectBranchTarget(workflow, run, step, attempt);
     await store.completeStepAttempt({
       runId: run.id,
       attemptId: attempt.id,
@@ -1058,7 +1059,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       outcome: "ok",
       now: clock.now(),
     });
-    await transitionAfterStep(workflow, run.id, step.id, { target: taken?.target ?? step.else });
+    await transitionAfterStep(workflow, run.id, step.id, { target });
     return { done: true };
   };
 
@@ -1131,23 +1132,50 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
   };
 
   /**
-   * Takes the run as far as it can go now. Reports a step that stopped to wait after claiming its
-   * place, with the held waits that can now be admitted.
+   * The attempt `step` dispatches now: its parked one, a new one, or a call that was never recorded.
+   * `"bypassed"` when a limit routed the run elsewhere, `undefined` when there is nothing to do.
    */
-  /**
-   * A step that ended while the run was paused is routed on resume, not run again. A branch reports
-   * nothing to route on, so it is evaluated again.
-   */
+  const takeAttempt = async (
+    workflow: WorkflowIR,
+    run: WorkflowRunSnapshot,
+    step: StepIR,
+    parked: StepAttemptRecord | undefined,
+  ): Promise<StepAttemptRecord | "bypassed" | undefined> => {
+    if (parked !== undefined) {
+      return claimAttempt(run, step, parked);
+    }
+    const active = run.attempts.find(
+      (item) => item.stepId === step.id && (item.status === "running" || item.status === "waiting"),
+    );
+    // A recorded call waits, so a running one never reached the store and is made again.
+    if (step.kind === "workflow" && active?.status === "running") {
+      return active;
+    }
+    if (active !== undefined) {
+      return undefined;
+    }
+    if (await bypassStep(workflow, run, step)) {
+      return "bypassed";
+    }
+    return claimAttempt(run, step, undefined);
+  };
+
+  /** A step that ended while the run was paused is routed on resume, not run again. */
   const routeAttemptEndedWhilePaused = async (
     workflow: WorkflowIR,
     restored: WorkflowRunSnapshot,
     pausedFromStatus: WorkflowRunSnapshot["pausedFromStatus"],
   ): Promise<void> => {
     const attempt = currentAttempt(restored);
-    if (attempt === undefined || workflow.states[attempt.stepId]?.kind === "branch") {
+    const step = attempt === undefined ? undefined : workflow.states[attempt.stepId];
+    if (attempt === undefined || step === undefined) {
       return;
     }
-    const ending = endingOf(attempt);
+    let ending = endingOf(attempt);
+    // A branch records no route, so its cases are read again.
+    if (step.kind === "branch" && ending !== undefined) {
+      ending = { target: selectBranchTarget(workflow, restored, step, attempt) };
+    }
     if (ending !== undefined) {
       await transitionAfterStep(workflow, restored.id, attempt.stepId, ending);
       return;
@@ -1155,16 +1183,21 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     if (attempt.status !== "failed") {
       return;
     }
-    const step = workflow.states[attempt.stepId];
-    const retry = step !== undefined && "retry" in step ? step.retry : undefined;
+    const retry = "retry" in step ? step.retry : undefined;
     const retriesLeft =
-      retry !== undefined && trailingStepFailures(restored.attempts, attempt.stepId) <= retry.max;
+      retry !== undefined &&
+      attempt.retryable !== false &&
+      trailingStepFailures(restored.attempts, attempt.stepId) <= retry.max;
     if (pausedFromStatus !== "running" || !retriesLeft) {
       const reason = attempt.error ?? `step "${attempt.stepId}" failed while paused`;
       await settleErrorOutcome(workflow, restored.id, attempt.stepId, reason);
     }
   };
 
+  /**
+   * Takes the run as far as it can go now. Reports a step that stopped to wait after claiming its
+   * place, with the held waits that can now be admitted.
+   */
   const driveRun = async (
     runId: string,
     onSuspended: (stepId: string, reasons: readonly StepLimitWaitReason[]) => void,
@@ -1192,20 +1225,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         return finishRun(run.id, { status: "failed", terminalReason });
       }
 
-      if (parked === undefined) {
-        const activeAttempt = run.attempts.find(
-          (item) =>
-            item.stepId === step.id && (item.status === "running" || item.status === "waiting"),
-        );
-        if (activeAttempt !== undefined) {
-          return run;
-        }
-        if (await bypassStep(workflow, run, step)) {
-          continue;
-        }
+      const attempt = await takeAttempt(workflow, run, step, parked);
+      if (attempt === "bypassed") {
+        continue;
       }
-
-      const attempt = await claimAttempt(run, step, parked);
       if (attempt === undefined) {
         return (await store.loadRun(run.id)) ?? run;
       }
@@ -1295,6 +1318,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
           attemptId: entry.attemptId,
           status: "failed",
           error: unusable,
+          retryable: false,
           now: clock.now(),
         });
         if (run.status !== "paused") {
@@ -1438,6 +1462,23 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     await wakeNextInLine(cancelledRun.workflowId, cancelledRun.currentState);
   };
 
+  /**
+   * Cleans up the replaced run, then starts its replacement. Waiting callers have already moved to
+   * the replacement, so it starts even when the cleanup fails.
+   */
+  const supersede = async <Started>(
+    cancelledRun: WorkflowRunSnapshot,
+    startReplacement: () => Promise<Started>,
+  ): Promise<Started> => {
+    try {
+      await cleanupSupersededRun(cancelledRun);
+    } catch (error) {
+      await startReplacement();
+      throw error;
+    }
+    return startReplacement();
+  };
+
   const startRun = async (
     workflow: WorkflowIR,
     trigger: TriggerIR,
@@ -1449,7 +1490,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return accepted.run;
     }
     if (accepted.action === "replaced") {
-      await cleanupSupersededRun(accepted.cancelledRun);
+      return supersede(accepted.cancelledRun, () => advanceRun(accepted.run.id));
     }
     return advanceRun(accepted.run.id);
   };
@@ -1706,7 +1747,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         }
         const workflow = getWorkflowOrThrow(run.workflowId);
         if (entry.wait.kind === "workflow") {
-          await settleCall(workflow, run.id, { expired: true });
+          await settleCall(workflow, run.id, { expiredAttemptId: entry.attemptId });
           wokenRuns.push(await advanceRun(run.id));
           continue;
         }
@@ -1757,6 +1798,17 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
   };
 
   return engine;
+}
+
+function selectBranchTarget(
+  workflow: WorkflowIR,
+  run: WorkflowRunSnapshot,
+  step: BranchStepIR,
+  attempt: StepAttemptRecord,
+): BranchStepIR["else"] {
+  const ctx = buildExpressionContext(workflow, run, attempt);
+  const taken = step.cases.find((item) => isTruthyJson(evaluateExpression(item.if, ctx)));
+  return taken?.target ?? step.else;
 }
 
 function isWaitingOnCall(run: WorkflowRunSnapshot): boolean {

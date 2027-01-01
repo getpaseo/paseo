@@ -322,11 +322,12 @@ Your store must support atomic parked inserts before running workflows with `ret
 
 ## Writing a store
 
-`WorkflowStore` documents each method, and `createMemoryWorkflowStore` is a reference implementation. Four rules keep runs correct when a host stops halfway or two things happen at once:
+`WorkflowStore` documents each method, and `createMemoryWorkflowStore` is a reference implementation. Five rules keep runs correct when a host stops halfway or two things happen at once:
 
 - `acceptRun`, `callWorkflow`, `settleWorkflowCall` and `finishRun` are each one transaction. At most one run of a workflow's key is active.
 - `transitionRun` and `finishRun` write only while the run has one of `expectedStatus`, so a pause or cancel is never overwritten.
 - `settleWorkflowCall` writes only while the caller still waits on `expectedTargetRunId`. Replacing a called run moves its callers to the new one.
+- Record `finishOutcome` on an ended run and `retryable` on a failed attempt. A waiting caller routes on the first, and `resume` reads the second.
 - Once a run is `succeeded`, `failed`, `skipped` or `cancelled`, the run and its attempts stay as they are. An agent the runner could not stop may still report afterwards.
 
 If your host lets only one process advance a run at a time, pass `scheduleRunWakeup` to `createWorkflowEngine`. The engine calls it when a step limit has room, a called run ends, or a run is started by a call or leaves the queue. Without it the engine advances that run inside the current call.

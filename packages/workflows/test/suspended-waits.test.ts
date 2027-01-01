@@ -13,6 +13,7 @@ import {
   createFakeGateSink,
   createMemoryWorkflowStore,
 } from "../src/testing.js";
+import { leaveRunning } from "./leave-running.js";
 
 /** One workflow per wait kind. Each parks in `work` for a minute, then finishes as `woke`. */
 const WAITING_WORKFLOWS = {
@@ -250,16 +251,11 @@ describe("memory store suspendStepAttempt", () => {
     ]);
   });
 
-  it.each(["paused", "cancelled"] as const)(
-    "changes nothing when the run is %s",
-    async (status) => {
+  it.each([{ status: "paused" }, { status: "cancelled" }] as const)(
+    "changes nothing when the run is $status",
+    async (end) => {
       const { store, runId, attempt } = await createRunningAttempt();
-      const expectedStatus = ["running"] as const;
-      if (status === "paused") {
-        await store.transitionRun({ runId, expectedStatus, status, now: STARTED_AT });
-      } else {
-        await store.finishRun({ runId, expectedStatus, status, now: STARTED_AT });
-      }
+      await leaveRunning(store, runId, end, STARTED_AT);
       const before = await store.loadRun(runId);
 
       expect(await store.suspendStepAttempt(attempt.id, WAIT, PARKED_AT)).toBeUndefined();

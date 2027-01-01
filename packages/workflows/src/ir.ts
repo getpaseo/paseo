@@ -18,14 +18,15 @@ import {
   type StepEvalState,
 } from "./internal/expression.js";
 import {
-  ACTIVE_CONFLICT_RULES,
   conflictPolicyRefusal,
   mergeConflictPolicy,
-  SUCCESS_CONFLICT_RULES,
+  readCallConflictPolicy,
+  readConflictPolicy,
   type ActiveConflictRule,
   type CallConflictPolicyIR,
   type ConflictPolicy,
   type ConflictPolicyIR,
+  type RefuseConflictPolicy,
   type SuccessConflictRule,
 } from "./internal/conflict-policy.js";
 import {
@@ -417,12 +418,17 @@ const TriggerRecurrenceSchema = z
   })
   .strict();
 
-const ConflictPolicySchema: z.ZodType<ConflictPolicyIR> = z
-  .object({
-    active: z.enum(ACTIVE_CONFLICT_RULES).optional(),
-    success: z.enum(SUCCESS_CONFLICT_RULES).optional(),
-  })
-  .strict();
+/** IR holds the expanded rules, so only the object form reaches the shared reader. */
+function conflictRulesSchema<Rules>(
+  read: (raw: unknown, refuse: RefuseConflictPolicy) => Rules,
+): z.ZodType<Rules> {
+  return z.record(z.string(), z.unknown()).transform((raw, ctx) =>
+    read(raw, (field, message) => {
+      ctx.addIssue({ code: "custom", path: field === "" ? [] : [field], message });
+      return z.NEVER;
+    }),
+  );
+}
 
 const TriggerIRSchema: z.ZodType<TriggerIR> = z
   .object({
@@ -431,7 +437,7 @@ const TriggerIRSchema: z.ZodType<TriggerIR> = z
     filters: JsonObjectSchema.optional(),
     recurrence: TriggerRecurrenceSchema.optional(),
     inputs: z.record(z.string().min(1), ExprNodeSchema).optional(),
-    onConflict: ConflictPolicySchema.optional(),
+    onConflict: conflictRulesSchema(readConflictPolicy).optional(),
     next: z.string().min(1),
   })
   .strict();
@@ -584,10 +590,7 @@ const WorkflowStepSchema = z
     kind: z.literal("workflow"),
     workflow: z.string().min(1),
     inputs: z.record(z.string().min(1), ExprNodeSchema),
-    onConflict: z
-      .object({ success: z.enum(SUCCESS_CONFLICT_RULES).optional() })
-      .strict()
-      .optional(),
+    onConflict: conflictRulesSchema(readCallConflictPolicy).optional(),
     onError: TransitionTargetSchema.optional(),
   })
   .strict();
@@ -644,7 +647,7 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
     inputs: z.record(z.string().min(1), InputSpecSchema).optional(),
     values: z.record(z.string().min(1), ExprNodeSchema).optional(),
     key: ExprNodeSchema.optional(),
-    onConflict: ConflictPolicySchema.optional(),
+    onConflict: conflictRulesSchema(readConflictPolicy).optional(),
     maxRuntimeMs: z.number().int().positive().optional(),
     states: z.record(z.string().min(1), StepIRSchema),
   })

@@ -26,6 +26,7 @@ import {
   createFakeGateSink,
   createMemoryWorkflowStore,
 } from "../src/testing.js";
+import { leaveRunning } from "./leave-running.js";
 import { compileWorkflowYaml } from "../src/yaml.js";
 import { createLeaseRecorder } from "./lease-recorder.js";
 
@@ -1004,19 +1005,22 @@ describe("memory store step admission", () => {
     expect((await store.loadRun(runId))?.status).toBe("cancelled");
   });
 
-  it.each(["paused", "cancelled", "succeeded", "skipped", "failed"] as const)(
-    "refuses an unlimited attempt on a %s run without consuming pace",
-    async (status) => {
+  const leavingStates = [
+    { status: "paused" },
+    { status: "cancelled" },
+    { status: "succeeded", finishOutcome: "success" },
+    { status: "skipped", finishOutcome: "skipped" },
+    { status: "failed" },
+  ] as const;
+
+  it.each(leavingStates)(
+    "refuses an unlimited attempt on a $status run without consuming pace",
+    async (end) => {
       const clock = createFakeClock();
       const store = createMemoryWorkflowStore();
       const nonLiveRunId = await acceptRun(store, clock.now());
-      const expectedStatus = ["running"] as const;
-      const runId = nonLiveRunId;
-      if (status === "paused") {
-        await store.transitionRun({ runId, expectedStatus, status, now: clock.now() });
-      } else {
-        await store.finishRun({ runId, expectedStatus, status, now: clock.now() });
-      }
+      const { status } = end;
+      await leaveRunning(store, nonLiveRunId, end, clock.now());
 
       const refused = await store.beginStepAttempt({
         runId: nonLiveRunId,

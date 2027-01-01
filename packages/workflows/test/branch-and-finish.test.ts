@@ -8,6 +8,7 @@ import {
   type AgentStepStartResult,
   type WorkflowIntegration,
   type WorkflowIR,
+  type WorkflowRunEnd,
   type WorkflowStore,
 } from "../src/index.js";
 import {
@@ -621,38 +622,43 @@ describe("the memory store", () => {
     return { store, runId, attemptId: attempt.id, now };
   }
 
-  it.each(["succeeded", "failed", "skipped", "cancelled"] as const)(
-    "changes neither a %s run nor its attempts",
-    async (status) => {
-      const { store, runId, attemptId, now } = await endedRun();
-      await store.finishRun({ runId, expectedStatus: ["running"], status, now });
-      const ended = await store.loadRun(runId);
+  const ends: WorkflowRunEnd[] = [
+    { status: "succeeded", finishOutcome: "success" },
+    { status: "failed" },
+    { status: "skipped", finishOutcome: "skipped" },
+    { status: "cancelled" },
+  ];
 
-      await store.transitionRun({
-        runId,
-        expectedStatus: ["running", "waiting", status],
-        status: "running",
-        currentState: "other",
-        now,
-      });
-      const again = await store.finishRun({
-        runId,
-        expectedStatus: [status],
-        status: "failed",
-        now,
-      });
-      expect(again).toBeUndefined();
-      await store.completeStepAttempt({
-        runId,
-        attemptId,
-        status: "completed",
-        outcome: "ok",
-        now,
-      });
+  it.each(ends)("changes neither a $status run nor its attempts", async (end) => {
+    const { store, runId, attemptId, now } = await endedRun();
+    const { status } = end;
+    await store.finishRun({ runId, expectedStatus: ["running"], now, ...end });
+    const ended = await store.loadRun(runId);
 
-      expect(await store.loadRun(runId)).toEqual(ended);
-    },
-  );
+    await store.transitionRun({
+      runId,
+      expectedStatus: ["running", "waiting", status],
+      status: "running",
+      currentState: "other",
+      now,
+    });
+    const again = await store.finishRun({
+      runId,
+      expectedStatus: [status],
+      status: "failed",
+      now,
+    });
+    expect(again).toBeUndefined();
+    await store.completeStepAttempt({
+      runId,
+      attemptId,
+      status: "completed",
+      outcome: "ok",
+      now,
+    });
+
+    expect(await store.loadRun(runId)).toEqual(ended);
+  });
 
   it("does not rewrite an attempt that already ended", async () => {
     const { store, runId, attemptId, now } = await endedRun();
@@ -767,7 +773,7 @@ describe("a run that ended while it was being cancelled", () => {
       async finishRun(input) {
         // The run succeeds after the cancel has read it and before the cancel writes.
         if (input.status === "cancelled") {
-          await memory.finishRun({ ...input, status: "succeeded" });
+          await memory.finishRun({ ...input, status: "succeeded", finishOutcome: "success" });
         }
         return memory.finishRun(input);
       },

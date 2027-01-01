@@ -182,10 +182,7 @@ export function compileWorkflowObject(raw: unknown): WorkflowIR {
 
   const keyRaw = readOptionalString(raw, "key", "$");
   const key = keyRaw === undefined ? undefined : parseTemplateExpression(keyRaw);
-  const onConflict = parseOptionalConflictPolicy(
-    raw["on_conflict"] ?? raw["onConflict"],
-    "on_conflict",
-  );
+  const onConflict = parseOptionalConflictPolicy(readRawConflictPolicy(raw), "on_conflict");
 
   const ir = assembleWorkflowIR({
     id,
@@ -242,7 +239,7 @@ function parseOnList(value: unknown, path: string, shorthandNext?: string): read
       trigger.inputs = inputs;
     }
     const onConflict = parseOptionalConflictPolicy(
-      rawTrigger["on_conflict"] ?? rawTrigger["onConflict"],
+      readRawConflictPolicy(rawTrigger),
       `${itemPath}.on_conflict`,
     );
     if (onConflict !== undefined) {
@@ -489,7 +486,7 @@ function parseWorkflowStep(
   }
   const inputs =
     raw["inputs"] === undefined ? {} : parseExprRecord(raw["inputs"], `${path}.inputs`);
-  const onConflictRaw = raw["on_conflict"] ?? raw["onConflict"];
+  const onConflictRaw = readRawConflictPolicy(raw);
   const onConflict =
     onConflictRaw === undefined
       ? undefined
@@ -954,6 +951,11 @@ function conflictRefusal(path: string): RefuseConflictPolicy {
   return (field, message) => {
     throw new WorkflowYamlError(field === "" ? path : `${path}.${field}`, message);
   };
+}
+
+/** An empty `on_conflict:` is YAML `null`, which the policy reader refuses. It is not absence. */
+function readRawConflictPolicy(raw: Readonly<Record<string, unknown>>): unknown {
+  return raw["on_conflict"] === undefined ? raw["onConflict"] : raw["on_conflict"];
 }
 
 function parseOptionalConflictPolicy(raw: unknown, path: string): ConflictPolicyIR | undefined {

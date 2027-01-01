@@ -289,6 +289,8 @@ export interface StepAttemptRecord {
   readonly outcome?: string;
   readonly output?: JsonObject;
   readonly error?: string;
+  /** `false` on a failed attempt that must never be retried. */
+  readonly retryable?: boolean;
   readonly wait?: StepWaitSpec;
   readonly activeLeases: readonly ActiveAuthLease[];
   readonly startedAt: Date;
@@ -348,7 +350,7 @@ export interface WorkflowRunSnapshot {
     readonly note: string | null;
     readonly actor: string | null;
   };
-  /** Names how a `succeeded` or `skipped` run ended. */
+  /** Names how a `succeeded` or `skipped` run ended. Always set on those. */
   readonly finishOutcome?: string;
   /** A diagnostic for people. */
   readonly terminalReason?: string;
@@ -413,6 +415,8 @@ export type CompleteStepAttemptInput = {
   readonly attemptId: string;
   readonly output?: JsonObject;
   readonly error?: string;
+  /** With `failed`. A store records it on the attempt. */
+  readonly retryable?: boolean;
   readonly now: Date;
 } & (
   | { readonly status: "completed"; readonly outcome: string }
@@ -435,18 +439,23 @@ export interface TransitionRunInput {
 }
 
 /** What a run ends with, in the shape the store records it. */
-export interface WorkflowRunEnd {
-  readonly status: TerminalWorkflowRunStatus;
-  readonly finishOutcome?: string;
+export type WorkflowRunEnd = {
   readonly terminalReason?: string;
   readonly terminalOutputs?: JsonObject;
-}
+} & (
+  | {
+      readonly status: "succeeded" | "skipped";
+      /** A store records it: a caller waiting on the run routes on it. */
+      readonly finishOutcome: string;
+    }
+  | { readonly status: "failed" | "cancelled"; readonly finishOutcome?: never }
+);
 
-export interface FinishRunInput extends WorkflowRunEnd {
+export type FinishRunInput = WorkflowRunEnd & {
   readonly runId: string;
   readonly expectedStatus: readonly WorkflowRunStatus[];
   readonly now: Date;
-}
+};
 
 export interface FinishRunResult {
   /** The run that was finished, or the caller that `settleWorkflowCall` moved. */
