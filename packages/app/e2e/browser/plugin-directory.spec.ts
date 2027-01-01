@@ -53,6 +53,15 @@ test("an installed plugin's row offers what its page's menu does, after Disable"
     "Changelog",
     "Uninstall",
   ]);
+
+  await test.step("a window shorter than the menu scrolls it to the last item", async () => {
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 844, height: 300 });
+    await openPluginRowMenu(page, "directory-example");
+    const last = page.getByRole("menuitem", { name: "Uninstall", exact: true });
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport({ ratio: 1 });
+  });
 });
 
 test("shows scorecard progressive disclosure, updates, custom links, and related plugins", async ({

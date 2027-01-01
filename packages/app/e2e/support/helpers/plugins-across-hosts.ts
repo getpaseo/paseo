@@ -79,14 +79,26 @@ export async function selectHostAction(
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
-/** The badge and muted name say it, so no line repeats it or names hosts. */
-export async function expectPluginDisabledEverywhere(page: Page): Promise<void> {
-  const row = pluginRow(page, PLUGIN_ID);
+/** The name's and description's colors on the row, to tell which of them a change repaints. */
+export async function pluginRowColors(page: Page): Promise<{ name: string; description: string }> {
   const color = (text: string) =>
-    row.getByText(text, { exact: true }).evaluate((node) => getComputedStyle(node).color);
+    pluginRow(page, PLUGIN_ID)
+      .getByText(text, { exact: true })
+      .evaluate((node) => getComputedStyle(node).color);
+  return { name: await color(LISTING.name), description: await color(LISTING.description) };
+}
+
+/** The badge and muted name say it, so no line repeats it or names hosts. */
+export async function expectPluginDisabledEverywhere(
+  page: Page,
+  enabled: { name: string; description: string },
+): Promise<void> {
+  const row = pluginRow(page, PLUGIN_ID);
   await expect(row.getByText("disabled", { exact: true })).toBeVisible();
   await expect(row).not.toContainText("Disabled");
-  expect(await color(LISTING.name)).toBe(await color(LISTING.description));
+  const disabled = await pluginRowColors(page);
+  expect(disabled.name).not.toBe(enabled.name);
+  expect(disabled.description).toBe(enabled.description);
 }
 
 export async function expectPluginStatus(page: Page, status: string): Promise<void> {

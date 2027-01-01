@@ -231,7 +231,8 @@ function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
       meta={meta}
       notes={notes}
       authorAvatar={listing && listingAuthorAvatar(listing)}
-      error={copy.error}
+      // The error is about the run being replaced, so the change takes its line.
+      error={change ? undefined : copy.error}
       testID={`plugin-row-${entry.id}`}
     >
       <PluginActionsMenu

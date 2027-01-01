@@ -344,7 +344,9 @@ export function PluginActionsMenu({
   pending?: boolean;
 }) {
   const { t } = useTranslation();
-  const actions = useInstalledActions(serverId, plugin, canManage);
+  const available = useInstalledActions(serverId, plugin, canManage);
+  // A page with a switch for the plugin does not repeat it in the menu.
+  const actions = togglesPlugin ? available : available.filter((action) => action !== "power");
   const [logsOpen, setLogsOpen] = useState(false);
   const change = useCallback((next: PluginChange) => onChange?.(next), [onChange]);
   const remove = useCallback(() => onRemove?.(), [onRemove]);
@@ -363,13 +365,12 @@ export function PluginActionsMenu({
     <>
       <DropdownMenu>
         <MenuTrigger label={label} testID={testId} pending={pending} />
-        <DropdownMenuContent align="end" width={230} sheetTitle={label}>
+        <DropdownMenuContent align="end" width={230} sheetTitle={label} scrollable>
           {plugin ? (
             <InstalledPluginItems
               serverId={serverId}
               plugin={plugin}
               actions={actions}
-              togglesPlugin={togglesPlugin && canManage}
               pendingAction={pendingAction}
               onChange={change}
               onOpenLogs={openLogs}

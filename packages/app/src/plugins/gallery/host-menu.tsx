@@ -239,7 +239,6 @@ export function HostActions({
         serverId={host.serverId}
         plugin={plugin}
         actions={actions}
-        togglesPlugin={host.canManage}
         pendingAction={pendingAction}
         onChange={change}
         onOpenLogs={openLogs}

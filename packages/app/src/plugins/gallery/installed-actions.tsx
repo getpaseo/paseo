@@ -36,7 +36,13 @@ const shieldBlockIcon = <ThemedShieldOff size={14} uniProps={mutedIconColorMappi
 const logsIcon = <ThemedLogs size={14} uniProps={mutedIconColorMapping} />;
 const removeIcon = <ThemedTrash size={14} uniProps={mutedIconColorMapping} />;
 
-export type InstalledAction = "logs" | "reload" | "required" | "clientExecution" | "uninstall";
+export type InstalledAction =
+  | "power"
+  | "logs"
+  | "reload"
+  | "required"
+  | "clientExecution"
+  | "uninstall";
 
 /**
  * What this account can do to a plugin on one host. The items draw from this list, so a menu that
@@ -54,6 +60,7 @@ export function useInstalledActions(
   const decision = usePluginExecutionDecision(serverId, plugin?.id ?? "");
   const actions: InstalledAction[] = [];
   if (!plugin) return actions;
+  if (canManage) actions.push("power");
   if (canManage && logsSupported) actions.push("logs");
   if (canManage) actions.push("reload");
   if (canManage && requiredSupported) actions.push("required");
@@ -147,7 +154,6 @@ export function InstalledPluginItems({
   serverId,
   plugin,
   actions,
-  togglesPlugin = false,
   pendingAction,
   onChange,
   onOpenLogs,
@@ -155,8 +161,6 @@ export function InstalledPluginItems({
   serverId: string;
   plugin: PluginListItem;
   actions: readonly InstalledAction[];
-  /** Leads with Enable or Disable. */
-  togglesPlugin?: boolean;
   pendingAction?: PluginOperationKind;
   onChange(change: PluginChange): void;
   /** The caller draws the logs, because the menu closes. */
@@ -166,7 +170,7 @@ export function InstalledPluginItems({
   const reload = useCallback(() => onChange("reload"), [onChange]);
   return (
     <>
-      {togglesPlugin ? (
+      {actions.includes("power") ? (
         <PowerItem plugin={plugin} pendingAction={pendingAction} onChange={onChange} />
       ) : null}
       {actions.includes("logs") ? (

@@ -469,7 +469,7 @@ async function installFailedPlugin(
   await client.reloadPlugin("failed-preview-plugin");
 }
 
-async function openNpmPluginSettings(page: Page, width: number) {
+async function openPluginsAtWidth(page: Page, width: number) {
   if (width < 600) await openCompactPlugins(page);
   else await openPlugins(page);
 }
@@ -973,7 +973,7 @@ for (const viewport of [
       await advertisePluginCapabilities(page, { pluginGitManagement: false });
       await client.patchDaemonConfig({ pluginsEnabled: true });
       await gotoAppShell(page);
-      await openNpmPluginSettings(page, viewport.width);
+      await openPluginsAtWidth(page, viewport.width);
       await selectInstalledTab(page);
 
       await openSourceInstall(page);
@@ -1201,9 +1201,10 @@ managementTest(
 
 const ROW_MENU = ["Logs", "Reload", /^Mark required/, "Block on this device", "Uninstall"] as const;
 
+// The ⋯ is a pointer-sized target in a wide window and a finger-sized one on a phone.
 for (const viewport of [
-  { width: 1280, height: 900 },
-  { width: 390, height: 844 },
+  { width: 1280, height: 900, minTarget: 20 },
+  { width: 390, height: 844, minTarget: 44 },
 ]) {
   managementTest(
     `turns a plugin off and on from its row's menu at ${viewport.width}px`,
@@ -1216,14 +1217,12 @@ for (const viewport of [
         "Row menu test plugin",
         "Row menu",
       );
-      const compact = viewport.width < 600;
       await page.setViewportSize(viewport);
       await client.patchDaemonConfig({ pluginsEnabled: true });
       await client.installPluginSource({ source: pluginDirectory });
       await gotoAppShell(page);
       await approveClientPluginsInUi(page, [id]);
-      if (compact) await openCompactPlugins(page);
-      else await openPlugins(page);
+      await openPluginsAtWidth(page, viewport.width);
 
       const row = pluginRow(page, id);
       const title = row.getByText(id, { exact: true });
@@ -1235,19 +1234,18 @@ for (const viewport of [
       await expect(row.getByRole("switch")).toHaveCount(0);
       const enabledHeight = await height();
       const titleColor = await color(title);
-      if (compact) {
-        const trigger = (await pluginRowMenu(page, id).boundingBox())!;
-        expect(trigger.width).toBe(44);
-        expect(trigger.height).toBe(44);
-      }
+      const descriptionColor = await color(description);
+      const trigger = (await pluginRowMenu(page, id).boundingBox())!;
+      expect(trigger.width).toBeGreaterThanOrEqual(viewport.minTarget);
+      expect(trigger.height).toBeGreaterThanOrEqual(viewport.minTarget);
 
       await openPluginRowMenu(page, id);
       await expectMenuItems(page, ["Disable", ...ROW_MENU]);
       await page.getByRole("menuitem", { name: "Disable", exact: true }).click();
       await expectPluginOff(page, id);
       await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
-      expect(await color(title)).toBe(await color(description));
       expect(await color(title)).not.toBe(titleColor);
+      expect(await color(description)).toBe(descriptionColor);
       expect(await height()).toBe(enabledHeight);
 
       await openPluginRowMenu(page, id);
@@ -1324,6 +1322,38 @@ managementTest(
       await expectPluginOff(page, id);
       await expect(row.getByRole("progressbar")).toHaveCount(0);
       await expect(row).not.toContainText("Disabling…");
+    } finally {
+      await queue.settle();
+    }
+  },
+);
+
+managementTest(
+  "shows a failed plugin's change on its row instead of the old error",
+  async ({ page, pluginEnvironment }) => {
+    managementTest.setTimeout(120_000);
+    const { client, directory } = pluginEnvironment;
+    const id = "failed-preview-plugin";
+    const pluginDirectory = await createDirectoryPlugin(directory, id, undefined, "Plugin v1");
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await installFailedPlugin(client, pluginDirectory);
+    await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [id]);
+    await openPlugins(page);
+    await expectPluginFailed(page, id);
+    const row = pluginRow(page, id);
+    const error = row.getByText("broken", { exact: false });
+    await expect(error).toBeVisible();
+
+    const queue = await holdPluginLifecycleQueue(client, directory);
+    try {
+      await selectPluginRowAction(page, id, "Reload");
+      await expect(row).toContainText("Reloading…");
+      await expect(error).toHaveCount(0);
+      await queue.release();
+      await approveClientPluginsInUi(page, ["gated-build-plugin"]);
+      await expect(row).not.toContainText("Reloading…");
+      await expect(error).toBeVisible();
     } finally {
       await queue.settle();
     }

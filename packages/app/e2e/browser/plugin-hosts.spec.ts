@@ -19,6 +19,7 @@ import {
   openListingInstall,
   openPageInstall,
   openPluginLink,
+  pluginRowColors,
   selectHostAction,
   toggleInstallHost,
 } from "../support/helpers/plugins-across-hosts";
@@ -114,8 +115,9 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
   });
 
   await test.step("disabled on every host reads as it does with one host", async () => {
+    const enabled = await pluginRowColors(page);
     await selectHostAction(page, laptop.serverId, "Disable");
-    await expectPluginDisabledEverywhere(page);
+    await expectPluginDisabledEverywhere(page, enabled);
     await selectHostAction(page, laptop.serverId, "Enable");
     await expectPluginStatus(page, "Disabled on workstation");
     await expect(
