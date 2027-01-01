@@ -7,6 +7,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
+import android.media.AudioRouting
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -17,9 +18,17 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.RequiresApi
+import expo.modules.twowayaudio.AudioInputDevice
+import expo.modules.twowayaudio.AudioInputDeviceCatalog
+import expo.modules.twowayaudio.AudioInputDeviceKind
+import expo.modules.twowayaudio.CommunicationRouteWaiter
+import expo.modules.twowayaudio.RawAudioDevice
 import java.util.LinkedList
 import java.util.Queue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.pow
 
 
@@ -28,8 +37,24 @@ class AudioEngine (context: Context) {
     private val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
     private val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
     private val STOP_DRAIN_TIMEOUT_MS = 250L
+    private val SWITCH_DRAIN_WAIT_MS = 600L
+    private val BT_SCO_CONNECT_TIMEOUT_MS = 2500L
+    private val BT_BLE_CONNECT_TIMEOUT_MS = 3500L
 
     private enum class RecordingState { IDLE, RECORDING, DRAINING }
+    private enum class CommunicationRouteOwner { NONE, CONVERSATION, DICTATION_BLUETOOTH }
+
+    data class InputRouteState(
+        val activeDevice: AudioInputDevice?,
+        val switching: Boolean,
+        val fallbackReason: String? = null,
+    ) {
+        fun toMap(): Map<String, Any?> = mapOf(
+            "activeDevice" to activeDevice?.toMap(),
+            "switching" to switching,
+            "fallbackReason" to fallbackReason,
+        )
+    }
 
     private data class RetiredRecording(
         val recorder: AudioRecord?,
@@ -38,9 +63,13 @@ class AudioEngine (context: Context) {
 
     private val recordingLock = Any()
     private val eventOrderLock = Any()
+    private val routeLock = Any()
     private var recordingState = RecordingState.IDLE
     private var stopGeneration = 0L
+    private var switchGeneration = 0L
     @Volatile private var activeRecorder: AudioRecord? = null
+    @Volatile private var activeDictationDeviceId: String? = null
+    @Volatile private var bluetoothSwitchInFlight = false
     private val drainCompletions = mutableListOf<() -> Unit>()
 
     private lateinit var audioManager: AudioManager
@@ -51,10 +80,17 @@ class AudioEngine (context: Context) {
     private var noiseSuppressor: NoiseSuppressor? = null
     private val executorServiceMicrophone = Executors.newFixedThreadPool(1)
     private val executorServicePlayback = Executors.newFixedThreadPool(1)
+    private val executorServiceSwitch = Executors.newSingleThreadExecutor()
+    private val inlineExecutor = Executor { runnable -> runnable.run() }
     private enum class CaptureMode { CONVERSATION, DICTATION }
     private var captureMode = CaptureMode.CONVERSATION
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var captureSilenced = false
+    private val routeWaiter = CommunicationRouteWaiter()
+    private var routeOwner = CommunicationRouteOwner.NONE
+    private var targetCommunicationDeviceId: Int? = null
+    private var lastReportedDevices: List<AudioInputDevice> = emptyList()
+    private var lastReportedRoute: InputRouteState? = null
     private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
             val sessionId = synchronized(recordingLock) {
@@ -68,13 +104,12 @@ class AudioEngine (context: Context) {
     }
     private val deviceCallback = object : android.media.AudioDeviceCallback() {
         override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) {
-            if (communicationRouteActive) updateAudioRouting()
+            handleAudioDevicesChanged(removed = false)
         }
         override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>) {
-            if (communicationRouteActive) updateAudioRouting()
+            handleAudioDevicesChanged(removed = true)
         }
     }
-    private var communicationRouteActive = false
     private var bridgeWindowStartedAtMs = System.currentTimeMillis()
     private var micEvents = 0
     private var micBytes = 0L
@@ -93,6 +128,8 @@ class AudioEngine (context: Context) {
     var onInputVolumeCallback: ((Float) -> Unit)? = null
     var onOutputVolumeCallback: ((Float) -> Unit)? = null
     var onAudioInterruptionCallback: ((String) -> Unit)? = null
+    var onAudioInputDevicesCallback: ((List<AudioInputDevice>) -> Unit)? = null
+    var onAudioInputRouteCallback: ((InputRouteState) -> Unit)? = null
 
     init {
         initializeAudio(context)
@@ -150,7 +187,7 @@ class AudioEngine (context: Context) {
     }
 
     @SuppressLint("NewApi")
-    private fun updateAudioRouting() {
+    private fun updateConversationAudioRoutingLocked() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val devices = audioManager.availableCommunicationDevices
             // A2DP is a music output, not a microphone route. Android chooses the matching
@@ -187,15 +224,81 @@ class AudioEngine (context: Context) {
 
     @SuppressLint("NewApi")
     private fun activateCommunicationRoute() {
-        communicationRouteActive = true
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        updateAudioRouting()
+        routeWaiter.cancelActive()
+        synchronized(routeLock) {
+            routeOwner = CommunicationRouteOwner.CONVERSATION
+            targetCommunicationDeviceId = null
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            updateConversationAudioRoutingLocked()
+        }
     }
 
     @SuppressLint("NewApi")
-    private fun releaseCommunicationRoute() {
-        if (!communicationRouteActive) return
-        communicationRouteActive = false
+    private fun claimBluetoothCommunicationRoute(device: AudioDeviceInfo): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        val timeoutMs = if (device.type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+            BT_BLE_CONNECT_TIMEOUT_MS
+        } else {
+            BT_SCO_CONNECT_TIMEOUT_MS
+        }
+        val cancelled = routeWaiter.beginAttempt()
+        val listener = AudioManager.OnCommunicationDeviceChangedListener { active ->
+            if (active?.id == device.id) {
+                routeWaiter.signalReady(cancelled)
+            }
+        }
+        audioManager.addOnCommunicationDeviceChangedListener(inlineExecutor, listener)
+        try {
+            val requested = synchronized(routeLock) {
+                if (cancelled.get()) {
+                    false
+                } else {
+                    routeOwner = CommunicationRouteOwner.DICTATION_BLUETOOTH
+                    targetCommunicationDeviceId = device.id
+                    audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                    val ok = try {
+                        audioManager.setCommunicationDevice(device)
+                    } catch (_: IllegalArgumentException) {
+                        false
+                    }
+                    if (!ok) {
+                        releaseCommunicationRouteLocked()
+                    }
+                    ok
+                }
+            }
+            if (!requested) return false
+
+            if (audioManager.communicationDevice?.id != device.id) {
+                routeWaiter.await(cancelled, timeoutMs)
+            }
+
+            return synchronized(routeLock) {
+                val stillMine = !cancelled.get() &&
+                    routeOwner == CommunicationRouteOwner.DICTATION_BLUETOOTH &&
+                    targetCommunicationDeviceId == device.id
+                if (stillMine && audioManager.communicationDevice?.id == device.id) {
+                    true
+                } else {
+                    if (routeOwner == CommunicationRouteOwner.DICTATION_BLUETOOTH &&
+                        targetCommunicationDeviceId == device.id
+                    ) {
+                        releaseCommunicationRouteLocked()
+                    }
+                    false
+                }
+            }
+        } finally {
+            audioManager.removeOnCommunicationDeviceChangedListener(listener)
+            routeWaiter.finishAttempt(cancelled)
+        }
+    }
+
+    @SuppressLint("NewApi")
+    private fun releaseCommunicationRouteLocked() {
+        if (routeOwner == CommunicationRouteOwner.NONE) return
+        routeOwner = CommunicationRouteOwner.NONE
+        targetCommunicationDeviceId = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             audioManager.clearCommunicationDevice()
         } else {
@@ -206,6 +309,96 @@ class AudioEngine (context: Context) {
         }
         audioManager.mode = AudioManager.MODE_NORMAL
     }
+
+    @SuppressLint("NewApi")
+    private fun releaseCommunicationRoute() {
+        synchronized(routeLock) {
+            releaseCommunicationRouteLocked()
+        }
+    }
+
+    private fun handleAudioDevicesChanged(removed: Boolean) {
+        val catalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
+        if (catalog.devices != lastReportedDevices) {
+            lastReportedDevices = catalog.devices
+            onAudioInputDevicesCallback?.invoke(catalog.devices)
+        }
+
+        val owner = synchronized(routeLock) { routeOwner }
+        if (owner == CommunicationRouteOwner.CONVERSATION) {
+            synchronized(routeLock) {
+                if (routeOwner == CommunicationRouteOwner.CONVERSATION) {
+                    updateConversationAudioRoutingLocked()
+                }
+            }
+            return
+        }
+
+        if (!removed) return
+        val requestedId = activeDictationDeviceId ?: return
+        val isDictating = synchronized(recordingLock) {
+            recordingState == RecordingState.RECORDING && captureMode == CaptureMode.DICTATION
+        }
+        if (!isDictating || bluetoothSwitchInFlight) return
+        if (catalog.findDevice(requestedId) != null) return
+
+        // Chosen microphone disconnected mid-recording: fall back cleanly to the phone mic.
+        val (fallbackSwitchGen, fallbackStopGen) = synchronized(recordingLock) {
+            switchGeneration += 1
+            Pair(switchGeneration, stopGeneration)
+        }
+        routeWaiter.cancelActive()
+        executorServiceSwitch.execute {
+            fallbackToPhoneMic(
+                expectedSwitchGen = fallbackSwitchGen,
+                expectedStopGen = fallbackStopGen,
+                fallbackReason = "disconnected",
+            )
+        }
+    }
+
+    fun getInputDevices(): List<AudioInputDevice> {
+        val devices = AudioInputDeviceCatalog.fromAudioManager(audioManager).devices
+        lastReportedDevices = devices
+        return devices
+    }
+
+    fun getActiveInputDevice(): AudioInputDevice? {
+        val recorder = activeRecorder
+        if (recorder != null) {
+            return readActualRoutedDevice(recorder) ?: lastReportedRoute?.activeDevice
+        }
+        return AudioInputDeviceCatalog.fromAudioManager(audioManager).defaultDevice()
+    }
+
+    @SuppressLint("NewApi")
+    private fun readActualRoutedDevice(recorder: AudioRecord?): AudioInputDevice? {
+        val routed = recorder?.routedDevice ?: return null
+        val catalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
+        return catalog.resolveRoutedDevice(RawAudioDevice.from(routed))
+    }
+
+    private fun emitRouteState(state: InputRouteState, force: Boolean = false) {
+        if (!force && lastReportedRoute == state) return
+        lastReportedRoute = state
+        onAudioInputRouteCallback?.invoke(state)
+    }
+
+    private fun findInputAudioDeviceInfo(systemId: Int?): AudioDeviceInfo? {
+        if (systemId == null) return null
+        return audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            .firstOrNull { it.id == systemId }
+    }
+
+    @SuppressLint("NewApi")
+    private fun findCommunicationAudioDeviceInfo(systemId: Int?): AudioDeviceInfo? {
+        if (systemId == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        return audioManager.availableCommunicationDevices.firstOrNull { it.id == systemId }
+    }
+
+    private fun findBuiltInMicInfo(): AudioDeviceInfo? =
+        audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
 
     /**
      * Give the complete communication session back once we are neither recording nor playing.
@@ -337,6 +530,12 @@ class AudioEngine (context: Context) {
     private fun startRecording(
         requestFocus: Boolean = true,
         expectedStopGeneration: Long? = null,
+        audioSource: Int = if (captureMode == CaptureMode.DICTATION) {
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
+        } else {
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        },
+        preferredDevice: AudioDeviceInfo? = null,
     ): Boolean {
         val startGeneration = expectedStopGeneration ?: synchronized(recordingLock) { stopGeneration }
         if (captureMode == CaptureMode.CONVERSATION) activateCommunicationRoute()
@@ -347,8 +546,7 @@ class AudioEngine (context: Context) {
 
         val bufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
         val recorder = AudioRecord(
-            if (captureMode == CaptureMode.DICTATION) MediaRecorder.AudioSource.VOICE_RECOGNITION
-            else MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            audioSource,
             SAMPLE_RATE,
             CHANNEL_CONFIG,
             AUDIO_FORMAT,
@@ -358,6 +556,10 @@ class AudioEngine (context: Context) {
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
             throw RuntimeException("Audio Record can't initialize!")
+        }
+
+        if (preferredDevice != null) {
+            recorder.preferredDevice = preferredDevice
         }
 
         var tapEchoCanceler: AcousticEchoCanceler? = null
@@ -378,6 +580,27 @@ class AudioEngine (context: Context) {
             }
         }
 
+        val routingListener: AudioRouting.OnRoutingChangedListener? =
+            if (captureMode == CaptureMode.DICTATION) {
+                AudioRouting.OnRoutingChangedListener { routing ->
+                    val stillActive = synchronized(recordingLock) {
+                        activeRecorder === recorder && recordingState == RecordingState.RECORDING
+                    }
+                    if (!stillActive) return@OnRoutingChangedListener
+                    val routed = readActualRoutedDevice(routing as? AudioRecord ?: recorder)
+                        ?: return@OnRoutingChangedListener
+                    emitRouteState(
+                        InputRouteState(
+                            activeDevice = routed,
+                            switching = bluetoothSwitchInFlight,
+                            fallbackReason = null,
+                        ),
+                    )
+                }.also { recorder.addOnRoutingChangedListener(it, mainHandler) }
+            } else {
+                null
+            }
+
         recorder.startRecording()
         val cancelledByStop = synchronized(recordingLock) {
             if (stopGeneration != startGeneration) {
@@ -392,6 +615,11 @@ class AudioEngine (context: Context) {
             }
         }
         if (cancelledByStop) {
+            routingListener?.let {
+                try {
+                    recorder.removeOnRoutingChangedListener(it)
+                } catch (_: Exception) {}
+            }
             try {
                 if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                     recorder.stop()
@@ -406,7 +634,7 @@ class AudioEngine (context: Context) {
             return false
         }
         setCaptureSilenced(recorder.activeRecordingConfiguration?.isClientSilenced ?: false)
-        startMicSampleTap(recorder, tapEchoCanceler, tapNoiseSuppressor)
+        startMicSampleTap(recorder, tapEchoCanceler, tapNoiseSuppressor, routingListener)
         return true
     }
 
@@ -472,10 +700,12 @@ class AudioEngine (context: Context) {
         recorder: AudioRecord,
         tapEchoCanceler: AcousticEchoCanceler?,
         tapNoiseSuppressor: NoiseSuppressor?,
+        routingListener: AudioRouting.OnRoutingChangedListener? = null,
     ) {
         executorServiceMicrophone.execute {
             val buffer = ByteArray(1024)
             var failed = false
+            var reportedInitialRoute = false
             try {
                 while (true) {
                     val state = synchronized(recordingLock) {
@@ -491,6 +721,18 @@ class AudioEngine (context: Context) {
                         }
                         if (!stillRecording) break
                         throw IllegalStateException("AudioRecord read failed: $read")
+                    }
+                    if (read > 0 && !reportedInitialRoute && captureMode == CaptureMode.DICTATION) {
+                        reportedInitialRoute = true
+                        readActualRoutedDevice(recorder)?.let { routed ->
+                            emitRouteState(
+                                InputRouteState(
+                                    activeDevice = routed,
+                                    switching = bluetoothSwitchInFlight,
+                                    fallbackReason = null,
+                                ),
+                            )
+                        }
                     }
                     if (read > 0 && !captureSilenced) {
                         val includeVolume = synchronized(recordingLock) {
@@ -522,6 +764,11 @@ class AudioEngine (context: Context) {
                 failed = true
                 Log.e("AudioEngine", "Error reading mic sample data", e)
             } finally {
+                routingListener?.let {
+                    try {
+                        recorder.removeOnRoutingChangedListener(it)
+                    } catch (_: Exception) {}
+                }
                 try {
                     if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                         recorder.stop()
@@ -551,11 +798,18 @@ class AudioEngine (context: Context) {
         val recorderToStop: AudioRecord?
         synchronized(recordingLock) {
             isRecordingBeforePause = false
+            activeDictationDeviceId = null
+            bluetoothSwitchInFlight = false
             stopGeneration += 1
+            switchGeneration += 1
             when (recordingState) {
-                RecordingState.IDLE -> return false
+                RecordingState.IDLE -> {
+                    routeWaiter.cancelActive()
+                    return false
+                }
                 RecordingState.DRAINING -> {
                     drainCompletions.add(onComplete)
+                    routeWaiter.cancelActive()
                     return true
                 }
                 RecordingState.RECORDING -> {
@@ -565,6 +819,7 @@ class AudioEngine (context: Context) {
                 }
             }
         }
+        routeWaiter.cancelActive()
         try {
             if (recorderToStop?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                 recorderToStop.stop()
@@ -575,10 +830,16 @@ class AudioEngine (context: Context) {
         return true
     }
 
-    private fun stopRecordingImmediate() {
+    private fun stopRecordingImmediate(clearDictationDevice: Boolean = true) {
         synchronized(recordingLock) {
+            if (clearDictationDevice) {
+                activeDictationDeviceId = null
+            }
+            bluetoothSwitchInFlight = false
             stopGeneration += 1
+            switchGeneration += 1
         }
+        routeWaiter.cancelActive()
         val retired = retireRecorder() ?: return
         try {
             if (retired.recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
@@ -590,8 +851,308 @@ class AudioEngine (context: Context) {
         finishRetiredRecording(retired.completions)
     }
 
+    private fun isSwitchCurrent(expectedSwitchGen: Long, expectedStopGen: Long): Boolean =
+        synchronized(recordingLock) {
+            switchGeneration == expectedSwitchGen && stopGeneration == expectedStopGen
+        }
+
+    /**
+     * Reuse the existing DRAINING lifecycle to flush the active recorder before opening a new one,
+     * without releasing audio focus or advancing `stopGeneration`.
+     */
+    private fun drainCurrentRecorderForSwitch(
+        expectedSwitchGen: Long,
+        expectedStopGen: Long,
+    ): Boolean {
+        val latch = CountDownLatch(1)
+        val recorderToStop: AudioRecord?
+        synchronized(recordingLock) {
+            if (switchGeneration != expectedSwitchGen || stopGeneration != expectedStopGen) {
+                return false
+            }
+            when (recordingState) {
+                RecordingState.IDLE -> return true
+                RecordingState.DRAINING -> {
+                    drainCompletions.add { latch.countDown() }
+                    recorderToStop = null
+                }
+                RecordingState.RECORDING -> {
+                    recordingState = RecordingState.DRAINING
+                    drainCompletions.add { latch.countDown() }
+                    recorderToStop = activeRecorder
+                }
+            }
+        }
+        try {
+            if (recorderToStop?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                recorderToStop.stop()
+            }
+        } catch (e: Exception) {
+            Log.w("AudioEngine", "Error stopping AudioRecord for switch drain", e)
+        }
+        latch.await(SWITCH_DRAIN_WAIT_MS, TimeUnit.MILLISECONDS)
+        return isSwitchCurrent(expectedSwitchGen, expectedStopGen)
+    }
+
+    private fun currentRouteState(
+        switching: Boolean = false,
+        fallbackReason: String? = null,
+    ): InputRouteState = InputRouteState(getActiveInputDevice(), switching, fallbackReason)
+
     @RequiresApi(Build.VERSION_CODES.Q)
-    fun startDictation(): Boolean {
+    private fun tryStartDictationRecorder(
+        audioSource: Int,
+        preferredDevice: AudioDeviceInfo?,
+        requestFocus: Boolean,
+        expectedStopGeneration: Long?,
+    ): Boolean = try {
+        startRecording(
+            requestFocus = requestFocus,
+            expectedStopGeneration = expectedStopGeneration,
+            audioSource = audioSource,
+            preferredDevice = preferredDevice,
+        )
+    } catch (e: Exception) {
+        Log.e("AudioEngine", "Failed to start dictation AudioRecord (source=$audioSource)", e)
+        false
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun fallbackToPhoneMic(
+        expectedSwitchGen: Long,
+        expectedStopGen: Long,
+        fallbackReason: String,
+    ): InputRouteState {
+        if (!drainCurrentRecorderForSwitch(expectedSwitchGen, expectedStopGen)) {
+            releaseCommunicationRoute()
+            return currentRouteState()
+        }
+        releaseCommunicationRoute()
+        val started = tryStartDictationRecorder(
+            audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            preferredDevice = findBuiltInMicInfo(),
+            requestFocus = false,
+            expectedStopGeneration = expectedStopGen,
+        )
+        val active = if (started) {
+            readActualRoutedDevice(activeRecorder)
+                ?: AudioInputDeviceCatalog.fromAudioManager(audioManager).builtInDevice()
+        } else {
+            null
+        }
+        return InputRouteState(active, switching = false, fallbackReason = fallbackReason)
+            .also { emitRouteState(it, force = true) }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun startDictationForDevice(
+        inputDeviceId: String?,
+        requestFocus: Boolean,
+        expectedStopGeneration: Long?,
+    ): Boolean {
+        val catalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
+        val requested = inputDeviceId?.let { catalog.findDevice(it) }
+
+        if (inputDeviceId == null || (requested != null && requested.kind != AudioInputDeviceKind.BLUETOOTH)) {
+            // System default (`null`) keeps the fast MODE_NORMAL + VOICE_RECOGNITION path untouched.
+            val preferred = requested?.let { findInputAudioDeviceInfo(catalog.findInputSystemId(it.id)) }
+            val started = startRecording(
+                requestFocus = requestFocus,
+                expectedStopGeneration = expectedStopGeneration,
+                audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                preferredDevice = preferred,
+            )
+            if (started) {
+                val active = readActualRoutedDevice(activeRecorder) ?: requested ?: catalog.defaultDevice()
+                emitRouteState(InputRouteState(active, switching = false))
+            }
+            return started
+        }
+
+        // Start on the phone mic immediately so zero opening speech is lost while a connected
+        // Bluetooth headset negotiates (or while a disconnected saved device stays away).
+        val started = startRecording(
+            requestFocus = requestFocus,
+            expectedStopGeneration = expectedStopGeneration,
+            audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            preferredDevice = findBuiltInMicInfo(),
+        )
+        if (!started) return false
+
+        val phoneActive = readActualRoutedDevice(activeRecorder) ?: catalog.builtInDevice()
+        if (requested != null && requested.kind == AudioInputDeviceKind.BLUETOOTH) {
+            val (mySwitchGen, myStopGen) = synchronized(recordingLock) {
+                switchGeneration += 1
+                bluetoothSwitchInFlight = true
+                Pair(switchGeneration, stopGeneration)
+            }
+            emitRouteState(InputRouteState(phoneActive, switching = true), force = true)
+            executorServiceSwitch.execute {
+                executeSwitchToBluetooth(requested.id, mySwitchGen, myStopGen)
+            }
+        } else {
+            emitRouteState(InputRouteState(phoneActive, switching = false), force = true)
+        }
+        return true
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun executeSwitchToBluetooth(
+        targetId: String,
+        expectedSwitchGen: Long,
+        expectedStopGen: Long,
+    ): InputRouteState {
+        try {
+            if (!isSwitchCurrent(expectedSwitchGen, expectedStopGen)) return currentRouteState()
+            val catalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
+            val targetComm = findCommunicationAudioDeviceInfo(catalog.findCommunicationSystemId(targetId))
+            val isOnBt = synchronized(routeLock) { routeOwner == CommunicationRouteOwner.DICTATION_BLUETOOTH }
+            if (targetComm == null) {
+                if (isOnBt) return fallbackToPhoneMic(expectedSwitchGen, expectedStopGen, "connect_failed")
+                return currentRouteState(fallbackReason = "connect_failed").also { emitRouteState(it, force = true) }
+            }
+
+            val alreadyOnTarget = synchronized(routeLock) {
+                routeOwner == CommunicationRouteOwner.DICTATION_BLUETOOTH &&
+                    targetCommunicationDeviceId == targetComm.id
+            }
+            if (alreadyOnTarget) {
+                val active = readActualRoutedDevice(activeRecorder) ?: catalog.findDevice(targetId)
+                return InputRouteState(active, switching = false).also { emitRouteState(it, force = true) }
+            }
+
+            if (isOnBt) {
+                // Move back to the phone mic before connecting a different BT headset so the old
+                // route is released cleanly even if the new headset fails.
+                if (!drainCurrentRecorderForSwitch(expectedSwitchGen, expectedStopGen)) {
+                    releaseCommunicationRoute()
+                    return currentRouteState()
+                }
+                releaseCommunicationRoute()
+                tryStartDictationRecorder(
+                    audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    preferredDevice = findBuiltInMicInfo(),
+                    requestFocus = false,
+                    expectedStopGeneration = expectedStopGen,
+                )
+            } else {
+                // Pin the running phone recorder to the built-in mic so speech keeps recording
+                // from the phone while Bluetooth connects.
+                findBuiltInMicInfo()?.let { activeRecorder?.preferredDevice = it }
+            }
+
+            val connected = claimBluetoothCommunicationRoute(targetComm)
+            if (!isSwitchCurrent(expectedSwitchGen, expectedStopGen)) {
+                releaseCommunicationRoute()
+                return currentRouteState()
+            }
+            if (!connected) {
+                // Phone recorder stayed live throughout — zero lost speech.
+                val actualPhone = readActualRoutedDevice(activeRecorder) ?: catalog.builtInDevice()
+                return InputRouteState(actualPhone, switching = false, fallbackReason = "connect_failed")
+                    .also { emitRouteState(it, force = true) }
+            }
+
+            if (!drainCurrentRecorderForSwitch(expectedSwitchGen, expectedStopGen)) {
+                releaseCommunicationRoute()
+                return currentRouteState()
+            }
+
+            val freshCatalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
+            val matchingBtInput = findInputAudioDeviceInfo(freshCatalog.findInputSystemId(targetId))
+            val startedBt = tryStartDictationRecorder(
+                audioSource = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                preferredDevice = matchingBtInput,
+                requestFocus = false,
+                expectedStopGeneration = expectedStopGen,
+            )
+            if (!startedBt) {
+                if (!isSwitchCurrent(expectedSwitchGen, expectedStopGen)) {
+                    releaseCommunicationRoute()
+                    return currentRouteState()
+                }
+                return fallbackToPhoneMic(expectedSwitchGen, expectedStopGen, "connect_failed")
+            }
+
+            // Report the actual routed device; if AudioFlinger has not populated routedDevice yet,
+            // keep the previous verified device until OnRoutingChangedListener / first read confirms it.
+            val actualRouted = readActualRoutedDevice(activeRecorder) ?: lastReportedRoute?.activeDevice
+            return InputRouteState(actualRouted, switching = false).also { emitRouteState(it, force = true) }
+        } finally {
+            synchronized(recordingLock) {
+                if (switchGeneration == expectedSwitchGen) bluetoothSwitchInFlight = false
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    fun switchDictationInput(inputDeviceId: String?, onComplete: (InputRouteState) -> Unit) {
+        val (mySwitchGen, myStopGen, isDictating) = synchronized(recordingLock) {
+            switchGeneration += 1
+            activeDictationDeviceId = inputDeviceId
+            val dictating = recordingState == RecordingState.RECORDING && captureMode == CaptureMode.DICTATION
+            Triple(switchGeneration, stopGeneration, dictating)
+        }
+        routeWaiter.cancelActive()
+
+        if (!isDictating) {
+            bluetoothSwitchInFlight = false
+            onComplete(currentRouteState())
+            return
+        }
+
+        val catalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
+        val requested = inputDeviceId?.let { catalog.findDevice(it) }
+        val isBluetoothTarget = (requested?.kind == AudioInputDeviceKind.BLUETOOTH) ||
+            (inputDeviceId?.startsWith("android:bt:") == true)
+
+        if (isBluetoothTarget) {
+            synchronized(recordingLock) {
+                if (switchGeneration == mySwitchGen) bluetoothSwitchInFlight = true
+            }
+            val currentActual = readActualRoutedDevice(activeRecorder) ?: lastReportedRoute?.activeDevice
+            emitRouteState(InputRouteState(currentActual, switching = true), force = true)
+            executorServiceSwitch.execute {
+                onComplete(executeSwitchToBluetooth(inputDeviceId!!, mySwitchGen, myStopGen))
+            }
+            return
+        }
+
+        bluetoothSwitchInFlight = false
+        executorServiceSwitch.execute {
+            if (!isSwitchCurrent(mySwitchGen, myStopGen)) {
+                onComplete(currentRouteState())
+                return@execute
+            }
+            val freshCatalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
+            val targetDevice = inputDeviceId?.let { freshCatalog.findDevice(it) }
+            if (inputDeviceId != null && targetDevice == null) {
+                onComplete(fallbackToPhoneMic(mySwitchGen, myStopGen, "disconnected"))
+                return@execute
+            }
+            if (!drainCurrentRecorderForSwitch(mySwitchGen, myStopGen)) {
+                onComplete(currentRouteState())
+                return@execute
+            }
+            releaseCommunicationRoute()
+            val preferred = targetDevice?.let { findInputAudioDeviceInfo(freshCatalog.findInputSystemId(it.id)) }
+            val started = tryStartDictationRecorder(
+                audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                preferredDevice = preferred,
+                requestFocus = false,
+                expectedStopGeneration = myStopGen,
+            )
+            val actual = if (started) {
+                readActualRoutedDevice(activeRecorder) ?: targetDevice ?: freshCatalog.defaultDevice()
+            } else {
+                null
+            }
+            onComplete(InputRouteState(actual, switching = false).also { emitRouteState(it, force = true) })
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    fun startDictation(inputDeviceId: String? = null): Boolean {
         val state = synchronized(recordingLock) {
             isRecordingBeforePause = false
             recordingState
@@ -601,7 +1162,12 @@ class AudioEngine (context: Context) {
             stopRecordingImmediate()
         }
         captureMode = CaptureMode.DICTATION
-        return startRecording()
+        activeDictationDeviceId = inputDeviceId
+        return startDictationForDevice(
+            inputDeviceId = inputDeviceId,
+            requestFocus = true,
+            expectedStopGeneration = null,
+        )
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -615,6 +1181,7 @@ class AudioEngine (context: Context) {
             if (state == RecordingState.DRAINING) {
                 stopRecordingImmediate()
             }
+            activeDictationDeviceId = null
             captureMode = CaptureMode.CONVERSATION
             return startRecording()
         } else {
@@ -689,7 +1256,10 @@ class AudioEngine (context: Context) {
         synchronized(recordingLock) {
             isRecordingBeforePause = (recordingState == RecordingState.RECORDING)
         }
-        stopRecordingImmediate()
+        stopRecordingImmediate(clearDictationDevice = false)
+        if (captureMode == CaptureMode.DICTATION) {
+            releaseCommunicationRoute()
+        }
         audioTrack.pause()
     }
 
@@ -709,12 +1279,19 @@ class AudioEngine (context: Context) {
         }
         if (wasRecordingBeforePause) {
             // Returning from music controls must not pause music the user explicitly resumed.
-            if (
-                !startRecording(
-                    requestFocus = captureMode == CaptureMode.CONVERSATION,
+            val resumed = if (captureMode == CaptureMode.DICTATION) {
+                startDictationForDevice(
+                    inputDeviceId = activeDictationDeviceId,
+                    requestFocus = false,
                     expectedStopGeneration = resumeGeneration,
                 )
-            ) return
+            } else {
+                startRecording(
+                    requestFocus = true,
+                    expectedStopGeneration = resumeGeneration,
+                )
+            }
+            if (!resumed) return
         } else {
             activateCommunicationRoute()
             if (!requestAudioFocus()) {
@@ -758,6 +1335,7 @@ class AudioEngine (context: Context) {
         audioManager.unregisterAudioDeviceCallback(deviceCallback)
         audioManager.unregisterAudioRecordingCallback(recordingCallback)
         audioTrack.release()
+        executorServiceSwitch.shutdownNow()
         executorServiceMicrophone.shutdownNow()
         executorServicePlayback.shutdownNow()
     }

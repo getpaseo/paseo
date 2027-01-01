@@ -40,7 +40,11 @@ export type DictationNotice =
   // Another target is recording, so this one could not start.
   | { kind: "microphone_busy" }
   // Meant to be sent, but its composer left the screen before the transcript arrived.
-  | { kind: "saved_to_draft" };
+  | { kind: "saved_to_draft" }
+  // The chosen microphone disconnected mid-recording and dictation fell back to the phone mic.
+  | { kind: "input_fallback_disconnected" }
+  // Connecting to the chosen headset failed; dictation stayed on the phone mic.
+  | { kind: "input_fallback_connect_failed"; deviceName: string | null };
 
 /** What the UI shows of a dictation. */
 export interface DictationSnapshot {
@@ -70,6 +74,7 @@ export function awaitsDictationDecision(status: DictationStatus): boolean {
 export interface DictationSessionDeps {
   targetKey: string;
   muteOutput: boolean;
+  inputDeviceId?: string | null;
   microphone: DictationMicrophone;
   /** Calls `listener` with the host's current client right away, then on every change. */
   subscribeClient: (listener: (client: DaemonDictationClientSource | null) => void) => () => void;
@@ -108,6 +113,7 @@ export class DictationSession {
     this.holder = {
       targetKey: deps.targetKey,
       muteOutput: deps.muteOutput,
+      inputDeviceId: deps.inputDeviceId,
       onPcmSegment: (pcm16) => {
         this.recording.append(pcm16);
       },

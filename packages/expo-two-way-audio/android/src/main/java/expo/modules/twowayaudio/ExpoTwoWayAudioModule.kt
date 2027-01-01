@@ -1,6 +1,8 @@
 package expo.modules.twowayaudio
 
 import AudioEngine
+import android.content.Context
+import android.media.AudioManager
 import androidx.core.os.bundleOf
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -15,6 +17,8 @@ class ExpoTwoWayAudioModule : Module() {
         private const val ON_RECORDING_CHANGE_EVENT = "onRecordingChange"
         private const val ON_RECORDING_DRAIN_COMPLETE_EVENT = "onRecordingDrainComplete"
         private const val ON_AUDIO_INTERRUPTION_EVENT = "onAudioInterruption"
+        private const val ON_AUDIO_INPUT_DEVICES_CHANGE_EVENT = "onAudioInputDevicesChange"
+        private const val ON_AUDIO_INPUT_ROUTE_CHANGE_EVENT = "onAudioInputRouteChange"
         var audioEngine: AudioEngine? = null
     }
 
@@ -43,10 +47,40 @@ class ExpoTwoWayAudioModule : Module() {
              audioEngine?.isRecording ?: false
          }
 
-         Function("startDictation") {
-             val isRecording = audioEngine?.startDictation() ?: false
+         Function("startDictation") { inputDeviceId: String? ->
+             val isRecording = audioEngine?.startDictation(inputDeviceId) ?: false
              sendEvent(ON_RECORDING_CHANGE_EVENT, mapOf("data" to isRecording))
              isRecording
+         }
+
+         Function("getInputDevices") {
+             val devices = audioEngine?.getInputDevices()
+                 ?: currentAudioManager()?.let { AudioInputDeviceCatalog.fromAudioManager(it).devices }
+                 ?: emptyList()
+             devices.map { it.toMap() }
+         }
+
+         Function("getActiveInputDevice") {
+             val device = audioEngine?.getActiveInputDevice()
+                 ?: currentAudioManager()?.let { AudioInputDeviceCatalog.fromAudioManager(it).defaultDevice() }
+             device?.toMap()
+         }
+
+         AsyncFunction("switchDictationInput") { inputDeviceId: String?, promise: Promise ->
+             val engine = audioEngine
+             if (engine == null) {
+                 promise.resolve(
+                     mapOf(
+                         "activeDevice" to null,
+                         "switching" to false,
+                         "fallbackReason" to null,
+                     )
+                 )
+                 return@AsyncFunction
+             }
+             engine.switchDictationInput(inputDeviceId) { routeState ->
+                 promise.resolve(routeState.toMap())
+             }
          }
 
          Function("toggleRecording") { value: Boolean ->
@@ -133,9 +167,14 @@ class ExpoTwoWayAudioModule : Module() {
             ON_OUTPUT_VOLUME_LEVEL_EVENT,
             ON_RECORDING_CHANGE_EVENT,
             ON_RECORDING_DRAIN_COMPLETE_EVENT,
-            ON_AUDIO_INTERRUPTION_EVENT
+            ON_AUDIO_INTERRUPTION_EVENT,
+            ON_AUDIO_INPUT_DEVICES_CHANGE_EVENT,
+            ON_AUDIO_INPUT_ROUTE_CHANGE_EVENT
         )
     }
+
+    private fun currentAudioManager(): AudioManager? =
+        appContext.reactContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     private fun setupCallbacks() {
         audioEngine?.apply {
@@ -153,6 +192,15 @@ class ExpoTwoWayAudioModule : Module() {
                 sendEvent(ON_RECORDING_CHANGE_EVENT, bundleOf(
                     "data" to (audioEngine?.isRecording ?: false)
                 ))
+            }
+            onAudioInputDevicesCallback = { devices ->
+                sendEvent(
+                    ON_AUDIO_INPUT_DEVICES_CHANGE_EVENT,
+                    mapOf("devices" to devices.map { it.toMap() }),
+                )
+            }
+            onAudioInputRouteCallback = { routeState ->
+                sendEvent(ON_AUDIO_INPUT_ROUTE_CHANGE_EVENT, routeState.toMap())
             }
         }
     }

@@ -1126,7 +1126,13 @@ function ComposerContentImpl({
     serverId,
   });
 
-  const { settings: appSettings } = useAppSettings();
+  const { settings: appSettings, updateSettings: updateAppSettings } = useAppSettings();
+  const handleSelectDictationInputDevice = useCallback(
+    (deviceId: string | null) => {
+      void updateAppSettings({ dictationInputDeviceId: deviceId });
+    },
+    [updateAppSettings],
+  );
 
   const agentState = useSessionStore(useShallow(buildAgentStateSelector(serverId, agentId)));
   const supportsProviderSwitching = useSessionStore(
@@ -2589,6 +2595,8 @@ function ComposerContentImpl({
         defaultSendBehavior={activeSendBehavior}
         sendShortcut={appSettings.sendShortcut}
         muteAudioWhileDictating={appSettings.muteAudioWhileDictating}
+        dictationInputDeviceId={appSettings.dictationInputDeviceId}
+        onSelectDictationInputDevice={handleSelectDictationInputDevice}
         onQueue={supportsQueue ? stableHandleQueue : undefined}
         onSubmitLoadingPress={submitLoadingPressHandler}
         onKeyPress={stableHandleCommandKeyPress}

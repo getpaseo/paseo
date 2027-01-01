@@ -45,7 +45,10 @@ export function DictationReadout({
           variant={size === "compact" ? "compact" : "default"}
         />
       </View>
-      <Text style={[styles.timer, size === "compact" && styles.timerCompact]}>
+      <Text
+        maxFontSizeMultiplier={1.15}
+        style={[styles.timer, size === "compact" && styles.timerCompact]}
+      >
         {formatDuration(duration)}
       </Text>
     </>

@@ -1,14 +1,43 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import type { CSSProperties } from "react";
 import { I18nextProvider } from "react-i18next";
-import { afterEach, describe, expect, it } from "vitest";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DictationAudioInputDevice } from "@/audio";
 import { FOOTER_HEIGHT } from "@/constants/layout";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import type { DictationStatus } from "@/dictation";
 import { i18n } from "@/i18n/i18next";
-import { DictationOverlay } from "./dictation-controls";
+import { DictationOverlay, type DictationInputChooserProps } from "./dictation-controls";
 
 const COMPACT_FRAME = { width: 358, display: "flex", flexDirection: "column" } as const;
+const NARROW_ANDROID_BAR_FRAME = { width: 328, display: "flex", flexDirection: "column" } as const;
 const WIDE_FRAME = { ...COMPACT_FRAME, width: 820 } as const;
+
+const PHONE_MIC: DictationAudioInputDevice = {
+  id: "android:builtin",
+  name: "Phone microphone",
+  kind: "builtin",
+  isDefault: true,
+};
+const PIXEL_BUDS: DictationAudioInputDevice = {
+  id: "android:bt:pixel-buds-pro-2",
+  name: "Pixel Buds Pro 2",
+  kind: "bluetooth",
+  isDefault: false,
+};
+const WIRED_HEADSET: DictationAudioInputDevice = {
+  id: "android:wired",
+  name: "Wired headset",
+  kind: "wired",
+  isDefault: false,
+};
+const USB_MIC: DictationAudioInputDevice = {
+  id: "android:usb:shure-mv7",
+  name: "Shure MV7",
+  kind: "usb",
+  isDefault: false,
+};
 
 interface OverlayCase {
   label: string;
@@ -109,18 +138,28 @@ afterEach(() => {
   cleanup();
 });
 
-function overlay(kind: DictationStatus["kind"], canSave: boolean, frameStyle: CSSProperties) {
+function overlay(
+  kind: DictationStatus["kind"],
+  canSave: boolean,
+  frameStyle: CSSProperties,
+  inputChooser?: DictationInputChooserProps,
+) {
   return (
     <I18nextProvider i18n={i18n}>
-      <div data-testid="frame" style={frameStyle}>
-        <DictationOverlay
-          volume={0}
-          duration={65}
-          status={STATUSES[kind]}
-          onSaveRecording={canSave ? ON_SAVE : undefined}
-          {...HANDLERS}
-        />
-      </div>
+      <CoreRegistriesProvider>
+        <SafeAreaProvider>
+          <div data-testid="frame" style={frameStyle}>
+            <DictationOverlay
+              volume={0}
+              duration={65}
+              status={STATUSES[kind]}
+              onSaveRecording={canSave ? ON_SAVE : undefined}
+              inputChooser={inputChooser}
+              {...HANDLERS}
+            />
+          </div>
+        </SafeAreaProvider>
+      </CoreRegistriesProvider>
     </I18nextProvider>
   );
 }
@@ -129,12 +168,16 @@ function renderOverlay(
   kind: DictationStatus["kind"],
   canSave = false,
   frameStyle: CSSProperties = COMPACT_FRAME,
+  inputChooser?: DictationInputChooserProps,
 ) {
-  const view = render(overlay(kind, canSave, frameStyle));
+  const view = render(overlay(kind, canSave, frameStyle, inputChooser));
   return {
     ...view,
-    change: (next: DictationStatus["kind"], nextCanSave = false) =>
-      view.rerender(overlay(next, nextCanSave, frameStyle)),
+    change: (
+      next: DictationStatus["kind"],
+      nextCanSave = false,
+      nextChooser: DictationInputChooserProps | undefined = inputChooser,
+    ) => view.rerender(overlay(next, nextCanSave, frameStyle, nextChooser)),
     buttonNames: () =>
       view.getAllByRole("button").map((button) => button.getAttribute("aria-label")),
   };
@@ -196,5 +239,108 @@ describe("DictationOverlay", () => {
         expect(rect(saveButton), `${label}: Save recording left slot`).toEqual(leftActionSlot);
       }
     }
+  });
+
+  it.each([
+    ["360dp phone bar (328px)", NARROW_ANDROID_BAR_FRAME],
+    ["compact (358px)", COMPACT_FRAME],
+    ["wide (820px)", WIDE_FRAME],
+  ])(
+    "holds the bar, timer, and symmetric slots still across all states with input chooser on %s without overlap",
+    (_label, frameStyle) => {
+      const chooser: DictationInputChooserProps = {
+        devices: [PHONE_MIC, PIXEL_BUDS, WIRED_HEADSET, USB_MIC],
+        activeDevice: PIXEL_BUDS,
+        preferredDeviceId: PIXEL_BUDS.id,
+        disconnectedPreferredDevice: null,
+        switching: false,
+        pendingDeviceId: null,
+        onOpen: vi.fn(),
+        onSelectDevice: vi.fn(),
+      };
+      const view = renderOverlay("recording", false, frameStyle, chooser);
+      const measure = () => ({
+        bar: rect(view.getByTestId("frame")),
+        timer: rect(view.getByText("01:05")),
+        cancel: rect(view.getAllByRole("button")[0]!),
+      });
+
+      const baseline = measure();
+      const chooserButton = view.getByRole("button", {
+        name: "Select microphone (Pixel Buds Pro 2)",
+      });
+      const insertButton = view.getByRole("button", { name: "Insert transcription" });
+      const chooserRect = rect(chooserButton);
+      const insertRect = rect(insertButton);
+
+      // Option B button sits 8px right of Cancel, 44px wide, and never overlaps timer/center.
+      expect(chooserRect.left - baseline.cancel.right).toBeCloseTo(8, 0);
+      expect(chooserRect.right - chooserRect.left).toBeCloseTo(44, 0);
+      expect(baseline.timer.left).toBeGreaterThan(chooserRect.right);
+      expect(insertRect.left).toBeGreaterThan(baseline.timer.right);
+
+      // Leading and trailing slots stay symmetric across every state, even when chooser hides.
+      for (const { label, kind, canSave } of CASES) {
+        view.change(kind, canSave, chooser);
+        expect(measure(), label).toEqual(baseline);
+        const expectedVisible = kind === "recording" || kind === "paused";
+        expect(
+          view.queryByRole("button", { name: "Select microphone (Pixel Buds Pro 2)" }) !== null,
+          label,
+        ).toBe(expectedVisible);
+      }
+    },
+  );
+
+  it("opens chooser menu, lists devices, shows connecting spinner, and shows disconnected saved headset with In use on phone mic", () => {
+    const onOpen = vi.fn();
+    const onSelectDevice = vi.fn();
+    const chooser: DictationInputChooserProps = {
+      devices: [PHONE_MIC, PIXEL_BUDS, WIRED_HEADSET, USB_MIC],
+      activeDevice: PHONE_MIC,
+      preferredDeviceId: null,
+      disconnectedPreferredDevice: null,
+      switching: false,
+      pendingDeviceId: null,
+      onOpen,
+      onSelectDevice,
+    };
+
+    const view = renderOverlay("recording", false, WIDE_FRAME, chooser);
+    const trigger = view.getByRole("button", { name: "Select microphone (Phone microphone)" });
+    fireEvent.click(trigger);
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(view.getByText("System default")).toBeTruthy();
+    expect(view.getByText("Pixel Buds Pro 2")).toBeTruthy();
+    expect(view.getByText("Wired headset")).toBeTruthy();
+    expect(view.getByText("Shure MV7")).toBeTruthy();
+
+    fireEvent.click(view.getByTestId(`dictation-input-option-${PIXEL_BUDS.id}`));
+    expect(onSelectDevice).toHaveBeenCalledWith(PIXEL_BUDS.id);
+
+    // Connecting state shows spinner inside the chooser button.
+    view.change("recording", false, {
+      ...chooser,
+      preferredDeviceId: PIXEL_BUDS.id,
+      switching: true,
+      pendingDeviceId: PIXEL_BUDS.id,
+    });
+    expect(view.queryByRole("progressbar")).not.toBeNull();
+
+    // Disconnected saved headset stays visible & disabled with "Disconnected", Phone mic gets "In use".
+    view.change("recording", false, {
+      ...chooser,
+      devices: [PHONE_MIC],
+      activeDevice: PHONE_MIC,
+      preferredDeviceId: PIXEL_BUDS.id,
+      disconnectedPreferredDevice: PIXEL_BUDS,
+      switching: false,
+      pendingDeviceId: null,
+    });
+    fireEvent.click(view.getByRole("button", { name: "Select microphone (Phone microphone)" }));
+    expect(view.getByText("In use")).toBeTruthy();
+    expect(view.getByText("Disconnected")).toBeTruthy();
+    expect(view.getByText("Pixel Buds Pro 2")).toBeTruthy();
   });
 });
