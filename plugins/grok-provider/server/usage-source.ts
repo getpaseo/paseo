@@ -140,10 +140,14 @@ function buildPayAsYouGo(payAsYouGo: GrokCliUsageJson["payAsYouGo"]): {
   switch (payAsYouGo.mode) {
     case "limited": {
       if (usedCents !== undefined || limitCents !== undefined) {
-        const used = usedCents === undefined ? null : centsToUsd(usedCents);
-        const limit = limitCents === undefined ? null : centsToUsd(limitCents);
-        const remaining =
-          used !== null && limit !== null ? Math.max(0, limitCents! - usedCents!) / 100 : null;
+        let used: number | null = null;
+        if (usedCents !== undefined) used = centsToUsd(usedCents);
+        let limit: number | null = null;
+        if (limitCents !== undefined) limit = centsToUsd(limitCents);
+        let remaining: number | null = null;
+        if (usedCents !== undefined && limitCents !== undefined) {
+          remaining = centsToUsd(Math.max(0, limitCents - usedCents));
+        }
         balances.push({
           id: "pay_as_you_go",
           label: "Pay as you go",
@@ -251,13 +255,15 @@ function parseUsageJson(stdout: string): unknown {
   }
 }
 
-function readExecErrorFields(error: unknown): {
+interface ExecErrorFields {
   code?: number | string;
   killed?: boolean;
   stdout: string;
   stderr: string;
   message: string;
-} {
+}
+
+function readExecErrorFields(error: unknown): ExecErrorFields {
   if (typeof error !== "object" || error === null) {
     return { stdout: "", stderr: "", message: String(error) };
   }
@@ -323,6 +329,7 @@ export interface GrokUsageSourceOptions {
 interface AccountEntry {
   grokHome: string;
   launch?: ProviderLaunch;
+  launchSource?: "global" | "session";
 }
 
 function isMatchingOpenCodeSession(scope: Extract<UsageScope, { kind: "session" }>): boolean {
@@ -369,14 +376,18 @@ export class GrokUsageSource {
       discover: async (scope) => {
         if (scope.kind === "global") {
           if (scope.launch) {
-            return [this.rememberAccount(resolveGrokHome(scope.launch.env), scope.launch)];
+            return [
+              this.rememberAccount(resolveGrokHome(scope.launch.env), scope.launch, "global"),
+            ];
           }
           const grokHome = resolveGrokHome(process.env);
           return this.hasLogin(grokHome) ? [this.rememberAccount(grokHome)] : [];
         }
         if (scope.provider === "grok") {
           if (scope.launch) {
-            return [this.rememberAccount(resolveGrokHome(scope.launch.env), scope.launch)];
+            return [
+              this.rememberAccount(resolveGrokHome(scope.launch.env), scope.launch, "session"),
+            ];
           }
           const grokHome = resolveGrokHome(scope.env);
           const key = hashAccountKey(grokHome);
@@ -422,11 +433,18 @@ export class GrokUsageSource {
   private rememberAccount(
     grokHome: string,
     launch?: ProviderLaunch,
+    launchSource?: "global" | "session",
   ): { key: string; input: { account: string } } {
     const key = hashAccountKey(grokHome);
     const existing = this.entries.get(key);
+    // Keep the host's global launch from being overwritten by a session override sharing GROK_HOME.
+    const preserveGlobal = existing?.launchSource === "global" && launchSource === "session";
+    const nextLaunch = preserveGlobal ? existing.launch : (launch ?? existing?.launch);
+    const nextSource = preserveGlobal
+      ? existing.launchSource
+      : (launchSource ?? existing?.launchSource);
     this.entries.delete(key);
-    this.entries.set(key, { grokHome, launch: launch ?? existing?.launch });
+    this.entries.set(key, { grokHome, launch: nextLaunch, launchSource: nextSource });
     while (this.entries.size > this.maxAccounts) {
       const oldest = this.entries.keys().next().value;
       if (oldest === undefined) break;

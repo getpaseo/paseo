@@ -895,17 +895,26 @@ describe("cross-platform credential discovery and encrypted token handling", () 
       ).toEqual([]);
     });
 
+    it("preserves normal Cursor discovery when grok-switch.json is missing", async () => {
+      writeCursorAuthJson(homeDir, "cursor_cli_jwt");
+
+      const accounts = await discover({ platform: "linux", readKeychain: noKeychain });
+      expect(accounts).toEqual([
+        {
+          key: expect.stringMatching(/^store-[a-f0-9]{64}$/),
+          input: { store: "file", locator: join(homeDir, ".config", "cursor", "auth.json") },
+        },
+      ]);
+    });
+
     it.each([
-      ["missing file", null],
       ["invalid JSON", "{not valid json"],
       ["wrong schema version", JSON.stringify({ schema: 2, state: "active" })],
       ["string schema", JSON.stringify({ schema: "1", state: "active" })],
       ["other state", JSON.stringify({ schema: 1, state: "reverted" })],
     ])("preserves normal Cursor discovery when grok-switch.json is %s", async (_label, content) => {
       writeCursorAuthJson(homeDir, "cursor_cli_jwt");
-      if (content !== null) {
-        writeGrokSwitch(join(homeDir, ".cursor"), content);
-      }
+      writeGrokSwitch(join(homeDir, ".cursor"), content);
 
       const accounts = await discover({ platform: "linux", readKeychain: noKeychain });
       expect(accounts).toEqual([

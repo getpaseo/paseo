@@ -388,6 +388,39 @@ describe("grok-provider usage source", () => {
     );
   });
 
+  it("keeps the global host launch when a session scope shares the same GROK_HOME", async () => {
+    const grokHome = await makeTempDir("grok-global-wins-");
+    const seenKeys: string[] = [];
+    const registration = new GrokUsageSource({
+      runUsage: async (launch) => {
+        seenKeys.push(launch.env.XAI_API_KEY ?? "host-login");
+        return JSON.stringify({
+          status: "ok",
+          plan: "Free",
+          period: null,
+          usedPercent: 0,
+          resetsAt: null,
+          payAsYouGo: null,
+          partialFailure: null,
+        });
+      },
+    }).registration();
+
+    const [globalAccount] = await registration.discover({
+      kind: "global",
+      launch: makeLaunch("grok", { GROK_HOME: grokHome }),
+    });
+    await registration.discover({
+      kind: "session",
+      provider: "grok",
+      env: { GROK_HOME: grokHome },
+      launch: makeLaunch("grok", { GROK_HOME: grokHome, XAI_API_KEY: "session-key" }),
+    });
+
+    await registration.fetch(globalAccount!.input);
+    expect(seenKeys).toEqual(["host-login"]);
+  });
+
   it("matches OpenCode sessions only for xai/ and grok/ models on a known GROK_HOME", async () => {
     const home = await makeTempDir("grok-opencode-");
     const grokHome = path.join(home, ".grok");
