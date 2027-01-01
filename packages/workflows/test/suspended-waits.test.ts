@@ -220,12 +220,12 @@ async function createRunningAttempt() {
     throw new Error(`expected a started run, got ${accepted.action}`);
   }
   const runId = accepted.run.id;
-  const attempt = await store.beginStepAttempt({
+  const attempt = (await store.beginStepAttempt({
     runId,
     stepId: "work",
     incrementLoop: true,
     now: STARTED_AT,
-  });
+  }))!;
   return { store, runId, attempt };
 }
 

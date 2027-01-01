@@ -283,6 +283,13 @@ function cloneGate(gate: MutableGate): WorkflowGateRecord {
   return structuredClone(gate);
 }
 
+/** Whether the run is live and the step's failure is still the last thing that happened to it. */
+function canRetry(run: MutableRun, stepId: string): boolean {
+  const latest = run.attempts.at(-1);
+  const live = run.status === "running" || run.status === "waiting";
+  return live && latest?.stepId === stepId && latest.status === "failed";
+}
+
 /**
  * Full in-memory implementation of `WorkflowStore`.
  * Suitable both for zero-mock unit/contract tests and as the foundation for local daemon execution.
@@ -621,10 +628,13 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       return result;
     },
 
-    async beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord> {
+    async beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord | undefined> {
       const run = runs.get(input.runId);
       if (run === undefined) {
         throw new Error(`run "${input.runId}" not found`);
+      }
+      if (input.park !== undefined && !canRetry(run, input.stepId)) {
+        return undefined;
       }
       const nextCount = (run.loopCounts[input.stepId] ?? 0) + (input.incrementLoop ? 1 : 0);
       if (input.incrementLoop) {

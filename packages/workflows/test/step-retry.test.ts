@@ -1166,7 +1166,7 @@ describe("pause, resume, and cancel during backoff", () => {
     const run = await host.start(workflow);
     expect(run.status).toBe("cancelled");
     expect(run.attempts.some((a) => a.status === "waiting")).toBe(false);
-    expect(run.attempts.map((a) => a.status)).toEqual(["failed", "cancelled"]);
+    expect(run.attempts.map((a) => a.status)).toEqual(["failed"]);
     expect(host.wakeups).toEqual([]);
   });
 });

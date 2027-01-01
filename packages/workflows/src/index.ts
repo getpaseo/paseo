@@ -391,7 +391,11 @@ export interface BeginStepAttemptInput {
   readonly incrementLoop: boolean;
   /** Set for a step with `concurrency` or `pace`: the store admits the attempt or parks it. */
   readonly limits?: StepLimitsIR;
-  /** Atomically park the new attempt on a pending wait (e.g. `step_retry_backoff`) without starting it. */
+  /**
+   * Retries a failure: atomically parks the new attempt on a pending wait (`step_retry_backoff`)
+   * without starting it. Written only while the run is `waiting` or `running` and its latest
+   * attempt is a `failed` one of this step.
+   */
   readonly park?: Extract<StepWaitSpec, { readonly kind: "pending" }>;
   readonly now: Date;
 }
@@ -571,8 +575,11 @@ export interface WorkflowStore {
    * A start is an admitted attempt. An attempt parked on a `pending` wait is not one, even if it
    * is cancelled there. A waiting or running run takes the attempt's status. A paused or ended
    * run keeps its own, and its attempt is recorded `cancelled`, so it holds no place.
+   *
+   * `undefined`, with nothing written, when `park`'s condition does not hold. A run paused while
+   * its step fails keeps that failure as its latest attempt, for `resume` to retry.
    */
-  beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord>;
+  beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord | undefined>;
   setAttemptLeases(attemptId: string, leases: readonly ActiveAuthLease[]): Promise<void>;
   setAttemptExecutionId(attemptId: string, executionId: string): Promise<void>;
   /**

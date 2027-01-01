@@ -535,7 +535,8 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       park: { kind: "pending", reason: STEP_RETRY_BACKOFF_REASON, wakeAt },
       now,
     });
-    if (parked.status !== "waiting") {
+    // The run was paused or cancelled meanwhile, or its retry is already parked.
+    if (parked?.status !== "waiting") {
       return { done: false };
     }
     if (delayMs === 0) {

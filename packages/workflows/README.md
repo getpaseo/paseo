@@ -318,7 +318,7 @@ On failure, auth leases are revoked, the attempt is recorded as `failed`, and an
 
 Engine-detected contract and schema errors (unregistered integration, invalid input/output/outcome/auth-grant schema) and errors marked `retryable: false` are never retried.
 
-Your store must support atomic parked inserts before running workflows with `retry`. `createWorkflowEngine` refuses a workflow with `retry` unless the store sets `supportsStepRetry: true` and honors `BeginStepAttemptInput.park` without starting the attempt.
+Your store must support atomic parked inserts before running workflows with `retry`. `createWorkflowEngine` refuses a workflow with `retry` unless the store sets `supportsStepRetry: true` and honors `BeginStepAttemptInput.park`: it parks the retry without starting it, and writes nothing unless the failure is still the run's latest attempt.
 
 ## Writing a store
 
