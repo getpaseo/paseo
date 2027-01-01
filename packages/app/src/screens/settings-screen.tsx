@@ -1162,9 +1162,7 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
         if (view.kind !== "host") handleBackFromDetail();
         return;
       }
-      const target =
-        page === "plugins" ? buildPluginsRoute() : buildSettingsHostSectionRoute(serverId, page);
-      confirmLeave(() => navigateRoute(target));
+      confirmLeave(() => navigateRoute(buildSettingsHostSectionRoute(serverId, page)));
     },
     [confirmLeave, handleBackFromDetail, navigateRoute, view],
   );

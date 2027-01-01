@@ -23,6 +23,7 @@ const SAFE_AREA_METRICS = {
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let activeStore: HostRuntimeStore | null = null;
+let restoreHosts: (() => void) | null = null;
 
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
@@ -73,7 +74,8 @@ async function createStoreWithHosts(
       mountClientHandlers: () => () => {},
     },
   });
-  store.seedLoadedHostsForTests(
+  activeStore = store;
+  restoreHosts = store.seedLoadedHostsForTests(
     hosts.map((host) => ({
       serverId: host.serverId,
       label: host.label,
@@ -173,10 +175,12 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
+  restoreHosts?.();
   activeStore?.dispose();
   queryClient.clear();
   root = null;
   container = null;
+  restoreHosts = null;
   activeStore = null;
 });
 

@@ -1,4 +1,3 @@
-import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
 import Plus from "lucide-react-native/icons/plus";
 import Server from "lucide-react-native/icons/server";
 import { useCallback, useMemo, type ReactNode } from "react";
@@ -14,13 +13,7 @@ import type { HostSectionSlug, SettingsSectionSlug } from "@/utils/host-routes";
 import { NavRow } from "./nav-row";
 import { useOrderedHosts } from "./ordered-hosts";
 import { AppPageRow, HostPageRow } from "./page-rows";
-import {
-  CONNECTION_PAGE,
-  HOST_PAGE_LABEL_KEYS,
-  PLUGINS_PAGE,
-  useAppPages,
-  useDaemonPages,
-} from "./pages";
+import { CONNECTION_PAGE, PLUGINS_SHORTCUT, useAppPages, useDaemonPages } from "./pages";
 
 /** The first Settings screen on a phone: this app's pages, the saved hosts, then Plugins. */
 export function SettingsRootList({
@@ -68,12 +61,12 @@ export function SettingsRootList({
       </TileGroup>
       <TileGroup>
         <NavRow
-          label={t(HOST_PAGE_LABEL_KEYS.plugins)}
-          icon={PLUGINS_PAGE.icon}
-          trailingIcon={ArrowUpRight}
+          label={t(PLUGINS_SHORTCUT.labelKey)}
+          icon={PLUGINS_SHORTCUT.icon}
+          trailingIcon={PLUGINS_SHORTCUT.trailingIcon}
           onPress={onOpenPlugins}
           frame="tile"
-          testID="settings-plugins"
+          testID={PLUGINS_SHORTCUT.testID}
         />
       </TileGroup>
     </TileLists>

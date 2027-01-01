@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
 import Bell from "lucide-react-native/icons/bell";
 import Blocks from "lucide-react-native/icons/blocks";
 import Boxes from "lucide-react-native/icons/boxes";
@@ -70,8 +71,13 @@ const APP_PAGES: readonly NavPage<SettingsSectionSlug>[] = [
 /** What this app keeps about a host. */
 export const CONNECTION_PAGE: NavPage<HostSectionSlug> = { id: "connection", icon: Link };
 
-/** Top-level Plugins screen entry shown after Hosts. */
-export const PLUGINS_PAGE: NavPage<HostSectionSlug> = { id: "plugins", icon: Blocks };
+/** Top-level jump to the all-hosts Plugins screen shown below Hosts. */
+export const PLUGINS_SHORTCUT = {
+  labelKey: "settings.hostSections.plugins",
+  icon: Blocks,
+  trailingIcon: ArrowUpRight,
+  testID: "settings-plugins",
+} as const;
 
 /** The pages the host itself answers for. */
 const DAEMON_PAGES: readonly NavPage<HostSectionSlug>[] = [

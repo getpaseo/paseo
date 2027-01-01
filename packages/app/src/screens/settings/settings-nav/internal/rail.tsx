@@ -1,5 +1,4 @@
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
-import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
 import Plus from "lucide-react-native/icons/plus";
 import Server from "lucide-react-native/icons/server";
 import {
@@ -35,13 +34,7 @@ import { WindowChromeSafeArea } from "@/utils/desktop-window";
 import type { HostSectionSlug, SettingsSectionSlug } from "@/utils/host-routes";
 import { useOrderedHosts } from "./ordered-hosts";
 import { AppPageRow, HostPageRow } from "./page-rows";
-import {
-  CONNECTION_PAGE,
-  HOST_PAGE_LABEL_KEYS,
-  PLUGINS_PAGE,
-  useAppPages,
-  useDaemonPages,
-} from "./pages";
+import { CONNECTION_PAGE, PLUGINS_SHORTCUT, useAppPages, useDaemonPages } from "./pages";
 
 function RedrawnRows({
   interfaceSize,
@@ -186,11 +179,11 @@ export function SettingsRail({
               />
             ) : null}
             <SidebarSectionAction
-              title={t(HOST_PAGE_LABEL_KEYS.plugins)}
-              icon={PLUGINS_PAGE.icon}
-              trailingIcon={ArrowUpRight}
+              title={t(PLUGINS_SHORTCUT.labelKey)}
+              icon={PLUGINS_SHORTCUT.icon}
+              trailingIcon={PLUGINS_SHORTCUT.trailingIcon}
               onPress={onOpenPlugins}
-              testID="settings-plugins"
+              testID={PLUGINS_SHORTCUT.testID}
             />
           </RowsAtInterfaceSize>
         </ScrollView>
