@@ -882,14 +882,20 @@ it("does not surface fire-and-forget send timeouts as unhandled rejections", asy
 
 it("injects terminal id and Paseo CLI PATH without legacy hook env vars", async () => {
   const cwd = createTrackedTempDir("worker-terminal-manager-activity-env-");
-  const envPath = join(cwd, "activity-env.json");
-  manager = await startRealWorkerManager();
+  const cliDir = createTrackedTempDir("worker-terminal-manager-cli-bin-");
+  const cliExecutable = join(cliDir, process.platform === "win32" ? "paseo.cmd" : "paseo");
+  writeFileSync(cliExecutable, "");
+  const previousPaseoCli = process.env.PASEO_CLI;
+  process.env.PASEO_CLI = cliExecutable;
+  try {
+    const envPath = join(cwd, "activity-env.json");
+    manager = await startRealWorkerManager();
 
-  const session = trackTerminal(
-    await manager.createTerminal({
-      workspaceId: "ws-test",
-      cwd,
-      ...nodeTerminalCommand(`
+    const session = trackTerminal(
+      await manager.createTerminal({
+        workspaceId: "ws-test",
+        cwd,
+        ...nodeTerminalCommand(`
         const { writeFileSync, renameSync } = require("node:fs");
         const envPath = ${JSON.stringify(envPath)};
         const pendingPath = envPath + ".tmp";
@@ -907,28 +913,35 @@ it("injects terminal id and Paseo CLI PATH without legacy hook env vars", async 
         renameSync(pendingPath, envPath);
         setInterval(() => {}, 1000);
       `),
-    }),
-  );
+      }),
+    );
 
-  await waitForCondition(() => existsSync(envPath), 10000);
+    await waitForCondition(() => existsSync(envPath), 10000);
 
-  const env = JSON.parse(readFileSync(envPath, "utf8")) as {
-    terminalId?: string;
-    token?: string;
-    url?: string;
-    hookCli?: string;
-    path?: string;
-  };
-  const paseoCliBinDir = resolvePaseoCliBinDir();
-  const paseoCliPath = resolvePaseoCliExecutablePath();
-  expect(paseoCliBinDir).not.toBeNull();
-  expect(paseoCliPath).not.toBeNull();
-  expect(env.terminalId).toBe(session.id);
-  expect(env.token).toBeUndefined();
-  expect(env.url).toBeUndefined();
-  expect(env.hookCli).toBeUndefined();
-  await expect(manager.setTerminalActivity(session.id, "attention")).resolves.toBe(true);
-  expect(env.path?.split(delimiter)[0]).toBe(paseoCliBinDir);
+    const env = JSON.parse(readFileSync(envPath, "utf8")) as {
+      terminalId?: string;
+      token?: string;
+      url?: string;
+      hookCli?: string;
+      path?: string;
+    };
+    const paseoCliBinDir = resolvePaseoCliBinDir();
+    const paseoCliPath = resolvePaseoCliExecutablePath();
+    expect(paseoCliBinDir).toBe(cliDir);
+    expect(paseoCliPath).toBe(cliExecutable);
+    expect(env.terminalId).toBe(session.id);
+    expect(env.token).toBeUndefined();
+    expect(env.url).toBeUndefined();
+    expect(env.hookCli).toBeUndefined();
+    await expect(manager.setTerminalActivity(session.id, "attention")).resolves.toBe(true);
+    expect(env.path?.split(delimiter)[0]).toBe(paseoCliBinDir);
+  } finally {
+    if (previousPaseoCli === undefined) {
+      delete process.env.PASEO_CLI;
+    } else {
+      process.env.PASEO_CLI = previousPaseoCli;
+    }
+  }
 });
 
 it("adopts a detached worker's terminals and keeps them usable", async () => {

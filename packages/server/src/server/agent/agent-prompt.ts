@@ -620,13 +620,7 @@ export async function sendPreparedPromptToAgent(
     throw new AgentTurnBusyError(`Agent ${params.agentId} is running`);
   }
   if (params.sessionMode) {
-    try {
-      await params.agentManager.applyAgentConfig(params.agentId, { modeId: params.sessionMode });
-    } catch (error) {
-      // The provider refused the mode. If the session does not list it, no retry can succeed.
-      params.agentManager.assertModeAvailable(params.agentId, params.sessionMode);
-      throw error;
-    }
+    await params.agentManager.applyAgentConfig(params.agentId, { modeId: params.sessionMode });
   }
 
   await params.beforeDispatch?.();

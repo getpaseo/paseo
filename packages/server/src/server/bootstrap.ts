@@ -748,6 +748,7 @@ async function assemblePaseoDaemon({
     authenticationOptions: dependencies.authenticationOptions,
     usageAgents: {
       hasAgent: (id) => agentManager.getAgent(id) !== null,
+      hasStoredAgent: async (id) => (await agentStorage.get(id)) !== null,
       usageSession: (id) => agentManager.usageSession(id),
       usageProviders: () => providerSnapshotManager.listUsageProviders(),
       resolveLaunch: (provider) => providerSnapshotManager.resolveUsageLaunch(provider),

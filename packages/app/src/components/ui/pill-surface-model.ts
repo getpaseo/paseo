@@ -48,6 +48,11 @@ export interface PillSurfaceProps {
   /** Stronger elevation shadow on solid surfaces (e.g. stacked quick-launch pills over a scrim). */
   elevated?: boolean;
   /**
+   * React-driven hovered state for controls like `FloatingButton`. Applied on solid surfaces off
+   * iOS 26+ and suppressed when disabled or pressed.
+   */
+  hovered?: boolean;
+  /**
    * React-driven pressed state for controls like `FloatingButton`. Applied as a solid press fill
    * off iOS 26+ and suppressed on Liquid Glass where native `isInteractive` owns press feedback.
    */

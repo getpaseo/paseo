@@ -39,5 +39,5 @@ wait stable
 press "id=\"direct-host-submit\""
 wait stable
 open "${APP_ID}" "paseo://settings/hosts"
-wait "id=\"client-hosts-card\"" 15000
+wait "id=\"host-page-connections-card\"" 15000
 screenshot "${OUT}/16-settings-connected.png"

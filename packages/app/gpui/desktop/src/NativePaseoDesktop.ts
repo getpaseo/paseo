@@ -5,5 +5,8 @@ export interface Spec extends TurboModule {
   timezone(): string;
   sha256(text: string): string;
   randomBytes(length: number): Array<number>;
+  setStartupWindowChrome(json: string): boolean;
+  deflateRaw(input: ArrayBuffer): Promise<ArrayBuffer>;
+  inflateRaw(input: ArrayBuffer, maxOutputBytes: number): Promise<ArrayBuffer>;
 }
 export default TurboModuleRegistry.getEnforcing<Spec>("PaseoDesktop");

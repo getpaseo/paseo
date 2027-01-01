@@ -10,7 +10,6 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  readFileSync,
   readlinkSync,
   rmSync,
   symlinkSync,
@@ -19,6 +18,11 @@ import {
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import {
+  appManifestPathFrom,
+  buildMergedPatchTable,
+} from "../../app/gpui/desktop-test-patches.mjs";
 
 const bridge = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const app = path.join(bridge, "../app/gpui");
@@ -54,19 +58,31 @@ const autolinked = path.join(testApp, "desktop/autolink");
 
 // Autolinking adds to the throwaway app's manifest the patches that point
 // crates.io at the installed React Native GPUI and the GPUI Kit compat crates.
-const manifestText = readFileSync(path.join(testApp, "desktop/Cargo.toml"), "utf8");
+// Merge unmanaged desktop app patches (such as the pinned `gpui-base` fork).
 const config = path.join(testApp, "desktop/.cargo/config.toml");
 mkdirSync(path.dirname(config), { recursive: true });
-const [patchTable] = manifestText.match(/^\[patch\.crates-io\]$(\n(?!\[).*)*/mu);
-writeFileSync(config, `${patchTable.trimEnd()}\n`);
+writeFileSync(
+  config,
+  buildMergedPatchTable(path.join(testApp, "desktop/Cargo.toml"), appManifestPathFrom(app)),
+);
 
 const appLock = path.join(app, "desktop/Cargo.lock");
 if (existsSync(appLock)) {
   copyFileSync(appLock, path.join(crate, "Cargo.lock"));
 }
 
+const extraArgs = process.argv.slice(2);
+if (extraArgs.length === 0) {
+  const vimManifest = path.join(bridge, "crates/paseo-vim/Cargo.toml");
+  const vimResult = spawnSync("cargo", ["test", "--manifest-path", vimManifest], {
+    cwd: app,
+    stdio: "inherit",
+  });
+  if (vimResult.status !== 0) process.exit(vimResult.status ?? 1);
+}
+
 const manifest = path.join(crate, "Cargo.toml");
-const args = ["test", "--manifest-path", manifest, "--config", config, ...process.argv.slice(2)];
+const args = ["test", "--manifest-path", manifest, "--config", config, ...extraArgs];
 const result = spawnSync("cargo", args, {
   cwd: app,
   stdio: "inherit",

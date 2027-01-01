@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import path from "node:path";
 import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
+import { createProviderImageMessageId } from "@getpaseo/protocol/timeline-turn";
 
 import {
   PROVIDER_IMAGE_FILE_NAME,
@@ -229,16 +230,7 @@ interface RenderProviderImageOutputOptions {
   messageId?: string | null;
 }
 
-export function createProviderImageMessageId(
-  toolCallId: string | null | undefined,
-  imageIndex = 0,
-): string | undefined {
-  const normalized = nonEmptyString(toolCallId);
-  if (!normalized) {
-    return undefined;
-  }
-  return `tool-image:${normalized}:${imageIndex}`;
-}
+export { createProviderImageMessageId };
 
 function nonEmptyString(value: string | null | undefined): string | null {
   const trimmed = value?.trim();

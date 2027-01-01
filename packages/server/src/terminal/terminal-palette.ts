@@ -13,11 +13,10 @@ export interface ResolvedTerminalPalette {
   readonly background: RgbColor;
   readonly cursor: RgbColor;
   readonly colorScheme: TerminalColorScheme;
-  readonly colorFgBg: "15;0" | "0;15";
 }
 
-const DEFAULT_TERMINAL_BACKGROUND: RgbColor = { red: 0x0b, green: 0x0b, blue: 0x0b };
-const DEFAULT_TERMINAL_FOREGROUND: RgbColor = { red: 0xe6, green: 0xe6, blue: 0xe6 };
+// Backdrop used only when compositing a translucent background color (OSC RGB replies cannot carry alpha).
+const TRANSLUCENT_BACKGROUND_BACKDROP: RgbColor = { red: 0x0b, green: 0x0b, blue: 0x0b };
 
 function parseHexColor(value: string | undefined): { color: RgbColor; alpha: number } | undefined {
   const hex = value?.trim().replace(/^#/, "").toLowerCase();
@@ -84,22 +83,23 @@ function rgbEquals(left: RgbColor, right: RgbColor): boolean {
 
 export function resolveTerminalPalette(
   defaultColors?: TerminalDefaultColors,
-): ResolvedTerminalPalette {
+): ResolvedTerminalPalette | undefined {
+  if (!defaultColors) {
+    return undefined;
+  }
+  const parsedBackground = parseHexColor(defaultColors.background);
+  const parsedForeground = parseHexColor(defaultColors.foreground);
+  if (!parsedBackground || !parsedForeground) {
+    return undefined;
+  }
+
   // OSC RGB responses cannot carry alpha. Blend foreground and cursor over the terminal
-  // background; use the existing dark fallback as the backdrop for a translucent background
-  // because the protocol does not carry another compositing surface.
-  const background = resolveColor(
-    defaultColors?.background,
-    DEFAULT_TERMINAL_BACKGROUND,
-    DEFAULT_TERMINAL_BACKGROUND,
-  );
-  const foreground = resolveColor(
-    defaultColors?.foreground,
-    DEFAULT_TERMINAL_FOREGROUND,
-    background,
-  );
+  // background; use a dark backdrop for a translucent background because the protocol does not
+  // carry another compositing surface.
+  const background = compositeColor(parsedBackground, TRANSLUCENT_BACKGROUND_BACKDROP);
+  const foreground = compositeColor(parsedForeground, background);
   const cursor = resolveColor(
-    defaultColors?.cursor ?? defaultColors?.foreground,
+    defaultColors.cursor ?? defaultColors.foreground,
     foreground,
     background,
   );
@@ -110,14 +110,19 @@ export function resolveTerminalPalette(
     background,
     cursor,
     colorScheme,
-    colorFgBg: colorScheme === "light" ? "0;15" : "15;0",
   };
 }
 
 export function terminalPalettesEqual(
-  left: ResolvedTerminalPalette,
-  right: ResolvedTerminalPalette,
+  left: ResolvedTerminalPalette | undefined,
+  right: ResolvedTerminalPalette | undefined,
 ): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (!left || !right) {
+    return false;
+  }
   return (
     rgbEquals(left.foreground, right.foreground) &&
     rgbEquals(left.background, right.background) &&
@@ -130,15 +135,16 @@ export function formatColorSchemeReport(colorScheme: TerminalColorScheme): strin
 }
 
 /**
- * The unsolicited report DEC mode 2031 owes a program when the palette's color scheme changes,
- * or undefined when nothing is owed.
+ * The unsolicited report DEC mode 2031 owes a program when the palette's color scheme changes
+ * (including the first known scheme after starting without a client palette), or undefined when
+ * nothing is owed.
  */
 export function formatColorSchemeChangeReport(input: {
-  previous: ResolvedTerminalPalette;
+  previous: ResolvedTerminalPalette | undefined;
   next: ResolvedTerminalPalette;
   reportingEnabled: boolean;
 }): string | undefined {
-  if (!input.reportingEnabled || input.next.colorScheme === input.previous.colorScheme) {
+  if (!input.reportingEnabled || input.next.colorScheme === input.previous?.colorScheme) {
     return undefined;
   }
   return formatColorSchemeReport(input.next.colorScheme);

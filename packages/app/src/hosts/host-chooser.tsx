@@ -5,7 +5,10 @@ import { createElement, useCallback, useEffect, useId, useMemo, useRef, useState
 import { useTranslation } from "react-i18next";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
 import { SearchField } from "@/components/ui/search-field";
-import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option";
+import {
+  registerActiveOptionNode,
+  scrollActiveOptionIntoView,
+} from "@/components/ui/scroll-active-option";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { create } from "zustand";
 import { StyleSheet } from "react-native-unistyles";
@@ -121,6 +124,12 @@ function HostChooserRow({
   const handlePointerEnter = useCallback(() => setHovered(true), []);
   const handlePointerLeave = useCallback(() => setHovered(false), []);
   const handlePress = useCallback(() => onChooseHost(host.serverId), [host.serverId, onChooseHost]);
+  const rowRef = useCallback(
+    (node: unknown) => {
+      registerActiveOptionNode(rowId, node);
+    },
+    [rowId],
+  );
   const rowStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.row,
@@ -131,6 +140,7 @@ function HostChooserRow({
 
   return (
     <View
+      ref={rowRef}
       role={isWeb ? "none" : undefined}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}

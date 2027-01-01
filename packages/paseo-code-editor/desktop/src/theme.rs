@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use gpui::{HighlightStyle, Hsla, SharedString, rgba};
+use gpui::{FontFallbacks, HighlightStyle, Hsla, SharedString, rgba};
 use gpui_base::input::{
     DiagnosticColors, HighlightStyleResolver, InputEditorStyle, SharedHighlightStyleResolver,
 };
@@ -120,6 +120,7 @@ const CAPTURE_MAPPINGS: &[(&str, Role)] = &[
     ("string.special", Role::String),
     ("character", Role::String),
     ("text.literal", Role::String),
+    ("markup.raw", Role::String),
     // Number
     ("number", Role::Number),
     ("float", Role::Number),
@@ -158,6 +159,7 @@ const CAPTURE_MAPPINGS: &[(&str, Role)] = &[
     // Attribute
     ("attribute", Role::Attribute),
     ("attribute.jsx", Role::Attribute),
+    ("tag.attribute", Role::Attribute),
     ("selector.id", Role::Attribute),
     // Property
     ("property", Role::Property),
@@ -243,6 +245,7 @@ pub struct ResolvedTheme {
     pub cursor: Hsla,
     pub selection: Hsla,
     pub font_family: SharedString,
+    pub font_fallbacks: Option<FontFallbacks>,
     pub font_size: f32,
     pub resolver: SharedHighlightStyleResolver,
 }
@@ -307,6 +310,9 @@ impl PaletteResolver {
 
 impl HighlightStyleResolver for PaletteResolver {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
+        if matches!(name, "spell" | "nospell") {
+            return None;
+        }
         let role = role_of_capture(name);
         let color = match role {
             Some(role) => self.color_for_role(role),
@@ -409,6 +415,8 @@ impl EditorAppearance {
             DEFAULT_FONT_SIZE
         };
 
+        let resolved_font = resolve_font(&self.mono_font);
+
         ResolvedTheme {
             is_dark,
             background,
@@ -417,11 +425,32 @@ impl EditorAppearance {
             border,
             cursor,
             selection,
-            font_family: resolve_font_family(&self.mono_font).into(),
+            font_family: resolved_font.family,
+            font_fallbacks: resolved_font.fallbacks,
             font_size,
             resolver,
         }
     }
+}
+
+/// Sub-LSB positive alpha used to suppress GPUI Kit's native caret or
+/// continuous selection wash without triggering `InputEditorStyle::resolved()`'s
+/// `a == 0.0` fallback to opaque `foreground` / `accent`.
+///
+/// `f32::MIN_POSITIVE` (~1.18e-38) stays non-zero in `f32` yet quantizes to
+/// exact `0` in 8-bit, 10-bit, and 16-bit GPU framebuffers.
+pub(crate) const SUPPRESSED_EDITOR_COLOR: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 0.0,
+    a: f32::MIN_POSITIVE,
+};
+
+/// Modal presentation overrides projected onto `InputEditorStyle`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EditorStyleOverrides {
+    pub suppress_caret: bool,
+    pub suppress_selection: bool,
 }
 
 impl ResolvedTheme {
@@ -430,6 +459,13 @@ impl ResolvedTheme {
     }
 
     pub fn editor_style(&self) -> InputEditorStyle {
+        self.editor_style_with_overrides(EditorStyleOverrides::default())
+    }
+
+    pub fn editor_style_with_overrides(
+        &self,
+        overrides: EditorStyleOverrides,
+    ) -> InputEditorStyle {
         let mut active_line = self.foreground;
         active_line.a = if self.is_dark { 0.04 } else { 0.03 };
         let mut invisible = self.foreground_muted;
@@ -440,8 +476,16 @@ impl ResolvedTheme {
             muted_foreground: self.foreground_muted,
             background: self.background,
             border: self.border,
-            selection: self.selection,
-            caret: self.cursor,
+            selection: if overrides.suppress_selection {
+                SUPPRESSED_EDITOR_COLOR
+            } else {
+                self.selection
+            },
+            caret: if overrides.suppress_caret {
+                SUPPRESSED_EDITOR_COLOR
+            } else {
+                self.cursor
+            },
             diagnostics: DiagnosticColors {
                 error: rgba(0xef44_44ff).into(),
                 warning: rgba(0xf59e_0bff).into(),
@@ -457,25 +501,25 @@ impl ResolvedTheme {
     }
 }
 
-/// Maps CSS generic monospace family names (`"monospace"`, `"ui-monospace"`)
-/// to a real installed platform font so CoreText on macOS never emits
-/// `failed to load font "monospace"`.
+/// Resolves a CSS font list using `rn-gpui`'s shared font resolver so quotes,
+/// fallbacks, case-insensitive lookup, and `FontFallbacks` match `<Text>`.
+pub fn resolve_font(css_list: &str) -> gpui::Font {
+    // Empty input maps to the generic `"monospace"` token so `rn-gpui`'s
+    // resolver guarantees a monospace fallback even before `TEXT_SERVICE` is
+    // populated in headless tests (passing `""` with `default_fallback ==
+    // PLATFORM_MONOSPACE` hits the `effective_input == default_fallback` skip
+    // in `paseo-41` and returns `.SystemUIFont`).
+    let input = if css_list.trim().is_empty() {
+        "monospace"
+    } else {
+        css_list
+    };
+    react_native_gpui::host_component::resolve_font(input, PLATFORM_MONOSPACE)
+}
+
+/// Resolves the primary font family name for a CSS font list via [`resolve_font`].
 pub fn resolve_font_family(css_list: &str) -> String {
-    for raw in css_list.split(',') {
-        let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
-        if trimmed.is_empty() {
-            continue;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "monospace" | "ui-monospace" | "system-ui" | "sans-serif" | "serif"
-        ) {
-            return PLATFORM_MONOSPACE.to_string();
-        }
-        return trimmed.to_string();
-    }
-    PLATFORM_MONOSPACE.to_string()
+    resolve_font(css_list).family.to_string()
 }
 
 /// Parses `#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(r, g, b)`, or `rgba(r, g, b, a)`.

@@ -49,7 +49,8 @@ jobs:
             ~/.cargo/git
             .artifacts/gpui/native-deps
             packages/paseo-code-editor/desktop/target
-          key: code-editor-gpui-v1-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json', 'packages/paseo-code-editor/desktop/Cargo.toml') }}
+            packages/paseo-code-editor/crates/paseo-vim/target
+          key: code-editor-gpui-v1-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json', 'packages/paseo-code-editor/desktop/Cargo.toml', 'packages/paseo-code-editor/crates/paseo-vim/Cargo.toml') }}
           restore-keys: |
             code-editor-gpui-v1-
 
@@ -67,7 +68,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run gpui:install
 
-      - name: Test the GPUI code editor host
+      - name: Test CodeMirror Vim differential parity
+        run: node packages/paseo-code-editor/scripts/vim-parity.mjs
+
+      - name: Test paseo-vim and GPUI code editor host
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node packages/paseo-code-editor/scripts/test-desktop.mjs

@@ -52,6 +52,11 @@ export interface TimelineProjectionEntry {
 
 type WorkingEntry = TimelineProjectionEntry;
 
+export interface CommittedTimelineEntry {
+  seq: number;
+  item: AgentTimelineItem;
+}
+
 /**
  * A rewind's record: the rows anchored in `[retireFromSeq, seq)` left the active conversation.
  * `seq` is the retirement's own position in the change sequence.
@@ -741,6 +746,18 @@ export class TimelineProjection {
   getLastItem(seq: number): AgentTimelineItem | null {
     const last = this.sourceRanges.at(-1);
     return last?.endSeq === seq && last.rowIndex >= 0 ? this.rows[last.rowIndex].item : null;
+  }
+
+  walkActiveCommitsBack(visit: (entry: CommittedTimelineEntry) => boolean): void {
+    const visitedRows = new Set<number>();
+    for (let i = this.sourceRanges.length - 1; i >= 0; i -= 1) {
+      const range = this.sourceRanges[i]!;
+      if (range.rowIndex < 0 || visitedRows.has(range.rowIndex)) continue;
+      visitedRows.add(range.rowIndex);
+      const row = this.rows[range.rowIndex];
+      if (!row) continue;
+      if (visit({ seq: row.seq, item: row.item }) === false) break;
+    }
   }
 
   getLastAssistantMessage(turnId?: string): string | null {

@@ -528,6 +528,10 @@ export class OmpHarness {
     return this.events.map((event) => event.type);
   }
 
+  turnStartIds(): Array<string | undefined> {
+    return this.events.flatMap((event) => (event.type === "turn_started" ? [event.turnId] : []));
+  }
+
   acceptFastOnNextRuntime(): void {
     this.omp.queueSessionSetup((runtime) => {
       runtime.fastModeResult = { enabled: true, active: true };

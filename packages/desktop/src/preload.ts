@@ -13,6 +13,31 @@ import type { DesktopWindowChromeMode } from "./window/chrome.js";
 // guards both the no-local-import rule and this drift. Type-only imports are fine (erased at emit).
 const PASEO_BROWSER_PROFILE_PARTITION = "persist:paseo-browser";
 
+// Let BrowserWindow.backgroundColor (already initialized from window-chrome.json)
+// shine through before React mounts, instead of index.html's prefers-color-scheme
+// #000000 rule flashing over non-black dark themes such as Claude (#1f1f1e).
+function clearPreMountDocumentBackground(): void {
+  if (typeof document === "undefined" || window.top !== window) {
+    return;
+  }
+  const apply = () => {
+    if (document.getElementById("paseo-startup-chrome-bg")) {
+      return;
+    }
+    const style = document.createElement("style");
+    style.id = "paseo-startup-chrome-bg";
+    style.textContent = "html, body { background-color: transparent !important; }";
+    (document.head ?? document.documentElement)?.appendChild(style);
+  };
+  if (document.documentElement) {
+    apply();
+  } else {
+    document.addEventListener("DOMContentLoaded", apply, { once: true });
+  }
+}
+
+clearPreMountDocumentBackground();
+
 type EventHandler = (payload: unknown) => void;
 
 function readArgValue(prefix: string): string | undefined {
@@ -75,8 +100,13 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       setFullscreen: (fullscreen: boolean) =>
         ipcRenderer.invoke("paseo:window:setFullscreen", fullscreen),
       isFullscreen: () => ipcRenderer.invoke("paseo:window:isFullscreen"),
-      updateChrome: (update: { backgroundColor?: string; trafficLightOffsetY?: number }) =>
-        ipcRenderer.invoke("paseo:window:updateChrome", update),
+      updateChrome: (update: {
+        backgroundColor?: string;
+        appearance?: "light" | "dark" | "system";
+        darkBackgroundColor?: string;
+        lightBackgroundColor?: string;
+        trafficLightOffsetY?: number;
+      }) => ipcRenderer.invoke("paseo:window:updateChrome", update),
       onResized: (handler: EventHandler): (() => void) => {
         const listener = (_ipcEvent: Electron.IpcRendererEvent, payload: unknown) => {
           handler(payload);

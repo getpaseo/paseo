@@ -44,11 +44,60 @@ payload.setProperty(runtime, "pageY", event.pageY);
 }
 
 
+void EnrichedMarkdownEventEmitter::onLinkHover(OnLinkHover event) const {
+  dispatchEvent("linkHover", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "hovered", event.hovered);
+payload.setProperty(runtime, "url", event.url);
+payload.setProperty(runtime, "sourceType", event.sourceType);
+payload.setProperty(runtime, "title", event.title);
+payload.setProperty(runtime, "text", event.text);
+payload.setProperty(runtime, "x", event.x);
+payload.setProperty(runtime, "y", event.y);
+payload.setProperty(runtime, "width", event.width);
+payload.setProperty(runtime, "height", event.height);
+    return payload;
+  });
+}
+
+
+void EnrichedMarkdownEventEmitter::onFindResult(OnFindResult event) const {
+  dispatchEvent("findResult", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "count", event.count);
+payload.setProperty(runtime, "query", event.query);
+payload.setProperty(runtime, "activeIndex", event.activeIndex);
+{
+  auto activeRect = jsi::Object(runtime);
+  activeRect.setProperty(runtime, "top", event.activeRect.top);
+  activeRect.setProperty(runtime, "left", event.activeRect.left);
+  activeRect.setProperty(runtime, "width", event.activeRect.width);
+  activeRect.setProperty(runtime, "height", event.activeRect.height);
+  activeRect.setProperty(runtime, "inScroller", event.activeRect.inScroller);
+  payload.setProperty(runtime, "activeRect", activeRect);
+}
+    return payload;
+  });
+}
+
+
 void EnrichedMarkdownEventEmitter::onImagePress(OnImagePress event) const {
   dispatchEvent("imagePress", [event=std::move(event)](jsi::Runtime &runtime) {
     auto payload = jsi::Object(runtime);
     payload.setProperty(runtime, "url", event.url);
 payload.setProperty(runtime, "altText", event.altText);
+    return payload;
+  });
+}
+
+
+void EnrichedMarkdownEventEmitter::onImageContextMenu(OnImageContextMenu event) const {
+  dispatchEvent("imageContextMenu", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "url", event.url);
+payload.setProperty(runtime, "altText", event.altText);
+payload.setProperty(runtime, "pageX", event.pageX);
+payload.setProperty(runtime, "pageY", event.pageY);
     return payload;
   });
 }
@@ -402,11 +451,60 @@ payload.setProperty(runtime, "pageY", event.pageY);
 }
 
 
+void EnrichedMarkdownTextEventEmitter::onLinkHover(OnLinkHover event) const {
+  dispatchEvent("linkHover", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "hovered", event.hovered);
+payload.setProperty(runtime, "url", event.url);
+payload.setProperty(runtime, "sourceType", event.sourceType);
+payload.setProperty(runtime, "title", event.title);
+payload.setProperty(runtime, "text", event.text);
+payload.setProperty(runtime, "x", event.x);
+payload.setProperty(runtime, "y", event.y);
+payload.setProperty(runtime, "width", event.width);
+payload.setProperty(runtime, "height", event.height);
+    return payload;
+  });
+}
+
+
+void EnrichedMarkdownTextEventEmitter::onFindResult(OnFindResult event) const {
+  dispatchEvent("findResult", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "count", event.count);
+payload.setProperty(runtime, "query", event.query);
+payload.setProperty(runtime, "activeIndex", event.activeIndex);
+{
+  auto activeRect = jsi::Object(runtime);
+  activeRect.setProperty(runtime, "top", event.activeRect.top);
+  activeRect.setProperty(runtime, "left", event.activeRect.left);
+  activeRect.setProperty(runtime, "width", event.activeRect.width);
+  activeRect.setProperty(runtime, "height", event.activeRect.height);
+  activeRect.setProperty(runtime, "inScroller", event.activeRect.inScroller);
+  payload.setProperty(runtime, "activeRect", activeRect);
+}
+    return payload;
+  });
+}
+
+
 void EnrichedMarkdownTextEventEmitter::onImagePress(OnImagePress event) const {
   dispatchEvent("imagePress", [event=std::move(event)](jsi::Runtime &runtime) {
     auto payload = jsi::Object(runtime);
     payload.setProperty(runtime, "url", event.url);
 payload.setProperty(runtime, "altText", event.altText);
+    return payload;
+  });
+}
+
+
+void EnrichedMarkdownTextEventEmitter::onImageContextMenu(OnImageContextMenu event) const {
+  dispatchEvent("imageContextMenu", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "url", event.url);
+payload.setProperty(runtime, "altText", event.altText);
+payload.setProperty(runtime, "pageX", event.pageX);
+payload.setProperty(runtime, "pageY", event.pageY);
     return payload;
   });
 }

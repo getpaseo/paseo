@@ -53,6 +53,8 @@ export function createMarkdownStyles(
     selectionColor: theme.colors.terminal.selectionBackground,
     markdownStyle: {
       paragraph,
+      // Always set: a style change lays the Markdown out again, so it cannot wait for find to open.
+      findMatch: { backgroundColor: theme.colors.statusWarning, color: theme.colors.surface0 },
       h1: heading(1.6),
       h2: heading(1.4),
       h3: heading(1.2),

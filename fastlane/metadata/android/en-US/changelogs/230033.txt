@@ -1,0 +1,5 @@
+Improved
+- Organized Settings into one section per saved host (renaming This device to This app and removing the host dropdown), restored host icons on Settings page titles, and aligned title heights and spacing across Settings pages
+- Added live search to Settings → Shortcuts by action name, note, section, or key combination, and matched recorded key combinations regardless of modifier order
+
+Full notes: https://paseo.sh/changelog

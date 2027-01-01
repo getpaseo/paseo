@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineWorkflow, step, terminal } from "../src/dsl.js";
+import { defineWorkflow, step, finish } from "../src/dsl.js";
 import {
   createWorkflowEngine,
   type WorkflowIntegration,
@@ -18,55 +18,50 @@ import {
 const WAITING_WORKFLOWS = {
   sleep: defineWorkflow({
     id: "wait-sleep",
-    on: { "manual.run": {} },
-    initial: "work",
-    steps: { work: step.sleep({ duration: "1m", on: { done: terminal.done("woke") } }) },
+    on: [{ event: "manual.run", next: "work" }],
+    steps: { work: step.sleep({ duration: "1m", on: { done: finish.success("woke") } }) },
   }),
   gate: defineWorkflow({
     id: "wait-gate",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: {
       work: step.gate({
         title: "Go?",
         choices: [{ id: "go", label: "Go" }],
         timeout: "1m",
-        on: { go: terminal.done() },
-        onTimeout: terminal.done("woke"),
+        on: { go: finish.success() },
+        onTimeout: finish.success("woke"),
       }),
     },
   }),
   integration: defineWorkflow({
     id: "wait-integration",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: {
       work: step.integration("host.wait", {
         timeout: "1m",
-        on: { ok: terminal.done() },
-        onTimeout: terminal.done("woke"),
+        on: { ok: finish.success() },
+        onTimeout: finish.success("woke"),
       }),
     },
   }),
   wait_workflow: defineWorkflow({
     id: "wait-workflow",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: {
       work: step.waitWorkflow({
         workflow: "wait-sleep",
         outputKey: "key",
         dispatchIfMissing: true,
         timeout: "1m",
-        onTimeout: terminal.done("woke"),
+        onTimeout: finish.success("woke"),
       }),
     },
   }),
   pending: defineWorkflow({
     id: "wait-pending",
-    on: { "manual.run": {} },
-    initial: "work",
-    steps: { work: step.agent({ prompt: "work", on: { ok: terminal.done("woke") } }) },
+    on: [{ event: "manual.run", next: "work" }],
+    steps: { work: step.agent({ prompt: "work", on: { ok: finish.success("woke") } }) },
   }),
 } satisfies Record<string, WorkflowIR>;
 
@@ -135,7 +130,9 @@ describe("suspending a step", () => {
       clock.advance(60_000);
       const { wokenRuns } = await createEngine().tick();
 
-      expect(wokenRuns.map((run) => [run.status, run.terminalReason])).toEqual([["done", "woke"]]);
+      expect(wokenRuns.map((run) => [run.status, run.terminalReason])).toEqual([
+        ["succeeded", "woke"],
+      ]);
     },
   );
 
@@ -187,7 +184,7 @@ describe("suspending a step", () => {
 
     const open = await store.listOpenGates();
     expect(open.map((gate) => gate.attemptId)).toEqual([run.attempts[1]!.id]);
-    expect((await other.resolveGate(open[0]!.id, { choice: "go" })).status).toBe("done");
+    expect((await other.resolveGate(open[0]!.id, { choice: "go" })).status).toBe("succeeded");
   });
 });
 

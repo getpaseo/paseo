@@ -30,6 +30,7 @@ import type { DaemonDatabase, ReadSql, SchemaModule, WriteSql } from "../../../d
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  CommittedTimelineEntry,
   DeliveryEvidence,
   DeliveryKeys,
   RetiredChildSelector,
@@ -648,6 +649,35 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
       const last = lastSourceRange(sql, record.id);
       if (!last || last.end_seq !== record.next_seq - 1 || last.row_seq_start === null) return null;
       return readRow(sql, record.id, last.row_seq_start).item;
+    });
+  }
+
+  walkActiveCommitsBack(
+    scope: TimelineScope,
+    visit: (entry: CommittedTimelineEntry) => boolean,
+  ): void {
+    this.database.read((sql) => {
+      const scopeRecord = requireScope(sql, scope);
+      if (scopeRecord.active_max_seq_end <= 0) return;
+      const records = sql.iterate<RowRecord & { seq_end: number }>(
+        "SELECT r.seq_start, r.seq_end, r.item_type, r.row " +
+          "FROM timeline_source_ranges sr " +
+          "JOIN timeline_rows r " +
+          "  ON r.scope_id = sr.scope_id " +
+          " AND r.seq_start = sr.row_seq_start " +
+          " AND r.retired_by IS NULL " +
+          "WHERE sr.scope_id = ? AND sr.start_seq <= ? " +
+          "ORDER BY sr.start_seq DESC",
+        scopeRecord.id,
+        scopeRecord.active_max_seq_end,
+      );
+      const visitedRows = new Set<number>();
+      for (const record of records) {
+        if (visitedRows.has(record.seq_start)) continue;
+        visitedRows.add(record.seq_start);
+        const item = withText(sql, scopeRecord.id, parseRow(record)).item;
+        if (visit({ seq: record.seq_end, item }) === false) break;
+      }
     });
   }
 

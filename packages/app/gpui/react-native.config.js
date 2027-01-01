@@ -17,11 +17,17 @@ module.exports = {
     "@paseo/gpui-code-editor": {
       root: path.resolve(__dirname, "../../paseo-code-editor"),
     },
+    "@paseo/gpui-rich-prompt": {
+      root: path.resolve(__dirname, "../../paseo-rich-prompt"),
+    },
     "@paseo/gpui-ghostty-terminal": {
       root: path.resolve(__dirname, "../../paseo-ghostty-terminal"),
     },
     "@paseo/gpui-masked-view": {
       root: path.resolve(__dirname, "masked-view"),
+    },
+    "@paseo/gpui-lucide-icon": {
+      root: path.resolve(__dirname, "lucide-icon"),
     },
     "react-native-enriched-markdown": {
       root: path.resolve(__dirname, "../../react-native-enriched-markdown"),

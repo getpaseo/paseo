@@ -659,6 +659,13 @@ export const ja: TranslationResources = {
       linkCopiedLabel: "リンク",
       openFailed: "リンクを開けませんでした",
     },
+    imageActions: {
+      copyImage: "画像をコピー",
+      saveImageAs: "名前を付けて画像を保存…",
+      imageCopiedLabel: "画像",
+      copyFailed: "画像をコピーできませんでした",
+      saveFailed: "画像を保存できませんでした",
+    },
     fileActions: {
       revealInFiles: "ファイル一覧で表示",
       openInDefaultApp: "既定のアプリで開く",
@@ -796,6 +803,7 @@ export const ja: TranslationResources = {
         reservedName: "この名前は予約されています。別の名前を選んでください。",
         invalidName: "80文字以内の名前を入力してください。",
         notFound: "このプロファイルはもう存在しません。",
+        loadFailed: "ブラウザープロファイルを読み込めませんでした。",
         saveFailed: "プロファイルを保存できませんでした。もう一度お試しください。",
         attachFailed: "このタブを該当のブラウザープロファイルで開けませんでした。",
       },
@@ -2252,6 +2260,7 @@ export const ja: TranslationResources = {
   devices: {
     title: "デバイス",
     waysToConnect: "接続方法",
+    waysToConnectOff: "オフ",
     docs: "ドキュメント",
     docsAccessibility: "接続のドキュメントを開く",
     refresh: "更新",
@@ -3207,12 +3216,9 @@ export const ja: TranslationResources = {
     loading: "設定を読み込み中...",
     loadFailed: "設定を読み込めませんでした",
     groups: {
-      app: "このデバイス",
-      host: "ホスト",
-    },
-    hostPicker: {
-      switchHost: "ホストを切り替え",
-      local: "ローカル",
+      app: "このアプリ",
+      onThisDevice: "このデバイス上",
+      onThisHost: "このホスト上",
     },
     backToWorkspace: "戻る",
     addHost: "ホストを追加",
@@ -3243,9 +3249,6 @@ export const ja: TranslationResources = {
       about: "アプリ情報",
     },
     clientHosts: {
-      title: "保存済みホスト",
-      info: "このデバイスが接続するホストです。ここでの名前、アイコン、バッジ、経路はこのデバイスにのみ反映されます。",
-      backToHosts: "ホスト一覧に戻る",
       routesTitle: "このデバイスの接続経路",
       routesInfo:
         "このデバイスがこのホストに到達するために保存された経路です。Paseoは利用可能な最速の経路を選びます。",
@@ -3333,7 +3336,7 @@ export const ja: TranslationResources = {
     },
     hostSections: {
       projects: "プロジェクト",
-      connections: "接続",
+      connection: "接続",
       agents: "エージェント",
       tools: "ツールとプロンプト",
       agentProfiles: "エージェントプロファイル",
@@ -3748,6 +3751,8 @@ export const ja: TranslationResources = {
     shortcuts: {
       dialogTitle: "ショートカット",
       searchPlaceholder: "ショートカットを検索",
+      clearSearch: "検索をクリア",
+      noSearchMatches: "「{{query}}」に一致するショートカットはありません",
       unavailableOnMobile: "キーボードショートカットはデスクトップでのみ利用できます",
       capturePrompt: "ショートカットを押してください...",
       captureIndexPrompt: "最後に1〜9の数字を入力してください。",
@@ -3857,7 +3862,7 @@ export const ja: TranslationResources = {
         guidance: "このホストを削除し、パスワードを入力して追加し直してください。",
       },
       appearance: {
-        title: "外観",
+        title: "名前とアイコン",
         name: {
           label: "名前",
         },

@@ -9,6 +9,8 @@ import { answerDialog } from "../support/helpers/dialog";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
   confirmInstall,
+  directoryRowLook,
+  expectPluginDisabledEverywhere,
   expectPluginHosts,
   expectPluginStatus,
   goBackInHostsMenu,
@@ -30,6 +32,7 @@ import {
   openPluginsWithHosts,
   pluginPageHost,
   pluginPageName,
+  pluginRow,
   selectHostPluginsAction,
   selectInstalledTab,
   selectPluginPageHostAction,
@@ -109,6 +112,17 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
 
     await answerDialog(page, "accept", disable);
     await expectPluginStatus(page, "Disabled on workstation");
+  });
+
+  await test.step("disabled on every host reads as it does with one host", async () => {
+    const enabled = await directoryRowLook(page);
+    await selectHostAction(page, laptop.serverId, "Disable");
+    await expectPluginDisabledEverywhere(page, enabled);
+    await selectHostAction(page, laptop.serverId, "Enable");
+    await expectPluginStatus(page, "Disabled on workstation");
+    await expect(
+      pluginRow(page, "directory-example").getByText("disabled", { exact: true }),
+    ).toHaveCount(0);
   });
 
   await test.step("uninstalling from one host names only that host", async () => {

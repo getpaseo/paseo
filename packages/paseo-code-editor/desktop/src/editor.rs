@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Bounds, Context, Entity, EntityInputHandler as _, Focusable as _, IntoElement,
     KeyBinding, KeystrokeEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div,
@@ -21,7 +22,8 @@ use crate::highlight::{canonical_language_name, highlighter_factory};
 use crate::init::ensure_initialized;
 use crate::line_ending::LineSeparator;
 use crate::shortcuts::{AppShortcut, is_app_shortcut};
-use crate::theme::ResolvedTheme;
+use crate::theme::{EditorStyleOverrides, ResolvedTheme};
+use crate::vim::{VimBlockCursor, VimBridge};
 
 const EDITOR_LINE_HEIGHT: f32 = 1.5;
 
@@ -45,11 +47,9 @@ pub enum Output {
         count: i32,
         match_covers_top_right: bool,
     },
-    #[allow(dead_code)]
     VimMode {
         mode: String,
     },
-    #[allow(dead_code)]
     Save,
 }
 
@@ -116,10 +116,13 @@ pub struct CodeEditorSurface {
     search_active: bool,
     app_shortcuts: Rc<RefCell<Vec<AppShortcut>>>,
     vim_enabled: bool,
+    vim: VimBridge,
+    edit_version: u64,
     language: String,
     soft_wrap: bool,
     appearance_json: String,
     theme: ResolvedTheme,
+    editor_style_overrides: EditorStyleOverrides,
     last_cursor: Option<(i32, i32)>,
     last_focused: bool,
     suppressing_change: bool,
@@ -160,12 +163,33 @@ impl CodeEditorSurface {
         });
 
         let app_shortcuts = Rc::new(RefCell::new(props.app_shortcuts));
+        let mut vim = VimBridge::new(&editor, cx);
+        let mut editor_style_overrides = EditorStyleOverrides::default();
+        let initial_vim_mode = if props.vim_enabled {
+            let label = vim.activate(&editor, cx);
+            let readonly = vim.is_readonly(true, props.presented);
+            let overrides = vim.presentation(true, props.presented).style_overrides;
+            editor_style_overrides = overrides;
+            let vim_style = theme.editor_style_with_overrides(overrides);
+            editor.update(cx, |state, cx| {
+                state.set_readonly(readonly, cx);
+                state.set_editor_style(vim_style);
+            });
+            vim.sync_decorations(true, 0, &editor, &theme, cx);
+            Some(label)
+        } else {
+            None
+        };
 
         let input_sub = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
             this.handle_input_event(event, window, cx);
         });
         let observe_sub = cx.observe(&editor, |this, _, cx| {
             this.maybe_emit_cursor(cx);
+            if this.vim_enabled {
+                this.sync_vim_decorations(cx);
+                cx.notify();
+            }
         });
 
         // Temporarily remove only the `"Input"` bindings that shadow app-owned
@@ -176,13 +200,17 @@ impl CodeEditorSurface {
         // removal, we re-append only the removed bindings in `cx.defer` rather
         // than restoring a snapshot, so bindings registered by outer actions
         // during dispatch are never discarded.
+        //
+        // When `vim_enabled && focused && presented` and the keystroke is NOT
+        // an app shortcut, route it to `paseo-vim` before `"Input"` bindings or
+        // `ElementInputHandler` see it.
         let intercept_shortcuts = app_shortcuts.clone();
         let intercept_editor = editor.clone();
         let surface_weak = cx.entity().downgrade();
         let removed_bindings: Rc<RefCell<Vec<KeyBinding>>> = Rc::default();
         let intercept_sub = cx.intercept_keystrokes(move |event: &KeystrokeEvent, window, cx| {
-            let Some(is_presented) = surface_weak
-                .read_with(cx, |this, _| this.presented)
+            let Some((is_presented, vim_enabled)) = surface_weak
+                .read_with(cx, |this, _| (this.presented, this.vim_enabled))
                 .ok()
             else {
                 return;
@@ -195,10 +223,22 @@ impl CodeEditorSurface {
                 return;
             }
             let shortcuts = intercept_shortcuts.borrow();
-            if !is_app_shortcut(&event.keystroke, &shortcuts) {
+            let app_owned = is_app_shortcut(&event.keystroke, &shortcuts);
+            drop(shortcuts);
+
+            if !app_owned {
+                if vim_enabled {
+                    let stop = surface_weak
+                        .update(cx, |this, cx| {
+                            this.handle_vim_keystroke(&event.keystroke, window, cx)
+                        })
+                        .unwrap_or(false);
+                    if stop {
+                        cx.stop_propagation();
+                    }
+                }
                 return;
             }
-            drop(shortcuts);
 
             let input_stack = &event.context_stack;
             let outer_stack: Vec<_> = input_stack
@@ -264,10 +304,13 @@ impl CodeEditorSurface {
             search_active: false,
             app_shortcuts,
             vim_enabled: props.vim_enabled,
+            vim,
+            edit_version: 0,
             language: canonical_lang.to_string(),
             soft_wrap: props.soft_wrap,
             appearance_json: props.appearance,
             theme,
+            editor_style_overrides,
             last_cursor: Some((1, 1)),
             last_focused: false,
             suppressing_change: false,
@@ -275,6 +318,11 @@ impl CodeEditorSurface {
         };
 
         (surface.emit)(Output::Cursor { line: 1, column: 1 });
+        if let Some(mode) = initial_vim_mode {
+            (surface.emit)(Output::VimMode {
+                mode: mode.to_string(),
+            });
+        }
         (surface.emit)(Output::Ready);
         surface
     }
@@ -284,9 +332,16 @@ impl CodeEditorSurface {
         &self.editor
     }
 
-    #[cfg(test)]
     pub fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
         self.editor.read(cx).focus_handle(cx)
+    }
+
+    pub fn is_presented(&self) -> bool {
+        self.presented
+    }
+
+    pub fn is_app_shortcut(&self, keystroke: &gpui::Keystroke) -> bool {
+        is_app_shortcut(keystroke, &self.app_shortcuts.borrow())
     }
 
     #[cfg(test)]
@@ -294,19 +349,35 @@ impl CodeEditorSurface {
         self.content_revision
     }
 
+    #[cfg(test)]
+    pub fn vim_command_line_display(&self) -> Option<String> {
+        self.vim.command_line_display(self.vim_enabled)
+    }
+
+    #[cfg(test)]
+    pub fn active_editor_style(&self) -> gpui_base::input::InputEditorStyle {
+        self.theme
+            .editor_style_with_overrides(self.editor_style_overrides)
+    }
+
+    #[cfg(test)]
+    pub fn resolved_font_family(&self) -> gpui::SharedString {
+        self.theme.font_family.clone()
+    }
+
     pub fn update_props(&mut self, props: InitialProps, window: &mut Window, cx: &mut Context<Self>) {
         self.line_separator = LineSeparator::parse(&props.line_separator);
+        let prev_vim = self.vim_enabled;
         self.vim_enabled = props.vim_enabled;
         *self.app_shortcuts.borrow_mut() = props.app_shortcuts;
 
         if props.appearance != self.appearance_json {
             self.appearance_json = props.appearance;
             self.theme = ResolvedTheme::from_json(&self.appearance_json);
-            let style = self.theme.editor_style();
-            self.editor.update(cx, |state, cx| {
-                state.set_editor_style(style);
-                cx.notify();
-            });
+            self.apply_editor_style(true, cx);
+            if self.vim_enabled {
+                self.sync_vim_decorations(cx);
+            }
         }
 
         let canonical_lang = canonical_language_name(&props.language);
@@ -328,6 +399,30 @@ impl CodeEditorSurface {
         }
 
         self.set_presented(props.presented, window, cx);
+
+        if self.vim_enabled != prev_vim {
+            if self.vim_enabled {
+                self.editor.update(cx, |state, cx| {
+                    if state.marked_text_range(window, cx).is_some() {
+                        state.unmark_text(window, cx);
+                    }
+                });
+                let mode = self.vim.activate(&self.editor, cx);
+                self.sync_vim_state(cx);
+                (self.emit)(Output::VimMode {
+                    mode: mode.to_string(),
+                });
+            } else {
+                let cleared = self.vim.deactivate(cx);
+                self.sync_vim_state(cx);
+                if cleared {
+                    (self.emit)(Output::VimMode {
+                        mode: String::new(),
+                    });
+                }
+            }
+        }
+
         cx.notify();
     }
 
@@ -343,7 +438,93 @@ impl CodeEditorSurface {
                 self.last_focused = false;
                 (self.emit)(Output::FocusChange { focused: false });
             }
+            if self.vim_enabled {
+                if let Some(mode) = self.vim.clear_pending() {
+                    (self.emit)(Output::VimMode {
+                        mode: mode.to_string(),
+                    });
+                }
+                self.sync_vim_state(cx);
+            }
+            cx.notify();
+        } else if !was_presented && presented && self.vim_enabled {
+            self.sync_vim_state(cx);
+            cx.notify();
         }
+    }
+
+    fn handle_vim_keystroke(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let result = self.vim.handle_keystroke(
+            keystroke,
+            &self.editor,
+            self.line_separator,
+            window,
+            cx,
+        );
+        self.sync_vim_state(cx);
+        if let Some(mode) = result.mode_changed {
+            (self.emit)(Output::VimMode {
+                mode: mode.to_string(),
+            });
+        }
+        if result.emit_save {
+            (self.emit)(Output::Save);
+        }
+        self.maybe_emit_cursor(cx);
+        cx.notify();
+        result.stop_propagation
+    }
+
+    fn sync_vim_state(&mut self, cx: &mut Context<Self>) {
+        self.sync_vim_readonly(cx);
+        self.apply_editor_style(false, cx);
+        if self.vim_enabled {
+            self.sync_vim_decorations(cx);
+        }
+    }
+
+    fn apply_editor_style(&mut self, force: bool, cx: &mut Context<Self>) {
+        let overrides = self
+            .vim
+            .presentation(self.vim_enabled, self.presented)
+            .style_overrides;
+        if !force && overrides == self.editor_style_overrides {
+            return;
+        }
+        self.editor_style_overrides = overrides;
+        let style = self.theme.editor_style_with_overrides(overrides);
+        self.editor.update(cx, |state, cx| {
+            state.set_editor_style(style);
+            cx.notify();
+        });
+    }
+
+    fn sync_vim_readonly(&mut self, cx: &mut Context<Self>) {
+        let readonly = self.vim.is_readonly(self.vim_enabled, self.presented);
+        self.editor.update(cx, |state, cx| {
+            state.set_readonly(readonly, cx);
+        });
+    }
+
+    fn sync_vim_decorations(&mut self, cx: &mut Context<Self>) {
+        self.vim.sync_decorations(
+            self.vim_enabled,
+            self.edit_version,
+            &self.editor,
+            &self.theme,
+            cx,
+        );
+    }
+
+    fn vim_bar_text(&self) -> Option<String> {
+        self.vim
+            .command_line_display(self.vim_enabled)
+            .or_else(|| self.vim.status_message(self.vim_enabled).map(str::to_owned))
     }
 
     /// Replaces buffer contents silently without emitting `onEditorChange`,
@@ -358,6 +539,7 @@ impl CodeEditorSurface {
     ) {
         self.content_revision = content_revision;
         self.content_loaded = true;
+        self.edit_version = self.edit_version.wrapping_add(1);
 
         let prev_cursor = self.editor.read(cx).cursor();
         let clamped_cursor = clamp_to_char_boundary(&text, prev_cursor);
@@ -370,6 +552,15 @@ impl CodeEditorSurface {
             }
         });
         self.suppressing_change = false;
+
+        if self.vim_enabled {
+            if let Some(mode) = self.vim.reset_for_reload(&self.editor, cx) {
+                (self.emit)(Output::VimMode {
+                    mode: mode.to_string(),
+                });
+            }
+            self.sync_vim_state(cx);
+        }
 
         if let Some((line_start, line_end)) = self.pending_reveal.take() {
             self.apply_reveal(line_start, line_end, window, cx);
@@ -488,7 +679,10 @@ impl CodeEditorSurface {
             return;
         }
 
-        let current_text = self.editor.read(cx).value().to_string();
+        let (current_text, prev_sel) = {
+            let state = self.editor.read(cx);
+            (state.value().to_string(), state.selected_range())
+        };
         let ranges = {
             let state = self.editor.read(cx);
             let matcher = &state.search_session().matcher;
@@ -510,11 +704,13 @@ impl CodeEditorSurface {
                     replaced.replace_range(range.clone(), &replacement);
                 }
             }
-            // Compute the exact UTF-16 length (Kit 0.10.0's
-            // `replace_all_search_matches` mistakenly passes UTF-8 `len()`).
-            let full_utf16_len = current_text.encode_utf16().count();
+            // Use `set_selected_range` + `replace` (which runs inside Kit's
+            // `with_edits_allowed`) so PaneFind replace works even while Vim
+            // Normal mode keeps `EditorState` read-only.
+            let full_byte_len = current_text.len();
             self.editor.update(cx, |state, cx| {
-                state.replace_text_in_range(Some(0..full_utf16_len), &replaced, window, cx);
+                state.set_selected_range(0..full_byte_len, cx);
+                state.replace(replaced, window, cx);
                 let query = state.search_session().query.clone();
                 if !query.is_empty() {
                     state.set_search_query(query, true, cx);
@@ -524,14 +720,34 @@ impl CodeEditorSurface {
             let Some(range) = matched_ranges.get(current_ix).cloned() else {
                 return;
             };
-            let range_utf16 = utf8_range_to_utf16(&current_text, &range);
             self.editor.update(cx, |state, cx| {
-                state.replace_text_in_range(Some(range_utf16), &replacement, window, cx);
+                state.set_selected_range(range, cx);
+                state.replace(replacement, window, cx);
                 let query = state.search_session().query.clone();
                 if !query.is_empty() {
                     state.set_search_query(query, true, cx);
                 }
             });
+        }
+
+        if self.vim_enabled {
+            let (new_text, new_sel) = {
+                let state = self.editor.read(cx);
+                (state.value().to_string(), state.selected_range())
+            };
+            if let Some(mode) = self.vim.on_external_edit(
+                &current_text,
+                &new_text,
+                prev_sel,
+                new_sel,
+                &self.editor,
+                cx,
+            ) {
+                (self.emit)(Output::VimMode {
+                    mode: mode.to_string(),
+                });
+            }
+            self.sync_vim_state(cx);
         }
 
         self.notify_search_result(window, cx);
@@ -668,6 +884,7 @@ impl CodeEditorSurface {
                     return;
                 }
                 self.content_loaded = true;
+                self.edit_version = self.edit_version.wrapping_add(1);
                 let raw = self.editor.read(cx).value();
                 let normalized = self.line_separator.normalize(raw.as_ref()).into_owned();
                 (self.emit)(Output::Change {
@@ -688,11 +905,17 @@ impl CodeEditorSurface {
                     self.last_focused = true;
                     (self.emit)(Output::FocusChange { focused: true });
                 }
+                if self.vim_enabled {
+                    cx.notify();
+                }
             }
             InputEvent::Blur => {
                 if self.last_focused {
                     self.last_focused = false;
                     (self.emit)(Output::FocusChange { focused: false });
+                }
+                if self.vim_enabled {
+                    cx.notify();
                 }
             }
             InputEvent::PressEnter { .. } => {}
@@ -737,14 +960,50 @@ impl Render for CodeEditorSurface {
             });
         }
 
-        div()
+        let mut base = div()
             .size_full()
             .bg(self.theme.background)
             .text_color(self.theme.foreground)
             .font_family(self.theme.font_family.clone())
             .text_size(px(self.theme.font_size))
-            .line_height(relative(EDITOR_LINE_HEIGHT))
+            .line_height(relative(EDITOR_LINE_HEIGHT));
+        base.text_style().font_fallbacks = self.theme.font_fallbacks.clone();
+
+        let editor_layer = div()
+            .relative()
+            .size_full()
             .child(Editor::new(&self.editor))
+            .when_some(
+                self.vim.presentation(self.vim_enabled, self.presented).cursor,
+                |this, spec| {
+                    this.child(VimBlockCursor::new(
+                        self.editor.clone(),
+                        spec,
+                        self.theme.cursor,
+                        self.theme.background,
+                    ))
+                },
+            );
+
+        if let Some(bar_text) = self.vim_bar_text() {
+            base.flex()
+                .flex_col()
+                .child(div().flex_1().min_h_0().size_full().child(editor_layer))
+                .child(
+                    div()
+                        .w_full()
+                        .flex_shrink_0()
+                        .border_t_1()
+                        .border_color(self.theme.border)
+                        .bg(self.theme.background)
+                        .text_color(self.theme.foreground)
+                        .px(px(10.0))
+                        .py(px(3.0))
+                        .child(bar_text),
+                )
+        } else {
+            base.child(editor_layer)
+        }
     }
 }
 

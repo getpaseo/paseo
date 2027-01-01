@@ -31,7 +31,11 @@ import { ensureAgentLoaded } from "./agent-loading.js";
 import { createTestEnsureAgentInitialized } from "./test-utils/agent-loading.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
 import { AgentProjector } from "./agent-projections.js";
-import { type StoredAgentRecord } from "./agent-storage.js";
+import {
+  type AgentQueryFilter,
+  type AgentRowQuery,
+  type StoredAgentRecord,
+} from "./agent-storage.js";
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
@@ -49,7 +53,7 @@ import {
   type ProviderSnapshotEntry,
 } from "./agent-sdk-types.js";
 import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
-import { createProviderSnapshotManagerStub } from "../test-utils/session-stubs.js";
+import { createProviderSnapshotManagerStub, queryStubAgents } from "../test-utils/session-stubs.js";
 import {
   AgentPermissionRequestPayloadSchema,
   AgentSnapshotPayloadSchema,
@@ -281,6 +285,7 @@ function buildAgentManagerSpies() {
     getAgentLocalWaitingOn: vi.fn().mockReturnValue(0),
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
     listAgents: vi.fn().mockReturnValue([]),
+    listBusyAgentIds: vi.fn().mockReturnValue([]),
     describeTimeline: vi.fn().mockResolvedValue({
       epoch: "epoch-test",
       seq: 0,
@@ -334,15 +339,35 @@ function buildAgentManagerSpies() {
 }
 
 function buildAgentStorageSpies() {
+  const listActive = vi.fn<() => Promise<StoredAgentRecord[]>>().mockResolvedValue([]);
   return {
     get: vi.fn().mockResolvedValue(null),
     setTitle: vi.fn().mockResolvedValue(undefined),
     upsert: vi.fn().mockResolvedValue(undefined),
     applySnapshot: vi.fn(),
-    listActive: vi.fn().mockResolvedValue([]),
+    listActive,
     listByWorkspaces: vi.fn().mockResolvedValue([]),
+    queryRows: vi.fn(async (query: AgentRowQuery) =>
+      queryStubAgents(
+        () => listActive(),
+        (table) => table.queryRows(query),
+      ),
+    ),
+    countByWorkspace: vi.fn(async (filter: AgentQueryFilter) =>
+      queryStubAgents(
+        () => listActive(),
+        (table) => table.countByWorkspace(filter),
+      ),
+    ),
+    getMany: vi.fn(async (agentIds: readonly string[]) =>
+      queryStubAgents(
+        () => listActive(),
+        (table) => table.getMany(agentIds),
+      ),
+    ),
     listIdsByPrefix: async () => [],
     listIdsByTitle: async () => [],
+    archivedAgentUpdates: async () => [],
     lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
     remove: vi.fn(),
   };
@@ -556,6 +581,7 @@ function createStoredRecord(overrides: Partial<StoredAgentRecord> = {}): StoredA
     id: "stored-agent",
     provider: "claude",
     cwd: "/tmp/stored-project",
+    workspaceId: "wks_stored",
     createdAt: now,
     updatedAt: now,
     lastActivityAt: now,
@@ -704,6 +730,10 @@ class BoundaryAgentManagerFake {
   public listAgents(): ManagedAgent[] {
     return [];
   }
+
+  public listBusyAgentIds(): string[] {
+    return [];
+  }
 }
 
 class BoundaryAgentStorageFake {
@@ -713,14 +743,23 @@ class BoundaryAgentStorageFake {
   async listByWorkspaces() {
     return [];
   }
+  async queryRows() {
+    return { rows: [], endPosition: null };
+  }
+  async countByWorkspace() {
+    return new Map<string, number>();
+  }
+  async getMany() {
+    return new Map<string, StoredAgentRecord>();
+  }
   async listIdsByPrefix() {
+    return [];
+  }
+  async archivedAgentUpdates() {
     return [];
   }
   async lastUserMessageAtByWorkspace() {
     return new Map<string, string>();
-  }
-  async listAll() {
-    return [];
   }
 }
 
@@ -1001,16 +1040,30 @@ async function createAgentMcpServer(
       );
     }
   }
+  const baseWorkspaceRegistry = options.workspaceRegistry;
+  const workspaceRegistry = baseWorkspaceRegistry
+    ? {
+        ...workspaceReadsFromListAll,
+        listAll: async () =>
+          typeof baseWorkspaceRegistry.listActive === "function"
+            ? await baseWorkspaceRegistry.listActive()
+            : [],
+        ...baseWorkspaceRegistry,
+      }
+    : {
+        get: async () => null,
+        listActive: async () => [],
+        listAll: async () => [],
+        ...workspaceReadsFromListAll,
+        upsert: async () => {},
+        update: async () => null,
+      };
   const server = await createAgentMcpServerWithDependencies({
     agentMessages: () => messages,
     agentSubscriptions: () => subscriptions,
     projectConfigStore: createTestProjectConfigStore(),
-    workspaceRegistry: {
-      get: async () => null,
-      listActive: async () => [],
-      upsert: async () => {},
-    },
     ...options,
+    workspaceRegistry,
   });
   serverSubscriptionStores.set(server, store);
   serverSubscriptions.set(server, subscriptions);

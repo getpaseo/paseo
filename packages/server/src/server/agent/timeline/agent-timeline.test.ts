@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentTimelineItem, ConversationRewindCut } from "../agent-sdk-types.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
 import { limitAgentTimelineItemContent } from "../agent-timeline-content.js";
@@ -1559,6 +1559,140 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     { provider: "codex", item: { type: "assistant_message", text: "C", messageId: "answer-c" } },
   ] satisfies TimelineEntry[];
 
+  const promptB: TimelineEntry = { ...prompt("b"), provider: "codex" };
+  const [, , promptC, replyC] = codexContinuation;
+  const codexTail = [promptB, codexReply, promptC, replyC];
+
+  it.each([
+    { label: "adjacent prompts", between: [], after: [] },
+    { label: "disconnect notices", between: [notice], after: [notice] },
+  ])(
+    "reports a missing penultimate Codex reply without changing history ($label)",
+    async ({ between, after }) => {
+      const prefix = [prompt("a"), reply("A")];
+      const { backend, timeline } = await owned([
+        ...prefix,
+        { ...submitted("b"), provider: "codex" },
+        ...between,
+        { ...submitted("c"), provider: "codex" },
+        ...after,
+        replyC,
+      ]);
+      await timeline.attachProviderMessageId(scope, "b", "provider-b");
+      await timeline.attachProviderMessageId(scope, "c", "provider-c");
+      const replay = [
+        ...prefix,
+        { ...promptText("provider-b", "b"), provider: "codex" },
+        codexReply,
+        { ...promptText("provider-c", "c"), provider: "codex" },
+        replyC,
+      ] satisfies TimelineEntry[];
+      const before = await timeline.fetch(scope);
+      const published: TimelineCommit[][] = [];
+      const reload = () =>
+        timeline.reconcileProviderHistory(scope, replay, {
+          replies: [answerB, answerC],
+          publish: (commits) => published.push(commits),
+        });
+      expect(await Promise.all([reload(), reload()])).toMatchObject([
+        { kind: "diverged" },
+        { kind: "diverged" },
+      ]);
+      expect(published).toEqual([]);
+      expect(await timeline.fetch(scope)).toEqual(before);
+      expect(backend.fullHistoryReads).toBe(0);
+    },
+  );
+
+  it("checks a contiguous streamed final reply without looking past four projected rows", async () => {
+    const chunk = (text: string): TimelineEntry => ({
+      provider: "codex",
+      item: { type: "assistant_message", text, messageId: "answer-c" },
+    });
+    const replay = [promptB, codexReply, promptC, chunk("cd")];
+    for (const { tail, kind } of [
+      { tail: [chunk("cd")], kind: "diverged" },
+      { tail: [chunk("c"), chunk("d")], kind: "diverged" },
+      { tail: [notice, chunk("c"), chunk("d")], kind: "diverged" },
+      // The interruption lands beyond the four-row read, inside the merged source range.
+      { tail: [notice, chunk("c"), notice, chunk("d")], kind: "unchanged" },
+      { tail: [notice, chunk("c"), chunk("d"), notice], kind: "unchanged" },
+    ]) {
+      const { backend, timeline } = await owned([promptB, notice, promptC, ...tail]);
+      const before = await timeline.fetch(scope);
+      const rowsAfter = vi.spyOn(backend, "rowsAfter");
+      expect(
+        await timeline.reconcileProviderHistory(scope, replay, { replies: [answerB, answerC] }),
+      ).toMatchObject({ kind });
+      expect(rowsAfter.mock.calls).toEqual([[scope, { afterSeq: 1, limit: 4 }]]);
+      expect(await timeline.fetch(scope)).toEqual(before);
+    }
+  });
+
+  it("requires unique completed evidence for both replies and an idle Codex session", async () => {
+    const { timeline } = await owned([promptB, promptC, replyC]);
+    for (const replies of [
+      [answerB],
+      [answerC],
+      [answerB, answerB, answerC],
+      [answerB, { ...answerC, status: "unsuccessful" } as const],
+      [{ ...answerB, status: "non_final" } as const, answerC],
+    ]) {
+      expect(await timeline.reconcileProviderHistory(scope, codexTail, { replies })).toEqual({
+        kind: "unchanged",
+      });
+    }
+    expect(
+      await timeline.reconcileProviderHistory(scope, codexTail, {
+        replies: [answerB, answerC],
+        canRecoverReply: () => false,
+      }),
+    ).toEqual({ kind: "unchanged" });
+  });
+
+  it("leaves ambiguous or already answered penultimate turns alone", async () => {
+    const options = { replies: [answerB, answerC] };
+    const otherId: TimelineEntry = {
+      provider: "codex",
+      item: { type: "assistant_message", text: "C", messageId: "different" },
+    };
+    const otherText: TimelineEntry = {
+      provider: "codex",
+      item: { type: "assistant_message", text: "partial C", messageId: "answer-c" },
+    };
+    const otherNotice: TimelineEntry = {
+      item: { type: "notification", level: "info", message: "second notice" },
+    };
+    for (const entries of [
+      codexTail,
+      [promptB, reply("partial"), promptC, replyC],
+      [promptB, notice, otherNotice, promptC, replyC],
+      [promptB, promptC, notice, otherNotice, replyC],
+      [promptB, promptC, otherId],
+      [promptB, promptC, otherText],
+      [promptB, { ...promptC, turnId: "c" }, { ...replyC, turnId: "b" }],
+      [promptB, { ...promptC, rejected: true }, replyC],
+      [{ ...promptB, rejected: true }, promptC, replyC],
+      [{ ...promptB, provider: "claude" } as const, promptC, replyC],
+    ]) {
+      const { timeline } = await owned(entries);
+      expect(await timeline.reconcileProviderHistory(scope, codexTail, options)).toEqual({
+        kind: "unchanged",
+      });
+    }
+    const { timeline } = await owned([prompt("a"), promptB, promptC, replyC]);
+    for (const replay of [
+      [prompt("a"), codexReply, ...codexTail],
+      [prompt("a"), replyC, ...codexTail],
+      [prompt("a"), promptB, ...codexTail],
+      [prompt("a"), promptB, reply("extra"), codexReply, promptC, replyC],
+    ]) {
+      expect(await timeline.reconcileProviderHistory(scope, replay, options)).toEqual({
+        kind: "unchanged",
+      });
+    }
+  });
+
   it("commits a verified missing answer with the next turn once, including after failure", async () => {
     const { backend, timeline } = await owned([prompt("b"), notice]);
     const published: TimelineCommit[][] = [];
@@ -2827,6 +2961,294 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
         { seq: 10, seqStart: 10 },
         { seq: 11, seqStart: 10 },
       ]);
+    });
+
+    it("suppresses repeated idle notification and error items until conversation activity resumes", async () => {
+      const timeline = new AgentTimeline(create());
+      const scope = root("idle-notice-dedup");
+      await timeline.create(scope);
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "user_message", messageId: "u1", text: "Check status" },
+      });
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "assistant_message", text: "All good." },
+      });
+
+      const results: string[] = [];
+      for (let i = 0; i < 20; i += 1) {
+        const res = await timeline.ingest(scope, {
+          provider: "claude",
+          item: {
+            type: "notification",
+            level: "warning",
+            message: 'MCP server "github" disconnected',
+          },
+        });
+        results.push(res.kind);
+      }
+      expect(results[0]).toBe("recorded");
+      expect(results.slice(1).every((kind) => kind === "dropped")).toBe(true);
+
+      // A second distinct notice (or different level / error) still records once,
+      // and round-robin repeats stay suppressed while idle.
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: {
+              type: "notification",
+              level: "warning",
+              message: 'MCP server "linear" disconnected',
+            },
+          })
+        ).kind,
+      ).toBe("recorded");
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: {
+              type: "notification",
+              level: "warning",
+              message: 'MCP server "github" disconnected',
+            },
+          })
+        ).kind,
+      ).toBe("dropped");
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: { type: "error", message: "MCP transport unreachable" },
+          })
+        ).kind,
+      ).toBe("recorded");
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: { type: "error", message: "MCP transport unreachable" },
+          })
+        ).kind,
+      ).toBe("dropped");
+
+      // Intervening user_message, assistant_message, or tool_call allows a fresh recurrence.
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "user_message", messageId: "u2", text: "Retry" },
+      });
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: {
+              type: "notification",
+              level: "warning",
+              message: 'MCP server "github" disconnected',
+            },
+          })
+        ).kind,
+      ).toBe("recorded");
+
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: {
+          type: "tool_call",
+          callId: "c1",
+          name: "read",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: {
+              type: "notification",
+              level: "warning",
+              message: 'MCP server "github" disconnected',
+            },
+          })
+        ).kind,
+      ).toBe("recorded");
+
+      const rows = await readAllTimelineRows(timeline, scope);
+      const githubNotices = rows.filter(
+        (row) =>
+          row.item.type === "notification" &&
+          row.item.message === 'MCP server "github" disconnected',
+      );
+      expect(githubNotices).toHaveLength(3);
+    });
+
+    it("clears notice deduplication past the rewind cut while preserving earlier dedup state", async () => {
+      const timeline = new AgentTimeline(create());
+      const scope = root("rewind-notice-dedup");
+      await timeline.create(scope);
+
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "user_message", messageId: "u1", text: "turn 1" },
+      });
+      const firstNotice = await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "notification", level: "warning", message: "MCP offline" },
+      });
+      expect(firstNotice.kind).toBe("recorded");
+
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "user_message", messageId: "u2", text: "turn 2" },
+      });
+      const secondNotice = await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "notification", level: "warning", message: "MCP offline" },
+      });
+      expect(secondNotice.kind).toBe("recorded");
+
+      // Rewind to before u2 (retires u2 + secondNotice, leaves u1 + firstNotice).
+      const intent2 = await timeline.beginRewind(scope, "u2");
+      await timeline.recordRewindCut(scope, intent2.id, { kind: "at_target" });
+      await timeline.completeRewind(scope, intent2.id);
+
+      // firstNotice is still the latest active notice after u1, so a duplicate stays dropped.
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: { type: "notification", level: "warning", message: "MCP offline" },
+          })
+        ).kind,
+      ).toBe("dropped");
+
+      // Now rewind to before u1 (retires u1 + firstNotice).
+      const intent1 = await timeline.beginRewind(scope, "u1");
+      await timeline.recordRewindCut(scope, intent1.id, { kind: "at_target" });
+      await timeline.completeRewind(scope, intent1.id);
+
+      // With firstNotice retired, the same notice records again cleanly.
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: { type: "notification", level: "warning", message: "MCP offline" },
+          })
+        ).kind,
+      ).toBe("recorded");
+    });
+
+    it("seeds idle notice deduplication across reopen without altering history replay", async () => {
+      const backend = create();
+      const first = new AgentTimeline(backend);
+      const scope = root("reopen-notice-dedup");
+      await first.create(scope);
+
+      // History replay (append) preserves duplicate historical rows verbatim.
+      await first.append(scope, [
+        { item: { type: "user_message", messageId: "u1", text: "turn 1" } },
+        { item: { type: "notification", level: "warning", message: "MCP offline" } },
+        { item: { type: "notification", level: "warning", message: "MCP offline" } },
+      ]);
+      expect((await readAllTimelineRows(first, scope)).length).toBe(3);
+
+      // A reopened AgentTimeline over the same backend suppresses new live duplicates
+      // against the persisted trailing notice.
+      const reopened = new AgentTimeline(backend);
+      expect(
+        (
+          await reopened.ingest(scope, {
+            item: { type: "notification", level: "warning", message: "MCP offline" },
+          })
+        ).kind,
+      ).toBe("dropped");
+
+      // A tool completion after a notice updates the tool row at a later seq even though the row
+      // stays anchored at its original seqStart; reopening must treat the completion as newer
+      // activity and allow a fresh notice.
+      const toolScope = root("reopen-after-tool-completion");
+      await first.create(toolScope);
+      await first.ingest(toolScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-reopen",
+          name: "read",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      await first.ingest(toolScope, {
+        item: { type: "notification", level: "warning", message: "MCP offline" },
+      });
+      await first.ingest(toolScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-reopen",
+          name: "read",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      const reopenedAfterTool = new AgentTimeline(backend);
+      expect(
+        (
+          await reopenedAfterTool.ingest(toolScope, {
+            item: { type: "notification", level: "warning", message: "MCP offline" },
+          })
+        ).kind,
+      ).toBe("recorded");
+
+      // Parallel tools: start A (seq 1) and B (seq 2), emit notice (seq 3), complete A (seq 4).
+      // Even though B is anchored after A by seqStart, A's completion is the latest event by seq,
+      // so reopening must allow a fresh notice.
+      const parallelScope = root("reopen-after-parallel-tool-completion");
+      await first.create(parallelScope);
+      await first.ingest(parallelScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-parallel-a",
+          name: "read",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      await first.ingest(parallelScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-parallel-b",
+          name: "read",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      await first.ingest(parallelScope, {
+        item: { type: "notification", level: "warning", message: "MCP offline" },
+      });
+      await first.ingest(parallelScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-parallel-a",
+          name: "read",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      const reopenedAfterParallelTool = new AgentTimeline(backend);
+      expect(
+        (
+          await reopenedAfterParallelTool.ingest(parallelScope, {
+            item: { type: "notification", level: "warning", message: "MCP offline" },
+          })
+        ).kind,
+      ).toBe("recorded");
     });
   },
 );

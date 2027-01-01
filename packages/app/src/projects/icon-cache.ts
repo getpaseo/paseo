@@ -3,7 +3,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { projectIconCacheStorage } from "./icon-cache-storage";
 import type { ProjectIconTarget } from "./icon-target";
 
-const STORAGE_KEY = "@paseo:project-icon-cache";
+export const PROJECT_ICON_CACHE_STORAGE_KEY = "@paseo:project-icon-cache";
+const STORAGE_KEY = PROJECT_ICON_CACHE_STORAGE_KEY;
 const CACHE_VERSION = 1;
 const PERSIST_DELAY_MS = 250;
 const MAX_ENTRIES = 512;
@@ -79,12 +80,15 @@ export class ProjectIconCache {
     if (changed) this.schedulePersist();
   }
 
-  async restore(): Promise<void> {
+  async restore(getServerIds?: () => Promise<Iterable<string>>): Promise<void> {
     let raw: string | null;
     try {
       raw = await this.storage.getItem(STORAGE_KEY);
     } catch {
       return;
+    }
+    if (getServerIds) {
+      this.setHosts(await getServerIds());
     }
     if (!raw) return;
     try {

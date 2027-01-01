@@ -648,7 +648,7 @@ function ModelBrowserPressable({
   );
   const handleFocus = useCallback(
     (event: FocusEvent) => {
-      if (onFocus && focusCameFromKeyboard(event.target)) onFocus();
+      if (onFocus && focusCameFromKeyboard(event)) onFocus();
     },
     [onFocus],
   );

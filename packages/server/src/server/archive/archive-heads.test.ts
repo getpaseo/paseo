@@ -1,4 +1,21 @@
+import path from "node:path";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { afterEach, expect, test } from "vitest";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
+import {
+  AgentStorage,
+  agentStorageSchema,
+  type StoredAgentRecord,
+} from "../agent/agent-storage.js";
+import { openDaemonDatabase } from "../database/index.js";
+import { SqliteWorkspaceRegistry, workspaceRegistrySchema } from "../sqlite-workspace-registry.js";
+import { interceptDatabase, type RecordedQuery } from "../test-utils/database.js";
+import {
+  createPersistedWorkspaceRecord,
+  FileBackedProjectRegistry,
+} from "../workspace-registry.js";
+import { createArchiveHeads } from "./index.js";
 import { archiveHost, type ArchiveHost } from "./test/archive-host.js";
 
 const hosts: ArchiveHost[] = [];
@@ -210,3 +227,119 @@ test("3,000 agent records do not slow a head read", async () => {
   // Catches disk I/O or a quadratic loop, not a slow runner.
   expect(elapsed).toBeLessThan(50);
 }, 120_000);
+
+test("archived agent head uses bounded SQLite queries with zero record_json reads", async () => {
+  const home = await createTempDir("archive-agent-head-bounded-");
+  const logger = createTestLogger();
+  const db = openDaemonDatabase({
+    path: ":memory:",
+    modules: [workspaceRegistrySchema, agentStorageSchema],
+    logger,
+  });
+  const queries: RecordedQuery[] = [];
+  const observedDb = interceptDatabase(db, { onQuery: (query) => queries.push(query) });
+  const workspaces = new SqliteWorkspaceRegistry({ database: observedDb, paseoHome: home, logger });
+  const projects = new FileBackedProjectRegistry(path.join(home, "projects.json"), logger);
+  const agents = new AgentStorage(path.join(home, "agents"), logger, { database: observedDb });
+  await Promise.all([workspaces.initialize(), projects.initialize(), agents.initialize()]);
+
+  const baseMs = Date.parse("2026-03-01T00:00:00.000Z");
+  const at = (sec: number) => new Date(baseMs + sec * 1000).toISOString();
+  await workspaces.upsert(
+    createPersistedWorkspaceRecord({
+      workspaceId: "ws-normal",
+      projectId: null,
+      cwd: "/repo/normal",
+      kind: "directory",
+      displayName: "normal",
+      createdAt: at(0),
+      updatedAt: at(0),
+    }),
+  );
+  await workspaces.upsert(
+    createPersistedWorkspaceRecord({
+      workspaceId: "ws-bg",
+      projectId: null,
+      cwd: "/repo/bg",
+      kind: "directory",
+      displayName: "bg",
+      background: true,
+      createdAt: at(0),
+      updatedAt: at(0),
+    }),
+  );
+
+  const seed = async (id: string, workspaceId: string, overrides: Partial<StoredAgentRecord>) => {
+    await agents.upsert({
+      id,
+      provider: "codex",
+      cwd: `/repo/${workspaceId}`,
+      workspaceId,
+      title: id,
+      createdAt: at(1),
+      updatedAt: at(1),
+      archivedAt: at(10),
+      lastStatus: "closed",
+      labels: {},
+      metadata: {},
+      ...overrides,
+    });
+  };
+
+  for (let i = 0; i < 120; i++) {
+    await seed(`ag-${String(i).padStart(3, "0")}`, "ws-normal", {
+      archivedAt: at(10 + Math.floor(i / 4)),
+    });
+  }
+  await seed("ag-bg-hidden", "ws-normal", { background: true, archivedAt: at(999) });
+  await seed("ag-subagent", "ws-normal", {
+    labels: { [PARENT_AGENT_ID_LABEL]: "ag-000" },
+    archivedAt: at(999),
+  });
+  await seed("ag-internal", "ws-normal", { internal: true, archivedAt: at(999) });
+  await seed("ag-active", "ws-normal", { archivedAt: null });
+  await seed("ag-bg-shown", "ws-bg", { background: true, archivedAt: at(500) });
+  await seed("ag-bg-regular", "ws-bg", { archivedAt: at(400) });
+
+  const heads = createArchiveHeads({
+    workspaceRegistry: workspaces,
+    projectRegistry: projects,
+    agentStorage: agents,
+  });
+
+  try {
+    queries.length = 0;
+    const normal = await heads.agents.read({ workspaceId: "ws-normal" });
+    const bg = await heads.agents.read({ workspaceId: "ws-bg" });
+
+    expect(normal.snapshot?.items).toHaveLength(100);
+    expect(normal.snapshot?.meta).toEqual({ hasOlder: true, complete: false });
+    expect(normal.snapshot?.items.map((item) => item.value.id)).not.toContain("ag-bg-hidden");
+    expect(normal.snapshot?.items.map((item) => item.value.id)).not.toContain("ag-subagent");
+    expect(normal.snapshot?.items.map((item) => item.value.id)).not.toContain("ag-internal");
+    expect(normal.snapshot?.items.map((item) => item.value.id)).not.toContain("ag-active");
+    expect(bg.snapshot?.items.map((item) => item.value.id)).toEqual([
+      "ag-bg-shown",
+      "ag-bg-regular",
+    ]);
+    expect(bg.snapshot?.meta).toEqual({ hasOlder: false, complete: true });
+
+    const agentQueries = queries.filter((q) => /\bFROM\s+agents\b/i.test(q.sql));
+    expect(agentQueries.length).toBeGreaterThanOrEqual(2);
+    for (const q of agentQueries) {
+      expect(q.sql).toMatch(/\bLIMIT\s+\?/i);
+      const selectPart = q.sql.slice(
+        q.sql.toUpperCase().indexOf("SELECT "),
+        q.sql.toUpperCase().indexOf(" FROM "),
+      );
+      const stripped = selectPart
+        .replace(/json_extract\s*\([^)]*\)/gi, "")
+        .replace(/json_type\s*\([^)]*\)/gi, "");
+      expect(/\brecord_json\b/i.test(stripped)).toBe(false);
+    }
+  } finally {
+    heads.close();
+    db.close();
+    await removeTempDir(home);
+  }
+});

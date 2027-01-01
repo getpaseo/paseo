@@ -4,7 +4,7 @@ import {
   parseResumeModelReference,
   reconcileResumedModel,
 } from "../resume-model.js";
-import { TimelineDeliveryHistory } from "../../timeline-delivery.js";
+import { TimelineDeliveryHistory, TimelineSessionSubscribers } from "../../timeline-delivery.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
@@ -691,13 +691,13 @@ export class OmpAgentSession implements AgentSession {
   readonly provider: AgentProvider = OMP_PROVIDER;
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
 
-  private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
-  private timelineOwner?: Parameters<AgentSession["subscribe"]>[0];
+  private readonly subscribers = new TimelineSessionSubscribers("OMP", () => this.directHistory());
   private pendingOutput: Promise<void> | null = null;
   private readonly activeToolCalls = new Map<string, OmpTrackedToolCall>();
   private readonly pendingExtensionUiRequests = new Map<string, AgentPermissionRequest>();
   private readonly questionUi = new OmpQuestionUi();
   private activeTurnId: string | null = null;
+  private autonomousTurnId: string | null = null;
   private readonly pendingClientMessages: Array<{ clientMessageId: string | null; text: string }> =
     [];
   private activeAssistantMessageId: string | null = null;
@@ -958,6 +958,7 @@ export class OmpAgentSession implements AgentSession {
     const turnId = randomUUID();
     this.live = true;
     this.activeTurnId = turnId;
+    this.autonomousTurnId = null;
     this.turnMeter.begin(Date.now());
     this.activeAssistantMessageId = null;
     this.activeAssistantContent.reset();
@@ -1039,10 +1040,10 @@ export class OmpAgentSession implements AgentSession {
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
-    if (this.closed || this.activeTurnId !== options.expectedTurnId)
+    if (this.closed || this.currentTurnIdForEvent() !== options.expectedTurnId)
       return { status: "unavailable" };
     const payload = await convertPromptInput(prompt, { model: this.state.model });
-    if (this.closed || this.activeTurnId !== options.expectedTurnId)
+    if (this.closed || this.currentTurnIdForEvent() !== options.expectedTurnId)
       return { status: "unavailable" };
     if (this.parseSlashCommandInput(payload.text)) return { status: "unavailable" };
     const submission = this.rememberClientMessage(options.clientMessageId ?? null, payload.text);
@@ -1054,7 +1055,7 @@ export class OmpAgentSession implements AgentSession {
       if (isOmpSteerTransportFailure(error)) throw error;
       return { status: "unavailable" };
     }
-    if (this.closed || this.activeTurnId !== options.expectedTurnId)
+    if (this.closed || this.currentTurnIdForEvent() !== options.expectedTurnId)
       return { status: "unavailable" };
     if (options.clearPendingPermissions) {
       for (const requestId of this.pendingExtensionUiRequests.keys()) {
@@ -1093,17 +1094,7 @@ export class OmpAgentSession implements AgentSession {
     callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
     options?: { timelineOwner: true },
   ): () => void {
-    if (options?.timelineOwner) {
-      if (this.timelineOwner) throw new Error("OMP session already has a timeline owner");
-      this.timelineOwner = callback;
-      return () => {
-        if (this.timelineOwner === callback) this.timelineOwner = undefined;
-      };
-    }
-    this.subscribers.add(callback);
-    return () => {
-      this.subscribers.delete(callback);
-    };
+    return this.subscribers.subscribe(callback, options);
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
@@ -1477,6 +1468,7 @@ export class OmpAgentSession implements AgentSession {
     this.clearProviderSilenceWatchdog();
     this.awaitingToolResults = false;
     this.activeTurnId = null;
+    this.autonomousTurnId = null;
     this.activeAssistantMessageId = null;
     this.activeTurnTerminalAssistantMessage = null;
     this.messagesAwaitingAsyncWork = null;
@@ -1585,17 +1577,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private publish(event: AgentStreamEvent, delivery?: TimelineDelivery): void {
-    const owner = this.timelineOwner;
-    owner?.(event, delivery);
-    if (delivery && this.subscribers.size) {
-      // Observers see raw notices while the owner decides what reaches its timeline.
-      const record = delivery(this.directHistory());
-      if (!owner && !record) return;
-      record?.();
-    }
-    for (const subscriber of this.subscribers) {
-      subscriber(event);
-    }
+    this.subscribers.publish(event, delivery);
   }
 
   // Keep later timeline events behind the image while it is written to disk.
@@ -1614,7 +1596,13 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private currentTurnIdForEvent(): string | undefined {
-    return this.activeTurnId ?? undefined;
+    return this.activeTurnId ?? this.autonomousTurnId ?? undefined;
+  }
+
+  private claimAutonomousTurnId(): void {
+    if (!this.activeTurnId && !this.autonomousTurnId) {
+      this.autonomousTurnId = `autonomous-${randomUUID()}`;
+    }
   }
 
   private scheduleNoTurnPromptCompletion(turnId: string): void {
@@ -2279,6 +2267,7 @@ export class OmpAgentSession implements AgentSession {
       case "agent_start":
         this.messagesAwaitingAsyncWork = null;
         this.activeTurnStarted = true;
+        this.claimAutonomousTurnId();
         this.clearNoTurnBuffers();
         this.emit({
           type: "thread_started",
@@ -2289,11 +2278,16 @@ export class OmpAgentSession implements AgentSession {
       case "turn_start":
         this.messagesAwaitingAsyncWork = null;
         this.activeTurnStarted = true;
+        this.claimAutonomousTurnId();
         this.clearNoTurnBuffers();
         if (this.outOfBandTurnStartAnnounced) {
           this.outOfBandTurnStartAnnounced = false;
         } else {
-          this.emit({ type: "turn_started", provider: this.provider, turnId });
+          this.emit({
+            type: "turn_started",
+            provider: this.provider,
+            turnId: this.currentTurnIdForEvent(),
+          });
         }
         return;
       case "message_start":

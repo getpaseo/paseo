@@ -1,7 +1,6 @@
 import React from "react";
-import { Redirect } from "expo-router";
 import { useRouteLocationSelector } from "@/navigation/route-location";
-import { StartupSplashScreen } from "@/screens/startup-splash-screen";
+import { StartupRouteSurface } from "@/screens/startup-redirect-surface";
 import { useEarliestOnlineHostServerId, useHostRuntimeBootstrapState } from "@/app/_layout";
 import {
   resolveStartupRoute,
@@ -49,16 +48,10 @@ export default function Index() {
     isWaitingForSetup: bootstrapState.isWaitingForSetup,
   });
 
-  const splash = <StartupSplashScreen bootstrapState={isDesktop ? bootstrapState : undefined} />;
-  if (startupRoute.kind === "redirect") {
-    // The loading screen stays up until the target route paints; a redirect alone renders nothing.
-    return (
-      <>
-        {splash}
-        <Redirect href={startupRoute.href} />
-      </>
-    );
-  }
-
-  return splash;
+  return (
+    <StartupRouteSurface
+      redirectHref={startupRoute.kind === "redirect" ? startupRoute.href : null}
+      bootstrapState={isDesktop ? bootstrapState : undefined}
+    />
+  );
 }
