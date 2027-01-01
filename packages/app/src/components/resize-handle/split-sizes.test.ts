@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeResizeHandleSizes } from "./split-sizes";
+import { computeEvenPairSizes, computeResizeHandleSizes } from "./split-sizes";
 
 describe("computeResizeHandleSizes", () => {
   it("clamps right-edge drags to the adjacent pane minimum", () => {
@@ -63,5 +63,12 @@ describe("computeResizeHandleSizes", () => {
         deltaRatio: 0.25,
       }),
     ).toEqual([0.25, 0, 0, 0.75]);
+  });
+});
+
+describe("computeEvenPairSizes", () => {
+  it("gives the two panes beside the divider half of their combined share", () => {
+    expect(computeEvenPairSizes([0.75, 0.25], 0)).toEqual([0.5, 0.5]);
+    expect(computeEvenPairSizes([0.25, 0.625, 0.125], 1)).toEqual([0.25, 0.375, 0.375]);
   });
 });

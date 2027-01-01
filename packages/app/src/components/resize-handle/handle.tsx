@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { View, type PointerEvent as RNPointerEvent } from "react-native";
-import { GestureDetector, type GestureType } from "react-native-gesture-handler";
+import {
+  GestureDetector,
+  type ComposedGesture,
+  type GestureType,
+} from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
@@ -12,10 +16,15 @@ import {
 } from "./geometry";
 import { resolveResizeHandleCursor } from "./split-drag";
 
-/** How a handle is dragged: a Gesture Handler pan, or a raw DOM pointer press. */
+/** How a handle is dragged: a Gesture Handler gesture, or a raw DOM pointer press. */
 export type ResizeDrag =
-  | { gesture: GestureType; onPointerDown?: never }
-  | { onPointerDown: (event: RNPointerEvent) => void; gesture?: never };
+  | { gesture: GestureType | ComposedGesture; onPointerDown?: never; onClick?: never }
+  | {
+      onPointerDown: (event: RNPointerEvent) => void;
+      /** `detail` is the browser's click count. */
+      onClick?: (event: { detail: number }) => void;
+      gesture?: never;
+    };
 
 export interface ResizeHandleProps {
   placement: ResizeHandlePlacement;
@@ -84,8 +93,12 @@ function PointerHandle({
     } as object,
   ];
 
+  // React Native's types have no `onClick` for a view, though react-native-web forwards it.
+  const clickProps = { onClick: drag.onClick };
+
   const strip = (
     <View
+      {...clickProps}
       testID={testID}
       role="separator"
       aria-orientation={axis === "horizontal" ? "vertical" : "horizontal"}

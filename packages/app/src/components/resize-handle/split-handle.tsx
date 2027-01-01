@@ -11,6 +11,7 @@ import {
   startResizeHandleDrag,
   type ResizeHandleDrag,
 } from "./split-drag";
+import { computeEvenPairSizes } from "./split-sizes";
 
 export interface SplitResizeHandleProps {
   testID?: string;
@@ -22,6 +23,8 @@ export interface SplitResizeHandleProps {
   readContainerSize: () => number;
   onPreviewResizeSplit: (groupId: string, sizes: number[]) => void;
   onResizeSplit: (groupId: string, sizes: number[]) => void;
+  /** Double-clicking or double-tapping the line gives both panes half of their combined size. */
+  evenOnDoublePress?: boolean;
 }
 
 interface PointerState {
@@ -48,11 +51,14 @@ export function SplitResizeHandle({
   readContainerSize,
   onPreviewResizeSplit,
   onResizeSplit,
+  evenOnDoublePress = false,
 }: SplitResizeHandleProps) {
   const { finePointer } = usePointerCapabilities();
   const interaction = resolveResizeHandleInteraction({ finePointer, isWeb });
   const pointerStatesRef = useRef(new Map<number, PointerState>());
   const touchStateRef = useRef<PointerState | null>(null);
+  /** How far the pointer has moved during the last mouse press, in pixels. */
+  const pressTravelRef = useRef(0);
   const [dragging, setDragging] = useState(false);
 
   const handlePointerDown = useCallback(
@@ -73,6 +79,7 @@ export function SplitResizeHandle({
       }
 
       setDragging(true);
+      pressTravelRef.current = 0;
 
       pointerStatesRef.current.set(pointerId, {
         containerSize,
@@ -121,10 +128,10 @@ export function SplitResizeHandle({
 
         moveEvent.preventDefault();
         const pointerCurrent = direction === "horizontal" ? moveEvent.clientX : moveEvent.clientY;
-        const deltaRatio =
-          (pointerCurrent - pointerState.pointerStart) / pointerState.containerSize;
+        const travel = pointerCurrent - pointerState.pointerStart;
+        pressTravelRef.current = Math.max(pressTravelRef.current, Math.abs(travel));
 
-        pointerState.drag.move(deltaRatio);
+        pointerState.drag.move(travel / pointerState.containerSize);
       }
 
       function handlePointerUp(upEvent: PointerEvent) {
@@ -144,8 +151,20 @@ export function SplitResizeHandle({
     [direction, groupId, index, onPreviewResizeSplit, onResizeSplit, readContainerSize, sizes],
   );
 
+  const evenPair = useCallback(() => {
+    onResizeSplit(groupId, computeEvenPairSizes(sizes, index));
+  }, [groupId, index, onResizeSplit, sizes]);
+
+  const handleClick = useCallback(
+    (event: { detail: number }) => {
+      // A drag that starts right after a click counts as its second click. It keeps its size.
+      if (event.detail === 2 && pressTravelRef.current < RESIZE_ACTIVATION_OFFSET) evenPair();
+    },
+    [evenPair],
+  );
+
   const touchGesture = useMemo(() => {
-    const gesture = Gesture.Pan()
+    const pan = Gesture.Pan()
       .runOnJS(true)
       .onBegin((event) => {
         setDragging(true);
@@ -174,21 +193,49 @@ export function SplitResizeHandle({
         setDragging(false);
       });
 
-    return direction === "horizontal"
-      ? gesture
-          .activeOffsetX([-RESIZE_ACTIVATION_OFFSET, RESIZE_ACTIVATION_OFFSET])
-          .failOffsetY([-RESIZE_FAIL_OFFSET, RESIZE_FAIL_OFFSET])
-      : gesture
-          .activeOffsetY([-RESIZE_ACTIVATION_OFFSET, RESIZE_ACTIVATION_OFFSET])
-          .failOffsetX([-RESIZE_FAIL_OFFSET, RESIZE_FAIL_OFFSET]);
-  }, [direction, groupId, index, onPreviewResizeSplit, onResizeSplit, readContainerSize, sizes]);
+    if (direction === "horizontal") {
+      pan
+        .activeOffsetX([-RESIZE_ACTIVATION_OFFSET, RESIZE_ACTIVATION_OFFSET])
+        .failOffsetY([-RESIZE_FAIL_OFFSET, RESIZE_FAIL_OFFSET]);
+    } else {
+      pan
+        .activeOffsetY([-RESIZE_ACTIVATION_OFFSET, RESIZE_ACTIVATION_OFFSET])
+        .failOffsetX([-RESIZE_FAIL_OFFSET, RESIZE_FAIL_OFFSET]);
+    }
+    // GPUI's Gesture Handler ignores `numberOfTaps`: a tap there would fire on the first click.
+    if (!evenOnDoublePress || interaction !== "touch") return pan;
+
+    const doubleTap = Gesture.Tap()
+      .runOnJS(true)
+      .numberOfTaps(2)
+      // Without a limit, two short swipes along the line would count as a double tap.
+      .maxDistance(RESIZE_FAIL_OFFSET)
+      .onEnd((_event, success) => {
+        if (success) evenPair();
+      });
+    return Gesture.Race(pan, doubleTap);
+  }, [
+    direction,
+    evenOnDoublePress,
+    evenPair,
+    groupId,
+    index,
+    interaction,
+    onPreviewResizeSplit,
+    onResizeSplit,
+    readContainerSize,
+    sizes,
+  ]);
 
   const drag = useMemo(
     () =>
       interaction === "web-pointer"
-        ? { onPointerDown: handlePointerDown }
+        ? {
+            onPointerDown: handlePointerDown,
+            onClick: evenOnDoublePress ? handleClick : undefined,
+          }
         : { gesture: touchGesture },
-    [handlePointerDown, interaction, touchGesture],
+    [evenOnDoublePress, handleClick, handlePointerDown, interaction, touchGesture],
   );
 
   return (

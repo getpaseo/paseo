@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { i18n } from "@/i18n/i18next";
@@ -223,6 +224,19 @@ describe("pull request pane layout", () => {
 
     await expect.poll(() => Math.round(checksRegionBottom(pane) - before)).toBe(120);
     expect(activityHeader(pane).getBoundingClientRect().top).toBeGreaterThan(before + 100);
+  });
+
+  it("leaves the separator where it was dragged when it is double-clicked", async () => {
+    const pane = mountPane(pullRequest(successfulChecks(30)));
+    await settleLayout();
+    dragSeparator(pane, 120);
+    await settleLayout();
+    const dragged = checksRegionBottom(pane);
+
+    await act(() => userEvent.dblClick(within(pane).getByRole("separator")));
+    await settleLayout();
+
+    expect(checksRegionBottom(pane)).toBe(dragged);
   });
 
   it("keeps the separator under the pointer when the pane clears a bottom inset", async () => {

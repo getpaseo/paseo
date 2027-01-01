@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import type { SplitNode } from "@/stores/workspace-layout-store";
+import { mouse } from "@/test/resize";
 import { SplitLayout, type SplitLayoutProps } from "./split-layout";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -104,6 +105,13 @@ function dividers(): HTMLElement[] {
   );
 }
 
+/** What a pointer grabs on a divider, wider than the line it draws. */
+function hitArea(index: number): Element {
+  const element = dividers()[index]?.querySelector('[role="separator"]');
+  if (!element) throw new Error(`Divider ${index} has no hit area`);
+  return element;
+}
+
 describe("SplitLayout", () => {
   it("draws nested splits, one rendered pane per leaf", async () => {
     show({ root: NESTED });
@@ -141,6 +149,39 @@ describe("SplitLayout", () => {
     expect(groupId).toBe("columns");
     expect(sizes[0]).toBeCloseTo(0.75, 1);
     expect(sizes[1]).toBeCloseTo(0.25, 1);
+  });
+
+  it.each(["horizontal", "vertical"] as const)(
+    "evens out only the two panes beside a double-clicked %s divider",
+    async (direction) => {
+      const onResize = vi.fn();
+      show({
+        root: group("panes", direction, [pane("first"), pane("second"), pane("third")]),
+        savedSizes: { panes: [0.5, 0.25, 0.25] },
+        onResize,
+      });
+
+      await act(() => userEvent.dblClick(hitArea(0)));
+
+      expect(onResize.mock.calls).toEqual([["panes", [0.375, 0.375, 0.25]]]);
+    },
+  );
+
+  it("keeps the size a divider was dragged to right after a click", async () => {
+    const onResize = vi.fn();
+    show({ root: group("columns", "horizontal", [pane("left"), pane("right")]), onResize });
+    await vi.waitFor(() => expect(paneBounds("left").width).toBe(400));
+
+    await act(async () => {
+      await mouse("mousePressed", 400, 300);
+      await mouse("mouseReleased", 400, 300);
+      await mouse("mousePressed", 400, 300, 1, 2);
+      await mouse("mouseMoved", 600, 300);
+      await mouse("mouseReleased", 600, 300, 0, 2);
+    });
+
+    expect(onResize).toHaveBeenCalledTimes(1);
+    expect(onResize.mock.calls[0]?.[1][0]).toBeCloseTo(0.75, 1);
   });
 
   it("follows a dragged divider without committing React for each move", async () => {
