@@ -598,6 +598,66 @@ describe("grok-provider usage source", () => {
     expect(seen).toEqual(["first-login", "second-login"]);
   });
 
+  it.each(["GROK_AUTH", "GROK_AUTH_PATH"])(
+    "tells logins on one GROK_HOME apart by their %s",
+    async (envKey) => {
+      const grokHome = await makeTempDir("grok-sign-ins-");
+      const work = path.join(grokHome, "work.json");
+      const personal = path.join(grokHome, "personal.json");
+      await Promise.all([writeFile(work, "{}"), writeFile(personal, "{}")]);
+      const registration = new GrokUsageSource().registration();
+      const keyFor = async (id: string, login: string) => {
+        const env = { GROK_HOME: grokHome, [envKey]: login };
+        const [account] = await registration.discover({
+          kind: "session",
+          provider: "grok",
+          env,
+          instance: { id, label: id },
+          launch: makeLaunch("grok", env),
+        });
+        return account!.key;
+      };
+
+      const workKey = await keyFor("work", work);
+
+      expect(await keyFor("personal", personal)).not.toBe(workKey);
+      expect(await keyFor("work-again", work)).toBe(workKey);
+    },
+  );
+
+  it.each(["GROK_AUTH", "GROK_AUTH_PATH"])(
+    "keeps OpenCode on its own login when the Grok provider brings a %s",
+    async (envKey) => {
+      const grokHome = await makeSignedInHome("grok-provider-sign-in-");
+      const separateFile = path.join(grokHome, "work.json");
+      await writeFile(separateFile, "{}");
+      const seen: Array<string | undefined> = [];
+      const registration = new GrokUsageSource({
+        baseEnv: {},
+        runUsage: async (launch) => {
+          seen.push(launch.env[envKey]);
+          return FREE_USAGE;
+        },
+      }).registration();
+      const [opencode] = await registration.discover({
+        kind: "session",
+        provider: "opencode",
+        model: "xai/grok-4.7",
+        env: { GROK_HOME: grokHome },
+      });
+      await registration.fetch(opencode!.input);
+
+      const [provider] = await registration.discover({
+        kind: "global",
+        launch: makeLaunch("grok", { GROK_HOME: grokHome, [envKey]: separateFile }),
+      });
+
+      expect(provider!.key).not.toBe(opencode!.key);
+      await registration.fetch(opencode!.input);
+      expect(seen).toEqual([undefined, undefined]);
+    },
+  );
+
   it("refuses to fetch a report whose provider has since moved to another GROK_HOME", async () => {
     const before = await makeSignedInHome("grok-before-");
     const after = await makeSignedInHome("grok-after-");

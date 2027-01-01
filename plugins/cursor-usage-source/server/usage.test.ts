@@ -946,6 +946,20 @@ describe("cross-platform credential discovery and encrypted token handling", () 
       ]);
     });
 
+    it("finds the desktop login under the OS home when the environment names another HOME", async () => {
+      writeCursorStateDb(homeDir, { "cursorAuth/accessToken": "cursor_desktop_jwt" });
+
+      const accounts = await discover({
+        platform: "linux",
+        readKeychain: noKeychain,
+        env: { HOME: join(homeDir, "shell-home") },
+      });
+
+      expect(accounts).toEqual([
+        { key: expect.any(String), input: expect.objectContaining({ store: "sqlite" }) },
+      ]);
+    });
+
     it("preserves normal Cursor discovery when grok-switch.json is missing", async () => {
       writeCursorAuthJson(homeDir, "cursor_cli_jwt");
 

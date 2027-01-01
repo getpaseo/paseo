@@ -409,17 +409,14 @@ function cursorAgentCandidates(location: StoreLocation): UsageInput[] {
 export async function discover(lookup: CursorCredentialLookup = {}): Promise<UsageAccount[]> {
   const platform = lookup.platform ?? process.platform;
   const env = lookup.env ?? process.env;
-  const daemon = { platform, env, home: lookup.home ?? userHome(env) };
+  const daemon = { platform, env, home: lookup.home ?? homedir() };
   // Only cursor-agent follows its provider's launch environment. Desktop and env logins stay on
   // the daemon's, which is where fetch() reads env logins back.
-  const agent = lookup.launchEnv
-    ? { platform, env: lookup.launchEnv, home: userHome(lookup.launchEnv) }
-    : daemon;
+  const agentEnv = lookup.launchEnv ?? env;
+  const agent = { platform, env: agentEnv, home: lookup.home ?? userHome(agentEnv) };
+  const candidates = desktopAndEnvCandidates(daemon);
   const switched = await isGrokSwitchActive(agent.env, agent.home);
-  const candidates = [
-    ...desktopAndEnvCandidates(daemon),
-    ...(switched ? [] : cursorAgentCandidates(agent)),
-  ];
+  if (!switched) candidates.push(...cursorAgentCandidates(agent));
   const accounts: UsageAccount[] = [];
   const seenTokens = new Set<string>();
   for (const input of candidates) {

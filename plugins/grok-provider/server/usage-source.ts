@@ -32,7 +32,7 @@ const NOT_SIGNED_IN_PATTERN =
 const UNSUPPORTED_USAGE_PATTERN =
   /(?:unexpected|unknown|unrecognized)\s+(?:argument|subcommand|command)\s+["'`]?(?:usage|--no-auto-update)["'`]?/i;
 
-const inputSchema = z.object({ slot: z.string().min(1), grokHome: z.string().min(1) }).strict();
+const inputSchema = z.object({ slot: z.string().min(1), accountKey: z.string().min(1) }).strict();
 
 const payAsYouGoSchema = z.object({
   mode: z.string(),
@@ -80,9 +80,15 @@ function signInEnv(env: Env): Record<string, string> {
   return signIn;
 }
 
-/** Names what a launchless session reads, so only agents on the same login share a slot. */
+/** Names what an agent reads its login from: `GROK_HOME` and any sign-in of its own. */
 function loginDigest(env: Env): string {
   return hashAccountKey(JSON.stringify([resolveGrokHome(env), signInEnv(env)]));
+}
+
+// A separate sign-in may be another subscription, so it gets a card apart from the home's.
+function grokAccountKey(env: Env): string {
+  if (Object.keys(signInEnv(env)).length > 0) return loginDigest(env);
+  return hashAccountKey(resolveGrokHome(env));
 }
 
 // `grok login` writes `<GROK_HOME>/auth.json`; the other two move or replace that file.
@@ -353,6 +359,7 @@ export interface GrokUsageSourceOptions {
 
 interface SlotEntry {
   grokHome: string;
+  accountKey: string;
   signIn: Record<string, string>;
   launch?: ProviderLaunch;
 }
@@ -373,8 +380,7 @@ function launchDigest(launch: ProviderLaunch): string {
 
 function grokSessionSlot(scope: Extract<UsageScope, { kind: "session" }>): string {
   if (scope.instance) return `instance:${scope.instance.id}`;
-  const { launch } = scope;
-  if (launch) return `session:${loginDigest(launch.env)}:${launchDigest(launch)}`;
+  if (scope.launch) return `session:${launchDigest(scope.launch)}`;
   return `session:${loginDigest(scope.env)}`;
 }
 
@@ -405,9 +411,9 @@ export class GrokUsageSource {
       input: inputSchema,
       discover: async (scope) => this.discover(scope),
       fetch: async (value) => {
-        const { slot, grokHome } = inputSchema.parse(value);
+        const { slot, accountKey } = inputSchema.parse(value);
         const entry = this.slots.get(slot);
-        if (!entry || entry.grokHome !== grokHome) {
+        if (entry?.accountKey !== accountKey) {
           throw new Error("Grok Build launch no longer exists");
         }
         const launch = this.resolveFetchLaunch(slot, entry);
@@ -451,22 +457,29 @@ export class GrokUsageSource {
   private offer(slot: string, agentEnv: Env, launch?: ProviderLaunch): UsageAccount[] {
     // Billing is this agent's own. Others on the same slot may still use the subscription.
     if (billsOutsideSubscription(agentEnv)) return [];
+    const accountKey = grokAccountKey(agentEnv);
     const grokHome = resolveGrokHome(agentEnv);
-    const entry = { grokHome, signIn: signInEnv(agentEnv), launch };
+    const entry = { grokHome, accountKey, signIn: signInEnv(agentEnv), launch };
     if (!hasGrokLogin(this.resolveFetchLaunch(slot, entry).env)) {
       this.slots.delete(slot);
       return [];
     }
     this.slots.set(slot, entry);
-    return [{ key: hashAccountKey(grokHome), input: { slot, grokHome } }];
+    return [{ key: accountKey, input: { slot, accountKey } }];
   }
 
   private resolveFetchLaunch(slot: string, entry: SlotEntry): ProviderLaunch {
     if (entry.launch) return entry.launch;
-    const global = slot.startsWith("home:") ? this.slots.get(GLOBAL_SLOT) : undefined;
-    const base =
-      global?.launch && global.grokHome === entry.grokHome ? global.launch : this.daemonLaunch();
+    const base = this.providerLaunchFor(slot, entry.accountKey) ?? this.daemonLaunch();
     return { ...base, env: { ...base.env, ...entry.signIn, GROK_HOME: entry.grokHome } };
+  }
+
+  // An OpenCode login reads through the Grok provider's launch when both are the same account.
+  private providerLaunchFor(slot: string, accountKey: string): ProviderLaunch | undefined {
+    if (!slot.startsWith("home:")) return undefined;
+    const global = this.slots.get(GLOBAL_SLOT);
+    if (global?.accountKey !== accountKey) return undefined;
+    return global.launch;
   }
 
   // The daemon's own sign-in variables are left out; the slot brings the agent's.
