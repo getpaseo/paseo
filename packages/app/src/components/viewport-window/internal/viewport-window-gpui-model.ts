@@ -168,12 +168,21 @@ export function createGpuiViewportWindowModel(
     }
   }
 
+  function readLiveContentHeight(fallback: number): number {
+    const inner = scrollNode?.getInnerViewRef?.() ?? null;
+    if (inner?.getBoundingClientRect) {
+      const height = inner.getBoundingClientRect().height;
+      if (height > 0) return height;
+    }
+    return fallback;
+  }
+
   function setActive(nextActive: boolean): void {
     if (active === nextActive) return;
     active = nextActive;
     cancelScheduled();
     if (active && lastContentHeight !== null) {
-      clampScrollY(lastContentHeight);
+      clampScrollY(readLiveContentHeight(lastContentHeight));
     }
     runUpdate();
   }

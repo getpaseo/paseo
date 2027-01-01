@@ -396,6 +396,45 @@ describe("createGpuiViewportWindowModel", () => {
     expect(bottomSnap.mounted).toBe(true);
   });
 
+  it("preserves scrollY on reopen when live inner content grew before onContentSizeChange arrived", () => {
+    const scheduler = createManualScheduler();
+    const model = createGpuiViewportWindowModel(scheduler);
+
+    let innerHeight = 2000;
+    const scrollNode: NativeScrollContainerNode = {
+      getBoundingClientRect: () => ({ top: 0, height: 200 }),
+      getInnerViewRef: () => ({
+        getBoundingClientRect: () => ({ top: 0, height: innerHeight }),
+      }),
+    };
+
+    let targetSnap: CellSnapshot = INITIAL_CELL;
+    const targetCell = model.createCell({
+      parent: null,
+      publish: (next) => {
+        targetSnap = next;
+      },
+    });
+    targetCell.attach({ getBoundingClientRect: () => ({ top: 820, height: 40 }) });
+
+    model.attachViewport(scrollNode);
+    model.onViewportLayout(200);
+    model.onScroll(800, 200);
+    model.onContentSizeChange(2000);
+    scheduler.flush();
+    expect(targetSnap.mounted).toBe(true);
+
+    model.setActive(false);
+    model.onContentSizeChange(500);
+    // Content grew back to 2000 before onContentSizeChange(2000) ran.
+    innerHeight = 2000;
+    model.setActive(true);
+    expect(targetSnap.mounted).toBe(true);
+    model.onContentSizeChange(2000);
+    scheduler.flush();
+    expect(targetSnap.mounted).toBe(true);
+  });
+
   it("skips onCellLayout passes for unmounted placeholders with unchanged height", () => {
     const scheduler = createManualScheduler();
     const model = createGpuiViewportWindowModel(scheduler);

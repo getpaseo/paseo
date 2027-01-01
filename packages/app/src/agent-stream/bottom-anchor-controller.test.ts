@@ -926,6 +926,10 @@ describe("bottom anchor controller driver", () => {
   it("resticks when content grows after width-only layout arrives first, preventing false detach", () => {
     const harness = createDriverHarness({
       isNearBottom: true,
+      transportBehavior: {
+        verificationDelayFrames: 2,
+        verificationRetryMode: "recheck",
+      },
       measurementState: createMeasurementState({
         viewportWidth: 800,
         viewportHeight: 480,
@@ -963,15 +967,17 @@ describe("bottom anchor controller driver", () => {
     });
     expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
 
-    harness.scheduler.flushAll();
+    // Flush only the first attempt so verification is still pending (revision not yet verified).
+    harness.scheduler.flushFrame();
     expect(harness.scrollAttempts).toHaveLength(1);
     expect(harness.context.measurementState.offsetY).toBe(870);
-    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
+    expect(harness.driver.getSnapshot().pendingVerification).not.toBeNull();
 
-    // Repeated unchanged contentHeight after verification does not restart checks.
+    // Repeated unchanged contentHeight while verification is pending must not restart checks.
     harness.driver.handleContentSizeChange();
     harness.scheduler.flushAll();
     expect(harness.scrollAttempts).toHaveLength(1);
+    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
   });
 
   it("does not arm an unverified resize check on initial 0-to-positive layout", () => {
