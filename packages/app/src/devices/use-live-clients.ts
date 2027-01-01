@@ -105,7 +105,7 @@ function useSessions(
   const hasServerInfo = serverInfo !== null;
   // COMPAT(connectedClients): added in v0.19.0, remove gate after 2027-06-01.
   const supported = serverInfo?.features?.connectedClients === true;
-  const allowed = canManageAccess(serverInfo?.permissions);
+  const allowed = canManageAccess(serverInfo);
   const state = useConnectedClients(serverId, {
     enabled: enabled && isOnline && supported && allowed,
     includeInternal,

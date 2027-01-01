@@ -46,7 +46,7 @@ export function useRelayPairing(serverId: string) {
   const queryClient = useQueryClient();
   const lastServerInfo = serverInfo ?? client?.getLastServerInfoMessage();
   const features = lastServerInfo?.features;
-  const mayManageDaemon = canManageDaemon(lastServerInfo?.permissions);
+  const mayManageDaemon = canManageDaemon(lastServerInfo);
   const supportsPairingRpc = features?.daemonStatusRpc === true;
 
   const pairingQuery = useHostQuery({

@@ -330,8 +330,8 @@ describe("a host whose plugins this account cannot change", () => {
     });
   });
 
-  it("reads the directory through a host this account can manage, or through none", () => {
-    expect(directoryHosts([theirs, mine])).toEqual([mine]);
-    expect(directoryHosts([theirs])).toEqual([]);
+  it("reads the directory through any host with registry support, including read-only ones", () => {
+    expect(directoryHosts([theirs, mine])).toEqual([theirs, mine]);
+    expect(directoryHosts([theirs])).toEqual([theirs]);
   });
 });
