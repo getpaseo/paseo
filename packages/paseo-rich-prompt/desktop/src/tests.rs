@@ -1308,10 +1308,125 @@ fn auto_grow_trailing_inset_fullscreen_rendered_lines_and_readonly(cx: &mut Test
     ro.type_text("NOPE");
     assert_eq!(ro.text(), "Readonly copy me");
 
-    // Reset clears undo history while preserving focus.
+    // Reset clears undo history, places the caret at end of text, and preserves focus.
     h.reset("Fresh", "[]");
     assert_eq!(h.text(), "Fresh");
+    assert_eq!(h.selection_bytes(), 5..5, "reset must place caret at end of text");
     assert!(h.is_focused(), "reset must preserve focus");
     h.undo();
     assert_eq!(h.text(), "Fresh");
+}
+
+#[gpui::test]
+fn sync_ime_state_during_render_never_swallows_change_text_or_selection(cx: &mut TestAppContext) {
+    let mut h = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: "hi".into(),
+            ..Default::default()
+        },
+    );
+    h.focus();
+    h.set_selection_utf16(2, 2);
+    h.clear_events();
+
+    // Mutate the textarea and run `sync_ime_state` (just as `render()` does when racing ahead
+    // of the deferred `InputEvent::Change` notification), then let parked effects deliver.
+    let surface = h.surface.clone();
+    h.visual.update(|window, cx| {
+        surface.update(cx, |s, cx| {
+            s.textarea().update(cx, |state, cx| {
+                state.replace_text_in_range(None, "!", window, cx);
+            });
+            s.sync_ime_state(window, cx);
+        });
+    });
+    h.visual.run_until_parked();
+
+    let events = h.take_events();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, EditorOutput::ChangeText { text } if text == "hi!")),
+        "expected ChangeText(\"hi!\") even after sync_ime_state ran first, got: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            EditorOutput::SelectionChange { start: 3, end: 3 }
+        )),
+        "expected SelectionChange(3, 3) even after sync_ime_state ran first, got: {events:?}"
+    );
+}
+
+#[gpui::test]
+fn sync_wrap_rows_emits_on_mount_reset_and_report_enable(cx: &mut TestAppContext) {
+    let mut h = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: "line 1\nline 2".into(),
+            report_rendered_lines: true,
+            ..Default::default()
+        },
+    );
+    h.visual.update(|window, _| window.refresh());
+    h.visual.run_until_parked();
+    let h_rows = h.wrap_rows();
+    let mounted = h.take_events();
+    assert!(
+        mounted
+            .iter()
+            .any(|event| matches!(event, EditorOutput::RenderedLinesChange { lines: 2 })),
+        "expected initial RenderedLinesChange(2) on mount (wrap_rows={h_rows}), got: {mounted:?}"
+    );
+
+    // Resetting to a different prompt with the same row count still re-emits.
+    h.reset("alpha\nbeta", "[]");
+    let after_reset = h.take_events();
+    assert!(
+        after_reset
+            .iter()
+            .any(|event| matches!(event, EditorOutput::RenderedLinesChange { lines: 2 })),
+        "expected RenderedLinesChange(2) after reset with same row count, got: {after_reset:?}"
+    );
+
+    // Enabling report_rendered_lines from false -> true publishes the current row count.
+    let mut disabled = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: "one\ntwo\nthree".into(),
+            report_rendered_lines: false,
+            ..Default::default()
+        },
+    );
+    disabled.visual.update(|window, _| window.refresh());
+    disabled.visual.run_until_parked();
+    assert!(
+        !disabled
+            .take_events()
+            .iter()
+            .any(|event| matches!(event, EditorOutput::RenderedLinesChange { .. })),
+        "must not emit RenderedLinesChange while disabled"
+    );
+    let surface = disabled.surface.clone();
+    disabled.visual.update(|window, cx| {
+        surface.update(cx, |s, cx| {
+            s.update_config(
+                EditorConfig {
+                    initial_text: "one\ntwo\nthree".into(),
+                    report_rendered_lines: true,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    let after_enable = disabled.take_events();
+    assert!(
+        after_enable
+            .iter()
+            .any(|event| matches!(event, EditorOutput::RenderedLinesChange { lines: 3 })),
+        "expected RenderedLinesChange(3) when report_rendered_lines flips false -> true, got: {after_enable:?}"
+    );
 }

@@ -192,7 +192,7 @@ pub struct PromptEditorSurface {
     pre_composition_snapshot: Option<PreCompositionSnapshot>,
     last_emitted_text: String,
     last_emitted_selection: (i32, i32),
-    last_wrap_rows: usize,
+    last_wrap_rows: Option<usize>,
     pending_focus_intent: bool,
     _subs: Vec<Subscription>,
 }
@@ -243,6 +243,8 @@ impl PromptEditorSurface {
             state.set_readonly(readonly, cx);
             if has_initial {
                 state.set_value(initial_content, window, cx);
+                let len = state.value().len();
+                state.set_selected_range(len..len, cx);
             }
             state
         });
@@ -280,13 +282,12 @@ impl PromptEditorSurface {
             }
         });
 
-        let (initial_text, initial_sel, initial_resolved, wrap_rows) = {
+        let (initial_text, initial_sel, initial_resolved) = {
             let state = textarea.read(cx);
             (
                 state.value().to_string(),
                 state.selected_range(),
                 resolved_tokens_from_spans(state.tokens()),
-                state.display_map().wrap_row_count().max(1),
             )
         };
         let initial_sel_utf16 = (
@@ -313,7 +314,7 @@ impl PromptEditorSurface {
             pre_composition_snapshot: None,
             last_emitted_text: initial_text,
             last_emitted_selection: initial_sel_utf16,
-            last_wrap_rows: wrap_rows,
+            last_wrap_rows: None,
             pending_focus_intent: auto_focus,
             _subs: vec![input_sub, observe_sub, intercept_sub],
         };
@@ -460,6 +461,7 @@ impl PromptEditorSurface {
             let next_tokens = self.config.initial_tokens_json.clone();
             self.reset(&next_text, &next_tokens, window, cx);
         } else if report_lines_changed {
+            self.last_wrap_rows = None;
             self.sync_wrap_rows(cx);
         }
 
@@ -549,7 +551,8 @@ impl PromptEditorSurface {
 
         self.doc_revision = self.doc_revision.wrapping_add(1);
         self.pending_paste = None;
-        self.capture_stable_snapshot(cx);
+        self.record_emitted_baseline(cx);
+        self.last_wrap_rows = None;
         self.sync_wrap_rows(cx);
         cx.notify();
     }
@@ -578,7 +581,8 @@ impl PromptEditorSurface {
             .update(cx, |state, cx| state.set_tokens(content, cx));
         self.suppress_events = false;
 
-        self.capture_stable_snapshot(cx);
+        self.record_emitted_baseline(cx);
+        self.last_wrap_rows = None;
         self.sync_wrap_rows(cx);
         cx.notify();
     }
@@ -599,7 +603,7 @@ impl PromptEditorSurface {
         self.suppress_events = false;
 
         if !self.was_composing {
-            self.capture_stable_snapshot(cx);
+            self.record_emitted_baseline(cx);
         }
         cx.notify();
     }
@@ -621,6 +625,9 @@ impl PromptEditorSurface {
         self.suppress_events = true;
         self.textarea.update(cx, |state, cx| {
             state.set_value(content, window, cx);
+            // Match web TipTap (`TextSelection.atEnd`) and the JS controller snapshot.
+            let len = state.value().len();
+            state.set_selected_range(len..len, cx);
         });
         self.suppress_events = false;
 
@@ -628,7 +635,8 @@ impl PromptEditorSurface {
         self.pending_paste = None;
         self.was_composing = false;
         self.pre_composition_snapshot = None;
-        self.capture_stable_snapshot(cx);
+        self.record_emitted_baseline(cx);
+        self.last_wrap_rows = None;
         self.sync_wrap_rows(cx);
 
         if should_refocus && self.config.editable {
@@ -821,6 +829,11 @@ impl PromptEditorSurface {
             }
         });
         self.suppress_events = false;
+        self.last_emitted_text = pre.text.clone();
+        self.last_emitted_selection = (
+            byte_to_utf16(&pre.text, pre.selection.start) as i32,
+            byte_to_utf16(&pre.text, pre.selection.end) as i32,
+        );
         self.last_stable_snapshot = Some(pre);
         self.sync_wrap_rows(cx);
         cx.notify();
@@ -831,7 +844,23 @@ impl PromptEditorSurface {
             .update(cx, |state, cx| state.marked_text_range(window, cx).is_some())
     }
 
+    /// Captures the pre-composition IME snapshot without advancing `last_emitted_*`, so a
+    /// `render()` running before `InputEvent::Change` never swallows `ChangeText`.
     fn capture_stable_snapshot(&mut self, cx: &App) {
+        let state = self.textarea.read(cx);
+        let text = state.value().to_string();
+        let selection = state.selected_range();
+        let tokens = resolved_tokens_from_spans(state.tokens());
+        self.last_stable_snapshot = Some(PreCompositionSnapshot {
+            text,
+            tokens,
+            selection,
+        });
+    }
+
+    /// Updates both the IME snapshot and the emitted-event baseline after a silent programmatic
+    /// mutation (`replace_text`, `set_tokens`, `set_selection_utf16`, `reset`).
+    fn record_emitted_baseline(&mut self, cx: &App) {
         let state = self.textarea.read(cx);
         let text = state.value().to_string();
         let selection = state.selected_range();
@@ -970,8 +999,8 @@ impl PromptEditorSurface {
 
     fn sync_wrap_rows(&mut self, cx: &App) {
         let rows = self.textarea.read(cx).display_map().wrap_row_count().max(1);
-        if rows != self.last_wrap_rows {
-            self.last_wrap_rows = rows;
+        if self.last_wrap_rows != Some(rows) {
+            self.last_wrap_rows = Some(rows);
             if self.config.report_rendered_lines {
                 (self.emit)(EditorOutput::RenderedLinesChange { lines: rows as i32 });
             }
@@ -982,6 +1011,9 @@ impl PromptEditorSurface {
 impl Render for PromptEditorSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_ime_state(window, cx);
+        if self.config.report_rendered_lines {
+            self.sync_wrap_rows(cx);
+        }
         let pill_theme = self.config.pill_theme;
         let font_family = self.config.font_family.clone();
         let font_size = self.config.effective_font_size();
