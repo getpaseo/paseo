@@ -1,4 +1,5 @@
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
 import Plus from "lucide-react-native/icons/plus";
 import Server from "lucide-react-native/icons/server";
 import {
@@ -34,7 +35,13 @@ import { WindowChromeSafeArea } from "@/utils/desktop-window";
 import type { HostSectionSlug, SettingsSectionSlug } from "@/utils/host-routes";
 import { useOrderedHosts } from "./ordered-hosts";
 import { AppPageRow, HostPageRow } from "./page-rows";
-import { CONNECTION_PAGE, useAppPages, useDaemonPages } from "./pages";
+import {
+  CONNECTION_PAGE,
+  HOST_PAGE_LABEL_KEYS,
+  PLUGINS_PAGE,
+  useAppPages,
+  useDaemonPages,
+} from "./pages";
 
 function RedrawnRows({
   interfaceSize,
@@ -74,6 +81,7 @@ interface SettingsRailProps {
   onOpenHostPage: (serverId: string, page: HostSectionSlug) => void;
   /** Leaves for a page of a host the detail pane is not about. */
   onOpenHost: (serverId: string, pathname: string) => void;
+  onOpenPlugins: () => void;
   onAddHost: () => void;
   onBackToWorkspace: () => void;
 }
@@ -87,6 +95,7 @@ export function SettingsRail({
   onOpenAppPage,
   onOpenHostPage,
   onOpenHost,
+  onOpenPlugins,
   onAddHost,
   onBackToWorkspace,
 }: SettingsRailProps) {
@@ -176,6 +185,13 @@ export function SettingsRail({
                 testID="settings-enable-built-in-daemon"
               />
             ) : null}
+            <SidebarSectionAction
+              title={t(HOST_PAGE_LABEL_KEYS.plugins)}
+              icon={PLUGINS_PAGE.icon}
+              trailingIcon={ArrowUpRight}
+              onPress={onOpenPlugins}
+              testID="settings-plugins"
+            />
           </RowsAtInterfaceSize>
         </ScrollView>
       </View>

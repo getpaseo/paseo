@@ -1,3 +1,4 @@
+import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
 import Plus from "lucide-react-native/icons/plus";
 import Server from "lucide-react-native/icons/server";
 import { useCallback, useMemo, type ReactNode } from "react";
@@ -13,16 +14,24 @@ import type { HostSectionSlug, SettingsSectionSlug } from "@/utils/host-routes";
 import { NavRow } from "./nav-row";
 import { useOrderedHosts } from "./ordered-hosts";
 import { AppPageRow, HostPageRow } from "./page-rows";
-import { CONNECTION_PAGE, useAppPages, useDaemonPages } from "./pages";
+import {
+  CONNECTION_PAGE,
+  HOST_PAGE_LABEL_KEYS,
+  PLUGINS_PAGE,
+  useAppPages,
+  useDaemonPages,
+} from "./pages";
 
-/** The first Settings screen on a phone: this app's pages, then the saved hosts. */
+/** The first Settings screen on a phone: this app's pages, the saved hosts, then Plugins. */
 export function SettingsRootList({
   onOpenAppPage,
   onOpenHost,
+  onOpenPlugins,
   onAddHost,
 }: {
   onOpenAppPage: (page: SettingsSectionSlug) => void;
   onOpenHost: (serverId: string) => void;
+  onOpenPlugins: () => void;
   onAddHost: () => void;
 }) {
   const { t } = useTranslation();
@@ -56,6 +65,16 @@ export function SettingsRootList({
             testID="settings-enable-built-in-daemon"
           />
         ) : null}
+      </TileGroup>
+      <TileGroup>
+        <NavRow
+          label={t(HOST_PAGE_LABEL_KEYS.plugins)}
+          icon={PLUGINS_PAGE.icon}
+          trailingIcon={ArrowUpRight}
+          onPress={onOpenPlugins}
+          frame="tile"
+          testID="settings-plugins"
+        />
       </TileGroup>
     </TileLists>
   );
@@ -135,10 +154,10 @@ function TileLists({
   );
 }
 
-function TileGroup({ label, children }: { label: string; children: ReactNode }) {
+function TileGroup({ label, children }: { label?: string; children: ReactNode }) {
   return (
     <View style={styles.group}>
-      <Text style={styles.groupLabel}>{label}</Text>
+      {label ? <Text style={styles.groupLabel}>{label}</Text> : null}
       <View style={styles.island}>{children}</View>
     </View>
   );

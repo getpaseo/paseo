@@ -70,6 +70,9 @@ const APP_PAGES: readonly NavPage<SettingsSectionSlug>[] = [
 /** What this app keeps about a host. */
 export const CONNECTION_PAGE: NavPage<HostSectionSlug> = { id: "connection", icon: Link };
 
+/** Top-level Plugins screen entry shown after Hosts. */
+export const PLUGINS_PAGE: NavPage<HostSectionSlug> = { id: "plugins", icon: Blocks };
+
 /** The pages the host itself answers for. */
 const DAEMON_PAGES: readonly NavPage<HostSectionSlug>[] = [
   { id: "providers", icon: Boxes },
@@ -80,7 +83,6 @@ const DAEMON_PAGES: readonly NavPage<HostSectionSlug>[] = [
   { id: "voice", icon: Mic },
   { id: "usage", icon: lucideIcon(builtinSidebarNavIcon("usage")) },
   { id: "terminals", icon: SquareTerminal },
-  { id: "plugins", icon: Blocks },
   { id: "devices", icon: Smartphone },
   { id: "mcp-server", icon: Cable },
   { id: "daemon", icon: Server },
