@@ -3290,19 +3290,11 @@ test("createAgent keeps an explicit default model the provider's catalog lists",
   }
 });
 
-test("reloadAgentSession keeps an explicit default model when the catalog cannot be read", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-router-reload-"));
-  let catalogUnreadable = false;
+test("createAgent drops the default model placeholder when the catalog cannot be read", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-unreadable-catalog-"));
   const client = new (class extends TestAgentClient {
-    override async fetchCatalog() {
-      if (catalogUnreadable) throw new Error("catalog refresh failed");
-      return {
-        models: [
-          { provider: this.provider, id: "default", label: "Auto" },
-          { provider: this.provider, id: "gpt-5.4", label: "GPT-5.4", isDefault: true },
-        ],
-        modes: [],
-      };
+    override async fetchCatalog(): Promise<never> {
+      throw new Error("catalog refresh failed");
     }
   })();
   const agentId = "00000000-0000-4000-8000-000000000104";
@@ -3314,14 +3306,13 @@ test("reloadAgentSession keeps an explicit default model when the catalog cannot
   });
 
   try {
-    await manager.createAgent({ provider: "codex", cwd: workdir, model: "default" }, undefined, {
-      workspaceId: undefined,
-    });
-    catalogUnreadable = true;
+    const snapshot = await manager.createAgent(
+      { provider: "codex", cwd: workdir, model: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
 
-    const reloaded = await manager.reloadAgentSession(agentId);
-
-    expect(reloaded.config.model).toBe("default");
+    expect(snapshot.config.model).toBeUndefined();
   } finally {
     await manager.closeAgent(agentId).catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });

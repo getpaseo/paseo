@@ -110,7 +110,7 @@ export function createGrokProvider(): ProviderRegistration {
       acpOptions: {
         selectAuthMethod: (context) => selectGrokAuthMethod(env, context),
         waitForInitialCommands: true,
-        autoAcceptMode: { mode: fullAccessMode, nativeMode: "default", default: true },
+        autoAcceptMode: { mode: fullAccessMode, nativeMode: "default" },
         modeMetadata,
       },
       transformers: [createGrokTransformer()],

@@ -10238,7 +10238,9 @@ export class AgentManager {
       }
     }
 
-    const model = await this.resolveModel(normalized, options.resolveDefaultModel ?? true);
+    const model = await this.resolveModel(normalized, {
+      resolveDefaultModel: options.resolveDefaultModel ?? true,
+    });
     if (model || typeof normalized.model === "string") {
       normalized.model = model;
     }
@@ -10262,24 +10264,20 @@ export class AgentManager {
   /** The model a config runs on, reading the provider's catalog at most once. */
   private async resolveModel(
     config: AgentSessionConfig,
-    resolveDefault: boolean,
+    { resolveDefaultModel }: { resolveDefaultModel: boolean },
   ): Promise<string | undefined> {
     const requested = config.model?.trim() || undefined;
     if (requested && requested !== "default") return requested;
-    if (!requested && !resolveDefault) return undefined;
+    if (!requested && !resolveDefaultModel) return undefined;
 
     const models = await this.listProviderModels(config);
     // "default" means "no choice" unless the provider lists a model by that ID, such as a router.
-    // A catalog that cannot be read does not rule that out.
-    if (requested && (!models || models.some((model) => model.id === requested))) return requested;
-    if (!resolveDefault) return undefined;
-    return (models?.find((model) => model.isDefault) ?? models?.[0])?.id;
+    if (requested && models.some((model) => model.id === requested)) return requested;
+    if (!resolveDefaultModel) return undefined;
+    return (models.find((model) => model.isDefault) ?? models[0])?.id;
   }
 
-  /** The provider's models, or undefined when its catalog cannot be read. */
-  private async listProviderModels(
-    config: AgentSessionConfig,
-  ): Promise<AgentModelDefinition[] | undefined> {
+  private async listProviderModels(config: AgentSessionConfig): Promise<AgentModelDefinition[]> {
     const client = this.clients.get(config.provider);
     if (!client) {
       return [];
@@ -10293,7 +10291,7 @@ export class AgentManager {
       return catalog.models;
     } catch {
       // Provider may not support model listing.
-      return undefined;
+      return [];
     }
   }
 

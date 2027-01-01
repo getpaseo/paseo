@@ -8139,6 +8139,50 @@ describe("ACP tool call rows", () => {
     }
   });
 
+  it("opens an imported session that has no mode in a default unattended mode", async () => {
+    const harness = connectorHarness({
+      capabilities: { loadSession: true },
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: "ask",
+          options: [{ value: "ask", name: "Default" }],
+        },
+      ],
+    });
+    const connection = await runAcpProvider({
+      id: "imports-unattended",
+      label: "Imports unattended",
+      connector: harness.connector,
+      acpOptions: {
+        autoAcceptMode: {
+          mode: { id: "full-access", label: "Full access" },
+          nativeMode: "ask",
+          default: true,
+        },
+      },
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.persistence"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        ...openInput(),
+        history: "replay",
+        persistence: { version: 1, data: { sessionId: "external-session" } },
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const configs = events.flatMap((event) =>
+        event.type === "session.config" ? [event.config.mode] : [],
+      );
+      expect(configs.at(-1)).toBe("full-access");
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("resumes the generic ACP adapter's saved Auto Accept toggle in the unattended mode", async () => {
     const harness = connectorHarness({
       configOptions: [

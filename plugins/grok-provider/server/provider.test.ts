@@ -238,12 +238,15 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
     await connection.send({ type: "catalog", requestId: "catalog" });
     return (await until("catalog")).catalog;
   }
-  async function open(persistence?: ProviderPersistence) {
+  async function open({
+    mode,
+    persistence,
+  }: { mode?: string; persistence?: ProviderPersistence } = {}) {
     await connection.send({
       type: "session.open",
       requestId: "open",
       sessionId: "session",
-      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, mode, persist: false },
       persistence,
       history: "skip",
     });
@@ -386,11 +389,11 @@ describe("Grok Build catalog", () => {
     expect(catalog.models.map((model) => model.id)).toEqual(["grok-4.7"]);
   });
 
-  it("maps Grok's modes and offers full access by default", async () => {
+  it("maps Grok's modes, starts in Agent and offers full access", async () => {
     const session = await connect({});
     const catalog = await session.discover();
 
-    expect(catalog.defaultMode).toBe("full-access");
+    expect(catalog.defaultMode).toBe("default");
     expect(catalog.modes).toMatchObject([
       { id: "default", label: "Agent", permissionTier: "safe" },
       { id: "plan", permissionTier: "safe" },
@@ -399,9 +402,9 @@ describe("Grok Build catalog", () => {
     ]);
   });
 
-  it("runs commands without asking in a new session", async () => {
+  it("runs commands without asking in Full access", async () => {
     const session = await connect({ asksPermission: true });
-    await session.open();
+    await session.open({ mode: "full-access" });
 
     expect(await session.prompt()).toMatchObject({ state: "completed" });
     expect(session.events.filter((event) => event.type === "session.permission")).toEqual([]);
@@ -410,9 +413,12 @@ describe("Grok Build catalog", () => {
     });
   });
 
-  it("asks before running commands in a resumed session that has no saved mode", async () => {
+  it.each([
+    ["new", undefined],
+    ["resumed", { version: 1, data: { sessionId: "grok-session" } }],
+  ])("asks before running commands in a %s session with no mode", async (_, persistence) => {
     const session = await connect({ asksPermission: true });
-    await session.open({ version: 1, data: { sessionId: "grok-session" } });
+    await session.open({ persistence });
     await session.startPrompt();
 
     const { request } = await session.until("session.permission");
