@@ -247,6 +247,7 @@ vi.mock("@/projects/host-projects", () => ({
 }));
 
 interface RenderOptions {
+  queryClient?: QueryClient;
   visible?: boolean;
   onClose?: () => void;
   onImportedAgent?: (agentId: string) => void;
@@ -279,12 +280,14 @@ function renderSheet(
 ) {
   applyHostMocks(options);
 
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-      mutations: { retry: false },
-    },
-  });
+  const queryClient =
+    options?.queryClient ??
+    new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
 
   const cwd = options && "cwd" in options ? (options.cwd ?? undefined) : "/repo/paseo";
 
@@ -1413,6 +1416,107 @@ describe("ImportSessionSheet", () => {
     });
     expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ id: "agent-imported" }));
     expect(onImportedAgent).not.toHaveBeenCalled();
+  });
+
+  it("rechecks cached scopes in both directions after manual refresh", async () => {
+    const queryClient = new QueryClient();
+    let title = "Initial";
+    const fetch = vi.fn(async () => ({
+      requestId: "recent",
+      entries: [createProviderSessionEntry({ providerId: "codex", title })],
+    }));
+    const open = () =>
+      renderSheet(createRecentSessionsClient(fetch, vi.fn()), {
+        queryClient,
+        snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
+      });
+
+    const first = open();
+    await screen.findByText("Initial");
+    fireEvent.click(screen.getByTestId("import-session-show-all"));
+    await screen.findByText("Initial");
+    first.unmount();
+
+    const second = open();
+    await screen.findByText("Initial");
+    title = "New in workspace";
+    fireEvent.click(screen.getByTestId("import-session-refresh"));
+    await screen.findByText(title);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByTestId("import-session-show-all"));
+    await screen.findByText(title);
+
+    title = "New on host";
+    fireEvent.click(screen.getByTestId("import-session-refresh"));
+    await screen.findByText(title);
+    second.unmount();
+    open();
+    await screen.findByText(title);
+    expect(fetch).toHaveBeenCalledTimes(6);
+  });
+
+  it("ignores a late workspace read after refreshing Show all and preserves other hosts", async () => {
+    const queryClient = new QueryClient();
+    const other = ["recent-provider-sessions", "server-2", null, "", 15, "codex"];
+    queryClient.setQueryData(other, { entries: [] });
+    const pending = Promise.withResolvers<void>();
+    let calls = 0;
+    const client = createRecentSessionsClient(async () => {
+      const call = ++calls;
+      if (call === 1) await pending.promise;
+      return {
+        requestId: String(call),
+        entries: [createProviderSessionEntry({ providerId: "codex", title: "Read " + call })],
+      };
+    }, vi.fn());
+    const open = () =>
+      renderSheet(client, {
+        queryClient,
+        snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
+      });
+    const first = open();
+    await waitFor(() => expect(calls).toBe(1));
+    fireEvent.click(screen.getByTestId("import-session-show-all"));
+    await screen.findByText("Read 2");
+    fireEvent.click(screen.getByTestId("import-session-refresh"));
+    try {
+      await screen.findByText("Read 3");
+    } finally {
+      pending.resolve();
+    }
+    first.unmount();
+    open();
+    await screen.findByText("Read 4");
+    expect(queryClient.getQueryState(other)?.isInvalidated).toBe(false);
+  });
+
+  it("keeps rows on refresh failure and invalidates only overlapping cached pages", async () => {
+    const queryClient = new QueryClient();
+    const page = ["recent-provider-sessions", "server-1", null, "invoice", 45, "codex"];
+    const unrelated = ["recent-provider-sessions", "server-1", "/other", "", 15, "codex"];
+    queryClient.setQueryData(page, { entries: [] });
+    queryClient.setQueryData(unrelated, { entries: [] });
+    let calls = 0;
+    const client = createRecentSessionsClient(async () => {
+      if (++calls === 2) throw new Error("refresh failed");
+      return {
+        requestId: String(calls),
+        entries: [createProviderSessionEntry({ providerId: "codex", title: "Result " + calls })],
+      };
+    }, vi.fn());
+    renderSheet(client, {
+      queryClient,
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
+    });
+    await screen.findByText("Result 1");
+    fireEvent.click(screen.getByTestId("import-session-refresh"));
+    await screen.findByText("refresh failed");
+    expect(screen.getByText("Result 1")).toBeTruthy();
+    expect(queryClient.getQueryState(page)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(unrelated)?.isInvalidated).toBe(false);
+    fireEvent.click(screen.getByTestId("import-session-retry-codex"));
+    await screen.findByText("Result 3");
+    expect(screen.queryByText("refresh failed")).toBeNull();
   });
 
   it("refetches sessions when the refresh button is clicked", async () => {

@@ -1,6 +1,11 @@
 import React, { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, type PressableStateCallbackType, Text, View } from "react-native";
-import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+  type QueryFilters,
+} from "@tanstack/react-query";
 import { useHostQueries, type HostQueriesInput } from "@/data/host-query";
 import { useTranslation } from "react-i18next";
 import type {
@@ -744,8 +749,17 @@ export function ImportSessionSheet({
   // Every query settles, errors included, so this stops turning (#2512).
   const isRefreshing = queries.some((providerQuery) => providerQuery.isFetching);
 
-  const handleRefresh = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: sessionsQueryRoot });
+  const handleRefresh = useCallback(async () => {
+    const [resource, host, directory] = sessionsQueryRoot;
+    const filters: QueryFilters = {
+      queryKey: [resource, host],
+      // A workspace overlaps Show all, but not other directories on the host.
+      predicate: ({ queryKey }) =>
+        directory === null || queryKey[2] === null || queryKey[2] === directory,
+    };
+    // A late response from a hidden scope would otherwise make its old rows fresh again.
+    await queryClient.cancelQueries(filters);
+    await queryClient.invalidateQueries(filters);
   }, [queryClient, sessionsQueryRoot]);
 
   const handleRetryProvider = useCallback(
