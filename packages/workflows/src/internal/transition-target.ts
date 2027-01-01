@@ -30,7 +30,10 @@ function isMapping(value: unknown): value is Record<string, unknown> {
 /** A string is a finish shorthand when it names a finish status, otherwise a step. */
 export function readTransitionTarget(raw: unknown, reader: TargetReader): TransitionTargetIR {
   if (typeof raw === "string") {
-    return isFinishStatus(raw) ? { finish: raw } : { next: raw };
+    if (isFinishStatus(raw)) {
+      return { finish: raw };
+    }
+    return { next: raw };
   }
   if (!isMapping(raw)) {
     return reader.refuse("", "a transition target is a step name or a mapping");

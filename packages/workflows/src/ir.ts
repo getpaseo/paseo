@@ -376,9 +376,10 @@ function refuseTarget(field: string, message: string): never {
 
 function targetOutput(value: unknown, name: string): ExprNode {
   const parsed = ExprNodeSchema.safeParse(value);
-  return parsed.success
-    ? parsed.data
-    : refuseTarget(`outputs.${name}`, "an output must be an expression");
+  if (parsed.success) {
+    return parsed.data;
+  }
+  return refuseTarget(`outputs.${name}`, "an output must be an expression");
 }
 
 const TransitionTargetSchema: z.ZodType<TransitionTargetIR> = z
@@ -394,7 +395,10 @@ const TransitionTargetSchema: z.ZodType<TransitionTargetIR> = z
       if (!(error instanceof TargetRefusal)) {
         throw error;
       }
-      const path = error.field === "" ? [] : error.field.split(".");
+      let path: string[] = [];
+      if (error.field !== "") {
+        path = error.field.split(".");
+      }
       context.addIssue({ code: "custom", path, message: error.message });
       return z.NEVER;
     }
@@ -894,7 +898,10 @@ function declaredOutputSchema(
     return undefined;
   }
   const schema = integrations(step.integration)?.steps?.[step.step]?.outputSchema;
-  return isZodSchema(schema) ? zodToPathSchema(schema) : schema;
+  if (isZodSchema(schema)) {
+    return zodToPathSchema(schema);
+  }
+  return schema;
 }
 
 function validateExpressionReferences(

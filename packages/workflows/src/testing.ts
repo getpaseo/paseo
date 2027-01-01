@@ -340,7 +340,12 @@ export function createMemoryWorkflowStore(): WorkflowStore {
     }
     const windowStart = now.getTime() - pace.windowMs;
     const starts = others
-      .flatMap((other) => (other.admittedAt === undefined ? [] : [other.admittedAt.getTime()]))
+      .flatMap((other) => {
+        if (other.admittedAt === undefined) {
+          return [];
+        }
+        return [other.admittedAt.getTime()];
+      })
       .filter((startedAt) => startedAt > windowStart && startedAt <= now.getTime())
       .sort((left, right) => left - right);
     if (starts.length < pace.max) {

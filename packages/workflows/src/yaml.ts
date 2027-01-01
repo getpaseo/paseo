@@ -332,7 +332,10 @@ function parseAgentTransitions(
   if (rawOn !== undefined) {
     return parseTransitions(rawOn, `${path}.on`);
   }
-  return isShorthand ? { ok: { finish: "success" } } : {};
+  if (isShorthand) {
+    return { ok: { finish: "success" } };
+  }
+  return {};
 }
 
 function parseAgentStep(
@@ -1067,7 +1070,11 @@ function parseTransitions(
 function parseTransitionTarget(raw: unknown, path: string): TransitionTargetIR {
   return readTransitionTarget(raw, {
     refuse: (field, message) => {
-      throw new WorkflowYamlError(field === "" ? path : `${path}.${field}`, message);
+      let refusedAt = path;
+      if (field !== "") {
+        refusedAt = `${path}.${field}`;
+      }
+      throw new WorkflowYamlError(refusedAt, message);
     },
     output: (value, name) => parseYamlExprValue(value, `${path}.outputs.${name}`),
   });

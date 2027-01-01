@@ -209,8 +209,10 @@ function makeFinish(
   status: FinishStatus,
   reasonOrOptions: string | FinishOptions = {},
 ): FinishTargetIR {
-  const options =
-    typeof reasonOrOptions === "string" ? { reason: reasonOrOptions } : reasonOrOptions;
+  let options = reasonOrOptions;
+  if (typeof options === "string") {
+    options = { reason: options };
+  }
   return readFinishTarget({ ...options, finish: status }, targetReader("finish"));
 }
 
@@ -945,7 +947,10 @@ export function defineTrigger<TOutcome extends string = "ok">(
 
   // Declared outcomes need their own routes; only a step without any gets `ok: success`.
   const declares = (input.run.outcomes?.length ?? 0) > 0;
-  const defaultRoutes: AgentStepConfig["on"] = declares ? {} : { ok: finish.success() };
+  let defaultRoutes: AgentStepConfig["on"] = {};
+  if (!declares) {
+    defaultRoutes = { ok: finish.success() };
+  }
   const runConfig: AgentStepConfig = { ...input.run, on: input.run.on ?? defaultRoutes };
 
   return defineWorkflow({
@@ -1321,10 +1326,10 @@ function compileStepRetry(
   id: string,
   config: { readonly retry?: StepRetryConfig; readonly onError?: TransitionTargetInput },
 ): { readonly retry?: StepRetryIR; readonly onError?: TransitionTargetIR } {
-  const onError =
-    config.onError === undefined
-      ? undefined
-      : compileTransitionTarget(config.onError, `states.${id}.onError`);
+  let onError: TransitionTargetIR | undefined;
+  if (config.onError !== undefined) {
+    onError = compileTransitionTarget(config.onError, `states.${id}.onError`);
+  }
   if (config.retry === undefined) {
     return { onError };
   }
@@ -1351,9 +1356,10 @@ function compileEngineRoutes(
 ): Pick<GateStepIR, "onMaxLoopsExceeded" | "onTimeout"> {
   const compile = (field: "onMaxLoopsExceeded" | "onTimeout"): TransitionTargetIR | undefined => {
     const target = config[field];
-    return target === undefined
-      ? undefined
-      : compileTransitionTarget(target, `states.${id}.${field}`);
+    if (target === undefined) {
+      return undefined;
+    }
+    return compileTransitionTarget(target, `states.${id}.${field}`);
   };
   return {
     onMaxLoopsExceeded: compile("onMaxLoopsExceeded"),
@@ -1371,7 +1377,10 @@ function compileTransitionTarget(target: TransitionTargetInput, path: string): T
 function targetReader(path: string): TargetReader {
   return {
     refuse: (field, message) => {
-      const refusedAt = field === "" ? path : `${path}.${field}`;
+      let refusedAt = path;
+      if (field !== "") {
+        refusedAt = `${path}.${field}`;
+      }
       throw new WorkflowValidationError([{ path: refusedAt, message }]);
     },
     output: (value) => toExprNode(value as ExprInput),

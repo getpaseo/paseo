@@ -1784,7 +1784,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       const workflow = getWorkflowOrThrow(run.workflowId);
       // A branch never waits. "waiting" here is what a pause read just before the run reached it.
       const atBranch = workflow.states[run.currentState]?.kind === "branch";
-      const restoreStatus = atBranch ? "running" : (run.pausedFromStatus ?? "running");
+      let restoreStatus = run.pausedFromStatus ?? "running";
+      if (atBranch) {
+        restoreStatus = "running";
+      }
 
       if (restoreStatus === "waiting") {
         const resumedFromWait = await resumeWaitAfterPause(workflow, run);
