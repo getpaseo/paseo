@@ -418,7 +418,8 @@ function catalogCacheInput(acpOptions?: AcpOptions): unknown {
     : undefined;
   const autoAccept = acpOptions?.autoAcceptMode?.mode;
   const clientMeta = acpOptions?.clientCapabilities?.meta;
-  if (!modeEntries && !autoAccept && !clientMeta) return undefined;
+  const hasModeOverrides = Boolean(modeEntries || autoAccept);
+  if (!hasModeOverrides && !clientMeta) return undefined;
   return { modeMetadata: modeEntries, autoAccept, clientMeta };
 }
 

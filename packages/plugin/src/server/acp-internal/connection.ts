@@ -1099,7 +1099,8 @@ class AcpRuntime {
     }
     const meta = Object.keys(metadata).length > 0 ? metadata : undefined;
     const resumeOnly = isResumeOnly(this.agentCapabilities);
-    const isLoadedReplay = nativeSessionId !== null && input.history === "replay" && !resumeOnly;
+    const replaysExisting = nativeSessionId !== null && input.history === "replay";
+    const isLoadedReplay = replaysExisting && !resumeOnly;
     let response: SessionSetup;
     if (!nativeSessionId) {
       response = await this.createNewSession(input.config.cwd, mcpServers, meta);
@@ -1727,8 +1728,8 @@ class AcpRuntime {
   }
 
   private canAskUser(): boolean {
-    const isShuttingDown = this.closing || this.processFailed;
-    return this.isOpen && !isShuttingDown && !this.activePrompt?.cancelling;
+    if (!this.isOpen || this.isShuttingDown()) return false;
+    return !this.activePrompt?.cancelling;
   }
 
   /**
@@ -3494,12 +3495,14 @@ class AcpRuntime {
   ): DeferredTurnOutcome | null {
     // Explicit Stop is final, whatever the agent replies. Prompt replacement and agent-initiated
     // cancellations still run turnEnd so error replies are not hidden.
-    const failure = active.explicitStop
-      ? null
-      : this.evaluateTurnEnd(active, stopReason, _meta == null ? undefined : jsonValue(_meta));
-    if (failure) return { type: "fail", error: failure.error };
+    if (!active.explicitStop) {
+      const resultMeta = _meta == null ? undefined : jsonValue(_meta);
+      const failure = this.evaluateTurnEnd(active, stopReason, resultMeta);
+      if (failure) return { type: "fail", error: failure.error };
+    }
     if (stopReason === "cancelled") return { type: "cancel" };
-    return stopReason === "end_turn" ? null : { type: "complete", terminalizeTools: true };
+    if (stopReason === "end_turn") return null;
+    return { type: "complete", terminalizeTools: true };
   }
 
   private evaluateTurnEnd(
