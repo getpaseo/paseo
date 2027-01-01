@@ -31,16 +31,8 @@ function cliBaseArgs(args: readonly string[]): string[] {
   return [...args];
 }
 
-function cliEnv(env: Record<string, string> | undefined): Record<string, string> {
-  const merged: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined) merged[key] = value;
-  }
-  if (env) {
-    Object.assign(merged, env);
-  }
-  merged.DOUBAO_CLI_NO_UPDATE_CHECK = "1";
-  return merged;
+function cliEnv(env: Record<string, string>): Record<string, string> {
+  return { ...env, DOUBAO_CLI_NO_UPDATE_CHECK: "1" };
 }
 
 async function readDoubaoVersion(
@@ -53,8 +45,7 @@ async function readDoubaoVersion(
     maxBuffer: 8192,
     signal,
   });
-  const firstLine = stdout.trim().split("\n")[0]?.trim();
-  return /\b\d+\.\d+\.\d+\S*/.exec(stdout)?.[0] ?? (firstLine || undefined);
+  return /\b\d+\.\d+\.\d+\S*/.exec(stdout)?.[0];
 }
 
 export async function inspectDoubaoInstallation(
@@ -67,9 +58,12 @@ export async function inspectDoubaoInstallation(
     const version = await readDoubaoVersion(context.launch, context.signal);
     return version ? { status: "installed", version } : { status: "installed" };
   } catch {
+    context.signal.throwIfAborted();
     return { status: "installed" };
   }
 }
+
+const signedOut = /未登录|请先登录|not logged in|not signed in|please log in|please login/i;
 
 export async function checkDoubaoStatus(request: ProviderStatusRequest): Promise<ProviderStatus> {
   if (!request.launch) {
@@ -86,14 +80,20 @@ export async function checkDoubaoStatus(request: ProviderStatusRequest): Promise
       },
     );
     const combined = `${stdout}\n${stderr}`;
+    if (signedOut.test(combined)) return { available: false, diagnostic: SIGN_IN_HINT };
+    if (/^(?:登录成功(?:，账号已通过验证)?|signed in|logged in)\s*$/im.test(stdout)) {
+      return { available: true, diagnostic: "Signed in" };
+    }
+    return { available: false, diagnostic: "Unrecognized response from `doubao auth status`." };
+  } catch (error) {
     if (
-      /未登录|not logged in|not signed in|please login|请先登录/i.test(combined) ||
-      combined.trim().length === 0
+      error instanceof Error &&
+      "stderr" in error &&
+      typeof error.stderr === "string" &&
+      signedOut.test(error.stderr)
     ) {
       return { available: false, diagnostic: SIGN_IN_HINT };
     }
-    return { available: true, diagnostic: "Signed in" };
-  } catch {
-    return { available: false, diagnostic: SIGN_IN_HINT };
+    return { available: false, diagnostic: "Could not run `doubao auth status`." };
   }
 }

@@ -38,8 +38,8 @@ export interface DoubaoProviderOptions {
 
 export function createDoubaoProvider(options?: DoubaoProviderOptions): ProviderRegistration {
   const provider = runAcpProvider({
-    id: "doubao",
-    label: "Doubao CLI",
+    id: "doubao-acp",
+    label: "Doubao CLI (ACP)",
     description: "ByteDance's official Doubao CLI via `doubao acp serve`",
     icon: "icon.svg",
     command: ["doubao", "acp", "serve"],

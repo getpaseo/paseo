@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ProviderEvent, ProviderLaunch } from "@getpaseo/plugin/server/provider";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDoubaoProvider } from "./provider.js";
 
 function isCatalogEvent(
@@ -18,6 +18,7 @@ function isSessionReady(event: ProviderEvent): boolean {
 const directories: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(
     directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
   );
@@ -37,6 +38,7 @@ function createFakeDoubaoScript(options: FakeDoubaoOptions = {}): string {
 
   return `
     const args = process.argv.slice(2);
+    if (process.env.PASEO_DOUBAO_HOST_ONLY) process.exit(2);
     if (args.includes("--version")) {
       if (${JSON.stringify(Boolean(options.failVersion))}) process.exit(1);
       process.stdout.write(${JSON.stringify(versionOutput)} + "\\n");
@@ -111,22 +113,6 @@ function createFakeDoubaoScript(options: FakeDoubaoOptions = {}): string {
           },
         });
       } else if (message.method === "session/new") {
-        // Real Doubao CLI emits available_commands_update before resolving session/new.
-        send({
-          method: "session/update",
-          params: {
-            sessionId: "doubao-session-1",
-            update: {
-              sessionUpdate: "available_commands_update",
-              availableCommands: [
-                { name: "init", description: "Create or update AGENTS.md." },
-                { name: "review", description: "Review a merge request." },
-                { name: "compact", description: "Compact the current conversation." },
-                { name: "word", description: "Create and edit Word documents." },
-              ],
-            },
-          },
-        });
         send({
           id: message.id,
           result: {
@@ -153,6 +139,21 @@ function createFakeDoubaoScript(options: FakeDoubaoOptions = {}): string {
       } else if (message.method === "session/set_config_option") {
         if (message.params.configId === "model") {
           currentModel = message.params.value;
+        send({
+          method: "session/update",
+          params: {
+            sessionId: "doubao-session-1",
+            update: {
+              sessionUpdate: "available_commands_update",
+              availableCommands: [
+                { name: "init", description: "Create or update AGENTS.md." },
+                { name: "review", description: "Review a merge request." },
+                { name: "compact", description: "Compact the current conversation." },
+                { name: "word", description: "Create and edit Word documents." },
+              ],
+            },
+          },
+        });
         }
         send({
           id: message.id,
@@ -184,8 +185,8 @@ async function createFakeLaunch(options: FakeDoubaoOptions = {}): Promise<{
 describe("doubao-provider", () => {
   it("registers default-on doubao provider with doubao acp serve and on_demand catalog", () => {
     const provider = createDoubaoProvider();
-    expect(provider.id).toBe("doubao");
-    expect(provider.label).toBe("Doubao CLI");
+    expect(provider.id).toBe("doubao-acp");
+    expect(provider.label).toBe("Doubao CLI (ACP)");
     expect(provider.command).toEqual(["doubao", "acp", "serve"]);
     expect(provider.catalogRefresh).toBe("on_demand");
     expect(provider.requiresConfiguration).toBeUndefined();
@@ -221,6 +222,7 @@ describe("doubao-provider", () => {
         sessionId: "paseo-doubao-1",
         config: {
           cwd: directory,
+          model: "seed-lite-7b",
           env: {},
           mcpServers: {},
           settings: {},
@@ -280,7 +282,7 @@ describe("doubao-provider", () => {
 
     const commandsEvent = events.find(
       (event): event is Extract<ProviderEvent, { type: "session.commands" }> =>
-        event.type === "session.commands",
+        event.type === "session.commands" && event.sessionId === "paseo-doubao-1",
     );
     expect(commandsEvent?.commands).toEqual([
       { name: "init", description: "Create or update AGENTS.md.", kind: "command" },
@@ -292,14 +294,17 @@ describe("doubao-provider", () => {
 
   it("inspects Doubao CLI installation version", async () => {
     const provider = createDoubaoProvider();
-    expect(await provider.installation!.inspect!({ launch: null })).toEqual({
+    vi.stubEnv("PASEO_DOUBAO_HOST_ONLY", "1");
+    const signal = new AbortController().signal;
+    expect(await provider.installation!.inspect!({ signal })).toEqual({
       status: "not_installed",
     });
 
     const { launch } = await createFakeLaunch({ versionOutput: "doubao 2.42.1" });
     expect(
       await provider.installation!.inspect!({
-        launch: { ...launch, resolved: launch.command },
+        launch: { ...launch, resolved: true },
+        signal,
       }),
     ).toEqual({
       status: "installed",
@@ -309,7 +314,8 @@ describe("doubao-provider", () => {
     const failed = await createFakeLaunch({ failVersion: true });
     expect(
       await provider.installation!.inspect!({
-        launch: { ...failed.launch, resolved: failed.launch.command },
+        launch: { ...failed.launch, resolved: true },
+        signal,
       }),
     ).toEqual({ status: "installed" });
   });
@@ -317,10 +323,11 @@ describe("doubao-provider", () => {
   it("checks sign-in status via `doubao auth status`", async () => {
     const provider = createDoubaoProvider();
 
-    const missing = await provider.status!({ launch: null });
+    const missing = await provider.status!({});
     expect(missing.available).toBe(false);
     expect(missing.diagnostic).toContain("@bytedance/doubao-cli");
 
+    vi.stubEnv("PASEO_DOUBAO_HOST_ONLY", "1");
     const signedIn = await createFakeLaunch();
     expect(await provider.status!({ launch: signedIn.launch })).toEqual({
       available: true,
@@ -336,5 +343,24 @@ describe("doubao-provider", () => {
     const textRes = await provider.status!({ launch: signedOutText.launch });
     expect(textRes.available).toBe(false);
     expect(textRes.diagnostic).toContain("doubao login");
+  });
+
+  it("distinguishes unknown status output and launch failures from signed-out users", async () => {
+    const provider = createDoubaoProvider();
+    const { launch, directory } = await createFakeLaunch({
+      authStatusOutput: "Unknown command. See --help",
+    });
+    expect(await provider.status!({ launch })).toMatchObject({
+      available: false,
+      diagnostic: expect.stringContaining("Unrecognized"),
+    });
+    expect(
+      await provider.status!({
+        launch: { ...launch, command: path.join(directory, "missing-cli") },
+      }),
+    ).toMatchObject({
+      available: false,
+      diagnostic: expect.stringContaining("Could not run"),
+    });
   });
 });

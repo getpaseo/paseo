@@ -700,12 +700,6 @@ class AcpRuntime {
   private modes: NewSessionResponse["modes"] = null;
   private commandWaiter: (() => void) | null = null;
   private receivedInitialCommands = false;
-  // Agents such as Doubao CLI emit available_commands_update before resolving session/new,
-  // while nativeSessionId is still null; buffer by sessionId and flush after session.opened.
-  private readonly pendingNewSessionCommands = new Map<
-    string,
-    Extract<SessionUpdate, { sessionUpdate: "available_commands_update" }>
-  >();
   private messageSequence = 0;
   /**
    * Fallback ids for streamed chunks that carry no `messageId`, one per
@@ -998,14 +992,6 @@ class AcpRuntime {
     this.startSessionObservers(input, sessionCapabilities, isLoadedReplay);
     this.orderedLoad?.releaseLive(true);
     this.orderedLoad = null;
-    if (!isLoadedReplay) {
-      await this.drainNotifications();
-    }
-    const earlyCommands = this.pendingNewSessionCommands.get(this.nativeSessionId);
-    this.pendingNewSessionCommands.clear();
-    if (earlyCommands) {
-      this.reduceStateUpdate(earlyCommands, 0);
-    }
     await this.finishSessionOpen(isConnectionClosed);
     await this.settleObservers(isConnectionClosed);
     this.canReopen =
@@ -1114,7 +1100,6 @@ class AcpRuntime {
       this.connection.newSession({ cwd: cwd ?? process.cwd(), mcpServers: [] }),
     );
     this.nativeSessionId = response.sessionId;
-    this.pendingNewSessionCommands.clear();
     this.modes = response.modes ?? null;
     this.configOptions = response.configOptions ?? [];
     let catalog = toProviderCatalog(this.modes, this.configOptions);
@@ -2001,12 +1986,6 @@ class AcpRuntime {
   }
 
   private sessionUpdate(notification: SessionNotification, wireSeq: number): void {
-    if (!this.nativeSessionId) {
-      if (notification.update.sessionUpdate === "available_commands_update") {
-        this.pendingNewSessionCommands.set(notification.sessionId, notification.update);
-      }
-      return;
-    }
     if (notification.sessionId !== this.nativeSessionId) return;
     if (this.replayWindow && !this.orderedLoad && isReplayHistoryUpdate(notification.update)) {
       this.lastLoadHistoryAt = performance.now();
