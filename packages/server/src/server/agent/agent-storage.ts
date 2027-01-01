@@ -10,7 +10,7 @@ import {
   AgentOptionControlSchema,
   AgentStatusSchema,
 } from "../messages.js";
-import { toStoredAgentRecord } from "./agent-projections.js";
+import { StoredContextUsageSchema, toStoredAgentRecord } from "./agent-projections.js";
 import { importLegacyAgentRecords } from "./agent-storage-legacy.js";
 import {
   AgentStorageTable,
@@ -138,6 +138,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   persistence: PERSISTENCE_HANDLE_SCHEMA,
   previousSessions: z.array(PERSISTENCE_HANDLE_OBJECT_SCHEMA).optional(),
   sessionMetrics: z.array(AgentMetricSchema).optional(),
+  lastUsage: StoredContextUsageSchema,
   lastError: z.string().nullable().optional(),
   lastSettledTurnId: z.string().nullable().optional(),
   requiresAttention: z.boolean().optional(),

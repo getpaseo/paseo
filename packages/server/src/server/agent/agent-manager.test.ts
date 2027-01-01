@@ -22110,6 +22110,66 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     return { workdir, storage, manager };
   }
 
+  test("restores context usage from SQLite when CodeBuddy resumes without a usage update", async () => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-context-"));
+    const codebuddy = createTruthClient("codebuddy");
+    const clients = { codebuddy: codebuddy.client };
+    const openStorage = () =>
+      new AgentStorage(join(workdir, "agents"), logger, {
+        database: openDaemonDatabase({
+          path: join(workdir, "agents.sqlite"),
+          modules: [agentStorageSchema],
+          logger,
+        }),
+      });
+    let storage = openStorage();
+    onTestFinished(() => {
+      storage.testDatabase.close();
+      rmSync(workdir, { recursive: true, force: true });
+    });
+    const manager = new AgentManager({ clients, registry: storage, logger });
+    const provider = "codebuddy";
+    const { id } = await manager.createAgent({ provider, cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const usage = { contextWindowUsedTokens: 57_794, contextWindowMaxTokens: 300_000 };
+    const session = codebuddy.sessions[0]!;
+    session.emit({ type: "turn_started", provider, turnId: "t1" });
+    session.emit({ type: "usage_updated", provider, usage });
+    session.emit({ type: "turn_completed", provider, turnId: "t1", usage: { inputTokens: 12 } });
+    await manager.flush();
+    await manager.closeAgent(id);
+    await manager.flush();
+    storage.testDatabase.close();
+
+    storage = openStorage();
+    const record = (await storage.get(id))!;
+    expect(projectTestStoredAgent(record).lastUsage).toEqual(usage);
+    const restarted = new AgentManager({ clients, registry: storage, logger });
+    const resumed = await restarted.resumeAgentFromPersistence(
+      record.persistence!,
+      { cwd: workdir },
+      id,
+    );
+    expect(toAgentPayload(resumed).lastUsage).toEqual(usage);
+
+    const updated = { ...usage, contextWindowUsedTokens: 58_100 };
+    codebuddy.sessions[1]!.emit({ type: "usage_updated", provider, usage: updated });
+    await restarted.flush();
+    expect(restarted.getAgent(id)?.lastUsage).toEqual(updated);
+    await restarted.applyAgentConfig(id, { modelId: "new-model" });
+    expect(restarted.getAgent(id)?.lastUsage).toBeUndefined();
+    const reset = { contextWindowUsedTokens: 0, contextWindowMaxTokens: 300_000 };
+    codebuddy.sessions[1]!.emit({ type: "usage_updated", provider, usage: reset });
+    await restarted.flush();
+    expect(toAgentPayload(restarted.getAgent(id)!).lastUsage).toEqual(reset);
+    await restarted.closeAgent(id);
+    await restarted.flush();
+    expect((await storage.get(id))?.lastUsage).toEqual(reset);
+    await restarted.applyAgentConfig(id, { modelId: "another-model" });
+    expect((await storage.get(id))?.lastUsage).toBeUndefined();
+  });
+
   test("persists lastCapabilities, lastAvailableModes, and post-turn lastCommands once per interactive session (and null when unsupported)", async () => {
     const listCommandsCalls = { count: 0 };
     const dynamicModes: AgentMode[] = [{ id: "architect", label: "Architect" }];
@@ -22353,7 +22413,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     }
   });
 
-  test("clears lastCapabilities, lastAvailableModes, and lastCommands on active provider switch and crash recovery", async () => {
+  test("clears session state and context usage on active provider switch and crash recovery", async () => {
     const timeline = new AgentTimeline();
     const claudeCaps = makeCaps({ supportsRewindConversation: true, supportsRewindBoth: true });
     const claudeModes: AgentMode[] = [{ id: "claude-mode", label: "Claude Mode" }];
@@ -22386,9 +22446,15 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     try {
       const claudeSession = claude.sessions[0]!;
       claudeSession.emit({ type: "turn_started", provider: "claude", turnId: "t1" });
+      claudeSession.emit({
+        type: "usage_updated",
+        provider: "claude",
+        usage: { contextWindowUsedTokens: 42, contextWindowMaxTokens: 1000 },
+      });
       claudeSession.emit({ type: "turn_completed", provider: "claude", turnId: "t1" });
       await manager.flush();
       expect((await storage.get(created.id))?.lastCommands).toEqual(claudeCommands);
+      expect((await storage.get(created.id))?.lastUsage?.contextWindowUsedTokens).toBe(42);
 
       // Active provider switch: must clear Claude's lastAvailableModes and lastCommands even when Codex's modes fail.
       await manager.switchAgentProvider(created.id, {
@@ -22399,11 +22465,12 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       expect(afterSwitch?.lastCapabilities?.supportsRewindConversation).toBe(false);
       expect(afterSwitch?.lastAvailableModes).toBeUndefined();
       expect(afterSwitch?.lastCommands).toBeUndefined();
+      expect(afterSwitch?.lastUsage).toBeUndefined();
     } finally {
       await manager.closeAgent(created.id).catch(() => undefined);
     }
 
-    // Crash recovery (reconcilePendingProviderSwitch): must clear all three last* fields.
+    // 中断后继续切换提供商，也要清除原会话的读数和能力信息。
     const crashAgentId = randomUUID();
     await storage.upsert({
       id: crashAgentId,
@@ -22415,6 +22482,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       metadata: {},
       lastStatus: "closed",
       persistence: { provider: "claude", sessionId: "claude-old" },
+      lastUsage: { contextWindowUsedTokens: 42, contextWindowMaxTokens: 1000 },
       lastCapabilities: claudeCaps,
       lastAvailableModes: claudeModes,
       lastCommands: claudeCommands,
@@ -22436,6 +22504,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     expect(repaired?.lastCapabilities).toBeUndefined();
     expect(repaired?.lastAvailableModes).toBeUndefined();
     expect(repaired?.lastCommands).toBeUndefined();
+    expect(repaired?.lastUsage).toBeUndefined();
   });
 
   test("does not auto-populate commands on turn_failed and deduplicates live query results", async () => {

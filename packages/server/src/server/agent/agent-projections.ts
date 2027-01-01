@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { isSameOrDescendantPath } from "../path-utils.js";
 import { compareUtf8Binary } from "../pagination/sortable-pager.js";
 import type {
@@ -135,6 +136,14 @@ function projectPersistedSessionTruth(
   return result;
 }
 
+export const StoredContextUsageSchema = z
+  .object({
+    contextWindowUsedTokens: z.number().nonnegative(),
+    contextWindowMaxTokens: z.number().positive(),
+  })
+  .optional()
+  .catch(undefined);
+
 export function toStoredAgentRecord(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -143,6 +152,7 @@ export function toStoredAgentRecord(
   const config = buildSerializableConfig(agent.config);
   const persistence = sanitizePersistenceHandle(agent.persistence);
   const runtimeInfo = sanitizeRuntimeInfo(agent.runtimeInfo);
+  const lastUsage = agent.lastUsage && StoredContextUsageSchema.parse(agent.lastUsage);
 
   return {
     id: agent.id,
@@ -165,6 +175,7 @@ export function toStoredAgentRecord(
     ...projectPersistedSessionTruth(agent),
     persistence,
     ...projectSessionMetrics(agent.sessionMetrics),
+    ...(lastUsage ? { lastUsage } : {}),
     lastError: agent.lastError ?? undefined,
     ...(agent.lastSettledTurnId ? { lastSettledTurnId: agent.lastSettledTurnId } : {}),
     requiresAttention: agent.attention.requiresAttention,
@@ -496,6 +507,7 @@ function buildStoredAgentPayload(
     metadata: record.metadata,
     ...(typeof record.lastError === "string" ? { lastError: record.lastError } : {}),
     ...projectSessionMetrics(record.sessionMetrics),
+    ...(record.lastUsage ? { lastUsage: { ...record.lastUsage } } : {}),
     ...(resolved.providerAvailable ? {} : { providerUnavailable: true }),
   };
 }

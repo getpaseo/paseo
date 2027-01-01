@@ -477,6 +477,30 @@ function normalizeConfigIdentifier(value: string | null | undefined): string | n
   return value.trim().length > 0 ? value : null;
 }
 
+function restoredUsage(
+  record: StoredAgentRecord,
+  handle: AgentPersistenceHandle,
+  model: string | undefined,
+): AgentUsage | undefined {
+  return record.provider === handle.provider && record.persistence?.sessionId === handle.sessionId
+    ? usageForModel(record.lastUsage, record.config?.model, model)
+    : undefined;
+}
+
+function usageForModel(
+  usage: AgentUsage | undefined,
+  previous: string | null | undefined,
+  next: string | null | undefined,
+): AgentUsage | undefined {
+  return next !== undefined && previous !== next ? withoutContextWindow(usage) : usage;
+}
+
+function withoutContextWindow(usage: AgentUsage | undefined): AgentUsage | undefined {
+  if (!usage) return undefined;
+  const { contextWindowUsedTokens: _used, contextWindowMaxTokens: _max, ...rest } = usage;
+  return Object.keys(rest).length ? rest : undefined;
+}
+
 function setOrDeleteConfigKey<K extends "model" | "modeId" | "thinkingOptionId">(
   config: NonNullable<StoredAgentRecord["config"]>,
   key: K,
@@ -580,6 +604,7 @@ function applyConfigPatchToStoredRecord(input: {
   };
   if (modelChanged) {
     delete nextRecord.controls;
+    delete nextRecord.lastUsage;
   }
   return nextRecord;
 }
@@ -3357,6 +3382,10 @@ export class AgentManager {
       currentResumeOptions,
     );
     if (purpose === "history") this.historySessions.add(session);
+    const persistence =
+      purpose === "interactive" && session.persistenceUpdatedOnResume
+        ? (session.describePersistence() ?? resumeHandle)
+        : resumeHandle;
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     const registered = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
@@ -3369,15 +3398,13 @@ export class AgentManager {
             attention: extractAttention(record),
             // Shown until the reopened session reports its own.
             sessionMetrics: record.sessionMetrics,
+            lastUsage: restoredUsage(record, persistence, storedConfig.model),
             storedRuntimeInfo: record.runtimeInfo,
           }
         : {}),
       workspaceId,
       launchEnv,
-      persistence:
-        purpose === "interactive" && session.persistenceUpdatedOnResume
-          ? (session.describePersistence() ?? resumeHandle)
-          : resumeHandle,
+      persistence,
       restoring: true,
       importMissingHistory: true,
       // A history read can need an interactive runtime when the working directory still exists.
@@ -3561,6 +3588,7 @@ export class AgentManager {
           controls: undefined,
           runtimeInfo: undefined,
           sessionMetrics: undefined,
+          lastUsage: undefined,
           lastStatus: "closed",
           updatedAt: new Date().toISOString(),
         };
@@ -4060,7 +4088,11 @@ export class AgentManager {
     }
     // An open rewind is judged from the resumed session's history.
     const settleRewind = ((await this.timeline.describe({ agentId }))?.rewind ?? null) !== null;
-    const preservedLastUsage = existing.lastUsage;
+    const preservedLastUsage = usageForModel(
+      existing.lastUsage,
+      existing.config.model,
+      overrides?.model,
+    );
     const preservedSessionMetrics = existing.sessionMetrics;
     const preservedLastError = existing.lastError;
     const preservedAttention = existing.attention;
@@ -4139,7 +4171,7 @@ export class AgentManager {
         createdAt: existing.createdAt,
         updatedAt: existing.updatedAt,
         lastUserMessageAt: existing.lastUserMessageAt,
-        lastUsage: preservedLastUsage,
+        lastUsage: handle ? preservedLastUsage : withoutContextWindow(preservedLastUsage),
         sessionMetrics: preservedSessionMetrics,
         lastError: preservedLastError,
         lastSettledTurnId: existing.lastSettledTurnId ?? null,
@@ -5081,6 +5113,7 @@ export class AgentManager {
     modelId: string | null,
   ): Promise<void> {
     const normalizedModelId = normalizeConfigIdentifier(modelId);
+    const usageBefore = agent.lastUsage;
     const selection = await agent.session.setModel?.(normalizedModelId);
     await this.drainSessionEvents(agent.id);
 
@@ -5088,6 +5121,13 @@ export class AgentManager {
     let effectiveModelId = normalizedModelId;
     if (normalizedModelId !== null && selection) effectiveModelId = selection.model;
 
+    if (usageBefore === agent.lastUsage) {
+      agent.lastUsage = usageForModel(
+        usageBefore,
+        agent.runtimeInfo?.model ?? agent.config.model ?? null,
+        effectiveModelId,
+      );
+    }
     agent.config.model = effectiveModelId ?? undefined;
     if (agent.runtimeInfo) {
       agent.runtimeInfo = { ...agent.runtimeInfo, model: effectiveModelId };
@@ -7527,6 +7567,7 @@ export class AgentManager {
 
   /** Persists the session the provider now continues, then commits the retirement. */
   private async completeRewind(agent: ActiveManagedAgent, intentId: string): Promise<void> {
+    agent.lastUsage = withoutContextWindow(agent.lastUsage);
     await this.persistRewoundSession(agent);
     const completion = await this.timeline.completeRewind({ agentId: agent.id }, intentId, {
       publish: (commit) => this.publishRetirement(agent.id, commit),
@@ -8002,7 +8043,10 @@ export class AgentManager {
       // Initialize previousStatus to track transitions
       this.previousStatuses.set(resolvedAgentId, managed.lifecycle);
       await this.applyInitialRegisterTimeline(managed, session, timelineInit);
-      await this.refreshRuntimeInfo(managed, { emit: false });
+      await this.refreshRuntimeInfo(managed, {
+        emit: false,
+        previousRuntime: options.storedRuntimeInfo,
+      });
       this.assertAgentRegistrationActive(managed);
       await this.persistSnapshot(
         managed,
@@ -8758,14 +8802,26 @@ export class AgentManager {
     await this.refreshRuntimeInfo(agent, options);
   }
 
+  private updateUsageForReportedModel(
+    agent: ManagedAgent,
+    reported: AgentRuntimeInfo,
+    previousRuntime?: AgentRuntimeInfo,
+  ): void {
+    const previousModel = agent.runtimeInfo?.model ?? previousRuntime?.model ?? agent.config.model;
+    if (previousModel && reported.model) {
+      agent.lastUsage = usageForModel(agent.lastUsage, previousModel, reported.model);
+    }
+  }
+
   private async refreshRuntimeInfo(
     agent: ActiveManagedAgent,
-    options?: { emit?: boolean },
+    options?: { emit?: boolean; previousRuntime?: AgentRuntimeInfo },
   ): Promise<void> {
     // A history reader has no new runtime settings to replace the saved snapshot.
     if (this.historySessions.has(agent.session) && agent.runtimeInfo) return;
     try {
       const newInfo = await agent.session.getRuntimeInfo();
+      this.updateUsageForReportedModel(agent, newInfo, options?.previousRuntime);
       const changed =
         newInfo.model !== agent.runtimeInfo?.model ||
         newInfo.thinkingOptionId !== agent.runtimeInfo?.thinkingOptionId ||
@@ -9132,6 +9188,7 @@ export class AgentManager {
         this.onStreamModeChanged(agent, event, flags);
         return undefined;
       case "model_changed":
+        this.updateUsageForReportedModel(agent, event.runtimeInfo);
         agent.runtimeInfo = event.runtimeInfo;
         agent.config.model = event.runtimeInfo.model ?? agent.config.model;
         if (!agent.persistence && event.runtimeInfo.sessionId) {
