@@ -3964,7 +3964,7 @@ export const CreateTerminalRequestSchema = z.object({
   command: z.string().optional(),
   args: z.array(z.string()).optional(),
   // Initial active palette sent by the client when this terminal is created so
-  // OSC 10/11/12 queries, DSR 996/997, and COLORFGBG match the active theme from
+  // OSC 10/11/12 queries and DSR 996/997 match the active theme from
   // the first byte. Omitted by CLI/MCP/older clients, which retain dark defaults.
   defaultColors: TerminalDefaultColorsSchema.optional(),
   // Initial PTY size. Added in v0.1.107; the app no longer sends it (the estimate cache that fed

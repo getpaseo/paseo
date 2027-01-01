@@ -987,38 +987,31 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     },
   );
 
-  it("derives COLORFGBG from defaultColors unless already set in env", () => {
+  it("strips inherited COLORFGBG, omits default COLORFGBG, honors explicit env, and sets TERM_PROGRAM=paseo", () => {
+    const baseEnv = { PATH: "/usr/bin:/bin", COLORFGBG: "9;9" };
     const defaultEnv = buildTerminalEnvironment({
       shell: "/bin/sh",
       env: {},
-      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "9;9" },
+      baseEnv,
       paseoCliBinDir: null,
     });
-    expect(defaultEnv.COLORFGBG).toBe("15;0");
+    expect("COLORFGBG" in defaultEnv).toBe(false);
+    expect(baseEnv.COLORFGBG).toBe("9;9");
+    expect(defaultEnv.TERM_PROGRAM).toBe("paseo");
 
-    const lightEnv = buildTerminalEnvironment({
+    const caseInsensitiveEnv = buildTerminalEnvironment({
       shell: "/bin/sh",
       env: {},
-      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "15;0" },
-      defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
+      baseEnv: { PATH: "/usr/bin:/bin", colorfgbg: "15;0" },
       paseoCliBinDir: null,
     });
-    expect(lightEnv.COLORFGBG).toBe("0;15");
-
-    const darkEnv = buildTerminalEnvironment({
-      shell: "/bin/sh",
-      env: {},
-      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "0;15" },
-      defaultColors: { foreground: "#fafafa", background: "#181b1a" },
-      paseoCliBinDir: null,
-    });
-    expect(darkEnv.COLORFGBG).toBe("15;0");
+    expect("colorfgbg" in caseInsensitiveEnv).toBe(false);
+    expect("COLORFGBG" in caseInsensitiveEnv).toBe(false);
 
     const explicitEnv = buildTerminalEnvironment({
       shell: "/bin/sh",
       env: { COLORFGBG: "7;0" },
-      baseEnv: { PATH: "/usr/bin:/bin" },
-      defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
+      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "15;0" },
       paseoCliBinDir: null,
     });
     expect(explicitEnv.COLORFGBG).toBe("7;0");
