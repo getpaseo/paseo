@@ -158,6 +158,12 @@ const DEFAULT_PI_THINKING_LEVEL: PiThinkingLevel = "medium";
 const PI_BINARY_COMMAND = process.env.PI_COMMAND ?? process.env.PI_ACP_PI_COMMAND ?? "pi";
 const PASEO_PI_TREE_EXTENSION_COMMAND = "paseo_tree";
 const PASEO_PI_CAPTURE_EXTENSION_COMMAND = "paseo_capture_entries";
+// Extension commands Paseo registers for its own bridges. They stay callable through
+// runtimeSession.prompt(), but are not user-facing slash commands and must not appear in autocomplete.
+const PASEO_PI_INTERNAL_EXTENSION_COMMANDS: ReadonlySet<string> = new Set([
+  PASEO_PI_TREE_EXTENSION_COMMAND,
+  PASEO_PI_CAPTURE_EXTENSION_COMMAND,
+]);
 const PASEO_PI_REWIND_ENTRY_TYPE = "paseo_rewind";
 const PASEO_PI_ENTRY_CAPTURE_MARKER = "PASEO_ENTRY_CAPTURE";
 const PASEO_PI_SUBMITTED_USER_ENTRY_MARKER = "PASEO_SUBMITTED_USER_ENTRY";
@@ -209,6 +215,9 @@ function mapPiSlashCommands(
     handledCommands.map((command) => [command.name, { ...command }]),
   );
   for (const command of commands) {
+    if (PASEO_PI_INTERNAL_EXTENSION_COMMANDS.has(command.name)) {
+      continue;
+    }
     const knownCommand = mappedCommands.get(command.name);
     mappedCommands.set(command.name, {
       name: command.name,

@@ -4170,6 +4170,28 @@ describe("PiRpcAgentClient", () => {
     ]);
   });
 
+  test("hides internal Paseo extension commands from Paseo slash commands", async () => {
+    const { pi, session } = await createSession();
+    pi.latestSession().commands = [
+      {
+        name: "paseo_tree",
+        description: "Internal Paseo tree navigation bridge",
+        source: "extension",
+      },
+      {
+        name: "paseo_capture_entries",
+        description: "Internal Paseo entry capture bridge",
+        source: "extension",
+      },
+      { name: "review", description: "Review changes", source: "extension" },
+    ];
+
+    const names = (await session.listCommands()).map((command) => command.name);
+    expect(names).toContain("review");
+    expect(names).not.toContain("paseo_tree");
+    expect(names).not.toContain("paseo_capture_entries");
+  });
+
   test("lists Pi compact even when RPC get_commands omits built-in slash commands", async () => {
     const { pi, session } = await createSession();
     pi.latestSession().commands = [
