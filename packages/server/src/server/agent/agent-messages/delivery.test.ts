@@ -657,11 +657,19 @@ test("a queued message whose session mode the agent rejects is dropped alone and
     sessionMode: "code",
   });
   const rejection = expect(bad.dispatched).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  const rejectedWait = expect(
+    delivery.waitForDispatch("agent", new AbortController().signal),
+  ).rejects.toBeInstanceOf(AgentModeUnavailableError);
   const good = await delivery.enqueue({ ...message, messageId: "good", text: "good" });
+  const drained = expect(
+    delivery.waitForDispatch("agent", new AbortController().signal),
+  ).resolves.toBeUndefined();
   clock.advance(2000);
   await rejection;
   clock.advance(2000);
   await good.dispatched;
+  await rejectedWait;
+  await drained;
 
   await delivery.close();
   expect(sent).toEqual([{ ids: ["good"], mode: undefined }]);

@@ -2263,10 +2263,21 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       signal.throwIfAborted();
       const waiting = Array.from(inboxes.get(recipientId)?.messages ?? [], (message) =>
         message.receipt.dispatched.catch((error) => {
-          if (message.state !== "withdrawn") throw error;
-          return undefined;
+          if (message.state === "withdrawn") return undefined;
+          if (error instanceof AgentModeUnavailableError) return error;
+          throw error;
         }),
       );
+      // A rejected mode belongs to its sender. Only fail the agent-wide wait if
+      // no other message dispatched successfully.
+      const dispatched = Promise.all(waiting).then((results) => {
+        const rejected = results.find((result) => result instanceof AgentModeUnavailableError);
+        const delivered = results.some((result) => typeof result === "string");
+        if (rejected && !delivered) {
+          throw rejected;
+        }
+        return undefined;
+      });
       let unsubscribeCheckpoint: (() => void) | undefined;
       let onChange: ((agentId: string) => void) | undefined;
       const checkpoint = new Promise<void>((resolve) => {
@@ -2287,7 +2298,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       });
       try {
         await Promise.race([
-          Promise.all([releasing.get(recipientId), ...waiting]),
+          Promise.all([releasing.get(recipientId), dispatched]),
           cancellation,
           checkpoint,
         ]);

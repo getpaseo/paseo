@@ -940,20 +940,26 @@ test(
     try {
       await withConnectedPiDaemon(async ({ client }) => {
         const agent = await client.createAgent({ cwd, provider: "pi", model: PI_REAL_TEST_MODEL });
-        for (const word of ["ZERO", "ONE", "TWO", "THREE"]) {
+        async function sendAndWait(word: string) {
           await client.sendAgentMessage(agent.id, `Reply with only: ${word}`, {
             activeTurnBehavior: "queue",
-            ...(word === "TWO" ? { sessionMode: "default" } : {}),
           });
-          if (word === "TWO") continue;
           await waitForTimelineItem(
             client,
             agent.id,
             (item) => item.type === "assistant_message" && item.text.includes(word),
-            30000,
           );
-          await client.waitForFinish(agent.id, 30000);
+          const finish = await client.waitForFinish(agent.id, PI_TEST_TIMEOUT_MS);
+          expect(finish.status).toBe("idle");
         }
+
+        await sendAndWait("ZERO");
+        await sendAndWait("ONE");
+        await client.sendAgentMessage(agent.id, "Reply with only: TWO", {
+          activeTurnBehavior: "queue",
+          sessionMode: "default",
+        });
+        await sendAndWait("THREE");
         const timeline = await fetchCanonicalTimeline(client, agent.id);
         expect(
           timeline.filter((item) => item.type === "user_message").map((item) => item.text),
