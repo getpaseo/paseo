@@ -2216,7 +2216,7 @@ lines.on("line", (line) => {
     expect(harness.instances).toHaveLength(1);
   });
 
-  it("waits for delayed session creation and closes its connector after connection close", async () => {
+  it("cancels delayed session creation and closes its connector on connection close", async () => {
     let delayedNew: AcpRequestMessage | null = null;
     const harness = connectorHarness({
       handleRequest(_instance, request) {
@@ -2239,19 +2239,7 @@ lines.on("line", (line) => {
     await connection.send(openInput());
     await expect.poll(() => delayedNew).not.toBeNull();
 
-    let closeSettled = false;
-    const closing = connection.close().then(() => {
-      closeSettled = true;
-      return undefined;
-    });
-    await Promise.resolve();
-    expect(closeSettled).toBe(false);
-    harness.instances[1]!.respond(delayedNew!, {
-      sessionId: "late-session",
-      modes: null,
-      configOptions: [],
-    });
-    await closing;
+    await connection.close();
 
     expect(harness.instances[1]).toMatchObject({ readsCanceled: true, writesClosed: true });
     expect(events).toEqual([]);
@@ -13265,6 +13253,44 @@ describe("ACP initialize and authentication options", () => {
     });
     expect(methods(agent())).toEqual(["initialize", "session/new", "authenticate", "session/new"]);
   });
+
+  it("completes connection close while authenticate reply is held", async () => {
+    let authRequest: AcpRequestMessage | null = null;
+    const { connection, events, agent } = await connectExtensionProvider({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method === "initialize") {
+            instance.respond(request, {
+              protocolVersion: PROTOCOL_VERSION,
+              agentCapabilities: {},
+              authMethods: [{ id: "cached", name: "Cached token" }],
+            });
+            return true;
+          }
+          if (request.method === "session/new") {
+            instance.reject(request, "Authentication required", authRequired);
+            return true;
+          }
+          if (request.method === "authenticate") {
+            authRequest = request;
+            return true;
+          }
+          return false;
+        },
+      },
+      acpOptions: {
+        selectAuthMethod: ({ trigger }) => (trigger === "auth_required" ? "cached" : null),
+      },
+    });
+
+    await connection.send(openInput());
+    await expect.poll(() => authRequest).not.toBeNull();
+
+    await connection.close();
+
+    expect(agent()).toMatchObject({ readsCanceled: true, writesClosed: true });
+    expect(events).toEqual([]);
+  });
 });
 
 describe("ACP provider options, session models and resume", () => {
@@ -13590,6 +13616,41 @@ describe("ACP transformer agent info, errors and turn results", () => {
     expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "completed" });
     expect(stopReasons).toEqual([]);
   });
+
+  it("invokes turnEnd when a replaced turn returns end_turn", async () => {
+    const stopReasons: string[] = [];
+    const failing: AcpTransformer = {
+      turnEnd(context) {
+        stopReasons.push(context.stopReason);
+        return context.lastAssistantMessage === "Out of credits"
+          ? { state: "failed", error: { message: "Out of credits" } }
+          : null;
+      },
+    };
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          notifySession(instance, textUpdate("Out of credits"));
+          instance.respond(heldPrompt(instance), { stopReason: "end_turn" });
+          return true;
+        },
+      },
+      transformers: [failing],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2");
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({
+      state: "failed",
+      error: { message: "Out of credits" },
+    });
+    expect(stopReasons).toEqual(["end_turn"]);
+    await expect.poll(() => countRequests(agent(), "session/prompt")).toBe(2);
+  });
 });
 
 describe("AcpTransformer.steer", () => {
@@ -13674,5 +13735,150 @@ describe("AcpTransformer.steer", () => {
     expect(await promptResult(events, "m-2")).toMatchObject({ result: { type: "steer" } });
     await expect.poll(() => promptCount(agent())).toBe(2);
     expect(hook.received).toHaveLength(1);
+  });
+
+  function deferredSteerTransformer() {
+    let resolveSteer!: (outcome: "steered" | "pass") => void;
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enteredResolve = resolve;
+    });
+    const transformer: AcpTransformer = {
+      steer() {
+        enteredResolve();
+        return new Promise<"steered" | "pass">((resolve) => {
+          resolveSteer = resolve;
+        });
+      },
+    };
+    return {
+      transformer,
+      entered,
+      resolve: (outcome: "steered" | "pass") => resolveSteer(outcome),
+    };
+  }
+
+  it("ignores a late steered reply when the turn ends while steer is pending", async () => {
+    const deferred = deferredSteerTransformer();
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [deferred.transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2", "steer");
+    await deferred.entered;
+
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "completed" });
+    expect(await promptResult(events, "m-2")).toMatchObject({ result: { type: "failed" } });
+
+    deferred.resolve("steered");
+    await Promise.resolve();
+    expect(
+      events.some(
+        (event) =>
+          event.type === "session.prompt_result" &&
+          event.clientMessageId === "m-2" &&
+          event.result.type === "steer",
+      ),
+    ).toBe(false);
+    expect(events.some((event) => event.type === "timeline.item" && event.item.id === "m-2")).toBe(
+      false,
+    );
+  });
+
+  it("ignores a late steered reply when Stop fires while steer is pending", async () => {
+    const deferred = deferredSteerTransformer();
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
+          return true;
+        },
+      },
+      transformers: [deferred.transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2", "steer");
+    await deferred.entered;
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "canceled" });
+    expect(await promptResult(events, "m-2")).toMatchObject({ result: { type: "failed" } });
+
+    deferred.resolve("steered");
+    await Promise.resolve();
+    expect(
+      events.some(
+        (event) =>
+          event.type === "session.prompt_result" &&
+          event.clientMessageId === "m-2" &&
+          event.result.type === "steer",
+      ),
+    ).toBe(false);
+    expect(events.some((event) => event.type === "timeline.item" && event.item.id === "m-2")).toBe(
+      false,
+    );
+  });
+
+  it("completes connection close while steer awaits a held native request", async () => {
+    let heldSteerRequest: AcpRequestMessage | null = null;
+    let steerRejected = false;
+    const transformer: AcpTransformer = {
+      async steer(_prompt, context) {
+        try {
+          await context.request("_vendor/steer", {});
+          return "steered";
+        } catch {
+          steerRejected = true;
+          return "steered";
+        }
+      },
+    };
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method === "_vendor/steer") {
+            heldSteerRequest = request;
+            return true;
+          }
+          return holdPrompts.handleRequest?.(instance, request) ?? false;
+        },
+      },
+      transformers: [transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2", "steer");
+    await expect.poll(() => heldSteerRequest).not.toBeNull();
+
+    await connection.close();
+
+    expect(agent()).toMatchObject({ readsCanceled: true, writesClosed: true });
+    expect(steerRejected).toBe(true);
+    expect(
+      events.some(
+        (event) =>
+          event.type === "session.prompt_result" &&
+          event.clientMessageId === "m-2" &&
+          event.result.type === "steer",
+      ),
+    ).toBe(false);
+    expect(events.some((event) => event.type === "timeline.item" && event.item.id === "m-2")).toBe(
+      false,
+    );
   });
 });
