@@ -1,9 +1,9 @@
-import React, { act, createRef, useCallback, useRef } from "react";
+import React, { act, createRef, useCallback, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { type LayoutChangeEvent, Pressable, ScrollView, Text, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
-import { nextFrames, resizeTo } from "@/test/resize";
+import { layoutDelivery, nextFrames } from "@/test/resize";
 import * as gpuiHost from "./index.gpui";
 import * as webHost from "./index.web";
 
@@ -359,17 +359,23 @@ describe("ViewportWindow (gpui retained panel activity)", () => {
   it("skips measurement passes on width-only content region layouts through onContentLayout", async () => {
     let leadingLayoutEvents = 0;
     let rowsLayoutEvents = 0;
+    let updateLeadingHeight: ((next: number) => void) | null = null;
     const scrollRef = createRef<ScrollView>();
 
     function ResizableContent({
       scrollProps,
       onContentLayout,
-      leadingHeight,
     }: {
       scrollProps: React.ComponentProps<typeof ScrollView>;
       onContentLayout: (event?: LayoutChangeEvent) => void;
-      leadingHeight: number;
     }) {
+      // Keep leadingHeight inside the child and balance it with a trailing spacer so changing it
+      // keeps ViewportWindow un-rerendered and total content height unchanged; only onContentLayout
+      // can move item-0 out of reach.
+      const [leadingHeight, setLeadingHeight] = useState(0);
+      updateLeadingHeight = setLeadingHeight;
+      const trailingHeight = 700 - leadingHeight;
+
       const handleLeadingLayout = useCallback(
         (event: LayoutChangeEvent) => {
           leadingLayoutEvents += 1;
@@ -398,23 +404,20 @@ describe("ViewportWindow (gpui retained panel activity)", () => {
               </gpuiHost.ViewportWindowCell>
             ))}
           </View>
+          <View style={LEADING_STYLES[trailingHeight]} testID="trailing" />
         </ScrollView>
       );
     }
 
-    function ResizableList({ leadingHeight = 0 }: { leadingHeight?: number }) {
+    function ResizableList() {
       const renderContent = useCallback(
         ({
           scrollProps,
           onContentLayout,
         }: Parameters<React.ComponentProps<typeof gpuiHost.ViewportWindow>["children"]>[0]) => (
-          <ResizableContent
-            scrollProps={scrollProps}
-            onContentLayout={onContentLayout}
-            leadingHeight={leadingHeight}
-          />
+          <ResizableContent scrollProps={scrollProps} onContentLayout={onContentLayout} />
         ),
-        [leadingHeight],
+        [],
       );
       return (
         <gpuiHost.ViewportWindow scrollRef={scrollRef}>{renderContent}</gpuiHost.ViewportWindow>
@@ -422,31 +425,36 @@ describe("ViewportWindow (gpui retained panel activity)", () => {
     }
 
     container.style.width = "200px";
-    render(<ResizableList leadingHeight={0} />);
+    render(<ResizableList />);
     await nextFrames(3);
     expect(byId("item-0")).not.toBeNull();
 
-    const scrollContainer = scrollRef.current as unknown as {
-      getInnerViewRef: () => HTMLElement | null;
-    } | null;
-    expect(scrollContainer?.getInnerViewRef).toBeTypeOf("function");
-    const measurePassSpy = vi.spyOn(scrollContainer!, "getInnerViewRef");
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame");
+    try {
+      leadingLayoutEvents = 0;
+      rowsLayoutEvents = 0;
+      rafSpy.mockClear();
 
-    leadingLayoutEvents = 0;
-    rowsLayoutEvents = 0;
-    measurePassSpy.mockClear();
+      for (const width of [240, 280, 320]) {
+        const delivered = layoutDelivery(
+          container,
+          (entry) => Math.round(entry.borderBoxSize[0].inlineSize) === width,
+        );
+        container.style.width = `${width}px`;
+        await delivered;
+      }
 
-    for (const width of [240, 280, 320]) {
-      await resizeTo(container, width);
+      expect(leadingLayoutEvents).toBeGreaterThan(0);
+      expect(rowsLayoutEvents).toBeGreaterThan(0);
+      expect(rafSpy).not.toHaveBeenCalled();
+
+      // Growing leading while shrinking the trailing spacer keeps parent commits and total content
+      // height unchanged, so item-0 unmounts only when onContentLayout schedules a measurement pass.
+      act(() => updateLeadingHeight?.(700));
+      await expect.poll(() => byId("item-0")).toBeNull();
+      expect(rafSpy).toHaveBeenCalled();
+    } finally {
+      rafSpy.mockRestore();
     }
-
-    expect(leadingLayoutEvents).toBeGreaterThan(0);
-    expect(rowsLayoutEvents).toBeGreaterThan(0);
-    expect(measurePassSpy).not.toHaveBeenCalled();
-
-    // Changing leading height genuinely shifts rows and triggers re-measurement via onContentLayout.
-    render(<ResizableList leadingHeight={700} />);
-    await expect.poll(() => byId("item-0")).toBeNull();
-    expect(measurePassSpy).toHaveBeenCalled();
   });
 });

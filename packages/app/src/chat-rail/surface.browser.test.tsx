@@ -226,6 +226,14 @@ describe("measured chat column rail", () => {
       padding: { paddingLeft: 60, paddingRight: 16 },
     });
 
+    // Return to Default (60px right) before selecting Full so the 60 -> 16 transition proves Full took effect.
+    setAppSettings({ contentWidth: "default", chatOutlineEnabled: true });
+    await expect.poll(lane).toEqual({
+      enabled: true,
+      inset: 44,
+      padding: { paddingLeft: 60, paddingRight: 60 },
+    });
+
     setAppSettings({ contentWidth: "full", chatOutlineEnabled: true });
     await expect.poll(lane).toEqual({
       enabled: true,

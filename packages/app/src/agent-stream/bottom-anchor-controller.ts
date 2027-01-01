@@ -559,9 +559,8 @@ function createBottomAnchorControllerDriver(
       evaluate(false, "disclosure_released");
     },
     handleViewportMetricsChange(params) {
-      const nativeEndPinHandlesResize =
-        endPinFollowsViewportResize && !pendingRequest && input.isNearBottom();
-      if (nativeEndPinHandlesResize) {
+      const canSkipForNativeEndPin = endPinFollowsViewportResize && !pendingRequest;
+      if (canSkipForNativeEndPin && input.isNearBottom()) {
         return;
       }
       if (
