@@ -114,11 +114,173 @@ export function serializeReviewDraftState(
   };
 }
 
+function isAllowedReviewCommentKey(key: string): boolean {
+  return (
+    key === "id" ||
+    key === "filePath" ||
+    key === "side" ||
+    key === "lineNumber" ||
+    key === "body" ||
+    key === "createdAt" ||
+    key === "updatedAt" ||
+    key === "__proto__"
+  );
+}
+
+function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseTwoDigits(value: string, offset: number): number {
+  const hi = value.charCodeAt(offset) - 48;
+  const lo = value.charCodeAt(offset + 1) - 48;
+  if (hi < 0 || hi > 9 || lo < 0 || lo > 9) return -1;
+  return hi * 10 + lo;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  }
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
+function isValidIsoDatePrefix(value: string): boolean {
+  if (value.charCodeAt(4) !== 45 || value.charCodeAt(7) !== 45) return false;
+  const yearHi = parseTwoDigits(value, 0);
+  const yearLo = parseTwoDigits(value, 2);
+  if (yearHi < 0 || yearLo < 0) return false;
+  const month = parseTwoDigits(value, 5);
+  if (month < 1 || month > 12) return false;
+  const day = parseTwoDigits(value, 8);
+  return day >= 1 && day <= daysInMonth(yearHi * 100 + yearLo, month);
+}
+
+function readSecondsEnd(value: string, startIndex: number): number {
+  const len = value.length;
+  if (value.charCodeAt(startIndex) !== 58) return -1;
+  if (startIndex + 3 >= len) return -1;
+  const second = parseTwoDigits(value, startIndex + 1);
+  if (second < 0 || second > 59) return -1;
+  let index = startIndex + 3;
+  if (value.charCodeAt(index) !== 46) return index;
+  index += 1;
+  const fracStart = index;
+  while (index < len) {
+    const digit = value.charCodeAt(index) - 48;
+    if (digit < 0 || digit > 9) break;
+    index += 1;
+  }
+  return index > fracStart && index < len ? index : -1;
+}
+
+function isValidTimezoneOffset(value: string, index: number): boolean {
+  const len = value.length;
+  const tzCode = value.charCodeAt(index);
+  if (tzCode === 90) return index + 1 === len;
+  if (tzCode !== 43 && tzCode !== 45) return false;
+  if (index + 6 !== len || value.charCodeAt(index + 3) !== 58) return false;
+  const tzHour = parseTwoDigits(value, index + 1);
+  const tzMinute = parseTwoDigits(value, index + 4);
+  return tzHour >= 0 && tzHour <= 23 && tzMinute >= 0 && tzMinute <= 59;
+}
+
+/**
+ * Exact zero-regex validator matching Zod v4 `z.string().datetime({ offset: true })`:
+ * `YYYY-MM-DDTHH:MM:SS(.digits)?(Z|[+-]HH:MM)` with Gregorian leap-year validation.
+ */
+function isIsoDateTimeWithOffset(value: string): boolean {
+  if (value.length < 17 || value.charCodeAt(10) !== 84 || value.charCodeAt(13) !== 58) {
+    return false;
+  }
+  if (!isValidIsoDatePrefix(value)) return false;
+  const hour = parseTwoDigits(value, 11);
+  const minute = parseTwoDigits(value, 14);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return false;
+  const tzIndex = readSecondsEnd(value, 16);
+  return tzIndex >= 0 && isValidTimezoneOffset(value, tzIndex);
+}
+
+function parseReviewDraftComment(value: unknown): ReviewDraftComment | null {
+  if (!isPlainObjectRecord(value)) return null;
+  for (const key in value) {
+    if (!isAllowedReviewCommentKey(key)) return null;
+  }
+
+  const id = value.id;
+  const filePath = value.filePath;
+  const side = value.side;
+  const lineNumber = value.lineNumber;
+  const body = value.body;
+  const createdAt = value.createdAt;
+  const updatedAt = value.updatedAt;
+  if (
+    typeof id !== "string" ||
+    typeof filePath !== "string" ||
+    (side !== "old" && side !== "new") ||
+    typeof lineNumber !== "number" ||
+    !Number.isSafeInteger(lineNumber) ||
+    lineNumber <= 0 ||
+    typeof body !== "string" ||
+    typeof createdAt !== "string" ||
+    typeof updatedAt !== "string" ||
+    !isIsoDateTimeWithOffset(createdAt) ||
+    !isIsoDateTimeWithOffset(updatedAt)
+  ) {
+    return null;
+  }
+
+  return { id, filePath, side, lineNumber, body, createdAt, updatedAt };
+}
+
 export function normalizePersistedState(state: unknown): ReviewDraftStoreState {
-  const result = SerializedReviewDraftStateSchema.safeParse(state);
-  return {
-    drafts: result.success ? result.data.drafts : {},
-  };
+  if (!isPlainObjectRecord(state)) {
+    return { drafts: {} };
+  }
+  for (const key in state) {
+    if (key !== "drafts" && key !== "activeModesByScope" && key !== "__proto__") {
+      return { drafts: {} };
+    }
+  }
+
+  const rawActiveModes = state.activeModesByScope;
+  if (rawActiveModes !== undefined) {
+    if (!isPlainObjectRecord(rawActiveModes)) {
+      return { drafts: {} };
+    }
+    for (const scope in rawActiveModes) {
+      if (!Object.hasOwn(rawActiveModes, scope) || scope === "__proto__") continue;
+      const mode = rawActiveModes[scope];
+      if (mode !== "uncommitted" && mode !== "base") {
+        return { drafts: {} };
+      }
+    }
+  }
+
+  const rawDrafts = state.drafts;
+  if (!isPlainObjectRecord(rawDrafts)) {
+    return { drafts: {} };
+  }
+
+  const drafts: Record<string, ReviewDraftComment[]> = {};
+  for (const key in rawDrafts) {
+    if (!Object.hasOwn(rawDrafts, key) || key === "__proto__") continue;
+    const rawComments = rawDrafts[key];
+    if (!Array.isArray(rawComments)) {
+      return { drafts: {} };
+    }
+    const comments: ReviewDraftComment[] = [];
+    for (let index = 0; index < rawComments.length; index++) {
+      const parsed = parseReviewDraftComment(rawComments[index]);
+      if (parsed === null) {
+        return { drafts: {} };
+      }
+      comments.push(parsed);
+    }
+    drafts[key] = comments;
+  }
+
+  return { drafts };
 }
 
 function applyCommentUpdates(
