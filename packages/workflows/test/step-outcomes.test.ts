@@ -404,6 +404,13 @@ describe("engine results", () => {
     },
   });
 
+  /** Never finishes, so its caller times out. */
+  const slow = defineWorkflow({
+    id: "slow",
+    on: [{ event: "workflow.call", next: "work" }],
+    steps: { work: step.agent({ prompt: "work", on: { ok: finish.success() } }) },
+  });
+
   const waits = defineWorkflow({
     id: "waits",
     on: [{ event: "manual.run", next: "ci" }],
@@ -414,9 +421,8 @@ describe("engine results", () => {
         onTimeout: "review",
         on: { green: finish.success() },
       }),
-      review: step.waitWorkflow({
-        workflow: "missing",
-        outputKey: "key",
+      review: step.workflow({
+        workflow: "slow",
         timeout: "1m",
         onTimeout: finish.success("both timed out"),
       }),
@@ -437,7 +443,7 @@ describe("engine results", () => {
   });
 
   it("does the same for integration and workflow waits", async () => {
-    const { engine, clock } = createHost([waits]);
+    const { engine, clock } = createHost([waits, slow]);
     const run = await engine.start({ workflowId: "waits" });
 
     clock.advance(60_000);
@@ -589,15 +595,6 @@ choices: [{ id: go, label: Go }]
 timeout: 1m
 on: { go: success, timeout: failed }`,
       'states.work.on.timeout: step "work": "timeout" is not a declared outcome; route a timeout with on_timeout',
-    ],
-    [
-      "timeout in a workflow wait's on:",
-      `kind: wait.workflow
-workflow: child
-output_key: key
-timeout: 1m
-on: { approved: success, timeout: failed }`,
-      'states.work.on.timeout: step "work": "on" routes outcomes; route a timeout with on_timeout',
     ],
     [
       "timeout in an integration wait's on:",
@@ -756,7 +753,7 @@ ${body.replace(/^/gm, "    ")}
     ["sleep", "on_timeout", "kind: sleep\nduration: 1m\non: { done: success }\nonTimeout: failed"],
   ])("refuses a workflow file that sets %s %s", (kind, _field, body) => {
     expect(file(body)).toThrow(
-      `cannot time out; on_timeout is for gate, integration and wait_workflow steps`,
+      `cannot time out; on_timeout is for gate, integration and workflow steps`,
     );
     expect(file(body)).toThrow(kind);
   });

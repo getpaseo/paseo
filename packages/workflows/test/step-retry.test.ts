@@ -219,7 +219,7 @@ states:
     }
   });
 
-  it("refuses retry and on_error on sleep, gate, and wait_workflow steps", () => {
+  it("refuses retry and on_error on sleep and gate steps, and retry on workflow steps", () => {
     const unsupportedKinds = [
       `
   s:
@@ -249,17 +249,9 @@ states:
     on: { yes: success }`,
       `
   s:
-    kind: wait_workflow
+    kind: workflow
     workflow: other
-    output_key: k
     retry: { max: 1 }
-    on: { done: success }`,
-      `
-  s:
-    kind: wait_workflow
-    workflow: other
-    output_key: k
-    on_error: success
     on: { done: success }`,
     ];
 
@@ -281,7 +273,7 @@ states:
     expect(issuesOf(() => withUntypedRetry(step.sleep({ duration: "1m", ...extraRetry })))).toEqual(
       [
         expect.stringContaining(
-          "retry and on_error are only supported on agent and integration steps",
+          "retry is only supported on agent and integration steps, and on_error on those and workflow steps",
         ),
       ],
     );
@@ -293,16 +285,14 @@ states:
       ),
     ).toEqual([
       expect.stringContaining(
-        "retry and on_error are only supported on agent and integration steps",
+        "retry is only supported on agent and integration steps, and on_error on those and workflow steps",
       ),
     ]);
     expect(
-      issuesOf(() =>
-        withUntypedRetry(step.waitWorkflow({ workflow: "other", outputKey: "k", ...extraRetry })),
-      ),
+      issuesOf(() => withUntypedRetry(step.workflow({ workflow: "other", ...extraRetry }))),
     ).toEqual([
       expect.stringContaining(
-        "retry and on_error are only supported on agent and integration steps",
+        "retry is only supported on agent and integration steps, and on_error on those and workflow steps",
       ),
     ]);
 
@@ -1126,8 +1116,8 @@ describe("pause, resume, and cancel during backoff", () => {
     const accepted = await host.store.acceptRun({
       workflowId: workflow.id,
       initialState: "call",
-      subjectData: {},
       inputs: {},
+      onConflict: { active: "keep", success: "replace" },
       now: host.clock.now(),
     });
     if (accepted.action !== "started") {
@@ -1442,8 +1432,8 @@ describe("non-retryable errors and on_error routing", () => {
     const accepted = await host.store.acceptRun({
       workflowId: workflow.id,
       initialState: "work",
-      subjectData: {},
       inputs: {},
+      onConflict: { active: "keep", success: "replace" },
       now: host.clock.now(),
     });
     if (accepted.action !== "started") {
@@ -1673,10 +1663,9 @@ export const _retryTypeChecks = (): void => {
     // @ts-expect-error gate steps do not support retry
     retry: { max: 1 },
   });
-  step.waitWorkflow({
+  step.workflow({
     workflow: "other",
-    outputKey: "k",
-    // @ts-expect-error waitWorkflow steps do not support onError
-    onError: finish.success(),
+    // @ts-expect-error workflow steps do not support retry
+    retry: { max: 1 },
   });
 };

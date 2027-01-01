@@ -194,9 +194,9 @@ const UNLIMITABLE = {
         ...extra,
       }),
   },
-  wait_workflow: {
-    yaml: ["kind: wait_workflow", "workflow: other", "output_key: key"],
-    dsl: (extra: object) => step.waitWorkflow({ workflow: "other", outputKey: "key", ...extra }),
+  workflow: {
+    yaml: ["kind: workflow", "workflow: other"],
+    dsl: (extra: object) => step.workflow({ workflow: "other", ...extra }),
   },
 };
 
@@ -526,7 +526,9 @@ describe("step concurrency", () => {
     const replacing = defineWorkflow({
       id: "replacing",
       on: [{ event: "manual.run", next: "work" }],
-      subject: { key: "one", onConflict: "cancel_previous" },
+      inputs: { name: { type: "string", default: "one" } },
+      key: ref("inputs.name"),
+      onConflict: "replace",
 
       steps: {
         work: step.agent({ prompt: "work", concurrency: 1, on: { ok: finish.success() } }),
@@ -534,7 +536,10 @@ describe("step concurrency", () => {
     });
     const host = createHost([replacing]);
     const first = await host.start(replacing);
-    const waiting = await host.engine.start({ workflowId: "replacing", subjectKey: "two" });
+    const waiting = await host.engine.start({
+      workflowId: "replacing",
+      inputs: { name: "two" },
+    });
 
     const next = await host.start(replacing);
 
@@ -710,28 +715,6 @@ describe("step concurrency", () => {
     expect(host.leases.issued).toHaveLength(2);
   });
 
-  it("publishes a finished run's result before the next run publishes its own", async () => {
-    const publishing = defineWorkflow({
-      id: "publishing",
-      on: [{ event: "manual.run", next: "work" }],
-      inputs: { name: { type: "string" } },
-
-      steps: {
-        work: step.agent({ prompt: "work", concurrency: 1, on: { ok: finish.success() } }),
-      },
-      publish: { key: "latest", payload: { name: ref("inputs.name") } },
-    });
-    const host = createHost([publishing]);
-    const older = await host.engine.start({ workflowId: "publishing", inputs: { name: "older" } });
-    await host.engine.start({ workflowId: "publishing", inputs: { name: "newer" } });
-    host.runner.setHandler(() => ({ status: "completed", outcome: "ok", output: {} }));
-
-    await host.finish(older);
-
-    const latest = await host.store.findWorkflowOutput("publishing", "latest");
-    expect(latest?.payload).toEqual({ name: "newer" });
-  });
-
   it("asks the host to wake the next run when the host schedules runs itself", async () => {
     const wakeups: { runId: string; at: Date }[] = [];
     const host = createHost([serial], {
@@ -882,7 +865,12 @@ describe("step pace", () => {
     const first = await host.start(serial);
     const held = await host.start(serial);
     // A host ended the run and left the attempt as it was.
-    await host.store.transitionRun({ runId: first.id, status: "cancelled", now: host.clock.now() });
+    await host.store.finishRun({
+      runId: first.id,
+      expectedStatus: ["running"],
+      status: "cancelled",
+      now: host.clock.now(),
+    });
 
     await host.engine.cancel(first.id);
 
@@ -918,8 +906,8 @@ async function acceptRun(store: WorkflowStore, now: Date): Promise<string> {
   const accepted = await store.acceptRun({
     workflowId: "wf",
     initialState: "work",
-    subjectData: {},
     inputs: {},
+    onConflict: { active: "keep", success: "replace" },
     now,
   });
   if (accepted.action !== "started") {
@@ -997,7 +985,12 @@ describe("memory store step admission", () => {
       });
     }
     const runId = await acceptRun(store, clock.now());
-    await store.transitionRun({ runId, status: "cancelled", now: clock.now() });
+    await store.finishRun({
+      runId,
+      expectedStatus: ["running"],
+      status: "cancelled",
+      now: clock.now(),
+    });
 
     const attempt = await store.beginStepAttempt({
       runId,
@@ -1017,7 +1010,13 @@ describe("memory store step admission", () => {
       const clock = createFakeClock();
       const store = createMemoryWorkflowStore();
       const nonLiveRunId = await acceptRun(store, clock.now());
-      await store.transitionRun({ runId: nonLiveRunId, status, now: clock.now() });
+      const expectedStatus = ["running"] as const;
+      const runId = nonLiveRunId;
+      if (status === "paused") {
+        await store.transitionRun({ runId, expectedStatus, status, now: clock.now() });
+      } else {
+        await store.finishRun({ runId, expectedStatus, status, now: clock.now() });
+      }
 
       const refused = await store.beginStepAttempt({
         runId: nonLiveRunId,

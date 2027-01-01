@@ -100,8 +100,8 @@ function outcomesOf(
       return step.choices.map((choice) => choice.id);
     case "sleep":
       return ["done"];
-    case "wait_workflow":
-      // Read from the payload the other workflow publishes.
+    case "workflow":
+      // The other workflow's finish outcomes, checked by a host that has both.
       return undefined;
   }
 }
@@ -132,8 +132,12 @@ function validateDeclaredNames(step: AgentStepIR): WorkflowValidationIssue[] {
  * routes that key, and leaves the engine route empty was written for the old shape.
  */
 function validateOpenRoutes(step: OutcomeStepIR): WorkflowValidationIssue[] {
+  // A called workflow may well finish with an outcome called `timeout`.
   const oldTimeout =
-    "timeoutMs" in step && step.timeoutMs !== undefined && step.onTimeout === undefined;
+    step.kind !== "workflow" &&
+    "timeoutMs" in step &&
+    step.timeoutMs !== undefined &&
+    step.onTimeout === undefined;
   if (!oldTimeout || step.on["timeout"] === undefined) {
     return [];
   }
