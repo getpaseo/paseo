@@ -26,7 +26,10 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import { agentStorageSchema, parseStoredAgentRecord } from "./agent-storage.js";
-import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
+import {
+  TestAgentStorage as AgentStorage,
+  readAllTestAgentRecords,
+} from "../test-utils/agent-storage.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { interceptDatabase } from "../test-utils/database.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
@@ -7686,15 +7689,72 @@ test("setTitle bumps updatedAt and persists title in the same snapshot write", a
   const before = await storage.get(snapshot.id);
   expect(before).not.toBeNull();
 
-  await manager.setTitle(snapshot.id, "Generated title");
+  const published: string[] = [];
+  const unsubscribe = storage.onRecordChange(() => {
+    published.push(manager.getAgent(snapshot.id)!.updatedAt.toISOString());
+  });
+  const rename = manager.setTitle(snapshot.id, "Generated title");
+  expect(manager.getAgent(snapshot.id)?.updatedAt.toISOString()).toBe(before!.updatedAt);
+  await rename;
+  unsubscribe();
 
   const after = await storage.get(snapshot.id);
   expect(after?.title).toBe("Generated title");
   expect(Date.parse(after!.updatedAt)).toBeGreaterThan(Date.parse(before!.updatedAt));
+  expect(published).toEqual([after!.updatedAt]);
 
   const live = manager.getAgent(snapshot.id);
   expect(live).not.toBeNull();
   expect(live!.updatedAt.getTime()).toBeGreaterThan(Date.parse(before!.updatedAt));
+});
+
+test("a rejected rename leaves live and stored activity unchanged through shutdown", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  const before = (await storage.get(agentId))!;
+  storage.testDatabase.write((sql) =>
+    sql.exec(`CREATE TRIGGER reject_rename BEFORE UPDATE ON agents
+      WHEN NEW.title = 'Rejected'
+      BEGIN SELECT RAISE(ABORT, 'rename rejected'); END`),
+  );
+  const changes: string[] = [];
+  const unsubscribe = storage.onRecordChange(({ next }) => {
+    if (next) changes.push(next.updatedAt);
+  });
+  await expect(manager.updateAgentMetadata(agentId, { title: "Rejected" })).rejects.toThrow(
+    "rename rejected",
+  );
+  unsubscribe();
+  expect(changes).toEqual([]);
+  expect(manager.getAgent(agentId)?.updatedAt.toISOString()).toBe(before.updatedAt);
+  expect(await storage.get(agentId)).toEqual(before);
+
+  manager.prepareForShutdown();
+  await manager.closeAgent(agentId);
+  await manager.flushForShutdown();
+  expect(await readAllTestAgentRecords(storage)).toMatchObject([
+    {
+      id: agentId,
+      title: before.title,
+      updatedAt: before.updatedAt,
+      lastActivityAt: before.lastActivityAt,
+      lastStatus: "closed",
+    },
+  ]);
+});
+
+test("a queued rename advances from the latest live activity", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  const rename = manager.setTitle(agentId, "Renamed");
+  manager.notifyAgentState(agentId);
+  const activity = manager.getAgent(agentId)!.updatedAt;
+  await rename;
+  await manager.flush();
+  const renamed = manager.getAgent(agentId)!;
+  expect(renamed.updatedAt.getTime()).toBeGreaterThan(activity.getTime());
+  expect(await storage.get(agentId)).toMatchObject({
+    title: "Renamed",
+    updatedAt: renamed.updatedAt.toISOString(),
+  });
 });
 
 test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
@@ -8360,8 +8420,12 @@ test("a canceled deletion allows retry without publishing the rejected patch", a
     storage.beginDelete(id);
     await storage.applySnapshot(manager.getAgent(id)!, { title: "Ignored during deletion" });
     expect(await storage.get(id)).toEqual(before);
+    await expect(manager.setTitle(id, "Rejected")).rejects.toThrow("being deleted");
+    expect(manager.getAgent(id)?.updatedAt.toISOString()).toBe(before!.updatedAt);
     await expect(manager.setLabels(id, { stale: "rejected" })).rejects.toThrow("being deleted");
     storage.abandonDelete(id);
+    await manager.setTitle(id, "Retried");
+    expect((await storage.get(id))?.title).toBe("Retried");
     await manager.setLabels(id, { fresh: "accepted" });
     expect(manager.getAgent(id)?.labels).toEqual({ fresh: "accepted" });
     expect((await storage.get(id))?.labels).toEqual({ fresh: "accepted" });
@@ -8395,6 +8459,9 @@ test.each(["no registry", "internal agent"] as const)(
       const labeled = manager.getAgent(id)!;
       expect(labeled.labels.surface).toBe("mobile");
       expect(labeled.updatedAt.getTime()).toBeGreaterThan(patched.updatedAt.getTime());
+      await manager.setTitle(id, "Renamed");
+      const renamed = manager.getAgent(id)!;
+      expect(renamed.updatedAt.getTime()).toBeGreaterThan(labeled.updatedAt.getTime());
     } finally {
       await manager.flushForShutdown();
       rmSync(cwd, { recursive: true, force: true });

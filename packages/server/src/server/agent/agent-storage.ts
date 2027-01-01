@@ -669,6 +669,8 @@ export class AgentStorage {
       internal?: boolean;
       previousSessions?: StoredPersistenceHandle[];
       pendingFields?: Pick<ManagedAgent, "metadata"> | Pick<ManagedAgent, "labels">;
+      /** A rename counts as activity. Restoring a snapshot with its saved title does not. */
+      touchUpdatedAt?: true;
     },
   ): Promise<void> {
     await this.load();
@@ -679,12 +681,13 @@ export class AgentStorage {
     const hasPreviousSessionsOverride =
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "previousSessions");
     const fields = options?.pendingFields;
+    const touchUpdatedAt = fields !== undefined || options?.touchUpdatedAt;
     let updatedAt: Date;
     const result = await this.queueRecordMutation(
       agent.id,
       (existing) => {
         let snapshot = agent;
-        if (fields) {
+        if (touchUpdatedAt) {
           updatedAt = nextAgentUpdatedAt(agent.updatedAt.getTime());
           snapshot = { ...agent, ...fields, updatedAt };
         }
@@ -696,9 +699,9 @@ export class AgentStorage {
         });
       },
       // Publish inside the write queue, before listeners or another snapshot can read the agent.
-      fields ? () => Object.assign(agent, fields, { updatedAt }) : undefined,
+      touchUpdatedAt ? () => Object.assign(agent, fields, { updatedAt }) : undefined,
     );
-    if (fields && result === "skipped") {
+    if (touchUpdatedAt && result === "skipped") {
       throw new Error(`Agent ${agent.id} is being deleted`);
     }
   }
