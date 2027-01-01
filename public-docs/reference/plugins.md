@@ -83,10 +83,10 @@ The required root manifest is `paseo-plugin.json`:
 | Field          | Required | Behavior                                                                                                                                                                        |
 | -------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `id`           | Yes      | Default installation ID.                                                                                                                                                        |
-| `name`         | No       | Non-empty display name for the registry, the website, your row in **Settings → Plugins**, and your settings header. Without it, Paseo shows the ID.                             |
+| `name`         | No       | Non-empty display name for the registry, the website, your row in **Plugins**, and your settings header. Without it, Paseo shows the ID.                                        |
 | `icon`         | No       | Relative path to a PNG inside the plugin package.                                                                                                                               |
 | `media`        | No       | Array of default (English) image or video paths inside the package, or HTTPS URLs. Capture screenshots in English (**Settings → Language → English**). An empty array is valid. |
-| `description`  | No       | Non-empty summary shown below the plugin name in **Settings → Plugins**.                                                                                                        |
+| `description`  | No       | Non-empty summary shown below the plugin name in **Plugins**.                                                                                                                   |
 | `translations` | No       | Localized `name`, `description`, and `media` in other languages, read by the registry and ignored by Paseo. See [other languages](/docs/plugins/publishing#other-languages).    |
 | `requirements` | No       | Supported Paseo versions, described below.                                                                                                                                      |
 | `build`        | No       | Preparation commands, described in the CLI reference.                                                                                                                           |
@@ -129,7 +129,7 @@ release is incompatible; a minimum alone does not promise protection from future
 The daemon checks its version before installing, running preparation commands, or loading a plugin,
 and checks again on startup, enable, and reload. A rejected update keeps the installed revision.
 Each connected app checks its own version before evaluating client code and shows incompatibility
-in Settings → Plugins. A compatible daemon does not make an older app compatible. A plugin with no
+in **Plugins**. A compatible daemon does not make an older app compatible. A plugin with no
 client entry does not require the connected app to match.
 
 By default `requirements.paseo` applies to both the daemon and the app. Add `requirements.app` to
@@ -1635,7 +1635,7 @@ const sandbox: PluginLaunchWrap = ["/usr/local/bin/sandbox-run", "--profile", "a
 - The first hook that returns a wrap selects it. A later hook, in the same plugin or a later one, may omit `wrap` or return the same value. A different value fails the operation.
 - A wrap is never saved. Every launch asks the hooks again.
 - A host that predates `wrap` rejects the field, so the operation fails instead of running unwrapped.
-- To make a wrap plugin fail closed across startup and runtime crashes, mark it as [required](#required-plugins) in **Settings → Plugins** or with `paseo plugin require <id>`.
+- To make a wrap plugin fail closed across startup and runtime crashes, mark it as [required](#required-plugins) on its **Plugins** page or with `paseo plugin require <id>`.
 
 Each hook section below lists what its wrap covers.
 
@@ -3666,8 +3666,7 @@ Themes need a host that supports them. A client released before `addTheme` canno
 ## Settings screens
 
 Register a component with `client.addSettingsScreen({ id, title, icon, Component })` in
-`index.client.tsx`. Your plugin's row in **Settings → Plugins** on that host then shows a settings
-button (cog) that opens your first screen. When you register several screens, the settings page shows
+`index.client.tsx`. Your plugin's page in **Plugins** then shows your first screen inline. When you register several screens, the settings page shows
 one tab per screen, labeled with its `title` and `icon`, in registration order. With one screen there
 are no tabs. The page header shows your manifest `name`, or your plugin ID when you leave `name`
 out; it never includes a screen title. `id` is unique within the installation; `icon` is any [icon](#icons) form. Registration returns an
@@ -5717,7 +5716,8 @@ before the plugin subprocess starts. Paseo also captures output emitted during i
 handlers, cleanup, and process failure. Protocol traffic uses a separate channel, so `console.log()`
 cannot corrupt plugin RPCs.
 
-Open **Settings → Plugins → Logs** for the plugin, or inspect the same recent tail from the daemon
+Open the plugin in **Plugins** and select **Logs** from its **⋯** menu (or from the target host
+row's **⋯** menu under **Hosts** when multiple hosts are configured), or inspect the same recent tail from the daemon
 CLI:
 
 ```bash
@@ -5838,7 +5838,8 @@ reports `failed` because the plugin is absent from the runtime catalog until its
 
 ## Plugin sources
 
-Paste one of these source identifiers into **Settings → Plugins**, or pass it to
+Paste one of these source identifiers into **Install from source** in the **Plugins** screen's
+**⋯** menu, or pass it to
 `paseo plugin install`. `paseo plugin add <source>` and `paseo plugin install <source>` are aliases.
 The CLI resolves relative directory paths from your current working directory and expands `~`
 to your local home directory, preserving any `:plugin/path` suffix. With `--host`, use an absolute
@@ -6011,15 +6012,16 @@ output; with the global `--host` option, execution is on that daemon host.
 Run `npm run typecheck` before install or reload. Manage plugin source entries with the CLI or
 Settings; see [Plugin sources](#plugin-sources) for install syntax.
 
-The daemon-wide **Enable plugins** switch lives under **Settings → Plugins**. A configured plugin remains `disabled` until that switch and the plugin's own enabled state are both on.
+The daemon-wide **Enable plugins** action lives in the **⋯** menu on the **Plugins** screen (labelled **Enable plugins on `<host>`** when multiple hosts are configured). A configured plugin remains `disabled` until that switch and the plugin's own enabled state are both on.
 
 The switch is the root `pluginsEnabled` field in `config.json`. After changing it, run `paseo reload --json`. Enabling starts every configured plugin whose own `enabled` value is not `false`; disabling tears down all plugins. No daemon restart is required. Manual edits to plugin source entries are not reloaded; use the plugin lifecycle commands for those.
 
 ## Required plugins
 
 Mark an installed, running plugin as required when the daemon must not run without it, such as a
-launch-wrap sandbox plugin. Open the plugin's three-dot menu under **Settings → Plugins** and
-toggle **Required**, run `paseo plugin require <id>`, or add `"required": true` to its entry under
+launch-wrap sandbox plugin. Open the plugin in **Plugins**, open its **⋯** menu (or the target
+host row's **⋯** menu under **Hosts** when multiple hosts are configured), and select
+**Mark required**, run `paseo plugin require <id>`, or add `"required": true` to its entry under
 `plugins` in `config.json`.
 
 To install and require a plugin in one step, run `paseo plugin install <source> --require`. A host
