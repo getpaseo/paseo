@@ -146,7 +146,6 @@ function usePluginMenuController({
   );
 
   const handleDismissed = useCallback(() => {
-    latestOpenSnapshotRef.current = EMPTY_MENU_SNAPSHOT;
     setClosingSnapshot(null);
   }, []);
 
@@ -165,17 +164,20 @@ function usePluginMenuController({
     setClosingSnapshot(snapshot.entries.length > 0 ? snapshot : latestOpenSnapshotRef.current);
     setOpenSession(null);
   }
+  const mounted = effectiveOpen || closingSnapshot !== null;
 
   useLayoutEffect(() => {
     if (openSession && effectiveOpen) {
       openSession.actions.current = snapshot.actions;
       latestOpenSnapshotRef.current = snapshot;
+    } else if (!mounted) {
+      latestOpenSnapshotRef.current = EMPTY_MENU_SNAPSHOT;
     }
-  }, [effectiveOpen, openSession, snapshot]);
+  }, [effectiveOpen, mounted, openSession, snapshot]);
 
   return {
     open: effectiveOpen,
-    mounted: effectiveOpen || closingSnapshot !== null,
+    mounted,
     snapshot,
     tryOpen,
     handleOpenChange,
