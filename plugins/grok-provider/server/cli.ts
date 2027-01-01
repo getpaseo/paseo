@@ -9,7 +9,10 @@ const VERSION_TIMEOUT_MS = 10_000;
 
 type GrokLaunch = Pick<ProviderLaunch, "command" | "args" | "env">;
 
-/** Keeps the CLI from replacing itself while Paseo runs it. The user's own value wins. */
+/**
+ * Keeps the CLI from replacing itself while Paseo runs it. A value the user set is passed through;
+ * the launch's `--no-auto-update` flag applies either way.
+ */
 export function grokEnv(env: Readonly<Record<string, string>>): Record<string, string> {
   return { GROK_DISABLE_AUTOUPDATER: "1", ...env };
 }

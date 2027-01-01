@@ -58,16 +58,14 @@ function shellDetail(parts: Parts): ProviderToolCallDetail {
   const { call, input, output } = parts;
   const finished = call.status === "completed" || call.status === "failed";
   const failureText = call.status === "failed" ? contentText(parts) : undefined;
+  // Grok sends 0 while a command runs, and -1 when it has no exit status.
+  const hasExitStatus = finished && output.exit_code !== undefined && output.exit_code >= 0;
   return {
     type: "shell",
     command: input.command ?? call.title,
     cwd: output.current_dir || undefined,
     output: output.output_for_prompt || failureText,
-    // Grok sends 0 while a command runs, and -1 when it has no exit status.
-    exitCode:
-      finished && output.exit_code !== undefined && output.exit_code >= 0
-        ? output.exit_code
-        : undefined,
+    exitCode: hasExitStatus ? output.exit_code : undefined,
   };
 }
 
@@ -83,17 +81,18 @@ function readDetail(parts: Parts): ProviderToolCallDetail {
   };
 }
 
-function searchDetail({ call, input, output }: Parts): ProviderToolCallDetail {
+function searchDetail(parts: Parts): ProviderToolCallDetail {
+  const { call, input, output } = parts;
   const files = output.file_matches;
+  const matchLines = files?.flatMap(({ path, matches }) =>
+    matches.map((match) => `${path}:${match.line_number}: ${match.content}`),
+  );
   return {
     type: "search",
     toolName: "grep",
     query: input.pattern ?? call.title,
-    content: files
-      ?.flatMap(({ path, matches }) =>
-        matches.map((match) => `${path}:${match.line_number}: ${match.content}`),
-      )
-      .join("\n"),
+    // A failed search has no matches, only the text that explains why.
+    content: matchLines?.join("\n") ?? contentText(parts),
     filePaths: files?.map((file) => file.path),
     numMatches: output.match_count,
   };

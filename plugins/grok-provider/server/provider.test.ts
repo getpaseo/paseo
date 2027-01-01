@@ -54,8 +54,10 @@ function fakeGrokSource(grok: FakeGrok): string {
     } else if (args.includes("whoami")) {
       print(JSON.stringify({ isAuthenticated: grok.authenticated ?? true }));
     } else if (args.includes("--check")) {
-      if (grok.updateCheck === undefined) print("Error: Grok is not updating", 1);
-      else print(JSON.stringify(grok.updateCheck));
+      if (grok.updateCheck === undefined) {
+        process.stderr.write('Error: Grok is not updating: config defines no custom channel with binary = "agent-host"\\n');
+        process.exitCode = 1;
+      } else print(JSON.stringify(grok.updateCheck));
     } else if (args.includes("update")) {
       log({ update: args, disabled: process.env.GROK_DISABLE_AUTOUPDATER ?? null });
       print("Downloading grok");
@@ -279,7 +281,7 @@ describe("Grok Build registration", () => {
     expect(provider.requiresConfiguration).toBeUndefined();
   });
 
-  it("keeps the CLI from updating itself unless the user says otherwise", async () => {
+  it("launches with self-update off and passes the user's env setting through", async () => {
     const byDefault = await connect({});
     await byDefault.discover();
     expect((await readLog(byDefault.directory))[0]).toMatchObject({ disabled: "1" });
@@ -500,6 +502,24 @@ describe("Grok Build tool calls", () => {
     expect(calls.get(id("bash"))).toMatchObject({ detail: { type: "shell", exitCode } });
   });
 
+  it("keeps a failed search's explanation", async () => {
+    const calls = await rows([
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: id("grep"),
+        title: "grep",
+        kind: "search",
+        status: "failed",
+        rawInput: { variant: "Grep", pattern: "(" },
+        content: [{ type: "content", content: { type: "text", text: "regex parse error" } }],
+      },
+    ]);
+
+    expect(calls.get(id("grep"))).toMatchObject({
+      detail: { type: "search", query: "(", content: "regex parse error" },
+    });
+  });
+
   it("shows read files as written, new files as additions, and search matches", async () => {
     const calls = await rows([
       {
@@ -638,6 +658,25 @@ describe("Grok Build installation", () => {
     const installation = createGrokInstallation({ fetchImpl: releasePointer(latest) });
 
     await expect(installation.checkForUpdates!({ launch, signal })).resolves.toEqual(result);
+  });
+
+  it("offers the final release to a prerelease install", async () => {
+    const { launch } = await fakeGrok({ version: "grok 2.1.0-alpha.1 (abc) [alpha]" });
+    const installation = createGrokInstallation({ fetchImpl: releasePointer("2.1.0") });
+
+    await expect(installation.checkForUpdates!({ launch, signal })).resolves.toEqual({
+      status: "available",
+      versions: ["2.1.0"],
+    });
+  });
+
+  it("does not answer from the unified release when a channel check fails", async () => {
+    const { launch } = await fakeGrok({ updateCheck: { error: "network unreachable" } });
+    const installation = createGrokInstallation({ fetchImpl: releasePointer("2.1.0") });
+
+    await expect(installation.checkForUpdates!({ launch, signal })).resolves.toMatchObject({
+      status: "unknown",
+    });
   });
 
   it("runs grok update and streams its output", async () => {

@@ -30,12 +30,15 @@ export interface GrokInstallationOptions {
 }
 
 function compareReleases(installed: string, latest: string): ProviderUpdateCheck {
-  return isVersionAtLeast(installed, latest)
-    ? { status: "current" }
-    : { status: "available", versions: [latest] };
+  // A prerelease of the listed release is still behind it.
+  const behind = !isVersionAtLeast(installed, latest) || installed.startsWith(`${latest}-`);
+  return behind ? { status: "available", versions: [latest] } : { status: "current" };
 }
 
-/** `grok update --check` follows the configured channel. Null when the CLI cannot answer. */
+/**
+ * `grok update --check` follows the configured channel. Null when config.toml names no channel,
+ * which the CLI refuses to check.
+ */
 async function checkWithCli(
   launch: ProviderLaunch,
   signal: AbortSignal,
@@ -50,11 +53,13 @@ async function checkWithCli(
     return { status: "available", versions: latestVersion ? [latestVersion] : undefined };
   } catch (error) {
     if (signal.aborted) throw signal.reason ?? error;
-    return null;
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes("Grok is not updating")) return null;
+    return { status: "unknown", message: `Could not check for Grok Build updates: ${message}` };
   }
 }
 
-// The CLI refuses to check when config.toml names no release channel, so read the pointer itself.
+// Only for a CLI with no channel, which the unified one is then assumed to be on.
 async function checkWithReleasePointer(options: {
   installed: string | undefined;
   signal: AbortSignal;

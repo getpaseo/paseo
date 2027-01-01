@@ -38,18 +38,34 @@ const metadataSchema = z.object({
 
 type Effort = z.infer<typeof effortSchema>;
 
-function toThinkingOption(effort: Effort): (ProviderThinkingOption & { marked: boolean }) | null {
+interface GrokEffort {
+  id: string;
+  label: string;
+  description?: string;
+  markedDefault: boolean;
+}
+
+function readEffort(effort: Effort): GrokEffort | null {
   const entry = typeof effort === "string" ? { id: effort } : effort;
   const id = entry.id ?? ("value" in entry ? entry.value : undefined);
   if (!id) return null;
-  const option = {
+  const capitalized = id.charAt(0).toUpperCase() + id.slice(1);
+  return {
     id,
-    label: ("label" in entry && entry.label) || id.charAt(0).toUpperCase() + id.slice(1),
-    marked: "default" in entry && entry.default === true,
+    label: ("label" in entry && entry.label) || capitalized,
+    description: "description" in entry ? entry.description : undefined,
+    markedDefault: "default" in entry && entry.default === true,
   };
-  return "description" in entry && entry.description
-    ? { ...option, description: entry.description }
-    : option;
+}
+
+function toThinkingOption(
+  effort: GrokEffort,
+  defaultId: string | undefined,
+): ProviderThinkingOption {
+  const option: ProviderThinkingOption = { id: effort.id, label: effort.label };
+  if (effort.description) option.description = effort.description;
+  if (effort.id === defaultId) option.isDefault = true;
+  return option;
 }
 
 function withThinking(
@@ -57,17 +73,13 @@ function withThinking(
   metadata: z.infer<typeof metadataSchema>,
 ): ProviderModel {
   if (metadata.supportsReasoningEffort === undefined) return model;
-  const efforts = metadata.supportsReasoningEffort ? (metadata.reasoningEfforts ?? []) : [];
-  const options = efforts.flatMap((effort) => toThinkingOption(effort) ?? []);
-  const defaultId = (
-    options.find((option) => option.id === metadata.reasoningEffort) ??
-    options.find((option) => option.marked)
-  )?.id;
+  const listed = metadata.supportsReasoningEffort ? (metadata.reasoningEfforts ?? []) : [];
+  const efforts = listed.flatMap((effort) => readEffort(effort) ?? []);
+  const configured = efforts.find((effort) => effort.id === metadata.reasoningEffort);
+  const defaultId = (configured ?? efforts.find((effort) => effort.markedDefault))?.id;
   return {
     ...model,
-    thinkingOptions: options.map(({ marked: _marked, ...option }) =>
-      Object.assign(option, option.id === defaultId ? { isDefault: true } : undefined),
-    ),
+    thinkingOptions: efforts.map((effort) => toThinkingOption(effort, defaultId)),
     defaultThinkingOptionId: defaultId,
   };
 }
