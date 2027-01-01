@@ -1150,6 +1150,8 @@ export type CheckoutSnapshotFacts =
       metadataStatStamp?: string;
       branchRemoteName: string | null;
       branchMergeRef: string | null;
+      /** Manual Fetch considers every configured remote, even on an untracked branch. */
+      hasConfiguredRemote: boolean;
       /** Configured remotes this checkout reads from: its upstream's and its base's. */
       fetchRemotes: readonly string[];
       upstreamStatus: UpstreamStatus;
@@ -3112,6 +3114,7 @@ async function collectCheckoutSnapshotFacts(
     metadataStatStamp,
     branchRemoteName,
     branchMergeRef,
+    hasConfiguredRemote: configuredRemotes.length > 0,
     fetchRemotes: resolveFetchRemotes({
       branchRemoteName,
       branchMergeRef,

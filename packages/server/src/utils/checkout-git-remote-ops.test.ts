@@ -13,6 +13,7 @@ import {
 import {
   commitChanges,
   fetchCheckoutRemotes,
+  getCheckoutSnapshotFacts,
   getCheckoutStatus,
   pullCurrentBranch,
   pushCurrentBranch,
@@ -177,9 +178,27 @@ describe("fetch", () => {
 
   it("explains that there is nothing to fetch without a remote", async () => {
     git(clones.mine, "remote", "remove", "origin");
+    expect(await getCheckoutSnapshotFacts(clones.mine)).toMatchObject({
+      hasConfiguredRemote: false,
+    });
     expect((await failureOf(fetchCheckoutRemotes(clones.mine))).message).toBe(
       "This repository has no remotes to fetch.",
     );
+  });
+
+  it("can fetch a non-origin remote even when no branch tracks it", async () => {
+    const { mine } = clones;
+    const url = git(mine, "remote", "get-url", "origin");
+    git(mine, "remote", "remove", "origin");
+    git(mine, "remote", "add", "backup", url);
+
+    expect(await getCheckoutSnapshotFacts(mine)).toMatchObject({
+      hasConfiguredRemote: true,
+      remoteUrl: null,
+      fetchRemotes: [],
+    });
+    await fetchCheckoutRemotes(mine);
+    expect(git(mine, "rev-parse", "backup/feature")).toBe(git(mine, "rev-parse", "HEAD"));
   });
 });
 

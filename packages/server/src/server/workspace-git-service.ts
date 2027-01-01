@@ -272,6 +272,7 @@ export interface WorkspaceGitRuntimeSnapshot {
     behindOfOrigin: number | null;
     upstreamState: UpstreamState;
     hasRemote: boolean;
+    hasConfiguredRemote?: boolean;
     pullRemote: string | null;
     pushRemote: string | null;
     firstPushRemote: string | null;
@@ -5411,6 +5412,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       behindOfOrigin: checkoutStatus.behindOfOrigin,
       upstreamState: checkoutStatus.upstreamState,
       hasRemote: checkoutStatus.hasRemote,
+      hasConfiguredRemote: facts.isGit && facts.hasConfiguredRemote,
       pullRemote: checkoutStatus.pullRemote,
       pushRemote: checkoutStatus.pushRemote,
       firstPushRemote: checkoutStatus.firstPushRemote,

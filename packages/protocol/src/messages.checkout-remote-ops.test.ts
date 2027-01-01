@@ -117,6 +117,7 @@ describe("checkout status", () => {
     const payload = {
       ...olderDaemonStatus,
       headShortSha: "a1b2c3d",
+      hasConfiguredRemote: true,
       hasConflicts: true,
       conflictedCount: 2,
       fetchState: {

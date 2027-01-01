@@ -24,6 +24,7 @@ function projectHeadConflictsAndFetch({ git, fetchState }: WorkspaceGitLocalSnap
   const { headSha, conflictedCount } = git;
   return {
     headShortSha: headSha?.slice(0, SHORT_SHA_LENGTH) ?? null,
+    hasConfiguredRemote: git.hasConfiguredRemote,
     ...(conflictedCount === undefined
       ? {}
       : { hasConflicts: conflictedCount > 0, conflictedCount }),

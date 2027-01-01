@@ -52,6 +52,7 @@ async function seedFeatureCheckout(): Promise<{
       comparisonBaseRef: "origin/main",
       branchRemoteName: "origin",
       branchMergeRef: "refs/heads/main",
+      hasConfiguredRemote: true,
       fetchRemotes: ["origin"],
       upstreamStatus: {
         state: "tracked",
@@ -91,6 +92,7 @@ async function seedMainCheckout(): Promise<{
       comparisonBaseRef: null,
       branchRemoteName: "origin",
       branchMergeRef: "refs/heads/main",
+      hasConfiguredRemote: true,
       fetchRemotes: ["origin"],
       upstreamStatus: {
         state: "tracked",
