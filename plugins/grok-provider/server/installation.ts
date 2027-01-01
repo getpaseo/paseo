@@ -75,9 +75,9 @@ async function checkWithReleasePointer(options: {
     return { status: "unknown", message: "The installed Grok Build version is not readable." };
   }
   try {
-    const response = await fetchImpl(LATEST_RELEASE_URL, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(RELEASE_FETCH_TIMEOUT_MS)]),
-    });
+    const timeout = AbortSignal.timeout(RELEASE_FETCH_TIMEOUT_MS);
+    const requestSignal = AbortSignal.any([signal, timeout]);
+    const response = await fetchImpl(LATEST_RELEASE_URL, { signal: requestSignal });
     if (!response.ok) {
       return {
         status: "unknown",

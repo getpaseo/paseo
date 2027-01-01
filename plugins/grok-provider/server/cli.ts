@@ -36,11 +36,12 @@ export async function runGrok(
   subcommand: readonly string[],
   options: { timeoutMs: number; signal?: AbortSignal },
 ): Promise<string> {
+  const env = grokEnv(launch.env);
   const { stdout } = await execCommand(
     launch.command,
     [...globalArgs(launch.args), "--no-auto-update", ...subcommand],
     {
-      env: grokEnv(launch.env),
+      env,
       timeout: options.timeoutMs,
       maxBuffer: 64 * 1024,
       signal: options.signal,

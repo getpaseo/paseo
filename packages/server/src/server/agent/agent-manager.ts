@@ -10238,9 +10238,8 @@ export class AgentManager {
       }
     }
 
-    const model = await this.resolveModel(normalized, {
-      resolveDefaultModel: options.resolveDefaultModel ?? true,
-    });
+    const resolveDefaultModel = options.resolveDefaultModel ?? true;
+    const model = await this.resolveModel(normalized, { resolveDefaultModel });
     if (model || typeof normalized.model === "string") {
       normalized.model = model;
     }

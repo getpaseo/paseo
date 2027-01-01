@@ -183,7 +183,8 @@ function contentDiff(content: JsonValue | undefined): ContentDiff | undefined {
   const path = string(diff, "path");
   const oldText = typeof diff.oldText === "string" ? diff.oldText : undefined;
   const newText = typeof diff.newText === "string" ? diff.newText : undefined;
-  return { path, oldText, newText, createsFile: diff.oldText === null };
+  const createsFile = diff.oldText === null;
+  return { path, oldText, newText, createsFile };
 }
 
 function contentBlocks(content: JsonValue | undefined): JsonRecord[] {

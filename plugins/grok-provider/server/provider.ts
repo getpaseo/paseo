@@ -5,6 +5,7 @@ import {
 } from "@getpaseo/plugin/server/acp";
 import type {
   ProviderConnectRequest,
+  ProviderLaunch,
   ProviderModel,
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
@@ -81,14 +82,18 @@ function createGrokTransformer(): AcpTransformer {
         .catch(() => null);
       if (listed?.length) remember(listed);
       for (const model of listed ?? []) model.isDefault = model.id === catalog.defaultModel;
-      const models = listed?.length ? listed : catalog.models;
-      return { ...catalog, models: models.map(decorate) };
+      const available = listed?.length ? listed : catalog.models;
+      const models = available.map(decorate);
+      return { ...catalog, models };
     },
     notification({ method, params }) {
       if (method === "_x.ai/models/update") remember(readGrokModelList(params) ?? []);
       return null;
     },
-    config: (state) => ({ ...state, models: state.models.map(decorate) }),
+    config: (state) => {
+      const models = state.models.map(decorate);
+      return { ...state, models };
+    },
     command: (command) => {
       const kind = builtInCommands.has(command.name) ? "command" : "skill";
       return { ...command, kind };
@@ -96,6 +101,11 @@ function createGrokTransformer(): AcpTransformer {
     toolCall: mapGrokToolCall,
     error: mapGrokError,
   };
+}
+
+function toGrokLaunch(launch: ProviderLaunch): ProviderLaunch {
+  const env = grokEnv(launch.env);
+  return { ...launch, env };
 }
 
 export function createGrokProvider(): ProviderRegistration {
@@ -123,10 +133,7 @@ export function createGrokProvider(): ProviderRegistration {
     installation: createGrokInstallation(),
     status: checkGrokStatus,
     connect(request: ProviderConnectRequest) {
-      const launch = request.launch && {
-        ...request.launch,
-        env: grokEnv(request.launch.env),
-      };
+      const launch = request.launch && toGrokLaunch(request.launch);
       return acpProvider(launch?.env ?? process.env).connect({ ...request, launch });
     },
   };

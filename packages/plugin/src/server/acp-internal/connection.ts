@@ -4074,12 +4074,14 @@ function toProviderError(error: unknown): ProviderError {
     code,
     diagnostic: `${error.message} | code=${code}${data}`,
   };
-  const json = z.json().safeParse(error.data);
-  errorContexts.set(failure, {
-    code: error.code,
-    ...(json.success ? { data: json.data } : {}),
-  });
+  errorContexts.set(failure, toErrorContext(error.code, error.data));
   return failure;
+}
+
+function toErrorContext(code: number, data: unknown): AcpErrorContext {
+  const json = z.json().safeParse(data);
+  if (!json.success) return { code };
+  return { code, data: json.data };
 }
 
 function describeError(error: unknown): string {
