@@ -668,8 +668,10 @@ function buildBranchBlueprint(config: BranchStepConfig): StepBlueprint {
     __kind: "step_blueprint",
     compile(id, extraTransitions): BranchStepIR {
       refuseRemovedFields(id, config);
-      const extra = Object.keys(config).find((key) => !BRANCH_CONFIG_KEYS.has(key));
-      const refused = extra ?? (extraTransitions === undefined ? undefined : "transitions");
+      let refused = Object.keys(config).find((key) => !BRANCH_CONFIG_KEYS.has(key));
+      if (refused === undefined && extraTransitions !== undefined) {
+        refused = "transitions";
+      }
       if (refused !== undefined) {
         const message = `step "${id}": a branch step only decides where to go; "${refused}" does not apply`;
         throw new WorkflowValidationError([{ path: `states.${id}.${refused}`, message }]);
@@ -943,10 +945,8 @@ export function defineTrigger<TOutcome extends string = "ok">(
 
   // Declared outcomes need their own routes; only a step without any gets `ok: success`.
   const declares = (input.run.outcomes?.length ?? 0) > 0;
-  const runConfig: AgentStepConfig = {
-    ...input.run,
-    on: input.run.on ?? (declares ? {} : { ok: finish.success() }),
-  };
+  const defaultRoutes: AgentStepConfig["on"] = declares ? {} : { ok: finish.success() };
+  const runConfig: AgentStepConfig = { ...input.run, on: input.run.on ?? defaultRoutes };
 
   return defineWorkflow({
     id: workflowId,

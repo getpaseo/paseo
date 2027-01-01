@@ -99,7 +99,10 @@ function routeFor(step: StepIR, ending: StepEnding): TransitionTargetIR | undefi
     return ending.target;
   }
   if ("outcome" in ending) {
-    return step.kind === "branch" ? undefined : outcomeRoute(step.on, ending.outcome);
+    if (step.kind === "branch") {
+      return undefined;
+    }
+    return outcomeRoute(step.on, ending.outcome);
   }
   switch (ending.engineResult) {
     case "timed_out":

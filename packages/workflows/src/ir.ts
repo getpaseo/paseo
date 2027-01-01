@@ -21,7 +21,7 @@ import {
   compileJsonSchema,
   findUndeclaredProperty,
   isZodSchema,
-  zodToJsonSchema,
+  zodToPathSchema,
 } from "./internal/json-schema.js";
 import { validateStateGraph } from "./internal/machine.js";
 import {
@@ -394,11 +394,8 @@ const TransitionTargetSchema: z.ZodType<TransitionTargetIR> = z
       if (!(error instanceof TargetRefusal)) {
         throw error;
       }
-      context.addIssue({
-        code: "custom",
-        path: error.field === "" ? [] : error.field.split("."),
-        message: error.message,
-      });
+      const path = error.field === "" ? [] : error.field.split(".");
+      context.addIssue({ code: "custom", path, message: error.message });
       return z.NEVER;
     }
   });
@@ -897,11 +894,7 @@ function declaredOutputSchema(
     return undefined;
   }
   const schema = integrations(step.integration)?.steps?.[step.step]?.outputSchema;
-  if (!isZodSchema(schema)) {
-    return schema;
-  }
-  // The engine validates an output and stores it as it was given, not as parsing returns it.
-  return zodToJsonSchema(schema, { io: "input", unrepresentable: "any" });
+  return isZodSchema(schema) ? zodToPathSchema(schema) : schema;
 }
 
 function validateExpressionReferences(

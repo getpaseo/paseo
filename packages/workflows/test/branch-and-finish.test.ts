@@ -566,13 +566,34 @@ describe("step output paths", () => {
     expect(validateReading(outputSchema, "head_sah")).toThrow("head_sah");
   });
 
-  it("accepts a field that parsing an integration output drops, since the run keeps it", () => {
-    const outputSchema = z
-      .object({ head_sha: z.string(), tag: z.string() })
-      .transform(({ head_sha }) => ({ head_sha }))
-      .pipe(z.object({ head_sha: z.string() }));
-
-    expect(validateReading(outputSchema, "tag")).not.toThrow();
+  // The run keeps an output as the integration returned it, not as parsing reshapes it.
+  it.each([
+    [
+      "a pipe that drops a field",
+      z
+        .object({ head_sha: z.string(), tag: z.string() })
+        .transform(({ head_sha }) => ({ head_sha }))
+        .pipe(z.object({ head_sha: z.string() })),
+      "tag",
+    ],
+    [
+      "a pipe into a record",
+      z
+        .object({ head_sha: z.string() })
+        .transform((output): Record<string, string> => output)
+        .pipe(z.record(z.string(), z.string())),
+      "tag",
+    ],
+    [
+      "a preprocess",
+      z.object({
+        meta: z.preprocess(() => ({ name: "x" }), z.object({ name: z.string() })),
+      }),
+      "meta.raw",
+    ],
+    ["a catch", z.object({ head_sha: z.string() }).catch({ head_sha: "" }), "tag"],
+  ])("accepts any path through %s in an integration output schema", (_name, outputSchema, path) => {
+    expect(validateReading(outputSchema, path)).not.toThrow();
   });
 });
 

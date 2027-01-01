@@ -41,19 +41,34 @@ export function normalizeJsonSchema(schema: JsonSchema): JsonSchema {
   return cloned;
 }
 
+export function zodToJsonSchema(schema: z.ZodType): JsonSchema {
+  return plainJsonSchema(z.toJSONSchema(schema, { target: "draft-7" }));
+}
+
+/** Zod nodes where parsing can return a different shape from the value it was given. */
+const RESHAPING_ZOD_NODES: ReadonlySet<string> = new Set(["pipe", "catch"]);
+
 /**
- * `io: "input"` describes the values the schema accepts rather than the ones parsing returns.
- * `unrepresentable: "any"` leaves open what JSON Schema cannot express, instead of throwing.
+ * A JSON Schema for checking paths into a value that `schema` validated. A run keeps that value as
+ * it was given, so a node that reshapes it is left open, as is what JSON Schema cannot express.
  */
-export function zodToJsonSchema(
-  schema: z.ZodType,
-  {
-    io = "output",
-    unrepresentable = "throw",
-  }: { readonly io?: "input" | "output"; readonly unrepresentable?: "throw" | "any" } = {},
-): JsonSchema {
-  const options = { target: "draft-7", io, unrepresentable } as const;
-  const raw = z.toJSONSchema(schema, options) as Record<string, unknown>;
+export function zodToPathSchema(schema: z.ZodType): JsonSchema {
+  const raw = z.toJSONSchema(schema, {
+    target: "draft-7",
+    unrepresentable: "any",
+    override: ({ zodSchema, jsonSchema }) => {
+      if (RESHAPING_ZOD_NODES.has(zodSchema._zod.def.type)) {
+        for (const keyword of Object.keys(jsonSchema)) {
+          Reflect.deleteProperty(jsonSchema, keyword);
+        }
+      }
+    },
+  });
+  return plainJsonSchema(raw);
+}
+
+function plainJsonSchema(schema: object): JsonSchema {
+  const raw = { ...schema } as Record<string, unknown>;
   delete raw["$schema"];
   if (!isJsonObject(raw)) {
     throw new Error("compiled Zod schema is not a plain JSON object");

@@ -6,9 +6,15 @@ import type { ExpressionContext, StepEvalState } from "./expression.js";
 function stepState(prev: StepEvalState | undefined, attempt: StepAttemptRecord): StepEvalState {
   // A timed out attempt has no outcome or output, and still replaces an earlier attempt's.
   const reports = attempt.status === "completed" || attempt.status === "timed_out";
+  let outcome = prev?.outcome;
+  let outputs = prev?.outputs;
+  if (reports) {
+    outcome = attempt.outcome;
+    outputs = attempt.output;
+  }
   return {
-    outcome: reports ? (attempt.outcome ?? null) : (prev?.outcome ?? null),
-    outputs: reports ? (attempt.output ?? null) : (prev?.outputs ?? null),
+    outcome: outcome ?? null,
+    outputs: outputs ?? null,
     status: attempt.status,
     error: attempt.error ?? null,
     attempts: Math.max(prev?.attempts ?? 0, attempt.attempt),

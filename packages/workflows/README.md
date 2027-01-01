@@ -265,6 +265,6 @@ Once a run is `succeeded`, `failed`, `skipped` or `cancelled`, your store must l
 - `concurrency`, `pace`, `retry`, or `on_error` on a step other than `agent` or `integration`
 - invalid `retry` values (`max < 1`, negative `backoff`, `max_backoff < backoff`, unknown `strategy`)
 
-The output check follows `properties`, `additionalProperties` and `$ref` on object schemas. A schema that lists `properties` without `additionalProperties` counts as declaring only those names. Anything under `allOf`, `anyOf`, `oneOf` or `patternProperties` is not checked.
+The output check follows `properties`, `additionalProperties` and `$ref` on object schemas. A schema that lists `properties` without `additionalProperties` counts as declaring only those names. Anything under `allOf`, `anyOf`, `oneOf` or `patternProperties` is not checked. A run keeps an integration output as it was returned, so a Zod output schema is not checked below a transform, `pipe`, preprocess or `catch`.
 
 Integration outcomes come from your integrations. `createWorkflowEngine` checks them when it registers a workflow. To check at deploy time, call `validateWorkflowIR(workflow, { integrations })`. Without the integrations, and for `wait_workflow`, the outcomes are unknown and their `on:` keys are not checked.
