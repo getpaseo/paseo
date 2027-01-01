@@ -199,48 +199,6 @@ async function streamControlledTurn(
   await new Promise<void>((resolve) => res.once("close", resolve));
 }
 
-async function startControlledResponsesServer(onFirstDelta: () => void, delta2Gate: Promise<void>) {
-  let requests = 0;
-  let turn2Res: ServerResponse | null = null;
-  const server = createServer((req, res) => {
-    req.resume();
-    req.on("end", () => {
-      if (req.method !== "POST" || req.url !== "/v1/responses") {
-        res.statusCode = 404;
-        res.end();
-        return;
-      }
-      requests += 1;
-      res.setHeader("content-type", "text/event-stream");
-      res.flushHeaders();
-      if (requests !== 2) {
-        res.end(answer(requests));
-        return;
-      }
-      turn2Res = res;
-      void streamControlledTurn(
-        res,
-        `resp-${requests}`,
-        `msg-${requests}`,
-        onFirstDelta,
-        delta2Gate,
-      );
-    });
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const addr = server.address();
-  if (!addr || typeof addr === "string") throw new Error("no server address");
-  return {
-    baseUrl: `http://127.0.0.1:${addr.port}/v1`,
-    async close() {
-      turn2Res?.destroy();
-      server.close();
-      await once(server, "close");
-    },
-  };
-}
-
 describe("Codex shared app-server", () => {
   const cleanups: Array<() => void | Promise<void>> = [];
 
@@ -248,7 +206,9 @@ describe("Codex shared app-server", () => {
     for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
   });
 
-  async function startResponsesEndpoint(): Promise<string> {
+  async function startResponsesEndpoint(
+    second?: (res: ServerResponse) => Promise<void>,
+  ): Promise<string> {
     let requests = 0;
     const server = createServer((req, res) => {
       req.resume();
@@ -260,6 +220,11 @@ describe("Codex shared app-server", () => {
         }
         requests += 1;
         res.setHeader("content-type", "text/event-stream");
+        if (requests === 2 && second) {
+          res.flushHeaders();
+          void second(res);
+          return;
+        }
         res.end(answer(requests));
       });
     });
@@ -267,6 +232,7 @@ describe("Codex shared app-server", () => {
     await once(server, "listening");
     cleanups.push(async () => {
       server.close();
+      server.closeAllConnections();
       await once(server, "close");
     });
     const address = server.address();
@@ -292,7 +258,10 @@ describe("Codex shared app-server", () => {
     throw new Error("codex app-server did not report its address");
   }
 
-  async function startAgent() {
+  async function startAgent(restart?: {
+    paseoHomeRoot: string;
+    second: (res: ServerResponse) => Promise<void>;
+  }) {
     const root = await createTempDir("codex-shared-app-server-");
     const codexHome = path.join(root, "codex-home");
     mkdirSync(codexHome);
@@ -300,7 +269,7 @@ describe("Codex shared app-server", () => {
     mkdirSync(cwd);
     const bridge = path.join(root, "forward-stdio.mjs");
     writeFileSync(bridge, FORWARD_STDIO);
-    const baseUrl = await startResponsesEndpoint();
+    const baseUrl = await startResponsesEndpoint(restart?.second);
     writeFileSync(
       path.join(codexHome, "config.toml"),
       [
@@ -314,27 +283,50 @@ describe("Codex shared app-server", () => {
     );
     const url = await startSharedAppServer(codexHome);
 
+    const providerOverrides = {
+      "shared-codex": {
+        extends: "codex",
+        label: "Shared Codex",
+        command: [process.execPath, bridge, url],
+        env: { CODEX_HOME: codexHome },
+      },
+    };
     const daemon = await createTestPaseoDaemon({
       logger: createTestLogger(),
       pluginsEnabled: false,
-      providerOverrides: {
-        "shared-codex": {
-          extends: "codex",
-          label: "Shared Codex",
-          command: [process.execPath, bridge, url],
-          env: { CODEX_HOME: codexHome },
-        },
-      },
+      providerOverrides,
+      ...(restart ? { paseoHomeRoot: restart.paseoHomeRoot, cleanup: false } : {}),
     });
-    cleanups.push(() => daemon.close());
+    let closed = false;
+    cleanups.push(async () => {
+      if (!closed) await daemon.close();
+    });
     const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-    cleanups.push(() => client.close());
+    cleanups.push(async () => {
+      if (!closed) await client.close();
+    });
+    async function close() {
+      try {
+        await client.close();
+      } finally {
+        await daemon.close();
+        closed = true;
+      }
+    }
     await client.connect();
     await client.fetchAgents({ subscribe: {} });
     const agent = await client.createAgent({
       config: { provider: "shared-codex", cwd, model: "mock-model", modeId: "full-access" },
     });
-    return { client, manager: daemon.daemon.agentManager, agentId: agent.id };
+    return {
+      close,
+      url,
+      cwd,
+      providerOverrides,
+      client,
+      manager: daemon.daemon.agentManager,
+      agentId: agent.id,
+    };
   }
 
   test("a reloaded agent receives its next answer", async () => {
@@ -349,15 +341,7 @@ describe("Codex shared app-server", () => {
   }, 60_000);
 
   test("attaching mid-turn restores running status and lets Paseo interrupt the active turn", async () => {
-    const root = await createTempDir("codex-shared-active-turn-");
     const paseoHomeRoot = await createTempDir("paseo-home-active-turn-");
-    const codexHome = path.join(root, "codex-home");
-    const cwd = path.join(root, "project");
-    mkdirSync(codexHome);
-    mkdirSync(cwd);
-    const bridge = path.join(root, "forward-stdio.mjs");
-    writeFileSync(bridge, FORWARD_STDIO);
-
     let firstDeltaSent!: () => void;
     const turn2Started = new Promise<void>((resolve) => {
       firstDeltaSent = resolve;
@@ -366,51 +350,14 @@ describe("Codex shared app-server", () => {
     const delta2Gate = new Promise<void>((resolve) => {
       releaseDelta2 = resolve;
     });
-    const mockServer = await startControlledResponsesServer(firstDeltaSent, delta2Gate);
-    cleanups.push(() => mockServer.close());
-
-    writeFileSync(
-      path.join(codexHome, "config.toml"),
-      [
-        'model_provider = "local"',
-        "[model_providers.local]",
-        'name = "local"',
-        `base_url = "${mockServer.baseUrl}"`,
-        'wire_api = "responses"',
-        "requires_openai_auth = false",
-      ].join("\n"),
-    );
-    const url = await startSharedAppServer(codexHome);
-    const providerOverrides = {
-      "shared-codex": {
-        extends: "codex",
-        label: "Shared Codex",
-        command: [process.execPath, bridge, url],
-        env: { CODEX_HOME: codexHome },
-      },
-    };
-
-    const daemon1 = await createTestPaseoDaemon({
-      logger: createTestLogger(),
-      pluginsEnabled: false,
+    const { agentId, manager, client, close, url, cwd, providerOverrides } = await startAgent({
       paseoHomeRoot,
-      cleanup: false,
-      providerOverrides,
+      second: (res) => streamControlledTurn(res, "resp-2", "msg-2", firstDeltaSent, delta2Gate),
     });
-    const client1 = new DaemonClient({ url: `ws://127.0.0.1:${daemon1.port}/ws` });
-    await client1.connect();
-    await client1.fetchAgents({ subscribe: {} });
-    const created = await client1.createAgent({
-      config: { provider: "shared-codex", cwd, model: "mock-model", modeId: "full-access" },
-    });
-    const agentId = created.id;
-    expect((await daemon1.daemon.agentManager.runAgent(agentId, "first")).finalText).toBe(
-      "answer 1",
-    );
-    const threadId = (await client1.fetchAgent({ agentId }))?.agent.persistence?.sessionId;
+    expect((await manager.runAgent(agentId, "first")).finalText).toBe("answer 1");
+    const threadId = (await client.fetchAgent({ agentId }))?.agent.persistence?.sessionId;
     if (!threadId) throw new Error("missing threadId");
-    await client1.close();
-    await daemon1.close();
+    await close();
 
     const externalClient = makeExternalRpcClient(url);
     cleanups.push(() => externalClient.close());

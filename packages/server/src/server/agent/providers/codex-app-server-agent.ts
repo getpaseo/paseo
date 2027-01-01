@@ -4120,6 +4120,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   // events only to those connections, even when another one already loaded the thread.
   private attachedThreadId: string | null = null;
   private acceptedTurnId: string | null = null;
+  private foregroundSettlementCount = 0;
   private currentTurnId: string | null = null;
   private turnPromptOutcome: "unobserved" | "accepted" | { rejection: string } = "unobserved";
   private pendingForegroundTurnIdentification: {
@@ -5042,18 +5043,20 @@ export class CodexAppServerAgentSession implements AgentSession {
     threadId: string,
     params: Record<string, unknown>,
   ): Promise<void> {
+    const settlements = this.foregroundSettlementCount;
     const response = await client.request("thread/resume", params);
     this.attachedThreadId = threadId;
     this.rememberResolvedSandboxPolicy(response);
     this.rememberRestoredCollaborationMode(response);
     this.applyImportedThreadSettings(response);
-    await this.restoreActiveTurnFromResume(client, threadId, response);
+    await this.restoreActiveTurnFromResume(client, threadId, response, settlements);
   }
 
   private async restoreActiveTurnFromResume(
     client: CodexAppServerClient,
     threadId: string,
     resumeResponse: unknown,
+    settlements: number,
   ): Promise<void> {
     if (
       this.closed ||
@@ -5089,10 +5092,9 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       activeTurnId = readActiveCodexTurnId(readResponse);
     }
-    if (!activeTurnId) return;
+    if (!activeTurnId || settlements !== this.foregroundSettlementCount) return;
     this.currentTurnId = activeTurnId;
     this.activeForegroundTurnId = this.createTurnId();
-    this.resetTurnTrackingState();
     this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER });
   }
 
@@ -7968,6 +7970,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private clearForegroundTurnFields(): void {
+    this.foregroundSettlementCount++;
     this.activeForegroundTurnId = null;
     this.pendingSubmissions = [];
     this.acceptedTurnId = null;

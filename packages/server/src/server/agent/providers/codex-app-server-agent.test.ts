@@ -4315,6 +4315,50 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test.each(["completion", "delta"])(
+    "preserves a %s received during active thread read",
+    async (notification) => {
+      const threadId = "thread-active";
+      const itemId = "message";
+      const appServer = createFakeCodexAppServer({
+        "thread/loaded/list": () => ({ data: [threadId] }),
+        "thread/resume": () => ({ thread: { id: threadId, status: { type: "active" } } }),
+        "thread/read": () => {
+          if (notification === "completion") appServer.completeTurn({ threadId });
+          else appServer.streamsText({ threadId, itemId, delta: "Hello" });
+          return { thread: { id: threadId, turns: [{ id: "turn", status: "inProgress" }] } };
+        },
+      });
+      const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+        ...archivedThreadHandle(),
+        sessionId: threadId,
+      });
+      try {
+        const events: AgentStreamEvent[] = [];
+        session.subscribe((event) => events.push(event));
+        if (notification === "completion") {
+          expect(events.map((event) => event.type)).not.toContain("turn_started");
+        } else {
+          const done = waitForNextEvent(session, "turn_completed");
+          appServer.says({ threadId, itemId, text: "Hello world", chunks: [] });
+          appServer.completeTurn({ threadId });
+          await done;
+          expect(
+            events
+              .flatMap((event) =>
+                event.type === "timeline" && event.item.type === "assistant_message"
+                  ? [event.item.text]
+                  : [],
+              )
+              .join(""),
+          ).toBe("Hello world");
+        }
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   test("restores an in-progress turn when resuming an active thread and allows interrupting it", async () => {
     const readParams: unknown[] = [];
     const interruptParams: unknown[] = [];
