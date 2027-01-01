@@ -354,8 +354,8 @@ export function createMemoryWorkflowStore(): WorkflowStore {
   };
 
   /**
-   * The one way an attempt starts, new or resumed. With `limits`, one that is over a limit is
-   * parked, and one whose run has paused or ended is refused.
+   * The one way an attempt starts, new or resumed. One whose run is not running or waiting is
+   * refused; with `limits`, one that is over a limit is parked.
    */
   const admit = (
     run: MutableRun,
@@ -364,8 +364,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
     now: Date,
   ): void => {
     const { limits, park } = options;
-    const live = run.status === "running" || run.status === "waiting";
-    if ((limits !== undefined || park !== undefined) && !live) {
+    if (run.status !== "running" && run.status !== "waiting") {
       attempt.status = "cancelled";
       attempt.error = run.terminalReason ?? run.status;
       attempt.finishedAt = new Date(now.getTime());
@@ -387,11 +386,8 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       attempt.wait = wait;
       attempt.admittedAt = undefined;
     }
-    // A cancelled or paused run stays that way.
-    if (live) {
-      run.status = wait === undefined ? "running" : "waiting";
-      run.currentState = attempt.stepId;
-    }
+    run.status = wait === undefined ? "running" : "waiting";
+    run.currentState = attempt.stepId;
   };
 
   return {
