@@ -55,6 +55,7 @@ function toCumulativeUsage(raw: z.infer<typeof usageSchema>): ProviderUsage | nu
 interface SessionModelState {
   modelId: string | undefined;
   contextWindows: Map<string, number>;
+  turnCachedInputTokens?: number;
 }
 
 export interface GrokTurnUsage {
@@ -72,6 +73,31 @@ export interface GrokTurnUsage {
   turnEnd(context: AcpTurnEndContext): { state: "failed"; error: ProviderError } | undefined;
 }
 
+function buildTurnResultUsage(
+  meta: z.infer<typeof resultMetaSchema>,
+  session: SessionModelState | undefined,
+  turnCachedInputTokens: number | undefined,
+  contextWindowFor: (modelId: string | undefined) => number | undefined,
+): ProviderUsage {
+  const cumulative = meta.usage ? toCumulativeUsage(meta.usage) : null;
+  const usage: ProviderUsage = cumulative ? { ...cumulative } : {};
+  if (
+    cumulative &&
+    cumulative.cachedInputTokens === undefined &&
+    turnCachedInputTokens !== undefined
+  ) {
+    usage.cachedInputTokens = turnCachedInputTokens;
+  }
+  // On 2.0.31, `_meta.totalTokens` is last-call context size, not cumulative total tokens.
+  if ((meta.totalTokens ?? 0) > 0) {
+    usage.contextWindowUsedTokens = meta.totalTokens;
+    const modelId = meta.modelId ?? session?.modelId;
+    const sessionWindow = modelId ? session?.contextWindows.get(modelId) : undefined;
+    usage.contextWindowMaxTokens = sessionWindow ?? contextWindowFor(modelId);
+  }
+  return usage;
+}
+
 /** Tracks per-session model IDs and context windows, mapping notifications and results to usage/errors. */
 export function createGrokTurnUsage(
   contextWindowFor: (modelId: string | undefined) => number | undefined,
@@ -86,7 +112,12 @@ export function createGrokTurnUsage(
           contextWindows.set(model.id, model.contextWindowMaxTokens);
         }
       }
-      sessions.set(sessionId, { modelId, contextWindows });
+      const existing = sessions.get(sessionId);
+      sessions.set(sessionId, {
+        modelId,
+        contextWindows,
+        turnCachedInputTokens: existing?.turnCachedInputTokens,
+      });
     },
 
     forgetSession(sessionId) {
@@ -104,7 +135,12 @@ export function createGrokTurnUsage(
       const { update } = parsed.data;
       if (update.sessionUpdate === "turn_completed" && update.usage) {
         const usage = toCumulativeUsage(update.usage);
-        return usage ? { type: "usage", usage } : null;
+        if (usage) {
+          const session = sessions.get(context.sessionId);
+          if (session) session.turnCachedInputTokens = usage.cachedInputTokens;
+          return { type: "usage", usage };
+        }
+        return null;
       }
       if (update.sessionUpdate === "retry_state" && update.type === "failed") {
         const description = update.message?.trim();
@@ -125,17 +161,10 @@ export function createGrokTurnUsage(
       const parsed = resultMetaSchema.safeParse(context.resultMeta);
       if (!parsed.success) return undefined;
       const meta = parsed.data;
-      const usage: ProviderUsage = {
-        ...(meta.usage ? toCumulativeUsage(meta.usage) : undefined),
-      };
-      // On 2.0.31, `_meta.totalTokens` is last-call context size, not cumulative total tokens.
-      if ((meta.totalTokens ?? 0) > 0) {
-        usage.contextWindowUsedTokens = meta.totalTokens;
-        const session = sessions.get(context.sessionId);
-        const modelId = meta.modelId ?? session?.modelId;
-        const sessionWindow = modelId ? session?.contextWindows.get(modelId) : undefined;
-        usage.contextWindowMaxTokens = sessionWindow ?? contextWindowFor(modelId);
-      }
+      const session = sessions.get(context.sessionId);
+      const turnCachedInputTokens = session?.turnCachedInputTokens;
+      if (session) session.turnCachedInputTokens = undefined;
+      const usage = buildTurnResultUsage(meta, session, turnCachedInputTokens, contextWindowFor);
       if (Object.keys(usage).length > 0) {
         context.emit?.({ type: "usage", usage });
       }

@@ -163,29 +163,33 @@ export function attachGrokSessionCleanup(
   cleanup: { forgetSession(sessionId: string): void; clear(): void },
 ): ProviderConnection {
   const openingSessions = new Map<string, string>();
+  const liveSessions = new Set<string>();
   const stopWatching = connection.onEvent((event) => {
     if (event.type === "session.closed") {
+      liveSessions.delete(event.sessionId);
       cleanup.forgetSession(event.sessionId);
     } else if (event.type === "session.ready") {
-      openingSessions.delete(event.requestId);
+      liveSessions.add(event.sessionId);
+      if (event.requestId !== undefined) openingSessions.delete(event.requestId);
     } else if (event.type === "request.failed") {
       const sessionId = openingSessions.get(event.requestId);
       if (sessionId !== undefined) {
         openingSessions.delete(event.requestId);
-        cleanup.forgetSession(sessionId);
+        if (!liveSessions.has(sessionId)) cleanup.forgetSession(sessionId);
       }
     }
   });
   return {
     ...connection,
     async send(input) {
-      if (input.type === "session.open") openingSessions.set(input.requestId, input.sessionId);
+      const tracksOpen = input.type === "session.open" && !liveSessions.has(input.sessionId);
+      if (tracksOpen) openingSessions.set(input.requestId, input.sessionId);
       try {
         await connection.send(input);
       } catch (error) {
-        if (input.type === "session.open") {
+        if (tracksOpen) {
           openingSessions.delete(input.requestId);
-          cleanup.forgetSession(input.sessionId);
+          if (!liveSessions.has(input.sessionId)) cleanup.forgetSession(input.sessionId);
         }
         throw error;
       }
@@ -193,6 +197,7 @@ export function attachGrokSessionCleanup(
     async close() {
       stopWatching();
       openingSessions.clear();
+      liveSessions.clear();
       cleanup.clear();
       await connection.close();
     },

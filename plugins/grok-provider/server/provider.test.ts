@@ -1441,6 +1441,52 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
     expect(usages.at(-1)?.usage.cachedInputTokens).toBeUndefined();
   });
 
+  it("preserves turn_completed cachedInputTokens when resultMeta.usage omits cachedReadTokens", () => {
+    const emitted: unknown[] = [];
+    const usage = createGrokTurnUsage(() => 256000);
+    usage.recordSessionConfig("s", "grok-4.7", [
+      { id: "grok-4.7", label: "Grok 4.7", contextWindowMaxTokens: 256000 },
+    ]);
+    const fromNotification = usage.notification(
+      {
+        method: "_x.ai/session_notification",
+        params: {
+          update: {
+            sessionUpdate: "turn_completed",
+            usage: { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 2560 },
+          },
+        },
+      },
+      { sessionId: "s" },
+    );
+    expect(fromNotification).toEqual({
+      type: "usage",
+      usage: { inputTokens: 1000, outputTokens: 50, cachedInputTokens: 2560 },
+    });
+    usage.turnEnd({
+      sessionId: "s",
+      stopReason: "end_turn",
+      resultMeta: {
+        modelId: "grok-4.7",
+        totalTokens: 1050,
+        usage: { inputTokens: 1000, outputTokens: 50 },
+      },
+      emit: (update) => emitted.push(update),
+    });
+    expect(emitted).toEqual([
+      {
+        type: "usage",
+        usage: {
+          inputTokens: 1000,
+          outputTokens: 50,
+          cachedInputTokens: 2560,
+          contextWindowUsedTokens: 1050,
+          contextWindowMaxTokens: 256000,
+        },
+      },
+    ]);
+  });
+
   it("releases session limits on retirement, failed open, send rejection, and close", async () => {
     const listeners = new Set<(event: ProviderEvent) => void>();
     const emit = (event: ProviderEvent) => {
@@ -1452,6 +1498,9 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
       async send(input) {
         if (input.type === "session.open" && input.sessionId === "reject-open") {
           throw new Error("boom");
+        }
+        if (input.type === "session.open" && input.requestId === "r-duplicate") {
+          throw new Error("Session already exists: live");
         }
       },
       onEvent(listener) {
@@ -1513,6 +1562,12 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
     configure("reject-open");
     await expect(connection.send(openInput("r-reject", "reject-open"))).rejects.toThrow("boom");
     expect(maxWindowFor("reject-open")).toBe(256000);
+    expect(maxWindowFor("live")).toBe(576000);
+
+    // Duplicate session.open rejection leaves the existing live session intact.
+    await expect(connection.send(openInput("r-duplicate", "live"))).rejects.toThrow(
+      "Session already exists: live",
+    );
     expect(maxWindowFor("live")).toBe(576000);
 
     // Connection close clears all remaining sessions.
