@@ -115,10 +115,10 @@ a code file at the root, or importing a `node:` module from client code is a com
 plugin with no daemon-side work can omit `index.server.ts`; a plugin with no UI can omit
 `index.client.tsx`.
 
-Client code runs on phones as well as in browsers. The project typechecks without the DOM library,
-so `document` and `window` are errors outside `client/web.ts`, which shows how to gate a browser
-API behind `Platform.OS` with a native fallback. See
-[Cross-platform rules](/docs/reference/plugins#cross-platform-rules) before writing UI.
+Client code runs on phones, in browsers and Electron, and in the native GPUI desktop client. The
+project typechecks without the DOM library, so `document` and `window` are errors outside
+`client/web.ts`, which shows how to gate a browser-only API behind `Platform.OS` with a native
+fallback. See [Cross-platform rules](/docs/reference/plugins#cross-platform-rules) before writing UI.
 
 ## Install and try it
 

@@ -288,20 +288,26 @@ Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Use t
 
 ### Cross-platform rules
 
-Client code runs on iOS, Android, and in browsers through React Native Web. A component that works
-in your browser and crashes on a phone is the most common plugin bug. The rules:
+Client code runs on iOS, Android, browsers and Electron (React Native Web), and the native GPUI
+desktop client (macOS, Linux, and Windows). A component that assumes DOM globals crashes on phones
+and on the native desktop client. The rules:
 
-| Do                                                                                                                          | Do not                                                                      |
-| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `View`, `Text`, `Pressable`, `TextInput` from `react-native`; `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` | `<div>`, `<span>`, `<button>`, or any HTML element                          |
-| `style` objects built from `theme.colors` and `layout.compact`                                                              | `className`, CSS strings, or hardcoded colors                               |
-| `onPress`                                                                                                                   | `onClick`, `onMouseEnter`, or other DOM handlers                            |
-| `Linking`, `Clipboard`-style React Native APIs                                                                              | `window`, `document`, `localStorage`, `navigator`, `location` in components |
+| Do                                                                                                                                                      | Do not                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `View`, `Text`, `Pressable`, `TextInput` from `react-native`; `ScrollView`, `FlatList`, `ContextMenu`, `DropdownMenu` from `@getpaseo/plugin/client/ui` | `<div>`, `<span>`, `<button>`, or any HTML element                          |
+| `style` objects built from `theme.colors` and `layout.compact`                                                                                          | `className`, CSS strings, or hardcoded colors                               |
+| `onPress` and host primitives such as `ContextMenu` and `DropdownMenu`                                                                                  | `onClick`, `onMouseEnter`, or hand-rolled `Platform.OS === "web"` menus     |
+| `Linking`, `copyText`, and host UI primitives                                                                                                           | `window`, `document`, `localStorage`, `navigator`, `location` in components |
 
 The scaffold's `tsconfig.json` omits the DOM library. Keep DOM globals out of cross-platform
 components; do not add `/// <reference lib="dom" />` or `"DOM"` to `lib`.
-`layout.platform` carries the same value as React Native's `Platform.OS` for rendering decisions.
-The desktop (Electron) app reports `"web"`.
+
+`layout.platform` reports `"ios"`, `"android"`, or `"web"` (for browsers, Electron, and the native
+GPUI desktop client). React Native's `Platform.OS` reports the underlying runtime instead: `"ios"`,
+`"android"`, `"web"` (browsers and Electron), or `"macos"`, `"linux"`, or `"windows"` on the native
+GPUI desktop client. Because `Platform.OS` is not `"web"` on native desktop, use `layout.compact`
+for responsive layout decisions and use host primitives such as `ContextMenu` and `DropdownMenu`
+instead of branching on `Platform.OS === "web"`.
 
 ### Uncaught errors
 
@@ -3032,6 +3038,116 @@ the modal. Dismissal calls `onOpenChange(false)`; the plugin must update `open` 
 
 Modal children keep the plugin runtime context. `usePaseo`, `useRpc`, `useWorkspace`, and
 `useAgent` work inside them.
+
+### ContextMenu and DropdownMenu
+
+Import `ContextMenu` and `DropdownMenu` from `@getpaseo/plugin/client/ui` for declarative menus
+that work across browsers, Electron, native GPUI desktop, iOS, and Android without platform
+branches.
+
+- `ContextMenu` opens a cursor-anchored popover on right-click on wide desktop layouts and a bottom
+  sheet on compact layouts (long-press on touch native).
+- `DropdownMenu` opens a trigger-anchored popover on press on wide desktop layouts and a bottom
+  sheet on compact layouts.
+
+Pass a lazy `items` builder function (`() => readonly MenuEntry[]`). Paseo calls `items()` only
+while the menu is open, so closed rows allocate nothing. While open, Paseo keys rows and submenus
+by `id` and dispatches `onPress` through the latest entry, so background updates keep submenu
+navigation intact.
+
+Share one `getItems` builder between a row's `ContextMenu` and its trailing `DropdownMenu`:
+
+```tsx
+import { usePaseo, useWorkspace, type WorkspaceRef } from "@getpaseo/plugin/client";
+import {
+  ContextMenu,
+  DropdownMenu,
+  Icon,
+  useToast,
+  type MenuEntry,
+} from "@getpaseo/plugin/client/ui";
+import { Pressable, Text, View } from "react-native";
+
+function WorkspaceRow({ reference }: { reference: WorkspaceRef }) {
+  const workspace = useWorkspace(reference);
+  const paseo = usePaseo();
+  const toast = useToast();
+  if (!workspace) return null;
+
+  const title = workspace.title ?? workspace.name;
+  const getItems = (): readonly MenuEntry[] => [
+    {
+      kind: "item",
+      id: "pin",
+      title: workspace.pinnedAt ? "Unpin" : "Pin",
+      icon: "Pin",
+      checked: Boolean(workspace.pinnedAt),
+      onPress: () => paseo.workspaces.ref(reference).setPinned(!workspace.pinnedAt),
+    },
+    {
+      kind: "menu",
+      id: "labels",
+      title: "Labels",
+      icon: "Tag",
+      items: ["Inbox", "Later"].map((label) => ({
+        kind: "item",
+        id: `label-${label}`,
+        title: label,
+        checked: workspace.labels.includes(label),
+        onPress: async () => {
+          const assigned = !workspace.labels.includes(label);
+          await paseo.workspaces.ref(reference).setLabel(label, { assigned });
+          toast.show(assigned ? `Added "${label}"` : `Removed "${label}"`, { variant: "success" });
+        },
+      })),
+    },
+    { kind: "separator", id: "sep-danger" },
+    {
+      kind: "item",
+      id: "archive",
+      title: "Archive",
+      icon: "Archive",
+      tone: "danger",
+      onPress: () => paseo.workspaces.ref(reference).archive(),
+    },
+  ];
+
+  return (
+    <ContextMenu title={title} items={getItems}>
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        <Text style={{ flex: 1 }}>{title}</Text>
+        <DropdownMenu title={title} items={getItems}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${title}`}>
+            <Icon name="Ellipsis" size={14} />
+          </Pressable>
+        </DropdownMenu>
+      </View>
+    </ContextMenu>
+  );
+}
+```
+
+Both `ContextMenu` and `DropdownMenu` accept the same props:
+
+| Prop       | Type                         | Required | Behavior                                                         |
+| ---------- | ---------------------------- | -------- | ---------------------------------------------------------------- |
+| `title`    | `string`                     | No       | Header shown on compact bottom sheets. Ignored on wide popovers. |
+| `items`    | `() => readonly MenuEntry[]` | Yes      | Lazy builder called only while the menu is open.                 |
+| `disabled` | `boolean`                    | No       | Prevents opening the menu when `true`.                           |
+| `children` | `ReactNode`                  | Yes      | Trigger content.                                                 |
+
+Each `MenuEntry` is one of four discriminated shapes:
+
+| `kind`        | Fields                                                                                                          | Behavior                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `"item"`      | `id`, `title`, `onPress()`, optional `icon`, `tone` (`"default" \| "danger"`), `checked`, `disabled`, `visible` | Action row. Rejected promises from `onPress` surface as error toasts.          |
+| `"menu"`      | `id`, `title`, `items: readonly MenuEntry[]`, optional `icon`, `disabled`, `visible`                            | Nested submenu (flyout on wide layouts, pushed page on sheets).                |
+| `"label"`     | `id`, `title`                                                                                                   | Non-interactive section heading.                                               |
+| `"separator"` | `id`                                                                                                            | Divider line. Leading, trailing, and adjacent dividers collapse automatically. |
+
+If `items()` returns an empty array (or no visible entries remain), the menu does not open. Custom
+icon components and menu actions keep the plugin runtime context (`usePaseo`, `useToast`,
+`useSettings`, `useRpc`) across desktop popovers and compact bottom sheets.
 
 ### Scrolling
 
