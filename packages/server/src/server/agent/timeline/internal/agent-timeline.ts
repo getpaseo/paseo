@@ -491,9 +491,11 @@ export class AgentTimeline {
       let record: ReturnType<TimelineDelivery> | undefined;
       if (delivery) {
         const history = this.deliveryHistory(scope);
-        const ledger = history.state(TimelineNoticeLedger);
-        if (!ledger.isSeeded) {
-          await this.ensureNoticeLedgerSeeded(scope, ledger);
+        if (delivery.requiresNoticeLedger) {
+          const ledger = history.state(TimelineNoticeLedger);
+          if (!ledger.isSeeded) {
+            await this.ensureNoticeLedgerSeeded(scope, ledger);
+          }
         }
         record = delivery(history);
         if (!record) return { kind: "dropped" };
@@ -1008,13 +1010,21 @@ export class AgentTimeline {
     scope: TimelineScope,
     ledger: TimelineNoticeLedger,
   ): Promise<void> {
-    const { floorSeq, notices } = await this.backendFor(scope).trailingNotices(scope);
     const entries: TimelineNoticeLedgerEntry[] = [];
-    if (floorSeq > 0) entries.push({ seq: floorSeq, key: null });
-    for (const notice of notices) {
-      const key = timelineNoticeDedupeKey(notice.item);
-      if (key !== null) entries.push({ seq: notice.seq, key });
-    }
+    let floorSeq = 0;
+    await this.backendFor(scope).walkActiveCommitsBack(scope, ({ seq, item }) => {
+      if (isTimelineNoticeResetActivity(item)) {
+        floorSeq = seq;
+        entries.push({ seq, key: null });
+        return false;
+      }
+      const key = timelineNoticeDedupeKey(item);
+      if (key !== null) {
+        entries.push({ seq, key });
+      }
+      return true;
+    });
+    entries.reverse();
     ledger.seed(entries, floorSeq);
   }
 

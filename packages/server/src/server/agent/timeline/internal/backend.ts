@@ -280,18 +280,20 @@ export interface AgentTimelineBackend {
   ): MaybePromise<ProjectedTimelineRow[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
   /**
-   * Trailing notification and error items committed after the latest active conversation activity
-   * (`user_message`, `assistant_message`, or `tool_call`), oldest first, plus that activity's
-   * latest update sequence (`floorSeq`, or 0 when none).
+   * Walks active committed events in descending commit-sequence order, invoking `visit` until it
+   * returns `false` or active history is exhausted.
    */
-  trailingNotices(scope: TimelineScope): MaybePromise<TrailingNoticesSnapshot>;
+  walkActiveCommitsBack(
+    scope: TimelineScope,
+    visit: (entry: CommittedTimelineEntry) => boolean,
+  ): MaybePromise<void>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */
   lastAssistantMessage(scope: TimelineScope, turnId?: string): MaybePromise<string | null>;
 }
 
-export interface TrailingNoticesSnapshot {
-  floorSeq: number;
-  notices: Array<{ seq: number; item: AgentTimelineItem }>;
+export interface CommittedTimelineEntry {
+  seq: number;
+  item: AgentTimelineItem;
 }
 
 /** The scope has no history: it was never created, or it was deleted. */

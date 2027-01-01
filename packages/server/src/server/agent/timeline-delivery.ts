@@ -24,9 +24,12 @@ export class TimelineDeliveryHistory {
 }
 
 /** Return null to suppress a duplicate or a callback to run after the write commits. */
-export type TimelineDelivery = (
+export type TimelineDelivery = ((
   history: TimelineDeliveryHistory,
-) => ((seq?: number) => void) | null;
+) => ((seq?: number) => void) | null) & {
+  /** Set by policies backed by `TimelineNoticeLedger` so unrelated deliveries skip tail seeding. */
+  readonly requiresNoticeLedger?: true;
+};
 
 /** Conversation items that end an idle notice stretch and allow fresh recurrences. */
 export function isTimelineNoticeResetActivity(item: AgentTimelineItem): boolean {
@@ -151,7 +154,9 @@ export function timelineNoticeDelivery(
   item: AgentTimelineItem,
   replacementKey?: string,
 ): TimelineDelivery {
-  return (history) => history.state(TimelineNoticeLedger).admit(item, replacementKey);
+  const delivery: TimelineDelivery = (history) =>
+    history.state(TimelineNoticeLedger).admit(item, replacementKey);
+  return Object.assign(delivery, { requiresNoticeLedger: true as const });
 }
 
 /**

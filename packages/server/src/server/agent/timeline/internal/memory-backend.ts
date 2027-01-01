@@ -10,6 +10,7 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  CommittedTimelineEntry,
   DeliveryEvidence,
   DeliveryKeys,
   TimelineBackendAppendResult,
@@ -313,8 +314,11 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     return state.projection.getLastItem(state.nextSeq - 1);
   }
 
-  trailingNotices(scope: TimelineScope) {
-    return this.requireState(scope).projection.getTrailingNotices();
+  walkActiveCommitsBack(
+    scope: TimelineScope,
+    visit: (entry: CommittedTimelineEntry) => boolean,
+  ): void {
+    this.requireState(scope).projection.walkActiveCommitsBack(visit);
   }
 
   lastAssistantMessage(scope: TimelineScope, turnId?: string): string | null {

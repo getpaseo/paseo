@@ -7,6 +7,11 @@ export interface StreamRetryState {
   details?: string | null;
 }
 
+export interface StreamRetryUpdateInput {
+  message: string;
+  details?: string | null;
+}
+
 export type StreamRetryTerminalOutcome =
   | { status: "completed" }
   | { status: "canceled" }
@@ -20,6 +25,12 @@ export interface StreamRetryIdentity {
   callIdPrefix: string;
 }
 
+export interface MapStreamRetryToStatusLineInput {
+  retry: StreamRetryState;
+  outcome: StreamRetryOutcome;
+  identity: Pick<StreamRetryIdentity, "name" | "source">;
+}
+
 export function formatProviderRetryMessage(attempt: number, message: string): string {
   const trimmed = message.trim();
   return trimmed
@@ -31,11 +42,11 @@ export function formatProviderRetryMessage(attempt: number, message: string): st
  * Maps an active provider reconnect/retry run to a single in-place updating status row so retry
  * attempts update one card instead of accumulating repeated error cards in the timeline.
  */
-export function mapStreamRetryToStatusLine(
-  retry: StreamRetryState,
-  outcome: StreamRetryOutcome,
-  identity: Pick<StreamRetryIdentity, "name" | "source">,
-): ToolCallTimelineItem {
+export function mapStreamRetryToStatusLine({
+  retry,
+  outcome,
+  identity,
+}: MapStreamRetryToStatusLineInput): ToolCallTimelineItem {
   const base = {
     type: "tool_call" as const,
     callId: retry.callId,
@@ -67,20 +78,24 @@ export class StreamRetryTracker {
     return this.active?.message;
   }
 
-  update(input: { message: string; details?: string | null }): ToolCallTimelineItem {
+  update(input: StreamRetryUpdateInput): ToolCallTimelineItem {
     this.active = {
       callId: this.active?.callId ?? `${this.identity.callIdPrefix}:${randomUUID()}`,
       message: input.message,
       ...(input.details !== undefined ? { details: input.details } : {}),
     };
-    return mapStreamRetryToStatusLine(this.active, { status: "running" }, this.identity);
+    return mapStreamRetryToStatusLine({
+      retry: this.active,
+      outcome: { status: "running" },
+      identity: this.identity,
+    });
   }
 
   settle(outcome: StreamRetryTerminalOutcome): ToolCallTimelineItem | null {
     const retry = this.active;
     if (!retry) return null;
     this.active = null;
-    return mapStreamRetryToStatusLine(retry, outcome, this.identity);
+    return mapStreamRetryToStatusLine({ retry, outcome, identity: this.identity });
   }
 
   clear(): void {

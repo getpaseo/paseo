@@ -1,5 +1,5 @@
 import pino from "pino";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { createTestPaseoDaemon, DaemonClient } from "../test-utils/index.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createMessageCollector, type MessageCollector } from "../test-utils/message-collector.js";
@@ -121,6 +121,11 @@ describe("live daemon notice deduplication and retry status updates", () => {
       delayMs: 1000,
       errorMessage: "MCP gateway timeout",
     });
+    await vi.waitFor(() =>
+      expect(
+        filterNamedToolCalls(collectLiveTimelineItems(collector, agent.id), "pi_retry"),
+      ).toHaveLength(1),
+    );
     piSession.emit({
       type: "auto_retry_start",
       attempt: 2,
@@ -128,6 +133,11 @@ describe("live daemon notice deduplication and retry status updates", () => {
       delayMs: 2000,
       errorMessage: "MCP gateway timeout",
     });
+    await vi.waitFor(() =>
+      expect(
+        filterNamedToolCalls(collectLiveTimelineItems(collector, agent.id), "pi_retry"),
+      ).toHaveLength(2),
+    );
     piSession.emit({
       type: "auto_retry_start",
       attempt: 3,
@@ -135,6 +145,11 @@ describe("live daemon notice deduplication and retry status updates", () => {
       delayMs: 4000,
       errorMessage: "MCP gateway timeout",
     });
+    await vi.waitFor(() =>
+      expect(
+        filterNamedToolCalls(collectLiveTimelineItems(collector, agent.id), "pi_retry"),
+      ).toHaveLength(3),
+    );
     piSession.emit({ type: "auto_retry_end", success: true, attempt: 3 });
     piSession.finishAgentRun({
       message: {
@@ -152,15 +167,24 @@ describe("live daemon notice deduplication and retry status updates", () => {
 
     const liveItemsAfterRecovery = collectLiveTimelineItems(collector, agent.id);
     const liveRetries = filterNamedToolCalls(liveItemsAfterRecovery, "pi_retry");
-    expect(liveRetries.length).toBeGreaterThanOrEqual(2);
-    expect(new Set(liveRetries.map((item) => item.callId)).size).toBe(1);
-    expect(liveRetries.at(-1)).toMatchObject({
-      type: "tool_call",
-      name: "pi_retry",
-      status: "completed",
-      error: null,
-      detail: { type: "plain_text", label: "Reconnected", icon: "sparkles" },
-    });
+    expect(liveRetries).toHaveLength(4);
+    const recoveryCallId = liveRetries[0]!.callId;
+    expect(liveRetries.map((item) => item.callId)).toEqual([
+      recoveryCallId,
+      recoveryCallId,
+      recoveryCallId,
+      recoveryCallId,
+    ]);
+    expect(liveRetries).toMatchObject([
+      { status: "running", detail: { label: "Provider retry (attempt 1): MCP gateway timeout" } },
+      { status: "running", detail: { label: "Provider retry (attempt 2): MCP gateway timeout" } },
+      { status: "running", detail: { label: "Provider retry (attempt 3): MCP gateway timeout" } },
+      {
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", label: "Reconnected", icon: "sparkles" },
+      },
+    ]);
     expect(liveItemsAfterRecovery.filter((item) => item.type === "error")).toEqual([]);
 
     const timelineAfterRecovery = await client.fetchAgentTimeline(agent.id, {
@@ -173,6 +197,7 @@ describe("live daemon notice deduplication and retry status updates", () => {
     );
     expect(storedRetriesAfterRecovery).toHaveLength(1);
     expect(storedRetriesAfterRecovery[0]).toMatchObject({
+      callId: recoveryCallId,
       status: "completed",
       detail: { type: "plain_text", label: "Reconnected" },
     });
@@ -180,7 +205,8 @@ describe("live daemon notice deduplication and retry status updates", () => {
       timelineAfterRecovery.entries.filter((entry) => entry.item.type === "error"),
     ).toHaveLength(0);
 
-    // 2) Retry burst interrupted by cancellation settles the row as canceled.
+    // 2) Retry burst interrupted by cancellation settles the live and stored row as canceled.
+    const liveCountBeforeSecondTurn = liveItemsAfterRecovery.length;
     await client.sendMessage(agent.id, "Second check");
 
     piSession.emit({ type: "agent_start" });
@@ -192,6 +218,14 @@ describe("live daemon notice deduplication and retry status updates", () => {
       delayMs: 1000,
       errorMessage: "Temporary 503",
     });
+    await vi.waitFor(() =>
+      expect(
+        filterNamedToolCalls(
+          collectLiveTimelineItems(collector, agent.id).slice(liveCountBeforeSecondTurn),
+          "pi_retry",
+        ),
+      ).toHaveLength(1),
+    );
     piSession.emit({
       type: "auto_retry_start",
       attempt: 2,
@@ -199,9 +233,39 @@ describe("live daemon notice deduplication and retry status updates", () => {
       delayMs: 2000,
       errorMessage: "Temporary 503",
     });
+    await vi.waitFor(() =>
+      expect(
+        filterNamedToolCalls(
+          collectLiveTimelineItems(collector, agent.id).slice(liveCountBeforeSecondTurn),
+          "pi_retry",
+        ),
+      ).toHaveLength(2),
+    );
 
     await client.cancelAgent(agent.id);
     await client.waitForFinish(agent.id, 10_000);
+
+    const liveItemsAfterCancel = collectLiveTimelineItems(collector, agent.id).slice(
+      liveCountBeforeSecondTurn,
+    );
+    const liveCancelRetries = filterNamedToolCalls(liveItemsAfterCancel, "pi_retry");
+    expect(liveCancelRetries).toHaveLength(3);
+    const cancelCallId = liveCancelRetries[0]!.callId;
+    expect(cancelCallId).not.toBe(recoveryCallId);
+    expect(liveCancelRetries.map((item) => item.callId)).toEqual([
+      cancelCallId,
+      cancelCallId,
+      cancelCallId,
+    ]);
+    expect(liveCancelRetries).toMatchObject([
+      { status: "running", detail: { label: "Provider retry (attempt 1): Temporary 503" } },
+      { status: "running", detail: { label: "Provider retry (attempt 2): Temporary 503" } },
+      {
+        status: "canceled",
+        error: null,
+        detail: { type: "plain_text", label: "Provider retry (attempt 2): Temporary 503" },
+      },
+    ]);
 
     const timelineAfterCancel = await client.fetchAgentTimeline(agent.id, {
       direction: "tail",
@@ -213,6 +277,7 @@ describe("live daemon notice deduplication and retry status updates", () => {
     );
     expect(storedRetriesAfterCancel).toHaveLength(2);
     expect(storedRetriesAfterCancel[1]).toMatchObject({
+      callId: cancelCallId,
       type: "tool_call",
       name: "pi_retry",
       status: "canceled",
