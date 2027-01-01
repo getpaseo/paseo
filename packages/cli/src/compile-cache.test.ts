@@ -7,8 +7,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, test } from "vitest";
 import {
+  compileCachePathOf,
   compileCacheReadOf,
-  compileCacheWriteOf,
 } from "../../server/src/test-utils/compile-cache-report.js";
 import { isPlatform } from "../../server/src/test-utils/platform.js";
 
@@ -39,9 +39,12 @@ test.skipIf(isPlatform("win32"))(
     const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-compile-cache-"));
     try {
       const first = runCliVersion(home);
+      // Node's write message shares stderr with other writers and can arrive torn, so look for
+      // the entry it said it would read.
+      const entry = compileCachePathOf("src/run.ts").exec(first)?.[1] ?? "";
+      expect(existsSync(entry), first).toBe(true);
       const second = runCliVersion(home);
 
-      expect(first).toMatch(compileCacheWriteOf("src/run.ts"));
       expect(second).toMatch(compileCacheReadOf("src/run.ts"));
       expect(existsSync(path.join(home, "cache", "compile"))).toBe(true);
     } finally {
