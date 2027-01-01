@@ -9654,6 +9654,19 @@ export class AgentManager {
       provider,
       ...(turnId !== undefined ? { turnId } : {}),
     };
+    if (item.type === "notification" || item.type === "error") {
+      this.logger.info(
+        {
+          agentId,
+          provider,
+          ...(turnId !== undefined ? { turnId } : {}),
+          itemType: item.type,
+          ...(item.type === "notification" ? { noticeLevel: item.level } : {}),
+          message: item.message,
+        },
+        "agent.timeline.notice",
+      );
+    }
     const result = await this.timeline.ingest(
       { agentId },
       {
@@ -9689,19 +9702,6 @@ export class AgentManager {
         },
       },
     );
-    if (result.kind === "dropped" && (item.type === "notification" || item.type === "error")) {
-      this.logger.info(
-        {
-          agentId,
-          provider,
-          ...(turnId !== undefined ? { turnId } : {}),
-          itemType: item.type,
-          ...(item.type === "notification" ? { level: item.level } : {}),
-          message: item.message,
-        },
-        "Suppressed duplicate timeline notice",
-      );
-    }
     this.reportUnpublished(agentId, result);
   }
 

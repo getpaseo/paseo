@@ -3165,6 +3165,43 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
           })
         ).kind,
       ).toBe("dropped");
+
+      // A tool completion after a notice updates the tool row at a later seq even though the row
+      // stays anchored at its original seqStart; reopening must treat the completion as newer
+      // activity and allow a fresh notice.
+      const toolScope = root("reopen-after-tool-completion");
+      await first.create(toolScope);
+      await first.ingest(toolScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-reopen",
+          name: "read",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      await first.ingest(toolScope, {
+        item: { type: "notification", level: "warning", message: "MCP offline" },
+      });
+      await first.ingest(toolScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-reopen",
+          name: "read",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      const reopenedAfterTool = new AgentTimeline(backend);
+      expect(
+        (
+          await reopenedAfterTool.ingest(toolScope, {
+            item: { type: "notification", level: "warning", message: "MCP offline" },
+          })
+        ).kind,
+      ).toBe("recorded");
     });
   },
 );

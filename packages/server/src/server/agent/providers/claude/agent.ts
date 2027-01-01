@@ -136,7 +136,7 @@ import {
   isTimelineNoticeResetActivity,
   TimelineDeliveryHistory,
   TimelineNoticeLedger,
-  timelineNoticeDedupeKey,
+  timelineNoticeDelivery,
   type TimelineDelivery,
 } from "../../timeline-delivery.js";
 import { runUpdateCommand, updatedForNewAgents } from "../update-command.js";
@@ -8680,22 +8680,8 @@ function resolveClaudeNotificationDelivery(
     (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
       event.type === "timeline" && event.item.type === "notification",
   )?.item;
-  return claudeNotificationDelivery(
-    key,
-    notificationItem ? timelineNoticeDedupeKey(notificationItem) : null,
-  );
-}
-
-function claudeNotificationDelivery(key: string, contentKey: string | null): TimelineDelivery {
-  const keyEntry = `claude-key:${key}`;
-  return (history) => {
-    const ledger = history.state(TimelineNoticeLedger);
-    if (ledger.hasNotice(keyEntry) || (contentKey !== null && ledger.hasNotice(contentKey))) {
-      return null;
-    }
-    return (seq) => {
-      ledger.recordNotice(keyEntry, seq);
-      if (contentKey !== null) ledger.recordNotice(contentKey, seq);
-    };
-  };
+  if (!notificationItem) {
+    return undefined;
+  }
+  return timelineNoticeDelivery(notificationItem, key);
 }

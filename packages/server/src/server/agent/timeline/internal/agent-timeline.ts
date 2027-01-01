@@ -2,6 +2,7 @@ import {
   isTimelineNoticeResetActivity,
   TimelineDeliveryHistory,
   timelineNoticeDedupeKey,
+  timelineNoticeDelivery,
   TimelineNoticeLedger,
   type TimelineDelivery,
 } from "../../timeline-delivery.js";
@@ -481,28 +482,24 @@ export class AgentTimeline {
         }
       }
       if (await this.backendFor(scope).isRetired(scope, entry)) return { kind: "dropped" };
-      const delivery = options?.delivery;
-      const noticeKey = delivery ? null : timelineNoticeDedupeKey(entry.item);
-      let ledger: TimelineNoticeLedger | undefined;
+      const delivery =
+        options?.delivery ??
+        (timelineNoticeDedupeKey(entry.item) !== null
+          ? timelineNoticeDelivery(entry.item)
+          : undefined);
       let record: ReturnType<TimelineDelivery> | undefined;
-      if (noticeKey !== null || delivery) {
+      if (delivery) {
         const history = this.deliveryHistory(scope);
-        ledger = history.state(TimelineNoticeLedger);
+        const ledger = history.state(TimelineNoticeLedger);
         if (!ledger.isSeeded) {
           await this.ensureNoticeLedgerSeeded(scope, ledger);
         }
-        if (delivery) {
-          record = delivery(history);
-          if (!record) return { kind: "dropped" };
-        } else if (noticeKey !== null && ledger.hasNotice(noticeKey)) {
-          return { kind: "dropped" };
-        }
+        record = delivery(history);
+        if (!record) return { kind: "dropped" };
       }
       const [commit] = await this.commit(scope, [entry]);
       record?.(commit.row.seq);
-      if (noticeKey !== null) {
-        ledger?.recordNotice(noticeKey, commit.row.seq);
-      } else if (isTimelineNoticeResetActivity(entry.item)) {
+      if (!delivery && isTimelineNoticeResetActivity(entry.item)) {
         this.deliveries
           .get(sizeKey(scope))
           ?.state(TimelineNoticeLedger)
@@ -1002,12 +999,7 @@ export class AgentTimeline {
     const ledger = history.state(TimelineNoticeLedger);
     if (!ledger.isSeeded) return;
     for (const commit of commits) {
-      const noticeKey = timelineNoticeDedupeKey(commit.row.item);
-      if (noticeKey !== null) {
-        ledger.recordNotice(noticeKey, commit.row.seq);
-      } else if (isTimelineNoticeResetActivity(commit.row.item)) {
-        ledger.observeActivity(commit.row.seq);
-      }
+      ledger.observeCommitted(commit.row.item, commit.row.seq);
     }
   }
 
@@ -1016,7 +1008,7 @@ export class AgentTimeline {
     ledger: TimelineNoticeLedger,
   ): Promise<void> {
     const backend = this.backendFor(scope);
-    const trailing: Array<{ seq: number; key: string | null }> = [];
+    let trailing: Array<{ seq: number; key: string | null }> = [];
     let beforeSeq: number | undefined;
     let floorSeq = 0;
     const batchSize = 64;
@@ -1026,6 +1018,10 @@ export class AgentTimeline {
       let hitActivity = false;
       for (const row of rows) {
         if (isTimelineNoticeResetActivity(row.item)) {
+          // A projected tool call or assistant message that updated after a notice (for example
+          // `tool running (seq 1) -> notice (seq 2) -> tool completed (seq 3)`) is anchored at its
+          // earlier `seqStart`, so drop any notices with seq < row.seq that it already superseded.
+          trailing = trailing.filter((entry) => entry.seq > row.seq);
           trailing.push({ seq: row.seq, key: null });
           floorSeq = row.seq;
           hitActivity = true;

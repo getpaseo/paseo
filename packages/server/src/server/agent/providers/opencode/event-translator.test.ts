@@ -2,6 +2,7 @@ import { collectTimelineSnapshot } from "./test-utils/v2-timeline.js";
 import type { SessionMessageAssistant, SessionMessageUser } from "@opencode/client";
 import { V2Timeline } from "./v2/timeline.js";
 import { describe, expect, it } from "vitest";
+import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 
 import { translateOpenCodeEvent, type OpenCodeEventTranslationState } from "../opencode-agent.js";
 
@@ -1461,11 +1462,14 @@ describe("translateOpenCodeEvent", () => {
     );
 
     expect(busyBetween).toEqual([]);
-    const item1 = attempt1[0]?.type === "timeline" ? attempt1[0].item : null;
-    const item2 = attempt2[0]?.type === "timeline" ? attempt2[0].item : null;
-    expect(item1?.type).toBe("tool_call");
-    expect(item2?.type).toBe("tool_call");
-    if (item1?.type !== "tool_call" || item2?.type !== "tool_call") return;
+    const expectToolCall = (event: AgentStreamEvent | undefined) => {
+      if (event?.type !== "timeline" || event.item.type !== "tool_call") {
+        throw new Error(`Expected tool_call timeline event, got ${JSON.stringify(event)}`);
+      }
+      return event.item;
+    };
+    const item1 = expectToolCall(attempt1[0]);
+    const item2 = expectToolCall(attempt2[0]);
     expect(item2.callId).toBe(item1.callId);
     expect(item2.detail).toEqual({
       type: "plain_text",
@@ -1478,7 +1482,7 @@ describe("translateOpenCodeEvent", () => {
       {
         type: "message.updated",
         properties: {
-          info: { id: "msg-1", sessionID: "session-1", role: "assistant" } as never,
+          info: { id: "msg-1", sessionID: "session-1", role: "assistant" },
         },
       },
       state,
@@ -1528,9 +1532,7 @@ describe("translateOpenCodeEvent", () => {
       },
       state,
     );
-    const nextItem = nextRetry[0]?.type === "timeline" ? nextRetry[0].item : null;
-    expect(nextItem?.type).toBe("tool_call");
-    if (nextItem?.type !== "tool_call") return;
+    const nextItem = expectToolCall(nextRetry[0]);
     expect(nextItem.callId).not.toBe(item1.callId);
 
     const failed = translateOpenCodeEvent(

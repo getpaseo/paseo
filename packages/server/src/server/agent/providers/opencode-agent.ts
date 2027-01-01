@@ -2,10 +2,11 @@ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import {
+  consumeStreamRetryStatusLine,
   formatProviderRetryMessage,
   mapStreamRetryToStatusLine,
   type StreamRetryOutcome,
-  type StreamRetryState,
+  type StreamRetrySlot,
 } from "./stream-retry-status.js";
 import {
   createOpencodeClient,
@@ -2039,7 +2040,7 @@ export interface OpenCodeEventTranslationState {
   hydratedMessageFingerprints?: Map<string, string>;
   hydratedPartFingerprints?: Map<string, string>;
   suppressAssistantMessagesUntilIdle?: { active: boolean };
-  activeStreamRetry?: { current: StreamRetryState | null };
+  activeStreamRetry?: StreamRetrySlot;
   partTypes: Map<string, string>;
   subAgentsByCallId?: Map<string, OpenCodeSubAgentActivityState>;
   subAgentCallIdByChildSessionId?: Map<string, string>;
@@ -2593,14 +2594,13 @@ function settleOpenCodeStreamRetry(
   outcome: StreamRetryOutcome,
   events: AgentStreamEvent[],
 ): void {
-  const retry = state.activeStreamRetry?.current;
-  if (!retry) return;
-  state.activeStreamRetry!.current = null;
-  events.push({
-    type: "timeline",
-    provider: "opencode",
-    item: mapStreamRetryToStatusLine(retry, outcome, OPENCODE_STREAM_RETRY_IDENTITY),
-  });
+  const item = consumeStreamRetryStatusLine(
+    state.activeStreamRetry,
+    outcome,
+    OPENCODE_STREAM_RETRY_IDENTITY,
+  );
+  if (!item) return;
+  events.push({ type: "timeline", provider: "opencode", item });
 }
 
 function getOpenCodeSubAgentMaps(state: OpenCodeEventTranslationState): {
@@ -3666,7 +3666,7 @@ class OpenCodeAgentSession implements AgentSession {
   private compactionSummaryMessageIds = new Set<string>();
   private emittedCompactionPartIds = new Set<string>();
   private suppressAssistantMessagesUntilIdle = { active: false };
-  private readonly activeStreamRetry: { current: StreamRetryState | null } = { current: null };
+  private readonly activeStreamRetry: StreamRetrySlot = { current: null };
   private partTypes = new Map<string, string>();
   private availableModesCache: AgentMode[] | null = null;
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
@@ -4564,6 +4564,24 @@ class OpenCodeAgentSession implements AgentSession {
     const latestAssistant = messages?.findLast((message) => message.info.role === "assistant");
     const recoveredStatus = recoverChildStatus(snapshot !== null, status?.type, latestAssistant);
     if (!recoveredStatus) return;
+    if (recoveredStatus !== "running") {
+      const childRetryItem = consumeStreamRetryStatusLine(
+        this.childTranslationStates.get(child.id)?.activeStreamRetry,
+        recoveredStatus === "failed"
+          ? { status: "failed", error: "Provider retry failed" }
+          : { status: "completed" },
+        OPENCODE_STREAM_RETRY_IDENTITY,
+      );
+      if (childRetryItem) {
+        const retryEvent: AgentStreamEvent = {
+          type: "provider_subagent",
+          provider: "opencode",
+          event: { type: "timeline", id: child.id, item: childRetryItem },
+        };
+        this.recordProviderInternalEvent(retryEvent);
+        this.notifySubscribers(retryEvent, null);
+      }
+    }
     const statusEvent: AgentStreamEvent = {
       type: "provider_subagent",
       provider: "opencode",
@@ -5146,17 +5164,13 @@ class OpenCodeAgentSession implements AgentSession {
   }
 
   private settleSessionStreamRetry(outcome: StreamRetryOutcome, turnId: string): void {
-    const retry = this.activeStreamRetry.current;
-    if (!retry) return;
-    this.activeStreamRetry.current = null;
-    this.notifySubscribers(
-      {
-        type: "timeline",
-        provider: "opencode",
-        item: mapStreamRetryToStatusLine(retry, outcome, OPENCODE_STREAM_RETRY_IDENTITY),
-      },
-      turnId,
+    const item = consumeStreamRetryStatusLine(
+      this.activeStreamRetry,
+      outcome,
+      OPENCODE_STREAM_RETRY_IDENTITY,
     );
+    if (!item) return;
+    this.notifySubscribers({ type: "timeline", provider: "opencode", item }, turnId);
   }
 
   private trackToolCall(item: ToolCallTimelineItem): void {

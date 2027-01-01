@@ -91,10 +91,43 @@ export class TimelineNoticeLedger implements Rewindable {
   }
 
   observeActivity(seq?: number): void {
-    if (this.entries.length > 0 && this.entries[this.entries.length - 1]!.key === null) {
-      return;
+    this.entries.length = 0;
+    if (seq !== undefined) {
+      this.entries.push({ seq, key: null });
+      this.seedFloorSeq = seq;
     }
-    this.entries.push({ seq: seq ?? 0, key: null });
+  }
+
+  /**
+   * Single policy owner for deduplicating idle timeline notices and errors, with an optional
+   * provider replacement key (such as Claude Code's `system/notification` key).
+   */
+  admit(item: AgentTimelineItem, replacementKey?: string): ((seq?: number) => void) | null {
+    const contentKey = timelineNoticeDedupeKey(item);
+    const extraKey = replacementKey ? `key:${replacementKey}` : null;
+    if (
+      (contentKey !== null && this.hasNotice(contentKey)) ||
+      (extraKey !== null && this.hasNotice(extraKey))
+    ) {
+      return null;
+    }
+    if (contentKey === null && extraKey === null) {
+      return () => {};
+    }
+    return (seq) => {
+      if (contentKey !== null) this.recordNotice(contentKey, seq);
+      if (extraKey !== null) this.recordNotice(extraKey, seq);
+    };
+  }
+
+  /** Records a committed history or live item without filtering it. */
+  observeCommitted(item: AgentTimelineItem, seq?: number): void {
+    const contentKey = timelineNoticeDedupeKey(item);
+    if (contentKey !== null) {
+      this.recordNotice(contentKey, seq);
+    } else if (isTimelineNoticeResetActivity(item)) {
+      this.observeActivity(seq);
+    }
   }
 
   rewind(retireFromSeq: number): void {
@@ -108,4 +141,12 @@ export class TimelineNoticeLedger implements Rewindable {
       this.entries.pop();
     }
   }
+}
+
+/** Delivery policy backed by `TimelineNoticeLedger` for generic and keyed provider notices. */
+export function timelineNoticeDelivery(
+  item: AgentTimelineItem,
+  replacementKey?: string,
+): TimelineDelivery {
+  return (history) => history.state(TimelineNoticeLedger).admit(item, replacementKey);
 }

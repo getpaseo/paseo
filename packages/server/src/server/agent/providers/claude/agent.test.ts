@@ -5571,12 +5571,12 @@ describe("ClaudeAgentSession context window usage", () => {
           notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 3)'),
           notification("mcp-reconnect-failed-linear", 'MCP server "linear" failed (attempt 1)'),
           notification("mcp-reconnect-failed-linear", 'MCP server "linear" failed (attempt 2)'),
-          createSuccessResult("turn 1 ok"),
+          createSuccessResult(),
         ],
         [
           notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 4)'),
           notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 5)'),
-          createSuccessResult("turn 2 ok"),
+          createSuccessResult(),
         ],
       ]),
       resolveBinary: async () => "/test/claude/bin",
@@ -5606,7 +5606,7 @@ describe("ClaudeAgentSession context window usage", () => {
           message: 'MCP server "linear" failed (attempt 1)',
         },
       ]);
-      // Intervening assistant activity in turn 1 allows a fresh recurrence in turn 2,
+      // Starting turn 2 resets the notice window so the key records once again,
       // while suppressing the immediate repeat within turn 2.
       expect(turn2Notifs).toEqual([
         {
@@ -5642,11 +5642,11 @@ describe("ClaudeAgentSession context window usage", () => {
         [
           notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 1)'),
           notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 2)'),
-          createSuccessResult("turn 1"),
+          createSuccessResult(),
         ],
         [
           notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 3)'),
-          createSuccessResult("turn 2"),
+          createSuccessResult(),
         ],
       ]),
       resolveBinary: async () => "/test/claude/bin",

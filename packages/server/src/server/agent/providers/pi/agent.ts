@@ -1,10 +1,11 @@
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
+  consumeStreamRetryStatusLine,
   formatProviderRetryMessage,
   mapStreamRetryToStatusLine,
   type StreamRetryOutcome,
-  type StreamRetryState,
+  type StreamRetrySlot,
 } from "../stream-retry-status.js";
 import {
   MessageContentStream,
@@ -1260,7 +1261,7 @@ export class PiRpcAgentSession implements AgentSession {
   private activeClientMessageId: string | null = null;
   private activeAssistantMessageId: string | null = null;
   private readonly activeAssistantContent = new MessageContentStream();
-  private activeStreamRetry: StreamRetryState | null = null;
+  private readonly activeStreamRetry: StreamRetrySlot = { current: null };
   private activeTurnStarted = false;
   private activeTurnStartedEmitted = false;
   // A run Pi starts by itself (extension message, process exit notice, answered ask) has no
@@ -2403,7 +2404,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.interruptingTurn = null;
     if (!this.activeTurnId && !this.activeTurnStarted) {
       this.activeAssistantContent.reset();
-      this.activeStreamRetry = null;
+      this.activeStreamRetry.current = null;
       return;
     }
     const turnId = this.currentTurnIdForEvent();
@@ -2420,7 +2421,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.clearNoTurnBuffers();
     // Shutdown preserves unfinished work, but a timed-out Stop still cancels it.
     if (this.closed && !stopped) {
-      this.activeStreamRetry = null;
+      this.activeStreamRetry.current = null;
       return;
     }
     this.settleStreamRetry(stopped ? { status: "canceled" } : { status: "failed", error }, turnId);
@@ -2643,11 +2644,11 @@ export class PiRpcAgentSession implements AgentSession {
     }
     this.firstToken.replyUpdated(event.assistantMessageEvent, Date.now());
     const message = event.message?.role === "assistant" ? event.message : undefined;
-    this.emitMessageContentChunks(
-      this.activeAssistantContent.update(event.assistantMessageEvent),
-      turnId,
-      message?.responseId,
-    );
+    const chunks = this.activeAssistantContent.update(event.assistantMessageEvent);
+    if (chunks.length > 0) {
+      this.settleStreamRetry({ status: "completed" }, turnId);
+    }
+    this.emitMessageContentChunks(chunks, turnId, message?.responseId);
   }
 
   private handleToolExecutionStart(
@@ -2685,8 +2686,8 @@ export class PiRpcAgentSession implements AgentSession {
     event: Extract<PiAgentSessionEvent, { type: "auto_retry_start" }>,
     turnId: string | undefined,
   ): void {
-    this.activeStreamRetry = {
-      callId: this.activeStreamRetry?.callId ?? `pi-retry:${randomUUID()}`,
+    this.activeStreamRetry.current = {
+      callId: this.activeStreamRetry.current?.callId ?? `pi-retry:${randomUUID()}`,
       message: formatProviderRetryMessage(event.attempt, event.errorMessage),
     };
     this.emit({
@@ -2694,7 +2695,7 @@ export class PiRpcAgentSession implements AgentSession {
       provider: this.provider,
       turnId,
       item: mapStreamRetryToStatusLine(
-        this.activeStreamRetry,
+        this.activeStreamRetry.current,
         { status: "running" },
         PI_STREAM_RETRY_IDENTITY,
       ),
@@ -2712,7 +2713,7 @@ export class PiRpcAgentSession implements AgentSession {
             status: "failed",
             error:
               event.finalError?.trim() ||
-              this.activeStreamRetry?.message ||
+              this.activeStreamRetry.current?.message ||
               "Provider retry failed",
           },
       turnId,
@@ -2720,14 +2721,17 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private settleStreamRetry(outcome: StreamRetryOutcome, turnId: string | undefined): void {
-    const retry = this.activeStreamRetry;
-    if (!retry) return;
-    this.activeStreamRetry = null;
+    const item = consumeStreamRetryStatusLine(
+      this.activeStreamRetry,
+      outcome,
+      PI_STREAM_RETRY_IDENTITY,
+    );
+    if (!item) return;
     this.emit({
       type: "timeline",
       provider: this.provider,
       turnId,
-      item: mapStreamRetryToStatusLine(retry, outcome, PI_STREAM_RETRY_IDENTITY),
+      item,
     });
   }
 
@@ -2740,9 +2744,6 @@ export class PiRpcAgentSession implements AgentSession {
     turnId: string | undefined,
     responseId?: string,
   ): void {
-    if (chunks.length > 0) {
-      this.settleStreamRetry({ status: "completed" }, turnId);
-    }
     for (const chunk of chunks) {
       if (chunk.type === "text") {
         // Pi-compatible runtimes may emit updates without a preceding message_start.

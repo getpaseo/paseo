@@ -2128,7 +2128,6 @@ describe("PiRpcAgentSession", () => {
     expect(retryItems).toHaveLength(2);
     expect(events.timelineItems().filter((item) => item.type === "error")).toEqual([]);
     const [firstRetry, secondRetry] = retryItems;
-    if (firstRetry?.type !== "tool_call" || secondRetry?.type !== "tool_call") return;
     expect(secondRetry.callId).toBe(firstRetry.callId);
     expect(firstRetry).toMatchObject({
       status: "running",
@@ -2168,8 +2167,7 @@ describe("PiRpcAgentSession", () => {
     expect(
       events
         .timelineItems()
-        .filter((item) => item.type === "tool_call" && item.callId === firstRetry.callId)
-        .at(-1),
+        .findLast((item) => item.type === "tool_call" && item.callId === firstRetry.callId),
     ).toMatchObject({
       type: "tool_call",
       callId: firstRetry.callId,
@@ -2232,14 +2230,11 @@ describe("PiRpcAgentSession", () => {
       .timelineItems()
       .filter((item) => item.type === "tool_call" && item.name === "pi_retry");
     expect(retryRows).toHaveLength(2);
-    expect(retryRows[0]?.type === "tool_call" && retryRows[1]?.type === "tool_call").toBe(true);
-    if (retryRows[0]?.type === "tool_call" && retryRows[1]?.type === "tool_call") {
-      expect(retryRows[1].callId).toBe(retryRows[0].callId);
-      expect(retryRows[1]).toMatchObject({
-        status: "failed",
-        error: "Insufficient quota.",
-      });
-    }
+    expect(retryRows[1].callId).toBe(retryRows[0].callId);
+    expect(retryRows[1]).toMatchObject({
+      status: "failed",
+      error: "Insufficient quota.",
+    });
 
     fakeSession.settleTurn();
 
@@ -2247,6 +2242,39 @@ describe("PiRpcAgentSession", () => {
       { type: "turn_started", turnId },
       { type: "turn_failed", turnId },
     ]);
+  });
+
+  test("flushing pre-retry buffered content on interrupt does not mark an active retry reconnected", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    await session.startTurn("hello");
+
+    fakeSession.emit({ type: "turn_start" });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "partial " },
+      message: { role: "assistant", responseId: "resp-1" },
+    });
+    fakeSession.emit({
+      type: "auto_retry_start",
+      attempt: 1,
+      maxAttempts: 3,
+      delayMs: 1000,
+      errorMessage: "Stream interrupted",
+    });
+
+    await session.interrupt();
+
+    const retryRows = events
+      .timelineItems()
+      .filter((item) => item.type === "tool_call" && item.name === "pi_retry");
+    expect(retryRows).toHaveLength(2);
+    expect(retryRows[1]).toMatchObject({
+      callId: retryRows[0].callId,
+      status: "canceled",
+      error: null,
+      detail: { type: "plain_text", label: "Provider retry (attempt 1): Stream interrupted" },
+    });
   });
 
   test("completes legacy Pi turns that have no settlement metadata", async () => {
