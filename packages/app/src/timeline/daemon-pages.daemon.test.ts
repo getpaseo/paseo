@@ -2,6 +2,7 @@
  * The app's own chat sync, reducer and store against a real daemon, whose pages hold at most 200
  * rows and whose live updates name the row they change.
  */
+import { tmpdir } from "node:os";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
@@ -161,7 +162,7 @@ async function connectClient(): Promise<DaemonClient> {
 /** Opens a chat over an agent that already has these rows. */
 async function openChat(...items: AgentTimelineItem[]): Promise<OpenChat> {
   const client = await connectClient();
-  const { id } = await client.createAgent({ provider: "codex", cwd: "/tmp", title: "Chat" });
+  const { id } = await client.createAgent({ provider: "codex", cwd: tmpdir(), title: "Chat" });
   await client.close();
   await host.appendTimelineItems(id, items);
   chat = new OpenChat(id);
@@ -200,6 +201,31 @@ it(
     const beforeRows = before.map((_, index) => `before-${index + 1} completed`);
     expect(open.shown()).toEqual(["Go", "slow completed", ...beforeRows, ...missedRows]);
     expect(open.range).toMatchObject({ startSeq: 1, endSeq: 223 });
+  },
+  TIMEOUT_MS,
+);
+
+it(
+  "keeps one reply live and after reconnect when a subagent completes between chunks",
+  async () => {
+    const child: AgentTimelineItem = {
+      type: "tool_call",
+      callId: "child",
+      name: "Sub-agent",
+      status: "running",
+      error: null,
+      detail: { type: "sub_agent", subAgentType: "Sub-agent", log: "", actions: [] },
+    };
+    const open = await openChat(prompt("Go"), child, reply("Hel"));
+    expect(open.shown()).toEqual(["Go", "child running", "Hel"]);
+
+    await host.appendTimelineItems(open.agentId, [{ ...child, status: "completed" }, reply("lo")]);
+    await expect.poll(() => open.range?.endSeq).toBe(5);
+    expect(open.shown()).toEqual(["Go", "child completed", "Hello"]);
+
+    await open.disconnect();
+    await open.connect();
+    expect(open.shown()).toEqual(["Go", "child completed", "Hello"]);
   },
   TIMEOUT_MS,
 );

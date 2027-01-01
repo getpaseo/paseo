@@ -276,12 +276,13 @@ function mergeReasoningChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
 /**
  * The index of the row in `rows` that `entry` continues, or null when `entry` starts a new
  * row. A chunk continues the assistant message right before it. A chunk that carries a
- * provider message id also continues its message across notification/plugin rows that land
- * between chunks, but never crosses a user_message or tool_call boundary.
+ * provider message id can also continue across notices and completions of earlier subagents.
+ * A new tool row or user message still starts a boundary.
  */
 function assistantContinuationIndex(
   rows: readonly WorkingEntry[],
   entry: WorkingEntry,
+  sourceRanges?: readonly { endSeq: number; rowIndex: number }[],
 ): number | null {
   if (entry.item.type !== "assistant_message") return null;
   let index = rows.length - 1;
@@ -291,18 +292,47 @@ function assistantContinuationIndex(
     coveredThrough = Math.max(coveredThrough, rows[index]?.seqEnd ?? coveredThrough);
   }
   const previous = rows[index];
-  if (!previous || !continuesAssistantMessage(previous, entry)) return null;
-  const skipsRow = index < rows.length - 1;
-  // A notice can interrupt a stream, but only the same provider message can join across it.
-  if (
-    skipsRow &&
-    (entry.item.messageId === undefined ||
-      previous.item.type !== "assistant_message" ||
-      previous.item.messageId !== entry.item.messageId)
-  ) {
-    return null;
+  if (!previous) return null;
+  if (index === rows.length - 1 && coveredThrough + 1 === entry.seqStart) {
+    return continuesAssistantMessage(previous, entry) ? index : null;
   }
-  return coveredThrough + 1 === entry.seqStart ? index : null;
+  const canContinue = continuesInterruptedReply(previous, entry, coveredThrough, (seq) => {
+    // Batch projection and initial history replay have no source index yet.
+    if (!sourceRanges?.length) return rows.findLast((row) => row.seqEnd === seq);
+    const range = sourceRanges[lowerBound(sourceRanges, (source) => source.endSeq, seq)];
+    return range && rows[range.rowIndex];
+  });
+  return canContinue ? index : null;
+}
+
+/** Only an identified reply can continue across a notice or a folded subagent completion. */
+export function continuesInterruptedReply(
+  previous: WorkingEntry,
+  entry: WorkingEntry,
+  coveredThrough: number,
+  rowAt: (seq: number) => WorkingEntry | undefined,
+): boolean {
+  if (entry.item.type !== "assistant_message" || entry.item.messageId === undefined) return false;
+  if (!continuesAssistantMessage(previous, entry) || coveredThrough >= entry.seqStart) return false;
+  if (coveredThrough + 1 === entry.seqStart) return true;
+  if (!entry.item.messageId.trim()) return false;
+  // Completions land on older rows. Account for every missing sequence so a regular tool
+  // update or a rewind in the same gap still splits the reply.
+  for (let seq = coveredThrough + 1; seq < entry.seqStart; seq++) {
+    const row = rowAt(seq);
+    if (
+      !row ||
+      row.seqEnd < seq ||
+      row.seqStart >= previous.seqStart ||
+      row.turnId !== entry.turnId ||
+      row.item.type !== "tool_call" ||
+      row.item.detail.type !== "sub_agent" ||
+      row.item.status !== "completed"
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function isAssistantStreamInterruption(item: AgentTimelineItem): boolean {
@@ -497,7 +527,7 @@ export class TimelineProjection {
       return this.rows.length - 1;
     }
     const entry = fold.row;
-    const continued = assistantContinuationIndex(this.rows, entry);
+    const continued = assistantContinuationIndex(this.rows, entry, this.sourceRanges);
     if (continued !== null) {
       const previous = this.rows[continued];
       const mergedText = mergeAssistantEntries(

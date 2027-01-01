@@ -16,9 +16,10 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
-import { continuesAssistantMessage, readLastAssistantMessage } from "../../assistant-message.js";
+import { readLastAssistantMessage } from "../../assistant-message.js";
 import {
   TimelineProjection,
+  continuesInterruptedReply,
   foldTimelineRow,
   mergeAssistantEntries,
   type ProjectedTimelineRow,
@@ -1246,8 +1247,7 @@ function lastActiveTextRow(sql: ReadSql, scopeId: number): ProjectedTimelineRow 
 }
 
 /**
- * Finds an active assistant message immediately preceding a trailing run of `notification`
- * or `plugin` rows recorded mid-stream (never crossing a `user_message`), mirroring
+ * Finds a reply interrupted by notices or completions of earlier subagents, mirroring
  * `assistantContinuationIndex` in `TimelineProjection`.
  */
 function findContinuingAssistantRow(
@@ -1255,9 +1255,6 @@ function findContinuingAssistantRow(
   scopeId: number,
   entry: ProjectedTimelineRow,
 ): ProjectedTimelineRow | undefined {
-  if (entry.item.type !== "assistant_message" || entry.item.messageId === undefined) {
-    return undefined;
-  }
   const candidate = sql.get<{ seq_start: number; item_type: string; row: string }>(
     "SELECT seq_start, item_type, row " +
       `FROM timeline_rows WHERE ${ACTIVE} AND item_type NOT IN ('notification', 'plugin') ` +
@@ -1270,16 +1267,21 @@ function findContinuingAssistantRow(
     scopeId,
     candidate.seq_start,
   );
-  if (!coverage || coverage.max_end + 1 !== entry.seqStart) return undefined;
-  const previous = parseRow({ row: candidate.row });
-  if (!continuesAssistantMessage(previous, entry)) return undefined;
-  if (
-    previous.item.type !== "assistant_message" ||
-    previous.item.messageId !== entry.item.messageId
-  ) {
-    return undefined;
-  }
-  return previous;
+  if (!coverage) return undefined;
+  const previous = parseRow(candidate);
+  const canContinue = continuesInterruptedReply(previous, entry, coverage.max_end, (seq) => {
+    const record = sql.get<{ row: string }>(
+      "SELECT r.row FROM timeline_source_ranges s JOIN timeline_rows r " +
+        "ON r.scope_id = s.scope_id AND r.seq_start = s.row_seq_start " +
+        "WHERE s.scope_id = ? AND s.start_seq <= ? AND s.end_seq >= ? " +
+        "ORDER BY s.start_seq DESC LIMIT 1",
+      scopeId,
+      seq,
+      seq,
+    );
+    return record && parseRow(record);
+  });
+  return canContinue ? previous : undefined;
 }
 
 function findIdentityRow(sql: ReadSql, scopeId: number, identity: string): RowRecord | undefined {
