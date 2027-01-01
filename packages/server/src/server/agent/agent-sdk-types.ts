@@ -294,6 +294,9 @@ export function isTurnTerminalEvent(event: AgentStreamEvent): event is TurnTermi
   );
 }
 
+/** The agent's provider has no such session mode, so no retry can succeed. */
+export class AgentModeUnavailableError extends Error {}
+
 /** A requested turn was canceled before the provider accepted it. */
 export class AgentTurnStartCanceledError extends Error {
   constructor() {

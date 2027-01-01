@@ -51,6 +51,7 @@ import {
   type ProviderCatalog,
   type ProviderRefreshContext,
   type ConversationRewindCut,
+  AgentModeUnavailableError,
   RewindNotAppliedError,
 } from "../../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
@@ -1608,7 +1609,7 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   async setMode(_modeId: string): Promise<void | AgentProviderNotice> {
-    throw new Error("Pi does not expose selectable modes");
+    throw new AgentModeUnavailableError("Pi does not expose selectable modes");
   }
 
   getPendingPermissions(): AgentPermissionRequest[] {

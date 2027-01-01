@@ -932,3 +932,36 @@ test(
   },
   PI_TEST_TIMEOUT_MS,
 );
+
+test(
+  "queued Pi messages continue after an unsupported session mode",
+  async () => {
+    const cwd = tmpCwd();
+    try {
+      await withConnectedPiDaemon(async ({ client }) => {
+        const agent = await client.createAgent({ cwd, provider: "pi", model: PI_REAL_TEST_MODEL });
+        for (const word of ["ZERO", "ONE", "TWO", "THREE"]) {
+          await client.sendAgentMessage(agent.id, `Reply with only: ${word}`, {
+            activeTurnBehavior: "queue",
+            ...(word === "TWO" ? { sessionMode: "default" } : {}),
+          });
+          if (word === "TWO") continue;
+          await waitForTimelineItem(
+            client,
+            agent.id,
+            (item) => item.type === "assistant_message" && item.text.includes(word),
+            30000,
+          );
+          await client.waitForFinish(agent.id, 30000);
+        }
+        const timeline = await fetchCanonicalTimeline(client, agent.id);
+        expect(
+          timeline.filter((item) => item.type === "user_message").map((item) => item.text),
+        ).toEqual(["Reply with only: ZERO", "Reply with only: ONE", "Reply with only: THREE"]);
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+  PI_TEST_TIMEOUT_MS,
+);
