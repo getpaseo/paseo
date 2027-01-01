@@ -83,7 +83,7 @@ const extensionRequests = new Map<string, ExtensionAnswer>([
 const extensionResultSchema = z.object({ result: z.json() });
 
 /** One connection's view of Grok. It keeps the model `_meta` that config options leave out. */
-function createGrokTransformer(): AcpTransformer {
+function createGrokTransformer() {
   const metadata = new Map<string, ProviderModel["metadata"]>();
   function remember(models: readonly ProviderModel[]): void {
     for (const model of models) {
@@ -103,7 +103,7 @@ function createGrokTransformer(): AcpTransformer {
   }
   const turnUsage = createGrokTurnUsage(contextWindowFor);
 
-  return {
+  const transformer: AcpTransformer = {
     async discover(catalog, { request }) {
       const listed = await request("_x.ai/models/list", {})
         .then((response) => readGrokModelList(extensionResultSchema.parse(response).result))
@@ -143,6 +143,12 @@ function createGrokTransformer(): AcpTransformer {
     turnEnd: turnUsage.turnEnd,
     error: mapGrokError,
   };
+
+  return {
+    transformer,
+    forgetSession: turnUsage.forgetSession,
+    clear: turnUsage.clear,
+  };
 }
 
 function toGrokLaunch(launch: ProviderLaunch): ProviderLaunch {
@@ -152,7 +158,10 @@ function toGrokLaunch(launch: ProviderLaunch): ProviderLaunch {
 
 export function createGrokProvider(): ProviderRegistration {
   // Built per connection: sign-in depends on that launch's environment.
-  function acpProvider(env: Readonly<Record<string, string | undefined>>): ProviderRegistration {
+  function acpProvider(
+    env: Readonly<Record<string, string | undefined>>,
+    transformer: AcpTransformer,
+  ): ProviderRegistration {
     return runAcpProvider({
       id: "grok",
       label: "Grok Build",
@@ -165,18 +174,58 @@ export function createGrokProvider(): ProviderRegistration {
         autoAcceptMode: { mode: fullAccessMode, nativeMode: "default" },
         modeMetadata,
       },
-      transformers: [createGrokTransformer()],
+      transformers: [transformer],
     });
   }
 
   return {
-    ...acpProvider(process.env),
+    ...acpProvider(process.env, createGrokTransformer().transformer),
     docsUrl: GROK_DOCS_URL,
     installation: createGrokInstallation(),
     status: checkGrokStatus,
-    connect(request: ProviderConnectRequest) {
+    async connect(request: ProviderConnectRequest) {
       const launch = request.launch && toGrokLaunch(request.launch);
-      return acpProvider(launch?.env ?? process.env).connect({ ...request, launch });
+      const grok = createGrokTransformer();
+      const connection = await acpProvider(launch?.env ?? process.env, grok.transformer).connect({
+        ...request,
+        launch,
+      });
+      const openingSessions = new Map<string, string>();
+      // Release per-session state when ACP retires a session or fails an open after config().
+      const stopWatching = connection.onEvent((event) => {
+        if (event.type === "session.closed") {
+          grok.forgetSession(event.sessionId);
+        } else if (event.type === "session.ready") {
+          openingSessions.delete(event.requestId);
+        } else if (event.type === "request.failed") {
+          const sessionId = openingSessions.get(event.requestId);
+          if (sessionId !== undefined) {
+            openingSessions.delete(event.requestId);
+            grok.forgetSession(sessionId);
+          }
+        }
+      });
+      return {
+        ...connection,
+        async send(input) {
+          if (input.type === "session.open") openingSessions.set(input.requestId, input.sessionId);
+          try {
+            await connection.send(input);
+          } catch (error) {
+            if (input.type === "session.open") {
+              openingSessions.delete(input.requestId);
+              grok.forgetSession(input.sessionId);
+            }
+            throw error;
+          }
+        },
+        async close() {
+          stopWatching();
+          openingSessions.clear();
+          grok.clear();
+          await connection.close();
+        },
+      };
     },
   };
 }

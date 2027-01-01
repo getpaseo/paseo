@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createGrokInstallation } from "./installation.js";
 import { createGrokProvider } from "./provider.js";
 import { checkGrokStatus } from "./status.js";
+import { createGrokTurnUsage } from "./turn-usage.js";
 
 const directories: string[] = [];
 const connections: Array<{ close(): Promise<void> }> = [];
@@ -1396,6 +1397,67 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
       });
     },
   );
+
+  it("drops per-session context limits when forgotten or cleared", () => {
+    const emitted: unknown[] = [];
+    const usage = createGrokTurnUsage((modelId) =>
+      modelId === "grok-5-beta" ? 256000 : undefined,
+    );
+    usage.recordSessionConfig("session-a", "grok-5-beta", [
+      { id: "grok-5-beta", label: "Grok 5 Beta", contextWindowMaxTokens: 576000 },
+    ]);
+    usage.turnEnd({
+      sessionId: "session-a",
+      stopReason: "end_turn",
+      resultMeta: { totalTokens: 10000 },
+      emit: (update) => emitted.push(update),
+    });
+    usage.forgetSession("session-a");
+    usage.turnEnd({
+      sessionId: "session-a",
+      stopReason: "end_turn",
+      resultMeta: { modelId: "grok-5-beta", totalTokens: 12000 },
+      emit: (update) => emitted.push(update),
+    });
+    usage.recordSessionConfig("session-b", "grok-5-beta", [
+      { id: "grok-5-beta", label: "Grok 5 Beta", contextWindowMaxTokens: 576000 },
+    ]);
+    usage.clear();
+    usage.turnEnd({
+      sessionId: "session-b",
+      stopReason: "end_turn",
+      resultMeta: { totalTokens: 14000 },
+      emit: (update) => emitted.push(update),
+    });
+
+    expect(emitted).toEqual([
+      {
+        type: "usage",
+        usage: { contextWindowUsedTokens: 10000, contextWindowMaxTokens: 576000 },
+      },
+      {
+        type: "usage",
+        usage: { contextWindowUsedTokens: 12000, contextWindowMaxTokens: 256000 },
+      },
+      {
+        type: "usage",
+        usage: { contextWindowUsedTokens: 14000, contextWindowMaxTokens: undefined },
+      },
+    ]);
+  });
+
+  it("closes retired sessions cleanly without advertising subsession support", async () => {
+    const session = await connect({});
+    await session.open({ sessionId: "session-close-me" });
+
+    expect(session.connection.capabilities).not.toContain("session.subsession");
+    await session.connection.send({
+      type: "session.close",
+      requestId: "close-1",
+      sessionId: "session-close-me",
+    });
+    await session.until("session.closed", (event) => event.sessionId === "session-close-me");
+  });
 });
 
 describe("Grok Build health", () => {

@@ -61,6 +61,8 @@ export interface GrokTurnUsage {
     modelId: string | undefined,
     models: readonly ProviderModel[],
   ): void;
+  forgetSession(sessionId: string): void;
+  clear(): void;
   notification(
     notification: { method: string; params: unknown },
     context: AcpContext,
@@ -83,6 +85,14 @@ export function createGrokTurnUsage(
         }
       }
       sessions.set(sessionId, { modelId, contextWindows });
+    },
+
+    forgetSession(sessionId) {
+      sessions.delete(sessionId);
+    },
+
+    clear() {
+      sessions.clear();
     },
 
     notification({ method, params }, context) {
