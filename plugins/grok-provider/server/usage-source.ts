@@ -345,8 +345,23 @@ function fallbackLaunch(grokHome: string): ProviderLaunch {
   return { command: "grok", args: [], env };
 }
 
-function grokSessionSlot(scope: Extract<UsageScope, { kind: "session" }>, key: string): string {
-  return scope.instance ? `instance:${scope.instance.id}` : `session:${key}`;
+function launchDigest(launch: ProviderLaunch): string {
+  const sortedEnv = Object.fromEntries(
+    Object.entries(launch.env).sort(([left], [right]) => (left < right ? -1 : 1)),
+  );
+  return hashAccountKey(
+    JSON.stringify({ command: launch.command, args: launch.args, env: sortedEnv }),
+  );
+}
+
+function grokSessionSlot(
+  scope: Extract<UsageScope, { kind: "session" }>,
+  key: string,
+  launch?: ProviderLaunch,
+): string {
+  if (scope.instance) return `instance:${scope.instance.id}`;
+  if (launch) return `session:${key}:${launchDigest(launch)}`;
+  return `session:${key}`;
 }
 
 export class GrokUsageSource {
@@ -388,7 +403,9 @@ export class GrokUsageSource {
           if (scope.launch) {
             const grokHome = resolveGrokHome(scope.launch.env);
             const key = hashAccountKey(grokHome);
-            return [this.setSlot(grokSessionSlot(scope, key), grokHome, scope.launch)];
+            return [
+              this.setSlot(grokSessionSlot(scope, key, scope.launch), grokHome, scope.launch),
+            ];
           }
           const grokHome = resolveGrokHome(scope.env);
           const key = hashAccountKey(grokHome);

@@ -398,6 +398,59 @@ describe("grok-provider usage source", () => {
     );
   });
 
+  it("keeps live agent scopes without instance distinct when they share a GROK_HOME", async () => {
+    const grokHome = await makeTempDir("grok-two-agents-");
+    const registration = new GrokUsageSource({
+      hasLogin: () => false,
+      runUsage: async (launch) => {
+        if (launch.env.XAI_API_KEY) {
+          return JSON.stringify({
+            status: "apiKey",
+            plan: null,
+            period: null,
+            usedPercent: null,
+            resetsAt: null,
+            payAsYouGo: null,
+            partialFailure: null,
+          });
+        }
+        return JSON.stringify({
+          status: "ok",
+          plan: "Free",
+          period: null,
+          usedPercent: 10,
+          resetsAt: null,
+          payAsYouGo: null,
+          partialFailure: null,
+        });
+      },
+    }).registration();
+
+    const [subscriptionAgent] = await registration.discover({
+      kind: "session",
+      provider: "grok",
+      env: { GROK_HOME: grokHome },
+      launch: makeLaunch("grok", { GROK_HOME: grokHome }),
+    });
+    const [apiKeyAgent] = await registration.discover({
+      kind: "session",
+      provider: "grok",
+      env: { GROK_HOME: grokHome },
+      launch: makeLaunch("grok", { GROK_HOME: grokHome, XAI_API_KEY: "test-key" }),
+    });
+
+    expect(apiKeyAgent!.key).toBe(subscriptionAgent!.key);
+    expect(apiKeyAgent!.input).not.toEqual(subscriptionAgent!.input);
+    expect(await registration.fetch(subscriptionAgent!.input)).toMatchObject({
+      status: "available",
+      planLabel: "Free",
+    });
+    expect(await registration.fetch(apiKeyAgent!.input)).toMatchObject({
+      status: "unavailable",
+      problem: { kind: "no_quota" },
+    });
+  });
+
   it("keeps 65+ distinct Grok homes live without evicting active reports", async () => {
     const baseDir = await makeTempDir("grok-many-homes-");
     const seenHomes: string[] = [];
