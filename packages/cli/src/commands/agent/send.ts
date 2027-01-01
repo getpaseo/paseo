@@ -15,6 +15,7 @@ import { extname, resolve } from "node:path";
 /** Result type for agent send command */
 export interface AgentSendResult {
   agentId: string;
+  messageId?: string;
   status: "queued" | "sent" | "completed" | "timeout" | "permission" | "error";
   /** How the host delivered the message when it did not stay queued. */
   disposition?: AgentMessageDisposition;
@@ -36,6 +37,7 @@ export const agentSendSchema: OutputSchema<AgentSendResult> = {
 export interface AgentSendOptions extends CommandOptions {
   behavior?: AgentActiveTurnBehavior;
   wait?: boolean;
+  messageId?: string;
   image?: string[];
   prompt?: string;
   promptFile?: string;
@@ -48,6 +50,7 @@ export function addSendOptions(cmd: Command): Command {
     .argument("[prompt]", "The message to send")
     .option("--prompt <text>", "Provide the message inline as a flag")
     .option("--prompt-file <path>", "Read the message from a UTF-8 text file")
+    .option("--message-id <id>", "Stable message ID used to deduplicate retries")
     .option("--image <path>", "Attach image(s) to the message", collectMultiple, [])
     .addOption(
       new Option(
@@ -178,6 +181,7 @@ function buildSendResult(agentIdArg: string, state: SendWaitState): AgentSendRes
 export function buildNoWaitResult(agentId: string, receipt: AgentMessageReceipt): AgentSendResult {
   return {
     agentId,
+    messageId: receipt.messageId,
     status: receipt.deliveryStatus ?? "sent",
     ...(receipt.disposition ? { disposition: receipt.disposition } : {}),
     ...(receipt.activeTurnBehavior ? { activeTurnBehavior: receipt.activeTurnBehavior } : {}),
@@ -210,6 +214,15 @@ export async function runSendCommand(
     throw error;
   }
 
+  const messageId = options.messageId;
+  if (messageId !== undefined && !messageId.trim()) {
+    const error: CommandError = {
+      code: "INVALID_MESSAGE_ID",
+      message: "Message ID must not be blank",
+    };
+    throw error;
+  }
+
   const promptInput = await resolvePromptInput({
     promptArgument: prompt,
     promptOption: options.prompt,
@@ -229,6 +242,7 @@ export async function runSendCommand(
       images,
       sourceAgentId,
       activeTurnBehavior: options.behavior,
+      messageId,
     });
 
     // If --no-wait, return immediately

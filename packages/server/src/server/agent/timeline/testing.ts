@@ -4,6 +4,7 @@ import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { nextTestDatabasePath } from "../../test-utils/test-database-path.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
 import type { AgentMetric, AgentTimelineItem } from "../agent-sdk-types.js";
+import type { AssistantReply } from "../assistant-message.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
@@ -256,7 +257,11 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   lastItem(scope: TimelineScope): Promise<AgentTimelineItem | null> {
     return this.defer(() => this.inner.lastItem(scope));
   }
-  lastAssistantMessage(scope: TimelineScope, turnId?: string): Promise<string | null> {
-    return this.defer(() => this.inner.lastAssistantMessage(scope, turnId));
+  readAssistantReply(
+    scope: TimelineScope,
+    turnId?: string,
+    seqStart?: number,
+  ): Promise<AssistantReply | null> {
+    return this.defer(() => this.inner.readAssistantReply(scope, turnId, seqStart));
   }
 }

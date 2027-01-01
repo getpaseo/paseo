@@ -7,17 +7,26 @@ import { afterEach, describe, expect, onTestFinished, test } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
 import { AgentManager, type AgentManagerEvent } from "../agent-manager.js";
+import { startAgentRun } from "../agent-prompt.js";
 import { createIdleRuntimeSweep } from "../../test-utils/idle-runtime-sweep.js";
 import {
   RewindNotAppliedError,
   type AgentClient,
   type AgentPersistenceHandle,
+  type AgentPromptInput,
   type AgentSession,
   type AgentSessionConfig,
   type FetchCatalogOptions,
 } from "../agent-sdk-types.js";
 import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
-import { AgentTimeline } from "../timeline/index.js";
+import { AgentTimeline, timelineSchema } from "../timeline/index.js";
+import { SqliteTimelineBackend } from "../timeline/internal/sqlite-backend.js";
+import { openDaemonDatabase } from "../../database/index.js";
+import {
+  agentMessageTurnsSchema,
+  MessageTurns,
+  waitForMessageTurn,
+} from "../message-turns/index.js";
 import { DeferredTimelineBackend, readAllAgentTimelineItems } from "../timeline/testing.js";
 import { FakeRewindSession, REWIND_TEST_CAPABILITIES } from "./test-rewind-session.js";
 
@@ -73,9 +82,13 @@ async function createFlakyStorage(): Promise<FlakyAgentStorage> {
 
 async function createRewindHarness(
   session = new FakeRewindSession(),
-  options: { registry?: AgentStorage } = {},
+  options: {
+    registry?: AgentStorage;
+    messageTurns?: MessageTurns;
+    backend?: DeferredTimelineBackend;
+  } = {},
 ) {
-  const backend = new DeferredTimelineBackend();
+  const backend = options.backend ?? new DeferredTimelineBackend();
   const client = new FakeRewindClient(session);
   const manager = new AgentManager({
     clients: { claude: client },
@@ -83,6 +96,7 @@ async function createRewindHarness(
     idFactory: () => "00000000-0000-4000-8000-000000000901",
     timeline: new AgentTimeline(backend),
     registry: options.registry,
+    messageTurns: options.messageTurns,
   });
   const agent = await manager.createAgent({ provider: "claude", cwd: process.cwd() }, undefined, {
     workspaceId: undefined,
@@ -130,6 +144,76 @@ async function createConversationHarness(options: { registry?: AgentStorage } = 
 }
 
 describe("AgentManager conversation rewind", () => {
+  test("rewinding to a steer removes the recorded reply even when earlier turn text survives", async () => {
+    const logger = createTestLogger();
+    const database = openDaemonDatabase({
+      path: ":memory:",
+      modules: [agentMessageTurnsSchema, timelineSchema],
+      logger,
+    });
+    const turns = new MessageTurns(database, logger);
+    onTestFinished(() => database.close());
+    const session = new (class extends FakeRewindSession {
+      async steerActiveTurn(prompt: AgentPromptInput) {
+        const providerMessageId = "provider-B";
+        this.history.push({
+          type: "user_message",
+          text: String(prompt),
+          messageId: providerMessageId,
+        });
+        return { status: "accepted", providerMessageId } as const;
+      }
+    })();
+    session.history = [{ type: "user_message", text: "A", messageId: "A" }];
+    const { manager, agentId } = await createRewindHarness(session, {
+      messageTurns: turns,
+      backend: new DeferredTimelineBackend(new SqliteTimelineBackend(database)),
+    });
+    const wait = (messageId: string) =>
+      waitForMessageTurn({
+        agentId,
+        messageId,
+        manager,
+        turns,
+        signal: new AbortController().signal,
+        timeoutMs: 1_000,
+        queue: { messageWaitState: () => undefined, onChange: () => () => {} },
+        receipts: { inspect: () => ({ sending: undefined, received: false }) },
+      });
+
+    const started = await startAgentRun(manager, agentId, "A", logger, {
+      runOptions: { clientMessageId: "A" },
+    });
+    if (started.disposition !== "turn_started") throw new Error("Expected a foreground turn");
+    await started.started;
+    const turnId = "turn-1";
+    const reply = (text: string) => {
+      const item = { type: "assistant_message", text } as const;
+      session.history.push(item);
+      session.emit({ type: "timeline", provider: "claude", item, turnId });
+    };
+    reply("Earlier reply.");
+    await manager.flush();
+    expect(await manager.steerAgentRun(agentId, "B", { clientMessageId: "B" })).toMatchObject({
+      status: "accepted",
+    });
+    reply("Final reply.");
+    session.emit({ type: "turn_completed", provider: "claude", turnId });
+    const before = await wait("B");
+    expect(before).toMatchObject({ status: "completed", reply: "Final reply.", sharedTurn: true });
+    expect(await wait("A")).toEqual({ ...before, messageId: "A" });
+
+    await manager.rewind(agentId, "B", "conversation");
+    expect(await manager.getLastAssistantMessage(agentId)).toBe("Earlier reply.");
+    const after = {
+      ...before,
+      reply: null,
+      error: "The reply was removed from the timeline",
+    };
+    expect(await wait("B")).toEqual(after);
+    expect(await wait("A")).toEqual({ ...after, messageId: "A" });
+  });
+
   test("A, B, rewind B, C keeps A, stores B outside the conversation, and shows C once", async () => {
     const harness = await createConversationHarness();
     const { manager, agentId, session, backend } = harness;

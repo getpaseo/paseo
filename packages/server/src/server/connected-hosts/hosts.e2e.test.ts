@@ -2235,7 +2235,9 @@ test(
       config: { provider: "claude/claude-test", modeId: "full-access" },
       title: "Human recipient",
     });
-    expect(await origin.client.sendAgentMessage(human.id, "HUMAN_PROMPT")).toEqual({});
+    expect(await origin.client.sendAgentMessage(human.id, "HUMAN_PROMPT")).toEqual({
+      messageId: expect.any(String),
+    });
     expect(
       (await origin.client.fetchAgentTimeline(human.id)).entries.some(
         (row) => row.item.type === "user_message" && row.item.text === "HUMAN_PROMPT",

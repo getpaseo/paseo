@@ -54,7 +54,10 @@ import type {
   AgentActiveTurnBehavior,
   CreationSnapshot,
   AgentCreateRequest,
+  AgentMessageWaitRequest,
 } from "@getpaseo/protocol/messages";
+import { DEFAULT_AGENT_MESSAGE_WAIT_MS } from "@getpaseo/protocol/agent-types";
+import { waitForMessageTurn } from "./agent/message-turns/index.js";
 import { fingerprintRequest, type MessageReceipts } from "./message-receipts/index.js";
 import { switchProviderAndSend } from "./agent/provider-switch-turn.js";
 import {
@@ -672,7 +675,7 @@ export interface SessionOptions {
   agentManager: AgentManager;
   agentProjector?: Pick<AgentProjector, "projectStored">;
   agentStorage: AgentStorage;
-  messageReceipts: Pick<MessageReceipts, "send" | "accept">;
+  messageReceipts: Pick<MessageReceipts, "send" | "accept" | "inspect">;
   agentMessages: AgentMessageDelivery;
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
@@ -1123,7 +1126,7 @@ export class Session {
   private readonly isSourceOnRelay?: (source: object | undefined) => boolean;
   private readonly hubExecutionController: HubExecutionController | null;
   private readonly workspaceScripts: WorkspaceScriptsService;
-  private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept">;
+  private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept" | "inspect">;
   private readonly agentMessages: AgentMessageDelivery;
   private readonly agentQueue: AgentQueueBackend;
   private readonly ownsAgentQueue: boolean;
@@ -4268,6 +4271,8 @@ export class Session {
         return this.handleProjectIconSetRequest(msg);
       case "send_agent_message_request":
         return this.handleSendAgentMessageRequest(msg);
+      case "agent.message.wait.request":
+        return this.handleWaitForMessage(msg);
       case "wait_for_finish_request":
         return this.handleWaitForFinish(msg.agentId, msg.requestId, msg.timeoutMs);
       case "create_agent_request":
@@ -11350,6 +11355,38 @@ export class Session {
           error: errorToFriendlyMessage(error),
         },
       });
+    }
+  }
+
+  private async handleWaitForMessage({
+    agentId,
+    messageId,
+    requestId,
+    timeoutMs = DEFAULT_AGENT_MESSAGE_WAIT_MS,
+  }: AgentMessageWaitRequest): Promise<void> {
+    const signal = this.delivery.requestSignal;
+    signal.throwIfAborted();
+    const turns = this.agentManager.messageTurns;
+    if (!turns) throw new Error("Message wait is unavailable on this daemon");
+
+    const resolved = await this.resolveAgentIdentifier(agentId);
+    if (!resolved.ok) throw new Error(resolved.error);
+    const result = await waitForMessageTurn({
+      agentId: resolved.agentId,
+      messageId,
+      timeoutMs,
+      signal,
+      manager: this.agentManager,
+      turns,
+      queue: this.agentMessages,
+      receipts: this.messageReceipts,
+    });
+    if (result.status === "not_found") {
+      const current = await this.resolveAgentIdentifier(resolved.agentId);
+      if (!current.ok) throw new Error(current.error);
+    }
+    if (!signal.aborted) {
+      this.emit({ type: "agent.message.wait.response", payload: { ...result, requestId } });
     }
   }
 

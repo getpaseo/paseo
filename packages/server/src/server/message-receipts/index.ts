@@ -88,6 +88,18 @@ export class MessageReceipts {
     return this.table.get(digest(["create", idempotencyKey]));
   }
 
+  /** Reads proof of delivery or an in-flight send without reserving a receipt. */
+  inspect(
+    agentId: string,
+    messageId: string,
+  ): {
+    sending: Promise<void> | undefined;
+    received: boolean;
+  } {
+    const key = receiptKey({ agentId, messageId });
+    return { sending: this.pending.get(key), received: this.table.get(key) !== null };
+  }
+
   send(input: SendMessageInput): Promise<void> {
     const key = receiptKey(input);
     return this.exclusive(key, () => this.sendOnce(key, input));

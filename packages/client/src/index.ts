@@ -155,6 +155,7 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type {
   ActiveTurnBehavior,
+  AgentMessageWaitResult,
   AgentSnapshotPayload,
   CreationSnapshot,
   CreateAgentRequestMessage,
@@ -672,6 +673,11 @@ export interface PaseoAgentRunOptions extends PaseoAgentSendOptions {
 }
 
 export type PaseoAgentRunResult = WaitForFinishResult;
+export type PaseoAgentMessageWaitResult = AgentMessageWaitResult;
+export interface PaseoAgentMessageWaitOptions {
+  /** Milliseconds to wait for this message. Defaults to 10 minutes. */
+  timeoutMs?: number;
+}
 export type PaseoAgentPermissionResponse = AgentPermissionResponse;
 
 export interface PaseoAgentRespondToPermissionOptions {
@@ -947,7 +953,12 @@ export interface PaseoAgentHandle {
    * Interrupts a running turn and returns the refreshed snapshot.
    */
   reload(options?: { requestId?: string }): Promise<PaseoAgentRefetchResult | null>;
-  send(text: string, options?: PaseoAgentSendOptions): Promise<void>;
+  send(text: string, options?: PaseoAgentSendOptions): Promise<{ messageId: string }>;
+  /** Wait for the recorded result of the turn that handled this message. */
+  waitForMessage(
+    messageId: string,
+    options?: PaseoAgentMessageWaitOptions,
+  ): Promise<PaseoAgentMessageWaitResult>;
   /** Stops the running turn. */
   cancel(options?: PaseoRequestOptions): Promise<void>;
   /** Permanently deletes the agent and its history. Use `archive()` to keep them. */
@@ -2026,8 +2037,15 @@ function createAgentHandleFactory(
         return result;
       },
       send: async (text, options) => {
-        await daemonClient.sendAgentMessage(id, text, toSendMessageOptions(options));
+        const { messageId } = await daemonClient.sendAgentMessage(
+          id,
+          text,
+          toSendMessageOptions(options),
+        );
+        return { messageId };
       },
+      waitForMessage: (messageId, options) =>
+        daemonClient.waitForAgentMessage(id, messageId, options),
       setOptions: async (patch) => {
         await daemonClient.setAgentOptions(id, patch);
       },

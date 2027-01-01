@@ -1864,6 +1864,16 @@ export const SendAgentMessageRequestSchema = z.object({
   attachments: AgentAttachmentsSchema,
 });
 
+export const AgentMessageWaitRequestSchema = z.object({
+  type: z.literal("agent.message.wait.request"),
+  requestId: z.string(),
+  agentId: z.string(),
+  messageId: z.string().regex(/\S/, "Message ID cannot be blank"),
+  timeoutMs: z.number().int().positive().max(2_147_478_647).optional(),
+});
+
+export type AgentMessageWaitRequest = z.infer<typeof AgentMessageWaitRequestSchema>;
+
 export const WaitForFinishRequestSchema = z.object({
   type: z.literal("wait_for_finish_request"),
   requestId: z.string(),
@@ -4407,6 +4417,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SendAgentMessageRequestSchema,
   AgentProviderSwitchRequestSchema,
   WaitForFinishRequestSchema,
+  AgentMessageWaitRequestSchema,
   DaemonGetStatusRequestSchema,
   DaemonTailscaleSetRequestSchema,
   DaemonRelaySetRequestSchema,
@@ -5086,6 +5097,8 @@ export const ServerInfoStatusPayloadSchema = z
         nonAgentMessageQueue: z.boolean().optional(),
         // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
         agentMessageQueue: z.boolean().optional(),
+        // COMPAT(agentMessageWait): added in v0.23.3, remove after 2027-07-01 once daemon floor >= v0.23.3.
+        agentMessageWait: z.boolean().optional(),
         // COMPAT(agentTurnIdentity): accept peers that observed pre-release v0.2.6 through 2027-01-31.
         agentTurnIdentity: z.boolean().optional(),
         // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
@@ -6615,6 +6628,33 @@ export const AgentProviderSwitchResponseMessageSchema = z.object({
     deliveryStatus: z.literal("queued").optional(),
     messageId: z.string().optional(),
   }),
+});
+
+export const AgentMessageWaitResultSchema = z.object({
+  agentId: z.string(),
+  messageId: z.string(),
+  turnId: z.string().nullable(),
+  status: z.enum([
+    "queued",
+    "running",
+    "permission",
+    "completed",
+    "failed",
+    "canceled",
+    "unknown",
+    "not_found",
+  ]),
+  reply: z.string().nullable(),
+  sharedTurn: z.boolean(),
+  permission: AgentPermissionRequestPayloadSchema.nullable(),
+  error: z.string().nullable(),
+});
+
+export type AgentMessageWaitResult = z.infer<typeof AgentMessageWaitResultSchema>;
+
+export const AgentMessageWaitResponseMessageSchema = z.object({
+  type: z.literal("agent.message.wait.response"),
+  payload: AgentMessageWaitResultSchema.extend({ requestId: z.string() }),
 });
 
 export const WaitForFinishResponseMessageSchema = z.object({
@@ -9237,6 +9277,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceArchiveUndoResponseSchema,
   WorkspaceArchiveInspectResponseSchema,
   WaitForFinishResponseMessageSchema,
+  AgentMessageWaitResponseMessageSchema,
   AgentPermissionRequestMessageSchema,
   AgentPermissionResolvedMessageSchema,
   AgentDeletedMessageSchema,

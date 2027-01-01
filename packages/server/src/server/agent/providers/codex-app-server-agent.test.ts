@@ -765,6 +765,61 @@ async function startPublicSteeringSession(
   return { session, paseoTurnId: started.turnId };
 }
 
+test("a late native completion cannot end the current Codex turn", async () => {
+  const appServer = createFakeCodexAppServer();
+  const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+
+  try {
+    const first = waitForNextTurnCompletion(session);
+    appServer.completeTurn({ turnId: "native-A" });
+    expect(await first).toMatchObject({ type: "turn_completed", turnId: paseoTurnId });
+
+    const second = await session.startTurn("second");
+    await appServer.waitForTurnStart(2);
+    appServer.startsTurn({ threadId: "thread-1", turnId: "native-B" });
+    const ending = waitForNextTurnCompletion(session);
+    appServer.completeTurn({ turnId: "native-A", status: "failed" });
+    appServer.completeTurn({ turnId: "native-B" });
+    expect(await ending).toMatchObject({ type: "turn_completed", turnId: second.turnId });
+    appServer.assertNoErrors();
+  } finally {
+    await session.close();
+  }
+});
+
+test("a locally interrupted turn cannot end the next Codex turn before its start response", async () => {
+  const startResponse = deferred<{ turn: { id: string } }>();
+  let starts = 0;
+  const appServer = createFakeCodexAppServer({
+    "turn/start": () => (++starts === 1 ? { turn: { id: "native-A" } } : startResponse.promise),
+    "turn/interrupt": () => ({
+      __jsonRpcError: { code: -32600, message: "no active turn to interrupt" },
+    }),
+  });
+  const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+
+  try {
+    const canceled = waitForNextTurnCompletion(session);
+    await session.interrupt();
+    expect(await canceled).toMatchObject({ type: "turn_canceled", turnId: paseoTurnId });
+
+    const starting = session.startTurn("second");
+    void starting.catch(() => undefined);
+    await appServer.waitForTurnStart(2);
+    const ending = waitForNextTurnCompletion(session);
+    appServer.completeTurn({ turnId: "native-A", status: "failed" });
+    appServer.completeTurn({ turnId: "native-B" });
+    const completed = await ending;
+    startResponse.resolve({ turn: { id: "native-B" } });
+    const second = await starting;
+    expect(completed).toMatchObject({ type: "turn_completed", turnId: second.turnId });
+    appServer.assertNoErrors();
+  } finally {
+    startResponse.resolve({ turn: { id: "native-B" } });
+    await session.close();
+  }
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((resolvePromise) => {
@@ -12186,6 +12241,44 @@ test.each([true, false])(
     }
   },
 );
+
+test("Codex lists a surviving shell process after Stop settles the turn locally", async () => {
+  const threadId = "thread-1";
+  const turnId = "turn-already-idle";
+  const terminal = { itemId: "shell", processId: "1", command: "sleep 180" };
+  const terminals: (typeof terminal)[] = [];
+  const appServer = createFakeCodexAppServer({
+    "thread/backgroundTerminals/list": () => ({ data: terminals, nextCursor: null }),
+    "turn/interrupt": () => ({
+      __jsonRpcError: { code: -32600, message: "no active turn to interrupt" },
+    }),
+  });
+  const session = new CodexAppServerAgentSession(
+    createConfig(),
+    null,
+    createTestLogger(),
+    async () => appServer.child,
+  );
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  try {
+    await session.startTurn("Run a shell command");
+    await appServer.waitForTurnStart();
+    appServer.startsTurn({ threadId, turnId });
+    const beforeCommand = events.length;
+    terminals.push(terminal);
+    appServer.startsTerminalCommand({ threadId, turnId, ...terminal });
+    await expect.poll(() => latestBackgroundWork(events.slice(beforeCommand))?.items).toEqual([]);
+
+    await session.interrupt();
+    await expect
+      .poll(() => latestBackgroundWork(events)?.items)
+      .toMatchObject([{ kind: "shell", command: terminal.command, canStop: true }]);
+    appServer.assertNoErrors();
+  } finally {
+    await session.close();
+  }
+});
 
 test("Codex runtime safety queries live terminals and retains unsupported app servers", async () => {
   let response: unknown = { data: [], nextCursor: null };

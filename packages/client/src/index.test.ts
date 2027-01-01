@@ -1117,7 +1117,7 @@ test("agent handles delegate create, send, timeline refetch, archive, and local 
       },
     }),
   );
-  await sendPromise;
+  await expect(sendPromise).resolves.toEqual({ messageId: "message-sdk" });
 
   const runPromise = agent.run("finish the task", {
     messageId: "run-message-sdk",
@@ -3046,7 +3046,7 @@ test("agent handle send queues a message that switches provider when it runs", a
     deliveryStatus: "queued",
     messageId: "msg-1",
   });
-  await expect(sent).resolves.toBeUndefined();
+  await expect(sent).resolves.toEqual({ messageId: "msg-1" });
   await client.close();
 });
 
@@ -3079,7 +3079,7 @@ test("agent handle send translates a queued switch for a host without the impera
     deliveryStatus: "queued",
     messageId: "msg-1",
   });
-  await expect(sent).resolves.toBeUndefined();
+  await expect(sent).resolves.toEqual({ messageId: "msg-1" });
   await client.close();
 });
 
@@ -5334,4 +5334,54 @@ test("re-exports DictationStreamError with structured retry metadata", () => {
   expect(minimal.retryable).toBe(true);
   expect(minimal.reasonCode).toBeUndefined();
   expect(minimal.missingModelIds).toBeUndefined();
+});
+
+test("agent.waitForMessage sends the specific message ID and returns its complete result", async () => {
+  const { client, ws } = await connectClient({ agentMessageWait: true });
+  const agent = client.agents.ref("agent_sdk");
+  const waiting = agent.waitForMessage("chosen-id");
+  expect(lastSent(ws)).toEqual({
+    type: "agent.message.wait.request",
+    requestId: expect.any(String),
+    agentId: "agent_sdk",
+    messageId: "chosen-id",
+    timeoutMs: 600_000,
+  });
+  const completed = {
+    agentId: "agent_sdk",
+    messageId: "chosen-id",
+    turnId: "turn-1",
+    status: "completed",
+    reply: "Full reply",
+    sharedTurn: false,
+    permission: null,
+    error: null,
+  };
+  answer(ws, "agent.message.wait.response", completed);
+  await expect(waiting).resolves.toEqual(completed);
+  await client.close();
+});
+
+test("agent.waitForMessage rejects an older host without sending a wait RPC", async () => {
+  const { client, ws } = await connectClient({});
+  const sentBeforeWait = ws.sent.length;
+  await expect(client.agents.ref("agent_sdk").waitForMessage("chosen-id")).rejects.toMatchObject({
+    name: "HostFeatureUnsupportedError",
+    feature: "agentMessageWait",
+  });
+  expect(ws.sent).toHaveLength(sentBeforeWait);
+  await client.close();
+});
+
+test("agent.send returns the generated ID even when the daemon omits it", async () => {
+  const { client, ws } = await connectClient({});
+  const sending = client.agents.ref("agent_sdk").send("This gets an ID.");
+  const request = lastSent(ws);
+  expect(request).toMatchObject({
+    type: "send_agent_message_request",
+    messageId: expect.any(String),
+  });
+  answer(ws, "send_agent_message_response", { agentId: "agent_sdk", accepted: true, error: null });
+  await expect(sending).resolves.toEqual({ messageId: request.messageId });
+  await client.close();
 });

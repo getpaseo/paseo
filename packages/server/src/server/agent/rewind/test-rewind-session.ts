@@ -234,7 +234,7 @@ export class FakeRewindSession implements AgentSession {
     this.history.length = keep;
   }
 
-  private emit(event: AgentStreamEvent): void {
+  emit(event: AgentStreamEvent): void {
     for (const subscriber of this.subscribers) {
       subscriber(event);
     }

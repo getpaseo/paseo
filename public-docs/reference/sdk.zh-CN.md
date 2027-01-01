@@ -207,7 +207,7 @@ if (session) {
 | `current()`                                              | `PaseoAgent \| null`                       | 此句柄观察到的当前详细值；从不发起请求。                                                                                                                     |
 | `refresh(requestId?)`                                    | `PaseoAgentRefetchResult \| null`          | 获取当前的 Agent 及其所在项目。                                                                                                                              |
 | `reload(options?)`                                       | `Promise<PaseoAgentRefetchResult \| null>` | 使用当前配置重新打开 Provider 会话并重新运行会话打开钩子。会中断正在进行的轮次并返回刷新后的快照。选项：`requestId`。                                        |
-| `send(text, options?)`                                   | `Promise<void>`                            | 在 daemon 接受提示词后 resolve。                                                                                                                             |
+| `send(text, options?)`                                   | `Promise<{ messageId: string }>`           | 在 daemon 接受消息后返回消息 ID。                                                                                                                            |
 | `cancel(options?)`                                       | `Promise<void>`                            | 停止正在进行的轮次。                                                                                                                                         |
 | `delete(options?)`                                       | `Promise<void>`                            | 永久删除 Agent 及其历史记录。要保留它们，请用 `archive()`。                                                                                                  |
 | `unarchive(options?)`                                    | `Promise<void>`                            | 取消归档 Agent，但不重新加载。需要 `features.unarchiveAgent`。                                                                                               |
@@ -222,6 +222,7 @@ if (session) {
 | `setMetadata(patch)`                                     | `Promise<void>`                            | 设置 Agent 上的顶层插件元数据键；`null` 移除该键。需要主机支持 `entityMetadata`。                                                                            |
 | `run(text, options?)`                                    | `PaseoAgentRunResult`                      | 发送提示词并等待该轮结束。`timeoutMs` 控制等待时间，默认 10 分钟。                                                                                           |
 | `waitForFinish(timeoutMs?)`                              | `PaseoAgentRunResult`                      | 等待当前轮次结束，包括初始提示词。默认超时：10 分钟。                                                                                                        |
+| `waitForMessage(messageId, { timeoutMs }?)`              | `PaseoAgentMessageWaitResult`              | 获取处理该消息的轮次结果。默认超时为 10 分钟。                                                                                                               |
 | `commands(options?)`                                     | `PaseoAgentCommandsResult`                 | 向正在运行的会话查询它的斜杠命令和技能，包括内置的。选项：`requestId`。                                                                                      |
 | `subscribe(handler)`                                     | 取消订阅函数                               | 把 Agent 目录更新过滤到此 ID，并刷新句柄的属性。                                                                                                             |
 | `archive()`                                              | `{ archivedAt }`                           | 软删除 Agent 并关闭它的运行时。                                                                                                                              |
@@ -233,6 +234,15 @@ if (session) {
 | `queue.withdraw(messageId, options?)`                    | `Promise<PaseoAgentQueueWithdrawResult>`   | 在排队消息执行前将其撤回。选项：`requestId`、`timeout`。                                                                                                     |
 | `queue.promote(messageId, activeTurnBehavior, options?)` | `Promise<PaseoAgentQueuePromoteResult>`    | 使用指定的 `activeTurnBehavior` 立即提升并发送某条排队消息。选项：`requestId`、`timeout`。                                                                   |
 | `queue.subscribe(listener, options?)`                    | `() => void`                               | 向监听器投递当前队列状态以及每次变更。`onError` 接收读取失败的错误。返回取消订阅函数。                                                                       |
+
+消息 ID 可以跨进程使用。为逻辑消息预先分配一个 ID，发送后即可用它查询同一轮回复，也可以稍后用 `client.agents.ref(agentId)` 获取句柄并查询：
+
+```ts
+const { messageId } = await agent.send("Summarize the results.", { messageId: jobId });
+const result = await agent.waitForMessage(messageId, { timeoutMs: 30_000 });
+```
+
+`PaseoAgentMessageWaitResult` 的状态及字段见 [CLI 参考](/docs/reference/cli#paseo-wait)。等待超时时会返回 `queued` 或 `running`。较旧的 daemon 会让 `waitForMessage()` 抛出 `HostFeatureUnsupportedError`。
 
 从 `workspaceId` 到 `background` 的属性反映句柄最近观察到的快照。由 `ref()` 得到的句柄在 `refresh()`、`reload()`、`run()`、`waitForFinish()`、时间线重新获取或 `subscribe()` 投递快照之前，这些属性都读作 `null`。已观察到的快照中的可选值也读作 `null`。当你需要整个快照，或需要区分这些状态时，请调用 `current()`。
 

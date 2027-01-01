@@ -3109,6 +3109,7 @@ type ParsedCodexNotification =
     }
   | {
       kind: "turn_completed";
+      turnId?: string;
       status: string;
       errorMessage: string | null;
       errorCode?: string;
@@ -3327,6 +3328,7 @@ const CodexNotificationSchema = z.union([
     .transform(
       ({ params }): ParsedCodexNotification => ({
         kind: "turn_completed",
+        turnId: params.turn.id,
         status: params.turn.status,
         errorMessage: params.turn.error?.message ?? null,
         errorCode: codexTurnErrorCode(params.turn.error?.codexErrorInfo),
@@ -4127,6 +4129,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private attachedThreadId: string | null = null;
   private acceptedTurnId: string | null = null;
   private currentTurnId: string | null = null;
+  private locallyInterruptedTurnId: string | null = null;
   private turnPromptOutcome: "unobserved" | "accepted" | { rejection: string } = "unobserved";
   private pendingForegroundTurnIdentification: {
     foregroundTurnId: string;
@@ -6301,7 +6304,6 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
 
       const turnId: string = overrideTurnId ?? this.currentTurnId ?? "";
-      const sawTurnStartedAtSend = overrideTurnId !== null || this.currentTurnId !== null;
       try {
         await this.sendTurnInterruptRequest({ client, threadId, turnId });
         await settled;
@@ -6321,7 +6323,8 @@ export class CodexAppServerAgentSession implements AgentSession {
         }
         if (isCodexAlreadyIdleInterrupt(error)) {
           const outcome = await this.handleAlreadyIdleInterrupt({
-            sawTurnStartedAtSend,
+            threadId,
+            turnIdAtSend: turnId,
             mismatchRetried,
             startupWaitRetried,
             stillOwnsTurn,
@@ -6371,13 +6374,15 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async handleAlreadyIdleInterrupt({
-    sawTurnStartedAtSend,
+    threadId,
+    turnIdAtSend,
     mismatchRetried,
     startupWaitRetried,
     stillOwnsTurn,
     settled,
   }: {
-    sawTurnStartedAtSend: boolean;
+    threadId: string;
+    turnIdAtSend: string;
     mismatchRetried: boolean;
     startupWaitRetried: boolean;
     stillOwnsTurn: () => boolean;
@@ -6385,7 +6390,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   }): Promise<"done" | "retry_identified" | "retry_after_startup" | "throw"> {
     await this.pendingNotifications;
     if (!stillOwnsTurn()) return "done";
-    if (sawTurnStartedAtSend) {
+    if (turnIdAtSend) {
+      this.locallyInterruptedTurnId = turnIdAtSend;
+      this.background.turnSettled(threadId);
       this.settleInterruptedTurn();
       return "done";
     }
@@ -7054,6 +7061,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       await this.dispatchSubAgentNotification(parsed, route.callId);
       return;
     }
+    if (this.isOtherTurnCompletion(parsed)) return;
     // Root model output means the stream is back. Steering messages and asynchronous
     // child activity arrive independently of the root stream, so neither proves recovery.
     const startedItemType =
@@ -7069,6 +7077,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     this.observeBackgroundWork(parsed);
     await this.dispatchParsedNotification(parsed);
+  }
+
+  private isOtherTurnCompletion(parsed: ParsedCodexNotification): boolean {
+    // The emitter stamps the current Paseo turn ID. Check native identity before that.
+    if (parsed.kind !== "turn_completed" || !parsed.turnId) return false;
+    const nativeTurnId = this.currentTurnId ?? this.acceptedTurnId;
+    return nativeTurnId === null
+      ? parsed.turnId === this.locallyInterruptedTurnId
+      : parsed.turnId !== nativeTurnId;
   }
 
   private observeBackgroundWork(parsed: ParsedCodexNotification): void {

@@ -1,12 +1,16 @@
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
+import { renderAsync } from "../../output/index.js";
 import { resolveCallerAgentId as resolveRunCallerAgentId } from "../../utils/caller-agent.js";
 import {
+  addRunOptions,
   resolveExistingRunWorkspace,
   runRunCommand,
   waitsForFinish,
   type AgentRunOptions,
-} from "./run";
+  type RunClient,
+} from "./run.js";
 
 const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
 
@@ -28,6 +32,48 @@ describe("run wait policy", () => {
     expect(waitsForFinish({ wait: false })).toBe(false);
     expect(waitsForFinish({ background: true })).toBe(false);
     expect(waitsForFinish({ detach: true })).toBe(false);
+  });
+
+  it("prints the initial prompt's message ID for run --no-wait --json", async () => {
+    const agent = {
+      id: "agent-1",
+      status: "running",
+      provider: "claude",
+      cwd: ".",
+      title: null,
+    } as const;
+    const createAgent = vi.fn<RunClient["createAgent"]>().mockResolvedValue(agent);
+    const client: RunClient = {
+      createAgent,
+      close: async () => {},
+      fetchAgent: async () => null,
+      fetchWorkspaces: async () => ({
+        entries: [{ id: "wks-1", workspaceDirectory: agent.cwd }],
+        pageInfo: { nextCursor: null },
+      }),
+      createWorkspace: vi.fn(),
+      fetchAgentTimeline: vi.fn(),
+      sendMessage: vi.fn(),
+      waitForFinish: vi.fn(),
+    };
+    const prompt = "First prompt";
+    const command = addRunOptions(new Command()).parse(
+      [prompt, "--no-wait", "--workspace", "wks-1", "--provider", "claude"],
+      { from: "user" },
+    );
+    const options = { ...command.opts(), daemonTarget };
+    const result = await runRunCommand(prompt, options, command, async () => client);
+    const request = createAgent.mock.lastCall?.[0];
+    expect(request).toMatchObject({
+      workspaceId: "wks-1",
+      initialPrompt: prompt,
+      clientMessageId: expect.any(String),
+    });
+    const printed = JSON.parse(await renderAsync(result, { format: "json" }));
+    expect(printed).toMatchObject({
+      agentId: agent.id,
+      messageId: request?.clientMessageId,
+    });
   });
 });
 

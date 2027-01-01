@@ -7,6 +7,7 @@ import type {
   ProviderSwitchContextSummary,
 } from "../../agent-sdk-types.js";
 import type { SerializableAgentConfig } from "../../agent-storage.js";
+import type { AssistantReply } from "../../assistant-message.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
@@ -279,8 +280,12 @@ export interface AgentTimelineBackend {
     options: { afterSeq?: number; limit: number },
   ): MaybePromise<ProjectedTimelineRow[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
-  /** The trailing run of assistant messages joined, skipping later non-assistant rows. */
-  lastAssistantMessage(scope: TimelineScope, turnId?: string): MaybePromise<string | null>;
+  /** The last assistant reply in scope, or the reply ending at an exact active row. */
+  readAssistantReply(
+    scope: TimelineScope,
+    turnId?: string,
+    seqStart?: number,
+  ): MaybePromise<AssistantReply | null>;
 }
 
 /** The scope has no history: it was never created, or it was deleted. */

@@ -434,6 +434,7 @@ export function createMessageReceiptsStub(): SessionOptions["messageReceipts"] {
   return {
     send: (input) => input.send(async () => {}),
     accept: (input) => input.admit(),
+    inspect: () => ({ sending: undefined, received: false }),
   };
 }
 

@@ -17,6 +17,7 @@ import {
   isCommand,
 } from "./agent-prompt.js";
 import { TimelineProjection, type ProjectedTimelineRow } from "./timeline-projection.js";
+import type { MessageTurns } from "./message-turns/index.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
@@ -823,6 +824,7 @@ type FirstSessionOrigin =
   | { kind: "reopened"; record: StoredAgentRecord; publishWhenReady?: boolean };
 
 export interface AgentManagerOptions {
+  messageTurns?: MessageTurns;
   pluginLifecycle?: PluginLifecycle;
   /** An internal workspace makes every agent created inside it internal. */
   clients?: ProviderClientMap;
@@ -1641,6 +1643,7 @@ export class AgentManager {
   private readonly providerDefinitions = new Map<AgentProvider, ProviderEnabledFlag>();
   private readonly agents = new Map<string, LiveManagedAgent>();
   private readonly timeline: AgentTimeline;
+  readonly messageTurns: MessageTurns | undefined;
   private readonly providerSubagents: ProviderSubagentStore;
   /**
    * Provider children each parent's current runtime reported running. A stored descriptor's status
@@ -1736,6 +1739,7 @@ export class AgentManager {
     this.pluginLifecycle = options.pluginLifecycle;
     this.pluginSessions = options.pluginSessions;
     this.timeline = options.timeline ?? new AgentTimeline();
+    this.messageTurns = options.messageTurns;
     this.providerSubagents = new ProviderSubagentStore(this.timeline);
     this.idFactory = options.idFactory ?? (() => randomUUID());
     this.registry = options?.registry;
@@ -4670,7 +4674,7 @@ export class AgentManager {
         { archivedAt, updatedAt: archivedAt },
       );
       await this.closeAgentRuntime(agentId, undefined, { caller: options?.caller });
-      await this.deleteAgentState(agentId);
+      await this.discardRetainedAgentState(agentId);
       this.retireInternalAgent({ record, lastMessage });
       await this.cascadeArchiveChildren(record, options?.caller);
       return { archivedAt };
@@ -6097,6 +6101,7 @@ export class AgentManager {
               "rejected",
               {
                 messageId: options.clientMessageId,
+                rejection: { status: "canceled", error: null },
                 uploadedImages: options.uploadedImages,
                 uploadedImagesByMessageId: options.uploadedImagesByMessageId,
                 authorsByMessageId: options.authorsByMessageId,
@@ -6141,6 +6146,7 @@ export class AgentManager {
             "rejected",
             {
               messageId: options.clientMessageId,
+              rejection: { status: "failed", error: errorMsg },
               uploadedImages: options.uploadedImages,
               uploadedImagesByMessageId: options.uploadedImagesByMessageId,
               authorsByMessageId: options.authorsByMessageId,
@@ -6903,11 +6909,18 @@ export class AgentManager {
     authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>,
   ): Promise<void> {
     if (!clientMessageId) {
+      this.messageTurns?.bind(agent.id, [], {
+        turnId: expectedTurnId,
+        status: "running",
+        error: null,
+        sharedTurn: true,
+      });
       return;
     }
     await this.recordSubmittedPrompt(agent, prompt, clientMessageId, "accepted", {
       messageId: clientMessageId,
       turnId: expectedTurnId,
+      steered: true,
       uploadedImages,
       uploadedImagesByMessageId,
       authorsByMessageId,
@@ -7418,6 +7431,11 @@ export class AgentManager {
     return Array.from(agent.pendingPermissions.values());
   }
 
+  getMessageTurnPermission(agentId: string, turnId: string): AgentPermissionRequest | null {
+    const agent = this.agents.get(agentId);
+    return agent?.activeTurnId === turnId ? this.peekPendingPermission(agent) : null;
+  }
+
   private peekPendingPermission(agent: ManagedAgent): AgentPermissionRequest | null {
     const iterator = agent.pendingPermissions.values().next();
     return iterator.done ? null : iterator.value;
@@ -7663,6 +7681,7 @@ export class AgentManager {
 
   async deleteAgentState(agentId: string): Promise<void> {
     await this.discardRetainedAgentState(agentId);
+    this.messageTurns?.deleteAgent(agentId);
   }
 
   async notifyAgentRemoved(
@@ -7705,6 +7724,12 @@ export class AgentManager {
       return null;
     }
     return await this.timeline.lastAssistantMessage(scope, turnId);
+  }
+
+  async readAssistantReply(agentId: string, turnId: string, seqStart: number) {
+    const scope: TimelineScope = { agentId };
+    if (!(await this.timeline.describe(scope))) return null;
+    return this.timeline.readAssistantReply(scope, turnId, seqStart);
   }
 
   private getLastAssistantMessageFromTimeline(
@@ -8365,6 +8390,7 @@ export class AgentManager {
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
+    this.messageTurns?.markUnknown(agent.id);
     this.agents.delete(agent.id);
     this.timeline.forgetResidentSizes(agent.id);
     this.previousStatuses.delete(agent.id);
@@ -8905,6 +8931,12 @@ export class AgentManager {
       terminalDisposition,
       flags,
     });
+    if (this.messageTurns && !options?.fromHistory && eventTurnId && isTurnTerminalEvent(event)) {
+      await this.messageTurns.settle(agent.id, eventTurnId, event, {
+        readReply: () => this.timeline.readAssistantReply({ agentId: agent.id }, eventTurnId),
+        getHistorySaveError: () => agent.historySaveError,
+      });
+    }
 
     this.finishStreamEvent({
       agent,
@@ -9797,6 +9829,8 @@ export class AgentManager {
       providerMessageId?: string;
       providerPromptText?: string;
       turnId?: string;
+      steered?: boolean;
+      rejection?: { status: "failed" | "canceled"; error: string | null };
       uploadedImages?: readonly UploadedImage[];
       uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
       authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
@@ -9810,6 +9844,7 @@ export class AgentManager {
       clientMessageId,
       ...(images.length > 0 && !perMessageImages ? { images } : {}),
     });
+    this.messageTurns?.bindSubmittedPrompt(agent.id, clientMessageId, items, options);
     const providerPromptText = options?.providerPromptText ?? renderProviderPromptText(prompt);
     const writes: Promise<void>[] = [];
     for (const item of items) {
