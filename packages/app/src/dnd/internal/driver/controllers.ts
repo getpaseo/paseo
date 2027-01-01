@@ -2,7 +2,7 @@ import type { ReactNode, RefObject } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import type { SharedValue } from "react-native-reanimated";
-import type { TouchHold } from "@/components/ui/touch-hold";
+import type { TouchHold, TouchHolds } from "@/components/ui/touch-hold";
 import type { DragAxis, DragHandleProps } from "../../types";
 import type { ActivateDragInput, DragSession } from "../session";
 
@@ -44,6 +44,8 @@ export interface DragSourceConfig extends Omit<
   id: string;
   disabled: boolean;
   handleOnly: boolean;
+  /** Shared with the item's menu. Absent when no menu or draggable around it holds the body. */
+  touchHolds?: TouchHolds | null;
   axis: DragAxis;
 }
 export interface PointerDriverHostProps {
@@ -83,7 +85,7 @@ export interface TimerHost {
 export interface WebPointerHost extends TimerHost {
   capturePointer: (pointerId: number) => () => void;
   suspendSurfaces: () => () => void;
-  /** Keeps the browser from scrolling or opening its own menu with a touch that holds an item. */
+  /** Keeps the browser from scrolling or opening its own menu on the item while a touch holds it. */
   claimTouch: () => () => void;
   bindTracking: (active: boolean) => void;
 }
@@ -96,7 +98,8 @@ export interface OverlayPair {
 }
 export interface NativeDragHost extends TimerHost {
   triggerHaptic: () => void;
-  setContentDragActive: (active: boolean) => void;
+  /** Stops the scroll view around the item. Returns the release for this lock only. */
+  lockScroll: () => () => void;
   canDriveOverlayOnUI: (overlay: OverlayPair | null) => boolean;
   seedOverlayOnUI: (x: number, y: number) => void;
   setActivationDistanceOnUI: (px: number) => void;
@@ -208,11 +211,13 @@ export function createWebPointerController(
   };
   const holdItem = () => {
     phase = "ready";
+    start = last;
     heldDragDistance = HELD_ITEM_DRAG_PX;
     cleanups.push(host.claimTouch());
-    hold = session.holds.begin(() => {
-      heldDragDistance = HELD_ITEM_DRAG_FROM_MENU_PX;
-    });
+    hold =
+      cfg.touchHolds?.begin(() => {
+        heldDragDistance = HELD_ITEM_DRAG_FROM_MENU_PX;
+      }) ?? null;
   };
 
   return {
@@ -246,7 +251,11 @@ export function createWebPointerController(
       }
       const d = Math.hypot(s.clientX - start.x, s.clientY - start.y);
       if (phase === "ready") {
-        if (d >= heldDragDistance) lift(s.clientX, s.clientY);
+        if (d < heldDragDistance) return;
+        // The item lifts from where it was held: an axis lock keeps the other coordinate of that
+        // point, and the finger may already be outside the list.
+        lift(start.x, start.y);
+        if (dragId !== null) session.move(dragId, s.clientX, s.clientY);
         return;
       }
       if (ptype === "touch") {

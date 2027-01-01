@@ -4,6 +4,7 @@ import { Pressable, ScrollView, StyleSheet as RNStyleSheet, Text, View } from "r
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cdp } from "vitest/browser";
+import { toTopPage } from "@/test/top-page";
 import {
   Draggable,
   DragHandle,
@@ -213,14 +214,6 @@ function ScrollingListScene() {
       </DragProvider>
     </PortalProvider>
   );
-}
-
-/** CDP reports points in the top page; the test runs in a scaled frame inside it. */
-function toTopPage(x: number, y: number): { x: number; y: number } {
-  const frame = window.frameElement?.getBoundingClientRect();
-  if (!frame) return { x, y };
-  const scale = frame.width / window.innerWidth;
-  return { x: frame.left + x * scale, y: frame.top + y * scale };
 }
 
 /** Real touch input, so the browser decides for itself whether the finger scrolls the list. */

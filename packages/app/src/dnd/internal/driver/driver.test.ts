@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createTouchHolds } from "@/components/ui/touch-hold";
 import type { DragAxis, DragPayload } from "../../types";
 import { createDragSession } from "../session";
 import {
@@ -46,12 +47,29 @@ function fakeClockTimers() {
   };
 }
 
+/** A scroll view around the dragged items. It scrolls again once every lock is released. */
+function fakeScroll() {
+  const locks = new Set<symbol>();
+  let taken = 0;
+  return {
+    lock: () => {
+      const lock = Symbol("scroll lock");
+      locks.add(lock);
+      taken += 1;
+      return () => void locks.delete(lock);
+    },
+    isLocked: () => locks.size > 0,
+    locksTaken: () => taken,
+  };
+}
+
 describe("WebPointerController", () => {
   function setup(
     session = createDragSession(),
     payload: DragPayload = ITEM_1,
     handleOnly = false,
     onDragEnd?: (r: { dropped: boolean }) => void,
+    axis: DragAxis = "both",
   ) {
     const timers = fakeClockTimers();
     let captures = 0;
@@ -59,6 +77,7 @@ describe("WebPointerController", () => {
     let tracking = false;
     let touchClaims = 0;
     const closed: string[] = [];
+    const touchHolds = createTouchHolds();
     const id = payload.kind === "sortable-item" ? payload.itemId : "x";
     const ctrl = createWebPointerController(
       session,
@@ -69,7 +88,7 @@ describe("WebPointerController", () => {
         claimTouch: () => ((touchClaims += 1), () => void (touchClaims -= 1)),
         bindTracking: (active) => void (tracking = active),
       },
-      { id, payload, disabled: false, handleOnly, axis: "both", onDragEnd },
+      { id, payload, disabled: false, handleOnly, touchHolds, axis, onDragEnd },
     );
     return {
       session,
@@ -77,7 +96,7 @@ describe("WebPointerController", () => {
       timers,
       counts: () => [captures, suspensions, tracking],
       closed,
-      openMenu: () => session.holds.openMenu(() => void closed.push("menu")),
+      openMenu: () => touchHolds.openMenu(() => void closed.push("menu")),
       touchClaims: () => touchClaims,
     };
   }
@@ -229,6 +248,26 @@ describe("WebPointerController", () => {
       expect(env.openMenu()).toBe(true);
     });
 
+    it("locks a horizontal drag to where the item was held when the finger slants off the strip", () => {
+      const session = createDragSession();
+      const drops: Array<{ x: number; y: number }> = [];
+      session.registerTarget({
+        id: "strip",
+        disabled: false,
+        priority: 0,
+        depth: 0,
+        scrollContainerIds: [],
+        measure: (cb) => cb({ x: 0, y: 0, width: 400, height: 36 }),
+        match: () => ({ onDrop: ({ pointer }) => void drops.push({ x: pointer.x, y: pointer.y }) }),
+      });
+      const env = setup(session, ITEM_1, false, undefined, "horizontal");
+      env.ctrl.onPointerDown(touch(100, 18), false);
+      env.timers.advance(180);
+      env.ctrl.onPointerMove(touch(140, 60));
+      env.ctrl.onPointerUp(touch(200, 60));
+      expect(drops).toEqual([{ x: 200, y: 18 }]);
+    });
+
     it("closes an open menu and drags after a 30px move", () => {
       const env = setup();
       env.ctrl.onPointerDown(touch(100), false);
@@ -259,8 +298,7 @@ describe("NativeDragController", () => {
     });
     let haptics = 0;
     let disarms1 = 0;
-    let scrollLocked = false;
-    const locks: boolean[] = [];
+    const scroll = fakeScroll();
     const armed: number[] = [];
     const mkCtrl = (id: string, payload: DragPayload, handleOnly: boolean, onDisarm = () => {}) =>
       createNativeDragController(
@@ -268,10 +306,7 @@ describe("NativeDragController", () => {
         {
           ...timers,
           triggerHaptic: () => void (haptics += 1),
-          setContentDragActive: (active) => {
-            scrollLocked = active;
-            locks.push(active);
-          },
+          lockScroll: scroll.lock,
           canDriveOverlayOnUI: () => true,
           seedOverlayOnUI: () => {},
           setActivationDistanceOnUI: () => {},
@@ -291,10 +326,10 @@ describe("NativeDragController", () => {
     timers.advance(179);
     expect(session.getStatus()).toBe("idle");
     timers.advance(1);
-    expect([haptics, armed, locks, session.getStatus(), overlayWrites]).toEqual([
+    expect([haptics, armed, scroll.locksTaken(), session.getStatus(), overlayWrites]).toEqual([
       1,
       [2],
-      [true],
+      1,
       "active",
       [],
     ]);
@@ -307,16 +342,22 @@ describe("NativeDragController", () => {
     ctrl2.beginPanTouch(1, 20, 20);
     timers.advance(180);
     ctrl2.move(1, 20, 30);
-    expect([session.isDraggingSource("r2"), scrollLocked, disarms1, locks]).toEqual([
-      true,
-      true,
-      1,
-      [true, true, false, true],
-    ]);
+    expect([session.isDraggingSource("r2"), scroll.isLocked(), disarms1]).toEqual([true, true, 1]);
     ctrl.finalize(2);
-    expect([session.isDraggingSource("r2"), scrollLocked]).toEqual([true, true]);
+    expect([session.isDraggingSource("r2"), scroll.isLocked()]).toEqual([true, true]);
     ctrl2.end(1, true, 20, 60);
-    expect([session.getStatus(), scrollLocked]).toEqual(["idle", false]);
+    expect([session.getStatus(), scroll.isLocked()]).toEqual(["idle", false]);
+
+    // A drag that ends while another item is still held leaves the scroll to that item.
+    ctrl.onHandleTouch("start", 10, 10);
+    ctrl.beginPanTouch(4, 10, 10);
+    timers.advance(180);
+    ctrl2.beginPanTouch(2, 20, 20);
+    timers.advance(180);
+    ctrl.end(4, false, 10, 10);
+    expect([session.getStatus(), scroll.isLocked()]).toEqual(["idle", true]);
+    ctrl2.finalize(2);
+    expect([session.getStatus(), scroll.isLocked()]).toEqual(["idle", false]);
   });
 
   it("ignores stale sid finalize/end/failPendingOnScroll during a new pending hold", () => {
@@ -328,7 +369,7 @@ describe("NativeDragController", () => {
       {
         ...timers,
         triggerHaptic: () => {},
-        setContentDragActive: () => {},
+        lockScroll: () => () => {},
         canDriveOverlayOnUI: () => true,
         seedOverlayOnUI: () => {},
         setActivationDistanceOnUI: () => {},
@@ -455,16 +496,12 @@ describe("NativeDragGroupController", () => {
     });
     let haptics = 0;
     let disarms = 0;
-    let scrollLocked = false;
-    const locks: boolean[] = [];
+    const scroll = fakeScroll();
     const armed: Array<{ sid: number; x: number; y: number; axis: DragAxis }> = [];
     const group = createNativeDragGroupController({
       ...timers,
       triggerHaptic: () => void (haptics += 1),
-      setContentDragActive: (active) => {
-        scrollLocked = active;
-        locks.push(active);
-      },
+      lockScroll: scroll.lock,
       canDriveOverlayOnUI: () => true,
       seedOverlayOnUI: () => {},
       setActivationDistanceOnUI: () => {},
@@ -510,11 +547,11 @@ describe("NativeDragGroupController", () => {
       ends,
       overlayWrites,
       armed,
-      locks,
+      locksTaken: scroll.locksTaken,
       state: () => ({
         haptics,
         disarms,
-        scrollLocked,
+        scrollLocked: scroll.isLocked(),
         idle: group.isIdle(),
         status: session.getStatus(),
       }),
@@ -735,7 +772,7 @@ describe("NativeDragGroupController", () => {
       idle: true,
       status: "idle",
     });
-    expect(env.locks).toEqual([true, false]);
+    expect(env.locksTaken()).toBe(1);
   });
 });
 
@@ -766,13 +803,13 @@ describe("Native pan worklet pipeline", () => {
       startY: cell(0),
       activationDistance: cell(0),
     };
-    let scrollLocked = false;
+    const scroll = fakeScroll();
     let haptics = 0;
     const host = createNativePanHost({
       state,
       getOverlay: () => groupOverlay,
       triggerHaptic: () => void (haptics += 1),
-      setContentDragActive: (active) => void (scrollLocked = active),
+      lockScroll: scroll.lock,
       setTimer: timers.setTimer,
       clearTimer: timers.clearTimer,
     });
@@ -784,7 +821,7 @@ describe("Native pan worklet pipeline", () => {
       state,
       group,
       groupOverlay,
-      isScrollLocked: () => scrollLocked,
+      isScrollLocked: scroll.isLocked,
       haptics: () => haptics,
       touchesDown: (id: number, x: number, y: number, numberOfTouches = 1) => {
         const started = stepNativePanTouchesDown(state, {
@@ -856,7 +893,7 @@ describe("Native pan worklet pipeline", () => {
       source: { id: "r1", payload: ITEM_1, disabled: false, handleOnly: false, axis: "vertical" },
     });
 
-    // Unarmed touch down must not clobber existing overlay coordinates.
+    // Neither a touch down nor a hold may move the preview: another drag may be using it.
     groupOverlay.x.value = 77;
     groupOverlay.y.value = 88;
     env.group.onRowTouch(rowA, "start", false, 20, 100, 1, "f1");
@@ -866,11 +903,12 @@ describe("Native pan worklet pipeline", () => {
     // Hold 180ms to arm, then move Finger 1 vertically to activate.
     env.timers.advance(180);
     expect([groupOverlay.x.value, groupOverlay.y.value, env.isScrollLocked()]).toEqual([
-      20,
-      100,
+      77,
+      88,
       true,
     ]);
     expect(env.touchesMove(1, 20, 112)).toBe("activate");
+    expect([groupOverlay.x.value, groupOverlay.y.value]).toEqual([20, 112]);
     env.update();
     expect([groupOverlay.x.value, groupOverlay.y.value]).toEqual([20, 112]);
 
@@ -1065,6 +1103,7 @@ describe("Native pan worklet pipeline", () => {
       });
       const session = createDragSession();
       const drops: Array<{ x: number; y: number }> = [];
+      const touchHolds = createTouchHolds();
       const closed: string[] = [];
       session.registerTarget({
         id: "strip",
@@ -1084,6 +1123,7 @@ describe("Native pan worklet pipeline", () => {
           payload: ITEM_1,
           disabled: false,
           handleOnly: false,
+          touchHolds,
           axis: "horizontal",
         },
       });
@@ -1097,7 +1137,7 @@ describe("Native pan worklet pipeline", () => {
           env.group.onRowTouch(row, "start", false, 100, 20);
           env.touchesDown(1, 100, 20);
         },
-        openMenu: () => session.holds.openMenu(() => void closed.push("menu")),
+        openMenu: () => touchHolds.openMenu(() => void closed.push("menu")),
         release: (x: number, y: number) => {
           env.touchesMove(1, x, y);
           const action = env.touchesUp(1, x, y, 0);

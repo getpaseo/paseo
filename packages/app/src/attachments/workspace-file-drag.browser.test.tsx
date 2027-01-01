@@ -175,26 +175,33 @@ function TouchProviders({ children }: { children: ReactNode }) {
   );
 }
 
-function FileRowWithMenuHarness() {
+function FileRowWithMenu({ name }: { name: string }) {
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger style={layoutStyles.source}>
+        <WorkspaceFileDraggable
+          serverId="srv-1"
+          workspaceId="ws-1"
+          path={`src/${name}.ts`}
+          style={layoutStyles.fill}
+          testID={`${name}-row`}
+        >
+          <Text>{name}</Text>
+        </WorkspaceFileDraggable>
+      </ContextMenuTrigger>
+      <ContextMenuContent testID={`${name}-row-menu`}>
+        <Text>Copy path</Text>
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}
+
+function FileRowsWithMenuHarness() {
   return (
     <TouchProviders>
       <View style={layoutStyles.stage}>
-        <ContextMenu>
-          <ContextMenuTrigger style={layoutStyles.source}>
-            <WorkspaceFileDraggable
-              serverId="srv-1"
-              workspaceId="ws-1"
-              path="src/held.ts"
-              style={layoutStyles.fill}
-              testID="held-row"
-            >
-              <Text>held.ts</Text>
-            </WorkspaceFileDraggable>
-          </ContextMenuTrigger>
-          <ContextMenuContent testID="held-row-menu">
-            <Text>Copy path</Text>
-          </ContextMenuContent>
-        </ContextMenu>
+        <FileRowWithMenu name="held" />
+        <FileRowWithMenu name="other" />
         <WorkspaceFileDropZone style={layoutStyles.target} testID="held-drop">
           <DropConsumer serverId="srv-1" workspaceId="ws-1" onWorkspaceDrop={recordWorkspaceDrop} />
         </WorkspaceFileDropZone>
@@ -209,7 +216,7 @@ describe("holding a file row with a finger", () => {
 
   async function holdRow() {
     await setTestViewport(1280, 800);
-    act(() => root?.render(<FileRowWithMenuHarness />));
+    act(() => root?.render(<FileRowsWithMenuHarness />));
     const row = byTestId("held-row");
     const from = elementCenter(row);
     const to = elementCenter(byTestId("held-drop"));
@@ -245,6 +252,40 @@ describe("holding a file row with a finger", () => {
     finger.moveBy(dx, dy);
     finger.release();
     expect(workspaceDrops).toEqual([heldFile]);
+  });
+
+  function rightClick(target: Element): { browserMenuOpens: boolean } {
+    let browserMenuOpens = false;
+    act(() => {
+      const { x, y } = elementCenter(target);
+      browserMenuOpens = target.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }),
+      );
+    });
+    return { browserMenuOpens };
+  }
+
+  it("leaves right clicks outside the held row alone", async () => {
+    const { finger } = await holdRow();
+    expect(rightClick(byTestId("held-drop"))).toEqual({ browserMenuOpens: true });
+
+    finger.moveBy(0, 12);
+    await expect.element(preview()).toBeVisible();
+    rightClick(byTestId("other-row"));
+    await expect.element(page.getByTestId("other-row-menu")).toBeVisible();
+    finger.release();
+    await expect.element(page.getByTestId("other-row-menu")).toBeVisible();
+  });
+
+  it("keeps the held row's menu closed while it drags, even after another row is released", async () => {
+    const { finger } = await holdRow();
+    const second = await holdTouch(byTestId("other-row"), 2);
+    second.release();
+    finger.moveBy(0, 12);
+    await expect.element(preview()).toBeVisible();
+    finger.longPress();
+    await expect.element(menu()).not.toBeInTheDocument();
+    finger.release();
   });
 
   it("closes the open file menu and drags the file once the finger moves on", async () => {

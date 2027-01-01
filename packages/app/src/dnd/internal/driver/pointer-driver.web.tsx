@@ -122,10 +122,6 @@ function suspendWebSurfaces(): () => void {
   };
 }
 
-function preventBrowserMenu(event: Event): void {
-  event.preventDefault();
-}
-
 const toSample = (e: PointerEvent): WebPointerSample => ({
   pointerId: e.pointerId,
   pointerType: e.pointerType || "mouse",
@@ -285,11 +281,7 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
         suspendSurfaces: suspendWebSurfaces,
         claimTouch: () => {
           touchClaimedRef.current = true;
-          window.addEventListener("contextmenu", preventBrowserMenu);
-          return () => {
-            touchClaimedRef.current = false;
-            window.removeEventListener("contextmenu", preventBrowserMenu);
-          };
+          return () => void (touchClaimedRef.current = false);
         },
         bindTracking: (tracking) => {
           detachRef.current?.();
@@ -387,12 +379,19 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
     const el = ref.current;
     if (!isEl(el) || source.handleOnly) return undefined;
     // Chrome on Android decides when a finger lands whether the page may stop it from scrolling,
-    // so this listener is there before any hold. Adding it once the item is held is too late.
+    // so the touch listener is there before any hold. Adding it once the item is held is too late.
     const onTouchMove = (e: TouchEvent) => {
       if (touchClaimedRef.current) preventTouchScroll(e);
     };
+    const onContextMenu = (e: Event) => {
+      if (touchClaimedRef.current) e.preventDefault();
+    };
     el.addEventListener("touchmove", onTouchMove, { passive: false });
-    return () => el.removeEventListener("touchmove", onTouchMove);
+    el.addEventListener("contextmenu", onContextMenu);
+    return () => {
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("contextmenu", onContextMenu);
+    };
   }, [source.handleOnly]);
 
   const handleContextValue = useMemo<WebHandleContextValue>(

@@ -49,16 +49,16 @@ export function createNativePanHost(options: {
   state: NativePanWorkletState;
   getOverlay: () => OverlayPair | null;
   triggerHaptic: () => void;
-  setContentDragActive: (active: boolean) => void;
+  lockScroll: () => () => void;
   setTimer?: TimerHost["setTimer"];
   clearTimer?: TimerHost["clearTimer"];
 }): NativeDragHost {
-  const { state, getOverlay, triggerHaptic, setContentDragActive, setTimer, clearTimer } = options;
+  const { state, getOverlay, triggerHaptic, lockScroll, setTimer, clearTimer } = options;
   return {
     setTimer,
     clearTimer,
     triggerHaptic,
-    setContentDragActive,
+    lockScroll,
     canDriveOverlayOnUI: (overlay) => {
       const current = getOverlay();
       return Boolean(overlay && current && current.x === overlay.x && current.y === overlay.y);
@@ -217,6 +217,13 @@ export interface NativeGroupRowEntry {
   overlay: OverlayPair | null;
 }
 
+/** What a held item keeps from the hold until it is released. */
+interface HeldTouch {
+  /** Absent when nothing else answers the touch, such as an item with a handle. */
+  hold: TouchHold | null;
+  unlockScroll: () => void;
+}
+
 type GroupPhase =
   | { status: "idle" }
   | {
@@ -242,7 +249,7 @@ type GroupPhase =
       sid: number;
       origin: { x: number; y: number };
       driverOwnsOverlay: boolean;
-      hold: TouchHold;
+      held: HeldTouch;
     }
   | {
       status: "activating";
@@ -255,7 +262,7 @@ type GroupPhase =
       sid: number;
       dragId: number;
       session: DragSession;
-      hold: TouchHold | null;
+      held: HeldTouch;
     };
 
 export function createNativeDragGroupController(
@@ -304,22 +311,21 @@ export function createNativeDragGroupController(
     activationDistance: number,
   ) => {
     host.triggerHaptic();
-    host.setContentDragActive(true);
     host.setActivationDistanceOnUI(activationDistance);
     host.markArmedOnUI(sid, origin.x, origin.y, source.axis, driverOwnsOverlay);
   };
 
-  const disarmPan = (hold: TouchHold | null) => {
-    hold?.end();
+  const releaseHeld = (held: HeldTouch) => {
+    held.hold?.end();
+    held.unlockScroll();
     host.disarmOnUI();
-    host.setContentDragActive(false);
   };
 
   const releaseArmed = () => {
     if (phase.status !== "ready" && phase.status !== "active") return;
-    const { hold } = phase;
+    const { held } = phase;
     phase = { status: "idle" };
-    disarmPan(hold);
+    releaseHeld(held);
   };
 
   const lift = (
@@ -328,7 +334,7 @@ export function createNativeDragGroupController(
     { source, session }: NativeGroupRowEntry,
     origin: { x: number; y: number },
     driverOwnsOverlay: boolean,
-    hold: TouchHold | null,
+    held: HeldTouch,
   ): boolean => {
     phase = { status: "activating", rowToken, sid };
     const dragId = session.activate({
@@ -349,25 +355,20 @@ export function createNativeDragGroupController(
       phase = { status: "idle" };
       return false;
     }
-    phase = { status: "active", rowToken, sid, dragId, session, hold };
+    phase = { status: "active", rowToken, sid, dragId, session, held };
     return true;
   };
 
   const liftHeldItem = () => {
     if (phase.status !== "ready") return;
-    const { rowToken, sid, origin, driverOwnsOverlay, hold } = phase;
+    const { rowToken, sid, origin, driverOwnsOverlay, held } = phase;
     const entry = rows.get(rowToken);
     if (!entry) {
       releaseArmed();
       return;
     }
-    hold.startDrag();
-    if (!lift(rowToken, sid, entry, origin, driverOwnsOverlay, hold)) {
-      disarmPan(hold);
-      return;
-    }
-    // Lifting cancels any other drag in the session, and that drag unlocks the scroll they share.
-    host.setContentDragActive(true);
+    held.hold?.startDrag();
+    if (!lift(rowToken, sid, entry, origin, driverOwnsOverlay, held)) releaseHeld(held);
   };
 
   const startPending = (
@@ -394,22 +395,33 @@ export function createNativeDragGroupController(
         cancelPending();
         return;
       }
-      const { source, session, overlay } = entry;
+      const { source, overlay } = entry;
       const panOrigin = { x: panX, y: panY };
       const driverOwnsOverlay = host.canDriveOverlayOnUI(overlay);
-      if (driverOwnsOverlay) {
-        host.seedOverlayOnUI(panX, panY);
-      }
+      const unlockScroll = host.lockScroll();
       if (source.handleOnly) {
-        if (lift(rowToken, sid, entry, panOrigin, driverOwnsOverlay, null)) {
+        const held = { hold: null, unlockScroll };
+        if (driverOwnsOverlay) host.seedOverlayOnUI(panX, panY);
+        if (lift(rowToken, sid, entry, panOrigin, driverOwnsOverlay, held)) {
           armPan(sid, panOrigin, source, driverOwnsOverlay, 0);
+        } else {
+          unlockScroll();
         }
         return;
       }
-      const hold = session.holds.begin(() =>
-        host.setActivationDistanceOnUI(HELD_ITEM_DRAG_FROM_MENU_PX),
-      );
-      phase = { status: "ready", rowToken, sid, origin: panOrigin, driverOwnsOverlay, hold };
+      // The pan positions the preview when it activates. Until then another drag may be showing it.
+      const hold =
+        source.touchHolds?.begin(() =>
+          host.setActivationDistanceOnUI(HELD_ITEM_DRAG_FROM_MENU_PX),
+        ) ?? null;
+      phase = {
+        status: "ready",
+        rowToken,
+        sid,
+        origin: panOrigin,
+        driverOwnsOverlay,
+        held: { hold, unlockScroll },
+      };
       armPan(sid, panOrigin, source, driverOwnsOverlay, HELD_ITEM_DRAG_PX);
     }, NATIVE_HOLD_MS);
   };

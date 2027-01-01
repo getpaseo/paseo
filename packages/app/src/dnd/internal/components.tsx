@@ -24,7 +24,7 @@ import Animated, {
   useSharedValue,
   type SharedValue,
 } from "react-native-reanimated";
-import { TouchHoldContext } from "@/components/ui/touch-hold";
+import { TouchHoldContext, useTouchHolds } from "@/components/ui/touch-hold";
 import { isWeb } from "@/constants/platform";
 import type {
   DragHandleProps,
@@ -128,7 +128,7 @@ export function DragProvider({ children }: { children: ReactNode }): ReactElemen
   const value = useMemo(() => ({ session, overlayX, overlayY }), [overlayX, overlayY, session]);
   return (
     <DragRuntimeContext.Provider value={value}>
-      <TouchHoldContext.Provider value={session.holds}>{children}</TouchHoldContext.Provider>
+      {children}
       <DragOverlayHost session={session} overlayX={overlayX} overlayY={overlayY} />
       <DragOverlayPortalHost />
     </DragRuntimeContext.Provider>
@@ -235,6 +235,10 @@ export function DraggableHost<P extends DragPayload>({
 }: DraggableProps<P> & { preserveActiveOnUnmount?: boolean }): ReactElement {
   const { session, overlayX, overlayY } = useDragRuntime();
   const keyboard = useContext(DragHandleKeyboardContext);
+  const outerTouchHolds = useContext(TouchHoldContext);
+  const ownTouchHolds = useTouchHolds();
+  // An item with a handle never holds its body, so menus and draggables inside it stay independent.
+  const touchHolds = handleOnly ? outerTouchHolds : ownTouchHolds;
   const getDragging = useCallback(() => session.isDraggingSource(id), [id, session]);
   const isDragging = useSyncExternalStore(session.subscribeState, getDragging, getDragging);
   const source = useMemo<DragSourceConfig>(
@@ -243,12 +247,13 @@ export function DraggableHost<P extends DragPayload>({
       payload,
       disabled,
       handleOnly,
+      touchHolds,
       axis,
       renderPreview: renderPreview ? () => renderPreview(payload) : undefined,
       onDragStart: onDragStart ? () => onDragStart(payload) : undefined,
       onDragEnd: onDragEnd ? (r) => onDragEnd({ payload, dropped: r.dropped }) : undefined,
     }),
-    [axis, disabled, handleOnly, id, onDragEnd, onDragStart, payload, renderPreview],
+    [axis, disabled, handleOnly, id, onDragEnd, onDragStart, payload, renderPreview, touchHolds],
   );
   return (
     <PointerDriverHost
@@ -263,7 +268,9 @@ export function DraggableHost<P extends DragPayload>({
       overlayX={overlayX}
       overlayY={overlayY}
     >
-      {typeof children === "function" ? children({ isDragging }) : children}
+      <TouchHoldContext.Provider value={touchHolds}>
+        {typeof children === "function" ? children({ isDragging }) : children}
+      </TouchHoldContext.Provider>
     </PointerDriverHost>
   );
 }

@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { createTouchHolds } from "@/components/ui/touch-hold";
 import type {
   DragAxis,
   DragPayload,
@@ -358,7 +357,6 @@ export function createDragSession(options?: {
   }
 
   return {
-    holds: createTouchHolds(),
     getStatus: (): "idle" | "active" => (active ? "active" : "idle"),
     getActiveDrag: (): ActiveDragInfo | null =>
       active

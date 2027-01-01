@@ -51,11 +51,11 @@ export function useNativePan<T extends NativePanCallbacks>({
   overlay,
   createController,
 }: UseNativePanOptions<T>): { panGesture: PanGesture; controller: T } {
-  const { attach, setActive } = useContentDrag();
-  const setActiveRef = useRef(setActive);
+  const { attach, lockScroll } = useContentDrag();
+  const lockScrollRef = useRef(lockScroll);
   useLayoutEffect(() => {
-    setActiveRef.current = setActive;
-  }, [setActive]);
+    lockScrollRef.current = lockScroll;
+  }, [lockScroll]);
 
   const overlayRef = useRef<OverlayPair | null>(overlay);
   useLayoutEffect(() => {
@@ -117,7 +117,7 @@ export function useNativePan<T extends NativePanCallbacks>({
         triggerHaptic: () => {
           if (supportsTouchHaptics) void Haptics.selectionAsync().catch(() => {});
         },
-        setContentDragActive: (active) => setActiveRef.current(active),
+        lockScroll: () => lockScrollRef.current(),
       }),
     ),
   );
