@@ -83,13 +83,14 @@ export class SessionAttachments {
       }
       const base: SessionOpenWireRequest = { ...request, tools: [], mcpServers: {} };
       const contributions: Contribution[] = [];
+      const owners = new Map<string, string>();
       let current = base;
       for (const plugin of this.plugins.sessionOpenPlugins()) {
         const input: SessionOpenWireRequest = { ...current, tools: [], mcpServers: {} };
         try {
           const output = await plugin.open(input, caller);
           const tools = stampTools(plugin, output.tools);
-          assertNoToolCollision(contributions, plugin.id, tools);
+          assertNoToolCollision(owners, plugin.id, tools);
           contributions.push({
             pluginId: plugin.id,
             pluginInstanceId: plugin.instanceId,
@@ -283,29 +284,49 @@ export class SessionAttachments {
     replayed,
     options,
   }: CollisionCheck): Promise<void> {
-    if (replayed.every(({ contribution }) => contribution.tools.length === 0)) return;
-    const changed = new Set(replayed.map(({ contribution }) => contribution));
+    let hasReplayedTools = false;
+    for (const { contribution } of replayed) {
+      if (contribution.tools.length > 0) {
+        hasReplayedTools = true;
+        break;
+      }
+    }
+    if (!hasReplayedTools) return;
+    const changed = new Set<Contribution>();
+    for (const { contribution } of replayed) changed.add(contribution);
     const taken = new Set(await options.reservedToolNames());
     for (const contribution of contributions) {
-      if (!changed.has(contribution)) for (const tool of contribution.tools) taken.add(tool.name);
+      if (!changed.has(contribution)) {
+        for (const tool of contribution.tools) taken.add(tool.name);
+      }
     }
+    // Lazily indexed only if a replayed plugin references a tool previously owned by another plugin.
+    let retainedByOwner: Map<string, number> | null = null;
     // The previous owner keeps a name only while it still returns that tool.
-    const ownedElsewhere = (contribution: Contribution, name: string) => {
-      const owner = owners.get(name);
-      if (owner === undefined || owner === contribution.pluginId) return false;
-      return contributions.some(
-        (other) => other.pluginId === owner && other.tools.some((tool) => tool.name === name),
-      );
-    };
     for (const contribution of changed) {
-      const conflict = contribution.tools.find(
-        (tool) => taken.has(tool.name) || ownedElsewhere(contribution, tool.name),
-      );
+      let conflict: AttachedAgentTool | undefined;
+      for (const tool of contribution.tools) {
+        if (taken.has(tool.name)) {
+          conflict = tool;
+          break;
+        }
+        const owner = owners.get(tool.name);
+        if (owner !== undefined && owner !== contribution.pluginId) {
+          retainedByOwner ??= indexRetainedOwnerTools(changed, owners);
+          if ((retainedByOwner.get(tool.name) ?? 0) > 0) {
+            conflict = tool;
+            break;
+          }
+        }
+      }
       if (conflict) {
         this.logger.warn(
           { agentId, pluginId: contribution.pluginId, tool: conflict.name },
           "Refreshed plugin tool collides with another agent tool",
         );
+        if (retainedByOwner !== null) {
+          releaseRetainedOwnerTools(retainedByOwner, owners, contribution);
+        }
         contribution.tools = [];
         contribution.failed = true;
         continue;
@@ -338,12 +359,43 @@ interface CollisionCheck {
   options: PluginSessionRefreshOptions;
 }
 
+function indexRetainedOwnerTools(
+  changed: ReadonlySet<Contribution>,
+  owners: ReadonlyMap<string, string>,
+): Map<string, number> {
+  const retained = new Map<string, number>();
+  for (const contribution of changed) {
+    for (const tool of contribution.tools) {
+      if (owners.get(tool.name) === contribution.pluginId) {
+        retained.set(tool.name, (retained.get(tool.name) ?? 0) + 1);
+      }
+    }
+  }
+  return retained;
+}
+
+function releaseRetainedOwnerTools(
+  retainedByOwner: Map<string, number>,
+  owners: ReadonlyMap<string, string>,
+  contribution: Contribution,
+): void {
+  for (const tool of contribution.tools) {
+    if (owners.get(tool.name) !== contribution.pluginId) continue;
+    const count = retainedByOwner.get(tool.name);
+    if (count === undefined) continue;
+    if (count <= 1) retainedByOwner.delete(tool.name);
+    else retainedByOwner.set(tool.name, count - 1);
+  }
+}
+
 function toolOwners(contributions: readonly Contribution[]): Map<string, string> {
-  return new Map(
-    contributions.flatMap((contribution) =>
-      contribution.tools.map((tool) => [tool.name, contribution.pluginId] as const),
-    ),
-  );
+  const owners = new Map<string, string>();
+  for (const contribution of contributions) {
+    for (const tool of contribution.tools) {
+      owners.set(tool.name, contribution.pluginId);
+    }
+  }
+  return owners;
 }
 
 /**
@@ -445,19 +497,20 @@ function stampTools(
 }
 
 function assertNoToolCollision(
-  contributions: readonly Contribution[],
+  owners: Map<string, string>,
   pluginId: string,
   tools: readonly AttachedAgentTool[],
 ): void {
   for (const tool of tools) {
-    const owner = contributions.find((contribution) =>
-      contribution.tools.some((entry) => entry.name === tool.name),
-    );
-    if (owner) {
+    const owner = owners.get(tool.name);
+    if (owner !== undefined) {
       throw new Error(
-        `Agent tool ${tool.name} from plugin ${pluginId} collides with plugin ${owner.pluginId}`,
+        `Agent tool ${tool.name} from plugin ${pluginId} collides with plugin ${owner}`,
       );
     }
+  }
+  for (const tool of tools) {
+    owners.set(tool.name, pluginId);
   }
 }
 

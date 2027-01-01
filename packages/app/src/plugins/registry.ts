@@ -29,11 +29,75 @@ type CatalogPlugin = Pick<
 type Installation = InstalledPlugin & Pick<CatalogPlugin, "clientBundleHash">;
 export type PluginCatalogStatus = "loading" | "ready" | "error";
 
+const pluginSortCollator = new Intl.Collator();
+
+type PluginIndexEntry = Installation | Installation[];
+
+function addToPluginIndex(index: Map<string, PluginIndexEntry>, plugin: Installation): void {
+  const existing = index.get(plugin.id);
+  if (existing === undefined) {
+    index.set(plugin.id, plugin);
+  } else if (Array.isArray(existing)) {
+    existing.push(plugin);
+  } else {
+    index.set(plugin.id, [existing, plugin]);
+  }
+}
+
+function matchesCatalogPlugin(plugin: Installation, entry: CatalogPlugin): boolean {
+  return (
+    plugin.clientBundle === entry.clientBundle &&
+    plugin.clientBundleHash === entry.clientBundleHash &&
+    plugin.requirements?.paseo === entry.requirements?.paseo &&
+    plugin.requirements?.app === entry.requirements?.app
+  );
+}
+
+function findMatchingPrevious(
+  previousById: Map<string, PluginIndexEntry>,
+  entry: CatalogPlugin,
+  replacePluginId: string | undefined,
+): Installation | undefined {
+  if (entry.id === replacePluginId) return undefined;
+  const candidate = previousById.get(entry.id);
+  if (Array.isArray(candidate))
+    return candidate.find((plugin) => matchesCatalogPlugin(plugin, entry));
+  return candidate && matchesCatalogPlugin(candidate, entry) ? candidate : undefined;
+}
+
+function collectTimelineBundles(plugins: InstalledPlugin[]): string[] {
+  const bundles: string[] = [];
+  for (let i = 0; i < plugins.length; i += 1) {
+    const plugin = plugins[i]!;
+    if (plugin.timelineTransformers.length > 0) {
+      bundles.push(`${plugin.id}\0${plugin.clientBundle}`);
+    }
+  }
+  return bundles;
+}
+
+function samePluginList(left: InstalledPlugin[], right: InstalledPlugin[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function timelineBundlesChanged(previous: string[], installed: string[]): boolean {
+  if (previous.length !== installed.length) return true;
+  for (let i = 0; i < previous.length; i += 1) {
+    if (previous[i] !== installed[i]) return true;
+  }
+  return false;
+}
+
 export class PluginRegistry {
   private readonly byHost = new Map<string, Installation[]>();
   private readonly listeners = new Set<() => void>();
   private snapshot: InstalledPlugin[] = [];
   private readonly disposed = new WeakSet<InstalledPlugin>();
+  private readonly sortKeys = new WeakMap<InstalledPlugin, string>();
   private readonly evaluationErrors = new Map<string, string>();
   private readonly catalogStatuses = new Map<string, PluginCatalogStatus>();
   /** Server-anchored transport per host; outlives DaemonClient disconnects and swaps. */
@@ -131,56 +195,67 @@ export class PluginRegistry {
     const previous = this.byHost.get(serverId) ?? [];
     const previousErrors = this.hostEvaluationErrors(serverId);
     const channel = this.resolveHostChannel(serverId, options);
-    const previousTimelineBundles = previous
-      .filter((plugin) => plugin.timelineTransformers.length > 0)
-      .map((plugin) => `${plugin.id}\0${plugin.clientBundle}`);
-    const preserved = catalog.flatMap((entry) => {
-      const existing = previous.find(
-        (plugin) =>
-          plugin.id !== options.replacePluginId &&
-          plugin.id === entry.id &&
-          plugin.clientBundle === entry.clientBundle &&
-          plugin.requirements?.paseo === entry.requirements?.paseo &&
-          plugin.requirements?.app === entry.requirements?.app,
-      );
-      return existing && this.isAllowed(serverId, entry) ? [existing] : [];
-    });
-    const removed = previous.filter((plugin) => !preserved.includes(plugin));
+    const previousTimelineBundles = collectTimelineBundles(previous);
+    const previousById = new Map<string, PluginIndexEntry>();
+    for (let i = 0; i < previous.length; i += 1) {
+      addToPluginIndex(previousById, previous[i]!);
+    }
+    const preserved: Installation[] = [];
+    const preservedSet = new Set<Installation>();
+    const preservedById = new Map<string, PluginIndexEntry>();
+    for (let i = 0; i < catalog.length; i += 1) {
+      const entry = catalog[i]!;
+      if (!this.isAllowed(serverId, entry)) continue;
+      const existing = findMatchingPrevious(previousById, entry, options.replacePluginId);
+      if (existing !== undefined) {
+        preserved.push(existing);
+        preservedSet.add(existing);
+        addToPluginIndex(preservedById, existing);
+      }
+    }
+    const removed: InstalledPlugin[] = [];
+    for (let i = 0; i < previous.length; i += 1) {
+      const plugin = previous[i]!;
+      if (!preservedSet.has(plugin)) removed.push(plugin);
+    }
     if (removed.length > 0) {
       this.byHost.set(serverId, preserved);
       this.publish();
       for (const plugin of removed) this.dispose(plugin);
     }
-    const installed = catalog.flatMap((entry) =>
-      this.installPlugin({
+    const installed: Installation[] = [];
+    for (let i = 0; i < catalog.length; i += 1) {
+      const plugin = this.installPlugin({
         serverId,
-        entry,
-        preserved,
+        entry: catalog[i]!,
+        preservedById,
         channel,
         audio: options.audio,
-      }),
-    );
-    const configuredIds = new Set(catalog.map((entry) => entry.id));
-    for (const key of this.evaluationErrors.keys()) {
-      if (key.startsWith(`${serverId}/`) && !configuredIds.has(key.slice(serverId.length + 1))) {
-        this.evaluationErrors.delete(key);
-      }
+      });
+      if (plugin !== null) installed.push(plugin);
     }
+    this.pruneStaleEvaluationErrors(serverId, catalog);
     this.byHost.set(serverId, installed);
     // An unchanged catalog keeps the snapshot, so timeline projections cached against the
     // installed transformers stay valid across a reconnect.
     const unchanged =
-      installed.length === previous.length &&
-      installed.every((plugin, index) => plugin === previous[index]) &&
-      this.hostEvaluationErrors(serverId) === previousErrors;
+      samePluginList(installed, previous) && this.hostEvaluationErrors(serverId) === previousErrors;
     if (!unchanged) this.publish();
-    const installedTimelineBundles = installed
-      .filter((plugin) => plugin.timelineTransformers.length > 0)
-      .map((plugin) => `${plugin.id}\0${plugin.clientBundle}`);
-    return (
-      previousTimelineBundles.length !== installedTimelineBundles.length ||
-      previousTimelineBundles.some((bundle, index) => bundle !== installedTimelineBundles[index])
-    );
+    return timelineBundlesChanged(previousTimelineBundles, collectTimelineBundles(installed));
+  }
+
+  private pruneStaleEvaluationErrors(serverId: string, catalog: CatalogPlugin[]): void {
+    if (this.evaluationErrors.size === 0) return;
+    const configuredIds = new Set<string>();
+    for (let i = 0; i < catalog.length; i += 1) {
+      configuredIds.add(catalog[i]!.id);
+    }
+    const prefix = `${serverId}/`;
+    for (const key of this.evaluationErrors.keys()) {
+      if (key.startsWith(prefix) && !configuredIds.has(key.slice(prefix.length))) {
+        this.evaluationErrors.delete(key);
+      }
+    }
   }
 
   /** Disposes any active installations for `serverId` that are no longer approved (e.g. blocked offline). */
@@ -225,31 +300,29 @@ export class PluginRegistry {
   private installPlugin({
     serverId,
     entry,
-    preserved,
+    preservedById,
     channel,
     audio,
   }: {
     serverId: string;
     entry: CatalogPlugin;
-    preserved: Installation[];
+    preservedById: Map<string, PluginIndexEntry>;
     channel: ServerChannel;
     audio: Pick<AudioEngine, "play">;
-  }): Installation[] {
+  }): Installation | null {
     const key = `${serverId}/${entry.id}`;
     let installation: Installation | undefined;
     try {
-      if (!entry.clientBundle) return [];
+      if (!entry.clientBundle) return null;
+      const existing = findMatchingPrevious(preservedById, entry, undefined);
       assertPluginCompatibility({ ...entry, version: this.dependencies.version, runtime: "app" });
       if (!this.isAllowed(serverId, entry)) {
         this.evaluationErrors.delete(key);
-        return [];
+        return null;
       }
-      const existing = preserved.find(
-        (plugin) => plugin.id === entry.id && plugin.clientBundle === entry.clientBundle,
-      );
       if (existing) {
         this.evaluationErrors.delete(key);
-        return [existing];
+        return existing;
       }
       const lifetime = new AbortController();
       installation = {
@@ -298,8 +371,9 @@ export class PluginRegistry {
             "Plugin cleanup failed",
           );
       };
+      this.sortKeys.set(installation, key);
       this.evaluationErrors.delete(key);
-      return [installation];
+      return installation;
     } catch (error) {
       installation?.lifetime.abort();
       installation?.i18n.dispose();
@@ -308,15 +382,25 @@ export class PluginRegistry {
         .catch((failure) => console.warn(`[Plugins] API cleanup failed for ${key}`, failure));
       this.evaluationErrors.set(key, error instanceof Error ? error.message : String(error));
       console.warn(`[Plugins] Failed to evaluate ${serverId}/${entry.id}`, error);
-      return [];
+      return null;
     }
   }
 
   private hostEvaluationErrors(serverId: string): string {
+    if (this.evaluationErrors.size === 0) return "[]";
     const prefix = `${serverId}/`;
     return JSON.stringify(
       [...this.evaluationErrors].filter(([key]) => key.startsWith(prefix)).sort(),
     );
+  }
+
+  private getSortKey(plugin: InstalledPlugin): string {
+    let sortKey = this.sortKeys.get(plugin);
+    if (sortKey === undefined) {
+      sortKey = `${plugin.serverId}/${plugin.id}`;
+      this.sortKeys.set(plugin, sortKey);
+    }
+    return sortKey;
   }
 
   private dispose(plugin: InstalledPlugin): void {
@@ -335,14 +419,21 @@ export class PluginRegistry {
   }
 
   private publish(): void {
-    this.snapshot = [...this.byHost.values()]
-      .flat()
+    const keyed: Array<{ plugin: InstalledPlugin; sortKey: string }> = [];
+    for (const plugins of this.byHost.values()) {
+      for (let i = 0; i < plugins.length; i += 1) {
+        const plugin = plugins[i]!;
+        keyed.push({ plugin, sortKey: this.getSortKey(plugin) });
+      }
+    }
+    keyed.sort((left, right) => pluginSortCollator.compare(left.sortKey, right.sortKey));
+    const snapshot: InstalledPlugin[] = [];
+    for (let i = 0; i < keyed.length; i += 1) {
+      const plugin = keyed[i]!.plugin;
       // A new presentation snapshot invalidates label selectors without replacing the installation lifetime.
-      // eslint-disable-next-line no-map-spread
-      .map((plugin) => ({ ...plugin, locale: plugin.i18n.locale }))
-      .sort((left, right) =>
-        `${left.serverId}/${left.id}`.localeCompare(`${right.serverId}/${right.id}`),
-      );
+      snapshot.push({ ...plugin, locale: plugin.i18n.locale });
+    }
+    this.snapshot = snapshot;
     for (const listener of this.listeners) listener();
   }
 }

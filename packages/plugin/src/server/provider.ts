@@ -1799,6 +1799,1208 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
     .strip(),
 ]);
 
+const MODE_PERMISSION_TIER_SET = new Set<string>(AGENT_MODE_PERMISSION_TIERS);
+const PLAIN_TEXT_ICONS = new Set<string>([
+  "wrench",
+  "square_terminal",
+  "eye",
+  "pencil",
+  "search",
+  "bot",
+  "sparkles",
+  "brain",
+  "mic_vocal",
+]);
+const SEARCH_TOOL_NAMES = new Set<string>(["search", "grep", "glob", "web_search"]);
+const SEARCH_MODES = new Set<string>(["content", "files_with_matches", "count"]);
+const PERMISSION_KINDS = new Set<string>(["tool", "plan", "question", "mode", "other"]);
+const PERMISSION_VARIANTS = new Set<string>(["primary", "secondary", "danger"]);
+const PERMISSION_INTENTS = new Set<string>(["implement", "implement_resume", "dismiss"]);
+const TURN_STATES = new Set<string>(["started", "completed", "failed", "canceled"]);
+const METRIC_TONES = new Set<string>(["default", "ok", "warning", "danger"]);
+const SEVERITIES = new Set<string>(["info", "warning", "error"]);
+const TODO_STATUSES = new Set<string>(["pending", "in_progress", "completed"]);
+
+function isId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isSafeNonNegInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isSafePosInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function isNonNegNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Zero-clone structural check matching Zod v4's `z.json()` semantics.
+ * Returns `false` for non-JSON values, non-plain objects, symbol-keyed objects,
+ * `__proto__` own keys, or nesting deeper than 64 levels (allowing callers to
+ * fall back to `z.json().parse` for exact edge-case handling and `ZodError` messages).
+ */
+export function isJsonValue(value: unknown, depth = 0): value is JsonValue {
+  if (value === null) return true;
+  const type = typeof value;
+  if (type === "string" || type === "boolean") return true;
+  if (type === "number") return Number.isFinite(value);
+  if (type !== "object" || depth > 64) return false;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      if (!isJsonValue(value[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  if (Object.getOwnPropertySymbols(value).length !== 0) return false;
+  const record = value as Record<string, unknown>;
+  for (const key in record) {
+    if (key === "__proto__" || !isJsonValue(record[key], depth + 1)) return false;
+  }
+  return true;
+}
+
+function isJsonObject(value: unknown): value is Record<string, JsonValue> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  return isJsonValue(value);
+}
+
+function assignOptString(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+  key: string,
+): boolean {
+  const value = src[key];
+  if (value !== undefined) {
+    if (typeof value !== "string") return false;
+    out[key] = value;
+  } else if (key in src) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function assignOptId(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+  key: string,
+): boolean {
+  const value = src[key];
+  if (value !== undefined) {
+    if (!isId(value)) return false;
+    out[key] = value;
+  } else if (key in src) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function assignOptBool(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+  key: string,
+): boolean {
+  const value = src[key];
+  if (value !== undefined) {
+    if (typeof value !== "boolean") return false;
+    out[key] = value;
+  } else if (key in src) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function assignOptNumber(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+  key: string,
+): boolean {
+  const value = src[key];
+  if (value !== undefined) {
+    if (!isFiniteNumber(value)) return false;
+    out[key] = value;
+  } else if (key in src) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function assignOptEnum(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+  key: string,
+  allowed: ReadonlySet<string>,
+): boolean {
+  const value = src[key];
+  if (value !== undefined) {
+    if (typeof value !== "string" || !allowed.has(value)) return false;
+    out[key] = value;
+  } else if (key in src) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function assignOptJsonObject(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+  key: string,
+): boolean {
+  const value = src[key];
+  if (value !== undefined) {
+    if (!isJsonObject(value)) return false;
+    out[key] = value;
+  } else if (key in src) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function assignOptParsed<T>(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+  key: string,
+  parse: (value: unknown) => T | undefined,
+): boolean {
+  const value = src[key];
+  if (value !== undefined) {
+    const parsed = parse(value);
+    if (parsed === undefined) return false;
+    out[key] = parsed;
+  } else if (key in src) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function parseStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: string[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const item = value[i];
+    if (typeof item !== "string") return undefined;
+    out.push(item);
+  }
+  return out;
+}
+
+function parseArray<T>(
+  value: unknown,
+  parseItem: (item: unknown) => T | undefined,
+): T[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: T[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const parsed = parseItem(value[i]);
+    if (parsed === undefined) return undefined;
+    out.push(parsed);
+  }
+  return out;
+}
+
+function parseProviderError(value: unknown): ProviderError | undefined {
+  if (!isObjectRecord(value) || typeof value.message !== "string") return undefined;
+  const out: Record<string, unknown> = { message: value.message };
+  if (!assignOptString(out, value, "code") || !assignOptString(out, value, "diagnostic")) {
+    return undefined;
+  }
+  return out as unknown as ProviderError;
+}
+
+function parsePersistence(value: unknown): ProviderPersistence | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (!isSafeNonNegInt(value.version) || !isJsonValue(value.data)) return undefined;
+  return { version: value.version, data: value.data };
+}
+
+function parseMcpToolIdentity(value: unknown): McpToolIdentity | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (typeof value.server !== "string" || typeof value.tool !== "string") return undefined;
+  return { server: value.server, tool: value.tool };
+}
+
+function parseMetric(value: unknown): ProviderMetric | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (typeof value.label !== "string" || typeof value.value !== "string") return undefined;
+  const out: Record<string, unknown> = { label: value.label, value: value.value };
+  if (!assignOptEnum(out, value, "tone", METRIC_TONES)) return undefined;
+  return out as unknown as ProviderMetric;
+}
+
+function parseUsage(value: unknown): ProviderUsage | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  const out: Record<string, unknown> = {};
+  if (
+    !assignOptNumber(out, value, "inputTokens") ||
+    !assignOptNumber(out, value, "cachedInputTokens") ||
+    !assignOptNumber(out, value, "outputTokens") ||
+    !assignOptNumber(out, value, "totalCostUsd") ||
+    !assignOptNumber(out, value, "contextWindowMaxTokens") ||
+    !assignOptNumber(out, value, "contextWindowUsedTokens")
+  ) {
+    return undefined;
+  }
+  return out as ProviderUsage;
+}
+
+function parseNotice(value: unknown): ProviderNotice | undefined {
+  if (!isObjectRecord(value) || !isId(value.id) || typeof value.title !== "string") {
+    return undefined;
+  }
+  if (typeof value.severity !== "string" || !SEVERITIES.has(value.severity)) return undefined;
+  const out: Record<string, unknown> = {
+    id: value.id,
+    severity: value.severity,
+    title: value.title,
+  };
+  if (!assignOptString(out, value, "description") || !assignOptBool(out, value, "dismissed")) {
+    return undefined;
+  }
+  return out as unknown as ProviderNotice;
+}
+
+function parseCommand(value: unknown): ProviderCommand | undefined {
+  if (!isObjectRecord(value) || !isId(value.name) || typeof value.description !== "string") {
+    return undefined;
+  }
+  const out: Record<string, unknown> = { name: value.name, description: value.description };
+  if (!assignOptString(out, value, "argumentHint")) return undefined;
+  if (value.kind !== undefined) {
+    if (value.kind !== "command" && value.kind !== "skill") return undefined;
+    out.kind = value.kind;
+  } else if ("kind" in value) {
+    out.kind = undefined;
+  }
+  return out as unknown as ProviderCommand;
+}
+
+function parseMode(value: unknown): ProviderMode | undefined {
+  if (!isObjectRecord(value) || !isId(value.id) || typeof value.label !== "string") {
+    return undefined;
+  }
+  const out: Record<string, unknown> = { id: value.id, label: value.label };
+  if (
+    !assignOptString(out, value, "description") ||
+    !assignOptString(out, value, "icon") ||
+    !assignOptString(out, value, "colorTier") ||
+    !assignOptEnum(out, value, "permissionTier", MODE_PERMISSION_TIER_SET) ||
+    !assignOptBool(out, value, "isUnattended")
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderMode;
+}
+
+function parseSelectOption(value: unknown): ProviderThinkingOption | undefined {
+  if (!isObjectRecord(value) || !isId(value.id) || typeof value.label !== "string") {
+    return undefined;
+  }
+  const out: Record<string, unknown> = { id: value.id, label: value.label };
+  if (
+    !assignOptString(out, value, "description") ||
+    !assignOptBool(out, value, "isDefault") ||
+    !assignOptJsonObject(out, value, "metadata")
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderThinkingOption;
+}
+
+function parseModel(value: unknown): ProviderModel | undefined {
+  if (!isObjectRecord(value) || !isId(value.id) || typeof value.label !== "string") {
+    return undefined;
+  }
+  const out: Record<string, unknown> = { id: value.id, label: value.label };
+  if (
+    !assignOptParsed(out, value, "aliases", parseStringArray) ||
+    !assignOptBool(out, value, "isSelectable") ||
+    !assignOptString(out, value, "description") ||
+    !assignOptBool(out, value, "isDefault") ||
+    !assignOptJsonObject(out, value, "metadata") ||
+    !assignOptNumber(out, value, "contextWindowMaxTokens") ||
+    !assignOptParsed(out, value, "thinkingOptions", (v) => parseArray(v, parseSelectOption)) ||
+    !assignOptString(out, value, "defaultThinkingOptionId")
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderModel;
+}
+
+function parseSettingOption(value: unknown): { label: string; value: string } | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (typeof value.label !== "string" || typeof value.value !== "string") return undefined;
+  return { label: value.label, value: value.value };
+}
+
+function parseSetting(value: unknown): ProviderSetting | undefined {
+  if (!isObjectRecord(value) || !isId(value.id) || typeof value.label !== "string") {
+    return undefined;
+  }
+  if (value.type === "toggle") {
+    if (typeof value.value !== "boolean") return undefined;
+    const out: Record<string, unknown> = {
+      type: "toggle",
+      id: value.id,
+      label: value.label,
+      value: value.value,
+    };
+    return assignOptString(out, value, "description")
+      ? (out as unknown as ProviderSetting)
+      : undefined;
+  }
+  if (value.type === "select") {
+    if (value.value !== null && typeof value.value !== "string") return undefined;
+    const options = parseArray(value.options, parseSettingOption);
+    if (options === undefined) return undefined;
+    const out: Record<string, unknown> = {
+      type: "select",
+      id: value.id,
+      label: value.label,
+      value: value.value,
+      options,
+    };
+    return assignOptString(out, value, "description")
+      ? (out as unknown as ProviderSetting)
+      : undefined;
+  }
+  return undefined;
+}
+
+function parseControlChoice(
+  value: unknown,
+): { value: string; label: string; description?: string } | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (typeof value.value !== "string" || typeof value.label !== "string") return undefined;
+  const out: Record<string, unknown> = { value: value.value, label: value.label };
+  return assignOptString(out, value, "description")
+    ? (out as unknown as { value: string; label: string; description?: string })
+    : undefined;
+}
+
+function parseControl(value: unknown): ProviderOptionControl | undefined {
+  if (!isObjectRecord(value) || !isId(value.key) || typeof value.label !== "string") {
+    return undefined;
+  }
+  if (value.type === "toggle") {
+    const out: Record<string, unknown> = { type: "toggle", key: value.key, label: value.label };
+    if (
+      !assignOptString(out, value, "description") ||
+      !assignOptString(out, value, "icon") ||
+      !assignOptBool(out, value, "defaultValue")
+    ) {
+      return undefined;
+    }
+    return out as unknown as ProviderOptionControl;
+  }
+  if (value.type === "select") {
+    const choices = parseArray(value.choices, parseControlChoice);
+    if (choices === undefined) return undefined;
+    const out: Record<string, unknown> = {
+      type: "select",
+      key: value.key,
+      label: value.label,
+      choices,
+    };
+    if (
+      !assignOptString(out, value, "description") ||
+      !assignOptString(out, value, "icon") ||
+      !assignOptString(out, value, "defaultValue")
+    ) {
+      return undefined;
+    }
+    return out as unknown as ProviderOptionControl;
+  }
+  return undefined;
+}
+
+function parseConfigState(value: unknown): ProviderConfigState | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  const models = parseArray(value.models, parseModel);
+  const modes = parseArray(value.modes, parseMode);
+  const thinkingOptions = parseArray(value.thinkingOptions, parseSelectOption);
+  if (models === undefined || modes === undefined || thinkingOptions === undefined) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = { models, modes, thinkingOptions };
+  if (
+    !assignOptString(out, value, "model") ||
+    !assignOptString(out, value, "mode") ||
+    !assignOptString(out, value, "thinkingOption") ||
+    !assignOptParsed(out, value, "controls", (v) => parseArray(v, parseControl)) ||
+    !assignOptJsonObject(out, value, "providerOptions") ||
+    !assignOptParsed(out, value, "settings", (v) => parseArray(v, parseSetting))
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderConfigState;
+}
+
+function parseCatalog(value: unknown): ProviderCatalog | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  const models = parseArray(value.models, parseModel);
+  const modes = parseArray(value.modes, parseMode);
+  if (models === undefined || modes === undefined) return undefined;
+  const out: Record<string, unknown> = { models, modes };
+  if (
+    !assignOptParsed(out, value, "thinkingOptions", (v) => parseArray(v, parseSelectOption)) ||
+    !assignOptString(out, value, "defaultModel") ||
+    !assignOptString(out, value, "defaultMode") ||
+    !assignOptString(out, value, "defaultThinkingOption")
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderCatalog;
+}
+
+function parseSessionSummary(value: unknown): ProviderSessionSummary | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  const persistence = parsePersistence(value.persistence);
+  if (persistence === undefined || typeof value.cwd !== "string") return undefined;
+  const out: Record<string, unknown> = { persistence, cwd: value.cwd };
+  if (
+    !assignOptString(out, value, "title") ||
+    !assignOptString(out, value, "description") ||
+    !assignOptString(out, value, "updatedAt")
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderSessionSummary;
+}
+
+function parseWebResult(value: unknown): { title: string; url: string } | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (typeof value.title !== "string" || typeof value.url !== "string") return undefined;
+  return { title: value.title, url: value.url };
+}
+
+function parseWorktreeCommand(
+  value: unknown,
+): Extract<ProviderToolCallDetail, { type: "worktree_setup" }>["commands"][number] | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (
+    !isSafePosInt(value.index) ||
+    typeof value.command !== "string" ||
+    typeof value.cwd !== "string" ||
+    typeof value.log !== "string" ||
+    (value.status !== "running" && value.status !== "completed" && value.status !== "failed") ||
+    (value.exitCode !== null && !isFiniteNumber(value.exitCode))
+  ) {
+    return undefined;
+  }
+  const out: Extract<ProviderToolCallDetail, { type: "worktree_setup" }>["commands"][number] = {
+    index: value.index,
+    command: value.command,
+    cwd: value.cwd,
+    log: value.log,
+    status: value.status,
+    exitCode: value.exitCode,
+  };
+  if (value.durationMs !== undefined) {
+    if (!isNonNegNumber(value.durationMs)) return undefined;
+    out.durationMs = value.durationMs;
+  } else if ("durationMs" in value) {
+    out.durationMs = undefined;
+  }
+  return out;
+}
+
+function parseSubAgentAction(
+  value: unknown,
+):
+  | NonNullable<Extract<ProviderToolCallDetail, { type: "sub_agent" }>["actions"]>[number]
+  | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (!isSafePosInt(value.index) || typeof value.toolName !== "string") return undefined;
+  const out: Record<string, unknown> = { index: value.index, toolName: value.toolName };
+  if (!assignOptString(out, value, "summary")) return undefined;
+  return out as unknown as NonNullable<
+    Extract<ProviderToolCallDetail, { type: "sub_agent" }>["actions"]
+  >[number];
+}
+
+function parseShellDetail(value: Record<string, unknown>): ProviderToolCallDetail | undefined {
+  if (typeof value.command !== "string") return undefined;
+  const out: Record<string, unknown> = { type: "shell", command: value.command };
+  if (!assignOptString(out, value, "cwd") || !assignOptString(out, value, "output")) {
+    return undefined;
+  }
+  if (value.exitCode !== undefined) {
+    if (value.exitCode !== null && !isFiniteNumber(value.exitCode)) return undefined;
+    out.exitCode = value.exitCode;
+  } else if ("exitCode" in value) {
+    out.exitCode = undefined;
+  }
+  return out as unknown as ProviderToolCallDetail;
+}
+
+function parseReadDetail(value: Record<string, unknown>): ProviderToolCallDetail | undefined {
+  if (typeof value.filePath !== "string") return undefined;
+  const out: Record<string, unknown> = { type: "read", filePath: value.filePath };
+  if (
+    !assignOptString(out, value, "content") ||
+    !assignOptNumber(out, value, "offset") ||
+    !assignOptNumber(out, value, "limit")
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderToolCallDetail;
+}
+
+function parseEditDetail(value: Record<string, unknown>): ProviderToolCallDetail | undefined {
+  if (typeof value.filePath !== "string") return undefined;
+  const out: Record<string, unknown> = { type: "edit", filePath: value.filePath };
+  if (
+    !assignOptString(out, value, "oldString") ||
+    !assignOptString(out, value, "newString") ||
+    !assignOptString(out, value, "unifiedDiff")
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderToolCallDetail;
+}
+
+function parseWriteDetail(value: Record<string, unknown>): ProviderToolCallDetail | undefined {
+  if (typeof value.filePath !== "string") return undefined;
+  const out: Record<string, unknown> = { type: "write", filePath: value.filePath };
+  return assignOptString(out, value, "content")
+    ? (out as unknown as ProviderToolCallDetail)
+    : undefined;
+}
+
+function parseSearchDetail(value: Record<string, unknown>): ProviderToolCallDetail | undefined {
+  if (typeof value.query !== "string") return undefined;
+  const out: Record<string, unknown> = { type: "search", query: value.query };
+  if (
+    !assignOptEnum(out, value, "toolName", SEARCH_TOOL_NAMES) ||
+    !assignOptString(out, value, "content") ||
+    !assignOptParsed(out, value, "filePaths", parseStringArray) ||
+    !assignOptParsed(out, value, "webResults", (v) => parseArray(v, parseWebResult)) ||
+    !assignOptParsed(out, value, "annotations", parseStringArray) ||
+    !assignOptNumber(out, value, "numFiles") ||
+    !assignOptNumber(out, value, "numMatches") ||
+    !assignOptNumber(out, value, "durationMs") ||
+    !assignOptNumber(out, value, "durationSeconds") ||
+    !assignOptBool(out, value, "truncated") ||
+    !assignOptEnum(out, value, "mode", SEARCH_MODES)
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderToolCallDetail;
+}
+
+function parseFetchDetail(value: Record<string, unknown>): ProviderToolCallDetail | undefined {
+  if (typeof value.url !== "string") return undefined;
+  const out: Record<string, unknown> = { type: "fetch", url: value.url };
+  if (
+    !assignOptString(out, value, "prompt") ||
+    !assignOptString(out, value, "result") ||
+    !assignOptNumber(out, value, "code") ||
+    !assignOptString(out, value, "codeText") ||
+    !assignOptNumber(out, value, "bytes") ||
+    !assignOptNumber(out, value, "durationMs")
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderToolCallDetail;
+}
+
+function parseWorktreeSetupDetail(
+  value: Record<string, unknown>,
+): ProviderToolCallDetail | undefined {
+  if (
+    typeof value.worktreePath !== "string" ||
+    typeof value.branchName !== "string" ||
+    typeof value.log !== "string"
+  ) {
+    return undefined;
+  }
+  const commands = parseArray(value.commands, parseWorktreeCommand);
+  if (commands === undefined) return undefined;
+  const out: Record<string, unknown> = {
+    type: "worktree_setup",
+    worktreePath: value.worktreePath,
+    branchName: value.branchName,
+    log: value.log,
+    commands,
+  };
+  return assignOptBool(out, value, "truncated")
+    ? (out as unknown as ProviderToolCallDetail)
+    : undefined;
+}
+
+function parseSubAgentDetail(value: Record<string, unknown>): ProviderToolCallDetail | undefined {
+  if (typeof value.log !== "string") return undefined;
+  const out: Record<string, unknown> = { type: "sub_agent", log: value.log };
+  if (
+    !assignOptString(out, value, "subAgentType") ||
+    !assignOptString(out, value, "description") ||
+    !assignOptString(out, value, "childSessionId") ||
+    !assignOptParsed(out, value, "actions", (v) => parseArray(v, parseSubAgentAction))
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderToolCallDetail;
+}
+
+function parsePlainTextDetail(value: Record<string, unknown>): ProviderToolCallDetail | undefined {
+  const out: Record<string, unknown> = { type: "plain_text" };
+  if (
+    !assignOptString(out, value, "label") ||
+    !assignOptString(out, value, "text") ||
+    !assignOptEnum(out, value, "icon", PLAIN_TEXT_ICONS)
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderToolCallDetail;
+}
+
+function parsePlanDetail(value: Record<string, unknown>): ProviderToolCallDetail | undefined {
+  if (typeof value.text !== "string") return undefined;
+  return { type: "plan", text: value.text };
+}
+
+function parseUnknownDetail(value: Record<string, unknown>): ProviderToolCallDetail | undefined {
+  if (!isJsonValue(value.input) || !isJsonValue(value.output)) return undefined;
+  return { type: "unknown", input: value.input, output: value.output };
+}
+
+const TOOL_CALL_DETAIL_PARSERS: Record<
+  string,
+  (value: Record<string, unknown>) => ProviderToolCallDetail | undefined
+> = {
+  shell: parseShellDetail,
+  read: parseReadDetail,
+  edit: parseEditDetail,
+  write: parseWriteDetail,
+  search: parseSearchDetail,
+  fetch: parseFetchDetail,
+  worktree_setup: parseWorktreeSetupDetail,
+  sub_agent: parseSubAgentDetail,
+  plain_text: parsePlainTextDetail,
+  plan: parsePlanDetail,
+  unknown: parseUnknownDetail,
+};
+
+function parseToolCallDetail(value: unknown): ProviderToolCallDetail | undefined {
+  if (!isObjectRecord(value) || typeof value.type !== "string") return undefined;
+  const parser = Object.hasOwn(TOOL_CALL_DETAIL_PARSERS, value.type)
+    ? TOOL_CALL_DETAIL_PARSERS[value.type]
+    : undefined;
+  return parser ? parser(value) : undefined;
+}
+
+function parseTodoItem(
+  value: unknown,
+): Extract<ProviderTimelineItem, { type: "todo" }>["items"][number] | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (typeof value.text !== "string" || typeof value.completed !== "boolean") return undefined;
+  const out: Record<string, unknown> = { text: value.text, completed: value.completed };
+  if (
+    !assignOptString(out, value, "id") ||
+    !assignOptEnum(out, value, "status", TODO_STATUSES) ||
+    !assignOptString(out, value, "activeForm")
+  ) {
+    return undefined;
+  }
+  return out as unknown as Extract<ProviderTimelineItem, { type: "todo" }>["items"][number];
+}
+
+function applyTimelineRevertToken(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+): boolean {
+  if (src.revertToken !== undefined) {
+    if (!isJsonValue(src.revertToken)) return false;
+    out.revertToken = src.revertToken;
+  } else if ("revertToken" in src) {
+    out.revertToken = undefined;
+  }
+  return true;
+}
+
+function parseAssistantMessageItem(
+  id: string,
+  value: Record<string, unknown>,
+): ProviderTimelineItem | undefined {
+  if (typeof value.text !== "string") return undefined;
+  const out: Record<string, unknown> = { id, type: "assistant_message", text: value.text };
+  if (!applyTimelineRevertToken(out, value) || !assignOptString(out, value, "messageId")) {
+    return undefined;
+  }
+  return out as unknown as ProviderTimelineItem;
+}
+
+function parseReasoningItem(
+  id: string,
+  value: Record<string, unknown>,
+): ProviderTimelineItem | undefined {
+  if (typeof value.text !== "string") return undefined;
+  const out: Record<string, unknown> = { id, type: "reasoning", text: value.text };
+  return applyTimelineRevertToken(out, value)
+    ? (out as unknown as ProviderTimelineItem)
+    : undefined;
+}
+
+function parseToolCallItem(
+  id: string,
+  value: Record<string, unknown>,
+): ProviderTimelineItem | undefined {
+  if (!isId(value.callId) || typeof value.name !== "string") return undefined;
+  const status = value.status;
+  if (
+    status !== "running" &&
+    status !== "completed" &&
+    status !== "failed" &&
+    status !== "canceled"
+  ) {
+    return undefined;
+  }
+  if (status === "failed" ? !isJsonValue(value.error) : value.error !== null) return undefined;
+  const detail = parseToolCallDetail(value.detail);
+  if (detail === undefined) return undefined;
+  const out: Record<string, unknown> = {
+    id,
+    type: "tool_call",
+    callId: value.callId,
+    name: value.name,
+    detail,
+    status,
+    error: value.error,
+  };
+  if (
+    !applyTimelineRevertToken(out, value) ||
+    !assignOptParsed(out, value, "mcp", parseMcpToolIdentity) ||
+    !assignOptJsonObject(out, value, "metadata")
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderTimelineItem;
+}
+
+function parseUserMessageItem(
+  id: string,
+  value: Record<string, unknown>,
+): ProviderTimelineItem | undefined {
+  if (typeof value.text !== "string") return undefined;
+  const out: Record<string, unknown> = { id, type: "user_message", text: value.text };
+  if (
+    !applyTimelineRevertToken(out, value) ||
+    !assignOptString(out, value, "messageId") ||
+    !assignOptString(out, value, "clientMessageId")
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderTimelineItem;
+}
+
+function parseTodoTimelineItem(
+  id: string,
+  value: Record<string, unknown>,
+): ProviderTimelineItem | undefined {
+  const items = parseArray(value.items, parseTodoItem);
+  if (items === undefined) return undefined;
+  const out: Record<string, unknown> = { id, type: "todo", items };
+  return applyTimelineRevertToken(out, value)
+    ? (out as unknown as ProviderTimelineItem)
+    : undefined;
+}
+
+function parseErrorTimelineItem(
+  id: string,
+  value: Record<string, unknown>,
+): ProviderTimelineItem | undefined {
+  if (typeof value.message !== "string") return undefined;
+  const out: Record<string, unknown> = { id, type: "error", message: value.message };
+  return applyTimelineRevertToken(out, value)
+    ? (out as unknown as ProviderTimelineItem)
+    : undefined;
+}
+
+function parseNotificationTimelineItem(
+  id: string,
+  value: Record<string, unknown>,
+): ProviderTimelineItem | undefined {
+  if (
+    typeof value.level !== "string" ||
+    !SEVERITIES.has(value.level) ||
+    typeof value.message !== "string"
+  ) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = {
+    id,
+    type: "notification",
+    level: value.level,
+    message: value.message,
+  };
+  return applyTimelineRevertToken(out, value)
+    ? (out as unknown as ProviderTimelineItem)
+    : undefined;
+}
+
+function parseCompactionTimelineItem(
+  id: string,
+  value: Record<string, unknown>,
+): ProviderTimelineItem | undefined {
+  if (value.status !== "loading" && value.status !== "completed") return undefined;
+  const out: Record<string, unknown> = { id, type: "compaction", status: value.status };
+  if (!applyTimelineRevertToken(out, value)) return undefined;
+  if (value.trigger !== undefined) {
+    if (value.trigger !== "auto" && value.trigger !== "manual") return undefined;
+    out.trigger = value.trigger;
+  } else if ("trigger" in value) {
+    out.trigger = undefined;
+  }
+  if (!assignOptNumber(out, value, "preTokens")) return undefined;
+  return out as unknown as ProviderTimelineItem;
+}
+
+function parsePluginTimelineItem(
+  id: string,
+  value: Record<string, unknown>,
+): ProviderTimelineItem | undefined {
+  if (
+    !isId(value.pluginId) ||
+    typeof value.kind !== "string" ||
+    !isFiniteNumber(value.version) ||
+    !isJsonValue(value.data)
+  ) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = {
+    id,
+    type: "plugin",
+    pluginId: value.pluginId,
+    kind: value.kind,
+    version: value.version,
+    data: value.data,
+  };
+  return applyTimelineRevertToken(out, value)
+    ? (out as unknown as ProviderTimelineItem)
+    : undefined;
+}
+
+const TIMELINE_ITEM_PARSERS: Record<
+  string,
+  (id: string, value: Record<string, unknown>) => ProviderTimelineItem | undefined
+> = {
+  assistant_message: parseAssistantMessageItem,
+  reasoning: parseReasoningItem,
+  tool_call: parseToolCallItem,
+  user_message: parseUserMessageItem,
+  todo: parseTodoTimelineItem,
+  error: parseErrorTimelineItem,
+  notification: parseNotificationTimelineItem,
+  compaction: parseCompactionTimelineItem,
+  plugin: parsePluginTimelineItem,
+};
+
+function parseTimelineItem(value: unknown): ProviderTimelineItem | undefined {
+  if (!isObjectRecord(value) || !isId(value.id) || typeof value.type !== "string") {
+    return undefined;
+  }
+  const parser = Object.hasOwn(TIMELINE_ITEM_PARSERS, value.type)
+    ? TIMELINE_ITEM_PARSERS[value.type]
+    : undefined;
+  return parser ? parser(value.id, value) : undefined;
+}
+
+function parsePermissionAction(value: unknown): ProviderPermissionAction | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (
+    !isId(value.id) ||
+    typeof value.label !== "string" ||
+    (value.behavior !== "allow" && value.behavior !== "deny")
+  ) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = {
+    id: value.id,
+    label: value.label,
+    behavior: value.behavior,
+  };
+  if (
+    !assignOptEnum(out, value, "variant", PERMISSION_VARIANTS) ||
+    !assignOptEnum(out, value, "intent", PERMISSION_INTENTS)
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderPermissionAction;
+}
+
+function parseJsonObjectArray(value: unknown): Record<string, JsonValue>[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: Record<string, JsonValue>[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const item = value[i];
+    if (!isJsonObject(item)) return undefined;
+    out.push(item);
+  }
+  return out;
+}
+
+function parsePermissionRequest(value: unknown): ProviderPermissionRequest | undefined {
+  if (
+    !isObjectRecord(value) ||
+    !isId(value.id) ||
+    typeof value.name !== "string" ||
+    typeof value.kind !== "string" ||
+    !PERMISSION_KINDS.has(value.kind)
+  ) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = { id: value.id, name: value.name, kind: value.kind };
+  if (
+    !assignOptParsed(out, value, "mcp", parseMcpToolIdentity) ||
+    !assignOptString(out, value, "title") ||
+    !assignOptString(out, value, "description") ||
+    !assignOptJsonObject(out, value, "input") ||
+    !assignOptParsed(out, value, "detail", parseToolCallDetail) ||
+    !assignOptParsed(out, value, "suggestions", parseJsonObjectArray) ||
+    !assignOptParsed(out, value, "actions", (v) => parseArray(v, parsePermissionAction)) ||
+    !assignOptJsonObject(out, value, "metadata")
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderPermissionRequest;
+}
+
+function parsePromptResultValue(
+  value: unknown,
+): Extract<ProviderEvent, { type: "session.prompt_result" }>["result"] | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  switch (value.type) {
+    case "turn":
+      return isId(value.turnId) ? { type: "turn", turnId: value.turnId } : undefined;
+    case "steer":
+      return isId(value.turnId) ? { type: "steer", turnId: value.turnId } : undefined;
+    case "completed":
+      return { type: "completed" };
+    case "failed": {
+      const error = parseProviderError(value.error);
+      return error === undefined ? undefined : { type: "failed", error };
+    }
+    default:
+      return undefined;
+  }
+}
+
+function parseSessionOpenedEvent(event: Record<string, unknown>): ProviderEvent | undefined {
+  if (
+    !isId(event.sessionId) ||
+    (event.restoration !== "core" && event.restoration !== "parent") ||
+    typeof event.cwd !== "string"
+  ) {
+    return undefined;
+  }
+  const capabilities = parseStringArray(event.capabilities);
+  if (capabilities === undefined) return undefined;
+  const out: Record<string, unknown> = {
+    type: "session.opened",
+    sessionId: event.sessionId,
+    capabilities,
+    restoration: event.restoration,
+    cwd: event.cwd,
+  };
+  if (
+    !assignOptId(out, event, "requestId") ||
+    !assignOptId(out, event, "parentSessionId") ||
+    !assignOptId(out, event, "toolCallId") ||
+    !assignOptParsed(out, event, "persistence", parsePersistence) ||
+    !assignOptString(out, event, "title") ||
+    !assignOptString(out, event, "description")
+  ) {
+    return undefined;
+  }
+  return out as unknown as ProviderEvent;
+}
+
+const PROVIDER_EVENT_PARSERS: Record<
+  string,
+  (event: Record<string, unknown>) => ProviderEvent | undefined
+> = {
+  "timeline.item": (event) => {
+    if (!isId(event.sessionId)) return undefined;
+    const item = parseTimelineItem(event.item);
+    if (item === undefined) return undefined;
+    const out: Record<string, unknown> = {
+      type: "timeline.item",
+      sessionId: event.sessionId,
+      item,
+    };
+    return assignOptString(out, event, "timestamp") ? (out as unknown as ProviderEvent) : undefined;
+  },
+  "session.usage": (event) => {
+    if (!isId(event.sessionId)) return undefined;
+    const usage = parseUsage(event.usage);
+    if (usage === undefined) return undefined;
+    const out: Record<string, unknown> = {
+      type: "session.usage",
+      sessionId: event.sessionId,
+      usage,
+    };
+    return assignOptId(out, event, "turnId") ? (out as unknown as ProviderEvent) : undefined;
+  },
+  "session.turn": (event) => {
+    if (
+      !isId(event.sessionId) ||
+      !isId(event.turnId) ||
+      typeof event.state !== "string" ||
+      !TURN_STATES.has(event.state)
+    ) {
+      return undefined;
+    }
+    const out: Record<string, unknown> = {
+      type: "session.turn",
+      sessionId: event.sessionId,
+      turnId: event.turnId,
+      state: event.state,
+    };
+    if (
+      !assignOptParsed(out, event, "error", parseProviderError) ||
+      !assignOptParsed(out, event, "metrics", (v) => parseArray(v, parseMetric))
+    ) {
+      return undefined;
+    }
+    return out as unknown as ProviderEvent;
+  },
+  "session.metrics": (event) => {
+    if (!isId(event.sessionId)) return undefined;
+    const metrics = parseArray(event.metrics, parseMetric);
+    return metrics === undefined
+      ? undefined
+      : { type: "session.metrics", sessionId: event.sessionId, metrics };
+  },
+  "session.prompt_result": (event) => {
+    if (!isId(event.sessionId) || !isId(event.clientMessageId)) return undefined;
+    const result = parsePromptResultValue(event.result);
+    return result === undefined
+      ? undefined
+      : {
+          type: "session.prompt_result",
+          sessionId: event.sessionId,
+          clientMessageId: event.clientMessageId,
+          result,
+        };
+  },
+  "session.permission": (event) => {
+    if (!isId(event.sessionId)) return undefined;
+    const request = parsePermissionRequest(event.request);
+    return request === undefined
+      ? undefined
+      : { type: "session.permission", sessionId: event.sessionId, request };
+  },
+  "session.permission_resolved": (event) =>
+    isId(event.sessionId) && isId(event.permissionId)
+      ? {
+          type: "session.permission_resolved",
+          sessionId: event.sessionId,
+          permissionId: event.permissionId,
+        }
+      : undefined,
+  "session.config": (event) => {
+    if (!isId(event.sessionId)) return undefined;
+    const config = parseConfigState(event.config);
+    return config === undefined
+      ? undefined
+      : { type: "session.config", sessionId: event.sessionId, config };
+  },
+  "session.commands": (event) => {
+    if (!isId(event.sessionId)) return undefined;
+    const commands = parseArray(event.commands, parseCommand);
+    return commands === undefined
+      ? undefined
+      : { type: "session.commands", sessionId: event.sessionId, commands };
+  },
+  "session.notice": (event) => {
+    if (!isId(event.sessionId)) return undefined;
+    const notice = parseNotice(event.notice);
+    return notice === undefined
+      ? undefined
+      : { type: "session.notice", sessionId: event.sessionId, notice };
+  },
+  "session.opened": parseSessionOpenedEvent,
+  "session.ready": (event) => {
+    if (!isId(event.sessionId)) return undefined;
+    const out: Record<string, unknown> = { type: "session.ready", sessionId: event.sessionId };
+    return assignOptId(out, event, "requestId") ? (out as unknown as ProviderEvent) : undefined;
+  },
+  "session.can_stop_runtime": (event) =>
+    isId(event.requestId) && isId(event.sessionId) && typeof event.canStop === "boolean"
+      ? {
+          type: "session.can_stop_runtime",
+          requestId: event.requestId,
+          sessionId: event.sessionId,
+          canStop: event.canStop,
+        }
+      : undefined,
+  "session.closed": (event) => {
+    if (!isId(event.sessionId)) return undefined;
+    const out: Record<string, unknown> = { type: "session.closed", sessionId: event.sessionId };
+    return assignOptParsed(out, event, "error", parseProviderError)
+      ? (out as unknown as ProviderEvent)
+      : undefined;
+  },
+  "session.runtime_failed": (event) => {
+    if (!isId(event.sessionId)) return undefined;
+    const error = parseProviderError(event.error);
+    return error === undefined
+      ? undefined
+      : { type: "session.runtime_failed", sessionId: event.sessionId, error };
+  },
+  "session.persistence": (event) => {
+    if (!isId(event.sessionId)) return undefined;
+    const persistence = parsePersistence(event.persistence);
+    return persistence === undefined
+      ? undefined
+      : { type: "session.persistence", sessionId: event.sessionId, persistence };
+  },
+  "request.completed": (event) =>
+    isId(event.requestId) ? { type: "request.completed", requestId: event.requestId } : undefined,
+  "request.failed": (event) => {
+    if (!isId(event.requestId)) return undefined;
+    const error = parseProviderError(event.error);
+    return error === undefined
+      ? undefined
+      : { type: "request.failed", requestId: event.requestId, error };
+  },
+  catalog: (event) => {
+    if (!isId(event.requestId)) return undefined;
+    const catalog = parseCatalog(event.catalog);
+    return catalog === undefined
+      ? undefined
+      : { type: "catalog", requestId: event.requestId, catalog };
+  },
+  sessions: (event) => {
+    if (!isId(event.requestId)) return undefined;
+    const sessions = parseArray(event.sessions, parseSessionSummary);
+    return sessions === undefined
+      ? undefined
+      : { type: "sessions", requestId: event.requestId, sessions };
+  },
+};
+
+function tryParseProviderEvent(event: unknown): ProviderEvent | undefined {
+  if (!isObjectRecord(event) || typeof event.type !== "string") return undefined;
+  const parser = Object.hasOwn(PROVIDER_EVENT_PARSERS, event.type)
+    ? PROVIDER_EVENT_PARSERS[event.type]
+    : undefined;
+  return parser ? parser(event) : undefined;
+}
+
 // The daemon and a plugin are built against different versions of this package, so both readers
 // ignore keys they do not know and skip list elements of a kind they do not know. New behavior a
 // reader must not ignore is negotiated through provider capabilities.
@@ -1811,10 +3013,22 @@ export function parseProviderInput(input: unknown): ProviderInput {
 }
 
 /**
+ * Validates a provider event strictly (equivalent to `ProviderEventSchema.parse`), using the
+ * direct structural validator on the fast path and falling back to Zod for exact `ZodError`s.
+ */
+export function parseStrictProviderEvent(event: unknown): ProviderEvent {
+  const fast = tryParseProviderEvent(event);
+  if (fast !== undefined) return fast;
+  return ProviderEventSchema.parse(event);
+}
+
+/**
  * Reads an event from a provider. Returns `null` for an event of a kind this Paseo does not know,
  * which the caller drops; throws when the event is malformed.
  */
 export function parseProviderEvent(event: unknown): ProviderEvent | null {
+  const fast = tryParseProviderEvent(event);
+  if (fast !== undefined) return fast;
   const result = safeParseSkippingUnknownVariants(ProviderEventSchema, event);
   if (result.success) return result.data;
   if (result.unknownVariant) return null;
