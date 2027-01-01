@@ -198,9 +198,6 @@ export async function createAcpProviderConnection(
     }
     return warmProbeClose ?? Promise.resolve();
   };
-  const discardWarmProbe = (): void => {
-    void disposeWarmProbe();
-  };
   const claimWarmProbe = (binding: {
     boundarySessionId: string;
     emit: (event: ProviderEvent) => void;
@@ -216,7 +213,7 @@ export async function createAcpProviderConnection(
     runtime.rebindRequest(binding);
     return runtime;
   };
-  const warmProbeTimer = setTimeout(discardWarmProbe, WARM_PROBE_IDLE_MS);
+  const warmProbeTimer = setTimeout(() => void disposeWarmProbe(), WARM_PROBE_IDLE_MS);
   warmProbeTimer.unref?.();
   warmProbe = { runtime: probe, timer: warmProbeTimer };
 
@@ -246,7 +243,10 @@ export async function createAcpProviderConnection(
       return true;
     },
     claimWarmProbe,
-    discardWarmProbe,
+    async discardWarmProbe() {
+      const closing = disposeWarmProbe();
+      if (options.command && process.platform === "win32") await closing;
+    },
   };
 
   return {
@@ -369,7 +369,7 @@ interface AcpConnectionState {
     boundarySessionId: string;
     emit: (event: ProviderEvent) => void;
   }): AcpRuntime | null;
-  discardWarmProbe(): void;
+  discardWarmProbe(): Promise<void>;
 }
 
 function validateAdmission(
@@ -497,7 +497,7 @@ async function withRequestRuntime<Result>(
       emit: state.emit,
     });
   } else {
-    state.discardWarmProbe();
+    await state.discardWarmProbe();
   }
   runtime ??= await AcpRuntime.start({
     options: state.options,
@@ -528,7 +528,7 @@ async function discover(
   signal: AbortSignal,
 ): Promise<void> {
   if (input.cwd === undefined && state.options.acpOptions?.workspaceOnlyCatalog) {
-    state.discardWarmProbe();
+    void state.discardWarmProbe();
     state.emit({ type: "catalog", requestId: input.requestId, catalog: { models: [], modes: [] } });
     return;
   }
@@ -589,7 +589,8 @@ async function openSession(
 ): Promise<void> {
   if (state.sessions.has(input.sessionId))
     throw new Error(`Session already exists: ${input.sessionId}`);
-  state.discardWarmProbe();
+  await state.discardWarmProbe();
+  if (state.isClosed()) return;
   const runtime = await AcpRuntime.start({
     options: state.options,
     launch: state.launch,
@@ -797,6 +798,7 @@ class AcpRuntime {
   private modes: NewSessionResponse["modes"] = null;
   private commandWaiter: (() => void) | null = null;
   private receivedInitialCommands = false;
+  private openingCommands?: Map<string, { update: SessionUpdate; wireSeq: number }>;
   private messageSequence = 0;
   /**
    * Fallback ids for streamed chunks that carry no `messageId`, one per
@@ -1131,6 +1133,9 @@ class AcpRuntime {
     this.startSessionObservers(input, sessionCapabilities, isLoadedReplay);
     this.orderedLoad?.releaseLive(true);
     this.orderedLoad = null;
+    const commands = this.openingCommands?.get(this.nativeSessionId);
+    this.openingCommands = undefined;
+    if (commands) this.reduceStateUpdate(commands.update, commands.wireSeq);
     await this.finishSessionOpen(isConnectionClosed);
     await this.settleObservers(isConnectionClosed);
     this.canReopen =
@@ -1245,6 +1250,7 @@ class AcpRuntime {
     mcpServers: ReturnType<typeof toAcpMcpServers>,
     meta: Record<string, unknown> | undefined,
   ): Promise<SessionSetup> {
+    this.openingCommands = new Map();
     const newSession = await this.withAuthentication(() =>
       this.call(
         this.connection.newSession({
@@ -2333,6 +2339,10 @@ class AcpRuntime {
   }
 
   private sessionUpdate(notification: SessionNotification, wireSeq: number): void {
+    if (this.openingCommands && notification.update.sessionUpdate === "available_commands_update") {
+      this.openingCommands.set(notification.sessionId, { update: notification.update, wireSeq });
+      return;
+    }
     if (notification.sessionId !== this.nativeSessionId) return;
     if (this.replayWindow && !this.orderedLoad && isReplayHistoryUpdate(notification.update)) {
       this.lastLoadHistoryAt = performance.now();
