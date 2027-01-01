@@ -182,23 +182,24 @@ async function mountPluginsScreen(input: {
 
   // Wait for onlineClient's serverInfo handshake to settle before writing test serverInfo.
   const serverInfo = input.serverInfo;
-  useSessionStore.setState((state) => ({
-    sessions: {
+  useSessionStore.setState((state) => {
+    const onlineSession = state.sessions[input.serverId];
+    if (!onlineSession) {
+      throw new Error(`Missing session for online host ${input.serverId}`);
+    }
+    const nextSessions = {
       ...state.sessions,
-      [input.serverId]: {
-        ...state.sessions[input.serverId],
-        serverInfo,
-      } as (typeof state.sessions)[string],
-      ...(input.includeOfflineHost
-        ? {
-            [offlineId]: {
-              ...state.sessions[offlineId],
-              serverInfo: null,
-            } as (typeof state.sessions)[string],
-          }
-        : {}),
-    },
-  }));
+      [input.serverId]: { ...onlineSession, serverInfo },
+    };
+    if (input.includeOfflineHost) {
+      const offlineSession = state.sessions[offlineId];
+      if (!offlineSession) {
+        throw new Error(`Missing session for offline host ${offlineId}`);
+      }
+      nextSessions[offlineId] = { ...offlineSession, serverInfo: null };
+    }
+    return { sessions: nextSessions };
+  });
 
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
