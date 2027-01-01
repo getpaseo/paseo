@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { AttachmentPreviewUrl } from "@/attachments/use-attachment-preview-url";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { useOverlayLayer } from "@/lib/overlay-root";
+import { useOverlayRegistration } from "@/keyboard";
 import { AttachmentLightbox, type ImageLightboxSource } from "./attachment-lightbox";
 
 const { imageMetadata, useAttachmentPreviewUrlMock } = vi.hoisted(() => {
@@ -30,6 +32,11 @@ const attachmentSource: ImageLightboxSource = { type: "attachment", metadata: im
 const assistantImageSource: ImageLightboxSource = {
   type: "uri",
   uri: "blob:assistant-image",
+};
+const namedUriSource: ImageLightboxSource = {
+  type: "uri",
+  uri: "file:///cache/hash.png",
+  suggestedFileName: "shots/diagram.png",
 };
 
 vi.mock("react-native-unistyles", async () => {
@@ -73,13 +80,20 @@ vi.mock("react-native-gesture-handler", () => ({
     React.createElement("div", { "data-testid": "gesture-handler-root" }, children),
 }));
 
+let lightboxChild: React.ReactNode = null;
+
 vi.mock("@/components/zoomable-viewport/image", () => ({
   ZoomableImage: (props: Record<string, unknown>) =>
-    React.createElement("div", {
-      "data-testid": `${String(props.testID)}-image`,
-      "data-source": props.uri,
-      role: "img",
-    }),
+    React.createElement(
+      "div",
+      {
+        "data-testid": `${String(props.testID)}-image`,
+        "data-source": props.uri,
+        "data-suggested-name": props.suggestedFileName ?? "",
+        role: "img",
+      },
+      lightboxChild,
+    ),
 }));
 
 vi.mock("react-native", async () => {
@@ -123,6 +137,7 @@ afterEach(() => {
   }
   root = null;
   container = null;
+  lightboxChild = null;
   vi.unstubAllGlobals();
 });
 
@@ -215,5 +230,49 @@ describe("AttachmentLightbox", () => {
     });
 
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards original filenames for attachments and URI sources", () => {
+    render(<AttachmentLightbox source={attachmentSource} onClose={vi.fn()} />);
+    expect(queryByTestId("attachment-lightbox-image")?.getAttribute("data-suggested-name")).toBe(
+      "img-1.png",
+    );
+
+    render(<AttachmentLightbox source={namedUriSource} onClose={vi.fn()} />);
+    expect(queryByTestId("attachment-lightbox-image")?.getAttribute("data-suggested-name")).toBe(
+      "shots/diagram.png",
+    );
+  });
+
+  it("gives a nested floating menu a higher Escape layer than the lightbox", () => {
+    const closeLightbox = vi.fn();
+    const closeMenu = vi.fn();
+
+    function FakeFloatingMenu() {
+      const floatingLayer = useOverlayLayer("floating");
+      useOverlayRegistration({
+        keys: ["Escape"],
+        active: true,
+        layer: floatingLayer,
+        onKeyDown: (event) => {
+          if (event.key !== "Escape") return false;
+          event.preventDefault();
+          event.stopPropagation();
+          closeMenu();
+          return true;
+        },
+      });
+      return null;
+    }
+
+    lightboxChild = <FakeFloatingMenu />;
+    render(<AttachmentLightbox source={attachmentSource} onClose={closeLightbox} />);
+
+    act(() => {
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+    });
+
+    expect(closeMenu).toHaveBeenCalledTimes(1);
+    expect(closeLightbox).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { __setAttachmentStoreForTests } from "@/attachments/store";
+import type { AttachmentStore } from "@/attachments/types";
 import type { ImageAttachment } from "@/composer/types";
 import { deliverDroppedPaths, normalizeDroppedPaths } from "./deliver-dropped-paths";
 import type { DroppedItem } from "./types";
+import { useDraftStore } from "@/stores/draft-store";
 
 function fakeAttachment(input: {
   uri: string;
@@ -124,5 +127,74 @@ describe("deliverDroppedPaths", () => {
     expect(onFiles).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(diskFull);
+  });
+});
+
+describe("a drop of several images and a file", () => {
+  const draftKey = "agent:host:mixed-drop";
+
+  afterEach(() => {
+    useDraftStore.getState().clearDraftInput({ draftKey });
+    __setAttachmentStoreForTests(null);
+  });
+
+  it("keeps the images that were saved before the uploaded file changed the draft", async () => {
+    const storedIds = new Set<string>();
+    const slowSave = Promise.withResolvers<void>();
+    const collected = Promise.withResolvers<void>();
+    const unused = async () => {
+      throw new Error("not used in this test");
+    };
+    const store: AttachmentStore = {
+      storageType: "native-file",
+      async save({ source, mimeType, fileName }) {
+        const uri = source.kind === "file_uri" ? source.uri : "";
+        if (uri.endsWith("slow.png")) await slowSave.promise;
+        storedIds.add(`att:${uri}`);
+        return fakeAttachment({ uri, mimeType: mimeType ?? "image/png", fileName });
+      },
+      async garbageCollect({ referencedIds }) {
+        for (const id of storedIds) {
+          if (!referencedIds.has(id)) storedIds.delete(id);
+        }
+        collected.resolve();
+      },
+      encodeBase64: unused,
+      readBytes: unused,
+      resolvePreviewUrl: unused,
+      async delete() {},
+    };
+    __setAttachmentStoreForTests(store);
+
+    const delivered = deliverDroppedPaths({
+      items: normalizeDroppedPaths([{ path: "/fast.png" }, { path: "/slow.png" }]),
+      sink: {
+        onFiles: (images) => {
+          useDraftStore.getState().updateDraftInput({
+            draftKey,
+            update: (draft) => ({
+              ...draft,
+              attachments: [
+                ...draft.attachments,
+                ...images.map((metadata) => ({ kind: "image" as const, metadata })),
+              ],
+            }),
+          });
+        },
+      },
+    });
+    await vi.waitFor(() => expect(storedIds).toEqual(new Set(["att:/fast.png"])));
+
+    // The dropped file finishes uploading first. Changing the draft schedules a collection.
+    useDraftStore.getState().updateDraftInput({
+      draftKey,
+      update: (draft) => ({ ...draft, text: "notes.md uploaded" }),
+    });
+    await Promise.resolve();
+    slowSave.resolve();
+    await Promise.all([delivered, collected.promise]);
+
+    expect(useDraftStore.getState().getDraftInput(draftKey)?.attachments).toHaveLength(2);
+    expect(storedIds).toEqual(new Set(["att:/fast.png", "att:/slow.png"]));
   });
 });

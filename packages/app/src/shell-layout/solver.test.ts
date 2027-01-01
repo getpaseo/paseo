@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveWideTopRowClearance } from "@/components/ui/toolbar-chrome-model";
 import { compactHeaderInnerHeight } from "@/constants/layout";
 import { solveShellLayout } from "./solver";
 import type { ShellIntent, ViewportSnapshot } from "./types";
@@ -649,5 +650,118 @@ describe("solveShellLayout", () => {
     expect(unfoldedPortrait.leading.width).toBe(269);
     expect(unfoldedPortrait.trailing.touchesVerticalBar).toBe(false);
     expect(unfoldedPortrait.center.width).toBe(400);
+  });
+
+  it("reserves wide touch top-row height for narrow dockable chat columns without Duo bars or top band", () => {
+    for (const topInset of [0, 24, 32, 62]) {
+      const layout = solveShellLayout(
+        makeViewport({
+          width: 669,
+          height: 564,
+          safeArea: { top: topInset, right: 0, bottom: 0, left: 0 },
+        }),
+        makeIntent({
+          leadingWantedDocked: true,
+          leadingPreferredWidth: 269,
+          touchPrimaryPointer: true,
+        }),
+      );
+      expect(layout.canDockSidebars).toBe(true);
+      expect(layout.leading.placement).toBe("dock");
+      expect(layout.center.width).toBe(400);
+      expect(layout.center.chrome.headerVariant).toBe("compact");
+      expect(layout.center.chrome.headerHeight).toBe(resolveWideTopRowClearance(topInset, "pill"));
+    }
+  });
+
+  it("preserves wide-row alignment across chat width 499/500pt and window width 599/600pt boundaries", () => {
+    const safeArea = { top: 32, right: 0, bottom: 0, left: 0 };
+    const touchDocked = makeIntent({
+      leadingWantedDocked: true,
+      leadingPreferredWidth: 320,
+      touchPrimaryPointer: true,
+    });
+
+    const chat499 = solveShellLayout(
+      makeViewport({ width: 819, height: 1133, safeArea }),
+      touchDocked,
+    );
+    expect(chat499.center.width).toBe(499);
+    expect(chat499.center.chrome.headerVariant).toBe("compact");
+    expect(chat499.center.chrome.headerHeight).toBe(resolveWideTopRowClearance(32, "pill"));
+
+    const chat500 = solveShellLayout(
+      makeViewport({ width: 820, height: 1133, safeArea }),
+      touchDocked,
+    );
+    expect(chat500.center.width).toBe(500);
+    expect(chat500.center.chrome.headerVariant).toBe("full");
+    expect(chat500.center.chrome.headerHeight).toBe(resolveWideTopRowClearance(32, "pill"));
+
+    const window599 = solveShellLayout(
+      makeViewport({ width: 599, height: 900, safeArea }),
+      makeIntent({
+        leadingWantedDocked: true,
+        leadingPreferredWidth: 200,
+        touchPrimaryPointer: true,
+      }),
+    );
+    expect(window599.canDockSidebars).toBe(false);
+    expect(window599.center.chrome.headerVariant).toBe("compact");
+    expect(window599.center.chrome.headerHeight).toBe(32 + 8 + 56);
+
+    const window600 = solveShellLayout(
+      makeViewport({ width: 600, height: 900, safeArea }),
+      makeIntent({
+        leadingWantedDocked: true,
+        leadingPreferredWidth: 200,
+        touchPrimaryPointer: true,
+      }),
+    );
+    expect(window600.canDockSidebars).toBe(true);
+    expect(window600.leading.placement).toBe("dock");
+    expect(window600.center.width).toBe(400);
+    expect(window600.center.chrome.headerVariant).toBe("compact");
+    expect(window600.center.chrome.headerHeight).toBe(resolveWideTopRowClearance(32, "pill"));
+  });
+
+  it("leaves phone portrait, mouse-driven narrow dockable windows, and full-width headers unchanged", () => {
+    const safeArea = { top: 32, right: 0, bottom: 0, left: 0 };
+
+    const phone = solveShellLayout(
+      makeViewport({
+        width: 390,
+        height: 844,
+        safeArea: { top: 59, right: 0, bottom: 34, left: 0 },
+      }),
+      makeIntent({ leadingWantedDocked: true, touchPrimaryPointer: true }),
+    );
+    expect(phone.canDockSidebars).toBe(false);
+    expect(phone.center.chrome.headerVariant).toBe("compact");
+    expect(phone.center.chrome.headerHeight).toBe(59 + 8 + 56);
+
+    const pointerNarrow = solveShellLayout(
+      makeViewport({ width: 669, height: 564, safeArea }),
+      makeIntent({
+        leadingWantedDocked: true,
+        leadingPreferredWidth: 269,
+        touchPrimaryPointer: false,
+      }),
+    );
+    expect(pointerNarrow.canDockSidebars).toBe(true);
+    expect(pointerNarrow.center.width).toBe(400);
+    expect(pointerNarrow.center.chrome.headerVariant).toBe("compact");
+    expect(pointerNarrow.center.chrome.headerHeight).toBe(32 + 8 + 56);
+
+    const pointerWide = solveShellLayout(
+      makeViewport({ width: 1280, height: 800, safeArea }),
+      makeIntent({
+        leadingWantedDocked: true,
+        leadingPreferredWidth: 320,
+        touchPrimaryPointer: false,
+      }),
+    );
+    expect(pointerWide.center.chrome.headerVariant).toBe("full");
+    expect(pointerWide.center.chrome.headerHeight).toBe(32 + 36);
   });
 });

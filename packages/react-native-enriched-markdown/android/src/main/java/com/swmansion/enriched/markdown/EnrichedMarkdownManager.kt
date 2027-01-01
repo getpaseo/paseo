@@ -143,6 +143,22 @@ class EnrichedMarkdownManager internal constructor(
     view?.setMarkdownStyle(style)
   }
 
+  @ReactProp(name = "findQuery")
+  override fun setFindQuery(
+    view: EnrichedMarkdown?,
+    value: String?,
+  ) {
+    // No-op: only the GPUI desktop renderer searches.
+  }
+
+  @ReactProp(name = "findActiveIndex", defaultInt = -1)
+  override fun setFindActiveIndex(
+    view: EnrichedMarkdown?,
+    value: Int,
+  ) {
+    // No-op: only the GPUI desktop renderer searches.
+  }
+
   @ReactProp(name = "selectable", defaultBoolean = true)
   override fun setSelectable(
     view: EnrichedMarkdown?,
@@ -237,6 +253,14 @@ class EnrichedMarkdownManager internal constructor(
     enableImagePress: Boolean,
   ) {
     view?.setEnableImagePress(enableImagePress)
+  }
+
+  @ReactProp(name = "enableImageContextMenu", defaultBoolean = false)
+  override fun setEnableImageContextMenu(
+    view: EnrichedMarkdown?,
+    enableImageContextMenu: Boolean,
+  ) {
+    // No-op: only the GPUI desktop renderer handles image context menus.
   }
 
   @ReactProp(name = "enableBlockContextMenu", defaultBoolean = true)

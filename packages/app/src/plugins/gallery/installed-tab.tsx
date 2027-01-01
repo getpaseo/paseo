@@ -21,6 +21,7 @@ import {
   listingAuthor,
   listingAuthorAvatar,
   listingText,
+  matchesListingText,
   shortRevision,
   updateVersion,
 } from "./listing";
@@ -54,16 +55,12 @@ export function matchesInstalledQuery(
 ): boolean {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return true;
-  const localized = listing ? listingText(listing, language) : undefined;
-  return [
-    plugin.id,
-    plugin.name ?? "",
-    plugin.description ?? "",
-    ...(localized ? [localized.name, localized.description] : []),
-  ]
-    .join("\n")
-    .toLowerCase()
-    .includes(normalized);
+  if (listing && matchesListingText(listing, language, normalized)) {
+    return true;
+  }
+  return [plugin.id, plugin.name, plugin.description].some((field) =>
+    field?.toLowerCase().includes(normalized),
+  );
 }
 
 interface EntryRowProps {

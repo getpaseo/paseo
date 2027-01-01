@@ -20,7 +20,7 @@ import {
   createInviteLinkFor,
   createOwnDeviceInviteLink,
   expectDeviceSignedIn,
-  expectHostPageAccount,
+  expectAccountWithRole,
   expectInviteJoined,
   expectInviteNoLongerActive,
   expectInviteRefused,
@@ -42,7 +42,7 @@ import { startRelayHost } from "../support/helpers/relay-host";
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import {
   addDirectHostFromSettings,
-  openClientHostSettings,
+  openHostConnectionPage,
   removeCurrentHostFromSettings,
 } from "../support/helpers/settings";
 
@@ -73,7 +73,7 @@ test("an already paired device switches accounts by pasting invite links", async
       await enableAccessControl(page);
       demoLink = await createInviteLinkFor(page, "demo");
       reviewerLink = await createInviteLinkFor(page, "reviewer");
-      await expectHostPageAccount(page, daemon, { name: "Owner", role: "Owner" });
+      await expectAccountWithRole(page, { name: "Owner", role: "Owner" });
     });
 
     await test.step("pastes the demo invite and becomes demo at once", async () => {
@@ -83,7 +83,7 @@ test("an already paired device switches accounts by pasting invite links", async
       await expectPastedLinkAccepted(page);
       await openHostDevices(page, daemon);
       await expectSignedInAs(page, "demo");
-      await expectHostPageAccount(page, daemon, { name: "demo", role: "Collaborator" });
+      await expectAccountWithRole(page, { name: "demo", role: "Collaborator" });
     });
 
     await test.step("is told the demo invite is spent, then accepts a fresh one", async () => {
@@ -100,7 +100,7 @@ test("an already paired device switches accounts by pasting invite links", async
     });
 
     await test.step("removes the host and joins again as the owner", async () => {
-      await openClientHostSettings(page, daemon.serverId);
+      await openHostConnectionPage(page, daemon.serverId);
       await removeCurrentHostFromSettings(page);
       await addDirectHostFromSettings(page, address);
       await openHostDevices(page, daemon);
@@ -132,7 +132,7 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
       await expectSignedInAs(page, "Owner");
       await enableAccessControl(page);
       demoLink = onAppUnderTest(await createInviteLinkFor(page, "demo"));
-      await openClientHostSettings(page, daemon.serverId);
+      await openHostConnectionPage(page, daemon.serverId);
       await renameHostFromSettings(page, SAVED_LABEL);
     });
 

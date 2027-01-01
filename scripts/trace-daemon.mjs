@@ -160,15 +160,22 @@ async function main() {
     "packages/server/dist/server/server/speech/providers/local/sherpa/sherpa-onnx-node-loader.js";
   const sherpaEnvModule =
     "packages/server/dist/server/server/speech/providers/local/sherpa/sherpa-runtime-env.js";
+  // Resolve sherpa-onnx-node's entrypoint so the optional platform package edge is traced
+  // from sherpa-onnx-node's own package directory (matching runtime anchored resolution).
+  const sherpaPackageEntry = path.relative(
+    repoRoot,
+    requireFrom(repoRoot, sherpaModule).resolve("sherpa-onnx-node"),
+  );
 
   // Resolve-only and computed requires need explicit graph edges, not installed
   // paths. Analyze them at their real importer so nft retains the package exports,
   // manifests and workspace symlinks used by Node's resolution.
   const runtimeDependencies = new Map([
-    ["packages/cli/dist/index.js", ["@getpaseo/server"]],
-    [terminalModule, ["@getpaseo/cli/bin/paseo", "node-pty/package.json"]],
+    ["packages/cli/dist/index.js", ["@getpaseo/server", "@getpaseo/cli/bin/paseo"]],
+    [terminalModule, ["node-pty/package.json"]],
     [sherpaModule, ["sherpa-onnx-node"]],
-    [sherpaEnvModule, [`${sherpaPlatformPackageName()}/package.json`]],
+    [sherpaEnvModule, ["sherpa-onnx-node/package.json"]],
+    [sherpaPackageEntry, [`${sherpaPlatformPackageName()}/package.json`]],
     ...(traceDesktop
       ? [
           ["packages/desktop/dist/daemon/runtime-paths.js", ["@getpaseo/server"]],
@@ -224,7 +231,7 @@ async function main() {
     ...ptyNativeFiles,
     // Resolve native speech packages from the same modules as the runtime.
     resolvedPackageFiles(repoRoot, sherpaModule, "sherpa-onnx-node"),
-    resolvedPackageFiles(repoRoot, sherpaEnvModule, sherpaPlatformPackageName()),
+    resolvedPackageFiles(repoRoot, sherpaPackageEntry, sherpaPlatformPackageName()),
     ...(traceDesktop
       ? [
           // The unpackaged Nix launcher resolves these beside desktop/dist.

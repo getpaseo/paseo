@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   mountPromptRow,
   pillsIn,
@@ -82,6 +82,50 @@ it("keeps semantic Markdown paragraphs separate while finding inline matches", (
     "hello world",
   ]);
   expect(findRenderedMatches(row, ".another")).toEqual([]);
+});
+
+describe("line breaks inside a block", () => {
+  const paragraph = (html: string) => content(`<div data-paseo-markdown-tag="p">${html}</div>`);
+
+  it("matches a phrase across a line break with a range spanning both lines", () => {
+    const row = paragraph("render<br>pass");
+    const [before, , after] = row.querySelector('[data-paseo-markdown-tag="p"]')!.childNodes;
+
+    const matches = findRenderedMatches(row, "render pass");
+
+    expect(matches).toHaveLength(1);
+    expect(matches[0]!.startContainer).toBe(before);
+    expect(matches[0]!.startOffset).toBe(0);
+    expect(matches[0]!.endContainer).toBe(after);
+    expect(matches[0]!.endOffset).toBe(4);
+  });
+
+  it("does not join the words on either side of a line break", () => {
+    expect(findRenderedMatches(paragraph("render<br>pass"), "renderpass")).toEqual([]);
+  });
+
+  it("treats consecutive line breaks as whitespace", () => {
+    expect(findRenderedMatches(paragraph("render<br><br>pass"), "render pass")).toHaveLength(1);
+  });
+
+  it("keeps distinct blocks separate", () => {
+    const row = content("<p>render<br></p><br><p><br>pass</p>");
+
+    expect(findRenderedMatches(row, "render pass")).toEqual([]);
+  });
+
+  it("ignores a line break inside hidden content", () => {
+    const row = paragraph('ren<span aria-hidden="true"><br></span>der');
+
+    expect(findRenderedMatches(row, "render")).toHaveLength(1);
+  });
+
+  it("reads through a line break that a plugin row hides", () => {
+    const row = pluginRow("<div>ren<br hidden>der</div><div>render<br>pass</div>");
+
+    expect(findRenderedMatches(row, "render")).toHaveLength(2);
+    expect(findRenderedMatches(row, "render pass")).toHaveLength(1);
+  });
 });
 
 function pluginRow(html: string) {

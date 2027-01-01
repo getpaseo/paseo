@@ -1,16 +1,19 @@
 import { QueryClient } from "@tanstack/react-query";
-import React from "react";
+import React, { type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { Dimensions } from "react-native";
+import { Dimensions, Text } from "react-native";
 import type { EdgeInsets } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { CompactHeader } from "@/components/headers/compact-header";
 import {
   FLOATING_CAPSULE_PITCH,
   FLOATING_CONTROL_SIZE,
   FLOATING_GAP,
   FLOATING_RAIL,
 } from "@/components/ui/floating-control";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { resolveWideTopRowClearance } from "@/components/ui/toolbar-chrome-model";
 import {
   createNativePointerCapabilitiesSource,
   PointerCapabilitiesProvider,
@@ -19,6 +22,7 @@ import {
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { installTestPlugins } from "@/plugins/testing";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { CenterSlot } from "@/shell-layout";
 import { LeadingShellFixture } from "@/shell-layout/testing";
 import type { ShellIntent } from "@/shell-layout/types";
 import { usePanelStore } from "@/stores/panel-store";
@@ -101,6 +105,7 @@ async function mountSidebar(input: {
   intent: ShellIntent;
   pointer?: PointerCapabilitiesSource;
   safeArea?: EdgeInsets;
+  renderSiblings?: () => { before?: ReactNode; after?: ReactNode };
 }) {
   const { width, height } = input.viewport;
   await page.viewport(width, height);
@@ -124,6 +129,7 @@ async function mountSidebar(input: {
       rootStyle={input.viewport}
       rowStyle={ROW_FILL}
       safeArea={input.safeArea}
+      renderSiblings={input.renderSiblings}
     />
   );
   root.render(
@@ -435,4 +441,93 @@ describe("LeftSidebar wide touch capsules", () => {
     expect(container.querySelector('[data-testid="sidebar-footer-leading-capsule"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-footer-trailing-capsule"]')).toBeNull();
   });
+});
+
+const noop = () => {};
+
+function verticalCenter(container: HTMLElement, testID: string): number {
+  const el = container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+  if (!el) throw new Error(`Missing element for ${testID}`);
+  const rect = el.getBoundingClientRect();
+  return (rect.top + rect.bottom) / 2;
+}
+
+describe("LeftSidebar and narrow CompactHeader top-row alignment (#15674)", () => {
+  it.each([
+    {
+      label: "669x564 at top inset 0",
+      viewport: { width: 669, height: 564 },
+      topInset: 0,
+      leadingWidth: 269,
+    },
+    {
+      label: "744x1133 at top inset 32",
+      viewport: { width: 744, height: 1133 },
+      topInset: 32,
+      leadingWidth: 320,
+    },
+  ])(
+    "aligns button vertical centres within 0.5pt at $label without Duo bars or top band",
+    async ({ viewport, topInset, leadingWidth }) => {
+      const container = await mountSidebar({
+        viewport,
+        intent: { ...INTENT, leadingPreferredWidth: leadingWidth },
+        pointer: TOUCH,
+        safeArea: { top: topInset, right: 0, bottom: 0, left: 0 },
+        renderSiblings: () => ({
+          after: (
+            <CenterSlot testID="center-region-slot">
+              <CompactHeader
+                navigation="menu"
+                title="Narrow wide-touch header"
+                testID="narrow-compact-header"
+                barGroups={[
+                  {
+                    id: "workspace-actions",
+                    chrome: "capsule",
+                    triggers: [
+                      {
+                        id: "explorer",
+                        overflow: "never",
+                        node: (
+                          <ToolbarButton
+                            label="Explorer"
+                            onPress={noop}
+                            testID="narrow-header-action"
+                          >
+                            <Text>E</Text>
+                          </ToolbarButton>
+                        ),
+                      },
+                    ],
+                  },
+                ]}
+              />
+            </CenterSlot>
+          ),
+        }),
+      });
+
+      await expect
+        .poll(() => container.querySelector('[data-testid="narrow-header-action"]'))
+        .not.toBeNull();
+      await expect
+        .poll(() => container.querySelector('[data-testid="sidebar-top-menu-pill"]'))
+        .not.toBeNull();
+
+      const headerRect = container
+        .querySelector<HTMLElement>('[data-testid="narrow-compact-header"]')!
+        .getBoundingClientRect();
+      expect(headerRect.height).toBeCloseTo(resolveWideTopRowClearance(topInset, "pill"), 1);
+
+      const sidebarToggleY = verticalCenter(container, "sidebar-top-menu-pill");
+      const sidebarSearchY = verticalCenter(container, "sidebar-search");
+      const sidebarPlusY = verticalCenter(container, "sidebar-global-new-workspace");
+      const compactActionY = verticalCenter(container, "narrow-header-action");
+
+      expect(Math.abs(compactActionY - sidebarToggleY)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(compactActionY - sidebarSearchY)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(compactActionY - sidebarPlusY)).toBeLessThanOrEqual(0.5);
+    },
+  );
 });

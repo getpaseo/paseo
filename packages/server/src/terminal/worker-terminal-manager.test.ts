@@ -63,6 +63,7 @@ import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 import { recordAccessError } from "./test-utils/record-access-error.js";
 import { prepareTerminalWorkerRuntime } from "./terminal-worker-runtime.js";
 import { makeTerminalWorkerSources } from "./test-utils/terminal-worker-sources.js";
+import { workerFrameCodecSnippet } from "./test-utils/worker-frame-fixture.js";
 import { TerminalCleanupNotConfirmedError } from "./terminal-cleanup-error.js";
 import { readUnconfirmedTerminalCleanup, reapTerminalWorkers } from "./terminal-worker-reaper.js";
 import {
@@ -881,14 +882,20 @@ it("does not surface fire-and-forget send timeouts as unhandled rejections", asy
 
 it("injects terminal id and Paseo CLI PATH without legacy hook env vars", async () => {
   const cwd = createTrackedTempDir("worker-terminal-manager-activity-env-");
-  const envPath = join(cwd, "activity-env.json");
-  manager = await startRealWorkerManager();
+  const cliDir = createTrackedTempDir("worker-terminal-manager-cli-bin-");
+  const cliExecutable = join(cliDir, process.platform === "win32" ? "paseo.cmd" : "paseo");
+  writeFileSync(cliExecutable, "");
+  const previousPaseoCli = process.env.PASEO_CLI;
+  process.env.PASEO_CLI = cliExecutable;
+  try {
+    const envPath = join(cwd, "activity-env.json");
+    manager = await startRealWorkerManager();
 
-  const session = trackTerminal(
-    await manager.createTerminal({
-      workspaceId: "ws-test",
-      cwd,
-      ...nodeTerminalCommand(`
+    const session = trackTerminal(
+      await manager.createTerminal({
+        workspaceId: "ws-test",
+        cwd,
+        ...nodeTerminalCommand(`
         const { writeFileSync, renameSync } = require("node:fs");
         const envPath = ${JSON.stringify(envPath)};
         const pendingPath = envPath + ".tmp";
@@ -906,28 +913,35 @@ it("injects terminal id and Paseo CLI PATH without legacy hook env vars", async 
         renameSync(pendingPath, envPath);
         setInterval(() => {}, 1000);
       `),
-    }),
-  );
+      }),
+    );
 
-  await waitForCondition(() => existsSync(envPath), 10000);
+    await waitForCondition(() => existsSync(envPath), 10000);
 
-  const env = JSON.parse(readFileSync(envPath, "utf8")) as {
-    terminalId?: string;
-    token?: string;
-    url?: string;
-    hookCli?: string;
-    path?: string;
-  };
-  const paseoCliBinDir = resolvePaseoCliBinDir();
-  const paseoCliPath = resolvePaseoCliExecutablePath();
-  expect(paseoCliBinDir).not.toBeNull();
-  expect(paseoCliPath).not.toBeNull();
-  expect(env.terminalId).toBe(session.id);
-  expect(env.token).toBeUndefined();
-  expect(env.url).toBeUndefined();
-  expect(env.hookCli).toBeUndefined();
-  await expect(manager.setTerminalActivity(session.id, "attention")).resolves.toBe(true);
-  expect(env.path?.split(delimiter)[0]).toBe(paseoCliBinDir);
+    const env = JSON.parse(readFileSync(envPath, "utf8")) as {
+      terminalId?: string;
+      token?: string;
+      url?: string;
+      hookCli?: string;
+      path?: string;
+    };
+    const paseoCliBinDir = resolvePaseoCliBinDir();
+    const paseoCliPath = resolvePaseoCliExecutablePath();
+    expect(paseoCliBinDir).toBe(cliDir);
+    expect(paseoCliPath).toBe(cliExecutable);
+    expect(env.terminalId).toBe(session.id);
+    expect(env.token).toBeUndefined();
+    expect(env.url).toBeUndefined();
+    expect(env.hookCli).toBeUndefined();
+    await expect(manager.setTerminalActivity(session.id, "attention")).resolves.toBe(true);
+    expect(env.path?.split(delimiter)[0]).toBe(paseoCliBinDir);
+  } finally {
+    if (previousPaseoCli === undefined) {
+      delete process.env.PASEO_CLI;
+    } else {
+      process.env.PASEO_CLI = previousPaseoCli;
+    }
+  }
 });
 
 it("adopts a detached worker's terminals and keeps them usable", async () => {
@@ -966,7 +980,11 @@ it("adopts a detached worker's terminals and keeps them usable", async () => {
   expect(others).toEqual([]);
   // A connection with the wrong secret is refused and leaves the terminals alone.
   await expect(
-    connectTerminalWorker({ socketPath: record!.socketPath, secret: "not-the-secret" }),
+    connectTerminalWorker({
+      socketPath: record!.socketPath,
+      secret: "not-the-secret",
+      protocolVersion: record!.protocolVersion,
+    }),
   ).rejects.toThrow();
   const messages: string[] = [];
   adopted?.subscribe((message) => {
@@ -1870,48 +1888,51 @@ async function leaveWorkerWithTerminal(
   };
 }
 
-it("keeps protocol 8 terminals usable while draining beside a protocol 9 worker", async () => {
-  const paseoHome = createTemporaryHome();
-  const old = await leaveWorkerWithTerminal(paseoHome, 8);
-  manager = await startRealWorkerManager({ paseoHome });
-  const terminal = manager.getTerminal(old.terminalId);
-  if (!terminal) throw new Error("Previous worker terminal was not adopted");
-  terminal.send({ type: "resize", rows: 6, cols: 40 });
-  expect(await readReplay(manager, terminal.id)).toMatchObject({ state: { rows: 6, cols: 40 } });
-  expect(terminal.getSize()).toMatchObject({ rows: 6, cols: 40 });
+it.each([8, 9])(
+  "keeps legacy v8-framed protocol %i terminals usable while draining beside a protocol 10 neutral worker",
+  async (previousProtocol) => {
+    const paseoHome = createTemporaryHome();
+    const old = await leaveWorkerWithTerminal(paseoHome, previousProtocol);
+    manager = await startRealWorkerManager({ paseoHome });
+    const terminal = manager.getTerminal(old.terminalId);
+    if (!terminal) throw new Error("Previous worker terminal was not adopted");
+    terminal.send({ type: "resize", rows: 6, cols: 40 });
+    expect(await readReplay(manager, terminal.id)).toMatchObject({ state: { rows: 6, cols: 40 } });
+    expect(terminal.getSize()).toMatchObject({ rows: 6, cols: 40 });
 
-  const current = trackTerminal(
-    await manager.createTerminal({
-      workspaceId: "ws-protocol",
-      cwd: old.cwd,
-      title: "Current",
-      ...nodeTerminalCommand("process.stdin.resume();"),
-    }),
-  );
-  expect(await manager.setTerminalTitle(current.id, "Current renamed")).toBe(true);
-  expect(current.getTitle()).toBe("Current renamed");
-  const workers = await workerRecords(paseoHome);
-  expect(workers).toHaveLength(2);
-  expect(
-    workers.map((record) => ({
-      protocolVersion: record.protocolVersion,
-      terminalIds: record.terminals.map((entry) => entry.id),
-    })),
-  ).toEqual(
-    expect.arrayContaining([
-      { protocolVersion: 8, terminalIds: [old.terminalId] },
-      { protocolVersion: 9, terminalIds: [current.id] },
-    ]),
-  );
-  await manager.killTerminalAndWait(old.terminalId);
-  await waitForCondition(
-    async () => (await workerRecords(paseoHome)).every((record) => record.pid !== old.workerPid),
-    10000,
-  );
-  expect(await manager.adoptTerminals()).toBe(1);
-  expect(manager.getTerminal(current.id)).toBe(current);
-  expect(current.getTitle()).toBe("Current renamed");
-});
+    const current = trackTerminal(
+      await manager.createTerminal({
+        workspaceId: "ws-protocol",
+        cwd: old.cwd,
+        title: "Current",
+        ...nodeTerminalCommand("process.stdin.resume();"),
+      }),
+    );
+    expect(await manager.setTerminalTitle(current.id, "Current renamed")).toBe(true);
+    expect(current.getTitle()).toBe("Current renamed");
+    const workers = await workerRecords(paseoHome);
+    expect(workers).toHaveLength(2);
+    expect(
+      workers.map((record) => ({
+        protocolVersion: record.protocolVersion,
+        terminalIds: record.terminals.map((entry) => entry.id),
+      })),
+    ).toEqual(
+      expect.arrayContaining([
+        { protocolVersion: previousProtocol, terminalIds: [old.terminalId] },
+        { protocolVersion: 10, terminalIds: [current.id] },
+      ]),
+    );
+    await manager.killTerminalAndWait(old.terminalId);
+    await waitForCondition(
+      async () => (await workerRecords(paseoHome)).every((record) => record.pid !== old.workerPid),
+      10000,
+    );
+    expect(await manager.adoptTerminals()).toBe(1);
+    expect(manager.getTerminal(current.id)).toBe(current);
+    expect(current.getTitle()).toBe("Current renamed");
+  },
+);
 
 it("hard cuts obsolete worker protocol 6, closing its terminals", async () => {
   const paseoHome = createTemporaryHome();
@@ -1967,7 +1988,9 @@ it("preserves palettes on draining and current terminal workers", async () => {
   expect(manager.getTerminal(draining.terminalId)?.getDefaultColors?.()).toEqual(light);
 
   const workers = await workerRecords(paseoHome);
-  expect(workers.map((record) => record.protocolVersion).sort()).toEqual([8, 9]);
+  expect(
+    workers.map((record) => record.protocolVersion).sort((a, b) => Number(a) - Number(b)),
+  ).toEqual([8, 10]);
 }, 30000);
 
 it("leaves a worker from a newer Paseo running, reports it incompatible, and closes it on a kill stop", async () => {
@@ -2023,6 +2046,7 @@ async function launchDetachedWorkerWithTerminal(
     worker: await connectTerminalWorker({
       socketPath: launched.record.socketPath,
       secret: launched.record.secret,
+      protocolVersion: launched.record.protocolVersion,
     }),
   });
   const session = await worker.createTerminal({
@@ -2675,6 +2699,7 @@ it.each(["replacement", "socket-overflow"] as const)(
         const competitor = await connectTerminalWorker({
           socketPath: record!.socketPath,
           secret: record!.secret,
+          protocolVersion: record!.protocolVersion,
         });
         await waitForCondition(() => !competitor.connected, 10000);
       } else {
@@ -3354,13 +3379,7 @@ async function spawnStrandableWorker(input: {
       "-e",
       `
         const net = require("node:net");
-        const v8 = require("node:v8");
-        function sendFrame(socket, value) {
-          const payload = v8.serialize(value);
-          const header = Buffer.alloc(4);
-          header.writeUInt32BE(payload.length, 0);
-          socket.write(Buffer.concat([header, payload]));
-        }
+        ${workerFrameCodecSnippet(input.protocolVersion)}
         let activeSocket = null;
         const server = net.createServer((socket) => {
           activeSocket = socket;
@@ -3371,7 +3390,7 @@ async function spawnStrandableWorker(input: {
             while (buffer.length >= 4) {
               const len = buffer.readUInt32BE(0);
               if (buffer.length < 4 + len) break;
-              const msg = v8.deserialize(buffer.subarray(4, 4 + len));
+              const msg = decodePayload(buffer.subarray(4, 4 + len));
               buffer = buffer.subarray(4 + len);
               if (msg.type === "hello") {
                 sendFrame(socket, {

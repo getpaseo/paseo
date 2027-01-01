@@ -88,19 +88,44 @@ export function resolveThemeCatalog(input: ResolveThemeCatalogInput): ThemeCatal
   return [...builtIn, ...contributed];
 }
 
+export type ResolvedWindowChrome =
+  | {
+      appearance: "system";
+      darkBackgroundColor: string;
+      lightBackgroundColor: string;
+    }
+  | {
+      appearance: "light" | "dark";
+    };
+
 /**
- * Resolves the native window chrome appearance from the user's theme preference.
+ * Single owner of native window chrome appearance and system-mode background colors.
  * Keeps `"system"` when following the OS (including missing-plugin fallback) so
  * desktop windows do not lock `NSWindow.appearance` to the current effective colorScheme.
  */
+export function resolveWindowChrome(input: {
+  theme: ThemePreference;
+  hasContributedTheme: boolean;
+  colorScheme: "light" | "dark";
+}): ResolvedWindowChrome {
+  const effectiveTheme =
+    input.theme === PLUGIN_THEME_PREFERENCE && !input.hasContributedTheme
+      ? DEFAULT_THEME_PREFERENCE
+      : input.theme;
+  if (isSystemThemePreference(effectiveTheme)) {
+    return {
+      appearance: "system",
+      darkBackgroundColor: SYSTEM_DARK_THEMES[effectiveTheme].colors.surface0,
+      lightBackgroundColor: lightTheme.colors.surface0,
+    };
+  }
+  return { appearance: input.colorScheme };
+}
+
 export function resolveWindowChromeAppearance(input: {
   theme: ThemePreference;
   hasContributedTheme: boolean;
   colorScheme: "light" | "dark";
 }): "light" | "dark" | "system" {
-  const effectiveTheme =
-    input.theme === PLUGIN_THEME_PREFERENCE && !input.hasContributedTheme
-      ? DEFAULT_THEME_PREFERENCE
-      : input.theme;
-  return isSystemThemePreference(effectiveTheme) ? "system" : input.colorScheme;
+  return resolveWindowChrome(input).appearance;
 }

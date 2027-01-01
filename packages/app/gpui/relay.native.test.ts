@@ -14,6 +14,7 @@ test.skipIf(!binary)(
         serverId: "srv_gpui_protected",
         hostname: "gpui-protected-fixture",
         security: "protected",
+        frameCompression: true,
       }),
       legacy: await startRelayFixture({
         serverId: "srv_gpui_legacy",
@@ -27,7 +28,11 @@ test.skipIf(!binary)(
         name: "relay",
         globals: {
           __relayRegressionTargets: {
-            protected: { link: daemons.protected.link, hostLabel: daemons.protected.hostLabel },
+            protected: {
+              link: daemons.protected.link,
+              hostLabel: daemons.protected.hostLabel,
+              expectCompression: true,
+            },
             legacy: { link: daemons.legacy.link, hostLabel: daemons.legacy.hostLabel },
           },
         },
@@ -35,11 +40,18 @@ test.skipIf(!binary)(
         failMarker: "RELAY_REGRESSION_FAIL",
         timeoutMs: 90_000,
       });
+      expect(output).not.toContain("Failed to load TurboModule: PaseoCompression");
       for (const mode of ["protected", "legacy"]) {
         for (const stage of ["pair", "encrypted-round-trip", "reconnect"]) {
           expect(output).toContain(`RELAY_REGRESSION_PASS ${mode} ${stage}`);
         }
       }
+      expect(output).toContain("RELAY_REGRESSION_PASS protected deflate-raw-round-trip");
+      expect(daemons.protected.clientAdvertisedCodecs).toContainEqual(
+        expect.arrayContaining(["deflate-raw"]),
+      );
+      expect(daemons.protected.stats.receivedCompressedFrames).toBeGreaterThanOrEqual(1);
+      expect(daemons.protected.stats.sentCompressedFrames).toBeGreaterThanOrEqual(1);
       for (const daemon of Object.values(daemons)) {
         expect(daemon.decryptedFromClient).toContainEqual(
           expect.objectContaining({

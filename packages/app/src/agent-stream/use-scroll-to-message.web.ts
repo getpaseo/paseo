@@ -3,7 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react"
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import { createPromptJumpSettleController, PROMPT_JUMP_TOP_INSET_PX } from "./prompt-jump-settle";
-import type { ScrollToMessageOccurrence } from "./strategy";
+import type { ScrollToMessageOptions } from "./strategy";
+import { useStreamTopClearance } from "./top-overlay";
 
 interface UseScrollToMessageInput {
   active: boolean;
@@ -25,6 +26,26 @@ const SCROLL_AFFECTING_KEYS = new Set([
   " ",
 ]);
 
+// Every row of an assistant message carries the message id; the first one is the message's top.
+function findMessageRow(container: HTMLElement, messageId: string): HTMLElement | null {
+  return container.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`);
+}
+
+/** The viewport position a jump lands on: a region inside a row, or the message's top. */
+function findJumpTop(
+  container: HTMLElement,
+  messageId: string,
+  { region: measureRegion }: ScrollToMessageOptions,
+): number | null {
+  if (!measureRegion) {
+    return findMessageRow(container, messageId)?.getBoundingClientRect().top ?? null;
+  }
+  const region = measureRegion();
+  if (!region) return null;
+  const row = container.querySelector(`[data-history-row-id="${CSS.escape(region.rowId)}"]`);
+  return row ? row.getBoundingClientRect().top + region.top : null;
+}
+
 export function useScrollToMessage({
   active,
   scrollContainerRef,
@@ -34,37 +55,37 @@ export function useScrollToMessage({
   setFollowOutput,
   onNearBottomChange,
 }: UseScrollToMessageInput) {
-  const occurrenceRef = useRef<ScrollToMessageOccurrence | undefined>(undefined);
+  const optionsRef = useRef<ScrollToMessageOptions>({});
+  // Whatever covers the top of the timeline, such as the find bar, must not cover the target.
+  const topClearance = useStreamTopClearance();
+  const topClearanceRef = useRef(topClearance);
+  topClearanceRef.current = topClearance;
   const removeAbortListener = useRef<(() => void) | null>(null);
   const settleController = useMemo(
     () =>
       createPromptJumpSettleController({
         viewport: {
-          findTargetTop(messageId) {
-            const occurrence = occurrenceRef.current;
-            if (occurrence?.signal.aborted) return null;
-            if (occurrence) return occurrence.targetTop();
-            // Every row of an assistant message carries the message id; the first one
-            // is the message's top.
-            const target = scrollContainerRef.current?.querySelector<HTMLElement>(
-              `[data-message-id="${CSS.escape(messageId)}"]`,
+          measureDistance(messageId) {
+            const container = scrollContainerRef.current;
+            if (!container || optionsRef.current.signal?.aborted) return null;
+            const top = findJumpTop(container, messageId, optionsRef.current);
+            if (top === null) return null;
+            return (
+              top -
+              container.getBoundingClientRect().top -
+              topClearanceRef.current -
+              PROMPT_JUMP_TOP_INSET_PX
             );
-            return target ? target.getBoundingClientRect().top : null;
           },
-          getContainerTop() {
-            return scrollContainerRef.current?.getBoundingClientRect().top ?? 0;
-          },
-          getScrollMetrics() {
+          scrollTowardTarget(_messageId, distance) {
             const container = scrollContainerRef.current;
-            return {
-              clientHeight: container?.clientHeight ?? 0,
-              scrollHeight: container?.scrollHeight ?? 0,
-              scrollTop: container?.scrollTop ?? 0,
-            };
+            if (container) container.scrollTop += distance;
           },
-          setScrollTop(scrollTop) {
+          isAtScrollEnd() {
             const container = scrollContainerRef.current;
-            if (container) container.scrollTop = scrollTop;
+            if (!container) return false;
+            const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+            return container.scrollTop >= maxScrollTop - 1;
           },
           subscribeToUserIntent(listener) {
             const container = scrollContainerRef.current;
@@ -102,25 +123,25 @@ export function useScrollToMessage({
   }, [active, settleController]);
 
   const scrollToMessage = useCallback(
-    (messageId: string, occurrence?: ScrollToMessageOccurrence) => {
-      occurrenceRef.current = occurrence;
+    (messageId: string, options: ScrollToMessageOptions = {}) => {
+      optionsRef.current = options;
       removeAbortListener.current?.();
+      const { signal } = options;
       const cancel = () => settleController.cancel();
-      occurrence?.signal.addEventListener("abort", cancel, { once: true });
-      removeAbortListener.current = () => occurrence?.signal.removeEventListener("abort", cancel);
+      signal?.addEventListener("abort", cancel, { once: true });
+      removeAbortListener.current = () => signal?.removeEventListener("abort", cancel);
       if (!active) return;
       const container = scrollContainerRef.current;
       if (!container) return;
       cancelPendingStickToBottom();
       setFollowOutput(false);
 
-      const mounted = container.querySelector<HTMLElement>(
-        `[data-message-id="${CSS.escape(messageId)}"]`,
-      );
+      const mounted = findMessageRow(container, messageId);
       if (mounted) {
         const delta =
           mounted.getBoundingClientRect().top -
           container.getBoundingClientRect().top -
+          topClearanceRef.current -
           PROMPT_JUMP_TOP_INSET_PX;
         container.scrollTop += delta;
         settleController.start(messageId);

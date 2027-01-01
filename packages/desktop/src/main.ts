@@ -21,6 +21,7 @@ import {
   Menu,
   ipcMain,
   nativeImage,
+  nativeTheme,
   net,
   protocol,
   screen,
@@ -40,14 +41,13 @@ import {
   applyDesktopWindowChromeMode,
   registerWindowManager,
   getMainWindowChromeOptions,
-  getWindowBackgroundColor,
-  resolveSystemWindowTheme,
   resolveWindowBounds,
   setupWindowResizeEvents,
   setupWindowStatePersistence,
   setupDefaultContextMenu,
   buildStandardContextMenuItems,
 } from "./window/window-manager.js";
+import { createStartupChromeStore, getStartupChromePath } from "./window/startup-chrome.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
@@ -400,6 +400,7 @@ const APP_TRUSTED_ORIGIN = resolveAppTrustedOrigin({
   appScheme: APP_SCHEME,
   devServerUrl: DEV_SERVER_URL,
 });
+const startupChromeStore = createStartupChromeStore(getStartupChromePath(app.getPath("userData")));
 const externalProtocolPolicy = createExternalProtocolPolicy({
   userDataPath: app.getPath("userData"),
   prompt: showExternalProtocolPrompt,
@@ -863,7 +864,10 @@ async function createWindow(
   } = {},
 ): Promise<BrowserWindow> {
   const iconPath = await getEffectiveAppIconPath();
-  const systemTheme = resolveSystemWindowTheme();
+  const startupChrome = startupChromeStore.load(nativeTheme.shouldUseDarkColors);
+  if (nativeTheme.themeSource !== startupChrome.themeSource) {
+    nativeTheme.themeSource = startupChrome.themeSource;
+  }
 
   // Only the first window of a session restores and persists saved geometry.
   // Additional windows (⌘N, second-instance, "Open in new window") open at the
@@ -884,7 +888,7 @@ async function createWindow(
     title,
     ...resolveWindowBounds(restoredWindowState),
     show: false,
-    backgroundColor: getWindowBackgroundColor(systemTheme),
+    backgroundColor: startupChrome.backgroundColor,
     ...(iconPath ? { icon: iconPath } : {}),
     ...getMainWindowChromeOptions({
       mode: DESKTOP_WINDOW_CHROME_MODE,
@@ -1206,7 +1210,10 @@ async function bootstrap(): Promise<void> {
   });
   ensureNotificationCenterRegistration();
   registerDaemonManager({ attachments: desktopAttachments, outputMute });
-  registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
+  registerWindowManager({
+    mode: DESKTOP_WINDOW_CHROME_MODE,
+    startupChromeStore,
+  });
   registerDialogHandlers();
   registerNotificationHandlers();
   ipcMain.handle("paseo:opener:openUrl", async (event, value: unknown) => {

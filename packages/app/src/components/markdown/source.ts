@@ -82,10 +82,10 @@ const PATH_END = String.raw`(?![a-zA-Z0-9${PATH_NON_ASCII}_@%+:/\\-]|\.${PATH_CH
 // Korean particles attach without whitespace. Prefer a known filename before a
 // complete particle, even where the broader absolute-path rule could consume it.
 // Particles stack (에는, 에서도, 와의) and a copula can follow (입니다, 이다).
-const KOREAN_PARTICLE =
-  "(?:에서|에게|한테|으로|부터|까지|처럼|보다|이나|은|는|이|가|을|를|에|로|와|과|의|도|만)";
-// Escape the literal endings inside String.raw so minifiers never emit raw UTF-8
-// bytes that defeat V8's zero-copy external one-byte bundle mmap.
+// Escape the literal particles and endings inside String.raw so minifiers never emit raw UTF-8
+// bytes that defeat V8's zero-copy external one-byte bundle mmap, and so the compiled link pattern
+// stays a 1-byte Latin-1 string in V8.
+const KOREAN_PARTICLE = String.raw`(?:\uC5D0\uC11C|\uC5D0\uAC8C|\uD55C\uD14C|\uC73C\uB85C|\uBD80\uD130|\uAE4C\uC9C0|\uCC98\uB7FC|\uBCF4\uB2E4|\uC774\uB098|\uC740|\uB294|\uC774|\uAC00|\uC744|\uB97C|\uC5D0|\uB85C|\uC640|\uACFC|\uC758|\uB3C4|\uB9CC)`;
 const KOREAN_ENDING = String.raw`(?:${KOREAN_PARTICLE}{1,3}(?:\uC785\uB2C8\uB2E4|\uC774\uB2E4)?|\uC785\uB2C8\uB2E4|\uC774\uB2E4)`;
 const FILE_BEFORE_PARTICLE = String.raw`${PATH_PREFIX}?(?:${PATH_SEGMENT}[\\/])*${FILE_NAME}${LINE_SUFFIX}(?=${KOREAN_ENDING}${PATH_END})`;
 
@@ -154,13 +154,27 @@ function withMatcherPatterns(
   return pattern;
 }
 
-/**
- * Whether `builtInLinkPattern` covers all of a text. Built out here so a cached result does not
- * keep the parsed tree alive.
- */
-function createBuiltInLinkCheck(builtInLinkPattern: string) {
-  const pattern = new RegExp(builtInLinkPattern);
-  return (text: string): boolean => pattern.test(text);
+interface BuiltInLinkMatcher {
+  readonly pattern: string;
+  readonly isMatch: (text: string) => boolean;
+}
+
+// One entry per `ownTextPattern` (i.e. per `(destinations, forgeReferencePattern)` config) so
+// cached messages share the compiled RegExp and pattern string instead of duplicating them per
+// message. Built out here so a cached result does not keep the parsed tree alive.
+const builtInLinkMatchers = new WeakMap<RegExp, BuiltInLinkMatcher>();
+function getBuiltInLinkMatcher(own: RegExp): BuiltInLinkMatcher {
+  let matcher = builtInLinkMatchers.get(own);
+  if (!matcher) {
+    const pattern = `^(?:${own.source})$`;
+    const regex = new RegExp(pattern);
+    matcher = {
+      pattern,
+      isMatch: (text: string): boolean => regex.test(text),
+    };
+    builtInLinkMatchers.set(own, matcher);
+  }
+  return matcher;
 }
 
 function inlineCodePattern(inlineCodePaths: ReadonlySet<string>): RegExp {
@@ -434,7 +448,7 @@ function adaptMarkdownSource(
   const ownTextPattern = httpsOnly
     ? httpsTextPattern(options.forgeReferencePattern)
     : textPattern(options.forgeReferencePattern);
-  const builtInLinkPattern = `^(?:${ownTextPattern.source})$`;
+  const builtInLinkMatcher = getBuiltInLinkMatcher(ownTextPattern);
   const metadata = {
     linkRecognition: {
       text: withMatcherPatterns(ownTextPattern, options.matcherPatterns),
@@ -443,8 +457,8 @@ function adaptMarkdownSource(
         : inlineCodePattern(collectInlineCodePaths(source, workspaceRoot, options.commandNames)),
     },
     linkSource: markdownLinkSource,
-    isBuiltInLink: createBuiltInLinkCheck(builtInLinkPattern),
-    builtInLinkPattern,
+    isBuiltInLink: builtInLinkMatcher.isMatch,
+    builtInLinkPattern: builtInLinkMatcher.pattern,
   };
   const edits: SourceEdit[] = [];
   if (

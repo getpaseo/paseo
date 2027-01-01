@@ -55,7 +55,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
+import { useChatColumnRailPadding } from "@/chat-rail";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import {
@@ -148,6 +148,7 @@ import {
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   deleteAttachments,
+  holdSavedAttachments,
   persistAttachmentFromBlob,
   persistAttachmentFromDataUrl,
   persistAttachmentFromFileUri,
@@ -1810,13 +1811,15 @@ function ComposerContentImpl({
     ) => {
       setAttachingImageTargets((targets) => [...targets, targetKey]);
       try {
-        const newImages = await pickAndPersistImages({
-          pickImages: pickSource,
-          persister: composerImageAttachmentPersister,
+        await holdSavedAttachments(async () => {
+          const newImages = await pickAndPersistImages({
+            pickImages: pickSource,
+            persister: composerImageAttachmentPersister,
+          });
+          if (newImages.length > 0) {
+            addImages(newImages);
+          }
         });
-        if (newImages.length > 0) {
-          addImages(newImages);
-        }
       } catch (error) {
         console.error("[Composer] Failed to attach images:", error);
         toastErrorRef.current(failureMessage);
@@ -1874,7 +1877,7 @@ function ComposerContentImpl({
     async (files: SelectedFile[]) => {
       if (files.length === 0) return;
       if (!client) {
-        toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
+        toastErrorRef.current(t("common.errors.daemonClientDisconnected"));
         return;
       }
 
@@ -1908,7 +1911,7 @@ function ComposerContentImpl({
 
   const handlePickFile = useCallback(async () => {
     if (!client) {
-      toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
+      toastErrorRef.current(t("common.errors.daemonClientDisconnected"));
       return;
     }
     try {
@@ -1929,7 +1932,7 @@ function ComposerContentImpl({
         const files = droppedItemsToSelectedFiles(items);
         if (files.length === 0) return;
         if (!client || !isConnected) {
-          toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
+          toastErrorRef.current(t("common.errors.daemonClientDisconnected"));
           return;
         }
         focusInput();
@@ -2305,6 +2308,7 @@ function ComposerContentImpl({
     [setGithubSearchQuery, setIsGithubPickerOpen],
   );
 
+  const railPadding = useChatColumnRailPadding();
   // Fullscreen fills the dock slot: the chain down to the input stretches and drops
   // the inline padding, which the fullscreen presentation supplies itself.
   const inputAreaContainerStyle = useMemo(
@@ -2312,8 +2316,9 @@ function ComposerContentImpl({
       styles.inputAreaContainer,
       isComposerLocked && styles.inputAreaLocked,
       isFullscreen && styles.inputAreaFullscreen,
+      !isFullscreen && railPadding,
     ],
-    [isComposerLocked, isFullscreen],
+    [isComposerLocked, isFullscreen, railPadding],
   );
   const inputAreaContentStyle = useMemo(
     () => [styles.inputAreaContent, isFullscreen && styles.fullscreenFill],
@@ -2576,11 +2581,7 @@ function ComposerContentImpl({
           <AttachmentLightbox source={lightboxSource} onClose={handleLightboxClose} />
         </AfterWorkspaceSwitch>
         {/* Input area */}
-        <View
-          style={inputAreaContainerStyle}
-          dataSet={isFullscreen ? undefined : CHAT_COLUMN_RAIL_DATASET}
-          onLayout={handleDockLayout}
-        >
+        <View style={inputAreaContainerStyle} onLayout={handleDockLayout}>
           <View style={inputAreaContentStyle}>
             {!isFullscreen && hasAgent ? (
               <ComposerQueueTrack
