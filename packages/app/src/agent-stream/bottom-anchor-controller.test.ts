@@ -967,6 +967,39 @@ describe("bottom anchor controller driver", () => {
     expect(harness.scrollAttempts).toHaveLength(1);
     expect(harness.context.measurementState.offsetY).toBe(870);
     expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
+
+    // Repeated unchanged contentHeight after verification does not restart checks.
+    harness.driver.handleContentSizeChange();
+    harness.scheduler.flushAll();
+    expect(harness.scrollAttempts).toHaveLength(1);
+  });
+
+  it("does not arm an unverified resize check on initial 0-to-positive layout", () => {
+    const harness = createDriverHarness({
+      isNearBottom: true,
+      measurementState: createMeasurementState({
+        viewportWidth: 0,
+        viewportHeight: 0,
+        contentHeight: 1200,
+        offsetY: 720,
+        viewportMeasuredForKey: "scroll-view",
+        contentMeasuredForKey: "scroll-view",
+      }),
+    });
+
+    harness.context.measurementState.viewportWidth = 800;
+    harness.context.measurementState.viewportHeight = 480;
+    harness.driver.handleViewportMetricsChange({
+      previousViewportWidth: 0,
+      viewportWidth: 800,
+      previousViewportHeight: 0,
+      viewportHeight: 480,
+    });
+    harness.context.measurementState.contentHeight = 1400;
+    harness.driver.handleContentSizeChange();
+    harness.scheduler.flushAll();
+
+    expect(harness.scrollAttempts).toHaveLength(0);
   });
 
   it("lowers the content-height baseline on shrink so subsequent slight re-wrap still resticks", () => {

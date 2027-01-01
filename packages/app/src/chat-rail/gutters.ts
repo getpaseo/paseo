@@ -2,6 +2,10 @@ import { SPACING } from "@/styles/theme";
 
 export const CHAT_COLUMN_BASE_GUTTER = SPACING[4];
 
+export function resolveChatColumnLeftGutter(outlineInset: number): number {
+  return CHAT_COLUMN_BASE_GUTTER + outlineInset;
+}
+
 /**
  * Horizontal padding for a chat column in a pane of known width.
  *
@@ -16,7 +20,7 @@ export function resolveChatColumnGutters(input: {
   contentMaxWidth: number | undefined;
   paneWidth: number;
 }): { paddingLeft: number; paddingRight: number } {
-  const paddingLeft = CHAT_COLUMN_BASE_GUTTER + input.outlineInset;
+  const paddingLeft = resolveChatColumnLeftGutter(input.outlineInset);
   if (input.outlineInset === 0 || input.contentMaxWidth === undefined) {
     return { paddingLeft, paddingRight: CHAT_COLUMN_BASE_GUTTER };
   }

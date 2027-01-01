@@ -559,8 +559,12 @@ function createBottomAnchorControllerDriver(
     },
     handleViewportMetricsChange(params) {
       if (
-        params.previousViewportWidth !== params.viewportWidth ||
-        params.previousViewportHeight !== params.viewportHeight
+        (params.previousViewportWidth > 0 &&
+          params.viewportWidth > 0 &&
+          params.previousViewportWidth !== params.viewportWidth) ||
+        (params.previousViewportHeight > 0 &&
+          params.viewportHeight > 0 &&
+          params.previousViewportHeight !== params.viewportHeight)
       ) {
         markStickyMeasurementChanged();
       }
@@ -606,6 +610,7 @@ function createBottomAnchorControllerDriver(
         stickyMeasurementRevision !== lastVerifiedStickyMeasurementRevision &&
         contentHeight > lastViewportMetricsContentHeight
       ) {
+        lastViewportMetricsContentHeight = contentHeight;
         pendingVerification = { requestId: null, retries: 0 };
         evaluate(false, "content_size_change");
       }

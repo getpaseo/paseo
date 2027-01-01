@@ -2,7 +2,7 @@ import { useMemo, useRef } from "react";
 import { View } from "react-native";
 import { CHAT_OUTLINE_MIN_PANEL_WIDTH } from "@/agent-stream/chat-outline/geometry";
 import { useMeasuredWidth } from "@/hooks/use-measured-width";
-import { CHAT_COLUMN_BASE_GUTTER, resolveChatColumnGutters } from "./gutters";
+import { resolveChatColumnGutters, resolveChatColumnLeftGutter } from "./gutters";
 import type { ChatColumnRailSurfaceProps } from "./index";
 import { ChatColumnRailProvider, usePaneChatOutline } from "./rail-state";
 
@@ -20,7 +20,7 @@ export function MeasuredChatColumnRailSurface({ serverId, children }: ChatColumn
   );
   const { outline, contentMaxWidth } = usePaneChatOutline(serverId, outlineEligible);
 
-  const paddingLeft = CHAT_COLUMN_BASE_GUTTER + outline.inset;
+  const paddingLeft = resolveChatColumnLeftGutter(outline.inset);
   const paddingRight = measured.useSelection(
     (width) =>
       resolveChatColumnGutters({
