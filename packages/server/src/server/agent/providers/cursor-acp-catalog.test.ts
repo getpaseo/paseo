@@ -1,4 +1,4 @@
-import type { SessionConfigOption } from "@agentclientprotocol/sdk";
+import { methods, type ClientConnection, type SessionConfigOption } from "@agentclientprotocol/sdk";
 import { expect, test } from "vitest";
 import { ZodError } from "zod";
 
@@ -55,6 +55,16 @@ class CursorCatalogConnection {
     ],
   };
 
+  readonly agent = {
+    request: async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === methods.agent.session.setConfigOption) {
+        return this.setSessionConfigOption(params as { value: string });
+      }
+      return this.extMethod(method, params);
+    },
+    notify: async () => undefined,
+  };
+
   async extMethod(method: string, params: Record<string, unknown>) {
     if (method !== "cursor/list_available_models" || Object.keys(params).length !== 0) {
       throw new Error(`Unsupported catalog request: ${method}`);
@@ -76,7 +86,7 @@ function createCatalogContext(
   configOptions: SessionConfigOption[] = [modelOption, booleanThinking],
 ): ACPCatalogModelResolverContext {
   return {
-    connection,
+    connection: connection as unknown as ClientConnection,
     sessionId: "catalog-session",
     models: deriveModelDefinitionsFromACP("acp", null, configOptions),
     configOptions,

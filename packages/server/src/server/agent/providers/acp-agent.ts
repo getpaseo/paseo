@@ -20,6 +20,14 @@ import { Readable, Writable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 
 import type { ProviderCatalogRefreshMode, ProviderLaunch } from "@getpaseo/plugin/server/provider";
+import {
+  AcpSessionMessageAssembler,
+  AcpSubagentRegistry,
+  buildSubAgentToolCallDetail,
+  extractSessionReference,
+  type AcpSubagentRecord,
+} from "@getpaseo/plugin/internal/acp-subagents";
+import type { ProviderSubagentInputEvent } from "../provider-subagents/store.js";
 import { resolveDaemonVersion } from "../../daemon-version.js";
 import { terminateWithTreeKill } from "../../../utils/tree-kill.js";
 import type { ProcessTerminator } from "../../../utils/tree-kill.js";
@@ -28,20 +36,24 @@ import type {
   WritableStream as NodeWritableStream,
 } from "node:stream/web";
 import {
-  ClientSideConnection,
+  client as createAcpClient,
+  methods,
   PROTOCOL_VERSION,
   type AgentCapabilities as ACPAgentCapabilities,
   type Error as ACPError,
   type AnyMessage,
-  type Client as ACPClient,
   type ClientCapabilities as ACPClientCapabilities,
+  type ClientConnection,
   type ConfigOptionUpdate,
   type ContentBlock,
   type CreateTerminalRequest,
+  type CreateTerminalResponse,
   type CurrentModeUpdate,
   type EnvVariable,
+  type InitializeRequest,
   type InitializeResponse,
   type KillTerminalRequest,
+  type KillTerminalResponse,
   type ListSessionsResponse,
   type LoadSessionResponse,
   type McpServer,
@@ -50,13 +62,15 @@ import {
   type Plan,
   type PromptResponse,
   type ReadTextFileRequest,
+  type ReadTextFileResponse,
+  type ReleaseTerminalRequest,
+  type ReleaseTerminalResponse,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
   type ResumeSessionResponse,
   type SessionConfigOption,
   type SessionInfoUpdate,
   type SessionMode,
-  type SessionModelState,
   type SessionNotification,
   type SessionUpdate,
   type TerminalOutputRequest,
@@ -67,10 +81,11 @@ import {
   type ToolCallStatus,
   type ToolCallUpdate,
   type ToolKind,
-  type Usage,
   type UsageUpdate,
   type WaitForTerminalExitRequest,
+  type WaitForTerminalExitResponse,
   type WriteTextFileRequest,
+  type WriteTextFileResponse,
   type Stream as ACPStream,
 } from "@agentclientprotocol/sdk";
 import type { Logger } from "pino";
@@ -348,6 +363,7 @@ const BASE_ACP_CLIENT_CAPABILITIES: ACPClientCapabilities = {
     writeTextFile: false,
   },
   terminal: true,
+  subagents: {},
 };
 
 export type ACPClientCapabilityMeta = Record<string, unknown>;
@@ -473,8 +489,88 @@ export type ACPExtensionCommandsParser = (
  * (e.g. switch through each model to read back per-model options) without re-implementing
  * the catalog plumbing.
  */
+export interface ACPClientHandler {
+  requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse>;
+  sessionUpdate(params: SessionNotification): Promise<void>;
+  extNotification?(method: string, params: Record<string, unknown>): Promise<void>;
+  readTextFile?(params: ReadTextFileRequest): Promise<ReadTextFileResponse>;
+  writeTextFile?(params: WriteTextFileRequest): Promise<WriteTextFileResponse>;
+  createTerminal?(params: CreateTerminalRequest): Promise<CreateTerminalResponse>;
+  terminalOutput?(params: TerminalOutputRequest): Promise<TerminalOutputResponse>;
+  waitForTerminalExit?(params: WaitForTerminalExitRequest): Promise<WaitForTerminalExitResponse>;
+  killTerminal?(params: KillTerminalRequest): Promise<KillTerminalResponse>;
+  releaseTerminal?(params: ReleaseTerminalRequest): Promise<ReleaseTerminalResponse>;
+}
+
+function isACPConnectionClosedError(error: unknown): boolean {
+  return error instanceof Error && error.message === "ACP connection closed";
+}
+
+async function preferProcessExitError(
+  requestError: unknown,
+  processError: Promise<never>,
+): Promise<never> {
+  if (!isACPConnectionClosedError(requestError)) {
+    throw requestError;
+  }
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const fallback = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(requestError), 1_000);
+  });
+  try {
+    return await Promise.race([processError, fallback]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function createACPClientConnection(handler: ACPClientHandler, stream: ACPStream): ClientConnection {
+  let app = createAcpClient()
+    .onRequest(methods.client.session.requestPermission, ({ params }) =>
+      handler.requestPermission(params),
+    )
+    .onNotification(methods.client.session.update, ({ params }) => handler.sessionUpdate(params));
+
+  if (handler.extNotification) {
+    const onExt = handler.extNotification.bind(handler);
+    app = app.onNotification("*", ({ method, params }) =>
+      onExt(method, (params ?? {}) as Record<string, unknown>),
+    );
+  }
+  if (handler.readTextFile) {
+    const onRead = handler.readTextFile.bind(handler);
+    app = app.onRequest(methods.client.fs.readTextFile, ({ params }) => onRead(params));
+  }
+  if (handler.writeTextFile) {
+    const onWrite = handler.writeTextFile.bind(handler);
+    app = app.onRequest(methods.client.fs.writeTextFile, ({ params }) => onWrite(params));
+  }
+  if (handler.createTerminal) {
+    const onCreate = handler.createTerminal.bind(handler);
+    app = app.onRequest(methods.client.terminal.create, ({ params }) => onCreate(params));
+  }
+  if (handler.terminalOutput) {
+    const onOutput = handler.terminalOutput.bind(handler);
+    app = app.onRequest(methods.client.terminal.output, ({ params }) => onOutput(params));
+  }
+  if (handler.waitForTerminalExit) {
+    const onWait = handler.waitForTerminalExit.bind(handler);
+    app = app.onRequest(methods.client.terminal.waitForExit, ({ params }) => onWait(params));
+  }
+  if (handler.killTerminal) {
+    const onKill = handler.killTerminal.bind(handler);
+    app = app.onRequest(methods.client.terminal.kill, ({ params }) => onKill(params));
+  }
+  if (handler.releaseTerminal) {
+    const onRelease = handler.releaseTerminal.bind(handler);
+    app = app.onRequest(methods.client.terminal.release, ({ params }) => onRelease(params));
+  }
+
+  return app.connect(stream);
+}
+
 export interface ACPCatalogModelResolverContext {
-  connection: Pick<ClientSideConnection, "setSessionConfigOption" | "extMethod">;
+  connection: ClientConnection;
   sessionId: string;
   models: AgentModelDefinition[];
   configOptions: SessionConfigOption[] | null | undefined;
@@ -535,7 +631,7 @@ interface ACPAgentClientOptions {
   selectInitialModelExplicitly?: boolean;
   beforeModeWriter?: (context: ACPProviderModeWriterContext) => Promise<ACPBeforeModeWriteResult>;
   thinkingOptionWriter?: (
-    connection: ClientSideConnection,
+    connection: ClientConnection,
     sessionId: string,
     thinkingOptionId: string,
   ) => Promise<void>;
@@ -571,7 +667,7 @@ interface ACPAgentSessionOptions {
   selectInitialModelExplicitly?: boolean;
   beforeModeWriter?: (context: ACPProviderModeWriterContext) => Promise<ACPBeforeModeWriteResult>;
   thinkingOptionWriter?: (
-    connection: ClientSideConnection,
+    connection: ClientConnection,
     sessionId: string,
     thinkingOptionId: string,
   ) => Promise<void>;
@@ -594,7 +690,7 @@ interface ACPAgentSessionOptions {
 
 export interface SpawnedACPProcess {
   child: ChildProcessWithoutNullStreams;
-  connection: ClientSideConnection;
+  connection: ClientConnection;
   initialize: InitializeResponse;
   stderrChunks?: string[];
 }
@@ -607,7 +703,7 @@ type UninitializedACPProcess = Omit<ACPProbeProcess, "initialize"> & {
 interface ACPProcessTransport {
   child: ChildProcessWithoutNullStreams;
   ownsProcessGroup?: boolean;
-  connection: ClientSideConnection;
+  connection: ClientConnection;
   stderrChunks: string[];
   spawnReady: Promise<void>;
   processError: Promise<never>;
@@ -713,7 +809,15 @@ interface PendingPermission {
   resolve: (response: RequestPermissionResponse) => void;
   reject: (error: Error) => void;
   turnId: string | null;
+  sessionId: string;
   toolCallId: string;
+}
+
+interface ACPChildSessionState {
+  readonly toolCalls: Map<string, ACPToolSnapshot>;
+  pendingUserMessage: PendingUserMessage | null;
+  pendingSessionMessage: { messageId: string; text: string } | null;
+  fallbackAssistantMessageId: string | null;
 }
 
 interface PendingUserMessage {
@@ -721,7 +825,35 @@ interface PendingUserMessage {
   messageId?: string;
 }
 
-export type SessionStateResponse = NewSessionResponse | LoadSessionResponse | ResumeSessionResponse;
+export interface ACPLegacyModelInfo {
+  modelId: string;
+  name: string;
+  description?: string | null;
+  _meta?: Record<string, unknown> | null;
+}
+
+export interface ACPLegacySessionModelState {
+  currentModelId: string;
+  availableModels: ACPLegacyModelInfo[];
+}
+
+export interface ACPLegacyPromptUsage {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cachedReadTokens?: number | null;
+}
+
+export type SessionStateResponse = (
+  | NewSessionResponse
+  | LoadSessionResponse
+  | ResumeSessionResponse
+) & {
+  models?: ACPLegacySessionModelState | null;
+};
+
+type ACPPromptResponse = PromptResponse & {
+  usage?: ACPLegacyPromptUsage | null;
+};
 
 interface TerminalExit {
   exitCode?: number | null;
@@ -770,7 +902,7 @@ interface SelectConfigChoice {
   group?: string;
   _meta?: Record<string, unknown> | null;
 }
-type AvailableACPModel = NonNullable<SessionModelState["availableModels"]>[number];
+type AvailableACPModel = ACPLegacyModelInfo;
 
 interface ACPModeSelection {
   availableMode: AgentMode | null;
@@ -787,7 +919,7 @@ interface ACPModelSelection {
 }
 
 export interface ACPProviderModeWriterContext {
-  connection: ClientSideConnection;
+  connection: ClientConnection;
   sessionId: string;
   requestedModeId: string;
   currentModeId: string | null;
@@ -806,7 +938,9 @@ export interface ACPBeforeModeWriteResult {
   configOptions?: SessionConfigOption[];
 }
 
-export function mapACPUsage(usage: Usage | null | undefined): AgentUsage | undefined {
+export function mapACPUsage(
+  usage: ACPLegacyPromptUsage | null | undefined,
+): AgentUsage | undefined {
   if (!usage) {
     return undefined;
   }
@@ -891,7 +1025,7 @@ export function deriveModesFromACP(
 
 export function deriveModelDefinitionsFromACP(
   provider: string,
-  models: SessionModelState | null | undefined,
+  models: ACPLegacySessionModelState | null | undefined,
   configOptions?: SessionConfigOption[] | null,
 ): AgentModelDefinition[] {
   const sessionThinking = deriveSessionThinking(configOptions);
@@ -1175,7 +1309,7 @@ export class ACPAgentClient implements AgentClient {
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPBeforeModeWriteResult>;
   private readonly thinkingOptionWriter?: (
-    connection: ClientSideConnection,
+    connection: ClientConnection,
     sessionId: string,
     thinkingOptionId: string,
   ) => Promise<void>;
@@ -1388,7 +1522,7 @@ export class ACPAgentClient implements AgentClient {
       );
       probe = initializedProbe;
       probeSessionPromise = this.runACPRequest(() =>
-        initializedProbe.connection.newSession({
+        initializedProbe.connection.agent.request(methods.agent.session.new, {
           cwd,
           mcpServers: [],
         }),
@@ -1449,7 +1583,7 @@ export class ACPAgentClient implements AgentClient {
     let probeSessionId: string | null = null;
     try {
       const response = await this.runACPRequest(() =>
-        probe.connection.newSession({
+        probe.connection.agent.request(methods.agent.session.new, {
           cwd: config.cwd,
           mcpServers: [],
         }),
@@ -1519,7 +1653,10 @@ export class ACPAgentClient implements AgentClient {
       const page: ListSessionsResponse = await raceProviderRefreshAbort(
         signal,
         this.runACPRequest(() =>
-          probe.connection.listSessions(acpSessionListRequest(cursor, options?.cwd)),
+          probe.connection.agent.request(
+            methods.agent.session.list,
+            acpSessionListRequest(cursor, options?.cwd),
+          ),
         ),
       );
       for (const session of page.sessions) {
@@ -1595,7 +1732,7 @@ export class ACPAgentClient implements AgentClient {
         raceProviderRefreshAbort(
           signal,
           this.runACPRequest(() =>
-            probe.connection.loadSession({
+            probe.connection.agent.request(methods.agent.session.load, {
               sessionId: session.sessionId,
               cwd: session.cwd,
               mcpServers: [],
@@ -1637,7 +1774,10 @@ export class ACPAgentClient implements AgentClient {
     const closeTimeoutMs = Math.min(ACP_PROBE_CLOSE_TIMEOUT_MS, remainingMs);
     try {
       await withTimeout(
-        raceProviderRefreshAbort(signal, probe.connection.unstable_closeSession({ sessionId })),
+        raceProviderRefreshAbort(
+          signal,
+          probe.connection.agent.request(methods.agent.session.close, { sessionId }),
+        ),
         closeTimeoutMs,
         `ACP loaded session/close timed out after ${closeTimeoutMs}ms`,
       );
@@ -1730,7 +1870,7 @@ export class ACPAgentClient implements AgentClient {
       initializeTimeoutMs?: number;
       providerOptions?: Record<string, unknown>;
       onSpawned?: (probe: UninitializedACPProcess) => void;
-      client?: ACPClient;
+      client?: ACPClientHandler;
       signal?: AbortSignal;
       deferCleanupOnError?: boolean;
       ownsProcessGroup?: boolean;
@@ -1807,7 +1947,7 @@ export class ACPAgentClient implements AgentClient {
 
   protected async spawnTransport(
     launchEnv?: Record<string, string>,
-    client: ACPClient = this.buildProbeClient(),
+    client: ACPClientHandler = this.buildProbeClient(),
     ownsProcessGroup = false,
   ): Promise<ACPProcessTransport> {
     const { command, args } = await this.resolveLaunchCommand(launchEnv);
@@ -1853,7 +1993,7 @@ export class ACPAgentClient implements AgentClient {
         },
       },
     );
-    const connection = new ClientSideConnection(() => client, stream);
+    const connection = createACPClientConnection(client, stream);
 
     return {
       child,
@@ -1891,16 +2031,21 @@ export class ACPAgentClient implements AgentClient {
       : null;
 
     try {
+      const initializeParams: InitializeRequest = {
+        protocolVersion: PROTOCOL_VERSION,
+        clientCapabilities: buildACPClientCapabilities(
+          this.clientCapabilityMeta,
+          clientCapabilities ?? this.clientCapabilities,
+        ),
+        clientInfo: resolveAcpClientInfo(),
+      };
+      const initializeRequest = transport.connection.agent
+        .request<InitializeResponse>(methods.agent.initialize, initializeParams)
+        .catch((error) => preferProcessExitError(error, transport.processError));
+      initializeRequest.catch(() => undefined);
       return await this.runACPRequest(() =>
-        Promise.race([
-          transport.connection.initialize({
-            protocolVersion: PROTOCOL_VERSION,
-            clientCapabilities: buildACPClientCapabilities(
-              this.clientCapabilityMeta,
-              clientCapabilities ?? this.clientCapabilities,
-            ),
-            clientInfo: resolveAcpClientInfo(),
-          }),
+        Promise.race<InitializeResponse>([
+          initializeRequest,
           transport.processError,
           ...(initializeTimeoutPromise ? [initializeTimeoutPromise] : []),
         ]),
@@ -1914,7 +2059,7 @@ export class ACPAgentClient implements AgentClient {
 
   protected buildProbeClient(
     onSessionUpdate?: (params: SessionNotification) => void | Promise<void>,
-  ): ACPClient {
+  ): ACPClientHandler {
     return {
       async requestPermission(): Promise<RequestPermissionResponse> {
         return { outcome: { outcome: "cancelled" } };
@@ -1946,7 +2091,7 @@ export class ACPAgentClient implements AgentClient {
     try {
       if (sessionId && probe.initialize?.agentCapabilities?.sessionCapabilities?.close) {
         await withTimeout(
-          probe.connection.unstable_closeSession({ sessionId }),
+          probe.connection.agent.request(methods.agent.session.close, { sessionId }),
           ACP_PROBE_CLOSE_TIMEOUT_MS,
           `ACP probe session/close timed out after ${ACP_PROBE_CLOSE_TIMEOUT_MS}ms`,
         );
@@ -2021,7 +2166,7 @@ export class ACPAgentClient implements AgentClient {
       try {
         const response = await withTimeout(
           this.runACPRequest(() =>
-            activeTransport.connection.newSession({
+            activeTransport.connection.agent.request(methods.agent.session.new, {
               cwd,
               mcpServers: [],
             }),
@@ -2136,7 +2281,7 @@ export class ACPAgentClient implements AgentClient {
   }
 }
 
-export class ACPAgentSession implements AgentSession, ACPClient {
+export class ACPAgentSession implements AgentSession, ACPClientHandler {
   readonly provider: string;
   private readonly baseCapabilities: AgentCapabilityFlags;
 
@@ -2165,7 +2310,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPBeforeModeWriteResult>;
   private readonly thinkingOptionWriter?: (
-    connection: ClientSideConnection,
+    connection: ClientConnection,
     sessionId: string,
     thinkingOptionId: string,
   ) => Promise<void>;
@@ -2180,14 +2325,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private pendingUserMessage: PendingUserMessage | null = null;
   private submittedUserMessageTurnId: string | null = null;
   private readonly toolCalls = new Map<string, ACPToolSnapshot>();
+  private readonly subagents = new AcpSubagentRegistry();
+  private readonly sessionMessages = new AcpSessionMessageAssembler();
+  private readonly childStates = new Map<string, ACPChildSessionState>();
   private readonly terminalEntries = new Map<string, TerminalEntry>();
-  private readonly persistedHistory: AgentTimelineItem[] = [];
+  private readonly persistedHistory: Array<
+    Extract<AgentStreamEvent, { type: "timeline" | "provider_subagent" }>
+  > = [];
   private readonly initialHandle?: AgentPersistenceHandle;
   private readonly resumePurpose: AgentResumePurpose;
 
   private readonly config: AgentSessionConfig;
   private child: ChildProcessWithoutNullStreams | null = null;
-  private connection: ClientSideConnection | null = null;
+  private connection: ClientConnection | null = null;
   private agentCapabilities: ACPAgentCapabilities | null = null;
   private sessionId: string | null = null;
   private readonly earlySessionUpdates: SessionNotification[] = [];
@@ -2314,12 +2464,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.agentCapabilities = spawned.initialize.agentCapabilities ?? null;
 
       const response = await this.runACPRequest(() =>
-        this.connection!.newSession({
+        this.connection!.agent.request(methods.agent.session.new, {
           cwd: this.config.cwd,
           mcpServers: this.acpMcpServers(),
         }),
       );
       this.sessionId = response.sessionId;
+      this.subagents.reset(response.sessionId, this.config.cwd);
+      this.sessionMessages.clear();
+      this.childStates.clear();
       this.bootstrapThreadEventPending = true;
       this.applySessionState(response);
       for (const update of this.earlySessionUpdates.splice(0)) {
@@ -2350,25 +2503,31 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.connection = spawned.connection;
       this.agentCapabilities = spawned.initialize.agentCapabilities ?? null;
       this.sessionId = handle.sessionId;
+      this.subagents.reset(handle.sessionId, this.config.cwd);
+      this.sessionMessages.clear();
+      this.childStates.clear();
       this.bootstrapThreadEventPending = true;
 
       const sessionCapabilities = this.agentCapabilities?.sessionCapabilities;
       if (this.agentCapabilities?.loadSession) {
         this.replayingHistory = true;
         const response = await this.runACPRequest(() =>
-          this.connection!.loadSession({
+          this.connection!.agent.request(methods.agent.session.load, {
             sessionId: handle.sessionId,
             cwd: this.config.cwd,
             mcpServers: this.acpMcpServers(),
           }),
         );
-        this.deliverTranslatedEvents(this.flushPendingUserMessage());
+        this.deliverTranslatedEvents([
+          ...this.flushPendingUserMessage(),
+          ...this.flushAllChildPendingMessages(),
+        ]);
         this.replayingHistory = false;
         this.historyPending = this.persistedHistory.length > 0;
         this.applySessionState(response);
       } else if (sessionCapabilities?.resume) {
         const response = await this.runACPRequest(() =>
-          this.connection!.unstable_resumeSession({
+          this.connection!.agent.request(methods.agent.session.resume, {
             sessionId: handle.sessionId,
             cwd: this.config.cwd,
             mcpServers: this.acpMcpServers(),
@@ -2485,8 +2644,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const child = this.child;
     const failOnDisconnect = () => void this.failDisconnectedTurn(turnId, child);
     connection.signal.addEventListener("abort", failOnDisconnect, { once: true });
-    void connection
-      .prompt({
+    void connection.agent
+      .request(methods.agent.session.prompt, {
         sessionId: this.sessionId,
         messageId,
         prompt: toACPContentBlocks(prompt),
@@ -2495,11 +2654,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
           return;
         }
-        this.handlePromptResponse(response, turnId);
+        this.handlePromptResponse(response as ACPPromptResponse, turnId);
         return;
       })
       .catch((error) => {
         if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
+          return;
+        }
+        if (isACPConnectionClosedError(error)) {
+          void this.failDisconnectedTurn(turnId, child);
           return;
         }
         const summary = summarizeACPRequestError(error);
@@ -2530,6 +2693,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
     this.synthesizeCanceledToolCalls();
+    this.emitDisconnectedSubagents();
     const error = describeACPDisconnect(child, this.streamFailure);
     this.finishTurn({
       type: "turn_failed",
@@ -2561,8 +2725,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const history = [...this.persistedHistory];
     this.persistedHistory.length = 0;
     this.historyPending = false;
-    for (const item of history) {
-      yield { type: "timeline", provider: this.provider, item };
+    for (const event of history) {
+      yield event;
     }
   }
 
@@ -2703,7 +2867,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     if (selection.hasAvailableModes) {
       const { connection, sessionId } = this;
-      await this.runACPRequest(() => connection.setSessionMode({ sessionId, modeId }));
+      await this.runACPRequest(() =>
+        connection.agent.request(methods.agent.session.setMode, { sessionId, modeId }),
+      );
       this.currentMode = modeId;
       this.pushEvent({
         type: "mode_changed",
@@ -2722,7 +2888,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const { connection, sessionId } = this;
     const before = this.featureValues();
     const response = await this.runACPRequest(() =>
-      connection.setSessionConfigOption({
+      connection.agent.request(methods.agent.session.setConfigOption, {
         sessionId,
         configId: modeOption.id,
         value: modeId,
@@ -2816,8 +2982,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const { connection, sessionId } = this;
     const modelOption = selection.configOption;
     if (!selection.configChoice || !modelOption) {
-      if (selection.availableModel && typeof connection.unstable_setSessionModel === "function") {
-        await this.runACPRequest(() => connection.unstable_setSessionModel({ sessionId, modelId }));
+      if (selection.availableModel) {
+        await this.runACPRequest(() =>
+          connection.agent.request("session/set_model", { sessionId, modelId }),
+        );
         this.currentModel = modelId;
         this.pushEvent({
           type: "model_changed",
@@ -2851,7 +3019,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     const before = this.featureValues();
     const response = await this.runACPRequest(() =>
-      connection.setSessionConfigOption({
+      connection.agent.request(methods.agent.session.setConfigOption, {
         sessionId,
         configId: modelOption.id,
         value: modelId,
@@ -2907,7 +3075,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const { connection, sessionId } = this;
     const before = this.featureValues();
     const response = await this.runACPRequest(() =>
-      connection.setSessionConfigOption({
+      connection.agent.request(methods.agent.session.setConfigOption, {
         sessionId,
         configId: option.id,
         value: thinkingOptionId,
@@ -3040,7 +3208,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     const { connection, sessionId } = this;
     const response = await this.runACPRequest(() =>
-      connection.setSessionConfigOption({
+      connection.agent.request(methods.agent.session.setConfigOption, {
         sessionId,
         configId: option.id,
         value: requestedValue,
@@ -3125,7 +3293,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     });
 
     if (response.behavior === "deny" && response.interrupt && this.connection && this.sessionId) {
-      await this.connection.cancel({ sessionId: this.sessionId });
+      if (pending.sessionId === this.sessionId) {
+        await this.connection.agent.notify(methods.agent.session.cancel, {
+          sessionId: this.sessionId,
+        });
+      } else if (this.subagents.get(pending.sessionId)?.canCancel) {
+        await this.connection.agent.notify(methods.agent.session.cancel, {
+          sessionId: pending.sessionId,
+        });
+      }
     }
   }
 
@@ -3153,7 +3329,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
-    this.cancelPendingPermissions();
+    this.cancelPendingPermissions((pending) => pending.sessionId === this.sessionId);
 
     const turnId = this.activeForegroundTurnId;
     if (!turnId) {
@@ -3182,7 +3358,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     // Fire session/cancel without awaiting it before the grace timer so a stalled
     // child stdin pipe cannot block escalation past the cancel window.
-    void connection.cancel({ sessionId }).catch((error) => {
+    void connection.agent.notify(methods.agent.session.cancel, { sessionId }).catch((error) => {
       this.logger.debug({ err: error, turnId }, "ACP session/cancel notification failed");
     });
 
@@ -3297,6 +3473,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.activeForegroundTurnId === null &&
       this.pendingPermissions.size === 0 &&
       this.pendingUserMessage === null &&
+      !this.subagents.hasRunningChild() &&
       !Array.from(this.terminalEntries.values()).some((terminal) => terminal.running)
     );
   }
@@ -3309,7 +3486,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.activeTurn?.resolveSettled();
     this.activeTurn = null;
 
-    this.deliverTranslatedEvents(this.flushPendingUserMessage());
+    this.deliverTranslatedEvents([
+      ...this.flushPendingUserMessage(),
+      ...this.flushAllChildPendingMessages(),
+    ]);
     this.settleCommandsReady();
 
     this.cancelPendingPermissions();
@@ -3318,7 +3498,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       try {
         if (this.activeForegroundTurnId) {
           await withTimeout(
-            this.connection.cancel({ sessionId: this.sessionId }),
+            this.connection.agent.notify(methods.agent.session.cancel, {
+              sessionId: this.sessionId,
+            }),
             ACP_CLOSE_REQUEST_TIMEOUT_MS,
             `ACP cancel timed out after ${ACP_CLOSE_REQUEST_TIMEOUT_MS}ms`,
           );
@@ -3328,7 +3510,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       try {
         if (this.agentCapabilities?.sessionCapabilities?.close) {
           await withTimeout(
-            this.connection.unstable_closeSession({ sessionId: this.sessionId }),
+            this.connection.agent.request(methods.agent.session.close, {
+              sessionId: this.sessionId,
+            }),
             ACP_CLOSE_REQUEST_TIMEOUT_MS,
             `ACP closeSession timed out after ${ACP_CLOSE_REQUEST_TIMEOUT_MS}ms`,
           );
@@ -3351,13 +3535,26 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+    this.ensureSubagentRoot();
+    if (this.closed || (this.sessionId !== null && !this.isKnownSession(params.sessionId))) {
+      return { outcome: { outcome: "cancelled" } };
+    }
+    const isRoot = this.sessionId === null || params.sessionId === this.sessionId;
+    if (!isRoot) {
+      this.deliverTranslatedEvents(this.flushChildPendingMessages(params.sessionId));
+    }
+
     const canAutoAccept =
       isACPAutoAcceptEnabled(this.config) && !isACPChooserRequest(params.options);
     if (canAutoAccept) {
       const allowOption = selectPermissionOption(params.options, { behavior: "allow" });
       if (allowOption) {
         this.logger.info(
-          { toolCallId: params.toolCall.toolCallId, optionId: allowOption.optionId },
+          {
+            sessionId: params.sessionId,
+            toolCallId: params.toolCall.toolCallId,
+            optionId: allowOption.optionId,
+          },
           "Auto-accepting ACP permission request",
         );
         return {
@@ -3368,15 +3565,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     // Match Zed acp.rs:3189-3220 when Paseo is not handling the request locally.
     const requestId = randomUUID();
+    const ownerTools = isRoot ? this.toolCalls : this.ensureChildState(params.sessionId).toolCalls;
     const toolSnapshot = this.transformToolSnapshot(
-      this.toolCalls.get(params.toolCall.toolCallId) ??
+      ownerTools.get(params.toolCall.toolCallId) ??
         mergeToolSnapshot({
           toolCallId: params.toolCall.toolCallId,
           update: params.toolCall,
           mcpServerNames: this.mcpServerNames(),
         }),
     );
-    const request = mapPermissionRequest(this.provider, requestId, params, toolSnapshot);
+    const request = mapPermissionRequest(this.provider, requestId, params, toolSnapshot, (id) =>
+      this.subagents.get(id),
+    );
+    const turnId = isRoot ? this.activeForegroundTurnId : null;
 
     const promise = new Promise<RequestPermissionResponse>((resolve, reject) => {
       this.pendingPermissions.set(requestId, {
@@ -3384,7 +3585,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         options: params.options,
         resolve,
         reject,
-        turnId: this.activeForegroundTurnId,
+        turnId,
+        sessionId: params.sessionId,
         toolCallId: params.toolCall.toolCallId,
       });
     });
@@ -3393,7 +3595,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       type: "permission_requested",
       provider: this.provider,
       request,
-      turnId: this.activeForegroundTurnId ?? undefined,
+      turnId: turnId ?? undefined,
     });
     return promise;
   }
@@ -3412,17 +3614,22 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.earlySessionUpdates.push(params);
       return;
     }
-    if (params.sessionId !== this.sessionId) {
+    this.ensureSubagentRoot();
+    const isRoot = params.sessionId === this.sessionId;
+    const isChild = !isRoot && this.subagents.isChildSession(params.sessionId);
+    if (!isRoot && !isChild) {
       return;
     }
 
-    const events = this.translateSessionUpdate(params.update);
+    const events = isRoot
+      ? this.translateSessionUpdate(params.update)
+      : this.translateChildSessionUpdate(params.sessionId, params.update);
     this.logger.trace(
       {
         agentId: this.agentId,
         provider: this.provider,
-        sessionId: this.sessionId,
-        turnId: this.activeForegroundTurnId ?? undefined,
+        sessionId: params.sessionId,
+        turnId: isRoot ? (this.activeForegroundTurnId ?? undefined) : undefined,
         rawEvent: params,
         events,
       },
@@ -3434,8 +3641,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private deliverTranslatedEvents(events: AgentStreamEvent[]): void {
     if (this.replayingHistory) {
       for (const event of events) {
-        if (event.type === "timeline") {
-          this.persistedHistory.push(event.item);
+        if (event.type === "timeline" || event.type === "provider_subagent") {
+          this.persistedHistory.push(event);
         }
       }
       return;
@@ -3549,10 +3756,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       terminalCommand.shell === false
         ? [this.launchEnv, env, createStringCommandShellEnvOverlay()]
         : [this.launchEnv, env];
+    this.ensureSubagentRoot();
     // A terminal runs commands for the agent, so it runs behind the agent's wrap too.
     const child = spawnProcess(terminalCommand.command, terminalCommand.args, {
       wrap: this.wrap,
-      cwd: params.cwd ?? this.config.cwd,
+      cwd: params.cwd ?? this.subagents.effectiveCwd(params.sessionId) ?? this.config.cwd,
       ...createProviderEnvSpec({
         runtimeSettings: this.runtimeSettings,
         overlays: commandEnvOverlays,
@@ -3620,12 +3828,16 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     return entry.waitForExit;
   }
 
-  async releaseTerminal(params: { sessionId: string; terminalId: string }): Promise<void> {
+  async releaseTerminal(params: {
+    sessionId: string;
+    terminalId: string;
+  }): Promise<Record<string, never>> {
     const entry = this.getTerminalEntry(params.terminalId);
     if (entry.running) {
       await this.terminateProcess(entry.child, { gracefulTimeoutMs: 2_000, forceTimeoutMs: 2_000 });
     }
     this.terminalEntries.delete(params.terminalId);
+    return {};
   }
 
   async killTerminal(params: KillTerminalRequest): Promise<Record<string, never>> {
@@ -3684,6 +3896,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       );
       if (this.activeForegroundTurnId) {
         this.synthesizeCanceledToolCalls();
+        this.emitDisconnectedSubagents();
         this.finishTurn({
           type: "turn_failed",
           provider: this.provider,
@@ -3717,23 +3930,25 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         },
       },
     );
-    const connection = new ClientSideConnection(() => this, stream);
+    const connection = createACPClientConnection(this, stream);
     // Take ownership before initialize so the outer initialization guard can
     // close the process even when the ACP handshake itself rejects.
     this.child = child;
     this.connection = connection;
+    const initializeParams: InitializeRequest = {
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: buildACPClientCapabilities(
+        this.clientCapabilityMeta,
+        this.clientCapabilities,
+      ),
+      clientInfo: resolveAcpClientInfo(),
+    };
+    const initializeRequest = connection.agent
+      .request<InitializeResponse>(methods.agent.initialize, initializeParams)
+      .catch((error) => preferProcessExitError(error, processError));
+    initializeRequest.catch(() => undefined);
     const initialize = await this.runACPRequest(() =>
-      Promise.race([
-        connection.initialize({
-          protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: buildACPClientCapabilities(
-            this.clientCapabilityMeta,
-            this.clientCapabilities,
-          ),
-          clientInfo: resolveAcpClientInfo(),
-        }),
-        processError,
-      ]),
+      Promise.race<InitializeResponse>([initializeRequest, processError]),
     );
 
     return { child, connection, initialize };
@@ -3979,6 +4194,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       case "plan":
         this.fallbackAssistantMessageId = null;
         return [...pendingUserEvents, this.wrapTimeline(mapPlanToTimeline(update))];
+      case "subagent_update":
+        return [...pendingUserEvents, ...this.handleSubagentUpdate(this.sessionId!, update)];
       case "current_mode_update":
         this.handleCurrentModeUpdate(update);
         return [
@@ -4069,6 +4286,363 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     ];
   }
 
+  private ensureSubagentRoot(): void {
+    if (this.sessionId && !this.subagents.isKnownSession(this.sessionId)) {
+      this.subagents.reset(this.sessionId, this.config.cwd);
+    }
+  }
+
+  private isKnownSession(sessionId: string): boolean {
+    if (!this.sessionId) return false;
+    if (sessionId === this.sessionId) return true;
+    return this.subagents.isChildSession(sessionId);
+  }
+
+  private ensureChildState(childSessionId: string): ACPChildSessionState {
+    let state = this.childStates.get(childSessionId);
+    if (!state) {
+      state = {
+        toolCalls: new Map(),
+        pendingUserMessage: null,
+        pendingSessionMessage: null,
+        fallbackAssistantMessageId: null,
+      };
+      this.childStates.set(childSessionId, state);
+    }
+    return state;
+  }
+
+  private wrapSubagentEvent(event: ProviderSubagentInputEvent): AgentStreamEvent {
+    return {
+      type: "provider_subagent",
+      provider: this.provider,
+      event,
+    };
+  }
+
+  private emitDisconnectedSubagents(): void {
+    for (const record of this.subagents.markDisconnected()) {
+      this.pushEvent(
+        this.wrapSubagentEvent({
+          type: "upsert",
+          id: record.id,
+          status: record.status,
+        }),
+      );
+    }
+  }
+
+  private handleSubagentUpdate(
+    outerSessionId: string,
+    update: Extract<SessionUpdate, { sessionUpdate: "subagent_update" }>,
+  ): AgentStreamEvent[] {
+    const result = this.subagents.applySubagentUpdate(outerSessionId, update, {
+      isReplay: this.replayingHistory,
+    });
+    if (!result) return [];
+    const { record } = result;
+    const events: AgentStreamEvent[] = [...this.flushChildPendingMessages(record.id)];
+
+    if (result.cancelledNow) {
+      this.cancelPendingPermissions((pending) => pending.sessionId === record.id);
+    }
+
+    if (result.isNew || result.statusChanged || result.metadataChanged) {
+      events.push(
+        this.wrapSubagentEvent({
+          type: "upsert",
+          id: record.id,
+          parentSubagentId: record.parentSubagentId,
+          title: record.title,
+          description: record.description,
+          status: record.status,
+          cwd: record.effectiveCwd || null,
+          ...(record.toolCallId !== null ? { toolCallId: record.toolCallId } : {}),
+        }),
+      );
+    }
+
+    if (result.errorMessage) {
+      events.push(
+        this.wrapSubagentEvent({
+          type: "timeline",
+          id: record.id,
+          item: { type: "error", message: result.errorMessage },
+        }),
+      );
+    }
+
+    return events;
+  }
+
+  private flushChildPendingMessages(childSessionId: string): AgentStreamEvent[] {
+    const state = this.childStates.get(childSessionId);
+    if (!state) return [];
+    const events: AgentStreamEvent[] = [];
+    if (state.pendingUserMessage) {
+      const pending = state.pendingUserMessage;
+      state.pendingUserMessage = null;
+      events.push(
+        this.wrapSubagentEvent({
+          type: "timeline",
+          id: childSessionId,
+          item: {
+            type: "user_message",
+            text: pending.text,
+            ...(pending.messageId ? { messageId: pending.messageId } : {}),
+          },
+        }),
+      );
+    }
+    if (state.pendingSessionMessage) {
+      const pending = state.pendingSessionMessage;
+      state.pendingSessionMessage = null;
+      events.push(
+        this.wrapSubagentEvent({
+          type: "timeline",
+          id: childSessionId,
+          item: {
+            type: "user_message",
+            text: pending.text,
+            messageId: pending.messageId,
+          },
+        }),
+      );
+    }
+    return events;
+  }
+
+  private flushAllChildPendingMessages(): AgentStreamEvent[] {
+    const events: AgentStreamEvent[] = [];
+    for (const childSessionId of this.childStates.keys()) {
+      events.push(...this.flushChildPendingMessages(childSessionId));
+    }
+    return events;
+  }
+
+  private translateChildSessionUpdate(
+    childSessionId: string,
+    update: SessionUpdate,
+  ): AgentStreamEvent[] {
+    const state = this.ensureChildState(childSessionId);
+    if (update.sessionUpdate === "user_message_chunk") {
+      return this.handleChildUserMessageChunk(childSessionId, state, update);
+    }
+    if (update.sessionUpdate === "session_message_chunk") {
+      return this.handleChildSessionMessageChunk(childSessionId, state, update);
+    }
+    const flushed = this.flushChildPendingMessages(childSessionId);
+    return [...flushed, ...this.handleChildNonChunkUpdate(childSessionId, state, update)];
+  }
+
+  private handleChildUserMessageChunk(
+    childSessionId: string,
+    state: ACPChildSessionState,
+    update: Extract<SessionUpdate, { sessionUpdate: "user_message_chunk" }>,
+  ): AgentStreamEvent[] {
+    state.fallbackAssistantMessageId = null;
+    if (update._meta?.hideFromScrollback === true) {
+      return this.flushChildPendingMessages(childSessionId);
+    }
+    const chunkText = contentBlockToText(update.content);
+    if (!chunkText) return [];
+    const messageId = update.messageId ?? undefined;
+    const pending = state.pendingUserMessage;
+    const startsNewMessage = Boolean(
+      pending?.messageId && messageId && pending.messageId !== messageId,
+    );
+    const events = startsNewMessage ? this.flushChildPendingMessages(childSessionId) : [];
+    state.pendingUserMessage ??= {
+      text: "",
+      ...(messageId ? { messageId } : {}),
+    };
+    if (!state.pendingUserMessage.messageId && messageId) {
+      state.pendingUserMessage.messageId = messageId;
+    }
+    state.pendingUserMessage.text += chunkText;
+    return events;
+  }
+
+  private handleChildSessionMessageChunk(
+    childSessionId: string,
+    state: ACPChildSessionState,
+    update: Extract<SessionUpdate, { sessionUpdate: "session_message_chunk" }>,
+  ): AgentStreamEvent[] {
+    state.fallbackAssistantMessageId = null;
+    const assembled = this.sessionMessages.applyChunk(childSessionId, update);
+    if (!assembled) return [];
+    if (assembled.role === "user_message") {
+      const events =
+        state.pendingSessionMessage && state.pendingSessionMessage.messageId !== assembled.messageId
+          ? this.flushChildPendingMessages(childSessionId)
+          : [];
+      state.pendingSessionMessage = {
+        messageId: assembled.messageId,
+        text: assembled.text,
+      };
+      return events;
+    }
+    return [
+      ...this.flushChildPendingMessages(childSessionId),
+      this.wrapSubagentEvent({
+        type: "timeline",
+        id: childSessionId,
+        item: {
+          type: "assistant_message",
+          text: assembled.delta,
+          messageId: assembled.messageId,
+        },
+      }),
+    ];
+  }
+
+  private handleChildNonChunkUpdate(
+    childSessionId: string,
+    state: ACPChildSessionState,
+    update: Exclude<
+      SessionUpdate,
+      { sessionUpdate: "user_message_chunk" | "session_message_chunk" }
+    >,
+  ): AgentStreamEvent[] {
+    switch (update.sessionUpdate) {
+      case "subagent_update":
+        return this.handleSubagentUpdate(childSessionId, update);
+      case "session_message": {
+        state.fallbackAssistantMessageId = null;
+        const assembled = this.sessionMessages.applyMessage(childSessionId, update);
+        if (!assembled) return [];
+        return [
+          this.wrapSubagentEvent({
+            type: "timeline",
+            id: childSessionId,
+            item:
+              assembled.role === "user_message"
+                ? {
+                    type: "user_message",
+                    text: assembled.text,
+                    messageId: assembled.messageId,
+                  }
+                : {
+                    type: "assistant_message",
+                    text: assembled.delta,
+                    messageId: assembled.messageId,
+                  },
+          }),
+        ];
+      }
+      case "agent_message_chunk":
+        return this.handleChildAgentMessageChunk(childSessionId, state, update);
+      case "agent_thought_chunk": {
+        state.fallbackAssistantMessageId = null;
+        const chunkText = contentBlockToText(update.content);
+        if (!chunkText) return [];
+        return [
+          this.wrapSubagentEvent({
+            type: "timeline",
+            id: childSessionId,
+            item: { type: "reasoning", text: chunkText },
+          }),
+        ];
+      }
+      case "tool_call":
+        state.fallbackAssistantMessageId = null;
+        return this.handleChildToolCallUpdate(
+          childSessionId,
+          state,
+          update.toolCallId,
+          update,
+          undefined,
+        );
+      case "tool_call_update":
+        return this.handleChildToolCallUpdate(
+          childSessionId,
+          state,
+          update.toolCallId,
+          update,
+          state.toolCalls.get(update.toolCallId),
+        );
+      case "plan":
+        state.fallbackAssistantMessageId = null;
+        return [
+          this.wrapSubagentEvent({
+            type: "timeline",
+            id: childSessionId,
+            item: mapPlanToTimeline(update),
+          }),
+        ];
+      default:
+        // Child usage_update, available_commands_update, session_info_update,
+        // current_mode_update, and config_option_update never mutate parent state.
+        return [];
+    }
+  }
+
+  private handleChildAgentMessageChunk(
+    childSessionId: string,
+    state: ACPChildSessionState,
+    update: Extract<SessionUpdate, { sessionUpdate: "agent_message_chunk" }>,
+  ): AgentStreamEvent[] {
+    const chunkText = contentBlockToText(update.content);
+    if (!chunkText) return [];
+    const messageId = update.messageId
+      ? ((state.fallbackAssistantMessageId = null), update.messageId)
+      : (state.fallbackAssistantMessageId ??= randomUUID());
+    return [
+      this.wrapSubagentEvent({
+        type: "timeline",
+        id: childSessionId,
+        item: { type: "assistant_message", text: chunkText, messageId },
+      }),
+    ];
+  }
+
+  private handleChildToolCallUpdate(
+    childSessionId: string,
+    state: ACPChildSessionState,
+    toolCallId: string,
+    update: ToolCall | ToolCallUpdate,
+    previous: ACPToolSnapshot | undefined,
+  ): AgentStreamEvent[] {
+    const snapshot = this.transformToolSnapshot(
+      mergeToolSnapshot({
+        toolCallId,
+        update,
+        previous,
+        mcpServerNames: this.mcpServerNames(),
+      }),
+    );
+    state.toolCalls.set(toolCallId, snapshot);
+    if (update.status === "completed" || update.status === "failed") {
+      this.cancelPendingPermissions(
+        (pending) => pending.sessionId === childSessionId && pending.toolCallId === toolCallId,
+      );
+    }
+    const events: AgentStreamEvent[] = [];
+    const referencedSessionId = extractSessionReference(snapshot.content);
+    if (referencedSessionId) {
+      const linked = this.subagents.linkToolCall(childSessionId, referencedSessionId, toolCallId);
+      if (linked) {
+        events.push(
+          this.wrapSubagentEvent({
+            type: "upsert",
+            id: linked.id,
+            toolCallId: linked.toolCallId,
+          }),
+        );
+      }
+    }
+    events.push(
+      this.wrapSubagentEvent({
+        type: "timeline",
+        id: childSessionId,
+        item: mapToolSnapshotToTimeline(snapshot, this.terminalEntries, (id) =>
+          this.subagents.get(id),
+        ),
+      }),
+    );
+    return events;
+  }
+
   private handleToolCallUpdate(
     toolCallId: string,
     update: ToolCall | ToolCallUpdate,
@@ -4084,9 +4658,30 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     );
     this.toolCalls.set(toolCallId, snapshot);
     if (update.status === "completed" || update.status === "failed") {
-      this.cancelPendingPermissions((pending) => pending.toolCallId === toolCallId);
+      this.cancelPendingPermissions(
+        (pending) => pending.sessionId === this.sessionId && pending.toolCallId === toolCallId,
+      );
     }
-    return [this.wrapTimeline(mapToolSnapshotToTimeline(snapshot, this.terminalEntries))];
+    const events: AgentStreamEvent[] = [];
+    const referencedSessionId = extractSessionReference(snapshot.content);
+    if (referencedSessionId && this.sessionId) {
+      const linked = this.subagents.linkToolCall(this.sessionId, referencedSessionId, toolCallId);
+      if (linked) {
+        events.push(
+          this.wrapSubagentEvent({
+            type: "upsert",
+            id: linked.id,
+            toolCallId: linked.toolCallId,
+          }),
+        );
+      }
+    }
+    events.push(
+      this.wrapTimeline(
+        mapToolSnapshotToTimeline(snapshot, this.terminalEntries, (id) => this.subagents.get(id)),
+      ),
+    );
+    return events;
   }
 
   private createMessageTimelineItem(
@@ -4229,7 +4824,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     });
   }
 
-  private handlePromptResponse(response: PromptResponse, turnId: string): void {
+  private handlePromptResponse(response: ACPPromptResponse, turnId: string): void {
     this.currentTurnUsage = mapACPUsage(response.usage) ?? this.currentTurnUsage;
 
     switch (response.stopReason) {
@@ -4323,11 +4918,17 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private finishTurn(
     event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
   ): void {
-    this.deliverTranslatedEvents(this.flushPendingUserMessage());
-    // Failed and canceled turns clear every request in the manager. Answer the
-    // same set here so an outside-turn request cannot keep the provider blocked.
-    this.cancelPendingPermissions(
-      (pending) => event.type !== "turn_completed" || pending.turnId === event.turnId,
+    this.deliverTranslatedEvents([
+      ...this.flushPendingUserMessage(),
+      ...this.flushAllChildPendingMessages(),
+    ]);
+    // Failed and canceled turns clear every parent request in the manager. Answer the
+    // same set here so an outside-turn request cannot keep the provider blocked, while
+    // leaving independent running children's permissions intact on normal turn completion.
+    this.cancelPendingPermissions((pending) =>
+      event.type === "turn_completed"
+        ? pending.turnId === event.turnId
+        : pending.sessionId === this.sessionId || pending.turnId === event.turnId,
     );
     const settledTurn =
       this.activeTurn && (!event.turnId || this.activeTurn.turnId === event.turnId)
@@ -4376,7 +4977,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private synthesizeCanceledToolCalls(): void {
     for (const snapshot of this.toolCalls.values()) {
-      const mapped = mapToolSnapshotToTimeline(snapshot, this.terminalEntries);
+      const mapped = mapToolSnapshotToTimeline(snapshot, this.terminalEntries, (id) =>
+        this.subagents.get(id),
+      );
       if (mapped.status === "running") {
         this.pushEvent(
           this.wrapTimeline({
@@ -4740,9 +5343,12 @@ function mapPlanToTimeline(plan: Plan): AgentTimelineItem {
 function mapToolSnapshotToTimeline(
   snapshot: ACPToolSnapshot,
   terminals: Map<string, TerminalEntry>,
+  lookupSubagent?: (
+    sessionId: string,
+  ) => Pick<AcpSubagentRecord, "title" | "description"> | undefined,
 ): ToolCallTimelineItem {
   const status = mapToolStatus(snapshot.status);
-  const detail = mapToolDetail(snapshot, terminals);
+  const detail = mapToolDetail(snapshot, terminals, lookupSubagent);
   const base = {
     type: "tool_call" as const,
     callId: snapshot.toolCallId,
@@ -4801,7 +5407,18 @@ interface MapToolDetailContext {
 function mapToolDetail(
   snapshot: ACPToolSnapshot,
   terminals: Map<string, TerminalEntry>,
+  lookupSubagent?: (
+    sessionId: string,
+  ) => Pick<AcpSubagentRecord, "title" | "description"> | undefined,
 ): ToolCallDetail {
+  const referencedSessionId = extractSessionReference(snapshot.content);
+  if (referencedSessionId) {
+    return buildSubAgentToolCallDetail({
+      childSessionId: referencedSessionId,
+      toolTitle: snapshot.title,
+      child: lookupSubagent?.(referencedSessionId),
+    });
+  }
   const context: MapToolDetailContext = {
     snapshot,
     firstLocation: snapshot.locations?.[0]?.path,
@@ -5040,6 +5657,9 @@ function mapPermissionRequest(
   requestId: string,
   params: RequestPermissionRequest,
   snapshot: ACPToolSnapshot,
+  lookupSubagent?: (
+    sessionId: string,
+  ) => Pick<AcpSubagentRecord, "title" | "description"> | undefined,
 ): AgentPermissionRequest {
   const kind: AgentPermissionRequestKind = snapshot.kind === "switch_mode" ? "mode" : "tool";
   const chooserText = isACPChooserRequest(params.options)
@@ -5059,7 +5679,7 @@ function mapPermissionRequest(
           text: chooserText,
           icon: "wrench",
         }
-      : mapToolDetail(snapshot, new Map()),
+      : mapToolDetail(snapshot, new Map(), lookupSubagent),
     actions: params.options.map((option) => ({
       id: option.optionId,
       label: option.name,

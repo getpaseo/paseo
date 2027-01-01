@@ -1,6 +1,11 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { AcpToolCallSnapshot } from "../acp.js";
 import type { ProviderToolCallDetail } from "../provider.js";
+import {
+  buildSubAgentToolCallDetail,
+  extractSessionReference,
+  type AcpSubagentRecord,
+} from "./subagents.js";
 
 type JsonRecord = Readonly<Record<string, JsonValue>>;
 
@@ -53,7 +58,20 @@ const KIND_DETAILS = new Map<string, KindDetail>(
  * The row for a tool call whose transformers set no detail, read from the call's ACP `kind`,
  * `rawInput`, `rawOutput`, `content` and `locations` the way the ACP spec defines them.
  */
-export function standardToolCallDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail {
+export function standardToolCallDetail(
+  call: AcpToolCallSnapshot,
+  lookupSubagent?: (
+    sessionId: string,
+  ) => Pick<AcpSubagentRecord, "title" | "description"> | undefined,
+): ProviderToolCallDetail {
+  const referencedSessionId = extractSessionReference(call.content);
+  if (referencedSessionId) {
+    return buildSubAgentToolCallDetail({
+      childSessionId: referencedSessionId,
+      toolTitle: call.title,
+      child: lookupSubagent?.(referencedSessionId),
+    });
+  }
   const parts: ToolCallParts = {
     call,
     input: record(call.input),

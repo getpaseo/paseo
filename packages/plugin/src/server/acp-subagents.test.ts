@@ -1,0 +1,948 @@
+import { describe, expect, it } from "vitest";
+import { PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
+import {
+  runAcpProvider,
+  type AcpStreamMessage,
+  type AcpTransformer,
+  type RunAcpProviderOptions,
+} from "./acp.js";
+import type { ProviderEvent, ProviderInput } from "./provider.js";
+
+interface RequestMessage {
+  jsonrpc: "2.0";
+  id: string | number;
+  method: string;
+  params?: unknown;
+}
+
+interface FakeAgentInstance {
+  requests: RequestMessage[];
+  notify(method: string, params?: unknown): void;
+  request(method: string, params?: unknown): Promise<unknown>;
+  respond(request: RequestMessage, result: unknown): void;
+}
+
+function createFakeAcpHarness(options?: {
+  capabilities?: Record<string, unknown>;
+  onRequest?: (instance: FakeAgentInstance, request: RequestMessage) => boolean | void;
+}) {
+  const instances: FakeAgentInstance[] = [];
+  const connector = () => {
+    let controller!: ReadableStreamDefaultController<AcpStreamMessage>;
+    let seq = 0;
+    const pending = new Map<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+    >();
+    const instance: FakeAgentInstance = {
+      requests: [],
+      notify: (method, params) => controller.enqueue({ jsonrpc: "2.0", method, params }),
+      request: (method, params) => {
+        const promise = new Promise<unknown>((resolve, reject) => {
+          seq += 1;
+          pending.set(seq, { resolve, reject });
+          controller.enqueue({ jsonrpc: "2.0", id: seq, method, params });
+        });
+        promise.catch(() => undefined);
+        return promise;
+      },
+      respond: (request, result) => controller.enqueue({ jsonrpc: "2.0", id: request.id, result }),
+    };
+    instances.push(instance);
+
+    return {
+      readable: new ReadableStream<AcpStreamMessage>({
+        start(c) {
+          controller = c;
+        },
+      }),
+      writable: new WritableStream<AcpStreamMessage>({
+        write(message) {
+          if (!("method" in message)) {
+            const waiter = pending.get(Number(message.id));
+            if (waiter) {
+              pending.delete(Number(message.id));
+              if ("error" in message && message.error) waiter.reject(message.error);
+              else waiter.resolve("result" in message ? message.result : undefined);
+            }
+            return;
+          }
+          if (!("id" in message) || message.id === null || message.id === undefined) return;
+          const req = message as RequestMessage;
+          instance.requests.push(req);
+          if (options?.onRequest?.(instance, req)) return;
+          if (req.method === "initialize") {
+            instance.respond(req, {
+              protocolVersion: PROTOCOL_VERSION,
+              agentCapabilities: options?.capabilities ?? {},
+            });
+          } else if (req.method === "session/new") {
+            instance.respond(req, { sessionId: "native-root" });
+          } else if (req.method === "session/load") {
+            instance.respond(req, {});
+          } else if (req.method === "session/close") {
+            instance.respond(req, {});
+          } else if (req.method === "session/prompt") {
+            instance.respond(req, { stopReason: "end_turn" });
+          }
+        },
+      }),
+    };
+  };
+  return { instances, connector };
+}
+
+async function waitForEvent(
+  events: ProviderEvent[],
+  predicate: (event: ProviderEvent) => boolean,
+): Promise<ProviderEvent> {
+  await expect.poll(() => events.find(predicate)).toBeDefined();
+  return events.find(predicate)!;
+}
+
+function openSessionInput(
+  overrides: Partial<Extract<ProviderInput, { type: "session.open" }>> = {},
+): Extract<ProviderInput, { type: "session.open" }> {
+  return {
+    type: "session.open",
+    requestId: "open-1",
+    sessionId: "paseo-root",
+    history: "replay",
+    config: {
+      cwd: "/repo",
+      env: {},
+      mcpServers: {},
+      settings: {},
+      persist: true,
+    },
+    ...overrides,
+  };
+}
+
+describe("ACP v1 native subagents (plugin adapter)", () => {
+  it("negotiates session.subsession and advertises clientCapabilities.subagents when host offers it", async () => {
+    const harness = createFakeAcpHarness();
+    const provider = runAcpProvider({
+      id: "acp-subagents",
+      label: "ACP Subagents",
+      connector: harness.connector,
+    });
+
+    const withSubsession = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission", "session.subsession"],
+    });
+    try {
+      expect(withSubsession.capabilities).toContain("session.subsession");
+      const initReq = harness.instances[0]!.requests.find((r) => r.method === "initialize");
+      expect(
+        (initReq?.params as { clientCapabilities?: Record<string, unknown> })?.clientCapabilities,
+      ).toMatchObject({
+        elicitation: { form: {} },
+        subagents: {},
+      });
+    } finally {
+      await withSubsession.close();
+    }
+
+    // Without host session.subsession capability, clientCapabilities.subagents is not advertised.
+    const withoutSubsession = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission"],
+    });
+    try {
+      expect(withoutSubsession.capabilities).not.toContain("session.subsession");
+      const initReq = harness.instances[1]!.requests.find((r) => r.method === "initialize");
+      expect(
+        (initReq?.params as { clientCapabilities?: Record<string, unknown> })?.clientCapabilities,
+      ).not.toHaveProperty("subagents");
+    } finally {
+      await withoutSubsession.close();
+    }
+  });
+
+  it("initializes and runs turns cleanly against a closed-schema agent that ignores clientCapabilities.subagents", async () => {
+    let promptCount = 0;
+    const harness = createFakeAcpHarness({
+      onRequest(instance, req) {
+        if (req.method === "initialize") {
+          // Simulate an older/closed-schema agent that reads only protocolVersion and ignores subagents.
+          const params = req.params as { protocolVersion: number };
+          instance.respond(req, { protocolVersion: params.protocolVersion });
+          return true;
+        }
+        if (req.method === "session/prompt") {
+          promptCount += 1;
+          instance.notify("session/update", {
+            sessionId: "native-root",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "ok" },
+            },
+          });
+          instance.respond(req, { stopReason: "end_turn" });
+          return true;
+        }
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "closed-schema",
+      label: "Closed Schema",
+      connector: harness.connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openSessionInput());
+      await waitForEvent(events, (e) => e.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-root",
+        prompt: {
+          clientMessageId: "m-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "hi" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (e) => e.type === "session.turn" && e.sessionId === "paseo-root" && e.state === "completed",
+      );
+      expect(promptCount).toBe(1);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("routes live subagent_update, nested grandchildren, session_message, child timelines, and session tool-call links without polluting parent state", async () => {
+    let heldPrompt: RequestMessage | null = null;
+    const harness = createFakeAcpHarness({
+      onRequest(_instance, req) {
+        if (req.method === "session/prompt") {
+          heldPrompt = req;
+          return true;
+        }
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "acp-live",
+      label: "ACP Live",
+      connector: harness.connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send(openSessionInput());
+      await waitForEvent(events, (e) => e.type === "session.ready");
+      const agent = harness.instances[1]!;
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-root",
+        prompt: {
+          clientMessageId: "m-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Investigate" }] },
+        },
+      });
+      await expect.poll(() => heldPrompt).not.toBeNull();
+
+      // 1. Parent announces child (no state yet) -> session.opened + non-running initial turn state.
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-1",
+          title: "Test investigator",
+          description: "Finds failing test",
+          cwd: "/repo/wt-child",
+        },
+      });
+      // 2. Parent tool call references child-1 via `session` content.
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-1",
+          title: "Delegate investigation",
+          status: "in_progress",
+          content: [{ type: "session", sessionId: "child-1" }],
+        },
+      });
+      // 3. Incoming session_message on child + state transitions to running.
+      agent.notify("session/update", {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "sm-1",
+          senderSessionId: "native-root",
+          recipientSessionId: "child-1",
+          content: [{ type: "text", text: "Check Windows CI failure" }],
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-1",
+          state: { state: "running" },
+        },
+      });
+      // 4. Child emits thought, message, tool_call (same toolCallId "call-1" as parent!), plan, and noise (usage/commands) that MUST NOT pollute parent.
+      agent.notify("session/update", {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Reading logs" },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Root cause found" },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-1",
+          title: "Read log file",
+          kind: "read",
+          status: "completed",
+          locations: [{ path: "/repo/wt-child/test.log" }],
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "plan",
+          entries: [{ content: "Inspect logs", priority: "high", status: "completed" }],
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "usage_update",
+          used: 99999,
+          size: 100000,
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "child-only", description: "Must not leak" }],
+        },
+      });
+
+      // 5. Nested grandchild announced under child-1, fails with error.
+      agent.notify("session/update", {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "grand-1",
+          title: "Log parser",
+          state: { state: "running" },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "grand-1",
+          state: {
+            state: "idle",
+            stopReason: "error",
+            error: { code: -32000, message: "Log missing" },
+          },
+        },
+      });
+      // 6. Child finishes cleanly.
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-1",
+          state: { state: "idle", stopReason: "end_turn" },
+        },
+      });
+
+      agent.respond(heldPrompt!, { stopReason: "end_turn" });
+      await waitForEvent(
+        events,
+        (e) => e.type === "session.turn" && e.sessionId === "paseo-root" && e.state === "completed",
+      );
+
+      // Verify child and nested grandchild opened under correct parents.
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "session.opened",
+          sessionId: "child-1",
+          parentSessionId: "paseo-root",
+          restoration: "parent",
+          title: "Test investigator",
+          description: "Finds failing test",
+          cwd: "/repo/wt-child",
+          capabilities: expect.arrayContaining(["session.subsession"]),
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "session.opened",
+          sessionId: "grand-1",
+          parentSessionId: "child-1",
+          restoration: "parent",
+          title: "Log parser",
+          cwd: "/repo/wt-child",
+        }),
+      );
+
+      // Verify parent tool_call got sub_agent detail pointing at child-1 and was not overwritten by child's call-1.
+      const parentTool = events.find(
+        (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
+          e.type === "timeline.item" &&
+          e.sessionId === "paseo-root" &&
+          e.item.type === "tool_call" &&
+          e.item.callId === "call-1",
+      );
+      expect(parentTool?.item).toMatchObject({
+        type: "tool_call",
+        detail: {
+          type: "sub_agent",
+          subAgentType: "Test investigator",
+          description: "Finds failing test",
+          childSessionId: "child-1",
+          log: "",
+        },
+      });
+
+      // Verify child timeline contains incoming user_message, reasoning, assistant_message, read tool_call, and todo plan.
+      const childItems = events
+        .filter(
+          (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
+            e.type === "timeline.item" && e.sessionId === "child-1",
+        )
+        .map((e) => e.item);
+      expect(childItems).toContainEqual(
+        expect.objectContaining({ type: "user_message", text: "Check Windows CI failure" }),
+      );
+      expect(childItems).toContainEqual(
+        expect.objectContaining({ type: "reasoning", text: "Reading logs" }),
+      );
+      expect(childItems).toContainEqual(
+        expect.objectContaining({ type: "assistant_message", text: "Root cause found" }),
+      );
+      expect(childItems).toContainEqual(
+        expect.objectContaining({
+          type: "tool_call",
+          callId: "call-1",
+          detail: expect.objectContaining({ type: "read", filePath: "/repo/wt-child/test.log" }),
+        }),
+      );
+      expect(childItems).toContainEqual(
+        expect.objectContaining({
+          type: "todo",
+          items: [expect.objectContaining({ text: "Inspect logs", completed: true })],
+        }),
+      );
+
+      // Verify grandchild failure emitted failed turn + error timeline item.
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "session.turn",
+          sessionId: "grand-1",
+          state: "failed",
+          error: { message: "Log missing" },
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "timeline.item",
+          sessionId: "grand-1",
+          item: expect.objectContaining({ type: "error", message: "Log missing" }),
+        }),
+      );
+
+      // Verify child usage and commands did NOT leak onto parent.
+      expect(events.some((e) => e.type === "session.usage")).toBe(false);
+      expect(events.some((e) => e.type === "session.commands")).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("routes child permissions without colliding on toolCallId, survives parent turn end, and cancels on child cancel or unknown session", async () => {
+    let heldPrompt: RequestMessage | null = null;
+    const harness = createFakeAcpHarness({
+      onRequest(_instance, req) {
+        if (req.method === "session/prompt") {
+          heldPrompt = req;
+          return true;
+        }
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "acp-perms",
+      label: "ACP Perms",
+      connector: harness.connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send(openSessionInput());
+      await waitForEvent(events, (e) => e.type === "session.ready");
+      const agent = harness.instances[1]!;
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-root",
+        prompt: {
+          clientMessageId: "m-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Run" }] },
+        },
+      });
+      await expect.poll(() => heldPrompt).not.toBeNull();
+
+      // Unknown session permission must immediately return cancelled (never hang).
+      const unknownPerm = await agent.request("session/request_permission", {
+        sessionId: "unknown-session",
+        toolCall: { toolCallId: "call-x", title: "Mystery" },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      });
+      expect(unknownPerm).toEqual({ outcome: { outcome: "cancelled" } });
+
+      // Announce child and create same toolCallId "call-1" in both parent and child.
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-1",
+          title: "Runner",
+          state: { state: "running" },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-1",
+          title: "Parent shell",
+          kind: "execute",
+          status: "pending",
+          rawInput: { command: "echo parent" },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-1",
+          title: "Child shell",
+          kind: "execute",
+          status: "pending",
+          rawInput: { command: "echo child" },
+        },
+      });
+
+      // Child asks permission for its call-1.
+      const childPermPromise = agent.request("session/request_permission", {
+        sessionId: "child-1",
+        toolCall: { toolCallId: "call-1" },
+        options: [
+          { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+        ],
+      });
+
+      const permEvent = (await waitForEvent(
+        events,
+        (e) => e.type === "session.permission",
+      )) as Extract<ProviderEvent, { type: "session.permission" }>;
+
+      // Permission detail must reflect child's call-1 (echo child), not parent's (echo parent).
+      expect(permEvent.request.detail).toMatchObject({ type: "shell", command: "echo child" });
+      expect(permEvent.request.id).toContain("child-1");
+
+      // Parent's prompt finishes while child keeps running; child permission must remain open!
+      agent.respond(heldPrompt!, { stopReason: "end_turn" });
+      await waitForEvent(
+        events,
+        (e) => e.type === "session.turn" && e.sessionId === "paseo-root" && e.state === "completed",
+      );
+
+      // User answers the child permission after parent turn ended.
+      await connection.send({
+        type: "session.permission",
+        sessionId: "paseo-root",
+        permissionId: permEvent.request.id,
+        response: { behavior: "allow", selectedActionId: "allow-once" },
+      });
+      expect(await childPermPromise).toEqual({
+        outcome: { outcome: "selected", optionId: "allow-once" },
+      });
+
+      // Second child permission is canceled cleanly when child reports idle/cancelled.
+      const secondPermPromise = agent.request("session/request_permission", {
+        sessionId: "child-1",
+        toolCall: { toolCallId: "call-2", title: "Second" },
+        options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+      });
+      await waitForEvent(
+        events,
+        (e) => e.type === "session.permission" && e.request.id.includes("call-2"),
+      );
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-1",
+          state: { state: "idle", stopReason: "cancelled" },
+        },
+      });
+      expect(await secondPermPromise).toEqual({ outcome: { outcome: "cancelled" } });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("replays children in order after root session.opened on session/load and keeps replayed running children non-running", async () => {
+    const harness = createFakeAcpHarness({
+      capabilities: { loadSession: true },
+      onRequest(instance, req) {
+        if (req.method === "session/load") {
+          instance.notify("session/update", {
+            sessionId: "native-root",
+            update: {
+              sessionUpdate: "subagent_update",
+              sessionId: "child-hist",
+              title: "Historical worker",
+              state: { state: "running" },
+            },
+          });
+          instance.notify("session/update", {
+            sessionId: "child-hist",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Historical output" },
+            },
+          });
+          instance.respond(req, {});
+          return true;
+        }
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "acp-replay",
+      label: "ACP Replay",
+      connector: harness.connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send(
+        openSessionInput({
+          persistence: { version: 1, data: { sessionId: "native-root" } },
+          history: "replay",
+        }),
+      );
+      await waitForEvent(events, (e) => e.type === "session.ready");
+
+      const rootOpenedIdx = events.findIndex(
+        (e) => e.type === "session.opened" && e.sessionId === "paseo-root",
+      );
+      const childOpenedIdx = events.findIndex(
+        (e) => e.type === "session.opened" && e.sessionId === "child-hist",
+      );
+      const childMsgIdx = events.findIndex(
+        (e) => e.type === "timeline.item" && e.sessionId === "child-hist",
+      );
+      expect(rootOpenedIdx).toBeGreaterThanOrEqual(0);
+      expect(childOpenedIdx).toBeGreaterThan(rootOpenedIdx);
+      expect(childMsgIdx).toBeGreaterThan(childOpenedIdx);
+
+      // Replayed running child must NOT remain running.
+      const childTurns = events.filter(
+        (e): e is Extract<ProviderEvent, { type: "session.turn" }> =>
+          e.type === "session.turn" && e.sessionId === "child-hist",
+      );
+      expect(childTurns.at(-1)?.state).toBe("completed");
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("registers child associations during history: skip without replaying duplicate historical rows", async () => {
+    const harness = createFakeAcpHarness({
+      capabilities: { loadSession: true },
+      onRequest(instance, req) {
+        if (req.method === "session/load") {
+          instance.notify("session/update", {
+            sessionId: "native-root",
+            update: {
+              sessionUpdate: "subagent_update",
+              sessionId: "child-skip",
+              title: "Skipped worker",
+            },
+          });
+          instance.notify("session/update", {
+            sessionId: "child-skip",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Old message" },
+            },
+          });
+          instance.respond(req, {});
+          return true;
+        }
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "acp-skip",
+      label: "ACP Skip",
+      connector: harness.connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send(
+        openSessionInput({
+          persistence: { version: 1, data: { sessionId: "native-root" } },
+          history: "skip",
+        }),
+      );
+      await waitForEvent(events, (e) => e.type === "session.ready");
+
+      // Old message was suppressed during skip.
+      expect(
+        events.some(
+          (e) =>
+            e.type === "timeline.item" &&
+            e.sessionId === "child-skip" &&
+            e.item.type === "assistant_message" &&
+            e.item.text.includes("Old message"),
+        ),
+      ).toBe(false);
+
+      // Subsequent live update on child-skip still routes because the association was registered!
+      const agent = harness.instances[1]!;
+      agent.notify("session/update", {
+        sessionId: "child-skip",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Fresh live output" },
+        },
+      });
+      await waitForEvent(
+        events,
+        (e) =>
+          e.type === "timeline.item" &&
+          e.sessionId === "child-skip" &&
+          e.item.type === "assistant_message" &&
+          e.item.text === "Fresh live output",
+      );
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("coexists cleanly with createSessionObserver without duplicate session.opened events", async () => {
+    const observedNotifications: string[] = [];
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        return {
+          onNotification(notification) {
+            observedNotifications.push(notification.method);
+            const params = notification.params as {
+              sessionId?: string;
+              update?: { sessionUpdate?: string; sessionId?: string };
+            } | null;
+            if (params?.update?.sessionUpdate === "subagent_update" && params.update.sessionId) {
+              // Simulate an observer trying to open the same child session id.
+              context.emit({
+                type: "session.opened",
+                sessionId: params.update.sessionId,
+                parentSessionId: context.sessionId,
+                capabilities: ["session.subsession"],
+                restoration: "parent",
+                title: "Observer copy",
+                cwd: context.cwd,
+              });
+            }
+          },
+        };
+      },
+    };
+    const harness = createFakeAcpHarness();
+    const providerOptions: RunAcpProviderOptions = {
+      id: "acp-coexist",
+      label: "ACP Coexist",
+      connector: harness.connector,
+      transformers: [transformer],
+    };
+    const connection = await runAcpProvider(providerOptions).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send(openSessionInput());
+      await waitForEvent(events, (e) => e.type === "session.ready");
+      const agent = harness.instances[1]!;
+
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-dup",
+          title: "Native child",
+        },
+      });
+      await waitForEvent(events, (e) => e.type === "session.opened" && e.sessionId === "child-dup");
+      // Give notification lane a tick to settle.
+      await new Promise((r) => setTimeout(r, 20));
+
+      const opens = events.filter(
+        (e) => e.type === "session.opened" && e.sessionId === "child-dup",
+      );
+      expect(opens).toHaveLength(1);
+      expect(observedNotifications).toContain("session/update");
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("assembles streamed session_message_chunk and routes child form elicitations cleanly", async () => {
+    const harness = createFakeAcpHarness();
+    const connection = await runAcpProvider({
+      id: "acp-elicit-child",
+      label: "ACP Child Elicit",
+      connector: harness.connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send(openSessionInput());
+      await waitForEvent(events, (e) => e.type === "session.ready");
+      const agent = harness.instances[1]!;
+
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-e",
+          title: "Form worker",
+          state: { state: "running" },
+        },
+      });
+      // Streamed incoming session_message_chunk flushed on subsequent assistant_message.
+      agent.notify("session/update", {
+        sessionId: "child-e",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "sm-stream",
+          senderSessionId: "native-root",
+          recipientSessionId: "child-e",
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "child-e",
+        update: {
+          sessionUpdate: "session_message_chunk",
+          messageId: "sm-stream",
+          content: { type: "text", text: "Hello " },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "child-e",
+        update: {
+          sessionUpdate: "session_message_chunk",
+          messageId: "sm-stream",
+          content: { type: "text", text: "child!" },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "child-e",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Ready" },
+        },
+      });
+
+      await waitForEvent(
+        events,
+        (e) =>
+          e.type === "timeline.item" &&
+          e.sessionId === "child-e" &&
+          e.item.type === "user_message" &&
+          e.item.text === "Hello child!",
+      );
+
+      // Unknown session elicitation declines immediately.
+      const unknownElicit = await agent.request("elicitation/create", {
+        mode: "form",
+        sessionId: "unknown-child",
+        message: "Pick one",
+        requestedSchema: {
+          type: "object",
+          properties: { choice: { type: "string" } },
+          required: ["choice"],
+        },
+      });
+      expect(unknownElicit).toEqual({ action: "decline" });
+
+      // Child form elicitation routes even with no active parent prompt turn!
+      const childElicitPromise = agent.request("elicitation/create", {
+        mode: "form",
+        sessionId: "child-e",
+        message: "Provide token",
+        requestedSchema: {
+          type: "object",
+          properties: { answer: { type: "string", enum: ["yes", "no"] } },
+          required: ["answer"],
+        },
+      });
+      const permEvent = (await waitForEvent(
+        events,
+        (e) => e.type === "session.permission",
+      )) as Extract<ProviderEvent, { type: "session.permission" }>;
+      expect(permEvent.request.id).toContain("child-e");
+      await connection.send({
+        type: "session.permission",
+        sessionId: "paseo-root",
+        permissionId: permEvent.request.id,
+        response: { behavior: "allow", updatedInput: { answers: { answer: "yes" } } },
+      });
+      expect(await childElicitPromise).toEqual({ action: "accept", content: { answer: "yes" } });
+    } finally {
+      await connection.close();
+    }
+  });
+});

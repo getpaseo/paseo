@@ -7,16 +7,18 @@ import type {
   WritableStream as NodeWritableStream,
 } from "node:stream/web";
 import {
-  ClientSideConnection,
+  client,
+  methods,
   CLIENT_METHODS,
   PROTOCOL_VERSION,
   RequestError,
   type AnyMessage,
-  type Client,
   type AgentCapabilities,
+  type ClientConnection,
   type ContentBlock,
   type CreateElicitationRequest,
   type CreateElicitationResponse,
+  type McpServer,
   type NewSessionResponse,
   type PromptResponse,
   type RequestPermissionRequest,
@@ -63,6 +65,12 @@ import { isAuthRequiredError, readAuthMethods } from "./authentication.js";
 import { AcpFormElicitation } from "./elicitation.js";
 import { ObserverSessionTree } from "./observer-session-tree.js";
 import { readSessionModels, type AcpSessionModels } from "./session-models.js";
+import {
+  AcpSessionMessageAssembler,
+  AcpSubagentRegistry,
+  extractSessionReference,
+  type AcpSubagentRecord,
+} from "./subagents.js";
 import { standardToolCallDetail } from "./tool-call-detail.js";
 import {
   PROVIDER_PROTOCOL_VERSION,
@@ -141,15 +149,20 @@ export async function createAcpProviderConnection(
     throw new Error(`ACP adapter requires provider protocol ${PROVIDER_PROTOCOL_VERSION}`);
   }
   const clientInfo = request.clientInfo ?? DEFAULT_CLIENT_INFO;
+  const supportsSubagents = request.capabilities.includes("session.subsession");
   const probe = await AcpRuntime.start({
     options,
     launch: request.launch,
     clientInfo,
+    supportsSubagents,
     boundarySessionId: "capability-probe",
     env: {},
     emit: () => undefined,
   });
-  const supportedCapabilities: ProviderCapability[] = [...ADAPTER_CAPABILITIES];
+  const supportedCapabilities: ProviderCapability[] = [
+    ...ADAPTER_CAPABILITIES,
+    "session.subsession",
+  ];
   // A connector stream has no process of its own to wrap.
   if (options.command) supportedCapabilities.push("session.launch_wrap");
   if (probe.agentCapabilities.promptCapabilities?.image) {
@@ -167,11 +180,6 @@ export async function createAcpProviderConnection(
     options.transformers?.some((transformer) => transformer.steer !== undefined)
   ) {
     supportedCapabilities.push("prompt.steer");
-  }
-  if (
-    options.transformers?.some((transformer) => transformer.createSessionObserver !== undefined)
-  ) {
-    supportedCapabilities.push("session.subsession");
   }
   const capabilities = negotiateProviderCapabilities(request.capabilities, supportedCapabilities);
   const listeners = new Set<(event: ProviderEvent) => void>();
@@ -231,6 +239,7 @@ export async function createAcpProviderConnection(
     options,
     launch: request.launch,
     clientInfo,
+    supportsSubagents,
     capabilities,
     sessions,
     emit,
@@ -359,6 +368,7 @@ function canRestoreSessions(agentCapabilities: AgentCapabilities): boolean {
 interface AcpConnectionState {
   launch?: ProviderLaunch;
   clientInfo: ProviderClientInfo;
+  supportsSubagents: boolean;
   options: RunAcpProviderOptions;
   capabilities: readonly ProviderCapability[];
   sessions: Map<string, AcpBoundarySession>;
@@ -503,6 +513,7 @@ async function withRequestRuntime<Result>(
     options: state.options,
     launch: state.launch,
     clientInfo: state.clientInfo,
+    supportsSubagents: state.supportsSubagents,
     boundarySessionId: request.boundarySessionId,
     cwd: request.cwd,
     env: {},
@@ -594,6 +605,7 @@ async function openSession(
     options: state.options,
     launch: state.launch,
     clientInfo: state.clientInfo,
+    supportsSubagents: state.supportsSubagents,
     boundarySessionId: input.sessionId,
     cwd: input.config.cwd,
     env: input.config.env,
@@ -639,6 +651,7 @@ function requireSession(state: AcpConnectionState, sessionId: string): AcpBounda
 interface StartRuntimeOptions {
   launch?: ProviderLaunch;
   clientInfo?: ProviderClientInfo;
+  supportsSubagents?: boolean;
   options: RunAcpProviderOptions;
   boundarySessionId: string;
   cwd?: string;
@@ -660,12 +673,14 @@ interface PendingPermissionBase {
 
 interface PendingToolPermission extends PendingPermissionBase {
   kind: "tool";
+  acpSessionId: string;
   request: RequestPermissionRequest;
   resolve(response: RequestPermissionResponse): void;
 }
 
 interface PendingElicitation extends PendingPermissionBase {
   kind: "elicitation";
+  acpSessionId: string;
   form: AcpFormElicitation;
   resolve(response: CreateElicitationResponse): void;
 }
@@ -745,6 +760,18 @@ interface AcpToolCallState extends AcpToolCallPresentation {
   publishedToolRow: boolean;
 }
 
+interface AcpChildState {
+  readonly messages: Map<string, string>;
+  readonly toolCalls: Map<string, AcpToolCallState>;
+  readonly fallbackChunkIds: Map<
+    "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk",
+    string
+  >;
+  pendingSessionMessage: { messageId: string; text: string } | null;
+  turnSequence: number;
+  activeTurnId: string | null;
+}
+
 interface OrderedLoad {
   requestId?: string | number;
   responseSequence?: number;
@@ -762,7 +789,7 @@ function beginOrderedLoad(historyLane: Promise<void>): OrderedLoad {
 }
 
 class AcpRuntime {
-  readonly connection: ClientSideConnection;
+  readonly connection: ClientConnection;
   agentCapabilities: AgentCapabilities = {};
   agentInfo: AcpAuthContext["agentInfo"];
   nativeSessionId = "";
@@ -843,6 +870,13 @@ class AcpRuntime {
   private activePrompt: ActivePrompt | null = null;
   private lastUsage: ProviderUsage = {};
   private readonly effectiveLaunch?: ProviderLaunch;
+  private readonly subagents = new AcpSubagentRegistry();
+  private readonly sessionMessages = new AcpSessionMessageAssembler();
+  private readonly childStates = new Map<string, AcpChildState>();
+  private subsessionTree: ObserverSessionTree | null = null;
+  /** Native ACP child events produced during session/load before root session.opened is emitted. */
+  private pendingNativeSubagentEvents: AcpSessionObserverEvent[] | null = [];
+  private rootCwd = "";
   private readonly observers: AcpSessionObserver[] = [];
   private closeObserversPromise: Promise<void> | null = null;
   private observersClosed = false;
@@ -925,13 +959,18 @@ class AcpRuntime {
     const startupTimeoutMs = acpOptions?.startupTimeoutMs ?? 10_000;
     const initialize = withTimeout(
       this.call(
-        this.connection.initialize({
+        this.connection.agent.request(methods.agent.initialize, {
           protocolVersion: PROTOCOL_VERSION,
           clientCapabilities: {
             elicitation: { form: {} },
-            ...(clientMeta ? { _meta: clientMeta } : {}),
+            ...(this.options.supportsSubagents ? { subagents: {} } : {}),
+            ...(clientMeta ? { _meta: { ...clientMeta } } : {}),
           },
-          clientInfo: clientInfo ?? DEFAULT_CLIENT_INFO,
+          clientInfo: {
+            name: (clientInfo ?? DEFAULT_CLIENT_INFO).name,
+            title: (clientInfo ?? DEFAULT_CLIENT_INFO).title,
+            version: (clientInfo ?? DEFAULT_CLIENT_INFO).version,
+          },
         }),
       ),
       startupTimeoutMs,
@@ -968,11 +1007,15 @@ class AcpRuntime {
     this.effectiveLaunch = effectiveLaunch;
     this.emit = options.emit;
     this.transformers = options.options.transformers ?? [];
-    const client: Client = {
-      requestPermission: (request) => this.requestPermission(request),
-      createElicitation: (request) => this.createElicitation(request),
-      extMethod: (method, params) => this.incomingRequest(method, params),
-      sessionUpdate: (notification) => {
+    this.connection = client()
+      .onRequest(methods.client.session.requestPermission, ({ params }) =>
+        this.requestPermission(params),
+      )
+      .onRequest(methods.client.elicitation.create, ({ params }) => this.createElicitation(params))
+      .onRequest("*", ({ method, params }) =>
+        this.incomingRequest(method, (params ?? {}) as Record<string, unknown>),
+      )
+      .onNotification(methods.client.session.update, ({ params: notification }) => {
         const wireSeq = this.sessionUpdateWireSeqs.shift() ?? ++this.incomingWireSeq;
         const load = this.orderedLoad;
         if (load?.responseSequence !== undefined && wireSeq > load.responseSequence) {
@@ -983,39 +1026,37 @@ class AcpRuntime {
         const result = this.enqueueNotification(() => this.sessionUpdate(notification, wireSeq));
         if (load) load.historyLane = this.notificationLane;
         return result;
-      },
-    };
-    this.connection = new ClientSideConnection(
-      () => client,
-      routeIncomingMessages(
-        stream,
-        (method, params) => this.receiveNotification(method, params),
-        (message) => this.observeWireMessage(message),
-        options.options.acpOptions?.loadReplayEndsAtResponse ||
-          options.options.acpOptions?.deferTurnOnRunningTools
-          ? (message) => {
-              const load = this.orderedLoad;
-              if (
-                load &&
-                "method" in message &&
-                message.method === "session/load" &&
-                "id" in message &&
-                message.id !== null
-              ) {
-                load.requestId = message.id;
+      })
+      .connect(
+        routeIncomingMessages(
+          stream,
+          (method, params) => this.receiveNotification(method, params),
+          (message) => this.observeWireMessage(message),
+          options.options.acpOptions?.loadReplayEndsAtResponse ||
+            options.options.acpOptions?.deferTurnOnRunningTools
+            ? (message) => {
+                const load = this.orderedLoad;
+                if (
+                  load &&
+                  "method" in message &&
+                  message.method === "session/load" &&
+                  "id" in message &&
+                  message.id !== null
+                ) {
+                  load.requestId = message.id;
+                }
+                if (
+                  "method" in message &&
+                  message.method === "session/prompt" &&
+                  "id" in message &&
+                  message.id !== null
+                ) {
+                  this.pendingWirePromptIds.add(message.id);
+                }
               }
-              if (
-                "method" in message &&
-                message.method === "session/prompt" &&
-                "id" in message &&
-                message.id !== null
-              ) {
-                this.pendingWirePromptIds.add(message.id);
-              }
-            }
-          : undefined,
-      ),
-    );
+            : undefined,
+        ),
+      );
     void this.connection.closed.then(() => {
       if (child) {
         // The pipe can close and reject pending RPCs before the child emits "close".
@@ -1079,6 +1120,7 @@ class AcpRuntime {
     connectionCapabilities: readonly ProviderCapability[],
     isConnectionClosed: () => boolean,
   ): Promise<readonly ProviderCapability[]> {
+    this.rootCwd = input.config.cwd;
     const mcpServers = toAcpMcpServers(input.config);
     this.mcpServerNames = mcpServers.map((server) => server.name);
     let nativeSessionId = readNativeSessionId(input.persistence);
@@ -1156,7 +1198,18 @@ class AcpRuntime {
     sessionCapabilities: readonly ProviderCapability[],
     isLoadedReplay: boolean,
   ): void {
-    if (!sessionCapabilities.includes("session.subsession")) return;
+    if (!sessionCapabilities.includes("session.subsession")) {
+      this.pendingNativeSubagentEvents = null;
+      return;
+    }
+    this.subsessionTree = new ObserverSessionTree(input.sessionId, (reason) => {
+      this.reportObserverDrop(reason);
+    });
+    const pendingNative = this.pendingNativeSubagentEvents ?? [];
+    this.pendingNativeSubagentEvents = null;
+    for (const event of pendingNative) {
+      this.emitSubsessionEvent(event);
+    }
     this.initializeObservers(input, isLoadedReplay);
     if (isLoadedReplay && this.observers.length > 0) this.replayToolCallsToObservers();
     const backlog = this.observerBacklog ?? [];
@@ -1191,6 +1244,9 @@ class AcpRuntime {
     // ACP agents replay the loaded session's updates before session/load resolves,
     // so the native id must be registered first for them to pass the session filter.
     this.nativeSessionId = nativeSessionId;
+    this.subagents.reset(nativeSessionId, input.config.cwd);
+    this.sessionMessages.clear();
+    this.childStates.clear();
     this.replayWindow = input.history === "replay" ? "replay" : "skip";
     const load = this.loadReplayEndsAtResponse ? beginOrderedLoad(this.notificationLane) : null;
     this.orderedLoad = load;
@@ -1198,7 +1254,7 @@ class AcpRuntime {
       // A refused attempt's response must not count as the end of the history.
       if (load) load.responseSequence = undefined;
       return this.call(
-        this.connection.loadSession({
+        this.connection.agent.request(methods.agent.session.load, {
           sessionId: nativeSessionId,
           cwd: input.config.cwd,
           mcpServers,
@@ -1210,10 +1266,12 @@ class AcpRuntime {
       // The SDK dispatches pre-response notifications before resolving loadSession.
       // Wait only for those handlers. Later notifications wait for session.opened.
       await load.historyLane;
+      this.flushAllChildSessionMessages();
       this.replayWindow = null;
       this.fallbackChunkIds.clear();
     } else {
       await this.drainNotifications();
+      this.flushAllChildSessionMessages();
       if (!this.options.options.acpOptions?.loadReplayQuietPeriodMs) this.replayWindow = null;
     }
     return response;
@@ -1226,9 +1284,12 @@ class AcpRuntime {
     meta: Record<string, unknown> | undefined,
   ): Promise<SessionSetup> {
     this.nativeSessionId = nativeSessionId;
+    this.subagents.reset(nativeSessionId, input.config.cwd);
+    this.sessionMessages.clear();
+    this.childStates.clear();
     const response = await this.withAuthentication(() =>
       this.call(
-        this.connection.resumeSession({
+        this.connection.agent.request(methods.agent.session.resume, {
           sessionId: nativeSessionId,
           cwd: input.config.cwd,
           mcpServers,
@@ -1247,7 +1308,7 @@ class AcpRuntime {
   ): Promise<SessionSetup> {
     const newSession = await this.withAuthentication(() =>
       this.call(
-        this.connection.newSession({
+        this.connection.agent.request(methods.agent.session.new, {
           cwd,
           mcpServers,
           ...(meta ? { _meta: meta } : {}),
@@ -1255,6 +1316,9 @@ class AcpRuntime {
       ),
     );
     this.nativeSessionId = newSession.sessionId;
+    this.subagents.reset(newSession.sessionId, cwd);
+    this.sessionMessages.clear();
+    this.childStates.clear();
     for (const { method, params } of this.unroutedNotifications.splice(0)) {
       this.routeNotification(method, params);
     }
@@ -1275,7 +1339,7 @@ class AcpRuntime {
       trigger,
     });
     if (methodId === null || methodId === undefined) return false;
-    await this.call(this.connection.authenticate({ methodId }));
+    await this.call(this.connection.agent.request(methods.agent.authenticate, { methodId }));
     return true;
   }
 
@@ -1298,6 +1362,7 @@ class AcpRuntime {
     const quietPeriod = this.options.options.acpOptions?.loadReplayQuietPeriodMs;
     if (this.replayWindow && quietPeriod && quietPeriod > 0) {
       await this.waitForLoadReplay(quietPeriod, isConnectionClosed);
+      this.flushAllChildSessionMessages();
       this.replayWindow = "skip";
     }
     if (this.processFailed && !isConnectionClosed()) {
@@ -1463,7 +1528,11 @@ class AcpRuntime {
     // Questions asked between turns are withdrawn with the agent's background work.
     this.finishTurnPermissions(undefined);
     if (!active) {
-      await this.call(this.connection.cancel({ sessionId: this.nativeSessionId }));
+      await this.call(
+        this.connection.agent.notify(methods.agent.session.cancel, {
+          sessionId: this.nativeSessionId,
+        }),
+      );
       return { retired: false };
     }
     if (this.steerPendingPrompt) {
@@ -1489,7 +1558,11 @@ class AcpRuntime {
     // An agent may wait for its outstanding permission replies before ending the prompt.
     this.finishTurnPermissions(active.turnId);
     let cancelWriteSettled = false;
-    const cancelWrite = this.call(this.connection.cancel({ sessionId: this.nativeSessionId }))
+    const cancelWrite = this.call(
+      this.connection.agent.notify(methods.agent.session.cancel, {
+        sessionId: this.nativeSessionId,
+      }),
+    )
       .catch(() => undefined)
       .finally(() => {
         cancelWriteSettled = true;
@@ -1599,7 +1672,11 @@ class AcpRuntime {
     if (!this.closing) {
       try {
         await withTimeout(
-          this.call(this.connection.cancel({ sessionId: this.nativeSessionId })),
+          this.call(
+            this.connection.agent.notify(methods.agent.session.cancel, {
+              sessionId: this.nativeSessionId,
+            }),
+          ),
           1_000,
           `ACP session ${this.nativeSessionId} did not accept cancel`,
         );
@@ -1636,7 +1713,9 @@ class AcpRuntime {
       const remainingMs =
         cursor && sessions.length >= wanted ? extraScanDeadline - performance.now() : undefined;
       if (remainingMs !== undefined && remainingMs <= 0) break;
-      const request = this.call(this.connection.listSessions({ cwd, cursor }));
+      const request = this.call(
+        this.connection.agent.request(methods.agent.session.list, { cwd, cursor }),
+      );
       const page =
         remainingMs === undefined
           ? await request
@@ -1690,16 +1769,30 @@ class AcpRuntime {
   private finishTurnPermissions(turnId: string | undefined): void {
     for (const [permissionId, pending] of this.permissions) {
       if (pending.turnId !== turnId) continue;
+      if (pending.kind !== "prompt" && pending.acpSessionId !== this.nativeSessionId) continue;
+      this.closePermission(permissionId, () => pending.cancel());
+    }
+  }
+
+  private cancelSessionPermissions(acpSessionId: string): void {
+    for (const [permissionId, pending] of this.permissions) {
+      if (pending.kind === "prompt" || pending.acpSessionId !== acpSessionId) continue;
       this.closePermission(permissionId, () => pending.cancel());
     }
   }
 
   /** An agent that ends a tool call has withdrawn the permission it asked for that call. */
-  private dropToolPermission(toolCallId: string): void {
-    const permissionId = `permission:${toolCallId}`;
+  private dropToolPermission(acpSessionId: string, toolCallId: string): void {
+    const permissionId = this.toolPermissionId(acpSessionId, toolCallId);
     const pending = this.permissions.get(permissionId);
-    if (pending?.kind !== "tool") return;
+    if (pending?.kind !== "tool" || pending.acpSessionId !== acpSessionId) return;
     this.closePermission(permissionId, () => pending.cancel());
+  }
+
+  private toolPermissionId(acpSessionId: string, toolCallId: string): string {
+    return acpSessionId === this.nativeSessionId
+      ? `permission:${toolCallId}`
+      : `permission:${acpSessionId}:${toolCallId}`;
   }
 
   private closePermission(permissionId: string, answer: () => void): void {
@@ -1866,7 +1959,11 @@ class AcpRuntime {
     }
     if (this.nativeSessionId && !this.closing) {
       await withTimeout(
-        this.call(this.connection.closeSession({ sessionId: this.nativeSessionId })),
+        this.call(
+          this.connection.agent.request(methods.agent.session.close, {
+            sessionId: this.nativeSessionId,
+          }),
+        ),
         1_000,
         `ACP session ${this.nativeSessionId} did not close`,
       ).catch(() => undefined);
@@ -1986,7 +2083,7 @@ class AcpRuntime {
 
   private async setSessionModel(modelId: string): Promise<void> {
     await this.call(
-      this.connection.extMethod("session/set_model", {
+      this.connection.agent.request("session/set_model", {
         sessionId: this.nativeSessionId,
         modelId,
       }),
@@ -2041,7 +2138,7 @@ class AcpRuntime {
         throw new Error("ACP session does not expose mode configuration");
       }
       await this.call(
-        this.connection.setSessionMode({
+        this.connection.agent.request(methods.agent.session.setMode, {
           sessionId: this.nativeSessionId,
           modeId: change.value,
         }),
@@ -2062,7 +2159,7 @@ class AcpRuntime {
       throw new Error(`ACP configuration ${configId} cannot be cleared`);
     }
     const response = await this.call(
-      this.connection.setSessionConfigOption({
+      this.connection.agent.request(methods.agent.session.setConfigOption, {
         sessionId: this.nativeSessionId,
         configId,
         ...(typeof change.value === "boolean"
@@ -2092,7 +2189,10 @@ class AcpRuntime {
   ): Promise<JsonValue> {
     signal?.throwIfAborted();
     return jsonValue(
-      await this.call(this.connection.extMethod(method, params as Record<string, unknown>), signal),
+      await this.call(
+        this.connection.agent.request(method, params as Record<string, unknown>),
+        signal,
+      ),
     );
   }
 
@@ -2106,7 +2206,7 @@ class AcpRuntime {
           throw new Error(`ACP configuration ${id} accepts only string or boolean values`);
         }
         const response = await this.call(
-          this.connection.setSessionConfigOption({
+          this.connection.agent.request(methods.agent.session.setConfigOption, {
             sessionId: this.nativeSessionId,
             configId: id,
             ...(typeof value === "boolean" ? { type: "boolean" as const, value } : { value }),
@@ -2179,7 +2279,7 @@ class AcpRuntime {
       this.modes?.currentModeId !== modes.currentModeId
     ) {
       await this.call(
-        this.connection.setSessionMode({
+        this.connection.agent.request(methods.agent.session.setMode, {
           sessionId: this.nativeSessionId,
           modeId: modes.currentModeId,
         }),
@@ -2190,7 +2290,7 @@ class AcpRuntime {
       const value = option.currentValue;
       if (currentValues[option.id] === value) continue;
       await this.call(
-        this.connection.setSessionConfigOption({
+        this.connection.agent.request(methods.agent.session.setConfigOption, {
           sessionId: this.nativeSessionId,
           configId: option.id,
           ...(typeof value === "boolean" ? { type: "boolean" as const, value } : { value }),
@@ -2203,12 +2303,19 @@ class AcpRuntime {
     request: RequestPermissionRequest,
   ): Promise<RequestPermissionResponse> {
     await this.notificationLane;
-    if (this.closing || this.processFailed || this.activePrompt?.cancelling) {
+    if (this.closing || this.processFailed || !this.subagents.isKnownSession(request.sessionId)) {
       return { outcome: { outcome: "cancelled" } };
+    }
+    const isRoot = request.sessionId === this.nativeSessionId;
+    if (isRoot && this.activePrompt?.cancelling) {
+      return { outcome: { outcome: "cancelled" } };
+    }
+    if (!isRoot) {
+      const childState = this.childStates.get(request.sessionId);
+      if (childState) this.flushChildSessionMessage(request.sessionId, childState);
     }
     if (
       this.autoAccept &&
-      request.sessionId === this.nativeSessionId &&
       this.nativeModeId() === this.options.options.acpOptions?.autoAcceptMode?.nativeMode
     ) {
       const allowOptions = request.options.filter((option) => option.kind.startsWith("allow"));
@@ -2220,16 +2327,19 @@ class AcpRuntime {
         return { outcome: { outcome: "selected", optionId: allowOnce.optionId } };
       }
     }
-    const permissionId = `permission:${request.toolCall.toolCallId}`;
-    const { presentation } = this.presentToolCall(request.toolCall);
+    const permissionId = this.toolPermissionId(request.sessionId, request.toolCall.toolCallId);
+    const { presentation } = isRoot
+      ? this.presentToolCall(request.toolCall)
+      : this.presentChildToolCall(request.sessionId, request.toolCall);
     return new Promise((resolve) => {
       this.openPermission(
         {
           kind: "tool",
+          acpSessionId: request.sessionId,
           request,
           resolve,
           cancel: () => resolve({ outcome: { outcome: "cancelled" } }),
-          turnId: this.activePrompt?.turnId,
+          turnId: isRoot ? this.activePrompt?.turnId : undefined,
         },
         {
           id: permissionId,
@@ -2238,7 +2348,7 @@ class AcpRuntime {
           kind: "tool",
           title: request.toolCall.title ?? undefined,
           input: jsonRecord(request.toolCall.rawInput),
-          detail: toolCallDetail(presentation),
+          detail: this.resolveToolCallDetail(presentation),
           actions: request.options.map((option) => ({
             id: option.optionId,
             label: option.name,
@@ -2253,38 +2363,27 @@ class AcpRuntime {
     request: CreateElicitationRequest,
   ): Promise<CreateElicitationResponse> {
     await this.notificationLane;
-    if (this.closing || this.processFailed || this.activePrompt?.cancelling) {
-      return { action: "cancel" };
+    const validated = this.validateElicitationRequest(request);
+    if (validated.kind !== "ok") {
+      return { action: validated.action };
     }
-    // Forms are only answerable during an active turn of this session; declining out-of-turn
-    // or mismatched requests avoids hanging session open, discovery, or idle connections.
-    if (
-      !this.activePrompt ||
-      request.mode !== "form" ||
-      !("sessionId" in request) ||
-      typeof request.sessionId !== "string" ||
-      !this.nativeSessionId ||
-      request.sessionId !== this.nativeSessionId
-    ) {
-      return { action: "decline" };
-    }
-    const toolCallId =
-      "toolCallId" in request && typeof request.toolCallId === "string"
-        ? request.toolCallId
-        : undefined;
-    const toolName = toolCallId ? this.toolCalls.get(toolCallId)?.presentation.name : undefined;
+    const { acpSessionId, isRoot, toolCallId } = validated;
+    const ownerTools = isRoot ? this.toolCalls : this.childStates.get(acpSessionId)?.toolCalls;
+    const toolName = toolCallId ? ownerTools?.get(toolCallId)?.presentation.name : undefined;
     const form = AcpFormElicitation.parse(request, { toolName });
     if (!form) {
       return { action: "decline" };
     }
+    const prefix = isRoot ? "elicitation" : `elicitation:${acpSessionId}`;
     const permissionId = toolCallId
-      ? `elicitation:${toolCallId}:${++this.elicitationSequence}`
-      : `elicitation:${++this.elicitationSequence}`;
-    const turnId = this.activePrompt.turnId;
+      ? `${prefix}:${toolCallId}:${++this.elicitationSequence}`
+      : `${prefix}:${++this.elicitationSequence}`;
+    const turnId = isRoot ? this.activePrompt?.turnId : undefined;
     return new Promise((resolve) => {
       this.openPermission(
         {
           kind: "elicitation",
+          acpSessionId,
           form,
           resolve,
           cancel: () => resolve({ action: "cancel" }),
@@ -2293,6 +2392,35 @@ class AcpRuntime {
         { id: permissionId, ...form.request },
       );
     });
+  }
+
+  private validateElicitationRequest(
+    request: CreateElicitationRequest,
+  ):
+    | { kind: "reject"; action: "cancel" | "decline" }
+    | { kind: "ok"; acpSessionId: string; isRoot: boolean; toolCallId: string | undefined } {
+    if (this.closing || this.processFailed) {
+      return { kind: "reject", action: "cancel" };
+    }
+    const acpSessionId =
+      "sessionId" in request && typeof request.sessionId === "string" ? request.sessionId : null;
+    if (request.mode !== "form" || !acpSessionId || !this.subagents.isKnownSession(acpSessionId)) {
+      return { kind: "reject", action: "decline" };
+    }
+    const isRoot = acpSessionId === this.nativeSessionId;
+    if (isRoot && this.activePrompt?.cancelling) {
+      return { kind: "reject", action: "cancel" };
+    }
+    // Root forms are only answerable during an active root turn; child forms are answerable while
+    // the session is open because ACP v1 children may run independently of parent prompt turns.
+    if ((isRoot && !this.activePrompt) || (!isRoot && !this.isOpen)) {
+      return { kind: "reject", action: "decline" };
+    }
+    const toolCallId =
+      "toolCallId" in request && typeof request.toolCallId === "string"
+        ? request.toolCallId
+        : undefined;
+    return { kind: "ok", acpSessionId, isRoot, toolCallId };
   }
 
   private observeWireMessage(message: unknown): void {
@@ -2333,9 +2461,20 @@ class AcpRuntime {
   }
 
   private sessionUpdate(notification: SessionNotification, wireSeq: number): void {
-    if (notification.sessionId !== this.nativeSessionId) return;
+    const isRoot = notification.sessionId === this.nativeSessionId;
+    const isChild = !isRoot && this.subagents.isChildSession(notification.sessionId);
+    if (!isRoot && !isChild) return;
     if (this.replayWindow && !this.orderedLoad && isReplayHistoryUpdate(notification.update)) {
       this.lastLoadHistoryAt = performance.now();
+    }
+    if (notification.update.sessionUpdate === "subagent_update") {
+      this.reduceSubagentUpdate(notification.sessionId, notification.update);
+      return;
+    }
+    if (isChild) {
+      if (this.replayWindow === "skip") return;
+      this.reduceChildUpdate(notification.sessionId, notification.update);
+      return;
     }
     if (this.replayWindow === "skip") {
       if (isSessionStateUpdate(notification.update)) {
@@ -2351,6 +2490,385 @@ class AcpRuntime {
       return;
     }
     this.reduceUpdate(notification.update, wireSeq);
+  }
+
+  private reduceSubagentUpdate(
+    outerSessionId: string,
+    update: Extract<SessionUpdate, { sessionUpdate: "subagent_update" }>,
+  ): void {
+    if (!this.options.supportsSubagents) return;
+    const isReplay = this.replayWindow !== null;
+    const result = this.subagents.applySubagentUpdate(outerSessionId, update, { isReplay });
+    if (!result) return;
+    const { record } = result;
+    const childState = this.ensureChildState(record.id);
+    this.flushChildSessionMessage(record.id, childState);
+
+    if (result.cancelledNow) {
+      this.cancelSessionPermissions(record.id);
+    }
+
+    const parentBoundaryId =
+      record.parentSessionId === this.nativeSessionId
+        ? this.options.boundarySessionId
+        : record.parentSessionId;
+
+    if (result.isNew) {
+      this.emitNativeSubagentEvent({
+        type: "session.opened",
+        sessionId: record.id,
+        parentSessionId: parentBoundaryId,
+        ...(record.toolCallId ? { toolCallId: record.toolCallId } : {}),
+        capabilities: ["session.subsession"],
+        restoration: "parent",
+        ...(record.title ? { title: record.title } : {}),
+        ...(record.description ? { description: record.description } : {}),
+        cwd: record.effectiveCwd || this.rootCwd,
+      });
+      if (record.status === "running") {
+        childState.activeTurnId = `acp-subagent:${record.id}:${++childState.turnSequence}`;
+      } else {
+        const turnId = `acp-subagent:${record.id}:${++childState.turnSequence}`;
+        if (result.errorMessage && this.replayWindow !== "skip") {
+          this.emitNativeSubagentEvent({
+            type: "timeline.item",
+            sessionId: record.id,
+            item: {
+              type: "error",
+              id: `acp-subagent-error:${turnId}`,
+              message: result.errorMessage,
+            },
+          });
+        }
+        this.emitNativeSubagentEvent({
+          type: "session.turn",
+          sessionId: record.id,
+          turnId,
+          state: record.status,
+          ...(result.errorMessage ? { error: { message: result.errorMessage } } : {}),
+        });
+      }
+      return;
+    }
+
+    if (result.statusChanged) {
+      if (record.status === "running") {
+        const turnId = `acp-subagent:${record.id}:${++childState.turnSequence}`;
+        childState.activeTurnId = turnId;
+        this.emitNativeSubagentEvent({
+          type: "session.turn",
+          sessionId: record.id,
+          turnId,
+          state: "started",
+        });
+      } else {
+        const turnId =
+          childState.activeTurnId ?? `acp-subagent:${record.id}:${++childState.turnSequence}`;
+        childState.activeTurnId = null;
+        if (result.errorMessage && this.replayWindow !== "skip") {
+          this.emitNativeSubagentEvent({
+            type: "timeline.item",
+            sessionId: record.id,
+            item: {
+              type: "error",
+              id: `acp-subagent-error:${turnId}`,
+              message: result.errorMessage,
+            },
+          });
+        }
+        this.emitNativeSubagentEvent({
+          type: "session.turn",
+          sessionId: record.id,
+          turnId,
+          state: record.status,
+          ...(result.errorMessage ? { error: { message: result.errorMessage } } : {}),
+        });
+      }
+    }
+  }
+
+  private ensureChildState(childSessionId: string): AcpChildState {
+    let state = this.childStates.get(childSessionId);
+    if (!state) {
+      state = {
+        messages: new Map(),
+        toolCalls: new Map(),
+        fallbackChunkIds: new Map(),
+        pendingSessionMessage: null,
+        turnSequence: 0,
+        activeTurnId: null,
+      };
+      this.childStates.set(childSessionId, state);
+    }
+    return state;
+  }
+
+  private flushChildSessionMessage(childSessionId: string, childState: AcpChildState): void {
+    const pending = childState.pendingSessionMessage;
+    if (!pending) return;
+    childState.pendingSessionMessage = null;
+    this.emitNativeSubagentEvent({
+      type: "timeline.item",
+      sessionId: childSessionId,
+      item: {
+        type: "user_message",
+        id: JSON.stringify(["session_message", pending.messageId]),
+        text: pending.text,
+        messageId: pending.messageId,
+      },
+    });
+  }
+
+  private flushAllChildSessionMessages(): void {
+    for (const [childSessionId, childState] of this.childStates) {
+      this.flushChildSessionMessage(childSessionId, childState);
+    }
+  }
+
+  private emitNativeSubagentEvent(event: AcpSessionObserverEvent): void {
+    if (this.pendingNativeSubagentEvents !== null) {
+      this.pendingNativeSubagentEvents.push(event);
+      return;
+    }
+    this.emitSubsessionEvent(event);
+  }
+
+  private emitSubsessionEvent(event: AcpSessionObserverEvent): void {
+    if (!this.subsessionTree) return;
+    for (const admitted of this.subsessionTree.admit(event)) this.emit(admitted);
+  }
+
+  private markSubagentsDisconnected(): void {
+    for (const record of this.subagents.markDisconnected()) {
+      const childState = this.childStates.get(record.id);
+      const turnId =
+        childState?.activeTurnId ??
+        `acp-subagent:${record.id}:${(childState?.turnSequence ?? 0) + 1}`;
+      if (childState) childState.activeTurnId = null;
+      this.emitNativeSubagentEvent({
+        type: "session.turn",
+        sessionId: record.id,
+        turnId,
+        state: "completed",
+      });
+    }
+  }
+
+  private reduceChildUpdate(childSessionId: string, update: SessionUpdate): void {
+    const childState = this.ensureChildState(childSessionId);
+    if (update.sessionUpdate !== "session_message_chunk") {
+      this.flushChildSessionMessage(childSessionId, childState);
+    }
+    switch (update.sessionUpdate) {
+      case "session_message":
+      case "session_message_chunk":
+        this.reduceChildSessionMessage(childSessionId, childState, update);
+        return;
+      case "agent_message_chunk":
+      case "agent_thought_chunk":
+      case "user_message_chunk":
+        this.reduceChildTextChunk(childSessionId, childState, update);
+        return;
+      case "tool_call":
+      case "tool_call_update":
+        this.reduceChildToolCall(childSessionId, childState, update);
+        return;
+      case "plan":
+        childState.fallbackChunkIds.clear();
+        this.emitNativeSubagentEvent({
+          type: "timeline.item",
+          sessionId: childSessionId,
+          item: {
+            type: "todo",
+            id: "acp-plan",
+            items: update.entries.map((entry, index) => ({
+              id: String(index),
+              text: entry.content,
+              completed: entry.status === "completed",
+              status: entry.status,
+            })),
+          },
+        });
+        return;
+      case "compaction_update":
+        this.emitNativeSubagentEvent({
+          type: "timeline.item",
+          sessionId: childSessionId,
+          item: {
+            type: "compaction",
+            id: update.compactionId,
+            status: update.status === "completed" ? "completed" : "loading",
+          },
+        });
+        return;
+      default:
+        return;
+    }
+  }
+
+  private reduceChildSessionMessage(
+    childSessionId: string,
+    childState: AcpChildState,
+    update: Extract<SessionUpdate, { sessionUpdate: "session_message" | "session_message_chunk" }>,
+  ): void {
+    childState.fallbackChunkIds.clear();
+    if (update.sessionUpdate === "session_message") {
+      const assembled = this.sessionMessages.applyMessage(childSessionId, update);
+      if (!assembled) return;
+      this.emitNativeSubagentEvent({
+        type: "timeline.item",
+        sessionId: childSessionId,
+        item: {
+          type: assembled.role,
+          id: JSON.stringify(["session_message", assembled.messageId]),
+          text: assembled.text,
+          messageId: assembled.messageId,
+        },
+      });
+      return;
+    }
+    const assembled = this.sessionMessages.applyChunk(childSessionId, update);
+    if (!assembled) return;
+    if (assembled.role === "user_message") {
+      if (
+        childState.pendingSessionMessage &&
+        childState.pendingSessionMessage.messageId !== assembled.messageId
+      ) {
+        this.flushChildSessionMessage(childSessionId, childState);
+      }
+      childState.pendingSessionMessage = {
+        messageId: assembled.messageId,
+        text: assembled.text,
+      };
+      return;
+    }
+    this.emitNativeSubagentEvent({
+      type: "timeline.item",
+      sessionId: childSessionId,
+      item: {
+        type: "assistant_message",
+        id: JSON.stringify(["session_message", assembled.messageId]),
+        text: assembled.text,
+        messageId: assembled.messageId,
+      },
+    });
+  }
+
+  private reduceChildTextChunk(
+    childSessionId: string,
+    childState: AcpChildState,
+    update: Extract<
+      SessionUpdate,
+      { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk" }
+    >,
+  ): void {
+    for (const other of [
+      "agent_message_chunk",
+      "agent_thought_chunk",
+      "user_message_chunk",
+    ] as const) {
+      if (other !== update.sessionUpdate) childState.fallbackChunkIds.delete(other);
+    }
+    if (update.content.type !== "text") return;
+    const id = this.resolveChildChunkId(childState, update.sessionUpdate, update.messageId);
+    const text = `${childState.messages.get(id) ?? ""}${update.content.text}`;
+    childState.messages.set(id, text);
+    if (update.sessionUpdate === "user_message_chunk") {
+      this.emitNativeSubagentEvent({
+        type: "timeline.item",
+        sessionId: childSessionId,
+        item: {
+          type: "user_message",
+          id,
+          text,
+          ...(update.messageId ? { messageId: update.messageId } : {}),
+        },
+      });
+      return;
+    }
+    this.emitNativeSubagentEvent({
+      type: "timeline.item",
+      sessionId: childSessionId,
+      item: {
+        type: update.sessionUpdate === "agent_message_chunk" ? "assistant_message" : "reasoning",
+        id,
+        text,
+        ...(update.sessionUpdate === "agent_message_chunk"
+          ? { messageId: update.messageId ?? undefined }
+          : {}),
+      },
+    });
+  }
+
+  private reduceChildToolCall(
+    childSessionId: string,
+    childState: AcpChildState,
+    update: Extract<SessionUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>,
+  ): void {
+    if (update.status === "completed" || update.status === "failed") {
+      this.dropToolPermission(childSessionId, update.toolCallId);
+    }
+    const { source, presentation } = this.presentChildToolCall(childSessionId, update);
+    childState.toolCalls.set(presentation.id, {
+      source,
+      presentation,
+      included: true,
+      publishedToolRow: true,
+    });
+    const referencedSessionId = extractSessionReference(presentation.content);
+    if (referencedSessionId) {
+      this.subagents.linkToolCall(childSessionId, referencedSessionId, presentation.id);
+    }
+    if (update.sessionUpdate === "tool_call") childState.fallbackChunkIds.clear();
+    this.emitNativeSubagentEvent({
+      type: "timeline.item",
+      sessionId: childSessionId,
+      item: this.buildToolTimelineItem(presentation),
+    });
+  }
+
+  private resolveChildChunkId(
+    childState: AcpChildState,
+    kind: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk",
+    messageId: string | null | undefined,
+  ): string {
+    if (messageId) {
+      childState.fallbackChunkIds.delete(kind);
+      return JSON.stringify([kind, messageId]);
+    }
+    let id = childState.fallbackChunkIds.get(kind);
+    if (!id) {
+      id = `${kind}:${++this.messageSequence}`;
+      childState.fallbackChunkIds.set(kind, id);
+    }
+    return id;
+  }
+
+  private presentChildToolCall(
+    childSessionId: string,
+    update: ToolCall | ToolCallUpdate,
+  ): AcpToolCallPresentation {
+    const childState = this.ensureChildState(childSessionId);
+    const tool = childState.toolCalls.get(update.toolCallId);
+    const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
+    const context: AcpToolCallContext = {
+      sessionId: childSessionId,
+      mcpServerNames: this.mcpServerNames,
+      previous: tool?.presentation,
+      contentUpdated: update.content !== undefined,
+    };
+    let presentation: AcpToolCallSnapshot = source;
+    for (const transformer of this.transformers)
+      presentation = transformer.toolCall?.(presentation, context) ?? presentation;
+    return { source, presentation };
+  }
+
+  private resolveToolCallDetail(snapshot: AcpToolCallSnapshot): ProviderToolCallDetail {
+    return toolCallDetail(snapshot, (sessionId) => this.subagents.get(sessionId));
+  }
+
+  private buildToolTimelineItem(snapshot: AcpToolCallSnapshot): ToolCallTimelineItem {
+    return toolTimelineItem(snapshot, (sessionId) => this.subagents.get(sessionId));
   }
 
   private reduceUpdate(update: SessionUpdate, wireSeq: number): void {
@@ -2553,7 +3071,7 @@ class AcpRuntime {
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
-        item: terminalToolItem(toolTimelineItem(snapshot), state),
+        item: terminalToolItem(this.buildToolTimelineItem(snapshot), state),
       });
     }
     for (const item of this.vendorToolCalls.values()) {
@@ -2608,7 +3126,7 @@ class AcpRuntime {
     wireSeq: number,
   ): void {
     if (update.status === "completed" || update.status === "failed") {
-      this.dropToolPermission(update.toolCallId);
+      this.dropToolPermission(this.nativeSessionId, update.toolCallId);
     }
     if (
       update.sessionUpdate === "tool_call_update" &&
@@ -2626,6 +3144,10 @@ class AcpRuntime {
       this.liveOpenToolIds.has(current.id) &&
       this.toolKeepsTurnOpen(current);
     const { source, presentation: snapshot, context } = this.presentToolCall(update);
+    const referencedSessionId = extractSessionReference(snapshot.content);
+    if (referencedSessionId) {
+      this.subagents.linkToolCall(this.nativeSessionId, referencedSessionId, snapshot.id);
+    }
     const included = tool?.included ?? this.includesToolCall(snapshot);
     if (!included) {
       this.toolCalls.set(snapshot.id, {
@@ -2683,7 +3205,7 @@ class AcpRuntime {
     this.emit({
       type: "timeline.item",
       sessionId: this.options.boundarySessionId,
-      item: toolTimelineItem(snapshot),
+      item: this.buildToolTimelineItem(snapshot),
     });
     for (const observer of this.observers) {
       this.runObserverSync("onToolCall", () => observer.onToolCall?.(snapshot));
@@ -2718,7 +3240,7 @@ class AcpRuntime {
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
-        item: toolTimelineItem(snapshot),
+        item: this.buildToolTimelineItem(snapshot),
       });
     }
     if (replacement.length > 0) {
@@ -2733,9 +3255,12 @@ class AcpRuntime {
     input: Extract<ProviderInput, { type: "session.open" }>,
     isLoadedReplay: boolean,
   ): void {
-    const sessionTree = new ObserverSessionTree(input.sessionId, (reason) => {
-      this.reportObserverDrop(reason);
-    });
+    const sessionTree =
+      this.subsessionTree ??
+      new ObserverSessionTree(input.sessionId, (reason) => {
+        this.reportObserverDrop(reason);
+      });
+    this.subsessionTree = sessionTree;
     const context: AcpSessionObserverContext = {
       sessionId: input.sessionId,
       nativeSessionId: this.nativeSessionId,
@@ -2840,9 +3365,11 @@ class AcpRuntime {
   }
 
   private routeNotification(method: string, params: unknown): "forward" | "consumed" {
-    // Subagents and other native sessions share the connection; only observers see them.
-    if (this.belongsToOtherSession(params)) return "consumed";
+    // Forward all ACP client notifications (such as `session/update`) into the SDK's ordered
+    // notification lane so child updates are routed after their preceding `subagent_update`.
     if (CLIENT_NOTIFICATION_METHODS.has(method)) return "forward";
+    // Vendor notifications for other native sessions share the connection; only observers see them.
+    if (this.belongsToOtherSession(params)) return "consumed";
     if (!this.nativeSessionId && namedSessionId(params)) {
       this.unroutedNotifications.push({ method, params });
       return "consumed";
@@ -2931,6 +3458,9 @@ class AcpRuntime {
   }
 
   private call<Value>(operation: Promise<Value>, signal?: AbortSignal): Promise<Value> {
+    // SDK 2.x rejects pending requests when the connection closes; attach a no-op handler so
+    // losing a race against connection closure or abort never surfaces an unhandled rejection.
+    operation.catch(() => undefined);
     if (this.connection.signal.aborted) {
       return Promise.reject(this.transportClosedError("ACP transport is closed"));
     }
@@ -2984,6 +3514,7 @@ class AcpRuntime {
     }
     this.settlePendingWork(message);
     if (!this.nativeSessionId) return;
+    this.markSubagentsDisconnected();
     this.emit({
       type: "session.runtime_failed",
       sessionId: this.options.boundarySessionId,
@@ -3029,6 +3560,7 @@ class AcpRuntime {
       this.activePrompt.steerAbort.abort(new Error("Turn ended"));
     }
     this.fallbackChunkIds.clear();
+    this.flushAllChildSessionMessages();
     if (options?.suppressTrailingToolEcho) this.markOpenToolsCanceled();
     this.replacedOpenToolIds.clear();
     this.terminalizeTransientItems(state, options);
@@ -3206,12 +3738,17 @@ class AcpRuntime {
     this.fallbackChunkIds.clear();
     this.scheduleDeferredSettle();
     try {
-      const response = await this.call(
-        this.connection.prompt({ sessionId: this.nativeSessionId, prompt }),
+      const response = (await this.call(
+        this.connection.agent.request(methods.agent.session.prompt, {
+          sessionId: this.nativeSessionId,
+          prompt,
+        }),
       ).finally(async () => {
         active.unansweredPrompts -= 1;
         await this.drainNotifications();
-      });
+      })) as PromptResponse & {
+        usage?: { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number | null };
+      };
       if (active.retired || this.closing) return;
       if (response.usage) this.recordTurnUsage(active.turnId, response.usage);
       this.recordPromptReply(active, steerId, sequence, response);
@@ -3637,7 +4174,10 @@ function isReplayHistoryUpdate(update: SessionUpdate): boolean {
     update.sessionUpdate === "tool_call" ||
     update.sessionUpdate === "tool_call_update" ||
     update.sessionUpdate === "plan" ||
-    update.sessionUpdate === "compaction_update"
+    update.sessionUpdate === "compaction_update" ||
+    update.sessionUpdate === "subagent_update" ||
+    update.sessionUpdate === "session_message" ||
+    update.sessionUpdate === "session_message_chunk"
   );
 }
 
@@ -3800,22 +4340,24 @@ function firstText(...values: Array<string | null | undefined>): string | undefi
   return values.find((value): value is string => typeof value === "string");
 }
 
-function toAcpMcpServers(config: ProviderSessionConfig) {
-  return Object.entries(config.mcpServers).map(([name, server]) => {
+function toAcpMcpServers(config: ProviderSessionConfig): McpServer[] {
+  return Object.entries(config.mcpServers).map(([name, server]): McpServer => {
     if (server.type === "stdio") {
       return {
         name,
         command: server.command,
-        args: server.args ?? [],
+        args: [...(server.args ?? [])],
         env: Object.entries(server.env ?? {}).map(([key, value]) => ({ name: key, value })),
       };
     }
-    return {
-      type: server.type,
-      name,
-      url: server.url,
-      headers: Object.entries(server.headers ?? {}).map(([key, value]) => ({ name: key, value })),
-    };
+    const headers = Object.entries(server.headers ?? {}).map(([key, value]) => ({
+      name: key,
+      value,
+    }));
+    if (server.type === "http") {
+      return { type: "http", name, url: server.url, headers };
+    }
+    return { type: "sse", name, url: server.url, headers };
   });
 }
 
@@ -3989,12 +4531,22 @@ type SessionSetup = Pick<NewSessionResponse, "modes" | "configOptions">;
 
 type ToolCallTimelineItem = Extract<ProviderTimelineItem, { type: "tool_call" }>;
 
-function toolCallDetail(snapshot: AcpToolCallSnapshot): ProviderToolCallDetail {
-  return snapshot.detail ?? standardToolCallDetail(snapshot);
+function toolCallDetail(
+  snapshot: AcpToolCallSnapshot,
+  lookupSubagent?: (
+    sessionId: string,
+  ) => Pick<AcpSubagentRecord, "title" | "description"> | undefined,
+): ProviderToolCallDetail {
+  return snapshot.detail ?? standardToolCallDetail(snapshot, lookupSubagent);
 }
 
-function toolTimelineItem(snapshot: AcpToolCallSnapshot): ToolCallTimelineItem {
-  const detail = toolCallDetail(snapshot);
+function toolTimelineItem(
+  snapshot: AcpToolCallSnapshot,
+  lookupSubagent?: (
+    sessionId: string,
+  ) => Pick<AcpSubagentRecord, "title" | "description"> | undefined,
+): ToolCallTimelineItem {
+  const detail = toolCallDetail(snapshot, lookupSubagent);
   const status =
     snapshot.status === "in_progress" || snapshot.status === "pending"
       ? "running"

@@ -8,13 +8,14 @@ import { PassThrough, Readable, Writable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import {
-  AgentSideConnection,
-  ClientSideConnection,
+  agent as createAcpAgentApp,
+  client as createAcpClientApp,
+  methods,
   PROTOCOL_VERSION,
   RequestError,
   ndJsonStream,
-  type Agent,
-  type Client,
+  type AgentConnection,
+  type ClientConnection,
   type CreateTerminalRequest,
   PermissionOption,
   PromptResponse,
@@ -27,6 +28,7 @@ import {
 import {
   ACPAgentClient,
   ACPAgentSession,
+  type ACPClientHandler,
   type SpawnedACPProcess,
   type SessionStateResponse,
   buildACPClientCapabilities,
@@ -75,13 +77,14 @@ import { asInternals } from "../../test-utils/class-mocks.js";
 import * as spawnUtils from "../../../utils/spawn.js";
 
 describe("buildACPClientCapabilities", () => {
-  test("enables terminal execution on the host while keeping filesystem operations with the agent by default", () => {
+  test("enables terminal execution and ACP v1 subagents on the host while keeping filesystem operations with the agent by default", () => {
     expect(buildACPClientCapabilities()).toEqual({
       fs: {
         readTextFile: false,
         writeTextFile: false,
       },
       terminal: true,
+      subagents: {},
     });
   });
 
@@ -102,17 +105,142 @@ describe("buildACPClientCapabilities", () => {
         writeTextFile: false,
       },
       terminal: false,
+      subagents: {},
       _meta: { source: "provider" },
     });
   });
 });
 
+type StubRpcHandler = (params: never) => Promise<unknown>;
+
+interface StubACPConnectionHandlers {
+  initialize?: StubRpcHandler;
+  newSession?: StubRpcHandler;
+  loadSession?: StubRpcHandler;
+  listSessions?: StubRpcHandler;
+  unstable_resumeSession?: StubRpcHandler;
+  unstable_closeSession?: StubRpcHandler;
+  setSessionMode?: StubRpcHandler;
+  setSessionConfigOption?: StubRpcHandler;
+  unstable_setSessionModel?: StubRpcHandler;
+  prompt?: StubRpcHandler;
+  cancel?: StubRpcHandler;
+  extMethod?: (method: string, params: never) => Promise<unknown>;
+  signal?: AbortSignal;
+}
+
+function stubACPConnection(handlers: StubACPConnectionHandlers = {}): ClientConnection {
+  const signal = handlers.signal ?? new AbortController().signal;
+  const requestTable: Record<string, StubRpcHandler | undefined> = {
+    [methods.agent.initialize]: handlers.initialize,
+    [methods.agent.session.new]: handlers.newSession,
+    [methods.agent.session.load]: handlers.loadSession,
+    [methods.agent.session.list]: handlers.listSessions,
+    [methods.agent.session.resume]: handlers.unstable_resumeSession,
+    [methods.agent.session.close]: handlers.unstable_closeSession,
+    [methods.agent.session.setMode]: handlers.setSessionMode,
+    [methods.agent.session.setConfigOption]: handlers.setSessionConfigOption,
+    "session/set_model": handlers.unstable_setSessionModel,
+    [methods.agent.session.prompt]: handlers.prompt,
+  };
+  return {
+    signal,
+    closed: new Promise<void>(() => undefined),
+    close: () => undefined,
+    agent: {
+      request: (method: string, params?: unknown) => {
+        if (Object.hasOwn(requestTable, method)) {
+          return requestTable[method]?.(params as never);
+        }
+        if (handlers.extMethod) return handlers.extMethod(method, params as never);
+        return Promise.reject(new Error(`Unexpected stub ACP request: ${method}`));
+      },
+      notify: (method: string, params?: unknown) => {
+        if (method === methods.agent.session.cancel) {
+          return handlers.cancel?.(params as never) ?? Promise.resolve();
+        }
+        return Promise.resolve();
+      },
+    },
+  } as unknown as ClientConnection;
+}
+
+interface TestAgentHandlers {
+  initialize: StubRpcHandler;
+  newSession: StubRpcHandler;
+  loadSession?: StubRpcHandler;
+  listSessions?: StubRpcHandler;
+  setSessionConfigOption?: StubRpcHandler;
+  prompt: StubRpcHandler;
+  authenticate?: StubRpcHandler;
+  cancel?: StubRpcHandler;
+}
+
+function connectTestAgent(
+  handlers: TestAgentHandlers,
+  stream: ReturnType<typeof ndJsonStream>,
+): AgentConnection {
+  let app = createAcpAgentApp()
+    .onRequest(
+      methods.agent.initialize,
+      ({ params }) => handlers.initialize(params as never) as Promise<never>,
+    )
+    .onRequest(
+      methods.agent.session.new,
+      ({ params }) => handlers.newSession(params as never) as Promise<never>,
+    )
+    .onRequest(
+      methods.agent.session.prompt,
+      ({ params }) => handlers.prompt(params as never) as Promise<never>,
+    )
+    .onRequest(
+      methods.agent.authenticate,
+      ({ params }) =>
+        (handlers.authenticate
+          ? handlers.authenticate(params as never)
+          : Promise.resolve({})) as Promise<never>,
+    )
+    .onNotification(
+      methods.agent.session.cancel,
+      ({ params }) =>
+        (handlers.cancel ? handlers.cancel(params as never) : Promise.resolve()) as Promise<void>,
+    );
+  if (handlers.loadSession) {
+    const onLoad = handlers.loadSession;
+    app = app.onRequest(
+      methods.agent.session.load,
+      ({ params }) => onLoad(params as never) as Promise<never>,
+    );
+  }
+  if (handlers.listSessions) {
+    const onList = handlers.listSessions;
+    app = app.onRequest(
+      methods.agent.session.list,
+      ({ params }) => onList(params as never) as Promise<never>,
+    );
+  }
+  if (handlers.setSessionConfigOption) {
+    const onSetConfig = handlers.setSessionConfigOption;
+    app = app.onRequest(
+      methods.agent.session.setConfigOption,
+      ({ params }) => onSetConfig(params as never) as Promise<never>,
+    );
+  }
+  return app.connect(stream);
+}
+
+function connectNoopClient(stream: ReturnType<typeof ndJsonStream>): ClientConnection {
+  return createAcpClientApp()
+    .onRequest(methods.client.session.requestPermission, async () => ({
+      outcome: { outcome: "cancelled" },
+    }))
+    .onNotification(methods.client.session.update, async () => undefined)
+    .connect(stream);
+}
+
 interface ACPSessionInternals {
   sessionId: string | null;
-  connection: {
-    prompt: (...args: unknown[]) => Promise<PromptResponse>;
-    signal: AbortSignal;
-  };
+  connection: ClientConnection;
   activeForegroundTurnId: string | null;
   configOptions: SessionConfigOption[];
   translateSessionUpdate(update: SessionUpdate): AgentStreamEvent[];
@@ -122,10 +250,7 @@ interface ACPSessionInternals {
 function openPromptConnection(
   prompt: (...args: unknown[]) => Promise<unknown>,
 ): ACPSessionInternals["connection"] {
-  return {
-    prompt: prompt as ACPSessionInternals["connection"]["prompt"],
-    signal: new AbortController().signal,
-  };
+  return stubACPConnection({ prompt });
 }
 
 function terminalEvents(events: AgentStreamEvent[]): AgentStreamEvent[] {
@@ -139,28 +264,14 @@ function terminalEvents(events: AgentStreamEvent[]): AgentStreamEvent[] {
 
 interface ACPModelSelectionInternals {
   sessionId: string | null;
-  connection: {
-    setSessionConfigOption: (input: {
-      sessionId: string;
-      configId: string;
-      value: string;
-    }) => Promise<unknown>;
-  };
+  connection: ClientConnection;
   configOptions: SessionConfigOption[];
 }
 
 interface ACPConfiguredOverrideInternals {
   applySessionState(response: SessionStateResponse): void;
   sessionId: string | null;
-  connection: {
-    setSessionMode: (input: { sessionId: string; modeId: string }) => Promise<void>;
-    setSessionConfigOption: (input: {
-      sessionId: string;
-      configId: string;
-      value: string;
-    }) => Promise<unknown>;
-    unstable_setSessionModel?: (input: { sessionId: string; modelId: string }) => Promise<void>;
-  };
+  connection: ClientConnection;
   configOptions: SessionConfigOption[];
   availableModes: Array<{ id: string; label: string; description?: string }>;
   availableModels: Array<{ modelId: string; name: string; description?: string | null }> | null;
@@ -442,7 +553,7 @@ function prepareConfiguredOverrideSession(
     currentModel?: string | null;
     availableModels?: Array<{ modelId: string; name: string; description?: string | null }> | null;
     configOptions?: SessionConfigOption[];
-    connection?: Partial<ACPConfiguredOverrideInternals["connection"]>;
+    connection?: Partial<StubACPConnectionHandlers>;
   } = {},
 ): {
   internals: ACPConfiguredOverrideInternals;
@@ -475,12 +586,12 @@ function prepareConfiguredOverrideSession(
     configOptions: options.configOptions ?? [],
   });
   internals.sessionId = "session-1";
-  internals.connection = {
+  internals.connection = stubACPConnection({
     setSessionMode,
     setSessionConfigOption,
     unstable_setSessionModel: unstableSetSessionModel,
     ...options.connection,
-  };
+  });
   internals.availableModes = options.availableModes ?? [];
   internals.availableModels = options.availableModels ?? null;
   internals.configOptions = options.configOptions ?? [];
@@ -509,7 +620,7 @@ test("ACP setModel only uses config-option fallback when the matching select cho
   }));
   const internals = asInternals<ACPModelSelectionInternals>(session);
   internals.sessionId = "session-1";
-  internals.connection = { setSessionConfigOption };
+  internals.connection = stubACPConnection({ setSessionConfigOption });
   internals.configOptions = [
     {
       id: "model-option",
@@ -1550,11 +1661,11 @@ describe("ACPAgentSession Zed parity", () => {
     const unsubscribe = session.subscribe((event) => events.push(event));
     internals.sessionId = "session-1";
     internals.configOptions = [selectConfigOption("mode", ["ask", "default"], "ask")];
-    internals.connection = {
+    internals.connection = stubACPConnection({
       setSessionConfigOption: vi.fn(async () => ({
         configOptions: [selectConfigOption("mode", ["ask", "default"], "default")],
       })),
-    };
+    });
 
     await session.setMode("ask");
     unsubscribe();
@@ -1580,11 +1691,11 @@ describe("ACPAgentSession Zed parity", () => {
     const unsubscribe = session.subscribe((event) => events.push(event));
     internals.sessionId = "session-1";
     internals.configOptions = [selectConfigOption("model", ["claude-sonnet", "sonnet"], "sonnet")];
-    internals.connection = {
+    internals.connection = stubACPConnection({
       setSessionConfigOption: vi.fn(async () => ({
         configOptions: [selectConfigOption("model", ["claude-sonnet", "sonnet"], "sonnet")],
       })),
-    };
+    });
 
     await session.setModel("claude-sonnet");
     unsubscribe();
@@ -1606,11 +1717,11 @@ describe("ACPAgentSession Zed parity", () => {
     internals.configOptions = [
       selectConfigOption("thought_level", ["think-hard", "high"], "think-hard"),
     ];
-    internals.connection = {
+    internals.connection = stubACPConnection({
       setSessionConfigOption: vi.fn(async () => ({
         configOptions: [selectConfigOption("thought_level", ["think-hard", "high"], "high")],
       })),
-    };
+    });
 
     await session.setThinkingOption("think-hard");
     unsubscribe();
@@ -1876,7 +1987,7 @@ describe("ACPAgentSession Zed parity", () => {
     const session = createSessionWithConfig({ provider: "generic-acp" });
     const internals = asInternals<ACPSessionInternals>(session);
     internals.sessionId = "session-1";
-    internals.connection = {};
+    internals.connection = stubACPConnection();
 
     await session.applyOptions({ auto_accept: true });
 
@@ -2598,7 +2709,7 @@ describe("ACPAgentClient modelTransformer", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
-          connection: {
+          connection: stubACPConnection({
             newSession: vi.fn().mockResolvedValue({
               models: {
                 availableModels: [
@@ -2612,7 +2723,7 @@ describe("ACPAgentClient modelTransformer", () => {
               },
               configOptions: [],
             }),
-          },
+          }),
           initialize: { agentCapabilities: {} },
         } as SpawnedACPProcess;
       }
@@ -2719,7 +2830,7 @@ describe("ACPAgentClient catalog discovery without a model resolver", () => {
       };
       const clientToAgent = new TransformStream<Uint8Array, Uint8Array>();
       const agentToClient = new TransformStream<Uint8Array, Uint8Array>();
-      const agent: Agent = {
+      const agent: TestAgentHandlers = {
         async initialize() {
           return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
         },
@@ -2736,20 +2847,16 @@ describe("ACPAgentClient catalog discovery without a model resolver", () => {
         async authenticate() {},
         async cancel() {},
       };
-      const agentConnection = new AgentSideConnection(
-        () => agent,
+      const agentConnection = connectTestAgent(
+        agent,
         ndJsonStream(agentToClient.writable, clientToAgent.readable),
       );
-      const connection = new ClientSideConnection(
-        () => ({
-          async requestPermission() {
-            return { outcome: { outcome: "cancelled" } };
-          },
-          async sessionUpdate() {},
-        }),
+      const connection = connectNoopClient(
         ndJsonStream(clientToAgent.writable, agentToClient.readable),
       );
-      const initialize = await connection.initialize({ protocolVersion: PROTOCOL_VERSION });
+      const initialize = await connection.agent.request(methods.agent.initialize, {
+        protocolVersion: PROTOCOL_VERSION,
+      });
       class CatalogClient extends GenericACPAgentClient {
         protected override async spawnProcess(): Promise<SpawnedACPProcess> {
           return { child: createProbeChildStub(), connection, initialize };
@@ -2820,7 +2927,7 @@ describe("ACPAgentClient catalog discovery without a model resolver", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
-          connection: {
+          connection: stubACPConnection({
             newSession: vi.fn().mockResolvedValue({
               sessionId: "session-1",
               configOptions: [
@@ -2849,7 +2956,7 @@ describe("ACPAgentClient catalog discovery without a model resolver", () => {
               ],
             }),
             setSessionConfigOption,
-          },
+          }),
           initialize: { agentCapabilities: {} },
         } as unknown as SpawnedACPProcess;
       }
@@ -2986,12 +3093,12 @@ describe("ACPAgentClient config features", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
-          connection: {
+          connection: stubACPConnection({
             newSession: vi.fn().mockResolvedValue({
               sessionId: "session-1",
               configOptions: [copilotAgentConfigOption("Probe Agent")],
             }),
-          },
+          }),
           initialize: { agentCapabilities: {} },
         } as SpawnedACPProcess;
       }
@@ -3044,9 +3151,9 @@ describe("ACPAgentClient sessionResponseTransformer", () => {
 
       return {
         child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
-        connection: {
+        connection: stubACPConnection({
           newSession: vi.fn().mockResolvedValue(response),
-        },
+        }),
         initialize: { agentCapabilities: {} },
       } as SpawnedACPProcess;
     }
@@ -3092,7 +3199,7 @@ describe("ACPAgentClient fetchCatalog", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
-          connection: { newSession },
+          connection: stubACPConnection({ newSession }),
           initialize: { agentCapabilities: {} },
         } as SpawnedACPProcess;
       }
@@ -3120,7 +3227,7 @@ describe("ACPAgentClient fetchCatalog", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
-          connection: {
+          connection: stubACPConnection({
             newSession: vi.fn().mockResolvedValue({
               modes: null,
               configOptions: [
@@ -3138,7 +3245,7 @@ describe("ACPAgentClient fetchCatalog", () => {
                 },
               ],
             }),
-          },
+          }),
           initialize: { agentCapabilities: {} },
         } as SpawnedACPProcess;
       }
@@ -3167,12 +3274,12 @@ describe("ACPAgentClient listImportableSessions", () => {
     class TestClient extends ACPAgentClient {
       protected override async spawnProcess(
         _env?: Record<string, string>,
-        options?: { client?: Client },
+        options?: { client?: ACPClientHandler },
       ): Promise<SpawnedACPProcess> {
         const client = options!.client!;
         return {
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
-          connection: {
+          connection: stubACPConnection({
             listSessions: async () => ({
               sessions: [{ sessionId: "s1", cwd: "/tmp", title: null, updatedAt: null }],
               nextCursor: null,
@@ -3191,7 +3298,7 @@ describe("ACPAgentClient listImportableSessions", () => {
               }
               return {};
             },
-          },
+          }),
           initialize: {
             agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
           },
@@ -3215,7 +3322,7 @@ describe("ACPAgentClient listImportableSessions", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
-          connection: { listSessions: args.listSessions },
+          connection: stubACPConnection({ listSessions: args.listSessions }),
           initialize: {
             agentCapabilities:
               args.supportsList === false ? {} : { sessionCapabilities: { list: {} } },
@@ -3366,17 +3473,11 @@ describe("ACPAgentClient import listing deadlines", () => {
       async authenticate() {},
       async cancel() {},
     };
-    const agentConnection = new AgentSideConnection(
-      () => agent,
+    const agentConnection = connectTestAgent(
+      agent,
       ndJsonStream(Writable.toWeb(agentToClient), Readable.toWeb(clientToAgent)),
     );
-    const connection = new ClientSideConnection(
-      () => ({
-        async requestPermission() {
-          return { outcome: { outcome: "cancelled" } };
-        },
-        async sessionUpdate() {},
-      }),
+    const connection = connectNoopClient(
       ndJsonStream(Writable.toWeb(clientToAgent), Readable.toWeb(agentToClient)),
     );
 
@@ -4032,9 +4133,9 @@ describe("ACPAgentSession", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child: createProbeChildStub(),
-          connection: {
+          connection: stubACPConnection({
             newSession,
-          } as unknown as ClientSideConnection,
+          }),
           initialize: {
             protocolVersion: PROTOCOL_VERSION,
             agentCapabilities:
@@ -4842,7 +4943,7 @@ describe("ACPAgentSession", () => {
       cause: "auth_required",
       errorMessage: "Please authenticate to continue. Run `/login` to log in.",
     };
-    const agent: Agent = {
+    const agent: TestAgentHandlers = {
       async initialize() {
         return {
           protocolVersion: PROTOCOL_VERSION,
@@ -4859,26 +4960,20 @@ describe("ACPAgentSession", () => {
       async authenticate() {},
       async cancel() {},
     };
-    const agentConnection = new AgentSideConnection(
-      () => agent,
+    const agentConnection = connectTestAgent(
+      agent,
       ndJsonStream(agentToClient.writable, clientToAgent.readable),
     );
-    const connection = new ClientSideConnection(
-      () => ({
-        async requestPermission() {
-          return { outcome: { outcome: "cancelled" } };
-        },
-        async sessionUpdate() {},
-      }),
+    const connection = connectNoopClient(
       ndJsonStream(clientToAgent.writable, agentToClient.readable),
     );
-    await connection.initialize({
+    await connection.agent.request(methods.agent.initialize, {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: {},
       clientInfo: { name: "Paseo test", version: "dev" },
     });
     expect(agentConnection.signal.aborted).toBe(false);
-    const sessionResponse = await connection.newSession({
+    const sessionResponse = await connection.agent.request(methods.agent.session.new, {
       cwd: "/tmp/paseo-acp-test",
       mcpServers: [],
     });
@@ -4907,7 +5002,7 @@ describe("ACPAgentSession", () => {
     });
   });
 
-  function fakeACPAgent(prompt: Agent["prompt"]): Agent {
+  function fakeACPAgent(prompt: TestAgentHandlers["prompt"]): TestAgentHandlers {
     return {
       async initialize() {
         return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
@@ -4922,11 +5017,11 @@ describe("ACPAgentSession", () => {
   }
 
   async function connectInMemoryACPAgent(
-    agent: Agent,
+    agent: TestAgentHandlers,
     options: { closeAfterPromptResponse?: boolean } = {},
   ): Promise<{
-    agentConnection: AgentSideConnection;
-    connection: ClientSideConnection;
+    agentConnection: AgentConnection;
+    connection: ClientConnection;
     sessionId: string;
     closeTransport: () => Promise<void>;
   }> {
@@ -4934,8 +5029,8 @@ describe("ACPAgentSession", () => {
     const agentToClient = new TransformStream<Uint8Array, Uint8Array>();
     const agentOutput = agentToClient.writable.getWriter();
     const decoder = new TextDecoder();
-    const agentConnection = new AgentSideConnection(
-      () => agent,
+    const agentConnection = connectTestAgent(
+      agent,
       ndJsonStream(
         new WritableStream<Uint8Array>({
           async write(chunk) {
@@ -4948,21 +5043,15 @@ describe("ACPAgentSession", () => {
         clientToAgent.readable,
       ),
     );
-    const connection = new ClientSideConnection(
-      () => ({
-        async requestPermission() {
-          return { outcome: { outcome: "cancelled" } };
-        },
-        async sessionUpdate() {},
-      }),
+    const connection = connectNoopClient(
       ndJsonStream(clientToAgent.writable, agentToClient.readable),
     );
-    await connection.initialize({
+    await connection.agent.request(methods.agent.initialize, {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: {},
       clientInfo: { name: "Paseo test", version: "dev" },
     });
-    const { sessionId } = await connection.newSession({
+    const { sessionId } = await connection.agent.request(methods.agent.session.new, {
       cwd: "/tmp/paseo-acp-test",
       mcpServers: [],
     });
@@ -5135,7 +5224,10 @@ describe("ACPAgentSession close() tree-kill", () => {
       internals.sessionId = "session-1";
       internals.activeForegroundTurnId = "turn-1";
       internals.agentCapabilities = { sessionCapabilities: { close: {} } };
-      internals.connection = { cancel, unstable_closeSession: unstableCloseSession };
+      internals.connection = stubACPConnection({
+        cancel,
+        unstable_closeSession: unstableCloseSession,
+      });
 
       let settled = false;
       const closing = (async () => {
@@ -5252,9 +5344,9 @@ describe("ACPAgentSession initialization cleanup", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child,
-          connection: {
+          connection: stubACPConnection({
             newSession: vi.fn().mockRejectedValue(new Error("session/new failed")),
-          } as unknown as ClientSideConnection,
+          }),
           initialize: { agentCapabilities: {} },
         };
       }
@@ -5288,9 +5380,9 @@ describe("ACPAgentSession initialization cleanup", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child,
-          connection: {
+          connection: stubACPConnection({
             loadSession: vi.fn().mockRejectedValue(new Error("session/load failed")),
-          } as unknown as ClientSideConnection,
+          }),
           initialize: { agentCapabilities: { loadSession: true } },
         };
       }
@@ -5331,13 +5423,13 @@ describe("ACPAgentClient probe cleanup", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child,
-          connection: {
+          connection: stubACPConnection({
             newSession: vi.fn().mockResolvedValue({
               modes: null,
               models: null,
               configOptions: [],
             }),
-          },
+          }),
           initialize: { agentCapabilities: {} },
         } as SpawnedACPProcess;
       }
@@ -5371,7 +5463,7 @@ describe("ACPAgentClient probe cleanup", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child,
-          connection: {
+          connection: stubACPConnection({
             newSession: vi.fn().mockResolvedValue({
               sessionId: "catalog-probe-session",
               modes: null,
@@ -5379,7 +5471,7 @@ describe("ACPAgentClient probe cleanup", () => {
               configOptions: [],
             }),
             unstable_closeSession: closeSession,
-          },
+          }),
           initialize: { agentCapabilities: { sessionCapabilities: { close: {} } } },
         } as unknown as SpawnedACPProcess;
       }
@@ -5426,7 +5518,7 @@ describe("ACPAgentClient probe cleanup", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child,
-          connection: { newSession, unstable_closeSession: closeSession },
+          connection: stubACPConnection({ newSession, unstable_closeSession: closeSession }),
           initialize: { agentCapabilities: { sessionCapabilities: { close: {} } } },
         } as unknown as SpawnedACPProcess;
       }
@@ -5471,7 +5563,7 @@ describe("ACPAgentClient probe cleanup", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child,
-          connection: {
+          connection: stubACPConnection({
             newSession: vi.fn().mockResolvedValue({
               sessionId: "feature-probe-session",
               modes: null,
@@ -5479,7 +5571,7 @@ describe("ACPAgentClient probe cleanup", () => {
               configOptions: [copilotAgentConfigOption("Probe Agent")],
             }),
             unstable_closeSession: closeSession,
-          },
+          }),
           initialize: { agentCapabilities: { sessionCapabilities: { close: {} } } },
         } as unknown as SpawnedACPProcess;
       }
@@ -5508,7 +5600,7 @@ describe("ACPAgentClient probe cleanup", () => {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child,
-          connection: {
+          connection: stubACPConnection({
             newSession: vi.fn().mockResolvedValue({
               sessionId: "catalog-probe-session",
               modes: null,
@@ -5516,7 +5608,7 @@ describe("ACPAgentClient probe cleanup", () => {
               configOptions: [],
             }),
             unstable_closeSession: vi.fn().mockRejectedValue(new Error("close failed")),
-          },
+          }),
           initialize: { agentCapabilities: { sessionCapabilities: { close: {} } } },
         } as unknown as SpawnedACPProcess;
       }
@@ -5546,7 +5638,7 @@ describe("ACPAgentClient probe cleanup", () => {
         protected override async spawnProcess(): Promise<SpawnedACPProcess> {
           return {
             child,
-            connection: {
+            connection: stubACPConnection({
               listSessions: vi.fn().mockResolvedValue({
                 sessions: [
                   {
@@ -5560,7 +5652,7 @@ describe("ACPAgentClient probe cleanup", () => {
               }),
               loadSession,
               unstable_closeSession: vi.fn().mockResolvedValue({}),
-            },
+            }),
             initialize: {
               agentCapabilities: {
                 loadSession: true,
@@ -5633,11 +5725,11 @@ describe("ACP session/load invariant — cwd and mcpServers always passed", () =
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child: createProbeChildStub(),
-          connection: {
+          connection: stubACPConnection({
             prompt: vi.fn(),
             loadSession,
             unstable_resumeSession: unstableResumeSession,
-          } as unknown as ClientSideConnection,
+          }),
           initialize: { agentCapabilities: args.capabilities ?? {} },
         } as SpawnedACPProcess;
       }
@@ -5955,27 +6047,18 @@ describe("ACP session/load invariant — cwd and mcpServers always passed", () =
 const SILENT_CLOSE_ACP_AGENT = `
 import { readFileSync, writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
-const { AgentSideConnection, PROTOCOL_VERSION, ndJsonStream } = await import(process.env.ACP_SDK_URL);
+const { agent, methods, PROTOCOL_VERSION, ndJsonStream } = await import(process.env.ACP_SDK_URL);
 writeFileSync(process.env.ACP_PID_FILE, String(process.pid));
-new AgentSideConnection(
-  () => ({
-    async initialize() {
-      return {
-        protocolVersion: PROTOCOL_VERSION,
-        agentCapabilities: { sessionCapabilities: { close: {} } },
-      };
-    },
-    async newSession() {
-      return { sessionId: "silent-close-session" };
-    },
-    async authenticate() {},
-    async cancel() {},
-    unstable_closeSession() {
-      return new Promise(() => {});
-    },
-  }),
-  ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)),
-);
+agent()
+  .onRequest(methods.agent.initialize, async () => ({
+    protocolVersion: PROTOCOL_VERSION,
+    agentCapabilities: { sessionCapabilities: { close: {} } },
+  }))
+  .onRequest(methods.agent.session.new, async () => ({ sessionId: "silent-close-session" }))
+  .onRequest(methods.agent.authenticate, async () => ({}))
+  .onNotification(methods.agent.session.cancel, async () => {})
+  .onRequest(methods.agent.session.close, () => new Promise(() => {}))
+  .connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));
 `;
 
 function isProcessAlive(pid: number): boolean {
@@ -6068,28 +6151,24 @@ describe("ACPAgentSession close() with an unresponsive provider", () => {
 
 const EXITING_ACP_AGENT = `
 import { Readable, Writable } from "node:stream";
-const { AgentSideConnection, PROTOCOL_VERSION, ndJsonStream } = await import(process.env.ACP_SDK_URL);
-new AgentSideConnection(
-  () => ({
-    async initialize() {
-      return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
-    },
-    async newSession() {
-      return { sessionId: "exiting-session" };
-    },
-    async authenticate() {},
-    async cancel() {},
-    async prompt({ prompt }) {
-      if (prompt[0]?.text === "crash") {
-        process.stderr.write("fixture crash\\n");
-        process.exit(3);
-      }
-      setTimeout(() => process.exit(0), 100);
-      return { stopReason: "end_turn" };
-    },
-  }),
-  ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)),
-);
+const { agent, methods, PROTOCOL_VERSION, ndJsonStream } = await import(process.env.ACP_SDK_URL);
+agent()
+  .onRequest(methods.agent.initialize, async () => ({
+    protocolVersion: PROTOCOL_VERSION,
+    agentCapabilities: {},
+  }))
+  .onRequest(methods.agent.session.new, async () => ({ sessionId: "exiting-session" }))
+  .onRequest(methods.agent.authenticate, async () => ({}))
+  .onNotification(methods.agent.session.cancel, async () => {})
+  .onRequest(methods.agent.session.prompt, async ({ params: { prompt } }) => {
+    if (prompt[0]?.text === "crash") {
+      process.stderr.write("fixture crash\\n");
+      process.exit(3);
+    }
+    setTimeout(() => process.exit(0), 100);
+    return { stopReason: "end_turn" };
+  })
+  .connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));
 `;
 
 describe("ACPAgentSession after its provider process exits", () => {
@@ -6130,9 +6209,7 @@ describe("ACPAgentSession after its provider process exits", () => {
     const provider = await startExitingProvider();
     const events: AgentStreamEvent[] = [];
     provider.subscribe((event) => events.push(event));
-    const internals = asInternals<{ child: ChildProcess; connection: ClientSideConnection }>(
-      provider,
-    );
+    const internals = asInternals<{ child: ChildProcess; connection: ClientConnection }>(provider);
     const { child, connection } = internals;
 
     const { turnId } = await provider.startTurn("first");
@@ -6173,7 +6250,7 @@ describe("ACPAgentSession after its provider process exits", () => {
 // like Cline, runs any model id it is given.
 const PERMISSIVE_MODEL_ACP_AGENT = `
 import { Readable, Writable } from "node:stream";
-const { AgentSideConnection, PROTOCOL_VERSION, ndJsonStream } = await import(process.env.ACP_SDK_URL);
+const { agent, methods, PROTOCOL_VERSION, ndJsonStream } = await import(process.env.ACP_SDK_URL);
 let currentModelId = "advertised-default";
 const modelState = () =>
   process.env.ACP_ADVERTISE_MODELS === "none"
@@ -6185,29 +6262,24 @@ const modelState = () =>
           { modelId: "advertised-other", name: "Advertised other" },
         ],
       };
-new AgentSideConnection(
-  () => ({
-    async initialize() {
-      return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true } };
-    },
-    async newSession() {
-      return { sessionId: "permissive-session", models: modelState() };
-    },
-    async loadSession() {
-      return { models: modelState() };
-    },
-    async unstable_setSessionModel({ modelId }) {
-      currentModelId = modelId;
-      return {};
-    },
-    async authenticate() {},
-    async cancel() {},
-    async prompt() {
-      return { stopReason: "end_turn" };
-    },
-  }),
-  ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)),
-);
+agent()
+  .onRequest(methods.agent.initialize, async () => ({
+    protocolVersion: PROTOCOL_VERSION,
+    agentCapabilities: { loadSession: true },
+  }))
+  .onRequest(methods.agent.session.new, async () => ({
+    sessionId: "permissive-session",
+    models: modelState(),
+  }))
+  .onRequest(methods.agent.session.load, async () => ({ models: modelState() }))
+  .onRequest("session/set_model", (p) => p, async ({ params }) => {
+    currentModelId = params.modelId;
+    return {};
+  })
+  .onRequest(methods.agent.authenticate, async () => ({}))
+  .onNotification(methods.agent.session.cancel, async () => {})
+  .onRequest(methods.agent.session.prompt, async () => ({ stopReason: "end_turn" }))
+  .connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));
 `;
 
 describe("ACP idle runtime cleanup", () => {
@@ -6686,10 +6758,12 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
         const pids = (await readFile(pidLog, "utf8")).trim().split("\n").map(Number);
         const reloadedPid = pids.at(-1)!;
         expect(reloadedPid).not.toBe(firstPid);
-        const methods = await readControllableAcpLog(methodLog);
+        const observedMethods = await readControllableAcpLog(methodLog);
         const expectedMethod = resumeMode === "load" ? "session/load" : "session/resume";
         expect(
-          methods.some((entry) => entry.pid === reloadedPid && entry.method === expectedMethod),
+          observedMethods.some(
+            (entry) => entry.pid === reloadedPid && entry.method === expectedMethod,
+          ),
         ).toBe(true);
       } finally {
         await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
@@ -6910,14 +6984,14 @@ lines.on("line", (line) => {
       internals.child = child;
       internals.sessionId = "session-1";
       internals.agentCapabilities = { loadSession: true };
-      internals.connection = {
+      internals.connection = stubACPConnection({
         prompt: () =>
           new Promise<PromptResponse>((resolve) => {
             resolvePrompt = resolve;
           }),
         cancel,
         signal: new AbortController().signal,
-      };
+      });
 
       await session.startTurn("slow-cancel");
       let done = false;
@@ -7132,7 +7206,7 @@ describe("ACPAgentClient catalog discovery for agents that list levels on model 
     };
     const clientToAgent = new TransformStream<Uint8Array, Uint8Array>();
     const agentToClient = new TransformStream<Uint8Array, Uint8Array>();
-    const agent: Agent = {
+    const agent: TestAgentHandlers = {
       async initialize() {
         return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
       },
@@ -7148,20 +7222,16 @@ describe("ACPAgentClient catalog discovery for agents that list levels on model 
       async authenticate() {},
       async cancel() {},
     };
-    const agentConnection = new AgentSideConnection(
-      () => agent,
+    const agentConnection = connectTestAgent(
+      agent,
       ndJsonStream(agentToClient.writable, clientToAgent.readable),
     );
-    const connection = new ClientSideConnection(
-      () => ({
-        async requestPermission() {
-          return { outcome: { outcome: "cancelled" } };
-        },
-        async sessionUpdate() {},
-      }),
+    const connection = connectNoopClient(
       ndJsonStream(clientToAgent.writable, agentToClient.readable),
     );
-    const initialize = await connection.initialize({ protocolVersion: PROTOCOL_VERSION });
+    const initialize = await connection.agent.request(methods.agent.initialize, {
+      protocolVersion: PROTOCOL_VERSION,
+    });
     class CatalogClient extends GenericACPAgentClient {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return { child: createProbeChildStub(), connection, initialize };

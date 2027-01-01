@@ -5,9 +5,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  AgentSideConnection,
+  agent as createAcpAgent,
+  methods as acpMethods,
   PROTOCOL_VERSION,
-  type Agent,
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 import type {
@@ -1140,16 +1140,22 @@ lines.on("line", (line) => {
     const connector = () => {
       const clientToAgent = new TransformStream();
       const agentToClient = new TransformStream();
-      const agent: Agent = {
-        initialize: async () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} }),
-        newSession: async () => ({ sessionId: "sdk-session", modes: null, configOptions: [] }),
-        prompt: async () => ({ stopReason: "end_turn" }),
-        cancel: async () => undefined,
-      };
-      const agentConnection = new AgentSideConnection(() => agent, {
-        writable: agentToClient.writable,
-        readable: clientToAgent.readable,
-      });
+      const agentConnection = createAcpAgent()
+        .onRequest(acpMethods.agent.initialize, async () => ({
+          protocolVersion: PROTOCOL_VERSION,
+          agentCapabilities: {},
+        }))
+        .onRequest(acpMethods.agent.session.new, async () => ({
+          sessionId: "sdk-session",
+          modes: null,
+          configOptions: [],
+        }))
+        .onRequest(acpMethods.agent.session.prompt, async () => ({ stopReason: "end_turn" }))
+        .onNotification(acpMethods.agent.session.cancel, async () => undefined)
+        .connect({
+          writable: agentToClient.writable,
+          readable: clientToAgent.readable,
+        });
       void agentConnection;
       return {
         writable: clientToAgent.writable,
@@ -10435,7 +10441,7 @@ lines.on("line", (line) => {
 });
 
 describe("session.subsession observer", () => {
-  it("negotiates session.subsession only when a transformer defines createSessionObserver and host offers it", async () => {
+  it("negotiates session.subsession whenever the host offers it and invokes createSessionObserver only when negotiated", async () => {
     const executable = await fakeAcp(`
 const readline = require("node:readline");
 const lines = readline.createInterface({ input: process.stdin });
@@ -10461,12 +10467,12 @@ lines.on("line", (line) => {
       label: "No Observer",
       command: [process.execPath, executable],
     });
-    const noCapConn = await withoutReg.connect({
+    const nativeConn = await withoutReg.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.subsession"],
     });
-    expect(noCapConn.capabilities).not.toContain("session.subsession");
-    await noCapConn.close();
+    expect(nativeConn.capabilities).toContain("session.subsession");
+    await nativeConn.close();
 
     const withReg = runAcpProvider({
       id: "with-observer",

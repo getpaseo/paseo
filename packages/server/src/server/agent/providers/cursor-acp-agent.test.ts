@@ -56,14 +56,22 @@ describe("CursorACPAgentClient model discovery", () => {
       return {
         child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
         connection: {
-          newSession: vi.fn().mockResolvedValue(this.response),
-          extMethod: async () => ({
-            models: (this.response.models?.availableModels ?? []).map((model) => ({
-              value: model.modelId,
-              name: model.name,
-              configOptions: [],
-            })),
-          }),
+          agent: {
+            request: vi.fn(async (method: string) => {
+              if (method === "session/new") return this.response;
+              if (method === "cursor/list_available_models") {
+                return {
+                  models: (this.response.models?.availableModels ?? []).map((model) => ({
+                    value: model.modelId,
+                    name: model.name,
+                    configOptions: [],
+                  })),
+                };
+              }
+              throw new Error(`Unexpected method: ${method}`);
+            }),
+            notify: vi.fn().mockResolvedValue(undefined),
+          },
         },
         initialize: { agentCapabilities: {} },
       } as SpawnedACPProcess;
@@ -255,22 +263,34 @@ describe("CursorACPAgentClient session start", () => {
         return {
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
           connection: {
-            newSession: vi.fn().mockResolvedValue({
-              sessionId: "session-1",
-              models: {
-                currentModelId: session.currentModelId,
-                availableModels: [
-                  { modelId: "composer-2.5", name: "Composer 2.5", description: null },
-                  { modelId: "kimi-k3", name: "Kimi K3", description: null },
-                ],
-              },
-              configOptions: session.configOptions,
-            }),
-            // cursor-agent switches the model without returning refreshed config options.
-            unstable_setSessionModel: vi.fn().mockResolvedValue(undefined),
-            setSessionConfigOption:
-              session.setSessionConfigOption ??
-              vi.fn().mockResolvedValue({ configOptions: session.configOptions }),
+            agent: {
+              request: vi.fn(async (method: string, params: Record<string, unknown>) => {
+                if (method === "session/new") {
+                  return {
+                    sessionId: "session-1",
+                    models: {
+                      currentModelId: session.currentModelId,
+                      availableModels: [
+                        { modelId: "composer-2.5", name: "Composer 2.5", description: null },
+                        { modelId: "kimi-k3", name: "Kimi K3", description: null },
+                      ],
+                    },
+                    configOptions: session.configOptions,
+                  };
+                }
+                if (method === "session/set_model") {
+                  // cursor-agent switches the model without returning refreshed config options.
+                  return undefined;
+                }
+                if (method === "session/set_config_option") {
+                  return session.setSessionConfigOption
+                    ? session.setSessionConfigOption(params as { value: string })
+                    : { configOptions: session.configOptions };
+                }
+                throw new Error(`Unexpected method: ${method}`);
+              }),
+              notify: vi.fn().mockResolvedValue(undefined),
+            },
           },
           initialize: { agentCapabilities: {} },
         } as SpawnedACPProcess;

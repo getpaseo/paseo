@@ -1,4 +1,4 @@
-import { zSessionConfigOption } from "@agentclientprotocol/sdk/dist/schema/zod.gen.js";
+import type { SessionConfigOption } from "@agentclientprotocol/sdk";
 import type { Logger } from "pino";
 import { z } from "zod";
 
@@ -32,12 +32,48 @@ export const CURSOR_FAST_FEATURE_OPTION: ACPConfigFeatureOption = {
   icon: "zap",
 };
 
+const CursorSelectOptionSchema = z.object({
+  value: z.string(),
+  name: z.string(),
+  description: z.string().nullish(),
+  _meta: z.record(z.string(), z.unknown()).nullish(),
+});
+
+const CursorSelectGroupSchema = z.object({
+  group: z.string(),
+  name: z.string(),
+  options: z.array(CursorSelectOptionSchema),
+  _meta: z.record(z.string(), z.unknown()).nullish(),
+});
+
+const CursorConfigOptionSchema: z.ZodType<SessionConfigOption> = z.union([
+  z.object({
+    type: z.literal("select"),
+    id: z.string(),
+    name: z.string(),
+    description: z.string().nullish(),
+    category: z.string().nullish(),
+    currentValue: z.string(),
+    options: z.union([z.array(CursorSelectOptionSchema), z.array(CursorSelectGroupSchema)]),
+    _meta: z.record(z.string(), z.unknown()).nullish(),
+  }),
+  z.object({
+    type: z.literal("boolean"),
+    id: z.string(),
+    name: z.string(),
+    description: z.string().nullish(),
+    category: z.string().nullish(),
+    currentValue: z.boolean(),
+    _meta: z.record(z.string(), z.unknown()).nullish(),
+  }),
+]);
+
 const CursorModelCatalogSchema = z.object({
   models: z.array(
     z.object({
       value: z.string().min(1),
       name: z.string(),
-      configOptions: z.array(zSessionConfigOption),
+      configOptions: z.array(CursorConfigOptionSchema),
     }),
   ),
 });
@@ -69,7 +105,7 @@ export async function resolveCursorCatalogModels({
 
 async function fetchCursorModelCatalog(connection: ACPCatalogModelResolverContext["connection"]) {
   try {
-    const response = await connection.extMethod("cursor/list_available_models", {});
+    const response = await connection.agent.request("cursor/list_available_models", {});
     return CursorModelCatalogSchema.parse(response);
   } catch (error) {
     const extensionUnavailable =

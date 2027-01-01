@@ -1,9 +1,10 @@
-import { ClientSideConnection } from "@agentclientprotocol/sdk";
+import { ClientContext, methods } from "@agentclientprotocol/sdk";
 import type {
   PromptResponse,
   SessionConfigOption,
   SessionNotification,
   SessionUpdate,
+  SetSessionConfigOptionResponse,
 } from "@agentclientprotocol/sdk";
 import type { Logger } from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -229,100 +230,58 @@ function summarizeEvents(events: AgentStreamEvent[]): unknown[] {
 }
 
 function installWireCapture(trace: SmokeTrace): void {
-  const originalNewSession = ClientSideConnection.prototype.newSession;
-  vi.spyOn(ClientSideConnection.prototype, "newSession").mockImplementation(
-    async function (params) {
-      trace.rpc.push({ direction: "out", method: "session/new", payload: params });
-      try {
-        const response = await originalNewSession.call(this, params);
-        trace.rpc.push({
-          direction: "in",
-          method: "session/new",
-          payload: summarizeSessionResponse(response),
-        });
-        return response;
-      } catch (error) {
-        trace.rpc.push({ direction: "error", method: "session/new", payload: formatError(error) });
-        throw error;
-      }
-    },
-  );
-
-  const originalSetMode = ClientSideConnection.prototype.setSessionMode;
-  vi.spyOn(ClientSideConnection.prototype, "setSessionMode").mockImplementation(
-    async function (params) {
-      trace.rpc.push({ direction: "out", method: "session/setMode", payload: params });
-      try {
-        const response = await originalSetMode.call(this, params);
-        trace.rpc.push({ direction: "in", method: "session/setMode", payload: response });
-        return response;
-      } catch (error) {
-        trace.rpc.push({
-          direction: "error",
-          method: "session/setMode",
-          payload: formatError(error),
-        });
-        throw error;
-      }
-    },
-  );
-
-  const originalSetModel = ClientSideConnection.prototype.unstable_setSessionModel;
-  vi.spyOn(ClientSideConnection.prototype, "unstable_setSessionModel").mockImplementation(
-    async function (params) {
-      trace.rpc.push({ direction: "out", method: "session/setModel", payload: params });
-      try {
-        const response = await originalSetModel.call(this, params);
-        trace.rpc.push({ direction: "in", method: "session/setModel", payload: response });
-        return response;
-      } catch (error) {
-        trace.rpc.push({
-          direction: "error",
-          method: "session/setModel",
-          payload: formatError(error),
-        });
-        throw error;
-      }
-    },
-  );
-
-  const originalSetConfig = ClientSideConnection.prototype.setSessionConfigOption;
-  vi.spyOn(ClientSideConnection.prototype, "setSessionConfigOption").mockImplementation(
-    async function (params) {
-      trace.rpc.push({ direction: "out", method: "session/setConfigOption", payload: params });
-      try {
-        const response = await originalSetConfig.call(this, params);
-        trace.rpc.push({ direction: "in", method: "session/setConfigOption", payload: response });
+  const originalRequest = ClientContext.prototype.request;
+  vi.spyOn(ClientContext.prototype, "request").mockImplementation(async function (
+    this: ClientContext,
+    method: string,
+    params?: unknown,
+    options?: unknown,
+  ) {
+    const rpcMethodMap: Record<string, string> = {
+      [methods.agent.session.new]: "session/new",
+      [methods.agent.session.setMode]: "session/setMode",
+      "session/set_model": "session/setModel",
+      [methods.agent.session.setConfigOption]: "session/setConfigOption",
+      [methods.agent.session.prompt]: "session/prompt",
+    };
+    const rpcMethod = rpcMethodMap[method] ?? null;
+    if (!rpcMethod) {
+      return (originalRequest as (...args: unknown[]) => Promise<unknown>).call(
+        this,
+        method,
+        params,
+        options,
+      );
+    }
+    trace.rpc.push({ direction: "out", method: rpcMethod, payload: params });
+    try {
+      const response = await (originalRequest as (...args: unknown[]) => Promise<unknown>).call(
+        this,
+        method,
+        params,
+        options,
+      );
+      trace.rpc.push({
+        direction: "in",
+        method: rpcMethod,
+        payload:
+          rpcMethod === "session/new" ? summarizeSessionResponse(response as never) : response,
+      });
+      if (rpcMethod === "session/setConfigOption") {
+        const configParams = params as { configId: string; value: string };
         captureCanonicalMapping({
           trace,
-          configId: params.configId,
-          requested: params.value,
-          response,
+          configId: configParams.configId,
+          requested: configParams.value,
+          response: response as SetSessionConfigOptionResponse,
         });
-        return response;
-      } catch (error) {
-        trace.rpc.push({
-          direction: "error",
-          method: "session/setConfigOption",
-          payload: formatError(error),
-        });
-        throw error;
       }
-    },
-  );
-
-  const originalPrompt = ClientSideConnection.prototype.prompt;
-  vi.spyOn(ClientSideConnection.prototype, "prompt").mockImplementation(async function (params) {
-    trace.rpc.push({ direction: "out", method: "session/prompt", payload: params });
-    try {
-      const response: PromptResponse = await originalPrompt.call(this, params);
-      trace.rpc.push({ direction: "in", method: "session/prompt", payload: response });
-      return response;
+      return response as PromptResponse;
     } catch (error) {
-      trace.rpc.push({ direction: "error", method: "session/prompt", payload: formatError(error) });
+      trace.rpc.push({ direction: "error", method: rpcMethod, payload: formatError(error) });
       throw error;
     }
-  });
+  } as ClientContext["request"]);
 
   const originalSessionUpdate = ACPAgentSession.prototype.sessionUpdate;
   vi.spyOn(ACPAgentSession.prototype, "sessionUpdate").mockImplementation(async function (

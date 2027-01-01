@@ -74,6 +74,11 @@
       "source": "./src/server/process-internal/process-backend.ts",
       "default": "./dist/server/process-internal/process-backend.js"
     },
+    "./internal/acp-subagents": {
+      "types": "./dist/server/acp-internal/subagents.d.ts",
+      "source": "./src/server/acp-internal/subagents.ts",
+      "default": "./dist/server/acp-internal/subagents.js"
+    },
     "./server/authentication": {
       "types": "./dist/server/authentication.d.ts",
       "source": "./src/server/authentication.ts",
@@ -93,7 +98,7 @@
     "typecheck:examples": "npm --prefix ../../plugin-examples/markdown-panel install --ignore-scripts --no-audit --no-fund && tsgo -p tsconfig.examples.json --noEmit"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "1.4.0",
+    "@agentclientprotocol/sdk": "2.16.1",
     "i18next": "26.3.0",
     "use-sync-external-store": "1.6.0"
   },
