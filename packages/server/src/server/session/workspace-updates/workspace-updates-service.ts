@@ -491,47 +491,62 @@ export function createWorkspaceUpdatesService(
     );
   }
 
+  async function listActiveProjectWorkspaceIds(projectId: string): Promise<Set<string>> {
+    const projectWorkspaceIds = new Set<string>();
+    for (const workspace of await deps.workspaceRegistry.listActive()) {
+      if (
+        workspace.projectId === projectId &&
+        !deps.workspaceRegistry.isBroadcastDeferred?.(workspace.workspaceId)
+      ) {
+        projectWorkspaceIds.add(workspace.workspaceId);
+      }
+    }
+    return projectWorkspaceIds;
+  }
+
+  function getRemovedProjectUpdateIds(
+    sub: SubscriptionState,
+    projectWorkspaceIds: Set<string>,
+    projectId: string,
+  ): Set<string> {
+    const updateIds = new Set<string>();
+    for (const workspaceId of projectWorkspaceIds) {
+      const lastEmitted = sub.lastEmittedByWorkspaceId.get(workspaceId);
+      if (
+        lastEmitted?.kind === "upsert" ||
+        (lastEmitted?.kind === "remove" && lastEmitted.emptyProject?.projectId === projectId)
+      ) {
+        updateIds.add(workspaceId);
+      }
+    }
+    if (updateIds.size === 0 && sub.visibleEmptyProjectIds.has(projectId)) {
+      updateIds.add(projectId);
+    }
+    return updateIds;
+  }
+
   async function applyProjectMutationTo(
     sub: SubscriptionState,
     mutation: ProjectMutation,
   ): Promise<void> {
     try {
-      const projectWorkspaceIds = (await deps.workspaceRegistry.listActive())
-        .filter(
-          (workspace) =>
-            workspace.projectId === mutation.projectId &&
-            !deps.workspaceRegistry.isBroadcastDeferred?.(workspace.workspaceId),
-        )
-        .map((workspace) => workspace.workspaceId);
+      const projectWorkspaceIds = await listActiveProjectWorkspaceIds(mutation.projectId);
 
       if (mutation.kind === "remove") {
         // Archived workspaces can still represent an empty project in this subscription.
         for (const [workspaceId, update] of sub.lastEmittedByWorkspaceId) {
           const projectId =
             update.kind === "upsert" ? update.workspace.projectId : update.emptyProject?.projectId;
-          if (projectId === mutation.projectId && !projectWorkspaceIds.includes(workspaceId)) {
-            projectWorkspaceIds.push(workspaceId);
-          }
+          if (projectId === mutation.projectId) projectWorkspaceIds.add(workspaceId);
         }
-        const visibleWorkspaceIds = projectWorkspaceIds.filter((workspaceId) => {
-          const lastEmitted = sub.lastEmittedByWorkspaceId.get(workspaceId);
-          return (
-            lastEmitted?.kind === "upsert" ||
-            (lastEmitted?.kind === "remove" &&
-              lastEmitted.emptyProject?.projectId === mutation.projectId)
-          );
-        });
-        let updateIds = visibleWorkspaceIds;
-        if (updateIds.length === 0 && sub.visibleEmptyProjectIds.has(mutation.projectId)) {
-          updateIds = [mutation.projectId];
-        }
-        if (updateIds.length === 0) {
+        const updateIds = getRemovedProjectUpdateIds(sub, projectWorkspaceIds, mutation.projectId);
+        if (updateIds.size === 0) {
           return;
         }
         for (const workspaceId of projectWorkspaceIds) {
           deps.observation.forgetWorkspace(workspaceId);
         }
-        await enqueue(sub, new Set(updateIds), { removedProjectId: mutation.projectId });
+        await enqueue(sub, updateIds, { removedProjectId: mutation.projectId });
         return;
       }
 
@@ -540,7 +555,7 @@ export function createWorkspaceUpdatesService(
           deps.observation.forgetWorkspace(workspaceId);
         }
       }
-      await enqueue(sub, new Set(projectWorkspaceIds), undefined);
+      await enqueue(sub, projectWorkspaceIds, undefined);
     } catch (error) {
       deps.logger.warn(
         { err: error, projectId: mutation.projectId, mutationKind: mutation.kind },

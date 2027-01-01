@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { DirectorySyncService } from "../../directory-sync/index.js";
 import type { SessionOutboundMessage, WorkspaceDescriptorPayload } from "../../messages.js";
+import { createPersistedWorkspaceRecord } from "../../workspace-registry.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { SessionDelivery, type OwnedSubscription } from "../owned-subscriptions/index.js";
 import { createWorkspaceUpdatesService } from "./workspace-updates-service.js";
@@ -27,7 +28,10 @@ function workspace(
   };
 }
 
-async function observeWorkspaces() {
+async function observeWorkspaces(
+  active = [] as ReturnType<typeof createPersistedWorkspaceRecord>[],
+) {
+  const forgotten: string[] = [];
   const sent: SessionOutboundMessage[] = [];
   const delivery = new SessionDelivery((_source, message) => {
     sent.push(message);
@@ -41,12 +45,12 @@ async function observeWorkspaces() {
 
   const current = new Map<string, WorkspaceDescriptorPayload>();
   const service = createWorkspaceUpdatesService({
-    workspaceRegistry: { get: async () => null, listActive: async () => [] },
+    workspaceRegistry: { get: async () => null, listActive: async () => active },
     workspaceDirectory: { matchesFilter: () => true, listEmptyProjects: async () => [] },
     describeWorkspaces: async () => current,
     directorySync: new DirectorySyncService(),
     observation: {
-      forgetWorkspace: () => {},
+      forgetWorkspace: (workspaceId) => forgotten.push(workspaceId),
       recordDescriptorState: () => {},
       onDescriptorUpsert: () => {},
       onDescriptorRemoved: () => {},
@@ -57,7 +61,7 @@ async function observeWorkspaces() {
     logger: createTestLogger(),
   });
   const subscription = service.subscribe({ owner, filter: {}, syncEnabled: false });
-  return { service, owner, subscription, current, sent };
+  return { service, owner, subscription, current, sent, forgotten };
 }
 
 test("going live releases only the held updates that are newer than the snapshot", async () => {
@@ -85,4 +89,27 @@ test("going live releases only the held updates that are newer than the snapshot
       },
     },
   ]);
+});
+
+test("removing a project forgets each workspace once across active and subscribed records", async () => {
+  const active = createPersistedWorkspaceRecord({
+    workspaceId: "active",
+    projectId: "project",
+    projectKey: "repo:project",
+    kind: "local_checkout",
+    cwd: "/repo",
+    displayName: "Active",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const { service, subscription, forgotten } = await observeWorkspaces([active, active]);
+  subscription.seed({
+    workspaces: [workspace("active"), workspace("archived")],
+    emptyProjects: [],
+  });
+  subscription.goLive();
+
+  await service.applyProjectMutation({ kind: "remove", projectId: "project" });
+
+  expect(forgotten).toEqual(["active", "archived"]);
 });

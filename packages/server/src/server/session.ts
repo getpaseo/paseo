@@ -508,6 +508,105 @@ export function resolveWaitForFinishError(options: {
   return typeof message === "string" && message.trim().length > 0 ? message : "Agent failed";
 }
 
+const DEFAULT_LOCALE_COLLATOR = new Intl.Collator();
+
+function isMarkUnreadCandidate(
+  agent: AgentSnapshotPayload,
+  workspaceId: string,
+  agentsById: ReadonlyMap<string, AgentSnapshotPayload>,
+): boolean {
+  if (agent.archivedAt || agent.background || agent.workspaceId !== workspaceId) {
+    return false;
+  }
+  if (agent.status !== "idle" && agent.status !== "closed" && agent.status !== "error") {
+    return false;
+  }
+  if (agent.requiresAttention === true || (agent.pendingPermissions?.length ?? 0) !== 0) {
+    return false;
+  }
+  return resolveWorkspaceRootAgent(agent, agentsById)?.id === agent.id;
+}
+
+export function selectWorkspaceMarkUnreadCandidate(
+  agentsById: ReadonlyMap<string, AgentSnapshotPayload>,
+  workspaceId: string,
+): AgentSnapshotPayload | undefined {
+  let candidate: AgentSnapshotPayload | undefined;
+  for (const agent of agentsById.values()) {
+    if (!isMarkUnreadCandidate(agent, workspaceId, agentsById)) {
+      continue;
+    }
+    if (!candidate) {
+      candidate = agent;
+      continue;
+    }
+    const updatedAtCmp =
+      candidate.updatedAt === agent.updatedAt
+        ? 0
+        : DEFAULT_LOCALE_COLLATOR.compare(candidate.updatedAt, agent.updatedAt);
+    if (
+      updatedAtCmp < 0 ||
+      (updatedAtCmp === 0 && DEFAULT_LOCALE_COLLATOR.compare(agent.id, candidate.id) < 0)
+    ) {
+      candidate = agent;
+    }
+  }
+  return candidate;
+}
+
+function siftDownMaxHeap<T>(
+  heap: T[],
+  startIndex: number,
+  size: number,
+  compare: (left: T, right: T) => number,
+): void {
+  let index = startIndex;
+  const value = heap[index]!;
+  while (true) {
+    const leftChild = (index << 1) + 1;
+    if (leftChild >= size) {
+      break;
+    }
+    const rightChild = leftChild + 1;
+    let largest = leftChild;
+    if (rightChild < size && compare(heap[rightChild]!, heap[leftChild]!) > 0) {
+      largest = rightChild;
+    }
+    if (compare(heap[largest]!, value) <= 0) {
+      break;
+    }
+    heap[index] = heap[largest]!;
+    index = largest;
+  }
+  heap[index] = value;
+}
+
+export function selectTopKEntries<T>(
+  items: readonly T[],
+  limit: number,
+  compare: (left: T, right: T) => number,
+): T[] {
+  if (limit <= 0 || items.length === 0) {
+    return [];
+  }
+  if (limit >= items.length) {
+    return [...items].sort(compare);
+  }
+  const heap = items.slice(0, limit);
+  for (let i = (limit >>> 1) - 1; i >= 0; i--) {
+    siftDownMaxHeap(heap, i, limit, compare);
+  }
+  for (let i = limit; i < items.length; i++) {
+    const item = items[i]!;
+    if (compare(item, heap[0]!) < 0) {
+      heap[0] = item;
+      siftDownMaxHeap(heap, 0, limit, compare);
+    }
+  }
+  heap.sort(compare);
+  return heap;
+}
+
 export interface SessionRuntimeMetrics {
   terminalDirectorySubscriptionCount: number;
   terminalSubscriptionCount: number;
@@ -1069,6 +1168,7 @@ export class Session {
   private projectUpdateQueue: Promise<void> = Promise.resolve();
   private isCleanedUp = false;
   private readonly timelineSubscriptions = new Map<string, TimelineSubscription>();
+  private readonly timelineSubscriptionsByAgentId = new Map<string, Set<TimelineSubscription>>();
   private readonly clientSources = new Map<
     object,
     {
@@ -1960,12 +2060,30 @@ export class Session {
     );
   }
 
+  private removeTimelineSubscription(id: string): void {
+    const existing = this.timelineSubscriptions.get(id);
+    if (!existing) {
+      return;
+    }
+    this.timelineSubscriptions.delete(id);
+    for (const agentId of existing.agentIds) {
+      const bucket = this.timelineSubscriptionsByAgentId.get(agentId);
+      if (!bucket) {
+        continue;
+      }
+      bucket.delete(existing);
+      if (bucket.size === 0) {
+        this.timelineSubscriptionsByAgentId.delete(agentId);
+      }
+    }
+  }
+
   private subscribeAgentTimelines(agentIds: string[]): TimelineSubscription {
     const owner = this.delivery.begin(
       "timelines",
       undefined,
       (id) => {
-        this.timelineSubscriptions.delete(id);
+        this.removeTimelineSubscription(id);
         this.refreshObservationProducers();
         this.workspaceObservation.scheduleReconcile();
       },
@@ -1976,12 +2094,23 @@ export class Session {
           agentIds.every((id) => this.scopeResolver.allowsAgentIdSync(id)),
       },
     );
+    if (this.timelineSubscriptions.has(owner.id)) {
+      this.removeTimelineSubscription(owner.id);
+    }
     const subscription: TimelineSubscription = {
       owner,
       agentIds: new Set(agentIds),
       sentAgentIds: new Set(),
     };
     this.timelineSubscriptions.set(owner.id, subscription);
+    for (const agentId of subscription.agentIds) {
+      let bucket = this.timelineSubscriptionsByAgentId.get(agentId);
+      if (!bucket) {
+        bucket = new Set();
+        this.timelineSubscriptionsByAgentId.set(agentId, bucket);
+      }
+      bucket.add(subscription);
+    }
     this.refreshObservationProducers();
     this.workspaceObservation.scheduleReconcile({ immediate: true });
     return subscription;
@@ -2005,6 +2134,40 @@ export class Session {
     else if (item.type === "provider_switch") capability = CLIENT_CAPS.timelineProviderSwitches;
     else return true;
     return source ? this.supportsForSource(capability, source) : this.supports(capability);
+  }
+
+  private deliverStreamToTimelineSubscriptions(
+    agentId: string,
+    attention: boolean,
+    serializedEvent: Extract<SessionOutboundMessage, { type: "agent_stream" }>["payload"]["event"],
+    messageFor: (source?: object) => SessionOutboundMessage,
+  ): Set<object> | undefined {
+    const matchingSubscriptions = this.timelineSubscriptionsByAgentId.get(agentId);
+    if (!matchingSubscriptions) {
+      return undefined;
+    }
+    let subscribedSources: Set<object> | undefined;
+    const trackSources = this.clientSources.size > 0;
+    for (const subscription of matchingSubscriptions) {
+      const source = subscription.owner.source;
+      if (trackSources && source !== undefined) {
+        subscribedSources ??= new Set();
+        subscribedSources.add(source);
+      }
+      if (
+        attention &&
+        (this.delivery.isModern(source) ||
+          this.supportsForSource(CLIENT_CAPS.selectiveAgentTimeline, source))
+      )
+        continue;
+      if (
+        serializedEvent.type === "timeline" &&
+        !this.supportsTimelineItem(serializedEvent.item, source)
+      )
+        continue;
+      this.sendToTimelineSubscription(subscription, agentId, messageFor(source));
+    }
+    return subscribedSources;
   }
 
   private forwardAgentStream(
@@ -2035,22 +2198,12 @@ export class Session {
               epoch: this.wireEpoch(payload.epoch, event.retirementCount ?? 0, source),
             },
     });
-    for (const subscription of this.timelineSubscriptions.values()) {
-      const source = subscription.owner.source;
-      if (!subscription.agentIds.has(event.agentId)) continue;
-      if (
-        attention &&
-        (this.delivery.isModern(source) ||
-          this.supportsForSource(CLIENT_CAPS.selectiveAgentTimeline, source))
-      )
-        continue;
-      if (
-        serializedEvent.type === "timeline" &&
-        !this.supportsTimelineItem(serializedEvent.item, source)
-      )
-        continue;
-      this.sendToTimelineSubscription(subscription, event.agentId, messageFor(source));
-    }
+    const subscribedSources = this.deliverStreamToTimelineSubscriptions(
+      event.agentId,
+      attention,
+      serializedEvent,
+      messageFor,
+    );
     // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit timeline delivery after 2027-03-09.
     for (const [source, { capabilities }] of this.clientSources) {
       if (this.delivery.isModern(source) || capabilities.has(CLIENT_CAPS.selectiveAgentTimeline))
@@ -2060,11 +2213,7 @@ export class Session {
         !this.supportsTimelineItem(serializedEvent.item, source)
       )
         continue;
-      const alreadyDelivered = [...this.timelineSubscriptions.values()].some(
-        (subscription) =>
-          subscription.owner.source === source && subscription.agentIds.has(event.agentId),
-      );
-      if (!alreadyDelivered) this.onMessageToSource?.(source, messageFor(source));
+      if (!subscribedSources?.has(source)) this.onMessageToSource?.(source, messageFor(source));
     }
     if (
       this.clientSources.size === 0 &&
@@ -6865,21 +7014,23 @@ export class Session {
       return;
     }
 
-    for (const subscription of this.timelineSubscriptions.values()) {
-      const source = subscription.owner.source;
-      if (!subscription.agentIds.has(agentId)) continue;
-      if (this.appliesRewinds(source)) {
-        this.sendToTimelineSubscription(subscription, agentId, rewind);
-        continue;
-      }
-      // COMPAT(timelineRewindOperations): added in v0.18.0, remove after 2027-05-25. An older
-      // client that started the rewind refetches its history when the rewind response arrives.
-      if (
-        this.delivery.isModern(source) ||
-        (source !== initiatingSource &&
-          this.supportsForSource(CLIENT_CAPS.timelineReplacementInvalidation, source))
-      ) {
-        this.sendToTimelineSubscription(subscription, agentId, replacement);
+    const matchingSubscriptions = this.timelineSubscriptionsByAgentId.get(agentId);
+    if (matchingSubscriptions) {
+      for (const subscription of matchingSubscriptions) {
+        const source = subscription.owner.source;
+        if (this.appliesRewinds(source)) {
+          this.sendToTimelineSubscription(subscription, agentId, rewind);
+          continue;
+        }
+        // COMPAT(timelineRewindOperations): added in v0.18.0, remove after 2027-05-25. An older
+        // client that started the rewind refetches its history when the rewind response arrives.
+        if (
+          this.delivery.isModern(source) ||
+          (source !== initiatingSource &&
+            this.supportsForSource(CLIENT_CAPS.timelineReplacementInvalidation, source))
+        ) {
+          this.sendToTimelineSubscription(subscription, agentId, replacement);
+        }
       }
     }
     // COMPAT(timelineReplacementInvalidation): added in v0.5.0, remove reconstructed replay after 2027-02-21.
@@ -9838,29 +9989,18 @@ export class Session {
         throw new Error(`Workspace not found: ${workspaceId}`);
       }
 
-      const agents = (
-        await this.listAgentPayloads({
-          workspaceIds: [workspaceId],
-          includeBackground: true,
-          includeAncestors: true,
-        })
-      ).filter((agent) => this.isProviderVisibleToClient(agent.provider));
-      const agentsById = new Map(agents.map((agent) => [agent.id, agent] as const));
-      const candidates = agents
-        .filter((agent) => !agent.archivedAt && !agent.background)
-        .filter((agent) => agent.workspaceId === workspace.workspaceId)
-        .filter((agent) => resolveWorkspaceRootAgent(agent, agentsById)?.id === agent.id)
-        .filter(
-          (agent) =>
-            agent.status === "idle" || agent.status === "closed" || agent.status === "error",
-        )
-        .filter((agent) => agent.requiresAttention !== true)
-        .filter((agent) => (agent.pendingPermissions?.length ?? 0) === 0)
-        .sort(
-          (left, right) =>
-            right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id),
-        );
-      const candidate = candidates[0];
+      const rawAgents = await this.listAgentPayloads({
+        workspaceIds: [workspaceId],
+        includeBackground: true,
+        includeAncestors: true,
+      });
+      const agentsById = new Map<string, AgentSnapshotPayload>();
+      for (const agent of rawAgents) {
+        if (this.isProviderVisibleToClient(agent.provider)) {
+          agentsById.set(agent.id, agent);
+        }
+      }
+      const candidate = selectWorkspaceMarkUnreadCandidate(agentsById, workspace.workspaceId);
       if (!candidate) {
         throw new Error(`Workspace has no read agent to mark unread: ${workspaceId}`);
       }
@@ -11840,6 +11980,8 @@ export class Session {
     this.isCleanedUp = true;
     this.unsubscribeSetupObservation();
     await this.delivery.close();
+    this.timelineSubscriptions.clear();
+    this.timelineSubscriptionsByAgentId.clear();
 
     if (this.unsubscribeAgentEvents) {
       this.unsubscribeAgentEvents();
