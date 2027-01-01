@@ -437,6 +437,30 @@ describe("keyboard-shortcuts", () => {
       preventDefault: false,
       stopPropagation: false,
     },
+    {
+      name: "routes Enter to confirm dictation in the composer",
+      event: { key: "Enter", code: "Enter" },
+      context: { focusScope: "message-input" },
+      action: "paseo.message-input.dictation-confirm",
+    },
+    {
+      name: "routes NumpadEnter to confirm dictation in the composer",
+      event: { key: "Enter", code: "NumpadEnter" },
+      context: { focusScope: "message-input" },
+      action: "paseo.message-input.dictation-confirm",
+    },
+    {
+      name: "routes Enter to confirm dictation from other focus",
+      event: { key: "Enter", code: "Enter" },
+      context: { focusScope: "other" },
+      action: "paseo.message-input.dictation-confirm",
+    },
+    {
+      name: "routes NumpadEnter to confirm dictation from other focus",
+      event: { key: "Enter", code: "NumpadEnter" },
+      context: { focusScope: "other" },
+      action: "paseo.message-input.dictation-confirm",
+    },
     // macOS rewrites event.key when Option is held (Option+T -> "†",
     // Option+[ -> "“", Option+Shift+W -> "„", etc.). Every Alt-bound
     // letter / bracket shortcut must still resolve.
