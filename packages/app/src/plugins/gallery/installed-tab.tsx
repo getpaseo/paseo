@@ -206,10 +206,8 @@ function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
   // Installs and updates show on the button that starts them, in Updates.
   const change =
     pendingAction === "install" || pendingAction === "update" ? undefined : pendingAction;
-  const notes = useMemo<PluginRowNote[]>(
-    () => (change ? [{ text: changeLabel(change), tone: "muted" }] : []),
-    [change, changeLabel],
-  );
+  const notes: PluginRowNote[] = [];
+  if (change) notes.push({ text: changeLabel(change), tone: "muted" });
   const onChange = useCallback(
     (next: PluginChange) => commands.change(next, [copy]),
     [commands, copy],
@@ -221,8 +219,9 @@ function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
     [copy, off, plugin.required],
   );
   // A phone row cannot fit a folder path and what is happening to the plugin.
+  const noRoomForPath = compact && change !== undefined && !listing;
   let meta: string | undefined;
-  if (!(compact && change && !listing)) meta = installedMeta(entry, listing);
+  if (!noRoomForPath) meta = installedMeta(entry, listing);
   return (
     <PluginRow
       {...row}
