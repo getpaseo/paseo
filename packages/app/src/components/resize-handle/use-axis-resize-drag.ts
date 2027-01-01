@@ -50,6 +50,12 @@ export interface AxisResizeDragInput<TSettled = void> {
   onBeforeWebStart?: () => void;
   /** Optional JS callback notified when an active drag starts or finishes. */
   onActiveChange?: (active: boolean) => void;
+  /**
+   * Use DOM pointer capture + horizontal scroll clamping on fine-pointer web (used by split
+   * dividers for immediate pointer tracking across multi-pane rows). When false, fine-pointer web
+   * uses the same `Gesture.Pan()` activation-threshold path as native and touch.
+   */
+  webPointer?: boolean;
   /** Optional Gesture.Pan hit slop override. Defaults to 8px across `axis`. */
   hitSlop?: AxisResizeHitSlop;
 }
@@ -74,9 +80,10 @@ function resetWindowHorizontalScroll() {
 }
 
 interface ActivePointerSession {
+  pointerId: number;
   pointerStart: number;
   hasMoved: boolean;
-  cancel: () => void;
+  detach: () => void;
 }
 
 /**
@@ -97,40 +104,24 @@ export function useAxisResizeDrag<TSettled = void>({
   onCommit,
   onBeforeWebStart,
   onActiveChange,
+  webPointer = false,
   hitSlop,
 }: AxisResizeDragInput<TSettled>): AxisResizeDrag {
   const { finePointer } = usePointerCapabilities();
-  const interaction = resolveResizeHandleInteraction({ finePointer, isWeb });
+  const useWebPointer =
+    webPointer && resolveResizeHandleInteraction({ finePointer, isWeb }) === "web-pointer";
   const pressPos = useSharedValue(0);
   const activeWorklet = useSharedValue(false);
   const [pressed, setPressed] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const activePointersRef = useRef(new Map<number, ActivePointerSession>());
+  const activePointerRef = useRef<ActivePointerSession | null>(null);
+  const activeGestureRef = useRef(false);
 
   // Disabling removes the handle, and with it the gesture that would have reported the release.
   if (!enabled && (pressed || dragging)) {
     setPressed(false);
     setDragging(false);
   }
-
-  const cancelAllPointerSessions = useCallback(() => {
-    if (activePointersRef.current.size === 0) {
-      return;
-    }
-    const sessions = Array.from(activePointersRef.current.values());
-    activePointersRef.current.clear();
-    for (const session of sessions) {
-      session.cancel();
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!enabled) {
-      cancelAllPointerSessions();
-    }
-  }, [cancelAllPointerSessions, enabled]);
-
-  useEffect(() => cancelAllPointerSessions, [cancelAllPointerSessions]);
 
   const runBeforeWebStart = useStableEvent(() => {
     onBeforeWebStart?.();
@@ -143,20 +134,57 @@ export function useAxisResizeDrag<TSettled = void>({
     onDragEnd ? onDragEnd(success) : undefined,
   );
   const runCommit = useStableEvent((settled: TSettled, success: boolean) => {
+    activeGestureRef.current = false;
     onCommit?.(settled, success);
   });
   const runActiveChange = useStableEvent((active: boolean) => {
     onActiveChange?.(active);
   });
 
+  const cancelActiveDrag = useCallback(() => {
+    const pointerSession = activePointerRef.current;
+    if (pointerSession) {
+      activePointerRef.current = null;
+      pointerSession.detach();
+      if (pointerSession.hasMoved) {
+        const settled = runWebEnd(false);
+        if (settled !== undefined) {
+          runCommit(settled, false);
+        }
+      }
+      runActiveChange(false);
+      return;
+    }
+
+    if (activeGestureRef.current) {
+      activeGestureRef.current = false;
+      activeWorklet.value = false;
+      const settled = runWebEnd(false);
+      if (settled !== undefined) {
+        runCommit(settled, false);
+      }
+      runActiveChange(false);
+    }
+  }, [activeWorklet, runActiveChange, runCommit, runWebEnd]);
+
+  useEffect(() => {
+    if (!enabled) {
+      cancelActiveDrag();
+    }
+  }, [cancelActiveDrag, enabled]);
+
+  useEffect(() => cancelActiveDrag, [cancelActiveDrag]);
+
   const handlePress = useStableEvent(() => {
     setPressed(true);
   });
   const handleStart = useStableEvent(() => {
+    activeGestureRef.current = true;
     setDragging(true);
     onActiveChange?.(true);
   });
   const handleRelease = useStableEvent(() => {
+    activeGestureRef.current = false;
     setPressed(false);
     setDragging(false);
     onActiveChange?.(false);
@@ -167,16 +195,22 @@ export function useAxisResizeDrag<TSettled = void>({
       if (!enabled) {
         return;
       }
+      // Primary mouse button only, matching Gesture.Pan's default button filter.
+      if (event.nativeEvent.button !== 0) {
+        return;
+      }
       const hitAreaElement = event.currentTarget as unknown as HTMLElement | null;
       if (!hitAreaElement) {
         return;
       }
 
-      const pointerId = event.nativeEvent.pointerId;
-      if (activePointersRef.current.has(pointerId)) {
+      // One pointer owns the handle at a time so a second touch/pointer cannot reset the active
+      // drag's starting ratios or pending settled value.
+      if (activePointerRef.current !== null) {
         return;
       }
 
+      const pointerId = event.nativeEvent.pointerId;
       runBeforeWebStart();
       if (runWebStart() === false) {
         return;
@@ -211,14 +245,11 @@ export function useAxisResizeDrag<TSettled = void>({
       }
 
       function cleanup() {
-        activePointersRef.current.delete(pointerId);
+        activePointerRef.current = null;
         detachListeners();
-        const stillActive = activePointersRef.current.size > 0;
-        setPressed(stillActive);
-        setDragging(stillActive);
-        if (!stillActive) {
-          runActiveChange(false);
-        }
+        setPressed(false);
+        setDragging(false);
+        runActiveChange(false);
       }
 
       function handleWindowScroll() {
@@ -226,11 +257,8 @@ export function useAxisResizeDrag<TSettled = void>({
       }
 
       function handlePointerMove(moveEvent: PointerEvent) {
-        if (moveEvent.pointerId !== pointerId) {
-          return;
-        }
-        const session = activePointersRef.current.get(pointerId);
-        if (!session) {
+        const session = activePointerRef.current;
+        if (!session || moveEvent.pointerId !== session.pointerId) {
           return;
         }
 
@@ -241,12 +269,12 @@ export function useAxisResizeDrag<TSettled = void>({
       }
 
       function handlePointerEnd(endEvent: PointerEvent) {
-        if (endEvent.pointerId !== pointerId) {
+        const session = activePointerRef.current;
+        if (!session || endEvent.pointerId !== session.pointerId) {
           return;
         }
-        const session = activePointersRef.current.get(pointerId);
         const success = endEvent.type === "pointerup";
-        if (session?.hasMoved) {
+        if (session.hasMoved) {
           const settled = runWebEnd(success);
           if (settled !== undefined) {
             runCommit(settled, success);
@@ -255,11 +283,12 @@ export function useAxisResizeDrag<TSettled = void>({
         cleanup();
       }
 
-      activePointersRef.current.set(pointerId, {
+      activePointerRef.current = {
+        pointerId,
         pointerStart,
         hasMoved: false,
-        cancel: detachListeners,
-      });
+        detach: detachListeners,
+      };
       setPressed(true);
       setDragging(true);
       runActiveChange(true);
@@ -360,8 +389,8 @@ export function useAxisResizeDrag<TSettled = void>({
   ]);
 
   const drag = useMemo<ResizeDrag>(
-    () => (interaction === "web-pointer" ? { onPointerDown: handlePointerDown } : { gesture }),
-    [gesture, handlePointerDown, interaction],
+    () => (useWebPointer ? { onPointerDown: handlePointerDown } : { gesture }),
+    [gesture, handlePointerDown, useWebPointer],
   );
 
   return { drag, pressed, dragging };

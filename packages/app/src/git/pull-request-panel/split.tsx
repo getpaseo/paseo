@@ -33,7 +33,6 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
   const [overview, activityHeader, activityTimeline] = Children.toArray(children);
   const insets = useSafeAreaInsets();
   const [overviewShare, setOverviewShare] = useState(DEFAULT_OVERVIEW_SHARE);
-  const overviewShareRef = useRef(DEFAULT_OVERVIEW_SHARE);
   // Live heights and dragged share stay in SharedValues so moves animate numeric pixel maxHeight
   // directly on the UI thread with zero React commits during drag or container resize.
   const splitHeight = useSharedValue(0);
@@ -47,11 +46,9 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
   const syncSeparatorSizes = useCallback(() => {
     const total = splitHeight.value;
     const share =
-      total > 0 && overviewHeight.value > 0
-        ? overviewHeight.value / total
-        : overviewShareRef.current;
+      total > 0 && overviewHeight.value > 0 ? overviewHeight.value / total : overviewShare;
     separatorSizes.value = [share, 1 - share];
-  }, [overviewHeight, separatorSizes, splitHeight]);
+  }, [overviewHeight, overviewShare, separatorSizes, splitHeight]);
 
   const handleSplitLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -85,20 +82,19 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
       const share = nextSizes[0];
       const totalHeight = splitHeight.value;
       if (share === undefined || totalHeight <= 0) {
-        drawnShare.value = overviewShareRef.current;
+        drawnShare.value = overviewShare;
         return;
       }
       const contentShare = overviewContentHeightRef.current / totalHeight;
-      const resolved = resolveDraggedShare(share, overviewShareRef.current, contentShare);
-      overviewShareRef.current = resolved;
+      const resolved = resolveDraggedShare(share, overviewShare, contentShare);
       drawnShare.value = resolved;
       setOverviewShare(resolved);
     },
-    [drawnShare, splitHeight],
+    [drawnShare, overviewShare, splitHeight],
   );
   const handleCancelResize = useCallback(() => {
-    drawnShare.value = overviewShareRef.current;
-  }, [drawnShare]);
+    drawnShare.value = overviewShare;
+  }, [drawnShare, overviewShare]);
 
   // The Activity header docks to the bottom edge, so it clears the home indicator the way the
   // Changes pane's docked Commits section does. The split is measured inside that padding: the

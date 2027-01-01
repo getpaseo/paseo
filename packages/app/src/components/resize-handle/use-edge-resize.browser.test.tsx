@@ -3,13 +3,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import {
-  createNativePointerCapabilitiesSource,
-  PointerCapabilitiesProvider,
-} from "@/hooks/pointer-capabilities";
 import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
 import { mouse } from "@/test/resize";
-import { useEdgeResize, type EdgeResize } from "./use-edge-resize";
+import { useEdgeResize } from "./use-edge-resize";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -63,8 +59,19 @@ function Panel({ width, maximum, onResize, enabled = true }: PanelProps) {
   );
 }
 
-async function render(props: PanelProps) {
-  await act(async () => root.render(<Panel {...props} />));
+async function render(props: PanelProps, onRender?: React.ProfilerOnRenderCallback) {
+  const tree = <Panel {...props} />;
+  await act(async () =>
+    root.render(
+      onRender ? (
+        <Profiler id="edge-panel" onRender={onRender}>
+          {tree}
+        </Profiler>
+      ) : (
+        tree
+      ),
+    ),
+  );
 }
 
 function contentWidth(): number {
@@ -101,6 +108,47 @@ it("follows the pointer and reports the width once, however the clamp is memoize
 
   await expect.poll(() => onResize.mock.calls.length).toBe(1);
   expect(onResize.mock.calls[0]?.[0]).toBeCloseTo(302, -1);
+});
+
+it("ignores tiny clicks below the activation threshold", async () => {
+  const onResize = vi.fn();
+  await render({ width: 200, maximum: 400, onResize });
+
+  const handle = host.querySelector('[data-testid="handle"]')!;
+  const from = handle.getBoundingClientRect().right - 2;
+  await mouse("mouseMoved", from, POINTER_Y, 0);
+  await mouse("mousePressed", from, POINTER_Y);
+  await mouse("mouseMoved", from + 2, POINTER_Y);
+  await mouse("mouseReleased", from + 2, POINTER_Y);
+  await expect.poll(isHeld).toBe(false);
+  expect(contentWidth()).toBe(200);
+  expect(onResize).not.toHaveBeenCalled();
+});
+
+it("commits zero React renders during drag moves", async () => {
+  const onCommit = vi.fn();
+  const onResize = vi.fn();
+  await render({ width: 200, maximum: 400, onResize }, onCommit);
+
+  const handle = host.querySelector('[data-testid="handle"]')!;
+  const highlight = host.querySelector('[data-testid="handle-highlight"]')!;
+  const from = handle.getBoundingClientRect().right - 2;
+  // Let the 100ms hover-highlight timer complete before pressing so it cannot fire mid-drag.
+  await mouse("mouseMoved", from, POINTER_Y, 0);
+  await expect.poll(() => getComputedStyle(highlight).opacity).toBe("0.25");
+  await mouse("mousePressed", from, POINTER_Y);
+  await mouse("mouseMoved", from + 8, POINTER_Y);
+  await mouse("mouseMoved", from + 16, POINTER_Y);
+  await expect.poll(contentWidth).toBeCloseTo(216, -1);
+  onCommit.mockClear();
+
+  for (const x of [222, 228, 234, 240]) {
+    await mouse("mouseMoved", x, POINTER_Y);
+    await expect.poll(contentWidth).toBeCloseTo(x + 2, -1);
+  }
+  expect(onCommit).not.toHaveBeenCalled();
+  await mouse("mouseReleased", 240, POINTER_Y);
+  await expect.poll(() => onResize.mock.calls.length).toBe(1);
 });
 
 it("drops a drag whose panel was given another width while it was held", async () => {
@@ -167,72 +215,4 @@ it("gives the page its cursor back when the panel unmounts while the handle is h
 
   expect(document.body.style.cursor).toBe("");
   await mouse("mouseReleased", 300, POINTER_Y);
-});
-
-it("drives native/touch edge drags via UI-thread Gesture.Pan with zero React commits during move", async () => {
-  const onCommit = vi.fn();
-  const onResize = vi.fn();
-  let capturedResize: EdgeResize | null = null;
-
-  function NativeEdgeHarness() {
-    const resize = useEdgeResize({
-      edge: "right",
-      width: 200,
-      enabled: true,
-      clampWidth: (requested) => {
-        "worklet";
-        return Math.max(120, Math.min(400, requested));
-      },
-      onResize,
-    });
-    capturedResize = resize;
-    return (
-      <ResizableDockFrame docked resize={resize} resizeHandleTestID="handle">
-        <View testID="content" style={FILL} />
-      </ResizableDockFrame>
-    );
-  }
-
-  await act(async () => {
-    root.render(
-      <PointerCapabilitiesProvider value={createNativePointerCapabilitiesSource()}>
-        <Profiler id="edge-native" onRender={onCommit}>
-          <NativeEdgeHarness />
-        </Profiler>
-      </PointerCapabilitiesProvider>,
-    );
-  });
-
-  const gesture = capturedResize!.drag.gesture as unknown as {
-    config: { runOnJS?: boolean };
-    handlers: {
-      onBegin?: (event: { absoluteX: number; absoluteY: number }) => void;
-      onStart?: (event: { absoluteX: number; absoluteY: number }) => void;
-      onUpdate?: (event: { absoluteX: number; absoluteY: number }) => void;
-      onEnd?: (event: { absoluteX: number; absoluteY: number }, success: boolean) => void;
-      onFinalize?: (event: { absoluteX: number; absoluteY: number }, success: boolean) => void;
-    };
-  };
-  expect(gesture).toBeTruthy();
-  expect(gesture.config.runOnJS).not.toBe(true);
-
-  await act(async () => {
-    gesture.handlers.onBegin?.({ absoluteX: 200, absoluteY: 100 });
-    gesture.handlers.onStart?.({ absoluteX: 210, absoluteY: 100 });
-  });
-  onCommit.mockClear();
-
-  for (const absoluteX of [240, 280, 320]) {
-    gesture.handlers.onUpdate?.({ absoluteX, absoluteY: 100 });
-  }
-  expect(capturedResize!.dragWidth.value).toBe(320);
-  expect(onCommit).not.toHaveBeenCalled();
-  expect(onResize).not.toHaveBeenCalled();
-
-  await act(async () => {
-    gesture.handlers.onEnd?.({ absoluteX: 320, absoluteY: 100 }, true);
-    gesture.handlers.onFinalize?.({ absoluteX: 320, absoluteY: 100 }, true);
-  });
-  expect(onResize).toHaveBeenCalledTimes(1);
-  expect(onResize).toHaveBeenCalledWith(320);
 });

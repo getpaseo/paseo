@@ -64,6 +64,7 @@ export function useSplitResize({
 }: SplitResizeInput): SplitResize {
   const startContainerSize = useSharedValue(0);
   const startSizes = useSharedValue<number[]>([]);
+  const startIndex = useSharedValue(-1);
   const pendingSizes = useSharedValue<number[] | null>(null);
 
   const onBeforeWebStart = measureContainerSize
@@ -77,21 +78,28 @@ export function useSplitResize({
     const measured = containerSize.value;
     if (measured <= 0) {
       startContainerSize.value = 0;
+      startIndex.value = -1;
       pendingSizes.value = null;
       return false;
     }
     const currentSizes = Array.isArray(sizes) ? sizes : sizes.value;
     startContainerSize.value = measured;
     startSizes.value = currentSizes.slice();
+    startIndex.value = index;
     pendingSizes.value = null;
     return true;
-  }, [containerSize, pendingSizes, sizes, startContainerSize, startSizes]);
+  }, [containerSize, index, pendingSizes, sizes, startContainerSize, startIndex, startSizes]);
 
   const onDragMove = useCallback(
     (deltaPx: number) => {
       "worklet";
       const measured = startContainerSize.value;
       if (measured <= 0) {
+        return;
+      }
+      const currentLength = Array.isArray(sizes) ? sizes.length : sizes.value.length;
+      // Drop moves if sibling panes were added or removed under an active drag.
+      if (startIndex.value !== index || currentLength !== startSizes.value.length) {
         return;
       }
       const nextSizes = computeResizeHandleSizes({
@@ -103,7 +111,7 @@ export function useSplitResize({
       pendingSizes.value = nextSizes;
       onPreview(nextSizes);
     },
-    [index, minSize, onPreview, pendingSizes, startContainerSize, startSizes],
+    [index, minSize, onPreview, pendingSizes, sizes, startContainerSize, startIndex, startSizes],
   );
 
   const onDragEnd = useCallback((): number[] | undefined => {
@@ -114,7 +122,9 @@ export function useSplitResize({
   }, [pendingSizes]);
 
   const commit = useStableEvent((settled: number[], success: boolean) => {
-    if (success) {
+    const currentLength = Array.isArray(sizes) ? sizes.length : sizes.value.length;
+    const topologyUnchanged = startIndex.value === index && settled.length === currentLength;
+    if (success && topologyUnchanged) {
       onResize(settled);
     } else {
       onCancel?.();
@@ -124,6 +134,7 @@ export function useSplitResize({
   const axisDrag = useAxisResizeDrag({
     axis,
     enabled,
+    webPointer: true,
     onDragStart,
     onDragMove,
     onDragEnd,

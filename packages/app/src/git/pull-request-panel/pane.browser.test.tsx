@@ -69,19 +69,36 @@ const HOME_INDICATOR_INSETS = { top: 0, right: 0, bottom: 34, left: 0 };
 
 const NO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 
-function renderPane(data: PrPaneData, insets = NO_INSETS) {
+function renderPane(
+  data: PrPaneData,
+  insets = NO_INSETS,
+  onRender?: React.ProfilerOnRenderCallback,
+) {
+  const tree = (
+    <SafeAreaInsetsContext.Provider value={insets}>
+      <ToastApiProvider api={silentToasts}>
+        <PullRequestPane serverId="server-1" cwd="/repo" data={data} activityLoading={false} />
+      </ToastApiProvider>
+    </SafeAreaInsetsContext.Provider>
+  );
   act(() =>
     root?.render(
-      <SafeAreaInsetsContext.Provider value={insets}>
-        <ToastApiProvider api={silentToasts}>
-          <PullRequestPane serverId="server-1" cwd="/repo" data={data} activityLoading={false} />
-        </ToastApiProvider>
-      </SafeAreaInsetsContext.Provider>,
+      onRender ? (
+        <Profiler id="pr-pane-split" onRender={onRender}>
+          {tree}
+        </Profiler>
+      ) : (
+        tree
+      ),
     ),
   );
 }
 
-function mountPane(data: PrPaneData, insets = NO_INSETS) {
+function mountPane(
+  data: PrPaneData,
+  insets = NO_INSETS,
+  onRender?: React.ProfilerOnRenderCallback,
+) {
   container = document.createElement("div");
   container.style.height = `${PANE_HEIGHT}px`;
   container.style.width = "600px";
@@ -89,7 +106,7 @@ function mountPane(data: PrPaneData, insets = NO_INSETS) {
   container.style.flexDirection = "column";
   document.body.appendChild(container);
   root = createRegistriesRoot(container);
-  renderPane(data, insets);
+  renderPane(data, insets, onRender);
   const pane = container.querySelector<HTMLElement>('[data-testid="pr-pane"]');
   if (!pane) throw new Error("The pull request pane did not render");
   return pane;
@@ -237,31 +254,7 @@ describe("pull request pane layout", () => {
 
   it("follows a vertical separator drag with zero React commits during moves", async () => {
     const onCommit = vi.fn();
-    container = document.createElement("div");
-    container.style.height = `${PANE_HEIGHT}px`;
-    container.style.width = "600px";
-    container.style.display = "flex";
-    container.style.flexDirection = "column";
-    document.body.appendChild(container);
-    root = createRegistriesRoot(container);
-    act(() =>
-      root?.render(
-        <Profiler id="pr-pane-split" onRender={onCommit}>
-          <SafeAreaInsetsContext.Provider value={NO_INSETS}>
-            <ToastApiProvider api={silentToasts}>
-              <PullRequestPane
-                serverId="server-1"
-                cwd="/repo"
-                data={pullRequest(successfulChecks(30))}
-                activityLoading={false}
-              />
-            </ToastApiProvider>
-          </SafeAreaInsetsContext.Provider>
-        </Profiler>,
-      ),
-    );
-    const pane = container.querySelector<HTMLElement>('[data-testid="pr-pane"]');
-    if (!pane) throw new Error("The pull request pane did not render");
+    const pane = mountPane(pullRequest(successfulChecks(30)), NO_INSETS, onCommit);
     await settleLayout();
     const before = checksRegionBottom(pane);
     const separator = within(pane).getByRole("separator");
@@ -289,6 +282,33 @@ describe("pull request pane layout", () => {
       window.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientY: startY + 100 }));
     });
     await expect.poll(() => Math.round(checksRegionBottom(pane) - before)).toBe(100);
+  });
+
+  it("restores the settled share if Activity collapses while the separator is being dragged", async () => {
+    const pane = mountPane(pullRequest(successfulChecks(30)));
+    await settleLayout();
+    const settled = checksRegionBottom(pane);
+    const separator = within(pane).getByRole("separator");
+    const rect = separator.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const startY = rect.top + rect.height / 2;
+    const pointer = { pointerId: 1, bubbles: true, cancelable: true, clientX: x, button: 0 };
+
+    act(() => {
+      separator.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, clientY: startY }));
+      window.dispatchEvent(new PointerEvent("pointermove", { ...pointer, clientY: startY + 120 }));
+    });
+    await expect.poll(() => Math.round(checksRegionBottom(pane) - settled)).toBe(120);
+
+    // Collapse Activity while pointer is still held (e.g. keyboard toggle), then release and reopen.
+    act(() => activityHeader(pane).click());
+    act(() => {
+      window.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientY: startY + 120 }));
+    });
+    act(() => activityHeader(pane).click());
+    await settleLayout();
+
+    await expect.poll(() => Math.round(checksRegionBottom(pane))).toBe(Math.round(settled));
   });
 });
 
