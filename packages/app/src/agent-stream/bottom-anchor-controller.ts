@@ -587,12 +587,28 @@ function createBottomAnchorControllerDriver(
       }
     },
     // The list keeps its own end through content changes while following, so a change in content
-    // height never scrolls from here. It only gives a pending jump another look at the new geometry.
+    // height never scrolls from here unless an unverified viewport change is waiting to settle or
+    // a pending jump needs another look at the new geometry.
     handleContentSizeChange() {
-      if (isUserScrollActive || !pendingRequest) {
+      const contentHeight = input.getMeasurementState().contentHeight;
+      if (contentHeight < lastViewportMetricsContentHeight) {
+        lastViewportMetricsContentHeight = contentHeight;
+      }
+      if (isUserScrollActive) {
         return;
       }
-      evaluate(false, "content_size_change");
+      if (pendingRequest) {
+        evaluate(false, "content_size_change");
+        return;
+      }
+      if (
+        mode === "sticky-bottom" &&
+        stickyMeasurementRevision !== lastVerifiedStickyMeasurementRevision &&
+        contentHeight > lastViewportMetricsContentHeight
+      ) {
+        pendingVerification = { requestId: null, retries: 0 };
+        evaluate(false, "content_size_change");
+      }
     },
     prepareForStickyViewportChange() {
       if (mode !== "sticky-bottom") {

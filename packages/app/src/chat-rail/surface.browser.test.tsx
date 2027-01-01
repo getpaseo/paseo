@@ -12,6 +12,7 @@ import {
   type AppSettings,
 } from "@/hooks/use-settings/storage";
 import { useSessionStore } from "@/stores/session-store";
+import { nextFrames, resizeTo } from "@/test/resize";
 import type { ChatColumnRailSurfaceProps } from "./index";
 import { ChatColumnRailSurface as WebChatColumnRailSurface } from "./index.web";
 import { MeasuredChatColumnRailSurface } from "./measured-surface";
@@ -184,12 +185,11 @@ describe("measured chat column rail", () => {
       padding: { paddingLeft: 60, paddingRight: 60 },
     });
     // Wait for initial async settings hydration and first layout pass to settle.
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await nextFrames();
 
     surfaceCommits = 0;
     for (const width of [1380, 1320, 1200, 1050]) {
-      container.style.width = `${width}px`;
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await resizeTo(container, width);
     }
     expect(surfaceCommits).toBe(0);
     expect(lane()).toEqual({
@@ -199,12 +199,11 @@ describe("measured chat column rail", () => {
     });
 
     // Crossing below the 918px threshold updates once, then narrower drags stay idle.
-    container.style.width = "917px";
+    await resizeTo(container, 917);
     await expect.poll(lane).toEqual({ enabled: true, inset: 0, padding: null });
     surfaceCommits = 0;
     for (const width of [850, 720, 600]) {
-      container.style.width = `${width}px`;
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await resizeTo(container, width);
     }
     expect(surfaceCommits).toBe(0);
   });

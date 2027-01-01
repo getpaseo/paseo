@@ -150,10 +150,31 @@ export function createGpuiViewportWindowModel(
     };
   }
 
+  function clampScrollY(contentHeight: number): void {
+    if (!active || contentHeight <= 0) return;
+    let currentViewportHeight = viewportHeight > 0 ? viewportHeight : readViewportHeight();
+    if (currentViewportHeight <= 0) return;
+    if (scrollY > Math.max(0, contentHeight - currentViewportHeight)) {
+      // Re-read the live viewport height before lowering scrollY in case onContentSizeChange
+      // arrived ahead of onViewportLayout during a simultaneous shrink.
+      const liveViewportHeight = readViewportHeight();
+      if (liveViewportHeight > 0) {
+        currentViewportHeight = liveViewportHeight;
+      }
+      const maxScrollY = Math.max(0, contentHeight - currentViewportHeight);
+      if (scrollY > maxScrollY) {
+        scrollY = maxScrollY;
+      }
+    }
+  }
+
   function setActive(nextActive: boolean): void {
     if (active === nextActive) return;
     active = nextActive;
     cancelScheduled();
+    if (active && lastContentHeight !== null) {
+      clampScrollY(lastContentHeight);
+    }
     runUpdate();
   }
 
@@ -188,15 +209,7 @@ export function createGpuiViewportWindowModel(
     if (nextContentHeight === lastContentHeight) return;
     lastContentHeight = nextContentHeight;
     // A hidden container reports contentHeight 0; never clamp scrollY to 0 while hidden.
-    if (nextContentHeight > 0 && active) {
-      const currentViewportHeight = viewportHeight > 0 ? viewportHeight : readViewportHeight();
-      if (currentViewportHeight > 0) {
-        const maxScrollY = Math.max(0, nextContentHeight - currentViewportHeight);
-        if (scrollY > maxScrollY) {
-          scrollY = maxScrollY;
-        }
-      }
-    }
+    clampScrollY(nextContentHeight);
     scheduleUpdate();
   }
 

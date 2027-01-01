@@ -139,6 +139,7 @@ export function createViewportWindowCore<Node, MeasureContext = void>(
     let focused = false;
     let releaseParentFocusHold: (() => void) | null = null;
     let estimate = 0;
+    let lastLayoutHeight: number | null = null;
     let snapshot = INITIAL_CELL;
 
     function settle(): void {
@@ -184,6 +185,7 @@ export function createViewportWindowCore<Node, MeasureContext = void>(
           focused = false;
           releaseParentFocusHold?.();
           releaseParentFocusHold = null;
+          lastLayoutHeight = null;
           node = null;
         };
       },
@@ -191,7 +193,14 @@ export function createViewportWindowCore<Node, MeasureContext = void>(
         estimate = next;
       },
       recordLayoutHeight(height) {
-        if (height === snapshot.measured?.height) return;
+        if (
+          height === lastLayoutHeight ||
+          (lastLayoutHeight === null && height === snapshot.measured?.height)
+        ) {
+          lastLayoutHeight = height;
+          return;
+        }
+        lastLayoutHeight = height;
         attached.recordHeight(height);
         host.onCellLayout?.();
       },

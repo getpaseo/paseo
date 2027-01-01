@@ -922,6 +922,87 @@ describe("bottom anchor controller driver", () => {
     expect(harness.scrollAttempts).toHaveLength(1);
     expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
   });
+
+  it("resticks when content grows after width-only layout arrives first, preventing false detach", () => {
+    const harness = createDriverHarness({
+      isNearBottom: true,
+      measurementState: createMeasurementState({
+        viewportWidth: 800,
+        viewportHeight: 480,
+        contentHeight: 1200,
+        offsetY: 720,
+        viewportMeasuredForKey: "scroll-view",
+        contentMeasuredForKey: "scroll-view",
+      }),
+    });
+    harness.setScrollToBottomBehavior(() => {
+      harness.context.nearBottom = true;
+      harness.context.measurementState.offsetY =
+        harness.context.measurementState.contentHeight -
+        harness.context.measurementState.viewportHeight;
+    });
+
+    // Layout arrives first with unchanged contentHeight -> skips immediate restick.
+    harness.driver.handleViewportMetricsChange({
+      previousViewportWidth: 800,
+      viewportWidth: 700,
+      previousViewportHeight: 480,
+      viewportHeight: 480,
+    });
+    expect(harness.scrollAttempts).toHaveLength(0);
+
+    // Content size arrives second after text re-wraps taller -> schedules verification & restick.
+    harness.context.measurementState.contentHeight = 1350;
+    harness.driver.handleContentSizeChange();
+
+    // Even a large late reflow scroll before the RAF fires must not detach.
+    harness.context.nearBottom = false;
+    harness.driver.handleScrollNearBottomChange({
+      nextIsNearBottom: false,
+      scrollDelta: 48,
+    });
+    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
+
+    harness.scheduler.flushAll();
+    expect(harness.scrollAttempts).toHaveLength(1);
+    expect(harness.context.measurementState.offsetY).toBe(870);
+    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
+  });
+
+  it("lowers the content-height baseline on shrink so subsequent slight re-wrap still resticks", () => {
+    const harness = createDriverHarness({
+      isNearBottom: true,
+      measurementState: createMeasurementState({
+        viewportWidth: 800,
+        viewportHeight: 480,
+        contentHeight: 1200,
+        offsetY: 720,
+        viewportMeasuredForKey: "scroll-view",
+        contentMeasuredForKey: "scroll-view",
+      }),
+    });
+    harness.setScrollToBottomBehavior(() => {
+      harness.context.nearBottom = true;
+      harness.context.measurementState.offsetY =
+        harness.context.measurementState.contentHeight -
+        harness.context.measurementState.viewportHeight;
+    });
+
+    harness.context.measurementState.contentHeight = 1000;
+    harness.driver.handleContentSizeChange();
+
+    harness.context.measurementState.contentHeight = 1020;
+    harness.driver.handleViewportMetricsChange({
+      previousViewportWidth: 800,
+      viewportWidth: 780,
+      previousViewportHeight: 480,
+      viewportHeight: 480,
+    });
+    harness.scheduler.flushAll();
+
+    expect(harness.scrollAttempts).toHaveLength(1);
+    expect(harness.context.measurementState.offsetY).toBe(540);
+  });
 });
 
 describe("controller helper predicates", () => {
