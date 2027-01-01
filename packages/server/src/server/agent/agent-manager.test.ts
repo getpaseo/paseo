@@ -16073,6 +16073,26 @@ test("listImportableSessions includes derived providers that list persisted agen
   expect(result.sessions.map((d) => d.provider).sort()).toEqual(["claude", "omp"]);
 });
 
+test("listImportableSessions reserves only claimed aliases in the same store", async () => {
+  const codex = new RecordingPersistedAgentsClient("codex");
+  const list = vi.spyOn(codex, "listImportableSessions");
+  const shared = { enabled: false, nativeSessionStoreKey: () => "one", reservesSessionAlias: true };
+  const manager = new AgentManager({
+    clients: { codex },
+    logger,
+    providerDefinitions: {
+      codex: { enabled: true, nativeSessionStoreKey: () => "one" },
+      claimed: shared,
+      plain: { ...shared, reservesSessionAlias: false },
+      separate: { ...shared, nativeSessionStoreKey: () => "two" },
+    },
+  });
+  await manager.listImportableSessions();
+  expect(list).toHaveBeenCalledWith(
+    expect.objectContaining({ reservedSessionAliases: ["claimed"] }),
+  );
+});
+
 test("listImportableSessions narrows to the providerFilter when supplied", async () => {
   const claudeClient = new RecordingPersistedAgentsClient("claude");
   const codexClient = new RecordingPersistedAgentsClient("codex");

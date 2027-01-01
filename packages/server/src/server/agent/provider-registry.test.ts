@@ -639,6 +639,24 @@ test("new provider extending codex archives and unarchives its native sessions",
   ]);
 });
 
+test("only endpoint-backed Codex profiles reserve legacy import aliases", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      plain: { extends: "codex", label: "Plain" },
+      endpoint: {
+        extends: "codex",
+        label: "Endpoint",
+        enabled: false,
+        env: { OPENAI_BASE_URL: "https://example.test" },
+      },
+      blank: { extends: "codex", label: "Blank", env: { OPENAI_BASE_URL: "  " } },
+    },
+  });
+  expect(registry.plain.reservesSessionAlias).toBe(false);
+  expect(registry.endpoint.reservesSessionAlias).toBe(true);
+  expect(registry.blank.reservesSessionAlias).toBe(false);
+});
+
 test("launch-wrap support comes from the provider contract and follows extends", () => {
   const registry = buildProviderRegistry(logger, {
     isDev: true,

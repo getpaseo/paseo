@@ -5525,6 +5525,33 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("rewind keeps the resumed Codex provider when the default has changed", async () => {
+    const appServer = createFakeCodexAppServer({
+      "thread/resume": () => ({ thread: { id: "thread-1", turns: [] }, modelProvider: "a" }),
+    });
+    const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+      sessionId: "thread-1",
+    });
+    try {
+      await session.startTurn("remember first");
+      emitCodexUserMessage(appServer, {
+        id: "first",
+        text: "remember first",
+        turnId: "turn-first",
+      });
+      appServer.completeTurn();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await session.revertConversation!({ messageId: "first" });
+      expect(
+        appServer.requests().find(({ method }) => method === "thread/fork")?.params,
+      ).toMatchObject({ config: { model_provider: "a" } });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
   test("rewinds a paginated conversation through the public session capability", async () => {
     const appServer = createFakeCodexAppServer({
       ...fakeCodexThreadHistory({
@@ -11811,6 +11838,98 @@ describe("Codex importable sessions", () => {
     },
   );
 
+  test("stock Codex finds older providers declared in the same home across pages", async () => {
+    const pages: unknown[] = [];
+    const configured = { a: { name: "A" }, b: { name: "B" }, "paseo:other": { name: "Other" } };
+    const appServer = createFakeCodexAppServer({
+      "config/read": () => ({
+        config: {
+          model_provider: "b",
+          model_providers: { ...configured, project: { name: "Project" } },
+        },
+        layers: [{ name: { type: "user" }, config: { model_providers: configured } }],
+      }),
+      "thread/list": (input) => {
+        const { cursor, modelProviders } = input as { cursor?: string; modelProviders?: string[] };
+        pages.push(modelProviders);
+        const current = { id: "current", modelProvider: "b" };
+        return cursor
+          ? { data: [current, { id: "old", modelProvider: "a" }], nextCursor: null }
+          : { data: [current], nextCursor: "next" };
+      },
+    });
+    const sessions = await createProviderWithFakeAppServer(appServer).listImportableSessions({
+      limit: 2,
+    });
+    expect(pages).toEqual([
+      ["b", "a"],
+      ["b", "a"],
+    ]);
+    expect(sessions.map((s) => s.providerHandleId)).toEqual(["current", "old"]);
+    appServer.assertNoErrors();
+  });
+
+  test.each([
+    ["paseo:codex", false],
+    ["b", true],
+  ] as const)(
+    "keeps the default scope for %s with disabled user layer %s",
+    async (current, disabled) => {
+      const model_providers = { a: {}, b: {} };
+      const appServer = createFakeCodexAppServer({
+        "config/read": () => ({
+          config: { model_provider: current, model_providers },
+          layers: [
+            {
+              name: { type: "user" },
+              disabledReason: disabled ? "disabled" : null,
+              config: { model_providers },
+            },
+          ],
+        }),
+        "thread/list": providerFilteringThreadListHandler(threadsByModelProvider),
+      });
+      const sessions = await createProviderWithFakeAppServer(appServer).listImportableSessions();
+      expect(sessions.map((s) => s.providerHandleId)).toEqual(["stock-thread"]);
+      appServer.assertNoErrors();
+    },
+  );
+
+  test.each([
+    { peers: [], expected: ["stock-thread", "custom-thread"] },
+    { peers: ["my-codex", "openai"], expected: ["stock-thread"] },
+  ])("respects legacy aliases in the same store with peers $peers", async ({ peers, expected }) => {
+    const model_providers = { "my-codex": {}, openai: {}, b: {} };
+    const appServer = createFakeCodexAppServer({
+      "config/read": () => ({
+        config: { model_provider: "b", model_providers },
+        layers: [{ name: { type: "user" }, config: { model_providers } }],
+      }),
+      "thread/list": providerFilteringThreadListHandler(threadsByModelProvider),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const sessions = await provider.listImportableSessions({ reservedSessionAliases: peers });
+    expect(
+      appServer.requests().find(({ method }) => method === "thread/list")?.params,
+    ).toMatchObject({
+      modelProviders: peers.length ? ["b", "openai"] : ["b", "my-codex", "openai"],
+    });
+    expect(sessions.map((s) => s.providerHandleId)).toEqual(expected);
+    appServer.assertNoErrors();
+  });
+
+  test("a failed config read keeps the native default filter", async () => {
+    const appServer = createFakeCodexAppServer({
+      "config/read": () => {
+        throw new Error("unsupported");
+      },
+      "thread/list": providerFilteringThreadListHandler(threadsByModelProvider),
+    });
+    const sessions = await createProviderWithFakeAppServer(appServer).listImportableSessions();
+    expect(sessions.map((s) => s.providerHandleId)).toEqual(["stock-thread"]);
+    appServer.assertNoErrors();
+  });
+
   test("stock Codex keeps listing only its own threads", async () => {
     const appServer = createFakeCodexAppServer({
       "thread/list": providerFilteringThreadListHandler(threadsByModelProvider),
@@ -11891,6 +12010,10 @@ describe("Codex importable sessions", () => {
           },
           capabilities: { experimentalApi: true, mcpServerOpenaiFormElicitation: true },
         },
+      },
+      {
+        method: "config/read",
+        params: { includeLayers: true },
       },
       {
         method: "thread/list",

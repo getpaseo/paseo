@@ -105,6 +105,7 @@ export interface ProviderRuntimeConfig {
 export interface ProviderDefinition extends AgentProviderDefinition {
   /** Allows ownership checks even when the profile has no active client. */
   nativeSessionStoreKey?: AgentClient["nativeSessionStoreKey"];
+  reservesSessionAlias?: boolean;
   /** Presentation fields whose edits update snapshots without reloading runtime or catalogs. */
   presentation: ProviderPresentationConfig;
   /** Runtime inputs after overrides and inheritance; plugin registrations are owned separately. */
@@ -745,6 +746,18 @@ function wrapClientProvider(
   return wrapped;
 }
 
+// Mirror the Codex instance's launch environment without resolving secrets or preparing a home.
+function reservesSessionAlias(resolved: ResolvedProvider): boolean {
+  if (resolved.derivedFromProviderId !== "codex") return false;
+  const settings = resolved.instance?.instanceSettings;
+  const own = resolved.instance?.env?.OPENAI_BASE_URL;
+  if (own !== undefined) return Boolean(own.trim());
+  if (typeof settings?.baseUrl === "string" && settings.baseUrl.trim()) return true;
+  if (resolved.instancePort?.directories.codexHome || settings?.credentialSource === "api_key")
+    return false;
+  return Boolean(resolved.runtimeSettings?.env?.OPENAI_BASE_URL?.trim());
+}
+
 function createRegistryEntry(
   logger: Logger,
   provider: AgentProvider,
@@ -848,6 +861,7 @@ function createRegistryEntry(
     ...resolved.definition,
     ...(resolved.instancePort ? { instancePort: resolved.instancePort } : {}),
     nativeSessionStoreKey: modelClient.nativeSessionStoreKey,
+    reservesSessionAlias: reservesSessionAlias(resolved),
     catalogRefresh:
       resolved.definition.catalogRefresh ?? modelClient.catalogRefresh ?? "background",
     presentation,

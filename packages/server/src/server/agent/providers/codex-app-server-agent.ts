@@ -4125,6 +4125,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   // The thread the current connection started, resumed, or forked. Codex sends a thread's
   // events only to those connections, even when another one already loaded the thread.
   private attachedThreadId: string | null = null;
+  private resumedModelProvider: string | null = null;
   private acceptedTurnId: string | null = null;
   private currentTurnId: string | null = null;
   private turnPromptOutcome: "unobserved" | "accepted" | { rejection: string } = "unobserved";
@@ -5049,6 +5050,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     params: Record<string, unknown>,
   ): Promise<void> {
     const response = await client.request("thread/resume", params);
+    const provider = toObjectRecord(response)?.modelProvider;
+    this.resumedModelProvider = typeof provider === "string" && provider ? provider : null;
     this.attachedThreadId = threadId;
     this.rememberResolvedSandboxPolicy(response);
     this.rememberRestoredCollaborationMode(response);
@@ -6143,7 +6146,11 @@ export class CodexAppServerAgentSession implements AgentSession {
         cwd: this.config.cwd ?? null,
         model: this.config.model ?? null,
         serviceTier: this.serviceTier,
-        config: this.buildCodexInnerConfig(),
+        // A fork otherwise sends retained history to the current Codex default.
+        config:
+          this.resumedModelProvider && !this.deps.customCodexConfig
+            ? { ...this.buildCodexInnerConfig(), model_provider: this.resumedModelProvider }
+            : this.buildCodexInnerConfig(),
         developerInstructions: this.threadDeveloperInstructions(),
         userMessageTurns: this.codexUserMessageTurns(),
         threadRollbackAvailable: this.threadRollbackAvailable,
@@ -6591,6 +6598,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.pendingForegroundTurnIdentification = null;
     await this.disposeClient();
     this.currentThreadId = null;
+    this.resumedModelProvider = null;
   }
 
   private clearPendingPermissions(options?: { preservePlanApprovals?: boolean }): void {
@@ -9448,6 +9456,50 @@ export class CodexAppServerAgentClient implements AgentClient {
     return session;
   }
 
+  private async importModelProviders(
+    client: CodexAppServerClientLike,
+    reservedSessionAliases: readonly string[] = [],
+  ): Promise<string[] | undefined> {
+    const custom = this.customProviderConfig();
+    if (custom) return Object.keys(custom.model_providers);
+    if (this.deps.providerInstance?.extends) return undefined;
+
+    // An empty filter means every provider. Only widen the native default to
+    // providers declared in this home, never project or Paseo overrides.
+    try {
+      const response = toObjectRecord(
+        await client.request("config/read", { includeLayers: true }, 3000),
+      );
+      const config = toObjectRecord(response?.config);
+      const current = config?.model_provider;
+      const effective = toObjectRecord(config?.model_providers);
+      if (
+        typeof current !== "string" ||
+        !current.trim() ||
+        current.startsWith("paseo:") ||
+        !effective ||
+        !Array.isArray(response?.layers)
+      )
+        return undefined;
+      const user = response.layers.find((layer) => layer?.name?.type === "user");
+      const declared = toObjectRecord(user?.config?.model_providers);
+      if (!declared || user.disabledReason) return undefined;
+      const others = Object.keys(declared).filter(
+        (id) =>
+          id !== current &&
+          id.trim() &&
+          !id.startsWith("paseo:") &&
+          (CODEX_BUILTIN_MODEL_PROVIDER_IDS.has(id) || !reservedSessionAliases.includes(id)) &&
+          isRecord(declared[id]) &&
+          isRecord(effective[id]),
+      );
+      return others.length ? [current, ...others] : undefined;
+    } catch {
+      this.logger.debug("Codex provider configuration unavailable; using the default import scope");
+      return undefined;
+    }
+  }
+
   async listImportableSessions(
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]> {
@@ -9470,13 +9522,10 @@ export class CodexAppServerAgentClient implements AgentClient {
       // filtering since most threads will be from other cwds, then keep the
       // local realpath-aware filter for symlink-equivalent workspace paths.
       const listLimit = options?.cwd ? Math.max(scanLimit, 50) : scanLimit;
-      // Codex records each thread under the model provider that ran it and,
-      // unless told otherwise, lists only the provider its own config selects.
-      // Include legacy custom ids, but keep Codex built-in sessions separate.
-      const customProviderConfig = this.customProviderConfig();
-      const modelProviders = customProviderConfig
-        ? Object.keys(customProviderConfig.model_providers)
-        : undefined;
+      const modelProviders = await this.importModelProviders(
+        client,
+        options?.reservedSessionAliases,
+      );
       const allThreads = await readCodexThreadWindow(client, this.logger, {
         limit: listLimit,
         cwd: options?.cwd,
