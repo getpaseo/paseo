@@ -169,7 +169,8 @@ function PluginBadges({
   const { t } = useTranslation();
   const failed = copy?.error !== undefined;
   const blocked = copy?.blocked === true;
-  if (!off && !required && !failed && !blocked) return null;
+  const unremarkable = !off && !required && !failed && !blocked;
+  if (unremarkable) return null;
   return (
     <View style={styles.badges}>
       {off ? (
