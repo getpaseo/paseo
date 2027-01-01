@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
-import type { WorkspaceStructureProject } from "@/projects/workspace-structure";
+import type { Agent, ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
+import {
+  buildWorkspaceStructure,
+  type WorkspaceStructureProject,
+} from "@/projects/workspace-structure";
 import { buildWorkspaceAgentActivityIndex } from "@/utils/workspace-agent-activity";
+import { mergeWithRemainder } from "@/utils/sidebar-reorder";
 import {
   appendMissingOrderKeys,
   applyStoredOrdering,
@@ -949,6 +953,423 @@ describe("computeSidebarOrderUpdates", () => {
     });
 
     expect(updates.projectOrder).toBeNull();
+  });
+
+  it("preserves project position and workspace order across shared/placement round-trips with user drags", () => {
+    const makeProject = (id: string, repo: string, root: string): ProjectDescriptor => ({
+      projectId: id,
+      projectKey: `remote:github.com/acme/${repo}`,
+      projectDisplayName: root,
+      projectCustomName: null,
+      projectRootPath: root,
+      projectKind: "git",
+    });
+    const makeWorkspace = (id: string, projectId: string, root: string): WorkspaceDescriptor => ({
+      createdAt: null,
+      lastUserMessageAt: null,
+      id,
+      projectId,
+      projectDisplayName: root,
+      projectCustomName: null,
+      projectRootPath: root,
+      workspaceDirectory: root,
+      projectKind: "git",
+      workspaceKind: "local_checkout",
+      name: id,
+      status: "done",
+      statusEnteredAt: null,
+      archivingAt: null,
+      diffStat: null,
+      scripts: [],
+    });
+
+    const app = makeProject("prj_app", "app", "/work/app");
+    const docs = makeProject("prj_docs", "docs", "/work/docs");
+    const site = makeProject("prj_site", "site", "/work/site");
+    const worktree = makeProject("prj_worktree", "app", "/work/app-review");
+    const workspaces = [
+      makeWorkspace("ws-1", "prj_app", "/work/app"),
+      makeWorkspace("ws-2", "prj_app", "/work/app"),
+      makeWorkspace("ws-wt", "prj_worktree", "/work/app-review"),
+    ];
+
+    const runScenario = (dragMode: "worktree-bottom" | "app-middle") => {
+      let projectOrder = [app, docs, site].map((entry) => entry.projectKey as string);
+      const workspaceOrderByProject: Record<string, string[]> = {
+        [app.projectKey as string]: ["host-a:ws-2", "host-a:ws-1"],
+      };
+
+      const reconcile = (hostAProjects: ProjectDescriptor[]) => {
+        const structure = buildWorkspaceStructure({
+          sessions: [{ serverId: "host-a", projects: hostAProjects, workspaces }],
+        });
+        const { projects } = buildSidebarWorkspacePlacementModel({
+          projects: structure.projects,
+          unownedWorkspaceKeys: structure.unownedWorkspaceKeys,
+          serverIds: ["host-a"],
+        });
+        const updates = computeSidebarOrderUpdates({
+          projects,
+          persistedProjectOrder: projectOrder,
+          getWorkspaceOrder: (viewKey) => workspaceOrderByProject[viewKey] ?? [],
+        });
+        if (updates.projectOrder) {
+          projectOrder = updates.projectOrder;
+        }
+        for (const update of updates.workspaceOrders) {
+          workspaceOrderByProject[update.projectViewKey] = update.order;
+        }
+        const ordered = applyStoredOrdering({
+          items: projects,
+          storedOrder: projectOrder,
+          getKey: (entry) => entry.viewKey,
+        });
+        return { ordered, updates };
+      };
+
+      const split = reconcile([app, docs, site, worktree]);
+      expect(split.ordered.map((entry) => entry.hosts[0]?.projectId)).toEqual([
+        "prj_app",
+        "prj_worktree",
+        "prj_docs",
+        "prj_site",
+      ]);
+      const p1 = split.ordered[0]?.viewKey as string;
+      const p2 = split.ordered[1]?.viewKey as string;
+      const docsKey = docs.projectKey as string;
+      const siteKey = site.projectKey as string;
+      const sharedAppKey = app.projectKey as string;
+
+      // Dormant shared key was replaced in place and its owned workspaces were moved out.
+      expect(projectOrder).toEqual([p1, p2, docsKey, siteKey]);
+      expect(workspaceOrderByProject[p1]).toEqual(["host-a:ws-2", "host-a:ws-1"]);
+      expect(workspaceOrderByProject[p2]).toEqual(["host-a:ws-wt"]);
+      expect(workspaceOrderByProject[sharedAppKey]).toEqual([]);
+      expect(reconcile([app, docs, site, worktree]).updates).toEqual({
+        projectOrder: null,
+        workspaceOrders: [],
+      });
+
+      // User drags projects via mergeWithRemainder and manually reorders p1's workspaces.
+      workspaceOrderByProject[p1] = ["host-a:ws-1", "host-a:ws-2"];
+      if (dragMode === "worktree-bottom") {
+        projectOrder = mergeWithRemainder({
+          currentOrder: projectOrder,
+          reorderedVisibleKeys: [p1, docsKey, siteKey, p2],
+        });
+      } else {
+        projectOrder = mergeWithRemainder({
+          currentOrder: projectOrder,
+          reorderedVisibleKeys: [docsKey, p1, siteKey, p2],
+        });
+      }
+
+      // Removing the duplicate returns app to its shared key at the dragged position.
+      const merged = reconcile([app, docs, site]);
+      expect(merged.ordered.map((entry) => entry.hosts[0]?.projectId)).toEqual(
+        dragMode === "worktree-bottom"
+          ? ["prj_app", "prj_docs", "prj_site"]
+          : ["prj_docs", "prj_app", "prj_site"],
+      );
+      expect(workspaceOrderByProject[sharedAppKey]).toEqual(["host-a:ws-1", "host-a:ws-2"]);
+      expect(workspaceOrderByProject[p1]).toEqual([]);
+      expect(reconcile([app, docs, site]).updates).toEqual({
+        projectOrder: null,
+        workspaceOrders: [],
+      });
+
+      // Splitting a second time preserves both the dragged positions and reordered workspaces.
+      const resplit = reconcile([app, docs, site, worktree]);
+      expect(resplit.ordered.map((entry) => entry.hosts[0]?.projectId)).toEqual(
+        dragMode === "worktree-bottom"
+          ? ["prj_app", "prj_docs", "prj_site", "prj_worktree"]
+          : ["prj_docs", "prj_app", "prj_site", "prj_worktree"],
+      );
+      expect(workspaceOrderByProject[p1]).toEqual(["host-a:ws-1", "host-a:ws-2"]);
+      expect(workspaceOrderByProject[sharedAppKey]).toEqual([]);
+      expect(reconcile([app, docs, site, worktree]).updates).toEqual({
+        projectOrder: null,
+        workspaceOrders: [],
+      });
+    };
+
+    runScenario("worktree-bottom");
+    runScenario("app-middle");
+  });
+
+  it("preserves both hosts' workspace orders across a multi-host split and merge-back round-trip", () => {
+    const makeProject = (id: string, repo: string, root: string): ProjectDescriptor => ({
+      projectId: id,
+      projectKey: `remote:github.com/acme/${repo}`,
+      projectDisplayName: root,
+      projectCustomName: null,
+      projectRootPath: root,
+      projectKind: "git",
+    });
+    const makeWorkspace = (id: string, projectId: string, root: string): WorkspaceDescriptor => ({
+      createdAt: null,
+      lastUserMessageAt: null,
+      id,
+      projectId,
+      projectDisplayName: root,
+      projectCustomName: null,
+      projectRootPath: root,
+      workspaceDirectory: root,
+      projectKind: "git",
+      workspaceKind: "local_checkout",
+      name: id,
+      status: "done",
+      statusEnteredAt: null,
+      archivingAt: null,
+      diffStat: null,
+      scripts: [],
+    });
+
+    const app = makeProject("prj_app", "app", "/work/app");
+    const docs = makeProject("prj_docs", "docs", "/work/docs");
+    const site = makeProject("prj_site", "site", "/work/site");
+    const worktree = makeProject("prj_worktree", "app", "/work/app-review");
+    const remoteApp = makeProject("prj_remote", "app", "/srv/app");
+    const sharedAppKey = app.projectKey as string;
+
+    const hostAWorkspaces = [
+      makeWorkspace("ws-1", "prj_app", "/work/app"),
+      makeWorkspace("ws-2", "prj_app", "/work/app"),
+      makeWorkspace("ws-wt", "prj_worktree", "/work/app-review"),
+    ];
+    const hostBWorkspaces = [
+      makeWorkspace("ws-r1", "prj_remote", "/srv/app"),
+      makeWorkspace("ws-r2", "prj_remote", "/srv/app"),
+    ];
+
+    let projectOrder = [app, docs, site].map((entry) => entry.projectKey as string);
+    const workspaceOrderByProject: Record<string, string[]> = {
+      [sharedAppKey]: ["host-b:ws-r2", "host-a:ws-2", "host-a:ws-1", "host-b:ws-r1"],
+    };
+
+    const reconcile = (hostAProjects: ProjectDescriptor[]) => {
+      const structure = buildWorkspaceStructure({
+        sessions: [
+          { serverId: "host-a", projects: hostAProjects, workspaces: hostAWorkspaces },
+          { serverId: "host-b", projects: [remoteApp], workspaces: hostBWorkspaces },
+        ],
+      });
+      const { projects } = buildSidebarWorkspacePlacementModel({
+        projects: structure.projects,
+        unownedWorkspaceKeys: structure.unownedWorkspaceKeys,
+        serverIds: ["host-a", "host-b"],
+      });
+      const updates = computeSidebarOrderUpdates({
+        projects,
+        persistedProjectOrder: projectOrder,
+        getWorkspaceOrder: (viewKey) => workspaceOrderByProject[viewKey] ?? [],
+      });
+      if (updates.projectOrder) {
+        projectOrder = updates.projectOrder;
+      }
+      for (const update of updates.workspaceOrders) {
+        workspaceOrderByProject[update.projectViewKey] = update.order;
+      }
+      const ordered = applyStoredOrdering({
+        items: projects,
+        storedOrder: projectOrder,
+        getKey: (entry) => entry.viewKey,
+      });
+      return { ordered, updates };
+    };
+
+    const hostSummary = (entry: SidebarProjectEntry) =>
+      entry.hosts.map((host) => `${host.serverId}:${host.projectId}`).join("+");
+
+    // Split on host-a: host-b still owns sharedAppKey so it stays active; host-a's copies anchor after it.
+    const split = reconcile([app, docs, site, worktree]);
+    expect(split.ordered.map(hostSummary)).toEqual([
+      "host-b:prj_remote",
+      "host-a:prj_app",
+      "host-a:prj_worktree",
+      "host-a:prj_docs",
+      "host-a:prj_site",
+    ]);
+    const p1 = split.ordered[1]?.viewKey as string;
+    const p2 = split.ordered[2]?.viewKey as string;
+    expect(workspaceOrderByProject[sharedAppKey]).toEqual(["host-b:ws-r2", "host-b:ws-r1"]);
+    expect(workspaceOrderByProject[p1]).toEqual(["host-a:ws-2", "host-a:ws-1"]);
+    expect(workspaceOrderByProject[p2]).toEqual(["host-a:ws-wt"]);
+    expect(reconcile([app, docs, site, worktree]).updates).toEqual({
+      projectOrder: null,
+      workspaceOrders: [],
+    });
+
+    // User reorders host-a's workspaces while split, then removes the duplicate worktree.
+    workspaceOrderByProject[p1] = ["host-a:ws-1", "host-a:ws-2"];
+    const merged = reconcile([app, docs, site]);
+    expect(merged.ordered.map(hostSummary)).toEqual([
+      "host-a:prj_app+host-b:prj_remote",
+      "host-a:prj_docs",
+      "host-a:prj_site",
+    ]);
+    expect(workspaceOrderByProject[sharedAppKey]).toEqual([
+      "host-b:ws-r2",
+      "host-b:ws-r1",
+      "host-a:ws-1",
+      "host-a:ws-2",
+    ]);
+    expect(workspaceOrderByProject[p1]).toEqual([]);
+    expect(reconcile([app, docs, site]).updates).toEqual({
+      projectOrder: null,
+      workspaceOrders: [],
+    });
+  });
+
+  it("anchors a third same-remote clone next to its active sibling instead of dropping it to the bottom", () => {
+    const makeProject = (id: string, repo: string, root: string): ProjectDescriptor => ({
+      projectId: id,
+      projectKey: `remote:github.com/acme/${repo}`,
+      projectDisplayName: root,
+      projectCustomName: null,
+      projectRootPath: root,
+      projectKind: "git",
+    });
+
+    const app = makeProject("prj_app", "app", "/work/app");
+    const docs = makeProject("prj_docs", "docs", "/work/docs");
+    const site = makeProject("prj_site", "site", "/work/site");
+    const worktree = makeProject("prj_worktree", "app", "/work/app-review");
+    const clone3 = makeProject("prj_clone3", "app", "/work/app-third");
+
+    let projectOrder = [app, docs, site].map((entry) => entry.projectKey as string);
+    const reconcile = (hostAProjects: ProjectDescriptor[]) => {
+      const structure = buildWorkspaceStructure({
+        sessions: [{ serverId: "host-a", projects: hostAProjects, workspaces: [] }],
+      });
+      const { projects } = buildSidebarWorkspacePlacementModel({
+        projects: structure.projects,
+        unownedWorkspaceKeys: structure.unownedWorkspaceKeys,
+        serverIds: ["host-a"],
+      });
+      const updates = computeSidebarOrderUpdates({
+        projects,
+        persistedProjectOrder: projectOrder,
+      });
+      if (updates.projectOrder) {
+        projectOrder = updates.projectOrder;
+      }
+      const ordered = applyStoredOrdering({
+        items: projects,
+        storedOrder: projectOrder,
+        getKey: (entry) => entry.viewKey,
+      });
+      return { ordered, updates };
+    };
+
+    const split = reconcile([app, docs, site, worktree]);
+    const p1 = split.ordered[0]?.viewKey as string;
+    const p2 = split.ordered[1]?.viewKey as string;
+    // User drags p2 to the bottom; shared key was already replaced in place.
+    projectOrder = mergeWithRemainder({
+      currentOrder: projectOrder,
+      reorderedVisibleKeys: [p1, docs.projectKey as string, site.projectKey as string, p2],
+    });
+
+    // Adding a third same-remote clone anchors it beside its earliest active sibling (p1).
+    const withThird = reconcile([app, docs, site, worktree, clone3]);
+    expect(withThird.ordered.map((entry) => entry.hosts[0]?.projectId)).toEqual([
+      "prj_app",
+      "prj_clone3",
+      "prj_docs",
+      "prj_site",
+      "prj_worktree",
+    ]);
+    expect(reconcile([app, docs, site, worktree, clone3]).updates).toEqual({
+      projectOrder: null,
+      workspaceOrders: [],
+    });
+  });
+
+  it("does not let a project without a projectKey inherit order from a colliding placement-shaped key", () => {
+    const collidingKey = JSON.stringify(["host-a", "prj_b"]);
+    const makeWorkspace = (id: string, projectId: string, root: string): WorkspaceDescriptor => ({
+      createdAt: null,
+      lastUserMessageAt: null,
+      id,
+      projectId,
+      projectDisplayName: root,
+      projectCustomName: null,
+      projectRootPath: root,
+      workspaceDirectory: root,
+      projectKind: "git",
+      workspaceKind: "local_checkout",
+      name: id,
+      status: "done",
+      statusEnteredAt: null,
+      archivingAt: null,
+      diffStat: null,
+      scripts: [],
+    });
+
+    const prjA: ProjectDescriptor = {
+      projectId: "prj_a",
+      projectKey: collidingKey,
+      projectDisplayName: "alpha",
+      projectCustomName: null,
+      projectRootPath: "/work/alpha",
+      projectKind: "git",
+    };
+    const docs: ProjectDescriptor = {
+      projectId: "prj_docs",
+      projectKey: "remote:github.com/acme/docs",
+      projectDisplayName: "docs",
+      projectCustomName: null,
+      projectRootPath: "/work/docs",
+      projectKind: "git",
+    };
+    const prjB: ProjectDescriptor = {
+      projectId: "prj_b",
+      projectKey: null,
+      projectDisplayName: "non-git-b",
+      projectCustomName: null,
+      projectRootPath: "/work/non-git-b",
+      projectKind: "non_git",
+    };
+    const workspaces = [
+      makeWorkspace("ws-a1", "prj_a", "/work/alpha"),
+      makeWorkspace("ws-a2", "prj_a", "/work/alpha"),
+      makeWorkspace("ws-b1", "prj_b", "/work/non-git-b"),
+    ];
+
+    const structure = buildWorkspaceStructure({
+      sessions: [{ serverId: "host-a", projects: [prjA, docs, prjB], workspaces }],
+    });
+    const { projects } = buildSidebarWorkspacePlacementModel({
+      projects: structure.projects,
+      unownedWorkspaceKeys: structure.unownedWorkspaceKeys,
+      serverIds: ["host-a"],
+    });
+
+    const persistedProjectOrder = [collidingKey, docs.projectKey as string];
+    const workspaceOrderByProject: Record<string, string[]> = {
+      [collidingKey]: ["host-a:ws-a2", "host-a:ws-a1"],
+    };
+    const updates = computeSidebarOrderUpdates({
+      projects,
+      persistedProjectOrder,
+      getWorkspaceOrder: (viewKey) => workspaceOrderByProject[viewKey] ?? [],
+    });
+    const nextProjectOrder = updates.projectOrder ?? persistedProjectOrder;
+    const ordered = applyStoredOrdering({
+      items: projects,
+      storedOrder: nextProjectOrder,
+      getKey: (entry) => entry.viewKey,
+    });
+
+    expect(ordered.map((entry) => entry.hosts[0]?.projectId)).toEqual([
+      "prj_a",
+      "prj_docs",
+      "prj_b",
+    ]);
+    expect(updates.workspaceOrders).not.toContainEqual(
+      expect.objectContaining({ projectViewKey: collidingKey }),
+    );
   });
 });
 

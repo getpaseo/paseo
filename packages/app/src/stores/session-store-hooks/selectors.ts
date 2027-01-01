@@ -1,6 +1,8 @@
 import equal from "fast-deep-equal";
 import {
   buildWorkspaceStructure,
+  mergeMissingProjectOrderKeys,
+  resolveInheritedProjectWorkspaceOrder,
   type WorkspaceSort,
   type WorkspaceStructure,
   type WorkspaceStructureProject,
@@ -281,9 +283,14 @@ export function composeWorkspaceStructure(input: {
     return input.structure;
   }
 
+  const effectiveProjectOrder =
+    mergeMissingProjectOrderKeys({
+      currentOrder: input.projectOrder,
+      projects: input.structure.projects,
+    }) ?? input.projectOrder;
   const orderedProjects = applyStoredOrdering({
     items: input.structure.projects,
-    storedOrder: input.projectOrder,
+    storedOrder: effectiveProjectOrder,
     getKey: (project) => project.viewKey,
   });
 
@@ -293,12 +300,29 @@ export function composeWorkspaceStructure(input: {
       : { projects: orderedProjects, unownedWorkspaceKeys: input.structure.unownedWorkspaceKeys };
   }
 
+  const activeProjectByViewKey = new Map(
+    orderedProjects.map((project) => [project.viewKey, project]),
+  );
+
   return {
     // Keep the shared automatic projection immutable when applying a sidebar preference.
     // eslint-disable-next-line oxc/no-map-spread
     projects: orderedProjects.map((project) => {
-      const storedOrder = input.workspaceOrderByProject?.[project.viewKey];
-      if (!storedOrder) return project;
+      const directOrder = input.workspaceOrderByProject?.[project.viewKey] ?? [];
+      const directSet = new Set(directOrder);
+      const uncoveredWorkspaceKeys = project.workspaceKeys.filter((key) => !directSet.has(key));
+      const inheritedOrder =
+        uncoveredWorkspaceKeys.length > 0
+          ? resolveInheritedProjectWorkspaceOrder({
+              project,
+              workspaceKeys: uncoveredWorkspaceKeys,
+              getWorkspaceOrder: (key) => input.workspaceOrderByProject?.[key],
+              activeProjectByViewKey,
+            })
+          : [];
+      const storedOrder =
+        inheritedOrder.length > 0 ? [...directOrder, ...inheritedOrder] : directOrder;
+      if (storedOrder.length === 0) return project;
       const orderedProject = { ...project };
       orderedProject.workspaceKeys = applyStoredOrdering({
         items: project.workspaceKeys,
