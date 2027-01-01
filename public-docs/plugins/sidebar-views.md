@@ -207,7 +207,9 @@ function WorkspaceRow({
       title: workspace.pinnedAt ? "Unpin" : "Pin",
       icon: "Pin",
       checked: Boolean(workspace.pinnedAt),
-      onPress: () => paseo.workspaces.ref(reference).setPinned(!workspace.pinnedAt),
+      onPress: async () => {
+        await paseo.workspaces.ref(reference).setPinned(!workspace.pinnedAt);
+      },
     },
     {
       kind: "menu",
@@ -233,7 +235,12 @@ function WorkspaceRow({
       title: "Archive",
       icon: "Archive",
       tone: "danger",
-      onPress: () => paseo.workspaces.ref(reference).archive(),
+      onPress: async () => {
+        const result = await paseo.workspaces.ref(reference).archive();
+        if (!result.archivedAt) {
+          toast.error(result.error ?? `Could not archive "${title}"`);
+        }
+      },
     },
   ];
 

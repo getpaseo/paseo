@@ -1,4 +1,4 @@
-import React, { act, memo, useCallback, useMemo, useState, type ReactNode } from "react";
+import React, { act, useCallback, useMemo, useState, type ReactNode } from "react";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -69,6 +69,13 @@ const noSubscribe: PluginSubscribe = () =>
   Object.assign(() => undefined, { ready: Promise.resolve(), release: () => Promise.resolve() });
 
 const EMPTY_ITEMS = (): readonly MenuEntry[] => [];
+
+function makeCountingStyle(onCall: () => void) {
+  return () => {
+    onCall();
+    return ROW_CLOSED_STYLE;
+  };
+}
 
 function staticBuilder(entries: readonly MenuEntry[]): () => readonly MenuEntry[] {
   return () => entries;
@@ -191,11 +198,31 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 2000): Pro
   throw new Error("Timed out waiting for condition");
 }
 
-function findByText(text: string): HTMLElement | null {
+function isVisibleElement(el: HTMLElement): boolean {
+  const style = window.getComputedStyle(el);
+  if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function findVisibleText(text: string): HTMLElement | null {
   const elements = Array.from(document.querySelectorAll("*"));
   for (const el of elements) {
     if (!(el instanceof HTMLElement)) continue;
-    if (el.childElementCount === 0 && el.textContent?.trim() === text) {
+    if (el.childElementCount === 0 && el.textContent?.trim() === text && isVisibleElement(el)) {
+      return el;
+    }
+  }
+  return null;
+}
+
+function findVisibleMenuItem(label: string): HTMLElement | null {
+  const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="checkbox"]'));
+  for (const el of items) {
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.textContent?.trim() === label && isVisibleElement(el)) {
       return el;
     }
   }
@@ -219,48 +246,65 @@ afterEach(async () => {
 });
 
 describe("plugin ContextMenu and DropdownMenu runtime", () => {
-  it("never calls items() while closed and does not re-render trigger on fresh inline closures", async () => {
+  it("never calls items() while closed and does not re-render triggers on fresh inline closures", async () => {
     await page.viewport(1280, 800);
     const itemsBuilder = vi.fn<() => readonly MenuEntry[]>(() => [
       { kind: "item", id: "pin", title: "Pin", onPress: vi.fn() },
     ]);
-    let triggerRenders = 0;
+    let dropdownStyleCalls = 0;
+    let contextTriggerCalls = 0;
 
-    const TriggerProbe = memo(function TriggerProbe() {
-      triggerRenders += 1;
+    const dropdownStyle = makeCountingStyle(() => {
+      dropdownStyleCalls += 1;
+    });
+
+    function ContextChildProbe() {
+      contextTriggerCalls += 1;
       return (
         <View testID="closed-row" style={ROW_CLOSED_STYLE}>
           <Text>Closed row</Text>
         </View>
       );
-    });
+    }
 
     let bump!: () => void;
     function Harness() {
       const [tick, setTick] = useState(0);
       bump = () => setTick((n) => n + 1);
-      const stableChild = useMemo(() => <TriggerProbe />, []);
+      // Keep the Pressable element itself stable so cloning inside DropdownMenuTriggerSlot
+      // re-evaluates `dropdownStyle` if and only if DropdownMenuTriggerSlot rerenders.
+      const stableDropdownChild = useMemo(
+        () => (
+          <Pressable testID="closed-drop" style={dropdownStyle}>
+            <Text>Open</Text>
+          </Pressable>
+        ),
+        [],
+      );
+      const stableContextChild = useMemo(() => <ContextChildProbe />, []);
       return (
         <View>
           <Text testID="tick">{tick}</Text>
           {/* oxlint-disable-next-line react-perf/jsx-no-new-function-as-prop -- Deliberately passes fresh inline closures to verify zero closed-state churn. */}
-          <ContextMenu items={() => itemsBuilder()}>{stableChild}</ContextMenu>
+          <ContextMenu items={() => itemsBuilder()}>{stableContextChild}</ContextMenu>
           {/* oxlint-disable-next-line react-perf/jsx-no-new-function-as-prop -- Deliberately passes fresh inline closures to verify zero closed-state churn. */}
-          <DropdownMenu items={() => itemsBuilder()}>{stableChild}</DropdownMenu>
+          <DropdownMenu items={() => itemsBuilder()}>{stableDropdownChild}</DropdownMenu>
         </View>
       );
     }
 
     mountPluginUi(<Harness />);
     expect(itemsBuilder).toHaveBeenCalledTimes(0);
-    const rendersAfterMount = triggerRenders;
+    const initialDropdownStyleCalls = dropdownStyleCalls;
+    const initialContextTriggerCalls = contextTriggerCalls;
 
     for (let i = 0; i < 5; i += 1) {
       act(() => bump());
     }
 
     expect(itemsBuilder).toHaveBeenCalledTimes(0);
-    expect(triggerRenders).toBe(rendersAfterMount);
+    expect(dropdownStyleCalls).toBe(initialDropdownStyleCalls);
+    expect(contextTriggerCalls).toBe(initialContextTriggerCalls);
   });
 
   it("opens ContextMenu anchored at right-click coordinates (including pageX/pageY without clientX) and closes on Escape", async () => {
@@ -315,11 +359,14 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
     // Anchored near (180, 100), never centered in the 1280x800 viewport.
     expect(Math.abs(rect.left - 180)).toBeLessThan(40);
     expect(Math.abs(rect.top - 100)).toBeLessThan(40);
-    expect(findByText("Actions")).toBeTruthy();
-    expect(findByText("Pin workspace")).toBeTruthy();
-    expect(findByText("Hidden item")).toBeNull();
-    expect(findByText("Locked item")).toBeTruthy();
-    expect(findByText("Archive")).toBeTruthy();
+    expect(findVisibleText("Actions")).not.toBeNull();
+    const pinItem = findVisibleMenuItem("Pin workspace");
+    expect(pinItem).not.toBeNull();
+    expect(pinItem?.getAttribute("role")).toBe("checkbox");
+    expect(pinItem?.getAttribute("aria-checked")).toBe("true");
+    expect(findVisibleMenuItem("Hidden item")).toBeNull();
+    expect(findVisibleMenuItem("Locked item")).not.toBeNull();
+    expect(findVisibleMenuItem("Archive")).not.toBeNull();
 
     // Escape dismisses the menu.
     await userEvent.keyboard("{Escape}");
@@ -359,6 +406,8 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
     );
 
     const kebab = document.querySelector('[data-testid="row-kebab"]') as HTMLElement;
+    // Plugin-authored Pressable must be cloned directly without a nested outer button wrapper.
+    expect(kebab.parentElement?.closest('[role="button"], button')).toBeNull();
     const kebabRect = kebab.getBoundingClientRect();
 
     // Left-clicking the trailing DropdownMenu opens DropdownMenu anchored near the button without triggering row press.
@@ -369,14 +418,15 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
     });
 
     expect(onRowOpen).not.toHaveBeenCalled();
-    expect(findByText("Dropdown action")).toBeTruthy();
-    expect(findByText("Context action")).toBeNull();
+    expect(findVisibleMenuItem("Dropdown action")).not.toBeNull();
+    expect(findVisibleMenuItem("Context action")).toBeNull();
 
     const dropRect = findSurface()!.getBoundingClientRect();
-    expect(Math.abs(dropRect.top - kebabRect.bottom)).toBeLessThan(24);
-    expect(Math.abs(dropRect.left - kebabRect.left)).toBeLessThan(260);
+    // Anchored tightly to the 28px trailing kebab button, not the 260px row.
+    expect(Math.abs(dropRect.top - kebabRect.bottom)).toBeLessThan(12);
+    expect(Math.abs(dropRect.left - kebabRect.left)).toBeLessThan(12);
 
-    await userEvent.click(findByText("Dropdown action")!);
+    await userEvent.click(findVisibleMenuItem("Dropdown action")!);
     expect(onDropdownAction).toHaveBeenCalledTimes(1);
     await waitForCondition(() => findSurface() === null);
 
@@ -392,8 +442,8 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
         }),
       );
     });
-    await waitForCondition(() => findByText("Context action") !== null);
-    expect(findByText("Dropdown action")).toBeNull();
+    await waitForCondition(() => findVisibleMenuItem("Context action") !== null);
+    expect(findVisibleMenuItem("Dropdown action")).toBeNull();
   });
 
   it("keeps submenu navigation open across parent re-renders and invokes the latest onPress handler", async () => {
@@ -434,20 +484,62 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
 
     mountPluginUi(<Harness />);
     await userEvent.click(document.querySelector('[data-testid="sub-trigger"]') as HTMLElement);
-    await waitForCondition(() => findByText("Move to") !== null);
+    await waitForCondition(() => findVisibleMenuItem("Move to") !== null);
 
     // Open submenu.
-    await userEvent.click(findByText("Move to")!);
-    await waitForCondition(() => findByText("Inbox") !== null);
+    await userEvent.click(findVisibleMenuItem("Move to")!);
+    await waitForCondition(() => findVisibleMenuItem("Inbox") !== null);
 
     // Re-render parent multiple times while submenu is open with brand-new inline closures.
     act(() => bump());
     act(() => bump());
 
     // Submenu must stay open and pressing Inbox must invoke version 3.
-    expect(findByText("Inbox")).toBeTruthy();
-    await userEvent.click(findByText("Inbox")!);
+    expect(findVisibleMenuItem("Inbox")).not.toBeNull();
+    await userEvent.click(findVisibleMenuItem("Inbox")!);
     expect(seen).toEqual([3]);
+  });
+
+  it("closes an already-open submenu when a background update disables it", async () => {
+    await page.viewport(1280, 800);
+    let disableSubmenu!: () => void;
+
+    function Harness() {
+      const [subDisabled, setSubDisabled] = useState(false);
+      disableSubmenu = () => setSubDisabled(true);
+      return (
+        <DropdownMenu
+          // oxlint-disable-next-line react-perf/jsx-no-new-function-as-prop -- Rebuilds entries dynamically while open.
+          items={() => [
+            {
+              kind: "menu",
+              id: "labels",
+              title: "Labels",
+              disabled: subDisabled,
+              items: [{ kind: "item", id: "inbox", title: "Inbox", onPress: vi.fn() }],
+            },
+          ]}
+        >
+          <Pressable testID="disable-sub-trigger" style={SMALL_BTN_STYLE}>
+            <Text>Open</Text>
+          </Pressable>
+        </DropdownMenu>
+      );
+    }
+
+    mountPluginUi(<Harness />);
+    await userEvent.click(
+      document.querySelector('[data-testid="disable-sub-trigger"]') as HTMLElement,
+    );
+    await waitForCondition(() => findVisibleMenuItem("Labels") !== null);
+
+    await userEvent.click(findVisibleMenuItem("Labels")!);
+    await waitForCondition(() => findVisibleMenuItem("Inbox") !== null);
+
+    // Disabling the submenu while open must prune its flyout immediately.
+    act(() => disableSubmenu());
+    await waitForCondition(() => findVisibleMenuItem("Inbox") === null);
+    expect(findVisibleMenuItem("Labels")).not.toBeNull();
   });
 
   it("does not open an empty shell when items() returns [] or only hidden entries", async () => {
@@ -473,17 +565,18 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
     );
 
     const ctxEl = document.querySelector('[data-testid="empty-ctx"]') as HTMLElement;
+    const emptyCtxEvent = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 50,
+      clientY: 50,
+    });
     act(() => {
-      ctxEl.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          clientX: 50,
-          clientY: 50,
-        }),
-      );
+      ctxEl.dispatchEvent(emptyCtxEvent);
     });
     expect(findSurface()).toBeNull();
+    // An empty menu must not block the browser's native context menu.
+    expect(emptyCtxEvent.defaultPrevented).toBe(false);
 
     await userEvent.click(document.querySelector('[data-testid="empty-drop"]') as HTMLElement);
     expect(findSurface()).toBeNull();
@@ -513,8 +606,8 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
     );
 
     await userEvent.click(document.querySelector('[data-testid="err-trigger"]') as HTMLElement);
-    await waitForCondition(() => findByText("Fail async") !== null);
-    await userEvent.click(findByText("Fail async")!);
+    await waitForCondition(() => findVisibleMenuItem("Fail async") !== null);
+    await userEvent.click(findVisibleMenuItem("Fail async")!);
 
     await waitForCondition(() => toast.error.mock.calls.length === 1);
     expect(toast.error).toHaveBeenCalledWith("boom from plugin");
@@ -581,11 +674,11 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
     mountPluginUi(<CompactRow />, { compact: true, toast, paseo });
 
     await userEvent.click(document.querySelector('[data-testid="compact-trigger"]') as HTMLElement);
-    await waitForCondition(() => findByText("Compact workspace") !== null);
-    expect(findByText("Ping host")).toBeTruthy();
+    await waitForCondition(() => findVisibleText("Compact workspace") !== null);
+    expect(findVisibleMenuItem("Ping host")).not.toBeNull();
     expect(observedTags).toContain("compact-portal-paseo");
 
-    await userEvent.click(findByText("Ping host")!);
+    await userEvent.click(findVisibleMenuItem("Ping host")!);
     expect(toast.show).toHaveBeenCalledWith("ok:compact-portal-paseo");
 
     const ctxTarget = document.querySelector('[data-testid="compact-ctx-trigger"]') as HTMLElement;
@@ -599,7 +692,7 @@ describe("plugin ContextMenu and DropdownMenu runtime", () => {
         }),
       );
     });
-    await waitForCondition(() => findByText("Compact context sheet") !== null);
-    expect(findByText("Context action")).toBeTruthy();
+    await waitForCondition(() => findVisibleText("Compact context sheet") !== null);
+    expect(findVisibleMenuItem("Context action")).not.toBeNull();
   });
 });

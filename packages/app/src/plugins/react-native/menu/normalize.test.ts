@@ -1,18 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MenuEntry } from "@getpaseo/plugin/client/ui";
-import { encodeMenuPath, normalizeMenuEntries } from "./normalize";
+import { encodeMenuPath, normalizeMenuEntries, safeEvaluateMenuBuilder } from "./normalize";
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("normalizeMenuEntries", () => {
-  it("returns an empty snapshot for empty, non-array, or throwing builders without crashing", () => {
+describe("normalizeMenuEntries and safeEvaluateMenuBuilder", () => {
+  it("returns an empty snapshot for empty, non-array, non-function, or throwing builders without crashing", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     expect(normalizeMenuEntries([]).entries).toEqual([]);
     expect(normalizeMenuEntries(null as unknown as readonly MenuEntry[]).entries).toEqual([]);
     expect(normalizeMenuEntries("bad" as unknown as readonly MenuEntry[]).entries).toEqual([]);
+    expect(
+      safeEvaluateMenuBuilder(() => {
+        throw new Error("builder blew up");
+      }).entries,
+    ).toEqual([]);
+    expect(safeEvaluateMenuBuilder(null as unknown as () => readonly MenuEntry[]).entries).toEqual(
+      [],
+    );
     expect(warn).toHaveBeenCalled();
   });
 
@@ -63,14 +71,32 @@ describe("normalizeMenuEntries", () => {
     expect(warn).toHaveBeenCalled();
   });
 
-  it("encodes nested submenu paths without collisions and guards cyclic/overly deep menus", () => {
+  it("encodes nested submenu paths without collisions and guards cyclic and overly deep acyclic chains", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const rootAction = vi.fn();
     const nestedAction = vi.fn();
+    const tooDeepAction = vi.fn();
+    const siblingAction = vi.fn();
 
     // Cyclic array reference must not stack-overflow.
     const cyclicItems: MenuEntry[] = [];
     cyclicItems.push({ kind: "menu", id: "loop", title: "Loop", items: cyclicItems });
+
+    // Build an acyclic chain 12 levels deep (past MAX_MENU_DEPTH = 10).
+    let deepChain: MenuEntry = {
+      kind: "item",
+      id: "too-deep-leaf",
+      title: "Too deep",
+      onPress: tooDeepAction,
+    };
+    for (let depth = 11; depth >= 0; depth -= 1) {
+      deepChain = {
+        kind: "menu",
+        id: `lvl-${depth}`,
+        title: `Level ${depth}`,
+        items: [deepChain],
+      };
+    }
 
     const snapshot = normalizeMenuEntries([
       { kind: "item", id: "a/b", title: "Root slash", onPress: rootAction },
@@ -88,12 +114,17 @@ describe("normalizeMenuEntries", () => {
         ],
       },
       { kind: "menu", id: "cycle", title: "Cycle", items: cyclicItems },
+      deepChain,
+      { kind: "item", id: "valid-sibling", title: "Valid sibling", onPress: siblingAction },
     ]);
 
     expect(encodeMenuPath(["a/b"])).not.toBe(encodeMenuPath(["a", "b"]));
     expect(snapshot.actions.get(encodeMenuPath(["a/b"]))).toBe(rootAction);
     expect(snapshot.actions.get(encodeMenuPath(["a", "b", "leaf"]))).toBe(nestedAction);
-    expect(snapshot.entries.map((entry) => entry.id)).toEqual(["a/b", "a"]);
+    expect(snapshot.actions.get("valid-sibling")).toBe(siblingAction);
+    // The 12-level chain has no leaf within MAX_MENU_DEPTH, so the empty chain is omitted while its sibling survives.
+    expect(snapshot.entries.map((entry) => entry.id)).toEqual(["a/b", "a", "valid-sibling"]);
+    expect(Array.from(snapshot.actions.values())).not.toContain(tooDeepAction);
     expect(warn).toHaveBeenCalled();
   });
 

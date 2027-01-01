@@ -234,16 +234,18 @@ Paseo 为客户端代码提供以下模块：
 
 ### 跨平台规则 {#cross-platform-rules}
 
-客户端代码通过 React Native Web 在 iOS、Android 和浏览器中运行。在浏览器中正常、在手机上崩溃的组件是最常见的插件 bug。规则如下：
+客户端代码运行在 iOS、Android、浏览器和 Electron（React Native Web），以及原生 GPUI 桌面客户端（macOS、Linux 和 Windows）上。假设存在 DOM 全局对象的组件会在手机和原生桌面客户端上崩溃。规则如下：
 
-| 应该                                                                                                                                 | 不应该                                                                     |
-| ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| 使用 `react-native` 中的 `View`、`Text`、`Pressable`、`TextInput`，以及 `@getpaseo/plugin/client/ui` 中的 `ScrollView` 和 `FlatList` | 使用 `<div>`、`<span>`、`<button>` 或任何 HTML 元素                        |
-| 使用由 `theme.colors` 和 `layout.compact` 构建的 `style` 对象                                                                        | 使用 `className`、CSS 字符串或写死的颜色                                   |
-| 使用 `onPress`                                                                                                                       | 使用 `onClick`、`onMouseEnter` 或其他 DOM 处理函数                         |
-| 使用 `Linking`、`Clipboard` 之类的 React Native API                                                                                  | 在组件中使用 `window`、`document`、`localStorage`、`navigator`、`location` |
+| 应该                                                                                                                                                                | 不应该                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| 使用 `react-native` 中的 `View`、`Text`、`Pressable`、`TextInput`，以及 `@getpaseo/plugin/client/ui` 中的 `ScrollView`、`FlatList`、`ContextMenu` 和 `DropdownMenu` | 使用 `<div>`、`<span>`、`<button>` 或任何 HTML 元素                        |
+| 使用由 `theme.colors` 和 `layout.compact` 构建的 `style` 对象                                                                                                       | 使用 `className`、CSS 字符串或写死的颜色                                   |
+| 使用 `onPress` 以及 `ContextMenu`、`DropdownMenu` 等宿主原语                                                                                                        | 使用 `onClick`、`onMouseEnter` 或手写的 `Platform.OS === "web"` 菜单       |
+| 使用 `Linking`、`copyText` 和宿主 UI 原语                                                                                                                           | 在组件中使用 `window`、`document`、`localStorage`、`navigator`、`location` |
 
-脚手架的 `tsconfig.json` 省略了 DOM 库。请让跨平台组件远离 DOM 全局对象；不要添加 `/// <reference lib="dom" />`，也不要在 `lib` 中加入 `"DOM"`。`layout.platform` 携带与 React Native 的 `Platform.OS` 相同的值，用于渲染决策。桌面（Electron）应用报告 `"web"`。
+脚手架的 `tsconfig.json` 省略了 DOM 库。请让跨平台组件远离 DOM 全局对象；不要添加 `/// <reference lib="dom" />`，也不要在 `lib` 中加入 `"DOM"`。
+
+`layout.platform` 报告 `"ios"`、`"android"` 或 `"web"`（涵盖浏览器、Electron 和原生 GPUI 桌面客户端）。React Native 的 `Platform.OS` 则报告底层运行时：`"ios"`、`"android"`、`"web"`（浏览器和 Electron），或在原生 GPUI 桌面客户端上为 `"macos"`、`"linux"`、`"windows"`。由于原生桌面端上的 `Platform.OS` 不是 `"web"`，请使用 `layout.compact` 处理响应式布局，并使用 `ContextMenu`、`DropdownMenu` 等宿主原语，而不要通过 `Platform.OS === "web"` 分支判断桌面端。
 
 ### 未捕获的错误 {#uncaught-errors}
 
@@ -2511,6 +2513,114 @@ export function Overseer() {
 关闭按钮、背景遮罩、平台的返回操作、Web 上的 Escape 键以及紧凑布局下底部面板的手势都会关闭弹窗。关闭时会调用 `onOpenChange(false)`；插件必须更新 `open` 才能关闭它。
 
 弹窗的子元素保留插件的运行时 context。`usePaseo`、`useRpc`、`useWorkspace` 和 `useAgent` 在其中都可以使用。
+
+### ContextMenu 与 DropdownMenu {#contextmenu-and-dropdownmenu}
+
+从 `@getpaseo/plugin/client/ui` 导入 `ContextMenu` 和 `DropdownMenu`，无需编写平台分支即可在浏览器、Electron、原生 GPUI 桌面客户端、iOS 和 Android 上呈现声明式菜单。
+
+- `ContextMenu` 在宽屏桌面布局中右键打开跟随光标定位的弹出菜单，在紧凑布局中打开底部面板（触摸原生端支持长按）。
+- `DropdownMenu` 在宽屏桌面布局中点击打开锚定到触发元素的弹出菜单，在紧凑布局中打开底部面板。
+
+传入惰性 `items` 构建函数（`() => readonly MenuEntry[]`）。Paseo 只在菜单打开时调用 `items()`，关闭状态的行不会产生任何额外分配。菜单打开期间，Paseo 严格按 `id` 标识行和子菜单，并通过最新条目派发 `onPress`，后台更新不会重置子菜单导航。
+
+在行的 `ContextMenu` 和末尾 `DropdownMenu` 之间共享同一个 `getItems` 构建函数：
+
+```tsx
+import { usePaseo, useWorkspace, type WorkspaceRef } from "@getpaseo/plugin/client";
+import {
+  ContextMenu,
+  DropdownMenu,
+  Icon,
+  useToast,
+  type MenuEntry,
+} from "@getpaseo/plugin/client/ui";
+import { Pressable, Text, View } from "react-native";
+
+function WorkspaceRow({ reference }: { reference: WorkspaceRef }) {
+  const workspace = useWorkspace(reference);
+  const paseo = usePaseo();
+  const toast = useToast();
+  if (!workspace) return null;
+
+  const title = workspace.title ?? workspace.name;
+  const getItems = (): readonly MenuEntry[] => [
+    {
+      kind: "item",
+      id: "pin",
+      title: workspace.pinnedAt ? "Unpin" : "Pin",
+      icon: "Pin",
+      checked: Boolean(workspace.pinnedAt),
+      onPress: async () => {
+        await paseo.workspaces.ref(reference).setPinned(!workspace.pinnedAt);
+      },
+    },
+    {
+      kind: "menu",
+      id: "labels",
+      title: "Labels",
+      icon: "Tag",
+      items: ["Inbox", "Later"].map((label) => ({
+        kind: "item",
+        id: `label-${label}`,
+        title: label,
+        checked: workspace.labels.includes(label),
+        onPress: async () => {
+          const assigned = !workspace.labels.includes(label);
+          await paseo.workspaces.ref(reference).setLabel(label, { assigned });
+          toast.show(assigned ? `Added "${label}"` : `Removed "${label}"`, { variant: "success" });
+        },
+      })),
+    },
+    { kind: "separator", id: "sep-danger" },
+    {
+      kind: "item",
+      id: "archive",
+      title: "Archive",
+      icon: "Archive",
+      tone: "danger",
+      onPress: async () => {
+        const result = await paseo.workspaces.ref(reference).archive();
+        if (!result.archivedAt) {
+          toast.error(result.error ?? `Could not archive "${title}"`);
+        }
+      },
+    },
+  ];
+
+  return (
+    <ContextMenu title={title} items={getItems}>
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        <Text style={{ flex: 1 }}>{title}</Text>
+        <DropdownMenu title={title} items={getItems}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${title}`}>
+            <Icon name="Ellipsis" size={14} />
+          </Pressable>
+        </DropdownMenu>
+      </View>
+    </ContextMenu>
+  );
+}
+```
+
+`ContextMenu` 和 `DropdownMenu` 接受相同的属性：
+
+| 属性       | 类型                         | 是否必填 | 行为                                         |
+| ---------- | ---------------------------- | -------- | -------------------------------------------- |
+| `title`    | `string`                     | 否       | 紧凑底部面板的标题栏文本；宽屏弹出菜单忽略。 |
+| `items`    | `() => readonly MenuEntry[]` | 是       | 仅在菜单打开时调用的惰性构建函数。           |
+| `disabled` | `boolean`                    | 否       | 为 `true` 时禁止打开菜单。                   |
+| `children` | `ReactNode`                  | 是       | 触发元素内容。                               |
+
+每个 `MenuEntry` 是以下四种可辨识联合之一：
+
+| `kind`        | 字段                                                                                                         | 行为                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| `"item"`      | `id`、`title`、`onPress()`，可选 `icon`、`tone`（`"default" \| "danger"`）、`checked`、`disabled`、`visible` | 操作行；`onPress` 抛错或 Promise 拒绝会显示错误提示。 |
+| `"menu"`      | `id`、`title`、`items: readonly MenuEntry[]`，可选 `icon`、`disabled`、`visible`                             | 嵌套子菜单（宽屏展开浮层，紧凑面板切换子页）。        |
+| `"label"`     | `id`、`title`                                                                                                | 非交互分组标题。                                      |
+| `"separator"` | `id`                                                                                                         | 分隔线；首尾及相邻分隔线会自动合并清理。              |
+
+当 `items()` 返回空数组（或过滤后无可见条目）时，菜单不会打开。自定义图标组件和菜单操作在桌面弹出菜单和紧凑底部面板中都保留完整的插件运行时 context（`usePaseo`、`useToast`、`useSettings`、`useRpc`）。
 
 ### 滚动 {#scrolling}
 

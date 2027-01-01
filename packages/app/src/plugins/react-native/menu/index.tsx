@@ -1,13 +1,10 @@
-import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import type { PluginIcon } from "@getpaseo/plugin/client";
-import { usePluginRuntimeContextBridge } from "@getpaseo/plugin/client/host";
 import type { ContextMenuProps, DropdownMenuProps, MenuEntry } from "@getpaseo/plugin/client/ui";
 import {
   cloneElement,
   isValidElement,
   memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,6 +13,8 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+// eslint-disable-next-line no-restricted-imports -- Matches raw Pressable/Touchable types injected into plugin bundles (Unistyles rewrites named imports).
+import * as ReactNative from "react-native";
 import {
   // oxlint-disable-next-line paseo/no-raw-pressable -- Inspects plugin-authored pressable children so DropdownMenu clones trigger props instead of nesting pressables.
   Pressable,
@@ -27,32 +26,34 @@ import {
   type GestureResponderEvent,
   type PressableProps,
 } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  ContextMenu as AppContextMenu,
-  ContextMenuContent,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu";
+import { ContextMenu as AppContextMenu, ContextMenuContent } from "@/components/ui/context-menu";
 import {
   DropdownMenu as AppDropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
+  MenuCheckboxItem,
   MenuItem,
   MenuLabel,
   MenuSeparator,
   MenuSubTrigger,
+  useMenuContext,
   useMenuTrigger,
   type MenuPageDefinition,
 } from "@/components/ui/menu";
 import { isWeb } from "@/constants/platform";
-import { ToastApiProvider, useToast as useAppToast } from "@/contexts/toast-api-context";
+import { useToast as useAppToast } from "@/contexts/toast-api-context";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import type { Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
 import { PluginIconView } from "../../icons";
-import { usePluginInstallationServerIdBridge } from "../../installation-provider";
+import {
+  usePluginPortalContextBridge,
+  type PluginPortalContextBridge,
+} from "../portal-context-bridge";
 import {
   EMPTY_MENU_SNAPSHOT,
   safeEvaluateMenuBuilder,
@@ -68,8 +69,16 @@ const destructiveIconMapping = (theme: Theme) => ({ color: theme.colors.destruct
 const MENU_MIN_WIDTH = 200;
 const MENU_MAX_WIDTH = 320;
 const MENU_MAX_HEIGHT = 440;
+const NATIVE_LONG_PRESS_MS = 500;
 
-type ContextBridge = (content: ReactNode) => ReactNode;
+interface OpenMenuSession {
+  readonly actions: { current: ReadonlyMap<string, MenuActionHandler> };
+  readonly initialItems: () => readonly MenuEntry[];
+  readonly initialSnapshot: NormalizedMenuSnapshot;
+  readonly dispatchAction: (actionKey: string) => void;
+}
+
+const NOOP_DISPATCH = () => {};
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return (
@@ -93,22 +102,21 @@ function invokeMenuAction(action: MenuActionHandler, reportError: (message: stri
   }
 }
 
-function usePluginMenuContextBridge(): ContextBridge {
-  const queryClient = useQueryClient();
-  const toast = useAppToast();
-  const bridgePluginRuntime = usePluginRuntimeContextBridge();
-  const bridgePluginServerId = usePluginInstallationServerIdBridge();
-
-  return useCallback<ContextBridge>(
-    (content) => (
-      <QueryClientProvider client={queryClient}>
-        <ToastApiProvider api={toast}>
-          {bridgePluginServerId(bridgePluginRuntime(content))}
-        </ToastApiProvider>
-      </QueryClientProvider>
-    ),
-    [bridgePluginRuntime, bridgePluginServerId, queryClient, toast],
-  );
+function coerceContextPoint(event: unknown): { pageX: number; pageY: number } | null {
+  if (typeof event !== "object" || event === null) return null;
+  const nativeEvent = Reflect.get(event, "nativeEvent");
+  const source = typeof nativeEvent === "object" && nativeEvent !== null ? nativeEvent : event;
+  const pageX = Reflect.get(source, "pageX");
+  const pageY = Reflect.get(source, "pageY");
+  if (typeof pageX === "number" && typeof pageY === "number") {
+    return { pageX, pageY };
+  }
+  const clientX = Reflect.get(source, "clientX");
+  const clientY = Reflect.get(source, "clientY");
+  if (typeof clientX === "number" && typeof clientY === "number") {
+    return { pageX: clientX, pageY: clientY };
+  }
+  return null;
 }
 
 const PluginMenuIcon = memo(function PluginMenuIcon({
@@ -160,12 +168,26 @@ const PluginMenuItemRow = memo(function PluginMenuItemRow({
     [icon, tone],
   );
 
+  if (checked !== undefined) {
+    return (
+      <MenuCheckboxItem
+        checked={checked}
+        onToggle={handleSelect}
+        closeOnSelect
+        leading={leading}
+        destructive={tone === "danger"}
+        disabled={disabled}
+      >
+        {title}
+      </MenuCheckboxItem>
+    );
+  }
+
   return (
     <MenuItem
       onSelect={handleSelect}
       leading={leading}
       destructive={tone === "danger"}
-      selected={checked}
       disabled={disabled}
     >
       {title}
@@ -236,11 +258,12 @@ function renderMenuEntries(
 function collectMenuPages(
   entries: readonly NormalizedMenuEntry[],
   dispatchAction: (actionKey: string) => void,
-  bridgeContext: ContextBridge,
+  bridgeContext: PluginPortalContextBridge,
 ): MenuPageDefinition[] {
   const pages: MenuPageDefinition[] = [];
   for (const entry of entries) {
-    if (entry.kind !== "menu") continue;
+    // Omit disabled subtrees so MenuSurface prunes an already-open submenu when it becomes disabled.
+    if (entry.kind !== "menu" || entry.disabled) continue;
     pages.push({
       id: entry.pageId,
       title: entry.title,
@@ -260,8 +283,8 @@ function usePluginMenuController({
   disabled: boolean;
 }) {
   const toast = useAppToast();
-  const [open, setOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const [openSession, setOpenSession] = useState<OpenMenuSession | null>(null);
+  const [closingSnapshot, setClosingSnapshot] = useState<NormalizedMenuSnapshot | null>(null);
 
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -270,71 +293,73 @@ function usePluginMenuController({
   const toastRef = useRef(toast);
   toastRef.current = toast;
 
-  const pendingOpenSnapshotRef = useRef<NormalizedMenuSnapshot | null>(null);
-  const lastOpenSnapshotRef = useRef<NormalizedMenuSnapshot>(EMPTY_MENU_SNAPSHOT);
-  const actionMapRef = useRef<ReadonlyMap<string, MenuActionHandler>>(EMPTY_MENU_SNAPSHOT.actions);
-
-  const handleOpenChange = useCallback((nextOpen: boolean) => {
-    if (nextOpen) {
-      if (disabledRef.current) return;
-      const snapshot = safeEvaluateMenuBuilder(itemsRef.current);
-      if (snapshot.entries.length === 0) return;
-      pendingOpenSnapshotRef.current = snapshot;
-      lastOpenSnapshotRef.current = snapshot;
-      actionMapRef.current = snapshot.actions;
-      setMounted(true);
-      setOpen(true);
-      return;
-    }
-    pendingOpenSnapshotRef.current = null;
-    setOpen(false);
+  const tryOpen = useCallback((): boolean => {
+    if (disabledRef.current) return false;
+    const currentItems = itemsRef.current;
+    const snapshot = safeEvaluateMenuBuilder(currentItems);
+    if (snapshot.entries.length === 0) return false;
+    // Each open session owns its own action map so an iOS delayed selection (250ms teardown grace)
+    // keeps its committed handler even if the trigger unmounts or reopens with different data.
+    const actions = { current: snapshot.actions };
+    const dispatchAction = (actionKey: string) => {
+      const action = actions.current.get(actionKey);
+      if (!action) return;
+      invokeMenuAction(action, (message) => toastRef.current.error(message));
+    };
+    setOpenSession({
+      actions,
+      initialItems: currentItems,
+      initialSnapshot: snapshot,
+      dispatchAction,
+    });
+    setClosingSnapshot(snapshot);
+    return true;
   }, []);
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (nextOpen) {
+        tryOpen();
+        return;
+      }
+      setOpenSession(null);
+    },
+    [tryOpen],
+  );
 
   const handleDismissed = useCallback(() => {
-    lastOpenSnapshotRef.current = EMPTY_MENU_SNAPSHOT;
-    setMounted(false);
-  }, []);
-
-  const dispatchAction = useCallback((actionKey: string) => {
-    const action = actionMapRef.current.get(actionKey);
-    if (!action) return;
-    invokeMenuAction(action, (message) => toastRef.current.error(message));
+    setClosingSnapshot(null);
   }, []);
 
   let snapshot: NormalizedMenuSnapshot;
-  if (open) {
-    snapshot = pendingOpenSnapshotRef.current ?? safeEvaluateMenuBuilder(itemsRef.current);
-    lastOpenSnapshotRef.current = snapshot;
-    actionMapRef.current = snapshot.actions;
+  if (openSession) {
+    snapshot =
+      openSession.initialItems === items
+        ? openSession.initialSnapshot
+        : safeEvaluateMenuBuilder(items);
   } else {
-    snapshot = mounted ? lastOpenSnapshotRef.current : EMPTY_MENU_SNAPSHOT;
+    snapshot = closingSnapshot ?? EMPTY_MENU_SNAPSHOT;
+  }
+
+  const effectiveOpen = openSession !== null && !disabled && snapshot.entries.length > 0;
+  if (openSession !== null && !effectiveOpen) {
+    setOpenSession(null);
   }
 
   useLayoutEffect(() => {
-    if (open) {
-      pendingOpenSnapshotRef.current = null;
+    if (openSession && effectiveOpen) {
+      openSession.actions.current = snapshot.actions;
     }
-  });
-
-  useEffect(() => {
-    if (open && (disabled || snapshot.entries.length === 0)) {
-      setOpen(false);
-    }
-  }, [disabled, open, snapshot.entries.length]);
-
-  useEffect(() => {
-    return () => {
-      actionMapRef.current = EMPTY_MENU_SNAPSHOT.actions;
-    };
-  }, []);
+  }, [effectiveOpen, openSession, snapshot.actions]);
 
   return {
-    open,
-    mounted,
+    open: effectiveOpen,
+    mounted: effectiveOpen || closingSnapshot !== null,
     snapshot,
+    tryOpen,
     handleOpenChange,
     handleDismissed,
-    dispatchAction,
+    dispatchAction: openSession?.dispatchAction ?? NOOP_DISPATCH,
   };
 }
 
@@ -351,7 +376,7 @@ function PluginMenuSurfaceBody({
   onDismissed: () => void;
   Surface: typeof ContextMenuContent | typeof DropdownMenuContent;
 }) {
-  const bridgeContext = usePluginMenuContextBridge();
+  const bridgeContext = usePluginPortalContextBridge();
   const sheetTitle = title?.trim() || undefined;
   const pages = useMemo(
     () => collectMenuPages(snapshot.entries, dispatchAction, bridgeContext),
@@ -378,27 +403,117 @@ function PluginMenuSurfaceBody({
   );
 }
 
-const ContextMenuTriggerSlot = memo(function ContextMenuTriggerSlot({
+/**
+ * On touch native (iOS/Android), inner pressables (such as a sidebar row's own `Pressable`) win
+ * React Native's JS responder over an outer `PressHighlight`. A native `Gesture.LongPress`
+ * recognizes holds above inner pressables and cancels their touch-up so holding opens the menu
+ * without navigating, while short taps and sibling buttons keep working normally.
+ */
+function NativeLongPressTrigger({
   disabled,
+  tryOpen,
   children,
 }: {
   disabled: boolean;
+  tryOpen: () => boolean;
+  children: ReactElement;
+}) {
+  const ctx = useMenuContext("ContextMenu");
+  const openAt = useCallback(
+    (x: number, y: number) => {
+      if (disabled) return;
+      if (!tryOpen()) return;
+      ctx.setAnchorRect({ x, y, width: 0, height: 0 });
+    },
+    [ctx, disabled, tryOpen],
+  );
+  const gesture = useMemo(
+    () =>
+      Gesture.LongPress()
+        .enabled(!disabled)
+        .minDuration(NATIVE_LONG_PRESS_MS)
+        .runOnJS(true)
+        .onStart((event) => {
+          openAt(event.absoluteX, event.absoluteY);
+        }),
+    [disabled, openAt],
+  );
+
+  return <GestureDetector gesture={gesture}>{children}</GestureDetector>;
+}
+
+const ContextMenuTriggerSlot = memo(function ContextMenuTriggerSlot({
+  disabled,
+  tryOpen,
+  children,
+}: {
+  disabled: boolean;
+  tryOpen: () => boolean;
   children: ReactNode;
 }) {
+  const ctx = useMenuContext("ContextMenu");
   const { finePointer } = usePointerCapabilities();
-  return (
-    <ContextMenuTrigger contextOnly={isWeb || finePointer} enabled={!disabled} disabled={disabled}>
+
+  const handleRef = useCallback(
+    (node: View | null) => {
+      Object.assign(ctx.triggerRef, { current: node });
+    },
+    [ctx.triggerRef],
+  );
+
+  const handleContextMenu = useCallback(
+    (event: unknown) => {
+      if (disabled) return;
+      const point = coerceContextPoint(event);
+      if (!point) return;
+      // Evaluate items before preventing default so empty or throwing menus leave the browser's
+      // native context menu (such as Copy/Paste) intact.
+      if (!tryOpen()) return;
+      if (typeof event === "object" && event !== null) {
+        const preventDefault = Reflect.get(event, "preventDefault");
+        const stopPropagation = Reflect.get(event, "stopPropagation");
+        if (typeof preventDefault === "function") preventDefault.call(event);
+        if (typeof stopPropagation === "function") stopPropagation.call(event);
+      }
+      ctx.setAnchorRect({ x: point.pageX, y: point.pageY, width: 0, height: 0 });
+    },
+    [ctx, disabled, tryOpen],
+  );
+
+  const trigger = (
+    <View
+      ref={handleRef}
+      collapsable={false}
+      // @ts-ignore - onContextMenu is supported on web and desktop GPUI, not in RN base ViewProps.
+      onContextMenu={handleContextMenu}
+    >
       {children}
-    </ContextMenuTrigger>
+    </View>
+  );
+  if (isWeb || finePointer) {
+    return trigger;
+  }
+  return (
+    <NativeLongPressTrigger disabled={disabled} tryOpen={tryOpen}>
+      {trigger}
+    </NativeLongPressTrigger>
   );
 });
 
 function isPressableElement(
   node: ReactNode,
 ): node is ReactElement<PressableProps & { ref?: Ref<View> }> {
+  if (!isValidElement(node)) return false;
+  // Plugins receive raw React Native components via namespace import in evaluate.ts, while Babel's
+  // react-native-unistyles plugin rewrites named imports inside packages/app/src. Match both so
+  // plugin-authored Pressable triggers clone directly instead of nesting a second button.
   return (
-    isValidElement(node) &&
-    (node.type === Pressable || node.type === TouchableOpacity || node.type === TouchableHighlight)
+    node.type === ReactNative.Pressable ||
+    node.type === ReactNative.TouchableOpacity ||
+    node.type === ReactNative.TouchableHighlight ||
+    node.type === Pressable ||
+    node.type === TouchableOpacity ||
+    node.type === TouchableHighlight
   );
 }
 
@@ -471,7 +586,7 @@ const DropdownMenuTriggerSlot = memo(function DropdownMenuTriggerSlot({
 });
 
 export function ContextMenu({ title, items, disabled = false, children }: ContextMenuProps) {
-  const { open, mounted, snapshot, handleOpenChange, handleDismissed, dispatchAction } =
+  const { open, mounted, snapshot, tryOpen, handleOpenChange, handleDismissed, dispatchAction } =
     usePluginMenuController({ items, disabled });
 
   return (
@@ -481,7 +596,9 @@ export function ContextMenu({ title, items, disabled = false, children }: Contex
       compactMode="sheet"
       enabledOnMobile={!disabled}
     >
-      <ContextMenuTriggerSlot disabled={disabled}>{children}</ContextMenuTriggerSlot>
+      <ContextMenuTriggerSlot disabled={disabled} tryOpen={tryOpen}>
+        {children}
+      </ContextMenuTriggerSlot>
       {mounted ? (
         <PluginMenuSurfaceBody
           snapshot={snapshot}

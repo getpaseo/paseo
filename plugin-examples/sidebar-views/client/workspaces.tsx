@@ -94,14 +94,21 @@ function WorkspaceMenuRow({
         icon: "Archive",
         tone: "danger",
         onPress: async () => {
-          await paseo.workspaces.ref(reference).archive();
-          toast.show(`Archived "${title}"`);
+          const result = await paseo.workspaces.ref(reference).archive();
+          if (result.archivedAt) {
+            toast.show(`Archived "${title}"`);
+          } else {
+            toast.error(result.error ?? `Could not archive "${title}"`);
+          }
         },
       },
     ];
   }, [paseo, reference, title, toast, workspace]);
 
   if (!workspace) return null;
+  if (typeof ContextMenu !== "function" || typeof DropdownMenu !== "function") {
+    return <WorkspaceRow reference={reference} view={view} />;
+  }
 
   return (
     <ContextMenu title={title} items={getItems}>
