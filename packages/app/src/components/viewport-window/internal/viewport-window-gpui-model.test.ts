@@ -7,7 +7,10 @@ import {
   type NativeScrollContainerNode,
 } from "./viewport-window-gpui-model";
 
-function createManualScheduler(): FrameScheduler & { flush: () => void } {
+function createManualScheduler(): FrameScheduler & {
+  flush: () => void;
+  pendingCount: () => number;
+} {
   let nextId = 1;
   const callbacks = new Map<number, () => void>();
   return {
@@ -25,6 +28,9 @@ function createManualScheduler(): FrameScheduler & { flush: () => void } {
       for (const callback of pending) {
         callback();
       }
+    },
+    pendingCount() {
+      return callbacks.size;
     },
   };
 }
@@ -239,5 +245,159 @@ describe("createGpuiViewportWindowModel", () => {
     scheduler.flush();
     expect(childSnap.mounted).toBe(false);
     expect(parentSnap.mounted).toBe(false);
+  });
+
+  it("skips scheduling and getBoundingClientRect() polling when vertical heights are unchanged", () => {
+    const scheduler = createManualScheduler();
+    const model = createGpuiViewportWindowModel(scheduler);
+
+    let viewportRectCalls = 0;
+    let innerRectCalls = 0;
+    let cellRectCalls = 0;
+
+    const scrollNode: NativeScrollContainerNode = {
+      getBoundingClientRect() {
+        viewportRectCalls += 1;
+        return { top: 0, height: 200 };
+      },
+      getInnerViewRef: () => ({
+        getBoundingClientRect() {
+          innerRectCalls += 1;
+          return { top: 0, height: 2000 };
+        },
+      }),
+    };
+
+    const cell = model.createCell({ parent: null, publish: () => {} });
+    cell.attach({
+      getBoundingClientRect() {
+        cellRectCalls += 1;
+        return { top: 0, height: 40 };
+      },
+    });
+    model.attachViewport(scrollNode);
+    model.onViewportLayout(200);
+    model.onContentSizeChange(2000);
+    cell.recordLayoutHeight(40);
+    scheduler.flush();
+
+    viewportRectCalls = 0;
+    innerRectCalls = 0;
+    cellRectCalls = 0;
+
+    // Width-only drag emits identical vertical heights repeatedly.
+    for (let step = 0; step < 5; step += 1) {
+      model.onViewportLayout(200);
+      model.onContentSizeChange(2000);
+      cell.recordLayoutHeight(40);
+    }
+
+    expect(scheduler.pendingCount()).toBe(0);
+    expect(viewportRectCalls).toBe(0);
+    expect(innerRectCalls).toBe(0);
+    expect(cellRectCalls).toBe(0);
+  });
+
+  it("avoids viewportNode.getBoundingClientRect() in onContentSizeChange when viewportHeight is known", () => {
+    const scheduler = createManualScheduler();
+    const model = createGpuiViewportWindowModel(scheduler);
+
+    let viewportRectCalls = 0;
+    const scrollNode: NativeScrollContainerNode = {
+      getBoundingClientRect() {
+        viewportRectCalls += 1;
+        return { top: 0, height: 200 };
+      },
+      getInnerViewRef: () => ({
+        getBoundingClientRect: () => ({ top: 0, height: 2000 }),
+      }),
+    };
+
+    let farSnap: CellSnapshot = INITIAL_CELL;
+    const farCell = model.createCell({
+      parent: null,
+      publish: (next) => {
+        farSnap = next;
+      },
+    });
+    farCell.attach({ getBoundingClientRect: () => ({ top: 800, height: 40 }) });
+
+    model.attachViewport(scrollNode);
+    model.onViewportLayout(200);
+    model.onScroll(800, 200);
+    model.onContentSizeChange(2000);
+    scheduler.flush();
+    expect(farSnap.mounted).toBe(true);
+
+    viewportRectCalls = 0;
+    // Content shrinks from 2000 -> 500: scrollY clamps from 800 -> 300 using cached viewportHeight 200.
+    model.onContentSizeChange(500);
+    expect(viewportRectCalls).toBe(0);
+    expect(scheduler.pendingCount()).toBe(1);
+
+    scheduler.flush();
+    expect(farSnap.mounted).toBe(false);
+  });
+
+  it("re-measures nested cells accurately when a sibling height changes without caching event.y", () => {
+    const scheduler = createManualScheduler();
+    const model = createGpuiViewportWindowModel(scheduler);
+
+    let siblingHeight = 500;
+    const scrollNode: NativeScrollContainerNode = {
+      getBoundingClientRect: () => ({ top: 0, height: 200 }),
+      getInnerViewRef: () => ({
+        getBoundingClientRect: () => ({ top: 0, height: 2000 }),
+      }),
+    };
+
+    let siblingSnap: CellSnapshot = INITIAL_CELL;
+    let outerSnap: CellSnapshot = INITIAL_CELL;
+    let nestedSnap: CellSnapshot = INITIAL_CELL;
+
+    const sibling = model.createCell({
+      parent: null,
+      publish: (next) => {
+        siblingSnap = next;
+      },
+    });
+    const outer = model.createCell({
+      parent: null,
+      publish: (next) => {
+        outerSnap = next;
+      },
+    });
+    const nested = model.createCell({
+      parent: outer,
+      publish: (next) => {
+        nestedSnap = next;
+      },
+    });
+
+    sibling.attach({ getBoundingClientRect: () => ({ top: 0, height: siblingHeight }) });
+    outer.attach({ getBoundingClientRect: () => ({ top: siblingHeight, height: 80 }) });
+    // Nested cell stays at y = 0 relative to `outer`, so only its content-space top shifts.
+    nested.attach({ getBoundingClientRect: () => ({ top: siblingHeight, height: 40 }) });
+    model.attachViewport(scrollNode);
+
+    expect(siblingSnap.mounted).toBe(true);
+    expect(outerSnap.mounted).toBe(false);
+    expect(nestedSnap.mounted).toBe(false);
+
+    // Sibling shrinks (e.g. text un-wraps or collapses) pulling outer + nested into reach.
+    siblingHeight = 100;
+    sibling.recordLayoutHeight(siblingHeight);
+    scheduler.flush();
+
+    expect(outerSnap.mounted).toBe(true);
+    expect(nestedSnap.mounted).toBe(true);
+
+    // Sibling grows taller (e.g. text re-wraps on narrow pane) pushing outer + nested out of reach.
+    siblingHeight = 600;
+    sibling.recordLayoutHeight(siblingHeight);
+    scheduler.flush();
+
+    expect(outerSnap.mounted).toBe(false);
+    expect(nestedSnap.mounted).toBe(false);
   });
 });

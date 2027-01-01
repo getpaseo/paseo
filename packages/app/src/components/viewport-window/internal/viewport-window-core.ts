@@ -191,6 +191,7 @@ export function createViewportWindowCore<Node, MeasureContext = void>(
         estimate = next;
       },
       recordLayoutHeight(height) {
+        if (height === snapshot.measured?.height) return;
         attached.recordHeight(height);
         host.onCellLayout?.();
       },

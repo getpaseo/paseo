@@ -242,6 +242,7 @@ function createBottomAnchorControllerDriver(
   let lastRouteRequestKey: string | null = null;
   let stickyMeasurementRevision = 0;
   let lastVerifiedStickyMeasurementRevision = 0;
+  let lastViewportMetricsContentHeight = input.getMeasurementState().contentHeight;
   let isUserScrollActive = false;
 
   const setBlockedReason = (nextBlockedReason: BottomAnchorBlockedReason | null) => {
@@ -566,12 +567,17 @@ function createBottomAnchorControllerDriver(
       if (isUserScrollActive) {
         return;
       }
+      const contentHeight = input.getMeasurementState().contentHeight;
+      const contentHeightGrew = contentHeight > lastViewportMetricsContentHeight;
+      lastViewportMetricsContentHeight = contentHeight;
       const shouldRestick = __private__.shouldRestickOnViewportChange({
         mode,
         previousViewportWidth: params.previousViewportWidth,
         viewportWidth: params.viewportWidth,
         previousViewportHeight: params.previousViewportHeight,
         viewportHeight: params.viewportHeight,
+        contentHeightGrew,
+        isNearBottom: input.isNearBottom(),
       });
       if (shouldRestick && !pendingRequest) {
         pendingVerification = { requestId: null, retries: 0 };
@@ -660,16 +666,27 @@ export const __private__ = {
     viewportWidth: number;
     previousViewportHeight: number;
     viewportHeight: number;
+    contentHeightGrew: boolean;
+    isNearBottom: boolean;
   }): boolean {
-    return (
-      input.mode === "sticky-bottom" &&
-      ((input.previousViewportHeight > 0 &&
-        input.viewportHeight > 0 &&
-        input.previousViewportHeight !== input.viewportHeight) ||
-        (input.previousViewportWidth > 0 &&
-          input.viewportWidth > 0 &&
-          input.previousViewportWidth !== input.viewportWidth))
-    );
+    if (input.mode !== "sticky-bottom") {
+      return false;
+    }
+    const heightChanged =
+      input.previousViewportHeight > 0 &&
+      input.viewportHeight > 0 &&
+      input.previousViewportHeight !== input.viewportHeight;
+    if (heightChanged) {
+      return true;
+    }
+    const widthChanged =
+      input.previousViewportWidth > 0 &&
+      input.viewportWidth > 0 &&
+      input.previousViewportWidth !== input.viewportWidth;
+    if (!widthChanged) {
+      return false;
+    }
+    return input.contentHeightGrew || !input.isNearBottom;
   },
   shouldDetachFromScrollAway(input: {
     mode: BottomAnchorMode;

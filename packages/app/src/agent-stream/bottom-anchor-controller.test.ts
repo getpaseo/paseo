@@ -810,6 +810,118 @@ describe("bottom anchor controller driver", () => {
 
     expect(harness.driver.getSnapshot().mode).toBe("detached");
   });
+
+  it("skips restick cycles on width-only change when contentHeight did not grow and already near bottom", () => {
+    const harness = createDriverHarness({
+      isNearBottom: true,
+      measurementState: createMeasurementState({
+        viewportWidth: 800,
+        viewportHeight: 480,
+        contentHeight: 1200,
+        offsetY: 720,
+        viewportMeasuredForKey: "scroll-view",
+        contentMeasuredForKey: "scroll-view",
+      }),
+    });
+
+    harness.driver.handleViewportMetricsChange({
+      previousViewportWidth: 800,
+      viewportWidth: 799,
+      previousViewportHeight: 480,
+      viewportHeight: 480,
+    });
+    harness.driver.handleViewportMetricsChange({
+      previousViewportWidth: 799,
+      viewportWidth: 798,
+      previousViewportHeight: 480,
+      viewportHeight: 480,
+    });
+    harness.scheduler.flushAll();
+
+    expect(harness.scrollAttempts).toHaveLength(0);
+
+    // Sticky measurement revision was still marked changed, so a small reflow scroll never detaches.
+    harness.context.nearBottom = false;
+    harness.driver.handleScrollNearBottomChange({
+      nextIsNearBottom: false,
+      scrollDelta: 4,
+    });
+    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
+  });
+
+  it("resticks during width-only drag when narrowing causes contentHeight to grow", () => {
+    const harness = createDriverHarness({
+      isNearBottom: true,
+      measurementState: createMeasurementState({
+        viewportWidth: 800,
+        viewportHeight: 480,
+        contentHeight: 1200,
+        offsetY: 720,
+        viewportMeasuredForKey: "scroll-view",
+        contentMeasuredForKey: "scroll-view",
+      }),
+    });
+    harness.setScrollToBottomBehavior(() => {
+      harness.context.nearBottom = true;
+      harness.context.measurementState.offsetY =
+        harness.context.measurementState.contentHeight -
+        harness.context.measurementState.viewportHeight;
+    });
+
+    harness.context.measurementState.contentHeight = 1320;
+    harness.context.nearBottom = false;
+    harness.driver.handleViewportMetricsChange({
+      previousViewportWidth: 800,
+      viewportWidth: 700,
+      previousViewportHeight: 480,
+      viewportHeight: 480,
+    });
+    harness.scheduler.flushAll();
+
+    expect(harness.scrollAttempts).toHaveLength(1);
+    expect(harness.context.measurementState.offsetY).toBe(840);
+    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
+
+    // Even if contentHeight grows slightly while still within the near-bottom threshold, restick runs.
+    harness.context.measurementState.contentHeight = 1330;
+    harness.context.nearBottom = true;
+    harness.driver.handleViewportMetricsChange({
+      previousViewportWidth: 700,
+      viewportWidth: 680,
+      previousViewportHeight: 480,
+      viewportHeight: 480,
+    });
+    harness.scheduler.flushAll();
+
+    expect(harness.scrollAttempts).toHaveLength(2);
+    expect(harness.context.measurementState.offsetY).toBe(850);
+    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
+  });
+
+  it("resticks on width-only change when not near bottom", () => {
+    const harness = createDriverHarness({
+      isNearBottom: false,
+      measurementState: createMeasurementState({
+        viewportWidth: 800,
+        viewportHeight: 480,
+        contentHeight: 1200,
+        offsetY: 600,
+        viewportMeasuredForKey: "scroll-view",
+        contentMeasuredForKey: "scroll-view",
+      }),
+    });
+
+    harness.driver.handleViewportMetricsChange({
+      previousViewportWidth: 800,
+      viewportWidth: 780,
+      previousViewportHeight: 480,
+      viewportHeight: 480,
+    });
+    harness.scheduler.flushAll();
+
+    expect(harness.scrollAttempts).toHaveLength(1);
+    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
+  });
 });
 
 describe("controller helper predicates", () => {
@@ -866,8 +978,60 @@ describe("controller helper predicates", () => {
         viewportWidth: 640,
         previousViewportHeight: 400,
         viewportHeight: 360,
+        contentHeightGrew: false,
+        isNearBottom: true,
       }),
     ).toBe(false);
+  });
+
+  it("skips restick only for width-only changes without content growth while near bottom", () => {
+    expect(
+      __private__.shouldRestickOnViewportChange({
+        mode: "sticky-bottom",
+        previousViewportWidth: 800,
+        viewportWidth: 790,
+        previousViewportHeight: 480,
+        viewportHeight: 480,
+        contentHeightGrew: false,
+        isNearBottom: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      __private__.shouldRestickOnViewportChange({
+        mode: "sticky-bottom",
+        previousViewportWidth: 800,
+        viewportWidth: 790,
+        previousViewportHeight: 480,
+        viewportHeight: 480,
+        contentHeightGrew: true,
+        isNearBottom: true,
+      }),
+    ).toBe(true);
+
+    expect(
+      __private__.shouldRestickOnViewportChange({
+        mode: "sticky-bottom",
+        previousViewportWidth: 800,
+        viewportWidth: 790,
+        previousViewportHeight: 480,
+        viewportHeight: 480,
+        contentHeightGrew: false,
+        isNearBottom: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      __private__.shouldRestickOnViewportChange({
+        mode: "sticky-bottom",
+        previousViewportWidth: 800,
+        viewportWidth: 800,
+        previousViewportHeight: 480,
+        viewportHeight: 440,
+        contentHeightGrew: false,
+        isNearBottom: true,
+      }),
+    ).toBe(true);
   });
 
   it("does not detach from sticky while a restick request is still pending", () => {

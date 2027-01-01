@@ -53,6 +53,7 @@ export function createGpuiViewportWindowModel(
   let scrollNode: NativeScrollContainerNode | null = null;
   let active = true;
   let viewportHeight = 0;
+  let lastContentHeight: number | null = null;
   let scrollY = 0;
   let scheduledFrame: number | null = null;
   const pendingBlurs = new Set<WindowCell<MeasurableNode>>();
@@ -166,8 +167,10 @@ export function createGpuiViewportWindowModel(
   }
 
   function onViewportLayout(height: number): void {
+    const nextHeight = Math.max(0, height);
+    if (nextHeight === viewportHeight) return;
     const previous = viewportHeight;
-    viewportHeight = Math.max(0, height);
+    viewportHeight = nextHeight;
     if (previous === 0 && viewportHeight > 0) {
       cancelScheduled();
       runUpdate();
@@ -177,11 +180,14 @@ export function createGpuiViewportWindowModel(
   }
 
   function onContentSizeChange(contentHeight: number): void {
+    const nextContentHeight = Math.max(0, contentHeight);
+    if (nextContentHeight === lastContentHeight) return;
+    lastContentHeight = nextContentHeight;
     // A hidden container reports contentHeight 0; never clamp scrollY to 0 while hidden.
-    if (contentHeight > 0) {
-      const currentViewportHeight = readViewportHeight();
+    if (nextContentHeight > 0 && active) {
+      const currentViewportHeight = viewportHeight > 0 ? viewportHeight : readViewportHeight();
       if (currentViewportHeight > 0) {
-        const maxScrollY = Math.max(0, contentHeight - currentViewportHeight);
+        const maxScrollY = Math.max(0, nextContentHeight - currentViewportHeight);
         if (scrollY > maxScrollY) {
           scrollY = maxScrollY;
         }
