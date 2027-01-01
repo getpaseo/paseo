@@ -353,8 +353,10 @@ test.describe("Terminal protocol queries", () => {
 
     const expectColorFgBgUnset = async (terminalId: string): Promise<void> => {
       await visibleTerminal(page).click();
-      await visibleTerminal(page).pressSequentially('echo "CFGBG=[$COLORFGBG]"\n', { delay: 0 });
-      await expectTerminalOutput(terminalId, "CFGBG=[]");
+      await visibleTerminal(page).pressSequentially('echo "CFGBG=[${COLORFGBG-unset}]"\n', {
+        delay: 0,
+      });
+      await expectTerminalOutput(terminalId, "CFGBG=[unset]");
     };
 
     const runPaletteChecks = async (

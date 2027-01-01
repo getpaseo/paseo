@@ -1180,8 +1180,8 @@ setTimeout(() => process.exit(2), 5000);
       );
       await waitForLines(session, ["$"]);
 
-      await runAtPrompt(session, 'echo "CFGBG=[$COLORFGBG]"');
-      await waitForOutputLine(session, "CFGBG=[]");
+      await runAtPrompt(session, 'echo "CFGBG=[${COLORFGBG-unset}]"');
+      await waitForOutputLine(session, "CFGBG=[unset]");
 
       await runAtPrompt(session, `${process.execPath} ${probeHelper}`);
       await waitForOutputLine(session, 'UNKNOWN_PROBE:"\\u001b[0n"');
@@ -1212,8 +1212,8 @@ setTimeout(() => process.exit(2), 5000);
       );
       await waitForLines(session, ["$"]);
 
-      await runAtPrompt(session, 'echo "CFGBG=[$COLORFGBG]"');
-      await waitForOutputLine(session, "CFGBG=[]");
+      await runAtPrompt(session, 'echo "CFGBG=[${COLORFGBG-unset}]"');
+      await waitForOutputLine(session, "CFGBG=[unset]");
 
       for (const [code, expected] of [
         [10, "rgb:1111/2222/3333"],
