@@ -14,6 +14,7 @@ export type ExplorerEncoding = "utf-8" | "base64" | "none";
 export interface ListDirectoryParams {
   root: string;
   relativePath?: string;
+  probeOnly?: boolean;
   /** Serves the per-entry lookups. Defaults to the real filesystem. */
   entryFileSystem?: EntryFileSystem;
 }
@@ -177,6 +178,7 @@ export async function listDirectoryEntries({
   root,
   relativePath = ".",
   entryFileSystem = fs,
+  probeOnly,
 }: ListDirectoryParams): Promise<FileExplorerDirectory> {
   const directoryPath = await resolveScopedPath({ root, relativePath });
   const stats = await fs.stat(directoryPath.resolvedPath);
@@ -189,6 +191,11 @@ export async function listDirectoryEntries({
     root,
     targetPath: directoryPath.requestedPath,
   });
+  if (probeOnly) {
+    await (await fs.opendir(directoryPath.resolvedPath)).close();
+    return { path: relativeDirectory, entries: [] };
+  }
+
   const names = await fs.readdir(directoryPath.resolvedPath);
 
   // Bounds one listing, so a large directory cannot fill the libuv queue ahead of unrelated reads.
