@@ -483,11 +483,10 @@ export class AgentTimeline {
         }
       }
       if (await this.backendFor(scope).isRetired(scope, entry)) return { kind: "dropped" };
-      const delivery =
-        options?.delivery ??
-        (timelineNoticeDedupeKey(entry.item) !== null
-          ? timelineNoticeDelivery(entry.item)
-          : undefined);
+      let delivery = options?.delivery;
+      if (!delivery && timelineNoticeDedupeKey(entry.item) !== null) {
+        delivery = timelineNoticeDelivery(entry.item);
+      }
       let record: ReturnType<TimelineDelivery> | undefined;
       if (delivery) {
         const history = this.deliveryHistory(scope);

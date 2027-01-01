@@ -52,15 +52,15 @@ export interface TimelineProjectionEntry {
 
 type WorkingEntry = TimelineProjectionEntry;
 
-/**
- * A rewind's record: the rows anchored in `[retireFromSeq, seq)` left the active conversation.
- * `seq` is the retirement's own position in the change sequence.
- */
 export interface CommittedTimelineEntry {
   seq: number;
   item: AgentTimelineItem;
 }
 
+/**
+ * A rewind's record: the rows anchored in `[retireFromSeq, seq)` left the active conversation.
+ * `seq` is the retirement's own position in the change sequence.
+ */
 export interface TimelineRetirement {
   seq: number;
   retireFromSeq: number;
