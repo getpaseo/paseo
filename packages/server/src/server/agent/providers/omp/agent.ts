@@ -4,7 +4,7 @@ import {
   parseResumeModelReference,
   reconcileResumedModel,
 } from "../resume-model.js";
-import { TimelineDeliveryHistory } from "../../timeline-delivery.js";
+import { TimelineDeliveryHistory, TimelineSessionSubscribers } from "../../timeline-delivery.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
@@ -691,8 +691,7 @@ export class OmpAgentSession implements AgentSession {
   readonly provider: AgentProvider = OMP_PROVIDER;
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
 
-  private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
-  private timelineOwner?: Parameters<AgentSession["subscribe"]>[0];
+  private readonly subscribers = new TimelineSessionSubscribers("OMP", () => this.directHistory());
   private pendingOutput: Promise<void> | null = null;
   private readonly activeToolCalls = new Map<string, OmpTrackedToolCall>();
   private readonly pendingExtensionUiRequests = new Map<string, AgentPermissionRequest>();
@@ -1095,17 +1094,7 @@ export class OmpAgentSession implements AgentSession {
     callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
     options?: { timelineOwner: true },
   ): () => void {
-    if (options?.timelineOwner) {
-      if (this.timelineOwner) throw new Error("OMP session already has a timeline owner");
-      this.timelineOwner = callback;
-      return () => {
-        if (this.timelineOwner === callback) this.timelineOwner = undefined;
-      };
-    }
-    this.subscribers.add(callback);
-    return () => {
-      this.subscribers.delete(callback);
-    };
+    return this.subscribers.subscribe(callback, options);
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
@@ -1588,17 +1577,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private publish(event: AgentStreamEvent, delivery?: TimelineDelivery): void {
-    const owner = this.timelineOwner;
-    owner?.(event, delivery);
-    if (delivery && this.subscribers.size) {
-      // Observers see raw notices while the owner decides what reaches its timeline.
-      const record = delivery(this.directHistory());
-      if (!owner && !record) return;
-      record?.();
-    }
-    for (const subscriber of this.subscribers) {
-      subscriber(event);
-    }
+    this.subscribers.publish(event, delivery);
   }
 
   // Keep later timeline events behind the image while it is written to disk.
