@@ -41,8 +41,13 @@ export function normalizeJsonSchema(schema: JsonSchema): JsonSchema {
   return cloned;
 }
 
-export function zodToJsonSchema(schema: z.ZodType): JsonSchema {
-  const raw = z.toJSONSchema(schema, { target: "draft-7" }) as Record<string, unknown>;
+/** `unrepresentable: "any"` leaves open what JSON Schema cannot express, instead of throwing. */
+export function zodToJsonSchema(
+  schema: z.ZodType,
+  { unrepresentable = "throw" }: { readonly unrepresentable?: "throw" | "any" } = {},
+): JsonSchema {
+  const options = { target: "draft-7", unrepresentable } as const;
+  const raw = z.toJSONSchema(schema, options) as Record<string, unknown>;
   delete raw["$schema"];
   if (!isJsonObject(raw)) {
     throw new Error("compiled Zod schema is not a plain JSON object");
@@ -229,6 +234,10 @@ function plainObjectSchema(schema: unknown, root: unknown): Record<string, unkno
   if (!isRecord(node) || node["type"] !== "object") {
     return undefined;
   }
+  // References under a nested `$id` resolve against it, not the root.
+  if (node !== root && Object.hasOwn(node, "$id")) {
+    return undefined;
+  }
   return OPENING_KEYWORDS.some((keyword) => Object.hasOwn(node, keyword)) ? undefined : node;
 }
 
@@ -248,6 +257,9 @@ function resolveSchema(schema: unknown, root: unknown, seen: Set<unknown>): unkn
 }
 
 function resolveLocalReference(root: unknown, reference: string): unknown {
+  if (reference === "#") {
+    return root;
+  }
   if (!reference.startsWith("#/")) {
     return undefined;
   }

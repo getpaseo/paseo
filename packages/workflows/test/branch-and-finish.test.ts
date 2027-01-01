@@ -452,6 +452,7 @@ describe("step output paths", () => {
       { ...closed({ meta: { $ref: "#/$defs/meta" } }), $defs: { meta: closed({ owner: text }) } },
       "meta.ownr",
     ],
+    ["a schema that refers to itself", closed({ child: { $ref: "#" }, name: text }), "child.nmae"],
     [
       "the values of an open map",
       { type: "object", additionalProperties: closed({ owner: text }) },
@@ -510,17 +511,36 @@ describe("step output paths", () => {
       },
       "meta.b",
     ],
+    [
+      "a nested $id with definitions of its own",
+      {
+        type: "object",
+        definitions: { item: closed({ outer: text }) },
+        properties: {
+          nested: {
+            $id: "https://example.com/nested",
+            type: "object",
+            definitions: { item: closed({ inner: text }) },
+            properties: { item: { $ref: "#/definitions/item" } },
+          },
+        },
+      },
+      "nested.item.inner",
+    ],
   ])("accepts a path through %s", (_name, schema, path) => {
     expect(reading(schema, path)).not.toThrow();
   });
 
-  it("checks integration output schemas when integrations are known", () => {
+  it.each([
+    ["", z.object({ head_sha: z.string() })],
+    [" with a field JSON Schema cannot express", z.object({ head_sha: z.string(), at: z.date() })],
+  ])("checks an integration output schema%s", (_name, outputSchema) => {
     const acme: WorkflowIntegration = {
       id: "acme",
       steps: {
         inspect: {
           inputSchema: z.object({}),
-          outputSchema: z.object({ head_sha: z.string() }),
+          outputSchema,
           outcomes: ["ok"],
           async execute() {
             return { status: "completed", outcome: "ok", output: { head_sha: "abc" } };
@@ -688,5 +708,42 @@ states:
     const resumed = await host.engine.resume(run.id);
 
     expect(resumed.status).toBe("succeeded");
+  });
+});
+
+describe("a run that ended while it was being cancelled", () => {
+  it("publishes its output once", async () => {
+    const memory = createMemoryWorkflowStore();
+    let published = 0;
+    const store: WorkflowStore = {
+      ...memory,
+      async transitionRun(input) {
+        // The run succeeds after the cancel has read it and before the cancel writes.
+        if (input.status === "cancelled") {
+          await memory.transitionRun({ ...input, status: "succeeded" });
+        }
+        return memory.transitionRun(input);
+      },
+      async publishWorkflowOutput(output) {
+        published += 1;
+        return memory.publishWorkflowOutput(output);
+      },
+    };
+    const workflow = defineWorkflow({
+      id: "publishes",
+      on: [{ event: "manual.run", next: "work" }],
+      publish: { key: "only", payload: { done: true } },
+      steps: { work: step.agent({ prompt: "work", on: { ok: finish.success() } }) },
+    });
+    const { engine } = createEngine(workflow, {
+      store,
+      handler: () => ({ status: "running" }),
+    });
+    const run = await engine.start({ workflowId: "publishes" });
+
+    const cancelled = await engine.cancel(run.id);
+
+    expect(cancelled.status).toBe("succeeded");
+    expect(published).toBe(0);
   });
 });

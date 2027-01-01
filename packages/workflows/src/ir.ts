@@ -897,15 +897,7 @@ function declaredOutputSchema(
     return undefined;
   }
   const schema = integrations(step.integration)?.steps?.[step.step]?.outputSchema;
-  if (!isZodSchema(schema)) {
-    return schema;
-  }
-  try {
-    return zodToJsonSchema(schema);
-  } catch {
-    // Some Zod types have no JSON Schema form. Their paths cannot be checked.
-    return undefined;
-  }
+  return isZodSchema(schema) ? zodToJsonSchema(schema, { unrepresentable: "any" }) : schema;
 }
 
 function validateExpressionReferences(

@@ -381,6 +381,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     }
 
     const terminalRun = await store.transitionRun({ runId, ...end, now: clock.now() });
+    // It ended another way between the read and the write. That end does its own follow-up.
+    if (terminalRun.status !== end.status) {
+      return terminalRun;
+    }
 
     if (terminalRun.status === "succeeded" && workflow.publish !== undefined) {
       const pubCtx = buildExpressionContext(workflow, terminalRun);

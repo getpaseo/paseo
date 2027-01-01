@@ -653,6 +653,16 @@ function buildSleepBlueprint(config: SleepStepConfig): StepBlueprint {
   };
 }
 
+/** A step handle in `next` becomes its id, so that the rest of the target is still checked. */
+function withStepId(
+  target: { readonly next: string | StepHandle } | FinishInput,
+): TransitionTargetInput {
+  if ("next" in target && isStepHandle(target.next)) {
+    return { ...target, next: target.next.id };
+  }
+  return target as TransitionTargetInput;
+}
+
 function buildBranchBlueprint(config: BranchStepConfig): StepBlueprint {
   return {
     __kind: "step_blueprint",
@@ -670,13 +680,7 @@ function buildBranchBlueprint(config: BranchStepConfig): StepBlueprint {
         maxLoops: config.maxLoops,
         cases: config.cases.map(({ if: condition, ...target }, index) => ({
           if: toConditionExpr(condition),
-          // The handle becomes its id, so that the rest of the case is still checked.
-          target: compileTransitionTarget(
-            "next" in target && isStepHandle(target.next)
-              ? { ...target, next: target.next.id }
-              : (target as TransitionTargetInput),
-            `states.${id}.cases.${index}`,
-          ),
+          target: compileTransitionTarget(withStepId(target), `states.${id}.cases.${index}`),
         })),
         else: compileTransitionTarget(config.else, `states.${id}.else`),
         ...compileEngineRoutes(id, config),
