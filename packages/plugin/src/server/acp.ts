@@ -209,14 +209,18 @@ export interface AcpRequestContext extends AcpContext {
   /**
    * Asks the user and resolves with their answer. Resolves `{ behavior: "deny" }` without an
    * answer when the turn ends or is stopped, the session closes, or the agent disconnects.
-   * Denies at once when no open session can show the request, as during discovery.
+   * Denies at once when no open session can show the request, as during discovery, and when the
+   * turn that was running as the request arrived has already ended or been stopped.
    */
   promptPermission(
     request: Omit<ProviderPermissionRequest, "id">,
   ): Promise<ProviderPermissionResponse>;
   /** Publishes an update to the session. */
   emit(update: AcpVendorUpdate): void;
-  /** Changes made here are published to the session's controls. */
+  /**
+   * Changes made here are published to the session's controls. A write waits for a running
+   * `session.configure` to finish.
+   */
   config: AcpConfigAccess;
   request: AcpRequest;
 }

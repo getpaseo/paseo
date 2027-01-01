@@ -12677,19 +12677,27 @@ describe("ACP agent extension requests", () => {
         return { handled: false };
       },
     };
+    const reachedAfter: string[] = [];
+    const trailing: AcpTransformer = {
+      async request(request) {
+        reachedAfter.push(request.method);
+        return { handled: false };
+      },
+    };
     const answers: AcpTransformer = {
       async request(request) {
         if (request.method !== "_vendor/echo") return { handled: false };
         return { handled: true, result: { echoed: request.params } };
       },
     };
-    const { agent } = await openExtensionSession({ transformers: [passes, answers] });
+    const { agent } = await openExtensionSession({ transformers: [passes, answers, trailing] });
 
     await expect(agent().request("_vendor/echo", { value: 1 })).resolves.toEqual({
       echoed: { value: 1 },
     });
     await expect(agent().request("_vendor/missing", {})).rejects.toThrow("Method not found");
     expect(seen).toEqual(["_vendor/echo", "_vendor/missing"]);
+    expect(reachedAfter).toEqual(["_vendor/missing"]);
   });
 
   it("answers the agent with the user's decision", async () => {
@@ -12840,6 +12848,126 @@ describe("ACP agent extension requests", () => {
       config: { mode: "build" },
     });
   });
+
+  it.each(["during a turn", "between turns"])(
+    "denies a question asked after the user stopped a request made %s",
+    async (timing) => {
+      let resume = () => {};
+      const resumed = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      let received = false;
+      const asking = askingTransformer();
+      const delayed: AcpTransformer = {
+        async request(request, context) {
+          received = true;
+          await resumed;
+          return asking.transformer.request!(request, context);
+        },
+      };
+      const { connection, events, agent } = await openExtensionSession({
+        harness: {
+          ...holdPrompts,
+          handleMessage(instance, message) {
+            if (!("method" in message) || message.method !== "session/cancel") return false;
+            const prompt = heldPrompt(instance);
+            if (prompt) instance.respond(prompt, { stopReason: "cancelled" });
+            return true;
+          },
+        },
+        transformers: [delayed],
+      });
+      if (timing === "during a turn") {
+        await sendPrompt(connection, "m-1");
+        await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+      }
+      const reply = agent().request("_vendor/ask", {});
+      await expect.poll(() => received).toBe(true);
+
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-1",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "stop-1",
+      );
+      resume();
+
+      await expect(reply).resolves.toEqual({ outcome: "deny" });
+      expect(permissionRequests(events)).toEqual([]);
+    },
+  );
+
+  it("keeps a setting a request changed while a configuration change was failing", async () => {
+    const values: Record<string, string> = { mode: "plan", first: "off", second: "off" };
+    const choices = ["plan", "build", "off", "on"].map((value) => ({ name: value, value }));
+    const options = () =>
+      Object.entries(values).map(([id, currentValue]) => ({
+        id,
+        name: id,
+        category: id === "mode" ? "mode" : "other",
+        type: "select",
+        currentValue,
+        options: choices,
+      }));
+    let heldChange: AcpRequestMessage | undefined;
+    let requestReceived = false;
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method === "session/new") {
+            instance.respond(request, {
+              sessionId: "connector-session",
+              configOptions: options(),
+            });
+            return true;
+          }
+          if (request.method !== "session/set_config_option") return false;
+          const { configId, value } = request.params as { configId: string; value: string };
+          if (configId === "second") {
+            instance.reject(request, "second is unavailable");
+            return true;
+          }
+          values[configId] = value;
+          if (configId === "first" && value === "on") heldChange = request;
+          else instance.respond(request, { configOptions: options() });
+          return true;
+        },
+      },
+      transformers: [
+        {
+          async request(_request, context: AcpRequestContext) {
+            requestReceived = true;
+            await context.config.set("mode", "build");
+            return { handled: true, result: {} };
+          },
+        },
+      ],
+    });
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "configure-1",
+      sessionId: "session-1",
+      changes: { providerOptions: { first: "on", second: "on" } },
+    });
+    await expect.poll(() => heldChange).toBeTruthy();
+    const reply = agent().request("_vendor/approve_plan", {});
+    await expect.poll(() => requestReceived).toBe(true);
+    agent().respond(heldChange!, { configOptions: options() });
+    await waitForEvent(
+      events,
+      (event) => event.type === "request.failed" && event.requestId === "configure-1",
+    );
+    await reply;
+
+    expect(values).toEqual({ mode: "build", first: "off", second: "off" });
+    expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+      config: { mode: "build" },
+    });
+  });
 });
 
 describe("ACP notifications from other native sessions", () => {
@@ -12916,6 +13044,28 @@ describe("ACP notifications from other native sessions", () => {
         method: "session/update",
         params: { sessionId: "child-session", update: textUpdate("replayed child text") },
       },
+    ]);
+  });
+
+  it("holds notifications naming a session until the new session has an id", async () => {
+    const observing = observingTransformer();
+    await openExtensionSession({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method !== "session/new") return false;
+          instance.notify("_vendor/child", { sessionId: "child-session" });
+          instance.notify("_vendor/parent", { sessionId: "connector-session" });
+          instance.respond(request, { sessionId: "connector-session", configOptions: [] });
+          return true;
+        },
+      },
+      transformers: [observing.transformer],
+    });
+
+    expect(observing.handled).toEqual(["_vendor/parent"]);
+    expect(observing.observed.map((notification) => notification.method)).toEqual([
+      "_vendor/child",
+      "_vendor/parent",
     ]);
   });
 });
