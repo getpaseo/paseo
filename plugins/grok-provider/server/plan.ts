@@ -25,7 +25,15 @@ function planMarkdown(content: string): string {
 
 // The app draws `plan_approval` as the plan card. The card has its own ID so that a row Grok keeps
 // for `CreatePlan` itself never replaces it.
-function planRow(toolCallId: string, text: string, outcome: PlanOutcome): ProviderTimelineItem {
+function planRow({
+  toolCallId,
+  text,
+  outcome,
+}: {
+  toolCallId: string;
+  text: string;
+  outcome: PlanOutcome;
+}): ProviderTimelineItem {
   const id = `plan:${toolCallId}`;
   const row = {
     type: "tool_call",
@@ -82,7 +90,7 @@ export async function approveGrokPlan(params: unknown, context: AcpRequestContex
     ],
   });
   const { outcome, reply } = decide(response);
-  context.emit({ type: "timeline", item: planRow(toolCallId, plan, outcome) });
+  context.emit({ type: "timeline", item: planRow({ toolCallId, text: plan, outcome }) });
   return reply;
 }
 
@@ -98,5 +106,5 @@ export function grokPlanTimeline(call: AcpToolCallSnapshot): AcpToolCallTimeline
   if (call.status === "failed" && !plan) return undefined;
   if (!plan) return { items: [] };
   const outcome = call.status === "completed" ? "approved" : "rejected";
-  return { items: [planRow(call.id, plan, outcome)] };
+  return { items: [planRow({ toolCallId: call.id, text: plan, outcome })] };
 }

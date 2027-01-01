@@ -99,9 +99,8 @@ export async function askGrokQuestions(params: unknown, context: AcpRequestConte
   if (answered.length === 0) return { outcome: "cancelled" };
   // Grok reads both maps by the question's text.
   const answers = Object.fromEntries(answered.map(({ question, value }) => [question, value]));
-  const annotations = Object.fromEntries(
-    answered.flatMap(({ question, notes }) => (notes ? [[question, { notes }]] : [])),
-  );
+  const noted = answered.flatMap(({ question, notes }) => (notes ? [{ question, notes }] : []));
+  const annotations = Object.fromEntries(noted.map(({ question, notes }) => [question, { notes }]));
   const reply = { outcome: "accepted", answers };
-  return Object.keys(annotations).length > 0 ? { ...reply, annotations } : reply;
+  return noted.length > 0 ? { ...reply, annotations } : reply;
 }
