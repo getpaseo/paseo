@@ -41,6 +41,11 @@ interface ScheduleNameTargetUpsert {
   update: ScheduleUpdater;
 }
 
+export interface ScheduleUpsertResult {
+  schedule: StoredSchedule;
+  created: boolean;
+}
+
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(canonicalize);
@@ -323,7 +328,7 @@ export class ScheduleStore {
     name: string,
     target: ScheduleTarget,
     options: ScheduleNameTargetUpsert,
-  ): Promise<StoredSchedule> {
+  ): Promise<ScheduleUpsertResult> {
     const identity = nameTargetIdentityKey(name, target);
     return this.serializeIdentityMutation(identity, async () => {
       while (true) {
@@ -343,13 +348,13 @@ export class ScheduleStore {
           return this.serializeScheduleMutation(created.id, async () => {
             await this.ensureLoaded();
             await this.write(created);
-            return structuredClone(created);
+            return { schedule: structuredClone(created), created: true };
           });
         }
 
         const updated = await this.updateMatchedSchedule(existing.id, name, target, options.update);
         if (updated) {
-          return updated;
+          return { schedule: updated, created: false };
         }
       }
     });

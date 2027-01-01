@@ -1145,20 +1145,63 @@ describe("Suite C: Schedule Tools", () => {
     }
   });
 
-  test("create_heartbeat targets the scoped agent", async () => {
-    let scheduleId: string | null = null;
+  test("create_heartbeat reports a new unnamed heartbeat for the scoped agent", async () => {
+    let heartbeatId: string | undefined;
     try {
-      const created = await callToolStructured(agentScopedClient, "create_heartbeat", {
+      const result = await callToolStructured(agentScopedClient, "create_heartbeat", {
         prompt: "say hello",
         cron: "*/5 * * * *",
-        name: "Parity heartbeat",
       });
-      scheduleId = str(created.id);
-      expect(created.target).toMatchObject({
-        type: "agent",
-        agentId: parentAgentId,
+      heartbeatId = str(result.id);
+      expect(result).toMatchObject({
+        created: true,
+        name: null,
+        target: { type: "agent", agentId: parentAgentId },
       });
     } finally {
+      if (heartbeatId) {
+        await callToolStructured(agentScopedClient, "delete_heartbeat", { id: heartbeatId });
+      }
+    }
+  });
+
+  test("create_heartbeat refreshes a named heartbeat but not a schedule with the same name", async () => {
+    const args = { prompt: "say hello", cron: "*/5 * * * *", name: "Parity heartbeat" };
+    let scheduleId: string | undefined;
+    let heartbeatId: string | undefined;
+    try {
+      const schedule = await callToolStructured(topLevelClient, "create_schedule", {
+        ...args,
+        provider: "claude",
+      });
+      scheduleId = str(schedule.id);
+      expect(schedule).not.toHaveProperty("created");
+
+      const first = await callToolStructured(agentScopedClient, "create_heartbeat", args);
+      heartbeatId = str(first.id);
+      expect(heartbeatId).not.toBe(scheduleId);
+      expect(first).toMatchObject({
+        created: true,
+        target: { type: "agent", agentId: parentAgentId },
+      });
+
+      const refreshed = await callToolStructured(agentScopedClient, "create_heartbeat", {
+        ...args,
+        prompt: "say hello again",
+      });
+      expect(refreshed).toMatchObject({
+        id: heartbeatId,
+        created: false,
+        prompt: "say hello again",
+      });
+      const unchanged = await callToolStructured(topLevelClient, "inspect_schedule", {
+        id: scheduleId,
+      });
+      expect(unchanged.prompt).toBe(args.prompt);
+    } finally {
+      if (heartbeatId) {
+        await callToolStructured(agentScopedClient, "delete_heartbeat", { id: heartbeatId });
+      }
       await deleteScheduleIfPresent(scheduleId);
     }
   });

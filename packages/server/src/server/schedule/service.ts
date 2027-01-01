@@ -17,7 +17,7 @@ import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../worktree-session.js";
-import { InvalidScheduleIdError, ScheduleStore } from "./store.js";
+import { InvalidScheduleIdError, ScheduleStore, type ScheduleUpsertResult } from "./store.js";
 
 export { InvalidScheduleIdError };
 import { computeNextRunAt, validateScheduleCadence } from "./cron.js";
@@ -457,15 +457,24 @@ export class ScheduleService {
     };
   }
 
-  // Idempotent create for the MCP write path: repeating a create with the same
-  // name and target (e.g. babysit-pr re-registering its heartbeat) refreshes the
-  // existing non-completed schedule in place instead of minting a duplicate.
   async createOrReplace(input: CreateScheduleInput): Promise<StoredSchedule> {
+    const { schedule } = await this.createOrReplaceWithResult(input);
+    return schedule;
+  }
+
+  // Repeating a create with the same name and target refreshes the existing
+  // non-completed schedule in place instead of minting a duplicate.
+  async createOrReplaceWithResult(input: CreateScheduleInput): Promise<ScheduleUpsertResult> {
     const name = trimOptionalName(input.name);
     const prompt = normalizePrompt(input.prompt);
     validateScheduleCadence(input.cadence);
     if (name === null) {
-      return this.createScheduleRecord(input, { name, prompt, target: input.target });
+      const schedule = await this.createScheduleRecord(input, {
+        name,
+        prompt,
+        target: input.target,
+      });
+      return { schedule, created: true };
     }
 
     const inputTarget = input.target;

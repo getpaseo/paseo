@@ -576,14 +576,14 @@ Paseo 全部 71 个内置工具的完整参考，分为两个作用域：
 :::entry[`create_heartbeat` — 为当前 Agent 创建 Heartbeat {#create_heartbeat}]
 **作用域**：`agent` · **分组**：`schedules` · **权限**：`automation.manage`
 
-创建按 cron 周期发送回调用方 Agent 自身会话的提示词。
+创建按 cron 周期发送回调用方 Agent 自身会话的提示词。返回的摘要包含 `created`：新建时为 `true`；刷新同一会话中尚未完成的同名 heartbeat 时为 `false`，并保留原 ID。省略名称时总是新建 heartbeat。
 
 | 参数        | 类型      | 必填 | 说明                                        |
 | ----------- | --------- | ---- | ------------------------------------------- |
 | `prompt`    | `string`  | 是   | 每次触发时发送的提示词。                    |
 | `cron`      | `string`  | 是   | 五字段 cron 表达式。                        |
 | `timezone`  | `string`  | 否   | IANA 时区（默认 `UTC`）。                   |
-| `name`      | `string`  | 否   | 可选 heartbeat 名称。                       |
+| `name`      | `string`  | 否   | 使用相同名称可刷新尚未完成的 heartbeat。    |
 | `maxRuns`   | `integer` | 否   | 最大触发次数（正整数）。                    |
 | `expiresIn` | `string`  | 否   | 相对过期时长（整数秒或 `s`/`m`/`h` 单位）。 |
 
@@ -592,7 +592,7 @@ Paseo 全部 71 个内置工具的完整参考，分为两个作用域：
 :::entry[`delete_heartbeat` — 删除 Heartbeat {#delete_heartbeat}]
 **作用域**：`agent` · **分组**：`schedules` · **权限**：`automation.manage`
 
-删除属于调用方 Agent 的一个 heartbeat。通过 MCP 修改 heartbeat 时，请先删除再新建。
+删除属于调用方 Agent 的一个 heartbeat。
 
 | 参数 | 类型     | 必填 | 说明                               |
 | ---- | -------- | ---- | ---------------------------------- |

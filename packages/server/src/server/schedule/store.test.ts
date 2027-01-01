@@ -440,15 +440,20 @@ describe("ScheduleStore", () => {
     updated!.name = "mutated-update";
     updated!.runs.push({ id: "update-run" } as never);
 
-    const upserted = await observedStore.upsertByNameAndTarget("Morning summary", expected.target, {
-      create: () => {
-        throw new Error("should match existing schedule");
+    const { schedule: upserted, created: inserted } = await observedStore.upsertByNameAndTarget(
+      "Morning summary",
+      expected.target,
+      {
+        create: () => {
+          throw new Error("should match existing schedule");
+        },
+        update: (schedule) => ({
+          ...schedule,
+          prompt: "Upserted prompt",
+        }),
       },
-      update: (schedule) => ({
-        ...schedule,
-        prompt: "Upserted prompt",
-      }),
-    });
+    );
+    expect(inserted).toBe(false);
     const expectedUpserted = structuredClone(upserted);
     upserted.name = "mutated-upsert";
     upserted.runs.push({ id: "upsert-run" } as never);
@@ -757,12 +762,15 @@ describe("ScheduleStore", () => {
     await completeOriginal;
     releaseUpsertList?.();
 
-    const upserted = await upsert;
-    expect(upserted.id).not.toBe(created.id);
-    expect(upserted).toMatchObject({
-      name: "race",
-      prompt: "after",
-      status: "active",
+    const result = await upsert;
+    expect(result.schedule.id).not.toBe(created.id);
+    expect(result).toMatchObject({
+      created: true,
+      schedule: {
+        name: "race",
+        prompt: "after",
+        status: "active",
+      },
     });
     await expect(gatedStore.get(created.id)).resolves.toMatchObject({
       status: "completed",
@@ -862,7 +870,10 @@ describe("ScheduleStore", () => {
       },
     });
 
-    expect(upserted.id).toMatch(/^[0-9a-f]{8}$/);
+    expect(upserted).toMatchObject({
+      created: true,
+      schedule: { id: expect.stringMatching(/^[0-9a-f]{8}$/) },
+    });
     expect(await readFile(siblingPath, "utf-8")).toBe(siblingContent);
   });
 

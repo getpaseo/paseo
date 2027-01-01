@@ -154,7 +154,9 @@ Only set feature IDs returned by `inspect_provider`. For Codex fast mode, look f
 
 **`create_heartbeat`** — sends you a prompt on a cron cadence. Required: `prompt`, `cron`. Optional: `timezone`, `name`, `maxRuns`, `expiresIn`. Use for reminders, PR/build babysitting, and status checks that should return to this conversation.
 
-**`delete_heartbeat`** stops it. MCP intentionally exposes no heartbeat update tool; delete and recreate when its task or cadence changes.
+`create_heartbeat` returns the heartbeat summary with `created: true` for a new heartbeat, or `created: false` when the same name refreshes a non-completed heartbeat in this conversation without changing its ID. Omitting the name always creates a new heartbeat.
+
+**`delete_heartbeat`** stops it.
 
 Schedules have the full list/inspect/update/pause/resume/run-once/log/delete surface. Heartbeats deliberately do not.
 

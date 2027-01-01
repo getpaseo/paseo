@@ -3662,7 +3662,8 @@ function createToolCatalog(
     "create_heartbeat",
     {
       title: "Create heartbeat",
-      description: "Create a recurring heartbeat that sends you a prompt on a cron cadence.",
+      description:
+        "Create a recurring heartbeat that sends you a prompt on a cron cadence. Reusing a name refreshes your matching non-completed heartbeat in place.",
       inputSchema: z
         .object({
           prompt: z.string().trim().min(1, "prompt is required"),
@@ -3678,7 +3679,10 @@ function createToolCatalog(
           expiresIn: scheduleDurationInputSchema.optional(),
         })
         .superRefine(addScheduleCadenceIssue),
-      outputSchema: ScheduleSummarySchema.shape,
+      outputSchema: {
+        ...ScheduleSummarySchema.shape,
+        created: z.boolean().describe("True if a new heartbeat was created; false if refreshed."),
+      },
     },
     async ({ prompt, cron, timezone, name, maxRuns, expiresIn }) => {
       if (!scheduleService) {
@@ -3690,7 +3694,7 @@ function createToolCatalog(
       resolveCallerAgent();
 
       const expiresAt = buildScheduleExpiry(expiresIn);
-      const schedule = await scheduleService.createOrReplace({
+      const { schedule, created } = await scheduleService.createOrReplaceWithResult({
         prompt: prompt.trim(),
         cadence: buildCronScheduleCadence({
           cron,
@@ -3704,7 +3708,7 @@ function createToolCatalog(
 
       return {
         content: [],
-        structuredContent: ensureValidJson(toScheduleSummary(schedule)),
+        structuredContent: ensureValidJson({ ...toScheduleSummary(schedule), created }),
       };
     },
   );

@@ -578,7 +578,8 @@ function createConformanceDeps(options?: {
   > as unknown as TerminalManager;
 
   const scheduleService = {
-    createOrReplace: async (input) => (input.target.type === "agent" ? heartbeat : schedule),
+    createOrReplace: async () => schedule,
+    createOrReplaceWithResult: async () => ({ schedule: heartbeat, created: true }),
     list: async () => [schedule, heartbeat],
     inspect: async (id) => (id === "hb-1" ? heartbeat : schedule),
     pause: async () => schedule,
@@ -590,6 +591,7 @@ function createConformanceDeps(options?: {
   } satisfies Pick<
     ScheduleService,
     | "createOrReplace"
+    | "createOrReplaceWithResult"
     | "list"
     | "inspect"
     | "pause"

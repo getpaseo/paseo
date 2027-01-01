@@ -3872,7 +3872,7 @@ describe("ScheduleService", () => {
     const agentA = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
     const agentB = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 
-    await service.createOrReplace({
+    const first = await service.createOrReplaceWithResult({
       name: "dup",
       prompt: "p",
       cadence: { type: "every", everyMs: 60_000 },
@@ -3884,12 +3884,14 @@ describe("ScheduleService", () => {
       cadence: { type: "every", everyMs: 60_000 },
       target: { type: "agent", agentId: agentA },
     });
-    await service.createOrReplace({
+    const second = await service.createOrReplaceWithResult({
       name: "dup",
       prompt: "p",
       cadence: { type: "every", everyMs: 60_000 },
       target: { type: "agent", agentId: agentB },
     });
+    expect(second.created).toBe(true);
+    expect(second.schedule.id).not.toBe(first.schedule.id);
 
     const done = await service.createOrReplace({
       name: "done",
@@ -3975,7 +3977,7 @@ describe("ScheduleService", () => {
     expect(await service.list()).toHaveLength(2);
   });
 
-  test("concurrent createOrReplace first creates share one schedule", async () => {
+  test("concurrent named upserts share one schedule and only the insert reports creation", async () => {
     const service = createScheduleService({
       paseoHome: tempDir,
       logger: createTestLogger(),
@@ -3984,24 +3986,21 @@ describe("ScheduleService", () => {
       now: () => now,
       runner: async () => ({ agentId: null, output: "ok" }),
     });
-
-    const firstPromise = service.createOrReplace({
+    const input = {
       name: "nightly race",
       prompt: "audit",
       cadence: { type: "every", everyMs: 60_000 },
       target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
-    });
-    const secondPromise = service.createOrReplace({
-      name: "nightly race",
-      prompt: "audit",
-      cadence: { type: "every", everyMs: 60_000 },
-      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
-    });
+    } satisfies CreateScheduleInput;
 
-    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+    const [first, second] = await Promise.all([
+      service.createOrReplaceWithResult(input),
+      service.createOrReplaceWithResult(input),
+    ]);
 
-    expect(second.id).toBe(first.id);
-    expect(await service.list()).toHaveLength(1);
+    expect([first.created, second.created]).toEqual([true, false]);
+    expect(second.schedule.id).toBe(first.schedule.id);
+    expect(await service.list()).toEqual([second.schedule]);
   });
 
   test("createOrReplace dedups new-agent targets regardless of config key order", async () => {

@@ -576,14 +576,14 @@ Runs a new-agent schedule once immediately without altering its cron cadence.
 :::entry[`create_heartbeat` — Create a heartbeat for the current agent {#create_heartbeat}]
 **Scope**: `agent` · **Group**: `schedules` · **Permission**: `automation.manage`
 
-Creates a recurring cron prompt delivered back into the calling agent's own conversation.
+Creates a recurring cron prompt delivered back into the calling agent's own conversation. The returned summary includes `created`: `true` for a new heartbeat, or `false` when a matching non-completed heartbeat in that conversation was refreshed and kept its ID. Omitting the name always creates a new heartbeat.
 
 | Parameter   | Type      | Required | Description                                                      |
 | ----------- | --------- | -------- | ---------------------------------------------------------------- |
 | `prompt`    | `string`  | Yes      | Prompt delivered on each tick.                                   |
 | `cron`      | `string`  | Yes      | Five-field cron expression.                                      |
 | `timezone`  | `string`  | No       | IANA time zone (default `UTC`).                                  |
-| `name`      | `string`  | No       | Optional heartbeat name.                                         |
+| `name`      | `string`  | No       | Reuse a name to refresh a non-completed heartbeat.               |
 | `maxRuns`   | `integer` | No       | Maximum number of ticks (positive integer).                      |
 | `expiresIn` | `string`  | No       | Relative expiry duration (integer seconds or `s`/`m`/`h` units). |
 
@@ -592,7 +592,7 @@ Creates a recurring cron prompt delivered back into the calling agent's own conv
 :::entry[`delete_heartbeat` — Delete a heartbeat {#delete_heartbeat}]
 **Scope**: `agent` · **Group**: `schedules` · **Permission**: `automation.manage`
 
-Deletes one of the calling agent's heartbeats. To change a heartbeat from MCP, delete it and create a replacement.
+Deletes one of the calling agent's heartbeats.
 
 | Parameter | Type     | Required | Description                              |
 | --------- | -------- | -------- | ---------------------------------------- |

@@ -7699,27 +7699,29 @@ describe("create_heartbeat MCP tool", () => {
       availableModes: [],
       config: { title: "Parent agent" },
     } as ManagedAgent);
-    const createOrReplace = vi.fn(async (input: CreateScheduleInput) =>
-      createStoredSchedule(input),
-    );
+    const createOrReplaceWithResult = vi.fn(async (input: CreateScheduleInput) => ({
+      schedule: createStoredSchedule(input),
+      created: true,
+    }));
     const server = await createAgentMcpServer({
       agentManager,
       agentStorage,
       providerSnapshotManager: createOpenCodeManager().manager,
-      scheduleService: { createOrReplace } as unknown as ScheduleService,
+      scheduleService: { createOrReplaceWithResult } as unknown as ScheduleService,
       callerAgentId: "parent-agent",
       logger,
     });
     const tool = registeredTool(server, "create_heartbeat");
 
-    await invokeToolWithParsedInput(tool, {
+    const result = await invokeToolWithParsedInput(tool, {
       prompt: "check status",
       cron: "*/15 * * * *",
       timezone: "America/New_York",
       name: "status heartbeat",
     });
 
-    expect(createOrReplace).toHaveBeenCalledWith(
+    expect(result.structuredContent).toMatchObject({ created: true });
+    expect(createOrReplaceWithResult).toHaveBeenCalledWith(
       expect.objectContaining({
         prompt: "check status",
         cadence: {
@@ -7735,18 +7737,17 @@ describe("create_heartbeat MCP tool", () => {
 
   it("is omitted outside an agent-scoped session", async () => {
     const { agentManager, agentStorage } = createTestDeps();
-    const createOrReplace = vi.fn();
+    const createOrReplaceWithResult = vi.fn();
     const server = await createAgentMcpServer({
       agentManager,
       agentStorage,
       providerSnapshotManager: createOpenCodeManager().manager,
-      scheduleService: { createOrReplace } as unknown as ScheduleService,
+      scheduleService: { createOrReplaceWithResult } as unknown as ScheduleService,
       logger,
     });
 
     expect(lookupTool(server, "create_heartbeat")).toBeUndefined();
     expect(lookupTool(server, "delete_heartbeat")).toBeUndefined();
-    expect(createOrReplace).not.toHaveBeenCalled();
   });
 });
 

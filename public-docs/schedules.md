@@ -17,7 +17,7 @@ Both run on a time cadence. To trigger agents from external events such as GitHu
 Both share the same cron engine, with different scopes and controls:
 
 - **Schedules** support full lifecycle controls across the app, chat, CLI, and MCP: inspect, pause, resume, run once, update, and delete.
-- **Heartbeats** stay intentionally narrow so a running job cannot silently change into a different task or target another agent. Over MCP you can only create or delete a heartbeat (to change one, delete it and create a new one). From the CLI you can also update its cron cadence and time zone, while its target session and prompt stay fixed.
+- **Heartbeats** are tied to one agent. Over MCP you can create or delete a heartbeat, or refresh a named heartbeat by calling `create_heartbeat` with the same name. From the CLI you can update its cron cadence and time zone, while its target session and prompt stay fixed.
 
 ## Common uses
 
