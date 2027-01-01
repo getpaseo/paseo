@@ -34,8 +34,8 @@ paseo plugin add owner/slug
 ```
 
 Or open **Plugins** (from the sidebar or **Settings → Plugins**), open the **⋯** menu, choose
-**Install from source**, paste `owner/slug`, check the selected hosts under **Install on** (every
-eligible host is preselected), and select **Install**.
+**Install from source**, paste `owner/slug`, check the selected hosts under **Install on** if you
+have multiple hosts (every eligible host is preselected), and select **Install**.
 Paseo installs the registry's reviewed artifact. Use `git:owner/repository` or a full Git URL
 when you want to install directly from a Git repository.
 
@@ -263,7 +263,8 @@ paseo plugin install npm:@acme/paseo-review@1.2.0
 
 Or open **Plugins** (from the sidebar or **Settings → Plugins**), open the **⋯** menu, choose
 **Install from source**, paste the same identifier into **Plugin source**, check the selected hosts
-under **Install on** (every eligible host is preselected), and select **Install**.
+under **Install on** if you have multiple hosts (every eligible host is preselected), and select
+**Install**.
 The installed row uses the manifest ID and provides the same enable switch, Logs, Reload,
 and Remove actions as a directory plugin. npm is needed for acquisition; subsequent loading and
 reload use the installed files.
