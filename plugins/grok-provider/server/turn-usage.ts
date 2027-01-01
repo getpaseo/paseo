@@ -43,10 +43,12 @@ function toCumulativeUsage(raw: z.infer<typeof usageSchema>): ProviderUsage | nu
     (raw.inputTokens ?? 0) > 0 || (raw.outputTokens ?? 0) > 0 || (raw.cachedReadTokens ?? 0) > 0;
   // Ignore all-zero payloads so they never overwrite real counts from the turn.
   if (!hasMappedPositive) return null;
-  const usage: ProviderUsage = {};
+  const usage: ProviderUsage = {
+    // Set explicitly so an omitted count clears the previous turn's value when ACP merges usage.
+    cachedInputTokens: raw.cachedReadTokens,
+  };
   if (raw.inputTokens !== undefined) usage.inputTokens = raw.inputTokens;
   if (raw.outputTokens !== undefined) usage.outputTokens = raw.outputTokens;
-  if (raw.cachedReadTokens !== undefined) usage.cachedInputTokens = raw.cachedReadTokens;
   return usage;
 }
 

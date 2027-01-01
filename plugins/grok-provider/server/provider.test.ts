@@ -1398,6 +1398,38 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
     },
   );
 
+  it("clears stale cachedInputTokens when the next turn omits cachedReadTokens", () => {
+    const emitted: unknown[] = [];
+    const usage = createGrokTurnUsage(() => 256000);
+    usage.turnEnd({
+      sessionId: "session-a",
+      stopReason: "end_turn",
+      resultMeta: {
+        usage: { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 2560 },
+      },
+      emit: (update) => emitted.push(update),
+    });
+    usage.turnEnd({
+      sessionId: "session-a",
+      stopReason: "end_turn",
+      resultMeta: {
+        usage: { inputTokens: 500, outputTokens: 20 },
+      },
+      emit: (update) => emitted.push(update),
+    });
+
+    expect(emitted).toEqual([
+      {
+        type: "usage",
+        usage: { inputTokens: 1000, outputTokens: 50, cachedInputTokens: 2560 },
+      },
+      {
+        type: "usage",
+        usage: { inputTokens: 500, outputTokens: 20, cachedInputTokens: undefined },
+      },
+    ]);
+  });
+
   it("drops per-session context limits when forgotten or cleared", () => {
     const emitted: unknown[] = [];
     const usage = createGrokTurnUsage((modelId) =>
