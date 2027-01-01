@@ -311,6 +311,52 @@ class ModeRefusalClient extends SlowStartAgentClient {
   }
 }
 
+test("a pre-setMode failure on a mode-less loaded session preserves the original error", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-modeless-registry-"));
+  const logger = createTestLogger();
+  const registryError = new Error("Registry read failed");
+  const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
+  let getCallsDuringSend = -1;
+  const originalGet = agentStorage.get.bind(agentStorage);
+  agentStorage.get = async (agentId: string) => {
+    if (getCallsDuringSend >= 0) {
+      getCallsDuringSend += 1;
+      // The first lookup runs at sendPreparedPromptToAgent entry; the second runs inside
+      // AgentManager.resolveConfigTargetUnlocked before setMode is called.
+      if (getCallsDuringSend === 2) throw registryError;
+    }
+    return await originalGet(agentId);
+  };
+  const agentManager = new AgentManager({
+    clients: { pi: new ModeRefusalClient(async () => [], new Error("Should not call setMode")) },
+    registry: agentStorage,
+    logger,
+  });
+  const snapshot = await agentManager.createAgent({ provider: "pi", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    expect(agentManager.getAgent(snapshot.id)?.availableModesLoaded).toBe(true);
+    expect(agentManager.getAgent(snapshot.id)?.availableModes).toEqual([]);
+    getCallsDuringSend = 0;
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager,
+        agentStorage,
+        agentId: snapshot.id,
+        prompt: "hello",
+        sessionMode: "default",
+        logger,
+      }),
+    ).rejects.toBe(registryError);
+    expect(getCallsDuringSend).toBe(2);
+  } finally {
+    getCallsDuringSend = -1;
+    await agentManager.closeAgent(snapshot.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a mode-less loaded session converts a plain setMode Error into AgentModeUnavailableError with its message", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-modeless-"));
   const logger = createTestLogger();

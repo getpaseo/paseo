@@ -4925,12 +4925,6 @@ export class AgentManager {
     }
   }
 
-  /** Throws AgentModeUnavailableError when the loaded agent's session has loaded its modes and does not list the mode. */
-  assertModeAvailable(agentId: string, modeId: string, cause?: unknown): void {
-    const agent = this.getAgent(agentId);
-    if (agent) assertModeListed(agent, modeId, cause);
-  }
-
   async applyAgentConfig(
     agentId: string,
     patch: AgentConfigPatch,
@@ -5075,7 +5069,17 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     modeId: string,
   ): Promise<AgentProviderNotice | null> {
-    const notice = (await agent.session.setMode(modeId)) ?? null;
+    let notice: AgentProviderNotice | null;
+    try {
+      notice = (await agent.session.setMode(modeId)) ?? null;
+    } catch (error) {
+      if (isStaleProviderSessionError(error)) {
+        throw error;
+      }
+      // The provider refused the mode. If the session has loaded its modes and does not list it, no retry can succeed.
+      assertModeListed(agent, modeId, error);
+      throw error;
+    }
     await this.drainSessionEvents(agent.id);
     const currentMode = (await agent.session.getCurrentMode()) ?? modeId;
     agent.config.modeId = currentMode ?? undefined;

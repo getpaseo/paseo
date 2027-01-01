@@ -38,8 +38,10 @@ const CAPS = {
 class E2EFakeSession implements AgentSession {
   readonly capabilities = CAPS;
   readonly receivedPrompts: AgentPromptInput[] = [];
+  readonly receivedTurns: Array<{ prompt: string; modeId: string | null }> = [];
   readonly setModelCalls: Array<string | null> = [];
   closed = false;
+  private currentMode: string | null = null;
   private listeners = new Set<(event: AgentStreamEvent) => void>();
   private turnCount = 0;
 
@@ -66,6 +68,7 @@ class E2EFakeSession implements AgentSession {
     const turnId = `${this.provider}-t${this.turnCount}`;
     const msgId = `${this.provider}-m${this.turnCount}`;
     const rendered = renderProviderPromptText(prompt);
+    this.receivedTurns.push({ prompt: rendered, modeId: this.currentMode });
     const completionGate = this.getTurnCompletionGate?.() ?? null;
     const replyNumber = this.turnCount;
     const emitCompletion = () => {
@@ -119,9 +122,8 @@ class E2EFakeSession implements AgentSession {
   async getCurrentMode() {
     return null;
   }
-  readonly modes: string[] = [];
   async setMode(modeId: string) {
-    this.modes.push(modeId);
+    this.currentMode = modeId;
   }
   async setModel(modelId: string | null) {
     this.setModelCalls.push(modelId);
@@ -1098,7 +1100,10 @@ describe("Provider switching with the daemon message queue", () => {
     });
     turn.resolve();
     await vi.waitFor(() => expect(promptsOn(codex)).toContain("Follow-up"), { timeout: 10_000 });
-    expect(codex.sessions.flatMap((session) => session.modes)).toContain("full-access");
+    expect(codex.sessions.flatMap((session) => session.receivedTurns)).toContainEqual({
+      prompt: "Follow-up",
+      modeId: "full-access",
+    });
   });
 
   it("lets Codex apply read-only even when the picker omits it", async () => {
@@ -1113,7 +1118,10 @@ describe("Provider switching with the daemon message queue", () => {
       sessionMode: "read-only",
     });
     await vi.waitFor(() => expect(promptsOn(codex)).toContain("Inspect"), { timeout: 10_000 });
-    expect(codex.sessions.flatMap((session) => session.modes)).toContain("read-only");
+    expect(codex.sessions.flatMap((session) => session.receivedTurns)).toContainEqual({
+      prompt: "Inspect",
+      modeId: "read-only",
+    });
   });
 
   it("runs queued messages in order around a switch, and a retried send only once", async () => {
