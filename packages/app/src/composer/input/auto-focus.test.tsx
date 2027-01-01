@@ -27,7 +27,7 @@ vi.mock("@/keyboard", async (importOriginal) => {
     get hasSoftwareKeyboard() {
       return state.hasSoftwareKeyboard;
     },
-    hasFocusManagingOverlay: () => state.overlayOpen,
+    hasFocusManagingOverlayAbove: () => state.overlayOpen,
   };
 });
 

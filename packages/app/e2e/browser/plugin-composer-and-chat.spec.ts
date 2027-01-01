@@ -542,11 +542,12 @@ async function sendFromExampleEmbed(page: Page, text: string): Promise<void> {
 
 interface EmbedComposer {
   controls?: "all" | "none";
+  autoFocus?: boolean;
 }
 
 function focusPluginSource(input: { agentIds: string[]; composer: EmbedComposer }): string {
   return `import { useCallback, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { AgentChat, Modal, SidebarRow } from "@getpaseo/plugin/client/ui";
 
 const AGENT_IDS = ${JSON.stringify(input.agentIds)};
@@ -554,12 +555,21 @@ const COMPOSER = ${JSON.stringify(input.composer)};
 
 function Embeds() {
   const [modalOpen, setModalOpen] = useState(false);
+  const [query, setQuery] = useState("");
   return (
     <View style={{ flex: 1 }}>
       <Text testID="plugin-header" style={{ padding: 8 }}>Embedded agents</Text>
       <Pressable accessibilityRole="button" onPress={() => setModalOpen(true)}>
         <Text>Open in modal</Text>
       </Pressable>
+      <TextInput
+        accessibilityLabel="Find agent"
+        onChangeText={setQuery}
+        onSubmitEditing={() => setModalOpen(true)}
+      />
+      {query === "show" ? (
+        <AgentChat agentId={AGENT_IDS[0]} composer={COMPOSER} testID="found-embed" />
+      ) : null}
       <Modal title="Agent in a modal" open={modalOpen} onOpenChange={setModalOpen}>
         <Modal.Content scrollable={false}>
           <AgentChat agentId={AGENT_IDS[0]} composer={COMPOSER} testID="modal-embed" />
@@ -1339,6 +1349,110 @@ test("controls: none sends slash commands as typed and renders inside a phone-wi
         timeout: 30_000,
       });
       await expect(modalEmbed.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
+    },
+  );
+});
+
+for (const controls of ["all", "none"] as const) {
+  test(`autoFocus puts the cursor in a modal chat on desktop, not on a phone (controls: ${controls})`, async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await withFocusEmbeds(
+      page,
+      {
+        agents: [{ title: "Autofocus agent", model: "e2e-fast-stream", prompt: "Say hello." }],
+        composer: { controls, autoFocus: true },
+      },
+      async ({ agents: [agent], embed }) => {
+        await agent.client.waitForFinish(agent.agentId, 30_000);
+        const screenInput = embed(agent.agentId).getByRole("textbox", { name: "Message agent..." });
+        await expect(screenInput).toBeFocused();
+
+        const openModal = page.getByRole("button", { name: "Open in modal", exact: true });
+        await openModal.click();
+        const modalEmbed = page.getByTestId("modal-embed");
+        const modalInput = modalEmbed.getByRole("textbox", { name: "Message agent..." });
+        await expect(modalInput).toBeFocused();
+        await page.keyboard.type("Typed without a click");
+        await page.keyboard.press("Enter");
+        await expect(modalEmbed.getByTestId("user-message").last()).toContainText(
+          "Typed without a click",
+        );
+        await page.keyboard.press("Escape");
+        await expect(modalEmbed).toHaveCount(0);
+
+        await page.setViewportSize(PHONE);
+        await openModal.click();
+        await expect(modalInput).toBeVisible();
+        // Autofocus retries for 1.5 seconds; outlast it.
+        await page.waitForTimeout(2_000);
+        await expect(modalInput).not.toBeFocused();
+      },
+    );
+  });
+}
+
+test("autoFocus leaves a field the user types in, unless the chat opens in a modal over it", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await withFocusEmbeds(
+    page,
+    {
+      agents: [{ title: "Typing agent", model: "e2e-fast-stream", prompt: "Say hello." }],
+      composer: { controls: "none", autoFocus: true },
+    },
+    async ({ agents: [agent], embed }) => {
+      await agent.client.waitForFinish(agent.agentId, 30_000);
+      await expect(
+        embed(agent.agentId).getByRole("textbox", { name: "Message agent..." }),
+      ).toBeFocused();
+      const field = page.getByRole("textbox", { name: "Find agent", exact: true });
+      await field.click();
+      await page.keyboard.type("show");
+      const found = page.getByTestId("found-embed");
+      await expect(found.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
+      // Autofocus retries for 1.5 seconds; outlast it.
+      await page.waitForTimeout(2_000);
+      await expect(field).toBeFocused();
+
+      await page.keyboard.press("Enter");
+      await expect(
+        page.getByTestId("modal-embed").getByRole("textbox", { name: "Message agent..." }),
+      ).toBeFocused();
+    },
+  );
+});
+
+test("autoFocus takes focus once, not each time the user returns to the chat", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await withFocusEmbeds(
+    page,
+    {
+      agents: [
+        { title: "First agent", model: "e2e-fast-stream", prompt: "Say hello." },
+        { title: "Second agent", model: "e2e-fast-stream", prompt: "Say hello." },
+      ],
+      composer: { controls: "none", autoFocus: true },
+    },
+    async ({ agents, embed }) => {
+      for (const agent of agents) await agent.client.waitForFinish(agent.agentId, 30_000);
+      const inputs = agents.map((agent) =>
+        embed(agent.agentId).getByRole("textbox", { name: "Message agent..." }),
+      );
+      // Visit both, so each has owned the keys and lost them.
+      for (const input of [...inputs, inputs[0]]) {
+        await input.click();
+        await expect(input).toBeFocused();
+      }
+      await embed(agents[1].agentId).getByTestId("user-message").first().click();
+      // Autofocus retries for 1.5 seconds; outlast it.
+      await page.waitForTimeout(2_000);
+      await expect(inputs[1]).not.toBeFocused();
     },
   );
 });

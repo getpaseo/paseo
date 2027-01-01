@@ -363,6 +363,11 @@ export interface AgentChatComposer {
   controls?: "all" | "none";
   /** Replaces the default placeholder. */
   placeholder?: string;
+  /**
+   * Puts the cursor in the composer when the chat opens. Default false. Does nothing on compact
+   * layouts and touch devices, where it would raise the keyboard. Older apps ignore it.
+   */
+  autoFocus?: boolean;
 }
 
 export interface AgentChatProps {

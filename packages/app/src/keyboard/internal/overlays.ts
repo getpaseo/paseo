@@ -56,6 +56,9 @@ export function createOverlayRegistry() {
     },
     hasActive: () => entries.length > 0,
     hasFocusManagingOverlay: () => entries.some((entry) => entry.manageFocus),
+    /** Ignores the overlay that `layer` itself belongs to, and any beneath it. */
+    hasFocusManagingOverlayAbove: (layer: number) =>
+      entries.some((entry) => entry.manageFocus && entry.getLayer() > layer),
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {

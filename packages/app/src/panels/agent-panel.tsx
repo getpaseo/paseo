@@ -21,6 +21,7 @@ import React, {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -72,7 +73,9 @@ import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import { useWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
-import { hasSoftwareKeyboard } from "@/keyboard";
+import { getFocusedEditor, hasFocusedTextInput, hasSoftwareKeyboard } from "@/keyboard";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { getFocusedOverlaySurface, useCurrentOverlayLayer } from "@/lib/overlay-root";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import { useLiveAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
@@ -408,6 +411,8 @@ export interface EmbeddedComposer {
   inputMode: Extract<ComposerInputMode, "chat" | "message">;
   /** Replaces the default placeholder. */
   placeholder: string | undefined;
+  /** Takes focus when it opens, where the agent tab's composer would. */
+  autoFocus: boolean;
 }
 
 /**
@@ -2274,9 +2279,51 @@ function PaneAgentComposer(props: AgentComposerProps) {
 }
 
 /**
+ * Whether an embed's composer takes focus now. A tab's composer does each time its pane regains
+ * focus; an embed's does once, when the chat opens, because the plugin's own fields share its pane.
+ * Autofocus needs the embed to own the keys, which otherwise takes a press, so this claims them.
+ */
+function useEmbedAutoFocus({
+  requested,
+  surface: { isActive, claimFocus },
+  isPaneFocused,
+}: {
+  requested: boolean;
+  surface: Extract<ConversationSurface, { kind: "embed" }>;
+  isPaneFocused: boolean;
+}): boolean {
+  const isCompact = useIsCompactFormFactor();
+  const { finePointer } = usePointerCapabilities();
+  const isInOverlay = useCurrentOverlayLayer() > 0;
+  const isAllowed = requested && !hasSoftwareKeyboard && !isCompact && finePointer;
+  const hasOpened = useRef(false);
+  const [autoFocus, setAutoFocus] = useState(false);
+
+  useEffect(() => {
+    if (hasOpened.current || !isActive) return;
+    hasOpened.current = true;
+    if (!isAllowed) return;
+    // The user may have reached a text field while the chat loaded. One behind the overlay the chat
+    // is in, such as the field that opened it, does not count.
+    const isEditorBehind =
+      isInOverlay && getFocusedEditor() !== null && getFocusedOverlaySurface() === null;
+    if (hasFocusedTextInput() && !isEditorBehind) return;
+    claimFocus();
+    setAutoFocus(true);
+  }, [claimFocus, isActive, isAllowed, isInOverlay]);
+
+  useEffect(() => {
+    if (!isPaneFocused) return;
+    return () => setAutoFocus(false);
+  }, [isPaneFocused]);
+
+  return autoFocus;
+}
+
+/**
  * The composer of an embed. It has no tab: `/clear` archives the agent and opens a fresh draft in
- * the agent's workspace, as forking to a tab does. It does not take focus on mount; the plugin's
- * screen decides where the user starts.
+ * the agent's workspace, as forking to a tab does. It takes focus on mount only when the plugin asks;
+ * the plugin's screen decides where the user starts.
  */
 function EmbeddedAgentComposer({
   options,
@@ -2325,12 +2372,18 @@ function EmbeddedAgentComposer({
     { enabled: surface.isActive },
   );
 
+  const autoFocus = useEmbedAutoFocus({
+    requested: options.autoFocus,
+    surface,
+    isPaneFocused: props.isPaneFocused,
+  });
+
   return (
     <AgentComposer
       {...props}
       workspaceId={workspaceId}
       onClientSlashCommand={handleClientSlashCommand}
-      autoFocus={false}
+      autoFocus={autoFocus}
       inputMode={options.inputMode}
       placeholder={options.placeholder}
     />

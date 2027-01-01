@@ -17,6 +17,22 @@ function keyEvent(key: string) {
 }
 
 describe("overlay keyboard ownership", () => {
+  it("reports only focus-managing overlays above a layer", () => {
+    const registry = createOverlayRegistry();
+    const entry = (layer: number, manageFocus: boolean) => ({
+      manageFocus,
+      getLayer: () => layer,
+      getKeys: () => [],
+      onKeyDown: () => false,
+    });
+    registry.register(entry(20, true));
+    registry.register(entry(30, false));
+    expect(registry.hasFocusManagingOverlayAbove(0)).toBe(true);
+    expect(registry.hasFocusManagingOverlayAbove(20)).toBe(false);
+    registry.register(entry(40, true));
+    expect(registry.hasFocusManagingOverlayAbove(20)).toBe(true);
+  });
+
   it("offers a key only to the highest layer and consumes it once without DOM focus", () => {
     const registry = createOverlayRegistry();
     const calls: string[] = [];

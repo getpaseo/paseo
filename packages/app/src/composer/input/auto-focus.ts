@@ -5,7 +5,8 @@ import {
   type FocusableInputRef,
 } from "@/composer/focus";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
-import { hasFocusManagingOverlay, hasSoftwareKeyboard } from "@/keyboard";
+import { hasFocusManagingOverlayAbove, hasSoftwareKeyboard } from "@/keyboard";
+import { useCurrentOverlayLayer } from "@/lib/overlay-root";
 
 export type { FocusableInput, FocusableInputRef };
 
@@ -14,13 +15,15 @@ export function useAutoFocusEffect(
   autoFocus: boolean,
   autoFocusKey: string | undefined,
 ): void {
+  // A composer inside a modal may take focus there; an overlay over the composer keeps it.
+  const layer = useCurrentOverlayLayer();
   useEffect(() => {
     if (hasSoftwareKeyboard || !autoFocus) return;
     return focusInputWithRetries(textInputRef, {
       deferInitialAttempt: true,
-      shouldAbort: hasFocusManagingOverlay,
+      shouldAbort: () => hasFocusManagingOverlayAbove(layer),
     });
-  }, [autoFocus, autoFocusKey, textInputRef]);
+  }, [autoFocus, autoFocusKey, layer, textInputRef]);
 }
 
 export function MessageInputAutoFocus({

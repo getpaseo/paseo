@@ -2954,10 +2954,11 @@ export function Overseer() {
 
 `composer` takes:
 
-| Field         | Values                        | Meaning                                                                                                                                                                                                      |
-| ------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `controls`    | `"all"` (default) or `"none"` | `"all"` is the agent tab's composer. `"none"` leaves a text box and Send: no model, mode, or thinking controls, no way to attach files (button, paste, or drop), and no voice, autocomplete, or usage meter. |
-| `placeholder` | A string                      | Replaces the text box's placeholder.                                                                                                                                                                         |
+| Field         | Values                        | Meaning                                                                                                                                                                                                                                              |
+| ------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `controls`    | `"all"` (default) or `"none"` | `"all"` is the agent tab's composer. `"none"` leaves a text box and Send: no model, mode, or thinking controls, no way to attach files (button, paste, or drop), and no voice, autocomplete, or usage meter.                                         |
+| `placeholder` | A string                      | Replaces the text box's placeholder.                                                                                                                                                                                                                 |
+| `autoFocus`   | `false` (default) or `true`   | `true` puts the cursor in the text box when the chat opens, including inside a `Modal`. It does nothing on compact layouts and touch devices, where it would raise the keyboard, or while the user is typing in another field. Older apps ignore it. |
 
 The conversation is the host's own: [timeline items](#timeline-items) your plugin and others
 contribute, older history as the user scrolls up, streaming, permissions, rewind, and the loading,
