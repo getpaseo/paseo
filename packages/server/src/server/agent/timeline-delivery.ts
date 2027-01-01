@@ -1,3 +1,5 @@
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
+
 interface Rewindable {
   rewind(retireFromSeq: number): void;
 }
@@ -24,3 +26,86 @@ export class TimelineDeliveryHistory {
 export type TimelineDelivery = (
   history: TimelineDeliveryHistory,
 ) => ((seq?: number) => void) | null;
+
+/** Conversation items that end an idle notice stretch and allow fresh recurrences. */
+export function isTimelineNoticeResetActivity(item: AgentTimelineItem): boolean {
+  return (
+    item.type === "user_message" || item.type === "assistant_message" || item.type === "tool_call"
+  );
+}
+
+/** Content key for deduplicating repeated notification and error timeline items. */
+export function timelineNoticeDedupeKey(item: AgentTimelineItem): string | null {
+  if (item.type === "notification") {
+    return `notification:${item.level}\0${item.message}`;
+  }
+  if (item.type === "error") {
+    return `error\0${item.message}`;
+  }
+  return null;
+}
+
+/**
+ * Rewind-safe ledger of notices emitted since the last conversation activity
+ * (`user_message`, `assistant_message`, or `tool_call`).
+ *
+ * Entries are stored in committed sequence order with `null` markers for activity boundaries so
+ * `rewind(retireFromSeq)` restores the exact notice window at the cut.
+ */
+export class TimelineNoticeLedger implements Rewindable {
+  private readonly entries: Array<{ seq: number; key: string | null }> = [];
+  private seeded = false;
+  private seedFloorSeq = 0;
+
+  get isSeeded(): boolean {
+    return this.seeded;
+  }
+
+  seed(
+    entries: readonly Array<{ seq: number; key: string | null }>[number][],
+    floorSeq: number,
+  ): void {
+    this.entries.length = 0;
+    for (const entry of entries) {
+      if (entry.key === null) {
+        this.observeActivity(entry.seq);
+      } else {
+        this.recordNotice(entry.key, entry.seq);
+      }
+    }
+    this.seedFloorSeq = floorSeq;
+    this.seeded = true;
+  }
+
+  hasNotice(key: string): boolean {
+    for (let i = this.entries.length - 1; i >= 0; i -= 1) {
+      const entry = this.entries[i]!;
+      if (entry.key === null) return false;
+      if (entry.key === key) return true;
+    }
+    return false;
+  }
+
+  recordNotice(key: string, seq?: number): void {
+    this.entries.push({ seq: seq ?? 0, key });
+  }
+
+  observeActivity(seq?: number): void {
+    if (this.entries.length > 0 && this.entries[this.entries.length - 1]!.key === null) {
+      return;
+    }
+    this.entries.push({ seq: seq ?? 0, key: null });
+  }
+
+  rewind(retireFromSeq: number): void {
+    if (this.seedFloorSeq > 0 && retireFromSeq <= this.seedFloorSeq) {
+      this.entries.length = 0;
+      this.seedFloorSeq = 0;
+      this.seeded = false;
+      return;
+    }
+    while (this.entries.length > 0 && this.entries[this.entries.length - 1]!.seq >= retireFromSeq) {
+      this.entries.pop();
+    }
+  }
+}

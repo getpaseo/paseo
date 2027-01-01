@@ -2114,10 +2114,40 @@ describe("PiRpcAgentSession", () => {
       delayMs: 2000,
       errorMessage: "Request timed out.",
     });
+    fakeSession.emit({
+      type: "auto_retry_start",
+      attempt: 2,
+      maxAttempts: 3,
+      delayMs: 4000,
+      errorMessage: "Still timing out.",
+    });
 
-    expect(events.timelineItems()).toContainEqual({
-      type: "error",
-      message: "Provider retry (attempt 1): Request timed out.",
+    const retryItems = events
+      .timelineItems()
+      .filter((item) => item.type === "tool_call" && item.name === "pi_retry");
+    expect(retryItems).toHaveLength(2);
+    expect(events.timelineItems().filter((item) => item.type === "error")).toEqual([]);
+    const [firstRetry, secondRetry] = retryItems;
+    if (firstRetry?.type !== "tool_call" || secondRetry?.type !== "tool_call") return;
+    expect(secondRetry.callId).toBe(firstRetry.callId);
+    expect(firstRetry).toMatchObject({
+      status: "running",
+      error: null,
+      detail: {
+        type: "plain_text",
+        label: "Provider retry (attempt 1): Request timed out.",
+        icon: "sparkles",
+      },
+      metadata: { synthetic: true, source: "pi_stream_retry" },
+    });
+    expect(secondRetry).toMatchObject({
+      status: "running",
+      error: null,
+      detail: {
+        type: "plain_text",
+        label: "Provider retry (attempt 2): Still timing out.",
+        icon: "sparkles",
+      },
     });
     expect(events.turnLifecycleEvents()).toEqual([{ type: "turn_started", turnId }]);
 
@@ -2132,9 +2162,22 @@ describe("PiRpcAgentSession", () => {
       },
       willRetry: false,
     });
-    fakeSession.emit({ type: "auto_retry_end", success: true, attempt: 1 });
+    fakeSession.emit({ type: "auto_retry_end", success: true, attempt: 2 });
     fakeSession.settleTurn();
 
+    expect(
+      events
+        .timelineItems()
+        .filter((item) => item.type === "tool_call" && item.callId === firstRetry.callId)
+        .at(-1),
+    ).toMatchObject({
+      type: "tool_call",
+      callId: firstRetry.callId,
+      name: "pi_retry",
+      status: "completed",
+      error: null,
+      detail: { type: "plain_text", label: "Reconnected", icon: "sparkles" },
+    });
     expect(events.turnLifecycleEvents()).toEqual([
       { type: "turn_started", turnId },
       { type: "turn_completed", turnId },
@@ -2185,10 +2228,18 @@ describe("PiRpcAgentSession", () => {
     });
 
     expect(events.turnLifecycleEvents()).toEqual([{ type: "turn_started", turnId }]);
-    expect(events.timelineItems()).toContainEqual({
-      type: "error",
-      message: "Provider retry (attempt 1): Request timed out.",
-    });
+    const retryRows = events
+      .timelineItems()
+      .filter((item) => item.type === "tool_call" && item.name === "pi_retry");
+    expect(retryRows).toHaveLength(2);
+    expect(retryRows[0]?.type === "tool_call" && retryRows[1]?.type === "tool_call").toBe(true);
+    if (retryRows[0]?.type === "tool_call" && retryRows[1]?.type === "tool_call") {
+      expect(retryRows[1].callId).toBe(retryRows[0].callId);
+      expect(retryRows[1]).toMatchObject({
+        status: "failed",
+        error: "Insufficient quota.",
+      });
+    }
 
     fakeSession.settleTurn();
 

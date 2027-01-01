@@ -2,6 +2,12 @@ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import {
+  formatProviderRetryMessage,
+  mapStreamRetryToStatusLine,
+  type StreamRetryOutcome,
+  type StreamRetryState,
+} from "./stream-retry-status.js";
+import {
   createOpencodeClient,
   type AssistantMessage as OpenCodeAssistantMessage,
   type Event as OpenCodeEvent,
@@ -2033,6 +2039,7 @@ export interface OpenCodeEventTranslationState {
   hydratedMessageFingerprints?: Map<string, string>;
   hydratedPartFingerprints?: Map<string, string>;
   suppressAssistantMessagesUntilIdle?: { active: boolean };
+  activeStreamRetry?: { current: StreamRetryState | null };
   partTypes: Map<string, string>;
   subAgentsByCallId?: Map<string, OpenCodeSubAgentActivityState>;
   subAgentCallIdByChildSessionId?: Map<string, string>;
@@ -2540,6 +2547,7 @@ export function translateOpenCodeEvent(
       break;
     case "session.idle":
       if (event.properties.sessionID === state.sessionId) {
+        settleOpenCodeStreamRetry(state, { status: "completed" }, events);
         resetOpenCodeTurnTrackingState(state);
         events.push({ type: "turn_completed", provider: "opencode", usage: undefined });
       }
@@ -2562,6 +2570,37 @@ function resetOpenCodeTurnTrackingState(state: OpenCodeEventTranslationState): v
   if (state.suppressAssistantMessagesUntilIdle) {
     state.suppressAssistantMessagesUntilIdle.active = false;
   }
+  if (state.activeStreamRetry) {
+    state.activeStreamRetry.current = null;
+  }
+}
+
+const OPENCODE_STREAM_RETRY_IDENTITY = {
+  name: "opencode_retry",
+  source: "opencode_stream_retry",
+} as const;
+
+function streamRetryOutcomeForTurnTerminal(
+  event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
+): StreamRetryOutcome {
+  if (event.type === "turn_completed") return { status: "completed" };
+  if (event.type === "turn_canceled") return { status: "canceled" };
+  return { status: "failed", error: event.error };
+}
+
+function settleOpenCodeStreamRetry(
+  state: OpenCodeEventTranslationState,
+  outcome: StreamRetryOutcome,
+  events: AgentStreamEvent[],
+): void {
+  const retry = state.activeStreamRetry?.current;
+  if (!retry) return;
+  state.activeStreamRetry!.current = null;
+  events.push({
+    type: "timeline",
+    provider: "opencode",
+    item: mapStreamRetryToStatusLine(retry, outcome, OPENCODE_STREAM_RETRY_IDENTITY),
+  });
 }
 
 function getOpenCodeSubAgentMaps(state: OpenCodeEventTranslationState): {
@@ -2824,6 +2863,7 @@ function appendOpenCodeToolCallTimelineItem(
   state: OpenCodeEventTranslationState,
   events: AgentStreamEvent[],
 ): void {
+  settleOpenCodeStreamRetry(state, { status: "completed" }, events);
   const timelineItem = registerOpenCodeSubAgentToolCall(item, state, events);
   events.push({
     type: "timeline",
@@ -2947,6 +2987,7 @@ function appendOpenCodeMessageUpdated(
     return;
   }
   state.emittedStructuredMessageIds.add(info.id);
+  settleOpenCodeStreamRetry(state, { status: "completed" }, events);
   events.push({
     type: "timeline",
     provider: "opencode",
@@ -3119,6 +3160,7 @@ function appendOpenCodeTextPart(
     closed: true,
   });
   if (suffix) {
+    settleOpenCodeStreamRetry(state, { status: "completed" }, events);
     events.push({
       type: "timeline",
       provider: "opencode",
@@ -3156,6 +3198,7 @@ function appendOpenCodeReasoningPart(
     closed: true,
   });
   if (suffix) {
+    settleOpenCodeStreamRetry(state, { status: "completed" }, events);
     events.push({
       type: "timeline",
       provider: "opencode",
@@ -3186,6 +3229,7 @@ function appendOpenCodeMessagePartDelta(
 
   if (isReasoning) {
     if (!appendOpenCodeMaterializedDelta(state, partID, messageID, delta)) return;
+    settleOpenCodeStreamRetry(state, { status: "completed" }, events);
     events.push({
       type: "timeline",
       provider: "opencode",
@@ -3208,6 +3252,7 @@ function appendOpenCodeMessagePartDelta(
     return;
   }
   if (!appendOpenCodeMaterializedDelta(state, partID, assistantMessageId, delta)) return;
+  settleOpenCodeStreamRetry(state, { status: "completed" }, events);
   events.push({
     type: "timeline",
     provider: "opencode",
@@ -3338,7 +3383,6 @@ function appendOpenCodeSessionError(
   if (event.properties.sessionID !== state.sessionId) {
     return;
   }
-  resetOpenCodeTurnTrackingState(state);
   const error = event.properties.error;
   if (
     typeof error === "object" &&
@@ -3346,16 +3390,21 @@ function appendOpenCodeSessionError(
     "name" in error &&
     error.name === "MessageAbortedError"
   ) {
+    settleOpenCodeStreamRetry(state, { status: "canceled" }, events);
+    resetOpenCodeTurnTrackingState(state);
     events.push({
       type: "turn_canceled",
       provider: "opencode",
       reason: "interrupted",
     });
   } else {
+    const errorMessage = toDiagnosticErrorMessage(error);
+    settleOpenCodeStreamRetry(state, { status: "failed", error: errorMessage }, events);
+    resetOpenCodeTurnTrackingState(state);
     events.push({
       type: "turn_failed",
       provider: "opencode",
-      error: toDiagnosticErrorMessage(error),
+      error: errorMessage,
     });
   }
 }
@@ -3370,24 +3419,32 @@ function appendOpenCodeSessionStatus(
   }
   const { status } = event.properties;
   if (status.type === "idle") {
+    settleOpenCodeStreamRetry(state, { status: "completed" }, events);
     resetOpenCodeTurnTrackingState(state);
     events.push({ type: "turn_completed", provider: "opencode", usage: undefined });
     return;
   }
   if (status.type === "retry") {
     // Mirror what opencode's TUI shows: retry attempts are visible activity, not
-    // terminal. opencode itself never gives up — it backs off and tries again
-    // forever. If we silently swallow these the user sees a spinner with no
-    // explanation. Forwarding as a timeline error item is a no-op for old
-    // clients (the schema already supports it).
-    const message = typeof status.message === "string" ? status.message.trim() : "";
-    const text = message
-      ? `Provider retry (attempt ${status.attempt}): ${message}`
-      : `Provider retry (attempt ${status.attempt})`;
+    // terminal. Update one synthetic status line in place per retry run (matching
+    // Codex's stream-retry status row) instead of accumulating repeated error cards.
+    state.activeStreamRetry ??= { current: null };
+    const message = formatProviderRetryMessage(
+      status.attempt,
+      typeof status.message === "string" ? status.message : "",
+    );
+    state.activeStreamRetry.current = {
+      callId: state.activeStreamRetry.current?.callId ?? `opencode-retry:${randomUUID()}`,
+      message,
+    };
     events.push({
       type: "timeline",
       provider: "opencode",
-      item: { type: "error", message: text },
+      item: mapStreamRetryToStatusLine(
+        state.activeStreamRetry.current,
+        { status: "running" },
+        OPENCODE_STREAM_RETRY_IDENTITY,
+      ),
     });
     return;
   }
@@ -3609,6 +3666,7 @@ class OpenCodeAgentSession implements AgentSession {
   private compactionSummaryMessageIds = new Set<string>();
   private emittedCompactionPartIds = new Set<string>();
   private suppressAssistantMessagesUntilIdle = { active: false };
+  private readonly activeStreamRetry: { current: StreamRetryState | null } = { current: null };
   private partTypes = new Map<string, string>();
   private availableModesCache: AgentMode[] | null = null;
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
@@ -4980,6 +5038,7 @@ class OpenCodeAgentSession implements AgentSession {
     if (this.activeForegroundTurnId !== turnId) {
       return;
     }
+    this.settleSessionStreamRetry(streamRetryOutcomeForTurnTerminal(event), turnId);
     if (event.type === "turn_canceled" || event.type === "turn_failed") {
       this.synthesizeInterruptedToolCalls(turnId);
     } else {
@@ -5011,6 +5070,7 @@ class OpenCodeAgentSession implements AgentSession {
     };
     const abort = this.issueOwnedAbort(stop);
     if (turnId) {
+      this.settleSessionStreamRetry({ status: "canceled" }, turnId);
       this.synthesizeInterruptedToolCalls(turnId);
       // An idle session has no run to observe, so only abort settlement gates
       // reuse there. A running one also owes the canceled run's terminal.
@@ -5085,7 +5145,24 @@ class OpenCodeAgentSession implements AgentSession {
     stop.terminal.resolve();
   }
 
+  private settleSessionStreamRetry(outcome: StreamRetryOutcome, turnId: string): void {
+    const retry = this.activeStreamRetry.current;
+    if (!retry) return;
+    this.activeStreamRetry.current = null;
+    this.notifySubscribers(
+      {
+        type: "timeline",
+        provider: "opencode",
+        item: mapStreamRetryToStatusLine(retry, outcome, OPENCODE_STREAM_RETRY_IDENTITY),
+      },
+      turnId,
+    );
+  }
+
   private trackToolCall(item: ToolCallTimelineItem): void {
+    if (item.metadata?.source === OPENCODE_STREAM_RETRY_IDENTITY.source) {
+      return;
+    }
     if (item.status === "running") {
       this.runningToolCalls.set(item.callId, item);
       return;
@@ -5561,6 +5638,7 @@ class OpenCodeAgentSession implements AgentSession {
       compactionSummaryMessageIds: this.compactionSummaryMessageIds,
       emittedCompactionPartIds: this.emittedCompactionPartIds,
       suppressAssistantMessagesUntilIdle: this.suppressAssistantMessagesUntilIdle,
+      activeStreamRetry: this.activeStreamRetry,
       partTypes: this.partTypes,
       subAgentsByCallId: this.subAgentsByCallId,
       subAgentCallIdByChildSessionId: this.subAgentCallIdByChildSessionId,
@@ -5601,6 +5679,7 @@ class OpenCodeAgentSession implements AgentSession {
       hydratedMessageFingerprints: new Map(),
       hydratedPartFingerprints: new Map(),
       suppressAssistantMessagesUntilIdle: { active: false },
+      activeStreamRetry: { current: null },
       partTypes: new Map(),
       subAgentsByCallId: new Map(),
       subAgentCallIdByChildSessionId: new Map(),

@@ -1889,10 +1889,18 @@ describe("OpenCode adapter startTurn error handling", () => {
       expect(events).toContainEqual({
         type: "timeline",
         provider: "opencode",
-        item: {
-          type: "error",
-          message: "Provider retry (attempt 1): model does not exist",
-        },
+        item: expect.objectContaining({
+          type: "tool_call",
+          name: "opencode_retry",
+          status: "running",
+          error: null,
+          detail: {
+            type: "plain_text",
+            label: "Provider retry (attempt 1): model does not exist",
+            icon: "sparkles",
+          },
+          metadata: { synthetic: true, source: "opencode_stream_retry" },
+        }),
         turnId: turnIdAt(events, 0),
       });
       expect(events.some((event) => event.type === "turn_failed")).toBe(false);

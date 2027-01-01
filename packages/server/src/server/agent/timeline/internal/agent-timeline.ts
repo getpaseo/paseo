@@ -1,4 +1,10 @@
-import { TimelineDeliveryHistory, type TimelineDelivery } from "../../timeline-delivery.js";
+import {
+  isTimelineNoticeResetActivity,
+  TimelineDeliveryHistory,
+  timelineNoticeDedupeKey,
+  TimelineNoticeLedger,
+  type TimelineDelivery,
+} from "../../timeline-delivery.js";
 import { randomUUID } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import type {
@@ -363,6 +369,7 @@ export class AgentTimeline {
       }
       if (resolved.kind !== "append") return resolved;
       const commits = await this.commit(scope, resolved.entries);
+      this.observeCommittedNotices(scope, commits);
       const failure = publishCommitted(options?.publish, commits);
       return failure
         ? { kind: "unpublished", commits, error: failure.error }
@@ -475,16 +482,32 @@ export class AgentTimeline {
       }
       if (await this.backendFor(scope).isRetired(scope, entry)) return { kind: "dropped" };
       const delivery = options?.delivery;
+      const noticeKey = delivery ? null : timelineNoticeDedupeKey(entry.item);
+      let ledger: TimelineNoticeLedger | undefined;
       let record: ReturnType<TimelineDelivery> | undefined;
-      if (delivery) {
-        const key = sizeKey(scope);
-        const history = this.deliveries.get(key) ?? new TimelineDeliveryHistory();
-        this.deliveries.set(key, history);
-        record = delivery(history);
-        if (!record) return { kind: "dropped" };
+      if (noticeKey !== null || delivery) {
+        const history = this.deliveryHistory(scope);
+        ledger = history.state(TimelineNoticeLedger);
+        if (!ledger.isSeeded) {
+          await this.ensureNoticeLedgerSeeded(scope, ledger);
+        }
+        if (delivery) {
+          record = delivery(history);
+          if (!record) return { kind: "dropped" };
+        } else if (noticeKey !== null && ledger.hasNotice(noticeKey)) {
+          return { kind: "dropped" };
+        }
       }
       const [commit] = await this.commit(scope, [entry]);
       record?.(commit.row.seq);
+      if (noticeKey !== null) {
+        ledger?.recordNotice(noticeKey, commit.row.seq);
+      } else if (isTimelineNoticeResetActivity(entry.item)) {
+        this.deliveries
+          .get(sizeKey(scope))
+          ?.state(TimelineNoticeLedger)
+          .observeActivity(commit.row.seq);
+      }
       const failure = publishCommitted(options?.publish, commit);
       return failure
         ? { kind: "unpublished", ...commit, error: failure.error }
@@ -501,6 +524,7 @@ export class AgentTimeline {
     return this.run(scope, async () => {
       const commits =
         entries.length === 0 ? [] : await this.commit(scope, entries.map(providerHistoryEntry));
+      this.observeCommittedNotices(scope, commits);
       const failure = publishCommitted(options?.publish, commits);
       return failure
         ? { kind: "unpublished", commits, error: failure.error }
@@ -960,6 +984,63 @@ export class AgentTimeline {
       if (batch.length < batchSize) return;
       cursorSeq = batch[batch.length - 1]!.seqStart;
     }
+  }
+
+  private deliveryHistory(scope: TimelineScope): TimelineDeliveryHistory {
+    const key = sizeKey(scope);
+    let history = this.deliveries.get(key);
+    if (!history) {
+      history = new TimelineDeliveryHistory();
+      this.deliveries.set(key, history);
+    }
+    return history;
+  }
+
+  private observeCommittedNotices(scope: TimelineScope, commits: readonly TimelineCommit[]): void {
+    const history = this.deliveries.get(sizeKey(scope));
+    if (!history || commits.length === 0) return;
+    const ledger = history.state(TimelineNoticeLedger);
+    if (!ledger.isSeeded) return;
+    for (const commit of commits) {
+      const noticeKey = timelineNoticeDedupeKey(commit.row.item);
+      if (noticeKey !== null) {
+        ledger.recordNotice(noticeKey, commit.row.seq);
+      } else if (isTimelineNoticeResetActivity(commit.row.item)) {
+        ledger.observeActivity(commit.row.seq);
+      }
+    }
+  }
+
+  private async ensureNoticeLedgerSeeded(
+    scope: TimelineScope,
+    ledger: TimelineNoticeLedger,
+  ): Promise<void> {
+    const backend = this.backendFor(scope);
+    const trailing: Array<{ seq: number; key: string | null }> = [];
+    let beforeSeq: number | undefined;
+    let floorSeq = 0;
+    const batchSize = 64;
+    for (;;) {
+      const rows = await backend.rowsBefore(scope, { beforeSeq, limit: batchSize });
+      if (rows.length === 0) break;
+      let hitActivity = false;
+      for (const row of rows) {
+        if (isTimelineNoticeResetActivity(row.item)) {
+          trailing.push({ seq: row.seq, key: null });
+          floorSeq = row.seq;
+          hitActivity = true;
+          break;
+        }
+        const key = timelineNoticeDedupeKey(row.item);
+        if (key !== null) {
+          trailing.push({ seq: row.seq, key });
+        }
+      }
+      if (hitActivity || rows.length < batchSize) break;
+      beforeSeq = rows[rows.length - 1]!.seqStart;
+    }
+    trailing.reverse();
+    ledger.seed(trailing, floorSeq);
   }
 
   private async commit(
