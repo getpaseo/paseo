@@ -95,6 +95,8 @@ export async function askGrokQuestions(params: unknown, context: AcpRequestConte
     if (typeof answer !== "string") return [];
     return [{ question: card.question, ...readAnswer(card, answer) }];
   });
+  // An allow from the CLI or another agent can carry no answers, which chooses nothing.
+  if (answered.length === 0) return { outcome: "cancelled" };
   // Grok reads both maps by the question's text.
   const answers = Object.fromEntries(answered.map(({ question, value }) => [question, value]));
   const annotations = Object.fromEntries(

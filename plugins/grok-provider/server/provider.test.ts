@@ -43,11 +43,9 @@ interface FakeGrok {
   promptError?: { code: number; message: string; data?: unknown };
   /** `session/update` payloads sent before a prompt ends. */
   toolUpdates?: unknown[];
-  /** Ask to run a command during a prompt, and end the turn once the client answers. */
-  asksPermission?: boolean;
   /**
-   * Extension requests sent during a prompt, one at a time, each followed by its `after` updates
-   * once answered. The turn ends after the last, or when the client cancels it.
+   * Requests sent during a prompt, one at a time with ids `ask-0`, `ask-1`, each followed by its
+   * `after` updates once answered. The turn ends after the last, or when the client cancels it.
    */
   asks?: Array<{ method: string; params: unknown; after?: unknown[] }>;
 }
@@ -77,12 +75,13 @@ function fakeGrokSource(grok: FakeGrok): string {
       log({ args, disabled: process.env.GROK_DISABLE_AUTOUPDATER ?? null });
       let authenticated = !grok.requireAuth;
       let promptId;
-      const asks = [...(grok.asks ?? [])];
+      const asks = grok.asks ?? [];
+      let sent = 0;
       let asked;
       const ask = () => {
-        asked = asks.shift();
+        asked = asks[sent];
         if (!asked) return send({ id: promptId, result: { stopReason: "end_turn" } });
-        send({ id: "ask", method: asked.method, params: asked.params });
+        send({ id: "ask-" + sent++, method: asked.method, params: asked.params });
       };
       const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
       const update = (sessionId, body) => send({ method: "session/update", params: { sessionId, update: body } });
@@ -108,12 +107,11 @@ function fakeGrokSource(grok: FakeGrok): string {
       };
       require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
         const { id, method, params, result } = JSON.parse(line);
-        log({ method, params, result });
+        log({ id: method === undefined ? id : undefined, method, params, result });
         const reply = (result) => send({ id, result });
         const fail = (error) => send({ id, error });
         if (method === undefined) {
-          if (id !== "ask") return send({ id: promptId, result: { stopReason: "end_turn" } });
-          if (!asked) return;
+          if (!asked || id !== "ask-" + (sent - 1)) return;
           for (const body of asked.after ?? []) update("grok-session", body);
           ask();
         } else if (method === "session/cancel" && asked) {
@@ -146,21 +144,8 @@ function fakeGrokSource(grok: FakeGrok): string {
         } else if (method === "session/prompt") {
           if (grok.promptError) return fail(grok.promptError);
           for (const body of grok.toolUpdates ?? []) update("grok-session", body);
-          if (grok.asks) {
-            promptId = id;
-            return ask();
-          }
-          if (!grok.asksPermission) return reply({ stopReason: "end_turn" });
           promptId = id;
-          send({
-            id: "permission",
-            method: "session/request_permission",
-            params: {
-              sessionId: "grok-session",
-              toolCall: { toolCallId: "call", title: "run_terminal_command", kind: "execute" },
-              options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
-            },
-          });
+          ask();
         } else if (method === "session/close") {
           reply({});
         } else if (id !== undefined) {
@@ -170,6 +155,15 @@ function fakeGrokSource(grok: FakeGrok): string {
     }
   `;
 }
+
+const runCommand = {
+  method: "session/request_permission",
+  params: {
+    sessionId: "grok-session",
+    toolCall: { toolCallId: "call", title: "run_terminal_command", kind: "execute" },
+    options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+  },
+};
 
 /** A launch that runs the fake through Node, as a wrapper command would. */
 async function fakeGrok(
@@ -429,12 +423,13 @@ describe("Grok Build catalog", () => {
   });
 
   it("runs commands without asking in Full access", async () => {
-    const session = await connect({ asksPermission: true });
+    const session = await connect({ asks: [runCommand] });
     await session.open({ mode: "full-access" });
 
     expect(await session.prompt()).toMatchObject({ state: "completed" });
     expect(session.events.filter((event) => event.type === "session.permission")).toEqual([]);
     expect(await readLog(session.directory)).toContainEqual({
+      id: "ask-0",
       result: { outcome: { outcome: "selected", optionId: "allow-once" } },
     });
   });
@@ -443,7 +438,7 @@ describe("Grok Build catalog", () => {
     ["new", undefined],
     ["resumed", { version: 1, data: { sessionId: "grok-session" } }],
   ])("asks before running commands in a %s session with no mode", async (_, persistence) => {
-    const session = await connect({ asksPermission: true });
+    const session = await connect({ asks: [runCommand] });
     await session.open({ persistence });
     await session.startPrompt();
 
@@ -675,9 +670,10 @@ async function asked(grok: FakeGrok) {
   await session.startPrompt();
   const { request } = await session.until("session.permission");
 
-  async function replies() {
+  /** What Grok received in reply to the first request. */
+  async function reply() {
     const log = await readLog(session.directory);
-    return log.flatMap((entry) => (entry.method === undefined && entry.result ? entry.result : []));
+    return log.find((entry) => entry.id === "ask-0")?.result;
   }
   /** Answers the question and returns what Grok received once the turn ended. */
   async function answer(response: ProviderPermissionResponse) {
@@ -688,9 +684,9 @@ async function asked(grok: FakeGrok) {
       response,
     });
     await session.until("session.turn", (event) => event.state !== "started");
-    return (await replies())[0];
+    return reply();
   }
-  return { ...session, request, replies, answer };
+  return { ...session, request, reply, answer };
 }
 
 function toolRows(events: ProviderEvent[]) {
@@ -803,10 +799,13 @@ describe("Grok Build questions", () => {
     });
   });
 
-  it("cancels when the user dismisses the card", async () => {
+  it.each([
+    ["dismisses the card", { behavior: "deny" }],
+    ["allows without choosing anything", { behavior: "allow" }],
+  ] as const)("cancels when the user %s", async (_case, response) => {
     const session = await asked(ask([single]));
 
-    await expect(session.answer({ behavior: "deny" })).resolves.toEqual({ outcome: "cancelled" });
+    await expect(session.answer(response)).resolves.toEqual({ outcome: "cancelled" });
   });
 });
 
@@ -890,15 +889,14 @@ describe("Grok Build plan approval", () => {
       const session = await asked(planning({ after: [finished(grokStatus)] }));
 
       await expect(session.answer(response)).resolves.toEqual(reply);
-      const rows = toolRows(session.events);
-      expect(new Set(rows.map((item) => item.callId))).toEqual(new Set([id]));
-      for (const item of rows) {
-        expect(item).toMatchObject({
-          name: "plan_approval",
-          detail: { type: "plan", text: plan },
-          ...row,
-        });
-      }
+      // The decision publishes the row and Grok's finished call repeats it under the same id.
+      const card = {
+        callId: id,
+        name: "plan_approval",
+        detail: { type: "plan", text: plan },
+        ...row,
+      };
+      expect(toolRows(session.events)).toMatchObject([card, card]);
     },
   );
 
@@ -914,7 +912,7 @@ describe("Grok Build plan approval", () => {
     await session.until("timeline.item", (event) => event.item.type === "tool_call");
 
     expect(toolRows(session.events)).toMatchObject([{ name: "plan_approval", status: "canceled" }]);
-    await expect(session.replies()).resolves.toEqual([{ outcome: "abandoned" }]);
+    await expect(session.reply()).resolves.toEqual({ outcome: "abandoned" });
   });
 
   it("shows the card for a finished plan that needs no answer", async () => {
