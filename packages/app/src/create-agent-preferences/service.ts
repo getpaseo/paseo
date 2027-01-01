@@ -51,7 +51,14 @@ export class CreateAgentPreferencesService {
     const current = await this.load();
     const next = typeof update === "function" ? update(current) : { ...current, ...update };
     const parsed = parseFormPreferences(next);
-    await this.storage.write(parsed);
+    try {
+      await this.storage.write(parsed);
+    } catch (error) {
+      // A full browser store should not block starting a chat. Retry with the next update.
+      if (!(error instanceof Error && error.name === "QuotaExceededError")) {
+        throw error;
+      }
+    }
     this.preferences = parsed;
     this.isLoaded = true;
     return this.preferences;

@@ -503,12 +503,12 @@ export function QuestionFormCard({
     ({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.actionButton,
       {
-        backgroundColor: hovered ? theme.colors.surface2 : theme.colors.surface1,
+        backgroundColor: hovered && !isResponding ? theme.colors.surface2 : theme.colors.surface1,
         borderColor: theme.colors.borderAccent,
       },
-      pressed && styles.optionItemPressed,
+      pressed && !isResponding && styles.optionItemPressed,
     ],
-    [theme.colors.surface2, theme.colors.surface1, theme.colors.borderAccent],
+    [isResponding, theme.colors.surface2, theme.colors.surface1, theme.colors.borderAccent],
   );
 
   const pendingAction = isResponding ? respondingAction : null;
@@ -517,16 +517,19 @@ export function QuestionFormCard({
     ? t("message.question.submit")
     : t("message.question.next");
   const submitButtonStyle = useCallback(
-    ({ pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.actionButton,
-      {
-        backgroundColor: theme.colors.accent,
-        borderColor: theme.colors.accent,
-        opacity: primaryDisabled ? 0.5 : 1,
-      },
-      pressed && !primaryDisabled ? styles.optionItemPressed : null,
-    ],
-    [primaryDisabled, theme.colors.accent],
+    ({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => {
+      const fill = hovered && !primaryDisabled ? theme.colors.accentHover : theme.colors.accent;
+      return [
+        styles.actionButton,
+        {
+          backgroundColor: fill,
+          borderColor: fill,
+          opacity: primaryDisabled ? 0.5 : 1,
+        },
+        pressed && !primaryDisabled ? styles.optionItemPressed : null,
+      ];
+    },
+    [primaryDisabled, theme.colors.accent, theme.colors.accentHover],
   );
 
   const containerStyle = useMemo(

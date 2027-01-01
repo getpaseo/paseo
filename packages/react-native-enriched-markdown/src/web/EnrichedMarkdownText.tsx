@@ -14,7 +14,7 @@ import {
 } from './styles';
 import { parseMarkdown, parseMarkdownSync } from './parseMarkdown';
 import { recognizeTextLinks } from './recognizeTextLinks';
-import { RenderNode } from './renderers';
+import { RenderNode, siblingKeys } from './renderers';
 import type { ASTNode, RendererCallbacks, RenderCapabilities } from './types';
 import {
   hasMathNode,
@@ -277,6 +277,7 @@ export const EnrichedMarkdownText = ({
   }
 
   const children = visibleParsed?.ast?.children ?? [];
+  const keys = siblingKeys(children);
   const trailing = {
     nodes: trailingNodes(children.at(-1)),
     style: allowTrailingMargin ? normalizedStyle : trailingStyle,
@@ -294,7 +295,7 @@ export const EnrichedMarkdownText = ({
     >
       {children.map((child, index) => (
         <RenderNode
-          key={`${child.type}-${index}`}
+          key={keys[index]}
           node={child}
           style={normalizedStyle}
           styles={styles}

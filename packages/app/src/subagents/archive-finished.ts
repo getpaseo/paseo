@@ -23,7 +23,7 @@ export interface ArchiveFinishedOutcome {
 export type ManagedSubagentSnapshot = Pick<
   Agent,
   "id" | "status" | "parentAgentId" | "archivedAt" | "backgroundWork" | "waitingOn"
->;
+> & { hasBusyDescendant: boolean };
 
 export interface ArchiveFinishedManagedBatchItem {
   address: AgentAddress;
@@ -60,8 +60,14 @@ function isArchivableManagedStatus(status: ManagedSubagentSnapshot["status"]): b
 }
 
 // Anything still listed as background work, and any agent it waits to hear from, keeps it live.
-function hasNothingPending(agent: Pick<ManagedSubagentSnapshot, "backgroundWork" | "waitingOn">) {
-  return (agent.backgroundWork?.count ?? 0) === 0 && (agent.waitingOn ?? 0) === 0;
+function hasNothingPending(
+  agent: Pick<ManagedSubagentSnapshot, "backgroundWork" | "waitingOn" | "hasBusyDescendant">,
+) {
+  return (
+    !agent.hasBusyDescendant &&
+    (agent.backgroundWork?.count ?? 0) === 0 &&
+    (agent.waitingOn ?? 0) === 0
+  );
 }
 
 export function isFinishedSubagent(row: SubagentRow): boolean {

@@ -25,7 +25,9 @@ async function accountIdentity(
 ) {
   const accounts = await discover({ kind: "global" }, lookup(env));
   const account = accounts.find(
-    (candidate) => JSON.stringify(candidate.input) === JSON.stringify(input),
+    (candidate) =>
+      JSON.stringify((candidate.input as Parameters<typeof fetchUsage>[0]).route) ===
+      JSON.stringify(input.route),
   );
   if (!account) throw new Error("Expected discovered login");
   return { key: account.key, ...(account.label ? { label: account.label } : {}) };
@@ -136,7 +138,9 @@ test("Pi honors directory override and ignores API keys and malformed files", as
   await json(path, {
     "openai-codex": { type: "oauth", access: "fixture-pi", accountId: "pi-account" },
   });
-  expect(await logins(lookup(env))).toEqual([{ route: { store: "pi", path } }]);
+  expect(await logins(lookup(env))).toEqual([
+    { route: { store: "pi", path }, accountKey: "pi-account" },
+  ]);
   await json(path, { "openai-codex": { type: "api_key", key: "fixture-key" } });
   expect(await logins(lookup(env))).toEqual([]);
   await writeFile(path, "broken");
@@ -254,7 +258,10 @@ test("OpenCode v2 database login replaces a stale v1 file login and reports prov
       key: "db-account",
       harness: "OpenCode",
       provider: "opencode",
-      input: { route: { store: "opencode-db", path: databasePath, credentialId: "cred_1" } },
+      input: {
+        route: { store: "opencode-db", path: databasePath, credentialId: "cred_1" },
+        accountKey: "db-account",
+      },
     },
   ]);
   const inputs = discovered.map((account) => account.input as Parameters<typeof fetchUsage>[0]);
@@ -407,7 +414,12 @@ test.each([
     );
     db.close();
   }
-  expect(await logins(lookup(env))).toEqual([{ route: { store: "opencode", path: file } }]);
+  expect(await logins(lookup(env))).toEqual([
+    {
+      route: { store: "opencode", path: file },
+      accountKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+    },
+  ]);
 });
 
 test.each(["absolute", "relative"])(
@@ -435,7 +447,12 @@ test.each(["absolute", "relative"])(
           OPENCODE_DB: kind === "absolute" ? databasePath : "custom-opencode.db",
         }),
       ),
-    ).toEqual([{ route: { store: "opencode-db", path: databasePath, credentialId: "cred_1" } }]);
+    ).toEqual([
+      {
+        route: { store: "opencode-db", path: databasePath, credentialId: "cred_1" },
+        accountKey: "db-account",
+      },
+    ]);
   },
 );
 
@@ -480,6 +497,7 @@ test.each([false, true])(
           path: databasePath,
           credentialId: selected ? "older" : "newer",
         },
+        accountKey: selected ? "older-account" : "newer-account",
       },
     ]);
     expect(await accountIdentity(inputs[0]!, env)).toEqual({

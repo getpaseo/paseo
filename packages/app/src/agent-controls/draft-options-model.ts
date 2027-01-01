@@ -194,11 +194,12 @@ export function draftControlsRequest(
   state: DraftOptionsState,
   form: DraftControlsForm,
 ): DraftControlsRequest | null {
-  if (!form.provider || !form.cwd || form.provider !== state.provider) return null;
+  if (!form.provider || form.provider !== state.provider) return null;
   const providerOptions = ownDraftOptions(state);
   return {
     provider: form.provider,
-    cwd: form.cwd,
+    // No project drafts have no directory yet. Ask for the host’s home-scoped controls.
+    cwd: form.cwd || "~",
     ...(form.modeId ? { modeId: form.modeId } : {}),
     ...(form.modelId ? { model: form.modelId } : {}),
     ...(form.thinkingOptionId ? { thinkingOptionId: form.thinkingOptionId } : {}),

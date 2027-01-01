@@ -42,8 +42,8 @@ nav: 配置
 | `daemon.git.maxProcessesPerSecond`         | `number`             | `64`                                     | 每秒允许启动的 Git 进程数上限（正整数）。                                                                                                          |
 | `daemon.git.maxProcessConcurrency`         | `number`             | `8`                                      | 允许并发运行的 Git 进程数上限（正整数）。                                                                                                          |
 | `daemon.autoArchiveAfterMerge`             | `boolean`            | `false`                                  | 分支合并后自动归档可安全移除的 worktree 工作区。                                                                                                   |
-| `daemon.enableTerminalAgentHooks`          | `boolean`            | `false`                                  | 为受支持的 Provider 安装并上报终端 Agent 活动钩子。                                                                                                |
 | `daemon.appendSystemPrompt`                | `string`             | `""`                                     | 追加到所启动 Agent 系统提示词末尾的额外文本。                                                                                                      |
+| `daemon.defaultSystemPrompt`               | `boolean`            | `false`                                  | 追加 Paseo 内置提示词，告知交互式 Agent 它运行在 Paseo 中以及启用了哪些工具。                                                                      |
 | `daemon.terminalProfiles`                  | `TerminalProfile[]`  | 内置默认值                               | 命名的终端启动命令。每项接受 `{ id, name, command, args?, icon? }`。显式设为 `[]` 会移除内置默认值。                                               |
 | `daemon.agentProfiles`                     | `AgentProfile[]`     | —                                        | 命名的 Agent 启动配置组合。每项接受 `{ id, name, provider, icon?, color?, model?, modeId?, thinkingOptionId?, options?, systemPrompt?, notes? }`。 |
 | `daemon.cors.allowedOrigins`               | `string[]`           | `["https://app.paseo.sh"]`               | 允许浏览器访问的 CORS 来源列表。                                                                                                                   |
@@ -127,8 +127,8 @@ nav: 配置
 - `daemon.usage.enabled`
 - `daemon.git.maxProcessesPerSecond` 与 `daemon.git.maxProcessConcurrency`
 - `daemon.autoArchiveAfterMerge`
-- `daemon.enableTerminalAgentHooks`
 - `daemon.appendSystemPrompt`
+- `daemon.defaultSystemPrompt`
 - `daemon.hostnames`、`daemon.cors.allowedOrigins` 与 `daemon.trustedProxies`
 - `daemon.agentProfiles` 与 `daemon.terminalProfiles`
 - `agents.providers`
@@ -272,11 +272,8 @@ nav: 配置
 
 由 daemon 自动设置到所启动的 Agent 进程与工作区终端中。
 
-| 变量                          | 设置位置                        | 说明                                                                                                                       |
-| ----------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `PASEO_AGENT_ID`              | Agent 进程                      | 运行中 Agent 会话的 ID。`paseo run`、`paseo send`、`paseo schedule`、`paseo heartbeat` 等 CLI 命令通过它识别调用方 Agent。 |
-| `PASEO_WORKSPACE_ID`          | Agent 进程、终端与 `portScript` | 所属工作区的 ID。                                                                                                          |
-| `PASEO_TERMINAL_ID`           | 工作区终端                      | 工作区终端会话的 ID，供终端活动钩子与进程清理使用。                                                                        |
-| `PASEO_ACTIVITY_TOKEN`        | 工作区终端                      | 用于向 daemon 认证终端活动钩子回调的每终端令牌。                                                                           |
-| `PASEO_TERMINAL_ACTIVITY_URL` | 工作区终端                      | 接收终端活动钩子事件的本地 daemon 端点。                                                                                   |
-| `PASEO_HOOK_CLI`              | 工作区终端                      | 已安装的终端 Agent 钩子所调用的 `paseo` CLI 解析路径。                                                                     |
+| 变量                 | 设置位置                        | 说明                                                                                                                       |
+| -------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `PASEO_AGENT_ID`     | Agent 进程                      | 运行中 Agent 会话的 ID。`paseo run`、`paseo send`、`paseo schedule`、`paseo heartbeat` 等 CLI 命令通过它识别调用方 Agent。 |
+| `PASEO_WORKSPACE_ID` | Agent 进程、终端与 `portScript` | 所属工作区的 ID。                                                                                                          |
+| `PASEO_TERMINAL_ID`  | 工作区终端                      | 工作区终端会话的 ID，供进程清理使用。                                                                                      |

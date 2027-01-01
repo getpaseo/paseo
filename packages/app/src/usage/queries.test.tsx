@@ -4,6 +4,7 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { useUsageDisplay } from "./display";
 import { connectReconnectingHost } from "@/test/reconnecting-host";
 import { useAgentUsage, useHostReportsUsage, useHostUsage, useUsageHostReports } from "./queries";
 
@@ -18,7 +19,7 @@ const REPORT = {
   report: { status: "available" as const, windows: [] },
 };
 
-async function connectUsageHost(serverId: string) {
+async function connectUsageHost(serverId: string, reports = [REPORT]) {
   const host = { reads: 0 };
   const connection = await connectReconnectingHost({
     serverId,
@@ -26,7 +27,7 @@ async function connectUsageHost(serverId: string) {
     answers: {
       listUsageReports: async () => {
         host.reads += 1;
-        return { requestId: "usage", reports: [REPORT] } as UsageList;
+        return { requestId: "usage", reports } as UsageList;
       },
     },
   });
@@ -82,6 +83,26 @@ describe("useHostUsage", () => {
 });
 
 describe("useAgentUsage", () => {
+  it("shows only enabled sources for the same account, including cached reports", async () => {
+    const codex = { ...REPORT, id: "codex", sourceId: "codex", sourceLabel: "Codex" };
+    const omp = { ...REPORT, id: "omp", sourceId: "omp", sourceLabel: "OpenAI Codex · OMP" };
+    const serverId = "agent-usage-sources";
+    const { connection } = await connectUsageHost(serverId, [codex, omp]);
+    const { result } = connection.render(() => useAgentUsage(serverId, "agent-1"));
+    const { result: sources } = connection.render(() => useUsageDisplay([codex, omp]));
+    await waitFor(() => expect(result.current).toEqual({ kind: "ready", reports: [codex, omp] }));
+
+    sources.current.display.setCardOn(omp.id, false);
+    await waitFor(() => expect(sources.current.display.isCardOn(omp)).toBe(false));
+    await waitFor(() => expect(result.current).toEqual({ kind: "ready", reports: [codex] }));
+
+    await connection.disconnect();
+    sources.current.display.setCardOn(codex.id, false);
+    await waitFor(() => expect(result.current).toEqual({ kind: "none" }));
+    sources.current.display.setCardOn(omp.id, true);
+    await waitFor(() => expect(result.current).toEqual({ kind: "ready", reports: [omp] }));
+  });
+
   it("keeps cached agent usage reports visible across disconnect and reconnect", async () => {
     const { connection } = await connectUsageHost("agent-usage-kept");
     const { result } = connection.render(() => ({

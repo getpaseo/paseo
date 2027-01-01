@@ -188,17 +188,36 @@ function collectSourceFiles(directory: string): string[] {
   });
 }
 
+let appSources: { path: string; contents: string }[] | undefined;
+
+function readAppSources(): { path: string; contents: string }[] {
+  appSources ??= collectSourceFiles(appSourceRoot).map((path) => ({
+    path: relative(appSourceRoot, path),
+    contents: readFileSync(path, "utf8"),
+  }));
+  return appSources;
+}
+
 function findUntranslatedConnectionErrors(): string[] {
-  return collectSourceFiles(appSourceRoot).flatMap((path) => {
-    const contents = readFileSync(path, "utf8");
+  return readAppSources().flatMap(({ path, contents }) => {
     const matches = [...untranslatedConnectionErrors, ...untranslatedLocalFallbacks].filter(
       (text) => contents.includes(`"${text}"`) || contents.includes(`\`${text}`),
     );
     if (matches.length === 0) {
       return [];
     }
-    return [`${relative(appSourceRoot, path)}: ${matches.join(", ")}`];
+    return [`${path}: ${matches.join(", ")}`];
   });
+}
+
+/** i18next renders an unknown key as the key itself, so a typo reaches the user as text. */
+function findUnknownTranslationKeys(): string[] {
+  const known = new Set(canonicalKeys(en));
+  return readAppSources().flatMap(({ path, contents }) =>
+    Array.from(contents.matchAll(/\bt\(\s*"([^"]+)"/g), ([, key]) => key)
+      .filter((key) => !known.has(key))
+      .map((key) => `${path}: ${key}`),
+  );
 }
 
 describe("translation resources", () => {
@@ -405,6 +424,7 @@ describe("translation resources", () => {
         "settings.plugins.gallery.actions.sponsorPlatforms.buymeacoffee",
         "settings.plugins.gallery.details.platformNames.android",
         "settings.plugins.gallery.details.platformNames.ios",
+        "settings.shortcuts.sections.git",
         "settings.voice.openai.keyPlaceholder",
         "settings.voice.providers.openai",
         "sidebar.help.appName",
@@ -428,7 +448,6 @@ describe("translation resources", () => {
     const branchSwitcher = zhCN.branchSwitcher;
     const stashGuidance = [
       unavailable.pullDirty,
-      unavailable.pullAndPushDirty,
       unavailable.mergeDirty,
       unavailable.updateDirty,
       branchSwitcher.uncommittedMessage,
@@ -582,6 +601,10 @@ describe("translation resources", () => {
 
   it("keeps local connection fallback errors translated", () => {
     expect(findUntranslatedConnectionErrors()).toEqual([]);
+  });
+
+  it("only looks up keys that exist", () => {
+    expect(findUnknownTranslationKeys()).toEqual([]);
   });
 
   it("includes shared shell keys for the Batch 1 migration", () => {
@@ -891,7 +914,6 @@ describe("translation resources", () => {
     expect(en.workspace.tabs.explorerSidebar.files).toBe("Files");
     expect(en.workspace.tabs.actions.maximizePane).toBe("Maximize pane");
     expect(en.workspace.tabs.actions.restorePane).toBe("Restore pane");
-    expect(en.branchSwitcher.triggerTooltip).toBe("Switch workspace branch");
     expect(en.branchSwitcher.uncommittedTitle).toBe("Uncommitted changes");
     expect(en.branchSwitcher.uncommittedMessage).toBe(
       "You have uncommitted changes. Stash them before switching branches?",

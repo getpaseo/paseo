@@ -2,10 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
-import {
-  createSetAgentInitializing,
-  fetchWithAgentInitialization,
-} from "@/hooks/use-agent-initialization";
 import type { CachedTimeline } from "@/runtime/replica-cache";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import { createTestTimelineOwner } from "@/test/timeline-owner";
@@ -132,10 +128,6 @@ class Device {
 
   open(): void {
     useSessionStore.getState().initializeSession(SERVER_ID, null);
-    const setAgentInitializing = createSetAgentInitializing(
-      SERVER_ID,
-      useSessionStore.getState().setInitializingAgents,
-    );
     const read = (
       request: ProjectedTimelineForwardFetchPlan,
       options?: TimelineResponseApplyOptions,
@@ -168,14 +160,7 @@ class Device {
         commitTimeline: (_serverId, _agentId, timeline) => (this.saved = timeline),
       },
       canCheckFreshness: () => true,
-      fetchPage: (_agentId, request, options) =>
-        fetchWithAgentInitialization({
-          serverId: SERVER_ID,
-          agentId: AGENT_ID,
-          direction: request.direction,
-          setAgentInitializing,
-          fetch: () => read(request, options),
-        }),
+      fetchPage: (_agentId, request, options) => read(request, options),
       fetchLatestTail: async () => {
         await read(planTimelineTailFetch());
       },

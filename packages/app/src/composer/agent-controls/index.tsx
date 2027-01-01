@@ -1986,7 +1986,7 @@ function CompactAgentControlsToolbar({
 
   const disabled = !triggerData.client;
   const effortKeys = useShortcutKeys(
-    triggerData.thinkingOptions.length > 1 && !disabled ? "paseo/message-input.effort-cycle" : null,
+    triggerData.thinkingOptions.length > 1 && !disabled ? "paseo.message-input.effort-cycle" : null,
   );
   const presentation = useMemo(() => resolveComposerControlPresentation(density), [density]);
   const layoutContextValue = useMemo(

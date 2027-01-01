@@ -32,7 +32,6 @@ import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import ChevronDown from "lucide-react-native/icons/chevron-down";
 import Eye from "lucide-react-native/icons/eye";
 import EyeOff from "lucide-react-native/icons/eye-off";
 import FilePlus from "lucide-react-native/icons/file-plus";
@@ -51,12 +50,14 @@ import {
 } from "@/components/tree-primitives";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
+  PANE_TOOLBAR_LEADING_PADDING,
   PaneContentToolbar,
   paneContentToolbarIconSize,
-  paneContentToolbarTrailingPadding,
+  paneContentToolbarTrailingStyle,
   ToolbarButton,
   ToolbarControls,
 } from "@/components/ui/pane-content-toolbar";
+import { ToolbarLabelSelectTrigger } from "@/components/ui/toolbar-label-trigger";
 import {
   useOverlayFlatListScrollbar,
   type OverlayFlatListScrollbar,
@@ -1262,13 +1263,6 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const surfaceStyles = useSidebarSurfaceStyles();
-  const sortTriggerStyleProp = useCallback(
-    ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.sortTrigger,
-      (Boolean(hovered) || pressed) && surfaceStyles.hover,
-    ],
-    [surfaceStyles.hover],
-  );
   const {
     error,
     isCompact,
@@ -1343,20 +1337,16 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
         style={[
           styles.paneHeader,
           surfaceStyles.base,
-          { paddingRight: paneContentToolbarTrailingPadding(isCompact, "glyph") },
+          paneContentToolbarTrailingStyle(isCompact, "glyph"),
         ]}
         testID="files-pane-header"
       >
-        <Pressable
+        <ToolbarLabelSelectTrigger
+          label={currentSortLabel}
+          accessibilityRole="button"
           onPress={handleSortCycle}
-          style={sortTriggerStyleProp}
           testID="files-sort-trigger"
-        >
-          <Text style={styles.sortTriggerText} testID="files-sort-label">
-            {currentSortLabel}
-          </Text>
-          <ChevronDown size={12} color={theme.colors.foregroundMuted} />
-        </Pressable>
+        />
         <ToolbarControls style={styles.headerActions}>
           {onNewEntryAtRoot ? (
             <>
@@ -1749,20 +1739,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-  },
-  sortTrigger: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: theme.spacing[1],
-    marginLeft: theme.spacing[3] - theme.spacing[1],
-    paddingHorizontal: theme.spacing[1],
-    height: 24,
-    borderRadius: theme.borderRadius.base,
-  },
-  sortTriggerText: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.foregroundMuted,
+    paddingLeft: PANE_TOOLBAR_LEADING_PADDING,
   },
   headerActions: {
     flexDirection: "row",

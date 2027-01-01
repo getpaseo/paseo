@@ -208,6 +208,7 @@ function makeTestResolver(
 ) {
   return createSessionScopeResolver({
     authorization,
+    isAttachmentFile: () => false,
     listProjects: async () => [],
     listWorkspaces: async () => [],
     peekWorkspacesAtSync: () => [],

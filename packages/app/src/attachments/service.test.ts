@@ -5,6 +5,7 @@ import { FileUploadTooLargeError, RELAY_UPLOAD_MAX_BYTES } from "./upload-limit"
 import {
   encodeAttachmentsForSend,
   garbageCollectAttachments,
+  holdSavedAttachments,
   persistAttachmentFromBytes,
   prepareImageAttachmentsForSend,
   uploadImageAttachments,
@@ -62,6 +63,44 @@ function createRecordingStore(): AttachmentStore & {
 describe("attachment service", () => {
   afterEach(() => {
     __setAttachmentStoreForTests(null);
+  });
+
+  it.each(["succeeds", "throws"])("releases saved images after a batch %s", async (outcome) => {
+    const stored = new Set<string>();
+    const store = createRecordingStore();
+    __setAttachmentStoreForTests({
+      ...store,
+      async save(input) {
+        const attachment = await store.save(input);
+        stored.add(attachment.id);
+        return attachment;
+      },
+      async garbageCollect({ referencedIds }) {
+        for (const id of stored) {
+          if (!referencedIds.has(id)) stored.delete(id);
+        }
+      },
+    });
+    const save = (id: string) =>
+      persistAttachmentFromBytes({ id, bytes: new Uint8Array([1]), mimeType: "image/png" });
+    const collect = () => garbageCollectAttachments({ referencedIds: new Set() });
+
+    const batch = holdSavedAttachments(async () => {
+      await save("first");
+      await collect();
+      expect(stored).toEqual(new Set(["first"]));
+      await save("second");
+      if (outcome === "throws") throw new Error("delivery failed");
+    });
+    if (outcome === "throws") {
+      await expect(batch).rejects.toThrow("delivery failed");
+    } else {
+      await batch;
+    }
+
+    await save("later");
+    await collect();
+    expect(stored).toEqual(new Set());
   });
 
   it("persists raw bytes without requiring a base64 wrapper", async () => {

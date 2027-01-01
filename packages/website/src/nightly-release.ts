@@ -4,6 +4,7 @@ const GITHUB_RELEASES_BASE = "https://github.com/getpaseo/paseo/releases";
 
 export const NIGHTLY_ISSUE_URL =
   "https://github.com/getpaseo/paseo/issues/new?template=bug-report.yml";
+export const NATIVE_DESKTOP_ISSUE_URL = `${NIGHTLY_ISSUE_URL}&title=${encodeURIComponent("bug: [GPUI] ")}`;
 
 export function nightlyChangesUrl(version: string): string {
   return `${GITHUB_RELEASES_BASE}/tag/v${version}`;
@@ -30,13 +31,31 @@ export interface NightlyRelease {
   npm: string | null;
   android: string | null;
   ios: string | null;
+  /** Experimental native desktop builds (GPUI), which can fail while the Electron ones publish. */
+  gpuiMacos: string | null;
+  gpuiLinux: string | null;
   /** Resolved Windows x64 installer filename (supports split or combined NSIS `.exe`). */
   windowsX64Asset?: string | null;
   /** Resolved Windows ARM64 installer filename (supports split or combined NSIS `.exe`). */
   windowsArm64Asset?: string | null;
 }
 
-const PLATFORMS = ["macos", "windows", "linux", "npm", "android", "ios"] as const;
+const PLATFORMS = [
+  "macos",
+  "windows",
+  "linux",
+  "npm",
+  "android",
+  "ios",
+  "gpuiMacos",
+  "gpuiLinux",
+] as const;
+
+// Must match gpuiNightlyAssetNames in scripts/nightly-release.mjs.
+const gpuiMacosAsset = (version: string) =>
+  `Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-${version}.dmg`;
+const gpuiLinuxAsset = (version: string) =>
+  `Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-${version}.tar.gz`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -50,28 +69,19 @@ function stripLeadingV(tag: string): string {
   return tag.replace(/^v/, "");
 }
 
-/** Reads nightly.json, whose entries are newest first. Null when nothing has published. */
-export function parseNightlyRecord(record: unknown): NightlyRelease | null {
+/** What only nightly.json knows. Every other platform is read from the release's own files. */
+export type NightlyRecord = Pick<NightlyRelease, "npm" | "ios">;
+
+/** Reads nightly.json, whose entries are newest first. Null when it is unreadable. */
+export function parseNightlyRecord(record: unknown): NightlyRecord | null {
   if (!isRecord(record) || !Array.isArray(record.nightlies)) return null;
   const nightlies = record.nightlies.filter(
     (entry): entry is { version: string; platforms: Record<string, unknown> } =>
       isRecord(entry) && isVersion(entry.version) && isRecord(entry.platforms),
   );
-  const newest = nightlies.find((entry) =>
-    PLATFORMS.some((platform) => entry.platforms[platform] !== undefined),
-  );
-  if (!newest) return null;
-  const headOf = (platform: (typeof PLATFORMS)[number]) =>
+  const headOf = (platform: keyof NightlyRecord) =>
     nightlies.find((entry) => entry.platforms[platform] !== undefined)?.version ?? null;
-  return {
-    newest: newest.version,
-    macos: headOf("macos"),
-    windows: headOf("windows"),
-    linux: headOf("linux"),
-    npm: headOf("npm"),
-    android: headOf("android"),
-    ios: headOf("ios"),
-  };
+  return { npm: headOf("npm"), ios: headOf("ios") };
 }
 
 function isOptionalWindowsAsset(value: unknown, version: string | null): boolean {
@@ -147,13 +157,13 @@ function findNightlyWindowsRelease(
 }
 
 /**
- * Resolves Nightly desktop and Android availability directly from published
+ * Resolves Nightly desktop, native desktop and Android availability directly from published
  * per-Nightly GitHub prereleases (`v<version>`), enriched with `npm` and `ios`
  * availability from `nightly.json` when available.
  */
 export function selectNightlyRelease(
   releases: NightlyGitHubRelease[],
-  record: NightlyRelease | null = null,
+  record: NightlyRecord | null = null,
 ): NightlyRelease | null {
   const candidates = publishedNightlies(releases);
   if (candidates.length === 0) return null;
@@ -171,13 +181,25 @@ export function selectNightlyRelease(
     `Paseo-${v}-x86_64.rpm`,
   ]);
   const android = findFor((v) => [`Paseo-${v}-android.apk`]);
+  const gpuiMacos = findFor((v) => [gpuiMacosAsset(v)]);
+  const gpuiLinux = findFor((v) => [gpuiLinuxAsset(v)]);
   const npm = record?.npm ?? null;
   const ios = record?.ios ?? null;
 
   const newest = macos ?? windows ?? linux ?? android ?? npm ?? ios;
   if (!newest) return null;
 
-  const result: NightlyRelease = { newest, macos, windows, linux, npm, android, ios };
+  const result: NightlyRelease = {
+    newest,
+    macos,
+    windows,
+    linux,
+    npm,
+    android,
+    ios,
+    gpuiMacos,
+    gpuiLinux,
+  };
   if (windowsMatch) {
     result.windowsX64Asset = windowsMatch.assets.x64;
     result.windowsArm64Asset = windowsMatch.assets.arm64;
@@ -189,7 +211,7 @@ export async function fetchNightlyRecordForVersion(
   version: string,
   fetchGitHub: typeof fetch,
   signal: AbortSignal,
-): Promise<NightlyRelease | null> {
+): Promise<NightlyRecord | null> {
   const url = `${GITHUB_RELEASES_BASE}/download/v${version}/nightly.json`;
   const response = await fetchGitHub(url, {
     headers: { "User-Agent": "paseo-website" },
@@ -225,5 +247,7 @@ export function nightlyDownloadUrls(release: NightlyRelease) {
     linuxDeb: file(release.linux, (v) => `Paseo-${v}-amd64.deb`),
     linuxRpm: file(release.linux, (v) => `Paseo-${v}-x86_64.rpm`),
     androidApk: file(release.android, (v) => `Paseo-${v}-android.apk`),
+    gpuiMacAppleSilicon: file(release.gpuiMacos, gpuiMacosAsset),
+    gpuiLinuxX64: file(release.gpuiLinux, gpuiLinuxAsset),
   };
 }

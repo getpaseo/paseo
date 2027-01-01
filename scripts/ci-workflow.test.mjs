@@ -766,6 +766,7 @@ test("quality preserves commands and routes each domain independently after fail
       "npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --allowed-urls https://github.com/getpaseo/zod-aot/releases/download/v0.21.9-paseo.1/zod-aot-0.21.9-paseo.1.tgz --validate-https --validate-integrity",
       "npm run lint",
       "node --test scripts/oxlint/paseo-plugin.test.mjs",
+      "node --test scripts/published-package-deps.test.mjs",
     ],
     relay: ["npm run build:relay", "npm run test --workspace=@getpaseo/relay"],
     sdk: [

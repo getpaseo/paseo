@@ -43,7 +43,7 @@ export function pluginRow(page: Page, pluginId: string) {
   return page.getByTestId(`plugin-row-${pluginId}`).filter({ visible: true });
 }
 
-function pluginSwitch(page: Page, name: string, action: "Disable" | "Enable") {
+export function pluginSwitch(page: Page, name: string, action: "Disable" | "Enable") {
   return page.getByRole("switch", { name: `${name}: ${action}`, exact: true }).filter({
     visible: true,
   });

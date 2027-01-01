@@ -56,7 +56,7 @@ const APP_EDIT_AND_WINDOW_MENUS: MenuItemSpec[] = [
   },
 ];
 
-it("offers only Reload and the perf monitor under Help in a release build", async () => {
+it("offers the Developer profiling and inspector tools under Help in a release build", async () => {
   const menu = runtimeMenu();
 
   await installApplicationMenu(menu, { dev: false });
@@ -72,7 +72,18 @@ it("offers only Reload and the perf monitor under Help in a release build", asyn
           label: "Developer",
           items: [
             { type: "item", id: "dev:reload", label: "Reload" },
+            { type: "separator" },
             { type: "item", id: "dev:perfMonitor", label: "Toggle Perf Monitor" },
+            { type: "item", id: "dev:captureTrace", label: "Capture 5s Performance Trace" },
+            { type: "item", id: "dev:openTracesFolder", label: "Open Traces Folder" },
+            { type: "separator" },
+            { type: "item", id: "dev:toggleInspector", label: "Start JS Inspector (CDP)" },
+            {
+              type: "item",
+              id: "dev:copyInspectorUrl",
+              label: "Copy Inspector URL",
+              enabled: false,
+            },
           ],
         },
       ],

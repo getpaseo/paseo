@@ -1,3 +1,4 @@
+import { runGitCommand } from "./run-git-command.js";
 import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import { execFileSync, execSync, spawnSync } from "child_process";
 import {
@@ -1481,12 +1482,12 @@ const x = 1;
     expect(pulledHead.toString().trim()).toBe(remoteHead);
   });
 
+  function headOf(cwd: string, ref = "HEAD"): string {
+    return execFileSync("git", ["rev-parse", ref], { cwd }).toString().trim();
+  }
+
   // A checkout does not need a remote named origin. Pull and Push follow the branch's upstream.
   describe("a checkout whose only remote is not origin", () => {
-    function headOf(cwd: string, ref = "HEAD"): string {
-      return execFileSync("git", ["rev-parse", ref], { cwd }).toString().trim();
-    }
-
     function branchesOf(gitDir: string): string {
       return execFileSync("git", ["--git-dir", gitDir, "branch", "--list"]).toString().trim();
     }
@@ -2945,18 +2946,79 @@ const x = 1;
     );
   });
 
-  it("invalidates GitHub cache after successful local git mutation paths", async () => {
+  it.each(["merge", "rebase"])(
+    "preserves a staged resolution when pulling during an existing %s",
+    async (operation) => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+      const file = join(repoDir, "file.txt");
+      checkoutNewBranch(repoDir, "topic");
+      writeFileSync(file, "topic\n");
+      git("commit", "-am", "topic");
+      git("checkout", "main");
+      writeFileSync(file, "main\n");
+      git("commit", "-am", "main");
+      expect(() => git(operation, "topic")).toThrow();
+      writeFileSync(file, "manual resolution\n");
+      git("add", "file.txt");
+      const marker = operation === "merge" ? "MERGE_HEAD" : "REBASE_HEAD";
+      const stoppedAt = git("rev-parse", "--verify", marker);
+
+      await expect(pullCurrentBranch(repoDir)).rejects.toThrow(
+        `Finish or abort the current ${operation} before pulling.`,
+      );
+
+      expect(readTextFile(file)).toBe("manual resolution\n");
+      expect(git("show", ":file.txt")).toBe("manual resolution");
+      expect(git("rev-parse", "--verify", marker)).toBe(stoppedAt);
+    },
+  );
+
+  it("names a paused git am session when refusing pull", async () => {
     setupRemoteTrackingMain(repoDir, tempDir);
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" });
+    const file = join(repoDir, "file.txt");
+    checkoutNewBranch(repoDir, "topic");
+    writeFileSync(file, "topic\n");
+    git("commit", "-am", "topic");
+    const patch = join(tempDir, "topic.patch");
+    writeFileSync(patch, git("format-patch", "-1", "--stdout"));
+    git("checkout", "main");
+    writeFileSync(file, "main\n");
+    git("commit", "-am", "main");
+    expect(() => git("am", patch)).toThrow();
 
-    const invalidatedCwds: string[] = [];
-    const github = createGitHubServiceForStatus(null);
-    github.invalidate = ({ cwd }) => {
-      invalidatedCwds.push(cwd);
-    };
+    await expect(pullCurrentBranch(repoDir)).rejects.toThrow("Finish or abort the current git am");
+    expect(existsSync(join(repoDir, ".git", "rebase-apply", "applying"))).toBe(true);
+  });
 
-    await pullCurrentBranch(repoDir, github);
+  it("restores the branch when pull conflicts replaying a merge", async () => {
+    const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    addGitConfig(repoDir, { "pull.rebase": "merges" });
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    const file = join(repoDir, "file.txt");
+    checkoutNewBranch(repoDir, "topic");
+    writeFileSync(file, "topic\n");
+    git("commit", "-am", "topic");
+    git("checkout", "main");
+    writeFileSync(file, "main\n");
+    git("commit", "-am", "main");
+    expect(() => git("merge", "topic")).toThrow();
+    writeFileSync(file, "resolved\n");
+    git("commit", "-am", "resolve merge");
+    const original = git("rev-parse", "HEAD");
+    commitUpstream({ remoteDir, files: { "other.txt": "new\n" }, message: "upstream" });
 
-    expect(invalidatedCwds).toEqual([repoDir]);
+    await expect(pullCurrentBranch(repoDir)).rejects.toThrow();
+
+    expect(git("branch", "--show-current")).toBe("main");
+    expect(git("rev-parse", "HEAD")).toBe(original);
+    expect(git("status", "--porcelain")).toBe("");
+    expect(existsSync(join(repoDir, ".git", "rebase-merge"))).toBe(false);
+    expect(existsSync(join(repoDir, ".git", "MERGE_HEAD"))).toBe(false);
   });
 
   it("aborts pull on merge conflicts and leaves no merge in progress", async () => {
@@ -3018,6 +3080,40 @@ const x = 1;
     expect(porcelain).toBe("");
     expect(existsSync(join(gitDir, "rebase-merge"))).toBe(false);
     expect(existsSync(join(gitDir, "rebase-apply"))).toBe(false);
+  });
+
+  it("does not offer or push a detached rebase HEAD to the branch upstream", async () => {
+    const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const remoteHead = () => headOf(remoteDir, "refs/heads/main");
+    const original = remoteHead();
+    checkoutNewBranch(repoDir, "topic");
+    commitFile(repoDir, "file.txt", "topic\n", "topic");
+    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+    commitFile(repoDir, "file.txt", "main\n", "main");
+    expect(() =>
+      execFileSync("git", ["rebase", "topic"], { cwd: repoDir, stdio: "pipe" }),
+    ).toThrow();
+
+    await expect(pushCurrentBranch(repoDir)).rejects.toThrow(/detached HEAD/);
+    expect(remoteHead()).toBe(original);
+    const expected = { currentBranch: "main", pushRemote: null, firstPushRemote: null };
+    expect(await getCheckoutStatus(repoDir)).toMatchObject(expected);
+    expect(await getCheckoutStatus(repoDir, { preservedWorktreeDirty: true })).toMatchObject(
+      expected,
+    );
+
+    const fallbackStatus = () =>
+      getCheckoutStatus(repoDir, {
+        runGitCommand: async (args, options) => {
+          if (args.includes("--porcelain=v2")) throw new Error("Status unavailable");
+          return runGitCommand(args, options);
+        },
+      });
+    expect(await fallbackStatus()).toMatchObject(expected);
+    execFileSync("git", ["rebase", "--abort"], { cwd: repoDir });
+    expect(await fallbackStatus()).toMatchObject({ pushRemote: "origin" });
+    await pushCurrentBranch(repoDir);
+    expect(remoteHead()).toBe(headOf(repoDir));
   });
 
   it("pushes the current branch to origin", async () => {

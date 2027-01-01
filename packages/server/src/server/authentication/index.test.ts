@@ -1187,3 +1187,27 @@ test("credentialBindingKey covers retired disconnects, revoke locks, acquire for
     host.close();
   }
 });
+
+test("a plugin step with an action the host does not define is rejected", () => {
+  const host = new AuthenticationService();
+  host.register({
+    metadata,
+    port: {
+      call: async ({ operation }) => (operation === "status" ? missing : new Promise(() => {})),
+      cancel() {},
+    },
+    pluginId: "plugin",
+  });
+  const attempt = host.start({ owner: "owner", sourceId: metadata.id, methodId: "key" });
+  for (const actions of [
+    [{ type: "future_action", foo: 1 }],
+    [{ type: "open_url", url: "vscode://login", label: "Sign in" }],
+    Array(9).fill({ type: "show_code", code: "ABCD", instruction: "Enter" }),
+  ]) {
+    expect(() =>
+      host.publish({ pluginId: "plugin", id: attempt.id, raw: { message: "Approve", actions } }),
+    ).toThrow();
+  }
+  expect(host.get({ owner: "owner", id: attempt.id }).step).toBeUndefined();
+  host.close();
+});

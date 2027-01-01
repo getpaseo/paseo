@@ -35,7 +35,7 @@ import { toDiagnosticErrorMessage } from "../../diagnostic-utils.js";
 
 import { runProviderTurn } from "../../provider-runner.js";
 
-import { composeSystemPromptParts } from "../../../system-prompt.js";
+import { composeAgentSystemPrompt } from "../../../system-prompt.js";
 import { raceProviderRefreshAbort } from "../../../provider-refresh-deadline.js";
 
 import { type V2Connection } from "./runtime.js";
@@ -278,11 +278,7 @@ export class OpenCodeV2Session implements AgentSession {
     if (this.requiresPaseoPlugin)
       await awaitPaseoPlugin({ client: this.client, location, signal: this.abort.signal });
     if (this.historyOnly) return;
-    const system = composeSystemPromptParts(
-      this.config.systemPrompt,
-      this.config.daemonAppendSystemPrompt,
-      ...(this.config.pluginAppendSystemPrompt ?? []),
-    );
+    const system = composeAgentSystemPrompt(this.config);
     if (system) {
       await this.client.session.instructions.entry.put({
         sessionID: this.id,

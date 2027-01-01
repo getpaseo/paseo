@@ -651,6 +651,13 @@ export const ptBR: TranslationResources = {
       linkCopiedLabel: "Link",
       openFailed: "Não foi possível abrir o link",
     },
+    imageActions: {
+      copyImage: "Copiar imagem",
+      saveImageAs: "Salvar imagem como…",
+      imageCopiedLabel: "Imagem",
+      copyFailed: "Não foi possível copiar a imagem",
+      saveFailed: "Não foi possível salvar a imagem",
+    },
     fileActions: {
       revealInFiles: "Mostrar em Arquivos",
       openInDefaultApp: "Abrir no app padrão",
@@ -788,6 +795,7 @@ export const ptBR: TranslationResources = {
         reservedName: "Este nome é reservado. Escolha outro nome.",
         invalidName: "Informe um nome com até 80 caracteres.",
         notFound: "Este perfil não existe mais.",
+        loadFailed: "Não foi possível carregar os perfis do navegador.",
         saveFailed: "Não foi possível salvar o perfil. Tente novamente.",
         attachFailed: "Não foi possível abrir esta aba no seu perfil do navegador.",
       },
@@ -1040,6 +1048,7 @@ export const ptBR: TranslationResources = {
       actions: {
         moreOptions: "Mais opções",
         moreActions: "Mais ações",
+        gitActions: "Ações do Git",
         commit: {
           label: "Commit",
           pending: "Fazendo commit...",
@@ -1055,10 +1064,48 @@ export const ptBR: TranslationResources = {
           pending: "Fazendo push...",
           success: "Push concluído",
         },
-        pullAndPush: {
-          label: "Pull e push",
-          pending: "Fazendo pull e push...",
-          success: "Pull e push concluídos",
+        fetch: {
+          label: "Fetch",
+          pending: "Buscando...",
+          success: "Atualizado",
+        },
+        pullRebase: {
+          label: "Pull (rebase)",
+          pending: "Fazendo pull...",
+          success: "Pull concluído",
+        },
+        publish: {
+          label: "Publicar",
+          pending: "Publicando...",
+          success: "Publicado",
+        },
+        republish: {
+          label: "Publicar novamente",
+          pending: "Publicando...",
+          success: "Publicado",
+        },
+        forcePush: {
+          label: "Forçar push",
+          pending: "Fazendo push...",
+          success: "Push concluído",
+        },
+        sync: {
+          label: "Sincronizar",
+          pending: "Sincronizando...",
+          success: "Sincronizado",
+        },
+        commitAndPush: {
+          label: "Commit e push",
+          pending: "Fazendo commit e push...",
+          success: "Commit e push concluídos",
+        },
+        commitPushAndCreatePr: {
+          label: "Commit, push e criar PR",
+          pending: "Criando PR...",
+          success: "PR criado",
+          label_mr: "Commit, push e criar MR",
+          pending_mr: "Criando MR...",
+          success_mr: "MR criado",
         },
         viewPr: "Ver PR",
         createPr: {
@@ -1070,21 +1117,22 @@ export const ptBR: TranslationResources = {
           success_mr: "MR criada",
         },
         mergeBranch: {
-          label: "Fazer merge localmente",
+          label: "Mesclar branch",
           pending: "Fazendo merge...",
           success: "Mergeada",
         },
         mergeFromBase: {
           label: "Atualizar a partir de {{baseRef}}",
+          commandLabel: "Atualizar a partir da branch base",
           pending: "Atualizando...",
           success: "Atualizado",
         },
         archive: {
           label: "Arquivar workspace",
-          pending: "Arquivando...",
-          success: "Arquivado",
         },
         mergePr: {
+          label: "Mesclar PR",
+          label_mr: "Mesclar MR",
           squash: "Merge",
           merge: "Merge",
           rebase: "Merge",
@@ -1107,6 +1155,17 @@ export const ptBR: TranslationResources = {
           disabled: "Merge automático desativado",
         },
         unavailable: {
+          commitNothing: "Não há alterações para commit.",
+          commitConflicts: "Resolva os conflitos de merge antes do commit",
+          createPrExists: "Esta branch já tem um {{noun}}.",
+          forcePushUnpublished: "Publique a branch antes de forçar o push.",
+          syncNoRemote: "Nenhum remoto configurado para esta branch.",
+          syncDirty: "Faça commit ou descarte as alterações locais antes de sincronizar.",
+          syncConflicts: "Resolva os conflitos de merge antes de sincronizar.",
+          syncUnpublished: "Publique a branch antes de sincronizar.",
+          syncInSync: "A branch já está sincronizada.",
+          busy: "Outra operação do Git ainda está em andamento.",
+          branchChanged: "A branch atual mudou, então as etapas restantes não foram executadas.",
           viewPrNoForge: "Conecte o {{brand}} para ver {{noun}}s.",
           pullNoRemote: "Nenhum remoto configurado para esta branch.",
           pullDirty: "Faça commit ou stash das alterações locais antes do pull.",
@@ -1114,13 +1173,6 @@ export const ptBR: TranslationResources = {
           pushNoRemote: "Nenhum remoto configurado para esta branch.",
           pushBehind: "Faça pull das alterações mais recentes antes do push.",
           pushNothing: "Nada para enviar no push.",
-          pushUpstreamGone: "A branch remota acompanhada não existe mais.",
-          pullAndPushNoRemote: "Nenhum remoto configurado para esta branch.",
-          pullAndPushDirty:
-            "Faça commit ou stash das alterações locais antes de fazer pull e push.",
-          pullAndPushNoIncoming: "Nenhuma alteração recebida para fazer pull.",
-          pullAndPushInSync: "A branch já está sincronizada.",
-          pullAndPushNothingToPush: "Nada para enviar depois do pull.",
           createPrNoForge: "Conecte o {{brand}} para criar uma {{noun}}.",
           createPrNoCommits: "Ainda não há novos commits nesta branch.",
           mergeNoBase: "Não foi possível encontrar a branch base.",
@@ -1129,24 +1181,19 @@ export const ptBR: TranslationResources = {
           updateNoBase: "Não foi possível encontrar a branch base.",
           updateDirty: "Faça commit ou stash das alterações locais antes de atualizar.",
           updateCurrent: "Já está atualizada com {{baseRef}}.",
-          mergePrNoGithub: "Conecte o GitHub para fazer merge desta PR.",
           archiveNotWorktree: "Apenas worktrees do Paseo podem ser arquivados aqui.",
-          mergePrNoForge: "Conecte o {{brand}} para fazer merge desta {{noun}}.",
-          mergePrMissing: "Ainda não há pull request.",
-          mergePrDraft: "A pull request ainda é um rascunho.",
-          mergePrMerged: "A pull request já foi mergeada.",
-          mergePrClosed: "A pull request está fechada.",
-          mergePrConflicts: "A pull request tem conflitos de merge.",
-          mergePrQueue: "Este repositório usa uma merge queue.",
-          mergePrNotReady: "O {{brand}} ainda não marcou esta {{noun}} como pronta para merge.",
           autoMergeCannotDisable:
             "O merge automático está ativado, mas esta conta não pode desativá-lo.",
         },
         toasts: {
+          failedFetch: "Falha no fetch",
+          failedSync: "Falha ao sincronizar",
+          failedForcePush: "Falha ao forçar o push",
+          failedCommitAndPush: "Falha no commit e push",
+          failedCommitPushAndCreatePr: "Falha no commit, push e criação do PR",
           failedCommit: "Falha ao fazer commit",
           failedPull: "Falha ao fazer pull",
           failedPush: "Falha ao fazer push",
-          failedPullAndPush: "Falha ao fazer pull e push",
           failedCreatePr: "Falha ao criar PR",
           failedMergePr: "Falha ao fazer merge da PR",
           failedEnableAutoMerge: "Falha ao ativar merge automático",
@@ -1154,6 +1201,13 @@ export const ptBR: TranslationResources = {
           baseRefUnavailable: "Ref base indisponível",
           failedMerge: "Falha ao fazer merge",
           failedMergeFromBase: "Falha ao fazer merge da base",
+        },
+        log: {
+          view: "Ver log",
+          title: "Saída do Git",
+          copy: "Copiar log",
+          copied: "Log",
+          copyFailed: "Não foi possível copiar o log",
         },
         archiveWarning: {
           title: 'Arquivar "{{workspaceName}}"?',
@@ -1182,9 +1236,19 @@ export const ptBR: TranslationResources = {
           pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
+      branch: {
+        notPublished: "Não publicada",
+        upstreamGone: "Branch remota removida",
+        detached: "Desanexada",
+        signInFailed: "Falha ao entrar",
+        fetchFailed: "Falha no fetch",
+        fetchedAgo: "Último fetch {{time}}",
+        lastFetched: "Último fetch {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "Branch base",
+          comparedTo: "vs {{baseRef}}",
         },
         openChangesTab: "Abrir a aba Alterações",
         openDiffTab: "Abrir a aba Diff",
@@ -1200,7 +1264,6 @@ export const ptBR: TranslationResources = {
         split: "Diff lado a lado",
         switchToUnified: "Alternar para diff unificado",
         switchToSplit: "Alternar para diff lado a lado",
-        options: "Opções do diff",
         inlineDiff: "Diff embutido",
         hideWhitespace: "Ocultar espaços em branco",
         showWhitespace: "Mostrar espaços em branco",
@@ -1222,7 +1285,8 @@ export const ptBR: TranslationResources = {
         all: "Todas as alterações",
         uncommitted: "Sem commit",
         committed: "Com commit",
-        branchUnknown: "Desconhecido",
+        conflicts_one: "{{count}} conflito",
+        conflicts_other: "{{count}} conflitos",
         base: "base",
         newFile: "Novo",
         deletedFile: "Excluído",
@@ -1313,6 +1377,11 @@ export const ptBR: TranslationResources = {
           noActivity: "Nenhuma atividade ainda",
         },
         approvals: "{{given}} de {{required}} aprovações",
+        readyToMerge: "Pronta para merge",
+        mergeConflicts: {
+          title: "Conflitos de merge",
+          hint: "Atualize a partir de {{baseRef}} e resolva-os",
+        },
         accessibility: {
           pullRequest: "Pull request #{{number}}",
           pullRequest_mr: "Merge request !{{number}}",
@@ -1955,8 +2024,9 @@ export const ptBR: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "Não foi possível carregar as branches. Reabra o seletor para tentar novamente.",
-    triggerTooltip: "Trocar branch do workspace",
     currentBranch: "Branch atual: {{branchName}}. Pressione para trocar de branch.",
+    detachedHead: "HEAD desanexado em {{commit}}. Pressione para trocar de branch.",
+    unknown: "Branch desconhecida",
     placeholder: "Trocar branch...",
     searchPlaceholder: "Filtrar branches...",
     empty: "Nenhuma branch encontrada.",
@@ -2178,6 +2248,7 @@ export const ptBR: TranslationResources = {
   devices: {
     title: "Dispositivos",
     waysToConnect: "Formas de conexão",
+    waysToConnectOff: "Desativado",
     docs: "Docs",
     docsAccessibility: "Abrir documentação de conectividade",
     refresh: "Atualizar",
@@ -3132,12 +3203,9 @@ export const ptBR: TranslationResources = {
     loading: "Carregando configurações...",
     loadFailed: "Não foi possível carregar as configurações",
     groups: {
-      app: "Este dispositivo",
-      host: "Host",
-    },
-    hostPicker: {
-      switchHost: "Trocar host",
-      local: "Local",
+      app: "Este aplicativo",
+      onThisDevice: "Neste dispositivo",
+      onThisHost: "Neste host",
     },
     backToWorkspace: "Voltar",
     addHost: "Adicionar host",
@@ -3168,9 +3236,6 @@ export const ptBR: TranslationResources = {
       about: "Sobre",
     },
     clientHosts: {
-      title: "Hosts salvos",
-      info: "Hosts aos quais este dispositivo se conecta. Nomes, ícones, selos e rotas aqui afetam apenas este dispositivo.",
-      backToHosts: "Voltar para hosts",
       routesTitle: "Como este dispositivo se conecta",
       routesInfo:
         "Rotas salvas que este dispositivo usa para alcançar este host. O Paseo escolhe a mais rápida disponível.",
@@ -3260,7 +3325,7 @@ export const ptBR: TranslationResources = {
     },
     hostSections: {
       projects: "Projetos",
-      connections: "Conexões",
+      connection: "Conexão",
       agents: "Agentes",
       tools: "Ferramentas e instruções",
       agentProfiles: "Perfis de agente",
@@ -3679,6 +3744,8 @@ export const ptBR: TranslationResources = {
     shortcuts: {
       dialogTitle: "Atalhos",
       searchPlaceholder: "Pesquisar atalhos",
+      clearSearch: "Limpar pesquisa",
+      noSearchMatches: 'Nenhum atalho corresponde a "{{query}}"',
       unavailableOnMobile: "Atalhos de teclado estão disponíveis apenas no desktop",
       capturePrompt: "Pressione o atalho...",
       captureIndexPrompt: "Termine com um número de 1 a 9.",
@@ -3701,6 +3768,7 @@ export const ptBR: TranslationResources = {
         workspaces: "Projetos e workspaces",
         tabsPanes: "Abas e painéis",
         layout: "Layout",
+        git: "Git",
         agentInput: "Entrada do agente",
       },
       help: {
@@ -3788,7 +3856,7 @@ export const ptBR: TranslationResources = {
         guidance: "Remova este host e adicione-o novamente com a senha dele.",
       },
       appearance: {
-        title: "Aparência",
+        title: "Nome e ícone",
         name: {
           label: "Nome",
         },
@@ -3942,6 +4010,10 @@ export const ptBR: TranslationResources = {
           accessibilityLabel: "Ativar ferramentas",
           updateFailed: "Não foi possível atualizar as ferramentas.",
         },
+        defaultSystemPrompt: {
+          title: "Prompt do sistema padrão",
+          hint: "Informa aos agentes que estão sendo executados no Paseo e quais recursos do Paseo estão ativados",
+        },
         systemPrompt: {
           title: "Prompt do sistema",
           hint: "Adiciona um prompt do sistema a todos os agentes",
@@ -3974,7 +4046,6 @@ export const ptBR: TranslationResources = {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Conecte-se a este host para gerenciar workspaces",
       },
-      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Conecte-se a este host para gerenciar perfis de terminal",
         sectionTitle: "Perfis de terminal",

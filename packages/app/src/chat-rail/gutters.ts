@@ -2,13 +2,8 @@ import { SPACING } from "@/styles/theme";
 
 export const CHAT_COLUMN_BASE_GUTTER = SPACING[4];
 
-export interface ChatColumnGutters {
-  paddingLeft: number;
-  paddingRight: number | string;
-}
-
 /**
- * Horizontal padding for a chat column on web.
+ * Horizontal padding for a chat column in a pane of known width.
  *
  * When the chat outline reserves `outlineInset` on the left, a capped column matches
  * that inset on the right using only the horizontal slack left over after fitting
@@ -17,14 +12,15 @@ export interface ChatColumnGutters {
  * on the right when uncapped (`Full`) or tight.
  */
 export function resolveChatColumnGutters(input: {
-  gutter: number;
   outlineInset: number;
   contentMaxWidth: number | undefined;
-}): ChatColumnGutters {
-  const paddingLeft = input.gutter + input.outlineInset;
-  const paddingRight =
-    input.outlineInset > 0 && input.contentMaxWidth !== undefined
-      ? `clamp(${input.gutter}px, calc(100% - ${paddingLeft + input.contentMaxWidth}px), ${paddingLeft}px)`
-      : input.gutter;
+  paneWidth: number;
+}): { paddingLeft: number; paddingRight: number } {
+  const paddingLeft = CHAT_COLUMN_BASE_GUTTER + input.outlineInset;
+  if (input.outlineInset === 0 || input.contentMaxWidth === undefined) {
+    return { paddingLeft, paddingRight: CHAT_COLUMN_BASE_GUTTER };
+  }
+  const slack = input.paneWidth - paddingLeft - input.contentMaxWidth;
+  const paddingRight = Math.min(paddingLeft, Math.max(CHAT_COLUMN_BASE_GUTTER, slack));
   return { paddingLeft, paddingRight };
 }

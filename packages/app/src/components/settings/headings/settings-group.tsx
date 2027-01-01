@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { TEXT_RAIL_INSET } from "@/components/ui/control-geometry";
 import { HeadingControl } from "./heading-control";
 import { SettingsInfoTip } from "./settings-info-tip";
 
@@ -60,6 +61,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "space-between",
     gap: theme.spacing[2],
     marginBottom: theme.spacing[4],
+    marginLeft: TEXT_RAIL_INSET,
   },
   titleRow: {
     flexDirection: "row",

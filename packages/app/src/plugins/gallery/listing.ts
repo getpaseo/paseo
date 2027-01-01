@@ -102,11 +102,24 @@ export function shortRevision(revision: string | undefined): string | undefined 
   return revision && /^[0-9a-f]{40,64}$/.test(revision) ? revision.slice(0, 7) : revision;
 }
 
+export function matchesListingText(
+  listing: PluginListing,
+  language: string,
+  normalizedQuery: string,
+): boolean {
+  const localized = listingText(listing, language);
+  return [listing.name, listing.description, localized.name, localized.description].some((field) =>
+    field.toLowerCase().includes(normalizedQuery),
+  );
+}
+
 function matches(listing: PluginListing, language: string, query: string): boolean {
-  if (!query) return true;
-  const { name, description } = listingText(listing, language);
-  const haystack = [name, description, listing.id, listingAuthor(listing)].join("\n").toLowerCase();
-  return haystack.includes(query);
+  return (
+    !query ||
+    listing.id.toLowerCase().includes(query) ||
+    listingAuthor(listing).toLowerCase().includes(query) ||
+    matchesListingText(listing, language, query)
+  );
 }
 
 const SORTS: Record<DirectorySort, (left: PluginListing, right: PluginListing) => number> = {

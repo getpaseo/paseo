@@ -12,6 +12,7 @@ import {
   resolveRelayoutScrollTop,
   shouldApplyRelayoutScroll,
 } from "./model";
+import { createTestReviewActions } from "./testing";
 import type { BuildDiffDocumentModelInput, DiffCell, TextMeasurer } from "./types";
 
 const measurer: TextMeasurer = { measure: (text) => Array.from(text).length * 10 };
@@ -445,7 +446,7 @@ describe("diff document model", () => {
       input({
         files,
         measureText: countingMeasurer,
-        reviewActions: reviewActionsWithEditor(reviewCell.reviewTarget),
+        reviewActions: createTestReviewActions(reviewCell.reviewTarget),
         reuseFrom: [base],
       }),
     );
@@ -460,7 +461,7 @@ describe("diff document model", () => {
       input({
         files,
         measureText: countingMeasurer,
-        reviewActions: reviewActionsWithEditor(null),
+        reviewActions: createTestReviewActions(null),
         reuseFrom: [base, withEditor],
       }),
     );
@@ -900,21 +901,6 @@ function rowForReviewTarget(model: ReturnType<typeof buildDiffDocumentModel>, ke
   );
   if (!row || row.kind !== "line") throw new Error("Expected the review row");
   return row;
-}
-
-function reviewActionsWithEditor(
-  target: NonNullable<ReturnType<typeof addedCell>["reviewTarget"]> | null,
-): NonNullable<BuildDiffDocumentModelInput["reviewActions"]> {
-  return {
-    commentsByTarget: new Map(),
-    editor: target ? { target, body: "", commentId: null } : null,
-    onStartComment() {},
-    onChangeEditorBody() {},
-    onCancelEditor() {},
-    onSaveEditor() {},
-    onEditComment() {},
-    onDeleteComment() {},
-  };
 }
 
 function hasFragments(cell: DiffCell | null): boolean {

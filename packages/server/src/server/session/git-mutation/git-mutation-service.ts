@@ -3,14 +3,11 @@ import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import {
   checkoutResolvedBranch,
   assertCheckoutBranchName,
+  createAndSwitchBranch,
   type CheckoutExistingBranchResult,
   type GitMutationRefreshReason,
 } from "../../../utils/checkout-git.js";
-import { runGitCommand } from "../../../utils/run-git-command.js";
-import {
-  resolveManagedWorkspaceScopeAsync,
-  withManagedGitDiscoveryCeiling,
-} from "../../../utils/managed-workspace.js";
+import { resolveManagedWorkspaceScopeAsync } from "../../../utils/managed-workspace.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 
 /**
@@ -50,10 +47,6 @@ export function createGitMutationService(deps: {
   onGitMutation?: (cwd: string) => void;
 }): GitMutationService {
   const { workspaceGitService, logger, paseoHome, onGitMutation } = deps;
-  const runGit = paseoHome
-    ? withManagedGitDiscoveryCeiling(runGitCommand, paseoHome)
-    : runGitCommand;
-
   async function isWorkingTreeDirty(cwd: string): Promise<boolean> {
     let snapshot: Awaited<ReturnType<GitMutationGitSource["getGitSnapshot"]>>;
     try {
@@ -140,15 +133,7 @@ export function createGitMutationService(deps: {
       }
 
       await ensureCleanWorkingTree(cwd);
-      // --no-track: a branch we create is not a continuation of its base, so it gets no
-      // upstream. Without it git hands the new branch `origin/<base>` whenever the base is a
-      // remote-tracking ref or branch.autoSetupMerge asks for inheritance, and every later
-      // push then reads that upstream and lands the work on the default branch. The worktree
-      // path makes the same promise with `git worktree add -b <branch> --no-track <base>`.
-      await runGit(["checkout", "-b", newBranchName, "--no-track", baseBranch], {
-        cwd,
-        timeout: 120_000,
-      });
+      await createAndSwitchBranch(cwd, { newBranchName, baseBranch }, { paseoHome });
       await notifyGitMutation(cwd, "create-branch");
     },
 

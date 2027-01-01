@@ -148,11 +148,15 @@ const ENGINE_ROUTE_HINTS = new Map([
   ["timeout", "route a timeout with on_timeout"],
   ["skipped", "route a skipped step with on_skipped"],
   ["max_loops_exceeded", "route the loop limit with on_max_loops_exceeded"],
+  ["error", "route errors with on_error"],
 ]);
 
 function engineRouteHint(step: StepIR, key: string): string {
   const canTimeOut = step.kind !== "agent" && step.kind !== "sleep";
   if (key === "timeout" && !canTimeOut) {
+    return "";
+  }
+  if (key === "error" && step.kind !== "agent" && step.kind !== "integration") {
     return "";
   }
   const hint = ENGINE_ROUTE_HINTS.get(key);

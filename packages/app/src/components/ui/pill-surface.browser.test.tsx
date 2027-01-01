@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { Text, View, type ViewStyle } from "react-native";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { darkPureBlackTheme, darkTheme, lightTheme } from "@/styles/theme";
 import { FloatingActionButton, FloatingButton, FloatingCapsule } from "./floating-action-button";
 import {
@@ -233,6 +234,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const hoverStageStyle = { padding: 24, gap: 16, flexDirection: "row" } as const;
+const hoverOutsideStyle = { width: 24, height: 24 } as const;
+
 describe("default PillSurface and PillGroup (non-iOS)", () => {
   it("resolves solid material, applies pressed feedback, and renders floatingChrome styling without GlassView", () => {
     expect(getPillMaterial()).toBe("solid");
@@ -301,6 +305,63 @@ describe("default PillSurface and PillGroup (non-iOS)", () => {
     });
     fireEvent.click(button);
     expect(onPress).toHaveBeenCalledTimes(1);
+  });
+
+  it("updates FloatingButton surface fill on hover for raised and primary tones and ignores hover when disabled", async () => {
+    act(() => {
+      UnistylesRuntime.setTheme("darkPureBlack");
+      root.render(
+        <View style={hoverStageStyle}>
+          <View testID="outside" style={hoverOutsideStyle} />
+          <FloatingButton
+            icon={X}
+            accessibilityLabel="Raised"
+            onPress={vi.fn()}
+            testID="floating-raised"
+          />
+          <FloatingButton
+            icon={X}
+            tone="primary"
+            accessibilityLabel="Primary"
+            onPress={vi.fn()}
+            testID="floating-primary"
+          />
+          <FloatingButton
+            icon={X}
+            disabled
+            accessibilityLabel="Disabled"
+            onPress={vi.fn()}
+            testID="floating-disabled"
+          />
+        </View>,
+      );
+    });
+
+    const outside = page.getByTestId("outside");
+    await outside.hover();
+
+    for (const testID of ["floating-raised", "floating-primary"] as const) {
+      const btn = host.querySelector<HTMLElement>(`[data-testid="${testID}"]`)!;
+      const surface = btn.parentElement as HTMLElement;
+      const restBg = getComputedStyle(surface).backgroundColor;
+
+      await page.getByTestId(testID).hover();
+      await expect.poll(() => getComputedStyle(surface).backgroundColor).not.toBe(restBg);
+      const hoverBg = getComputedStyle(surface).backgroundColor;
+
+      fireEvent.mouseDown(btn, { button: 0 });
+      await expect.poll(() => getComputedStyle(surface).backgroundColor).not.toBe(hoverBg);
+      fireEvent.mouseUp(btn, { button: 0 });
+
+      await outside.hover();
+      await expect.poll(() => getComputedStyle(surface).backgroundColor).toBe(restBg);
+    }
+
+    const disabledBtn = host.querySelector<HTMLElement>('[data-testid="floating-disabled"]')!;
+    const disabledSurface = disabledBtn.parentElement as HTMLElement;
+    const disabledRestBg = getComputedStyle(disabledSurface).backgroundColor;
+    await page.getByTestId("floating-disabled").hover({ force: true });
+    expect(getComputedStyle(disabledSurface).backgroundColor).toBe(disabledRestBg);
   });
 });
 

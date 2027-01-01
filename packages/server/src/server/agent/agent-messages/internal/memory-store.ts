@@ -1,3 +1,4 @@
+import { createKeyedSerializer } from "../../../keyed-serializer.js";
 import type { AgentMessageQueueStore, PersistedQueuedMessage } from "../store.js";
 import {
   assertValidRecipientId,
@@ -6,7 +7,6 @@ import {
   clearUrgencyInQueue,
   cloneQueuedMessage,
   createEmptyRecipientQueueState,
-  createKeyedSerializer,
   enqueueIntoQueue,
   markDispatchingInQueue,
   markHeldInQueue,

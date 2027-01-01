@@ -8,9 +8,13 @@ Every PTY lives in the terminal worker, so restarts, crashes and upgrades keep t
 
 ## Worker protocol
 
-Bump `TERMINAL_WORKER_PROTOCOL_VERSION` when a request, response or event changes shape. Keep an adapter for the previous version so its worker can drain, and drop the adapter for the one before.
+Bump `TERMINAL_WORKER_PROTOCOL_VERSION` when a request, response, event, or wire framing changes shape. Keep an adapter for the previous version so its worker can drain, and drop the adapter for the one before.
 
-The frame format, `hello`/`helloAck`, the `listTerminals` info fields and `shutdown` never change. That lets any daemon close any worker.
+Protocol `v10+` uses a runtime-neutral tagged binary envelope (4-byte big-endian payload length; tag `0x01` for UTF-8 JSON frames; tag `0x02` for a 4-byte length-prefixed UTF-8 JSON header plus raw binary bytes on `terminalReplay` `data` chunks) so live terminals survive Node and Bun daemon switches.
+
+Workers at protocol `<= v9` used raw `node:v8` serialization (`0xFF` prefix in Node). When connecting to a worker whose record reports `protocolVersion <= 9`, the terminal manager, reaper, and legacy socket ownership check select the legacy `v8` codec so draining upgrades and obsolete worker shutdowns keep working.
+
+The 4-byte length prefix, the `v10+` neutral envelope, `hello`/`helloAck`, the `listTerminals` info fields, and `shutdown` stay frozen across versions.
 
 ## Rendering
 
@@ -41,14 +45,9 @@ Measure before and after a change to the pipeline:
 
 For native rendering, use the scripts in `packages/app/e2e/mobile/terminal-rendering`. Focus the terminal first on iOS. In a debug build, the dev client's gear button covers some ruler cells and fails them.
 
-## Agent hooks
-
-Installing terminal agent hooks edits the user's real agent config, so it is opt-in. Hooks fail open, and uninstalling removes only Paseo's own entries.
-
 ## Known limits
 
 - macOS can miss a HUP-ignoring child of a shell that exited before cleanup started.
 - Linux never signals a job that cleared its environment (`env -i`). It reports the pid as unconfirmed.
-- A shell keeps the activity URL it started with, even if the daemon's listen address changes.
 - Terminals are not restored after a reboot.
 - Shells measure width with the C library, so a line editor can disagree with the terminal on emoji and Indic conjuncts.

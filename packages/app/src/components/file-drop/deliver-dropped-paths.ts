@@ -1,5 +1,5 @@
 import { resolveRasterImageMimeType } from "@/attachments/file-types";
-import { persistAttachmentFromFileUri } from "@/attachments/service";
+import { holdSavedAttachments, persistAttachmentFromFileUri } from "@/attachments/service";
 import { getFileNameFromPath } from "@/attachments/utils";
 import type { ImageAttachment } from "@/composer/types";
 import type { DroppedPathItem, FileDropSink } from "./types";
@@ -69,22 +69,24 @@ export async function deliverDroppedPaths(input: {
   }
 
   try {
-    const attachments = await Promise.all(
-      rasterImages.map(({ path, mimeType }) =>
-        persistImage({
-          uri: path,
-          mimeType,
-          fileName: getFileNameFromPath(path),
-        }),
-      ),
-    );
-    if (attachments.length === 0) {
-      return;
-    }
-    // Use the sink captured at drop time, not a fresh getSink() — routing belongs to the
-    // composer the user dropped on. No post-persist busy re-check: a mixed drop's own generic
-    // upload flips the busy flag, and re-checking would discard the image from the same drop.
-    onFiles(attachments);
+    await holdSavedAttachments(async () => {
+      const attachments = await Promise.all(
+        rasterImages.map(({ path, mimeType }) =>
+          persistImage({
+            uri: path,
+            mimeType,
+            fileName: getFileNameFromPath(path),
+          }),
+        ),
+      );
+      if (attachments.length === 0) {
+        return;
+      }
+      // Use the sink captured at drop time, not a fresh getSink() — routing belongs to the
+      // composer the user dropped on. No post-persist busy re-check: a mixed drop's own generic
+      // upload flips the busy flag, and re-checking would discard the image from the same drop.
+      onFiles(attachments);
+    });
   } catch (error) {
     if (input.onError) {
       input.onError(error);

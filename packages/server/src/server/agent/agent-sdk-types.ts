@@ -158,6 +158,12 @@ export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;
 }
 
+/** Only streamHistory supplies this evidence. It never belongs to a stored timeline row. */
+export interface HistoryReply {
+  messageId: string;
+  status: "completed" | "unsuccessful" | "non_final";
+}
+
 export type AgentStreamEvent =
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
   | { type: "turn_started"; provider: AgentProvider; turnId?: string }
@@ -212,6 +218,7 @@ export type AgentStreamEvent =
   | {
       type: "timeline";
       item: AgentTimelineItem;
+      historyReply?: HistoryReply;
       provider: AgentProvider;
       turnId?: string;
       timestamp?: string;
@@ -669,6 +676,8 @@ export interface AgentSession {
    * (e.g. /goal pause) reach the provider without canceling the running turn.
    */
   tryHandleOutOfBand?(prompt: AgentPromptInput): {
+    /** True when run waits for completion, including any provider-side work. */
+    settlesOnReturn?: boolean;
     run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void>;
   } | null;
 }

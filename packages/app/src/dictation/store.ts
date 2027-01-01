@@ -8,6 +8,7 @@ import type {
 } from "./audio-source.types";
 import type { DaemonDictationClientSource } from "./daemon-transport-client";
 import { createDictationMicrophone } from "./microphone";
+import type { AcquireRecordingWake } from "./recording-wake";
 import {
   DictationSession,
   IDLE_DICTATION,
@@ -30,6 +31,7 @@ export interface DictationStoreState {
 export interface DictationStoreDeps {
   createAudioSource: (config: DictationAudioSourceConfig) => DictationAudioSourceController;
   outputMute: OutputMute;
+  acquireRecordingWake: AcquireRecordingWake;
   saveLocalFile: (file: LocalFilePayload) => Promise<unknown>;
   /** Calls `listener` with the host's current client right away, then on every change. */
   subscribeHostClient: (
@@ -142,6 +144,7 @@ export function createDictationStore(deps: DictationStoreDeps): DictationStore {
   const microphone = createDictationMicrophone({
     createAudioSource: deps.createAudioSource,
     outputMute: deps.outputMute,
+    acquireRecordingWake: deps.acquireRecordingWake,
     onHolderChange: (activeCaptureTargetKey) => state.setState({ activeCaptureTargetKey }),
   });
 
