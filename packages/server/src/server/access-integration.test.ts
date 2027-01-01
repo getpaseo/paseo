@@ -1182,16 +1182,10 @@ describe("daemon accounts & admission integration", () => {
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(doc));
     });
-    await new Promise<void>((resolve) => registryServer.listen(0, "127.0.0.1", resolve));
-    const registryAddress = registryServer.address();
-    if (!registryAddress || typeof registryAddress === "string") {
-      throw new Error("Missing registry server address");
-    }
-    const daemon = await bootDaemon({
-      daemonVersion: version,
-      pluginsEnabled: true,
-      pluginRegistryUrl: `http://127.0.0.1:${registryAddress.port}/`,
-    });
+    const closeRegistryServer = () =>
+      registryServer.listening
+        ? new Promise<void>((resolve) => registryServer.close(() => resolve()))
+        : Promise.resolve();
     const clients: DaemonClient[] = [];
     const connected = async (client: DaemonClient) => {
       clients.push(client);
@@ -1199,6 +1193,22 @@ describe("daemon accounts & admission integration", () => {
       return client;
     };
     try {
+      await new Promise<void>((resolve, reject) => {
+        registryServer.once("error", reject);
+        registryServer.listen(0, "127.0.0.1", () => {
+          registryServer.off("error", reject);
+          resolve();
+        });
+      });
+      const registryAddress = registryServer.address();
+      if (!registryAddress || typeof registryAddress === "string") {
+        throw new Error("Missing registry server address");
+      }
+      const daemon = await bootDaemon({
+        daemonVersion: version,
+        pluginsEnabled: true,
+        pluginRegistryUrl: `http://127.0.0.1:${registryAddress.port}/`,
+      });
       const owner = await connected(makeOwnerIpcClient(daemon.ownerEndpoint!, version, "owner"));
       await owner.installDirectoryPlugin(pluginDir);
       const signIn = async (label: string, permissions: readonly DaemonPermission[]) => {
@@ -1272,7 +1282,7 @@ describe("daemon accounts & admission integration", () => {
       });
     } finally {
       await Promise.all(clients.map((client) => client.close()));
-      await new Promise<void>((resolve) => registryServer.close(() => resolve()));
+      await closeRegistryServer();
     }
   });
 

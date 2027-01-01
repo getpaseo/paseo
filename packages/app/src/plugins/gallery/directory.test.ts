@@ -246,4 +246,12 @@ describe("directoryReader", () => {
     expect(directoryReader(directories, "acme/unknown")?.serverId).toBe("desk");
     expect(directoryReader([directories[0]!], "acme/unknown")).toBeUndefined();
   });
+
+  it("keeps the first non-denied host as fallback when its index failed to load", () => {
+    const directories: HostDirectory[] = [
+      { serverId: "route-host", pending: false, error: "Index failed" },
+      answered("other", main),
+    ];
+    expect(directoryReader(directories, "acme/unknown")?.serverId).toBe("route-host");
+  });
 });

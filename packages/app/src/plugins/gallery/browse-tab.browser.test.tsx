@@ -140,6 +140,28 @@ describe("BrowseTab", () => {
     await expect.element(page.getByTestId("plugin-install-acme/timer")).not.toBeInTheDocument();
   });
 
+  it("hides Install when the only manageable host lacks pluginRegistry", async () => {
+    const collabReader = pluginHost("collab", [], { state: "ready", canManage: false });
+    const oldOwner = pluginHost("old-owner", [], {
+      state: "ready",
+      canManage: true,
+      installs: { listings: false, sources: true },
+    });
+    renderBrowseTab(
+      [collabReader, oldOwner],
+      makeDirectory({
+        index: {
+          categories: [],
+          featured: [],
+          plugins: [NEW_LISTING],
+        },
+      }),
+    );
+
+    await expect.element(page.getByTestId("plugin-listing-acme/timer")).toBeInTheDocument();
+    await expect.element(page.getByTestId("plugin-install-acme/timer")).not.toBeInTheDocument();
+  });
+
   it("shows Update this host only for connected hosts that genuinely lack pluginRegistry", async () => {
     const old = pluginHost("old", [], {
       state: "ready",

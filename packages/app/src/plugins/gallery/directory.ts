@@ -81,6 +81,12 @@ export function directoryFailures(directories: readonly HostDirectory[]) {
   );
 }
 
+function isDirectoryActive(directory: HostDirectory): boolean {
+  if (directory.pending) return true;
+  if (directory.index !== undefined) return true;
+  return directory.error !== undefined && !directory.legacyReadDenied;
+}
+
 /**
  * Resolves the directory state so loading, older collaborator daemons, and unavailable hosts are
  * never collapsed into "Update this host to browse plugins".
@@ -89,13 +95,7 @@ export function directoryAvailability(
   hosts: readonly PluginHost[],
   directories: readonly HostDirectory[],
 ): DirectoryAvailability {
-  const active = directories.some(
-    (directory) =>
-      directory.pending ||
-      directory.index !== undefined ||
-      (directory.error !== undefined && !directory.legacyReadDenied),
-  );
-  if (active) return "available";
+  if (directories.some(isDirectoryActive)) return "available";
   if (!hostsHaveSettled(hosts)) return "loading";
   if (directories.some((directory) => directory.legacyReadDenied)) {
     return "requiresUpdateForReadAccess";
@@ -123,8 +123,6 @@ export function directoryReader(
     const listing = index?.plugins.find(({ id }) => id === listingId);
     if (listing) return { serverId, listing, registry: index?.registry };
   }
-  const fallback =
-    directories.find((directory) => directory.index !== undefined) ??
-    directories.find((directory) => !directory.legacyReadDenied);
+  const fallback = directories.find((directory) => !directory.legacyReadDenied);
   return fallback && { serverId: fallback.serverId, registry: fallback.index?.registry };
 }
