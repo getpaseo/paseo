@@ -308,6 +308,73 @@ describe("createNativeDictationAudioInputController", () => {
     unsub();
   });
 
+  it("clears switching state and restores route event handling if switchDictationInput rejects", async () => {
+    const fake = createFakeNativeInputModule({
+      devices: [PHONE, BUDS],
+      activeDevice: PHONE,
+      onSwitch: () => Promise.reject(new Error("Engine torn down")),
+    });
+    const controller = createNativeDictationAudioInputController(fake.native);
+    const unsub = controller.subscribe(() => {});
+
+    await controller.selectDevice(BUDS.id);
+    expect(controller.getSnapshot()).toMatchObject({
+      activeDevice: PHONE,
+      switching: false,
+      pendingDeviceId: null,
+    });
+
+    // Subsequent native route updates must still flow through after a rejection.
+    fake.emitRoute({
+      activeDevice: BUDS,
+      switching: false,
+      fallbackReason: null,
+      targetDevice: BUDS,
+    });
+    expect(controller.getSnapshot().activeDevice).toEqual(BUDS);
+    unsub();
+  });
+
+  it("does not let a delayed event from an earlier target overwrite a confirmed active device", async () => {
+    const wiredDeferred = createDeferred<AudioInputRouteState>();
+    const fake = createFakeNativeInputModule({
+      devices: [PHONE, BUDS, WIRED],
+      activeDevice: PHONE,
+      onSwitch: () => wiredDeferred.promise,
+    });
+    const controller = createNativeDictationAudioInputController(fake.native);
+    const unsub = controller.subscribe(() => {});
+
+    const pending = controller.selectDevice(WIRED.id);
+    fake.emitRoute({
+      activeDevice: WIRED,
+      switching: false,
+      fallbackReason: null,
+      targetDevice: WIRED,
+    });
+    // Stale callback from an earlier Buds attempt arrives before Wired's promise resumes.
+    fake.emitRoute({
+      activeDevice: PHONE,
+      switching: false,
+      fallbackReason: null,
+      targetDevice: BUDS,
+    });
+    wiredDeferred.resolve({
+      activeDevice: WIRED,
+      switching: false,
+      fallbackReason: null,
+      targetDevice: WIRED,
+    });
+    await pending;
+
+    expect(controller.getSnapshot()).toMatchObject({
+      activeDevice: WIRED,
+      switching: false,
+      pendingDeviceId: null,
+    });
+    unsub();
+  });
+
   it("emits disconnect fallback with remembered device name when event targetDevice is absent", async () => {
     const fake = createFakeNativeInputModule({ devices: [PHONE, BUDS], activeDevice: PHONE });
     const controller = createNativeDictationAudioInputController(fake.native);

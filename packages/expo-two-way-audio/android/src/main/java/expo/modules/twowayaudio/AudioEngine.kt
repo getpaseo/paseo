@@ -983,6 +983,7 @@ class AudioEngine (context: Context) {
         requestFocus: Boolean,
         expectedStopGeneration: Long?,
     ): Boolean {
+        val startGen = expectedStopGeneration ?: synchronized(recordingLock) { captureTracker.stopGeneration }
         val catalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
         val requested = inputDeviceId?.let { catalog.findDevice(it) }
         activeDictationTargetDevice = requested
@@ -992,23 +993,30 @@ class AudioEngine (context: Context) {
             val preferred = requested?.let { findInputAudioDeviceInfo(catalog.findInputSystemId(it.id)) }
             val started = startRecording(
                 requestFocus = requestFocus,
-                expectedStopGeneration = expectedStopGeneration,
+                expectedStopGeneration = startGen,
                 audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 preferredDevice = preferred,
             )
-            if (started) {
-                synchronized(recordingLock) { captureTracker.markDictationStarted() }
-                val active = readActualRoutedDevice(activeRecorder) ?: requested ?: catalog.defaultDevice()
-                emitRouteState(InputRouteState(active, switching = false))
+            if (!started) return false
+            val stillCurrent = synchronized(recordingLock) {
+                if (captureTracker.stopGeneration != startGen || recordingState != RecordingState.RECORDING) {
+                    false
+                } else {
+                    captureTracker.markDictationStarted()
+                    true
+                }
             }
-            return started
+            if (!stillCurrent) return false
+            val active = readActualRoutedDevice(activeRecorder) ?: requested ?: catalog.defaultDevice()
+            emitRouteState(InputRouteState(active, switching = false))
+            return true
         }
 
         // Start on the phone mic immediately so zero opening speech is lost while a connected
         // Bluetooth headset negotiates (or while a disconnected saved device stays away).
         val started = startRecording(
             requestFocus = requestFocus,
-            expectedStopGeneration = expectedStopGeneration,
+            expectedStopGeneration = startGen,
             audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
             preferredDevice = findBuiltInMicInfo(),
         )
@@ -1017,9 +1025,13 @@ class AudioEngine (context: Context) {
         val phoneActive = readActualRoutedDevice(activeRecorder) ?: catalog.builtInDevice()
         if (requested != null && requested.kind == AudioInputDeviceKind.BLUETOOTH) {
             val ticket = synchronized(recordingLock) {
-                bluetoothSwitchInFlight = true
-                captureTracker.markDictationStarted()
-            }
+                if (captureTracker.stopGeneration != startGen || recordingState != RecordingState.RECORDING) {
+                    null
+                } else {
+                    bluetoothSwitchInFlight = true
+                    captureTracker.markDictationStarted()
+                }
+            } ?: return false
             emitRouteState(
                 InputRouteState(phoneActive, switching = true, targetDevice = requested),
                 force = true,
@@ -1028,7 +1040,15 @@ class AudioEngine (context: Context) {
                 executeSwitchToBluetooth(requested.id, requested, ticket.switchGen, ticket.stopGen)
             }
         } else {
-            synchronized(recordingLock) { captureTracker.markDictationStarted() }
+            val stillCurrent = synchronized(recordingLock) {
+                if (captureTracker.stopGeneration != startGen || recordingState != RecordingState.RECORDING) {
+                    false
+                } else {
+                    captureTracker.markDictationStarted()
+                    true
+                }
+            }
+            if (!stillCurrent) return false
             emitRouteState(InputRouteState(phoneActive, switching = false), force = true)
         }
         return true
@@ -1154,12 +1174,23 @@ class AudioEngine (context: Context) {
                 return fallbackToPhoneMic(expectedSwitchGen, expectedStopGen, "connect_failed", resolvedTarget)
             }
 
+            // Hand removal detection back to handleAudioDevicesChanged before the final check so a
+            // disconnect right around settlement is caught by either the callback or this check.
+            synchronized(recordingLock) {
+                if (captureTracker.switchGeneration == expectedSwitchGen) bluetoothSwitchInFlight = false
+            }
+            if (!isSwitchCurrent(expectedSwitchGen, expectedStopGen)) {
+                return currentRouteState()
+            }
             val postStartCatalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
             val stillConnectedAfterStart =
                 findCommunicationAudioDeviceInfo(postStartCatalog.findCommunicationSystemId(targetId)) != null &&
                     audioManager.communicationDevice?.id == targetComm.id
             if (!stillConnectedAfterStart) {
                 return fallbackToPhoneMic(expectedSwitchGen, expectedStopGen, "disconnected", resolvedTarget)
+            }
+            if (!isSwitchCurrent(expectedSwitchGen, expectedStopGen)) {
+                return currentRouteState()
             }
 
             // Report the actual routed device; if AudioFlinger has not populated routedDevice yet,

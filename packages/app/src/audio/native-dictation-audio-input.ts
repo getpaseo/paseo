@@ -71,7 +71,8 @@ export function createNativeDictationAudioInputController(
   let inFlightSwitch: {
     sequence: number;
     deviceId: string | null;
-    sawSettledRouteEvent: boolean;
+    hasConfirmedActiveDevice: boolean;
+    confirmedActiveDevice: AudioInputDevice | null;
   } | null = null;
   let lastRequestedDeviceId: string | null = null;
 
@@ -161,12 +162,18 @@ export function createNativeDictationAudioInputController(
       });
     } else {
       if (isSettledRouteForSwitch(event, inFlightSwitch.deviceId)) {
-        inFlightSwitch.sawSettledRouteEvent = true;
+        inFlightSwitch.hasConfirmedActiveDevice = true;
+        inFlightSwitch.confirmedActiveDevice = event.activeDevice;
+        publish({
+          ...snapshot,
+          activeDevice: event.activeDevice,
+        });
+      } else if (!inFlightSwitch.hasConfirmedActiveDevice) {
+        publish({
+          ...snapshot,
+          activeDevice: event.activeDevice,
+        });
       }
-      publish({
-        ...snapshot,
-        activeDevice: event.activeDevice,
-      });
     }
 
     if (event.fallbackReason === "disconnected" || event.fallbackReason === "connect_failed") {
@@ -233,7 +240,12 @@ export function createNativeDictationAudioInputController(
       switchSequence += 1;
       const sequence = switchSequence;
       lastRequestedDeviceId = deviceId;
-      const currentSwitch = { sequence, deviceId, sawSettledRouteEvent: false };
+      const currentSwitch = {
+        sequence,
+        deviceId,
+        hasConfirmedActiveDevice: false,
+        confirmedActiveDevice: null as AudioInputDevice | null,
+      };
       inFlightSwitch = currentSwitch;
 
       const targetDevice = deviceId
@@ -246,18 +258,31 @@ export function createNativeDictationAudioInputController(
         pendingDeviceId: deviceId,
       });
 
-      const result = await native.switchDictationInput(deviceId);
+      let result: AudioInputRouteState;
+      try {
+        result = await native.switchDictationInput(deviceId);
+      } catch {
+        if (sequence === switchSequence) {
+          inFlightSwitch = null;
+          publish({
+            ...snapshot,
+            switching: false,
+            pendingDeviceId: null,
+          });
+        }
+        return;
+      }
       if (sequence !== switchSequence) {
         return;
       }
       inFlightSwitch = null;
       rememberDevice(result.activeDevice);
       rememberDevice(result.targetDevice);
-      // If a newer settled route event already confirmed the real routed device while the promise
-      // was resolving (e.g. Android's OnRoutingChangedListener firing before JS promise resumption),
-      // keep that newer activeDevice instead of regressing to the promise's earlier snapshot.
-      const resolvedActiveDevice = currentSwitch.sawSettledRouteEvent
-        ? snapshot.activeDevice
+      // If a settled route event already confirmed the real routed device for this switch
+      // while the promise was resolving, keep that confirmed device instead of regressing
+      // to an earlier provisional promise snapshot or a delayed stale-recorder event.
+      const resolvedActiveDevice = currentSwitch.hasConfirmedActiveDevice
+        ? currentSwitch.confirmedActiveDevice
         : result.activeDevice;
       publish({
         ...snapshot,
