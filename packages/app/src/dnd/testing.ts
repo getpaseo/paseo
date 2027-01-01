@@ -9,14 +9,15 @@ export interface BrowserPoint {
   y: number;
 }
 
-export function firePointer(
-  target: EventTarget,
-  type: string,
-  x: number,
-  y: number,
-  pointerId: number,
-  pointerType: "mouse" | "touch" = "mouse",
-): boolean {
+interface PointerDispatch {
+  target: EventTarget;
+  type: string;
+  at: BrowserPoint;
+  pointerId: number;
+  pointerType: "mouse" | "touch";
+}
+
+function dispatchPointer({ target, type, at, pointerId, pointerType }: PointerDispatch): boolean {
   return target.dispatchEvent(
     new PointerEvent(type, {
       bubbles: true,
@@ -24,10 +25,20 @@ export function firePointer(
       pointerId,
       pointerType,
       button: 0,
-      clientX: x,
-      clientY: y,
+      clientX: at.x,
+      clientY: at.y,
     }),
   );
+}
+
+export function firePointer(
+  target: EventTarget,
+  type: string,
+  x: number,
+  y: number,
+  pointerId: number,
+): boolean {
+  return dispatchPointer({ target, type, at: { x, y }, pointerId, pointerType: "mouse" });
 }
 
 export function elementCenter(el: Element): BrowserPoint {
@@ -65,7 +76,7 @@ export async function holdTouch(el: Element, pointerId: number): Promise<TouchHo
   const origin = elementCenter(el);
   let at = origin;
   const touch = (target: EventTarget, type: string) =>
-    act(() => void firePointer(target, type, at.x, at.y, pointerId, "touch"));
+    act(() => void dispatchPointer({ target, type, at, pointerId, pointerType: "touch" }));
   touch(el, "pointerdown");
   await act(() => new Promise<void>((resolve) => setTimeout(resolve, WEB_TOUCH_HOLD_MS + 20)));
   return {
