@@ -66,7 +66,8 @@ function createFakeNativeInputModule(
     isInputDeviceSelectionSupported: () => supported,
     getInputDevices: () => devices,
     getActiveInputDevice: () => activeDevice,
-    resolveInputDevice: options.resolveInputDevice,
+    resolveInputDevice:
+      options.resolveInputDevice ?? ((id) => ({ id, name: "", kind: "builtin", isDefault: false })),
     async switchDictationInput(deviceId: string | null) {
       switchCalls.push(deviceId);
       if (options.onSwitch) {

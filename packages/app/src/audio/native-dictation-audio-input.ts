@@ -17,7 +17,7 @@ export interface NativeDictationAudioInputModule {
   isInputDeviceSelectionSupported(): boolean;
   getInputDevices(): AudioInputDevice[];
   getActiveInputDevice(): AudioInputDevice | null;
-  resolveInputDevice?(deviceId: string): AudioInputDevice;
+  resolveInputDevice(deviceId: string): AudioInputDevice;
   switchDictationInput(inputDeviceId: string | null): Promise<AudioInputRouteState>;
   addExpoTwoWayAudioEventListener(
     eventName: "onAudioInputDevicesChange",
@@ -296,12 +296,7 @@ export function createNativeDictationAudioInputController(
       return (
         snapshot.devices.find((device) => device.id === deviceId) ??
         knownDevicesById.get(deviceId) ??
-        native.resolveInputDevice?.(deviceId) ?? {
-          id: deviceId,
-          name: "",
-          kind: "builtin",
-          isDefault: false,
-        }
+        native.resolveInputDevice(deviceId)
       );
     },
   };

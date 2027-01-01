@@ -62,6 +62,11 @@ internal class FakeAudioPlatform : AudioPlatform {
         observers.forEach { it(headset.systemId) }
     }
 
+    /** Android reports the headset, but its link is gone by the time the engine looks. */
+    fun connectThenDrop(headset: RawAudioDevice) {
+        observers.forEach { it(headset.systemId) }
+    }
+
     fun unplug(vararg devices: RawAudioDevice) {
         inputs.removeAll(devices.toSet())
         headsets.removeAll(devices.toSet())

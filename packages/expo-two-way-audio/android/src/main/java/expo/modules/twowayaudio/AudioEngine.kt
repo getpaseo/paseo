@@ -19,19 +19,22 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.pow
 
+private const val BT_SCO_CONNECT_TIMEOUT_MS = 2500L
+private const val BT_BLE_CONNECT_TIMEOUT_MS = 3500L
 
 class AudioEngine internal constructor(
     private val platform: AudioPlatform,
     appPaused: Boolean,
     private val executorServiceSwitch: ExecutorService,
+    private val headsetConnectTimeoutMs: (RawAudioDevice) -> Long = {
+        if (it.isBluetoothLe) BT_BLE_CONNECT_TIMEOUT_MS else BT_SCO_CONNECT_TIMEOUT_MS
+    },
 ) {
     constructor(context: Context, appPaused: Boolean = false) :
         this(AndroidAudioPlatform(context), appPaused, Executors.newSingleThreadExecutor())
 
     private val STOP_DRAIN_TIMEOUT_MS = 250L
     private val SWITCH_DRAIN_WAIT_MS = 600L
-    private val BT_SCO_CONNECT_TIMEOUT_MS = 2500L
-    private val BT_BLE_CONNECT_TIMEOUT_MS = 3500L
 
     data class InputRouteState(
         val activeDevice: AudioInputDevice?,
@@ -99,13 +102,19 @@ class AudioEngine internal constructor(
     @Volatile private var liveCapture: LiveCapture? = null
 
     private val eventOrderLock = Any()
+
+    /**
+     * Held from observing the route until it is published, so a slow device lookup cannot publish
+     * over a newer state. Take it before captureLock, never while holding it.
+     */
+    private val routeReportLock = Any()
     private val route = CommunicationRoute(platform)
     private var focusRequest: FocusRequest? = null
     private val audioSampleQueue: Queue<ByteArray> = LinkedList()
     private val executorServiceMicrophone = Executors.newFixedThreadPool(1)
     private val executorServicePlayback = Executors.newFixedThreadPool(1)
     private var lastReportedDevices: List<AudioInputDevice> = emptyList()
-    private var lastReportedRoute: InputRouteState? = null
+    @Volatile private var lastReportedRoute: InputRouteState? = null
     private var bridgeWindowStartedAtMs = System.currentTimeMillis()
     private var micEvents = 0
     private var micBytes = 0L
@@ -184,7 +193,7 @@ class AudioEngine internal constructor(
     }
 
     /** Reports the microphone Android actually picked for a running dictation. */
-    private fun reportRoutedDevice(capture: LiveCapture) {
+    private fun reportRoutedDevice(capture: LiveCapture): Unit = synchronized(routeReportLock) {
         val connecting = synchronized(captureLock) {
             if (liveCapture !== capture || capture.draining) return
             if (session?.mode != CaptureMode.DICTATION) return
@@ -371,7 +380,7 @@ class AudioEngine internal constructor(
         if (wasConnecting) reportConnectionCancelled()
     }
 
-    private fun reportConnectionCancelled() {
+    private fun reportConnectionCancelled() = synchronized(routeReportLock) {
         emitRouteState(InputRouteState(lastReportedRoute?.activeDevice, switching = false))
     }
 
@@ -494,7 +503,7 @@ class AudioEngine internal constructor(
         }
     }
 
-    private fun reportConnecting(attempt: CaptureAttempt) {
+    private fun reportConnecting(attempt: CaptureAttempt): Unit = synchronized(routeReportLock) {
         val active = liveCapture?.let(::readRoutedDevice) ?: lastReportedRoute?.activeDevice
         if (!isCurrent(attempt)) return
         emitRouteState(InputRouteState(active, switching = true, targetDevice = attempt.target), force = true)
@@ -578,13 +587,12 @@ class AudioEngine internal constructor(
 
     /** Returns the connected route, or null after releasing it on failure or cancellation. */
     private fun connectHeadset(attempt: CaptureAttempt, headset: RawAudioDevice): CommunicationRoute.Claim? {
-        val timeoutMs = if (headset.isBluetoothLe) BT_BLE_CONNECT_TIMEOUT_MS else BT_SCO_CONNECT_TIMEOUT_MS
         val changes = platform.observeCommunicationDevice { if (it == headset.systemId) attempt.wake() }
         var connected = false
         var claim: CommunicationRoute.Claim? = null
         try {
             claim = route.claimForDevice(headset.systemId) { isCurrent(attempt) } ?: return null
-            if (!route.isConnected(claim)) attempt.awaitWake(timeoutMs)
+            if (!route.isConnected(claim)) attempt.awaitWake(headsetConnectTimeoutMs(headset))
             connected = isCurrent(attempt) && route.isConnected(claim)
         } finally {
             changes.close()
@@ -689,18 +697,20 @@ class AudioEngine internal constructor(
         target: AudioInputDevice? = null,
         fallbackReason: String? = null,
     ): InputRouteState? {
-        val capture = synchronized(captureLock) {
-            if (!finish(attempt)) return null
-            liveCapture ?: return null
+        val state = synchronized(routeReportLock) {
+            val capture = synchronized(captureLock) {
+                if (!finish(attempt)) return null
+                liveCapture ?: return null
+            }
+            val active = readRoutedDevice(capture) ?: if (capture.route != null) {
+                // Android has not confirmed the headset yet; the routing listener will.
+                lastReportedRoute?.activeDevice
+            } else {
+                capture.selectedInput ?: platform.readInputDevices().defaultDevice()
+            }
+            InputRouteState(active, switching = false, fallbackReason, target)
+                .also { emitRouteState(it, force = true) }
         }
-        val active = readRoutedDevice(capture) ?: if (capture.route != null) {
-            // Android has not confirmed the headset yet; the routing listener will.
-            lastReportedRoute?.activeDevice
-        } else {
-            capture.selectedInput ?: platform.readInputDevices().defaultDevice()
-        }
-        val state = InputRouteState(active, switching = false, fallbackReason, target)
-        emitRouteState(state, force = true)
         // Device removals were left to the attempt until now, so catch one that just happened.
         fallBackIfInputLost()
         return state

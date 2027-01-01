@@ -24,13 +24,17 @@ private const val PHONE_ID = "android:builtin"
 /** Drives the real engine through its public calls, in the orders a phone can deliver them. */
 class AudioEngineCaptureTest {
     private val platform = FakeAudioPlatform()
-    private val switches = Executors.newSingleThreadExecutor()
+    private lateinit var switchThread: Thread
+    private val switches = Executors.newSingleThreadExecutor { work -> Thread(work).also { switchThread = it } }
+
+    /** Effectively never expires, so a cancelled connection must be woken to finish in time. */
+    @Volatile private var connectTimeoutMs = TimeUnit.HOURS.toMillis(1)
     private val heard = LinkedBlockingQueue<String>()
     private val interruptions = CopyOnWriteArrayList<String>()
     private val routes = CopyOnWriteArrayList<AudioEngine.InputRouteState>()
     private var engine = createEngine(appPaused = false)
 
-    private fun createEngine(appPaused: Boolean) = AudioEngine(platform, appPaused, switches).apply {
+    private fun createEngine(appPaused: Boolean) = AudioEngine(platform, appPaused, switches) { connectTimeoutMs }.apply {
         onMicDataCallback = { heard.add(String(it)) }
         onAudioInterruptionCallback = { interruptions.add(it) }
         onAudioInputRouteCallback = { routes.add(it) }
@@ -184,6 +188,7 @@ class AudioEngineCaptureTest {
     @Test fun stopWhileBluetoothConnectsReleasesTheRouteAndStaysStopped() {
         engine.startDictation(BUDS_ID)
         platform.awaitConnectionRequest(BUDS)
+        awaitSwitchThread("wait for the headset") { it == Thread.State.TIMED_WAITING }
         val drained = CountDownLatch(1)
         assertTrue(engine.stopRecordingAsync { drained.countDown() })
         assertTrue(drained.await(5, TimeUnit.SECONDS))
@@ -242,6 +247,27 @@ class AudioEngineCaptureTest {
         assertHears("from the headset")
         assertEquals(BUDS_ID, routes.last().activeDevice?.id)
         assertFalse(routes.last().switching)
+    }
+
+    @Test fun routeReadWhileConnectingCannotBringTheSpinnerBackAfterAFailure() {
+        engine.startDictation(BUDS_ID)
+        platform.awaitConnectionRequest(BUDS)
+        awaitSwitchThread("wait for the headset") { it == Thread.State.TIMED_WAITING }
+
+        // Hold the first audio read inside its route lookup until the failure is ready to report.
+        val lookingUp = CountDownLatch(1)
+        platform.onNextDeviceList = {
+            lookingUp.countDown()
+            awaitSwitchThread("report the failure") { it == Thread.State.BLOCKED || !routes.last().switching }
+        }
+        recorder().hear("first words")
+        assertTrue(lookingUp.await(5, TimeUnit.SECONDS))
+        platform.connectThenDrop(BUDS)
+        finishSwitches()
+        assertEquals("first words", heard.poll(5, TimeUnit.SECONDS)) // The held read has reported.
+
+        assertFalse("The chooser kept spinning", routes.last().switching)
+        assertEquals("connect_failed", routes.last().fallbackReason)
     }
 
     @Test fun secondHeadsetChosenWhileTheFirstConnectsKeepsItsOwnRoute() {
@@ -339,6 +365,18 @@ class AudioEngineCaptureTest {
         assertEquals("connect_failed", routes.last().fallbackReason)
         assertEquals(PHONE_ID, routes.last().activeDevice?.id)
         assertEquals(Route.NONE, platform.route)
+        assertHears("from the phone")
+    }
+
+    @Test fun headsetThatNeverConnectsKeepsRecordingFromThePhone() {
+        connectTimeoutMs = 0
+        engine.startDictation(BUDS_ID)
+        finishSwitches()
+
+        assertEquals("connect_failed", routes.last().fallbackReason)
+        assertFalse(routes.last().switching)
+        assertEquals(Route.NONE, platform.route)
+        assertEquals(1, platform.recorders.size)
         assertHears("from the phone")
     }
 
@@ -453,6 +491,14 @@ class AudioEngineCaptureTest {
     /** Waits for everything queued on the switch worker, including attempts that were cancelled. */
     private fun finishSwitches() {
         switches.submit {}.get(5, TimeUnit.SECONDS)
+    }
+
+    private fun awaitSwitchThread(action: String, condition: (Thread.State) -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (!condition(switchThread.state)) {
+            check(System.nanoTime() < deadline) { "The switch never got to $action" }
+            Thread.yield()
+        }
     }
 
     private fun assertHears(speech: String) {
