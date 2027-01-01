@@ -1021,4 +1021,39 @@ describe("memory store step admission", () => {
     expect(attempt.status).toBe("cancelled");
     expect((await store.loadRun(runId))?.status).toBe("cancelled");
   });
+
+  it.each(["paused", "cancelled", "done", "failed"] as const)(
+    "refuses an unlimited attempt on a %s run without consuming pace",
+    async (status) => {
+      const clock = createFakeClock();
+      const store = createMemoryWorkflowStore();
+      const nonLiveRunId = await acceptRun(store, clock.now());
+      await store.transitionRun({ runId: nonLiveRunId, status, now: clock.now() });
+
+      const refused = await store.beginStepAttempt({
+        runId: nonLiveRunId,
+        stepId: "work",
+        incrementLoop: true,
+        now: clock.now(),
+      });
+
+      expect(refused.status).toBe("cancelled");
+      expect(refused.error).toBe(status);
+      expect(refused.finishedAt).toEqual(clock.now());
+      const nonLiveRun = await store.loadRun(nonLiveRunId);
+      expect(nonLiveRun?.status).toBe(status);
+      expect(nonLiveRun?.attempts.some((attempt) => attempt.status === "running")).toBe(false);
+
+      const liveRunId = await acceptRun(store, clock.now());
+      const admitted = await store.beginStepAttempt({
+        runId: liveRunId,
+        stepId: "work",
+        incrementLoop: true,
+        limits: { pace: { max: 1, windowMs: HOUR } },
+        now: clock.now(),
+      });
+
+      expect(admitted.status).toBe("running");
+    },
+  );
 });
