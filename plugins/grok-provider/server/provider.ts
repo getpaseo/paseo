@@ -23,7 +23,7 @@ import { askGrokQuestions } from "./questions.js";
 import { checkGrokStatus } from "./status.js";
 import { steerGrokPrompt } from "./steer.js";
 import { createGrokSubagentObserver } from "./subagents.js";
-import { grokTodoTimeline, mapGrokToolCall } from "./tool-calls.js";
+import { grokTodoTimeline, includeGrokToolCall, mapGrokToolCall } from "./tool-calls.js";
 import { createGrokTurnUsage } from "./turn-usage.js";
 
 const GROK_DOCS_URL = "https://paseo.sh/docs/providers/grok";
@@ -226,6 +226,7 @@ export function createGrokProvider(): ProviderRegistration {
         selectAuthMethod: (context) => selectGrokAuthMethod(env, context),
         waitForInitialCommands: true,
         clientCapabilities: { meta: { "x.ai/bashOutputNoColor": true } },
+        includeToolCall: includeGrokToolCall,
         autoAcceptMode: { mode: fullAccessMode, nativeMode: "default" },
         modeMetadata,
       },

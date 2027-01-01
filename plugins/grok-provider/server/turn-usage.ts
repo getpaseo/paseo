@@ -30,6 +30,8 @@ const sessionNotificationSchema = z.object({
     model_id: z.string().min(1).optional().catch(undefined),
     context_window_selection: positiveTokens,
     context_window: positiveTokens,
+    tokens_used: tokenCount,
+    tokens_before: tokenCount,
   }),
 });
 
@@ -75,6 +77,8 @@ interface SessionModelState {
   contextWindows: Map<string, number>;
   activeContextWindow?: ActiveContextWindow;
   turnCached?: TurnCachedTokens;
+  compactionSeq?: number;
+  activeCompactionId?: string | null;
 }
 
 export interface GrokTurnUsage {
@@ -151,6 +155,38 @@ function buildTurnResultUsage(
   return usage;
 }
 
+function compactionUpdate(
+  session: SessionModelState,
+  update: z.infer<typeof sessionNotificationSchema>["update"],
+): AcpVendorUpdate | null {
+  const kind = update.sessionUpdate;
+  if (
+    kind !== "auto_compact_started" &&
+    kind !== "auto_compact_completed" &&
+    kind !== "compaction_recorded"
+  ) {
+    return null;
+  }
+  const id =
+    kind === "auto_compact_completed" && session.activeCompactionId
+      ? session.activeCompactionId
+      : `grok-compact:${(session.compactionSeq = (session.compactionSeq ?? 0) + 1)}`;
+  session.activeCompactionId = kind === "auto_compact_started" ? id : null;
+  let preTokens: number | undefined;
+  if (kind === "auto_compact_started") preTokens = update.tokens_used;
+  else if (kind === "auto_compact_completed") preTokens = update.tokens_before;
+  return {
+    type: "timeline",
+    item: {
+      id,
+      type: "compaction",
+      status: kind === "auto_compact_started" ? "loading" : "completed",
+      trigger: "auto",
+      ...(preTokens !== undefined ? { preTokens } : {}),
+    },
+  };
+}
+
 /** Tracks per-session model IDs and context windows, mapping notifications and results to usage/errors. */
 export function createGrokTurnUsage(
   contextWindowFor: (modelId: string | undefined) => number | undefined,
@@ -188,6 +224,8 @@ export function createGrokTurnUsage(
         contextWindows,
         activeContextWindow: carryContextWindow(existing?.activeContextWindow, modelId),
         turnCached: existing?.turnCached,
+        compactionSeq: existing?.compactionSeq,
+        activeCompactionId: existing?.activeCompactionId,
       });
     },
 
@@ -218,6 +256,13 @@ export function createGrokTurnUsage(
         }
         return null;
       }
+      let session = sessions.get(context.sessionId);
+      if (!session) {
+        session = { modelId: undefined, contextWindows: new Map() };
+        sessions.set(context.sessionId, session);
+      }
+      const compaction = compactionUpdate(session, update);
+      if (compaction) return compaction;
       if (update.sessionUpdate === "retry_state" && update.type === "failed") {
         const description = update.message?.trim();
         return {

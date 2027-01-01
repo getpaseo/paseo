@@ -460,3 +460,10 @@ export function grokTodoTimeline(call: AcpToolCallSnapshot): AcpToolCallTimeline
   }
   return { items: [] };
 }
+
+export function includeGrokToolCall(call: AcpToolCallSnapshot): boolean {
+  if (call.id.startsWith("agent-host-approval-") || call.id.startsWith("wf:")) return false;
+  const hasInput =
+    call.input !== null && (typeof call.input !== "object" || Object.keys(call.input).length > 0);
+  return Boolean(call.kind || call.name || (call.title && call.title !== "Tool call") || hasInput);
+}
