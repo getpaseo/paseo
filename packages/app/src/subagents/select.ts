@@ -291,17 +291,20 @@ export function useRefreshProviderSubagents({
 
   useEffect(() => {
     if (!enabled || !client) return;
-    // This mounted track holds one reference on the parent, so a reconnect only lists the chats
-    // still on screen.
-    useProviderSubagentStore.getState().trackParent(serverId, parentAgentId);
+    let tracked = false;
     const cancel = runAfterSwitch(() => {
+      // This mounted track holds one reference on the parent, so a reconnect only lists the chats
+      // still on screen. It starts with the deferred refresh, so a resync during a workspace
+      // switch cannot list the chat ahead of the reveal.
+      useProviderSubagentStore.getState().trackParent(serverId, parentAgentId);
+      tracked = true;
       void refreshProviderSubagents(client, serverId, parentAgentId, { track: false }).catch(
         ignoreProviderSubagentRefreshError,
       );
     });
     return () => {
       cancel();
-      useProviderSubagentStore.getState().untrackParent(serverId, parentAgentId);
+      if (tracked) useProviderSubagentStore.getState().untrackParent(serverId, parentAgentId);
     };
   }, [client, enabled, parentAgentId, runAfterSwitch, serverId]);
 }
