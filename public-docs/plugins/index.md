@@ -146,7 +146,7 @@ Or install the directory from the app:
 1. Open **Plugins** from the sidebar or **Settings → Plugins**.
 2. Open the **⋯** menu and choose **Install from source**.
 3. Paste `/absolute/path/to/workspace-plugin` into **Plugin source**.
-4. When multiple hosts are configured, choose the target host under **Install on**.
+4. When multiple hosts are configured, keep only the target host checked under **Install on** (every eligible host is preselected).
 5. Select **Install** (or **Install on `<host>`**). The app uses the plugin ID from `paseo-plugin.json`.
 
 The source field also accepts Git repositories, npm packages, and plugin subdirectories. See
