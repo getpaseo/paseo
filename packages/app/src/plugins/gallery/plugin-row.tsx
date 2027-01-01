@@ -23,12 +23,12 @@ export function PluginTile({
   /** Fades the picture or initial, for a plugin that is off. */
   faded?: boolean;
 }) {
-  const tileStyle = useMemo(() => [styles.tile, size === "lg" && styles.tileLarge], [size]);
-  const imageStyle = useMemo(() => [tileStyle, faded && styles.faded], [faded, tileStyle]);
-  const initialStyle = useMemo(
-    () => [size === "lg" ? styles.initialLarge : styles.initial, faded && styles.faded],
-    [faded, size],
-  );
+  const tileStyle = [styles.tile, size === "lg" && styles.tileLarge];
+  const imageStyle = [tileStyle, faded && styles.faded];
+  const initialStyle = [
+    size === "lg" ? styles.initialLarge : styles.initial,
+    faded && styles.faded,
+  ];
   const source = useMemo(() => (icon ? { uri: icon } : null), [icon]);
   if (source) return <Image source={source} style={imageStyle} accessibilityIgnoresInvertColors />;
   return (

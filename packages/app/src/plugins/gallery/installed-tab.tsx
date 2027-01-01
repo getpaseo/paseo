@@ -221,7 +221,8 @@ function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
     [copy, off, plugin.required],
   );
   // A phone row cannot fit a folder path and what is happening to the plugin.
-  const meta = compact && change && !listing ? undefined : installedMeta(entry, listing);
+  let meta: string | undefined;
+  if (!(compact && change && !listing)) meta = installedMeta(entry, listing);
   return (
     <PluginRow
       {...row}

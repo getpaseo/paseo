@@ -146,17 +146,16 @@ export function MenuTrigger({
       style={style}
       testID={testID}
     >
-      {({ hovered, open }: TriggerState) =>
-        pending ? (
-          <ThemedSpinner size={glyphSize} uniProps={mutedIconColorMapping} />
-        ) : (
+      {({ hovered, open }: TriggerState) => {
+        if (pending) return <ThemedSpinner size={glyphSize} uniProps={mutedIconColorMapping} />;
+        return (
           <Icon
             name="more"
             bareSize={glyphSize}
             tone={hovered || open ? "foreground" : undefined}
           />
-        )
-      }
+        );
+      }}
     </DropdownMenuTrigger>
   );
 }
@@ -346,7 +345,7 @@ export function PluginActionsMenu({
   const { t } = useTranslation();
   const available = useInstalledActions(serverId, plugin, canManage);
   // A page with a switch for the plugin does not repeat it in the menu.
-  const actions = togglesPlugin ? available : available.filter((action) => action !== "power");
+  const actions = available.filter((action) => togglesPlugin || action !== "power");
   const [logsOpen, setLogsOpen] = useState(false);
   const change = useCallback((next: PluginChange) => onChange?.(next), [onChange]);
   const remove = useCallback(() => onRemove?.(), [onRemove]);

@@ -98,7 +98,43 @@ export async function selectPluginRowAction(
   action: "Disable" | "Enable" | "Logs" | "Reload" | "Uninstall",
 ): Promise<void> {
   await openPluginRowMenu(page, pluginId);
-  await page.getByRole("menuitem", { name: action, exact: true }).click();
+  await chooseMenuItem(page, action);
+}
+
+/** Picks from the menu that is open. */
+export async function chooseMenuItem(page: Page, name: string): Promise<void> {
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
+export async function expectMenuItemsDisabled(page: Page, names: readonly (string | RegExp)[]) {
+  for (const name of names) {
+    await expect(page.getByRole("menuitem", { name, exact: true })).toBeDisabled();
+  }
+}
+
+/** How the row paints its name and description, and how tall it is, to tell what a change moves. */
+export async function pluginRowLook(
+  page: Page,
+  pluginId: string,
+  text: { name: string; description: string },
+): Promise<{ name: string; description: string; height: number }> {
+  const row = pluginRow(page, pluginId);
+  const color = (value: string) =>
+    row.getByText(value, { exact: true }).evaluate((node) => getComputedStyle(node).color);
+  return {
+    name: await color(text.name),
+    description: await color(text.description),
+    height: (await row.boundingBox())!.height,
+  };
+}
+
+/** Reachable by scrolling. Retried, because a menu takes its height limit after it appears. */
+export async function expectMenuItemReachable(page: Page, name: string): Promise<void> {
+  const item = page.getByRole("menuitem", { name, exact: true });
+  await expect(async () => {
+    await item.scrollIntoViewIfNeeded();
+    await expect(item).toBeInViewport({ ratio: 1, timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
 }
 
 /** The menu's items as read, top to bottom, without the descriptions under them. */

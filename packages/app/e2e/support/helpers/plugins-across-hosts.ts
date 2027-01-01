@@ -2,7 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import { keepStorageOnNextLoad } from "./hosts";
 import { LISTING } from "./plugin-directory";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { pluginPageHost, pluginPageRoute, pluginRow } from "./plugin-gallery";
+import { pluginPageHost, pluginPageRoute, pluginRow, pluginRowLook } from "./plugin-gallery";
 
 /** Plugins on several hosts: which hosts have a plugin, and acting on some or all of them. */
 
@@ -79,13 +79,8 @@ export async function selectHostAction(
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
-/** The name's and description's colors on the row, to tell which of them a change repaints. */
-export async function pluginRowColors(page: Page): Promise<{ name: string; description: string }> {
-  const color = (text: string) =>
-    pluginRow(page, PLUGIN_ID)
-      .getByText(text, { exact: true })
-      .evaluate((node) => getComputedStyle(node).color);
-  return { name: await color(LISTING.name), description: await color(LISTING.description) };
+export function directoryRowLook(page: Page) {
+  return pluginRowLook(page, PLUGIN_ID, LISTING);
 }
 
 /** The badge and muted name say it, so no line repeats it or names hosts. */
@@ -96,7 +91,7 @@ export async function expectPluginDisabledEverywhere(
   const row = pluginRow(page, PLUGIN_ID);
   await expect(row.getByText("disabled", { exact: true })).toBeVisible();
   await expect(row).not.toContainText("Disabled");
-  const disabled = await pluginRowColors(page);
+  const disabled = await directoryRowLook(page);
   expect(disabled.name).not.toBe(enabled.name);
   expect(disabled.description).toBe(enabled.description);
 }

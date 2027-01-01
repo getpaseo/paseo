@@ -47,7 +47,9 @@ import {
   closePluginLogs,
   expectGalleryMenuWithoutSourceInstall,
   expectNoPluginRequiredBadge,
+  chooseMenuItem,
   expectMenuItems,
+  expectMenuItemsDisabled,
   expectPluginFailed,
   expectPluginHealthy,
   expectPluginOff,
@@ -74,6 +76,7 @@ import {
   openPlugins,
   openSourceInstall,
   pluginRow,
+  pluginRowLook,
   pluginRowMenu,
   reloadPluginFromPage,
   removePluginFromPage,
@@ -1225,37 +1228,31 @@ for (const viewport of [
       await openPluginsAtWidth(page, viewport.width);
 
       const row = pluginRow(page, id);
-      const title = row.getByText(id, { exact: true });
-      const description = row.getByText("Row menu test plugin", { exact: true });
-      const color = (element: Locator) => element.evaluate((node) => getComputedStyle(node).color);
-      const height = async () => (await row.boundingBox())!.height;
+      const look = () => pluginRowLook(page, id, { name: id, description: "Row menu test plugin" });
 
       await expectPluginOn(page, id);
       await expect(row.getByRole("switch")).toHaveCount(0);
-      const enabledHeight = await height();
-      const titleColor = await color(title);
-      const descriptionColor = await color(description);
+      const enabled = await look();
       const trigger = (await pluginRowMenu(page, id).boundingBox())!;
       expect(trigger.width).toBeGreaterThanOrEqual(viewport.minTarget);
       expect(trigger.height).toBeGreaterThanOrEqual(viewport.minTarget);
 
       await openPluginRowMenu(page, id);
       await expectMenuItems(page, ["Disable", ...ROW_MENU]);
-      await page.getByRole("menuitem", { name: "Disable", exact: true }).click();
+      await chooseMenuItem(page, "Disable");
       await expectPluginOff(page, id);
       await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
-      expect(await color(title)).not.toBe(titleColor);
-      expect(await color(description)).toBe(descriptionColor);
-      expect(await height()).toBe(enabledHeight);
+      const disabled = await look();
+      expect(disabled.name).not.toBe(enabled.name);
+      expect(disabled.description).toBe(enabled.description);
+      expect(disabled.height).toBe(enabled.height);
 
       await openPluginRowMenu(page, id);
       await expectMenuItems(page, ["Enable", ...ROW_MENU]);
-      await expect(page.getByRole("menuitem", { name: "Reload", exact: true })).toBeDisabled();
-      await expect(page.getByRole("menuitem", { name: /^Mark required/ })).toBeDisabled();
-      await page.getByRole("menuitem", { name: "Enable", exact: true }).click();
+      await expectMenuItemsDisabled(page, ["Reload", /^Mark required/]);
+      await chooseMenuItem(page, "Enable");
       await expectPluginOn(page, id);
-      expect(await color(title)).toBe(titleColor);
-      expect(await height()).toBe(enabledHeight);
+      expect(await look()).toEqual(enabled);
 
       // Using the menu and what it opens never opens the row underneath.
       await selectPluginRowAction(page, id, "Logs");
@@ -1266,7 +1263,7 @@ for (const viewport of [
       await expect(logsTitle).toBeHidden();
       await expectPluginsRoute(page);
 
-      await title.click();
+      await row.getByText(id, { exact: true }).click();
       await expect(page.getByTestId("plugin-page-name")).toHaveText(id);
       await expectPluginPageOn(page, id);
     },

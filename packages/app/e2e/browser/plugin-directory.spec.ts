@@ -14,6 +14,7 @@ import {
   verifyLocalizedMediaInDirectory,
 } from "../support/helpers/plugin-directory";
 import {
+  expectMenuItemReachable,
   expectMenuItems,
   openPluginRowMenu,
   selectInstalledTab,
@@ -58,9 +59,7 @@ test("an installed plugin's row offers what its page's menu does, after Disable"
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 844, height: 300 });
     await openPluginRowMenu(page, "directory-example");
-    const last = page.getByRole("menuitem", { name: "Uninstall", exact: true });
-    await last.scrollIntoViewIfNeeded();
-    await expect(last).toBeInViewport({ ratio: 1 });
+    await expectMenuItemReachable(page, "Uninstall");
   });
 });
 

@@ -9,6 +9,7 @@ import { answerDialog } from "../support/helpers/dialog";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
   confirmInstall,
+  directoryRowLook,
   expectPluginDisabledEverywhere,
   expectPluginHosts,
   expectPluginStatus,
@@ -19,7 +20,6 @@ import {
   openListingInstall,
   openPageInstall,
   openPluginLink,
-  pluginRowColors,
   selectHostAction,
   toggleInstallHost,
 } from "../support/helpers/plugins-across-hosts";
@@ -115,7 +115,7 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
   });
 
   await test.step("disabled on every host reads as it does with one host", async () => {
-    const enabled = await pluginRowColors(page);
+    const enabled = await directoryRowLook(page);
     await selectHostAction(page, laptop.serverId, "Disable");
     await expectPluginDisabledEverywhere(page, enabled);
     await selectHostAction(page, laptop.serverId, "Enable");
