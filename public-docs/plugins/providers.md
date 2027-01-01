@@ -908,7 +908,15 @@ transformer implements this hook, passes the Paseo session ID, native ACP sessio
 wrap configuration, history mode (`replay` only when an existing native session was loaded), and
 `emit`, and calls `onToolCall`, `onTurnEnd`, `onReady` (awaited after any history replay settles
 and before `session.ready`), and `onClose`. Observer hook errors are isolated and logged so they
-never affect the parent session.
+never affect the parent session. `onNotification` receives a notification after `onToolCall` has
+run for every session update the agent sent before it.
+
+To render another session's tool calls in an observer, make a presenter for it with
+`context.toolCallPresenter(sessionId)`, using the ID you opened that session as. Pass each raw
+`tool_call` or `tool_call_update` to `presenter.present(update)` and emit the returned `items` on
+that session. Paseo merges the updates and applies your `includeToolCall`, `toolCall`, and
+`toolCallTimeline` as it does for the parent. The result also carries the merged `call`, and is
+`undefined` for other updates. Make one presenter per session.
 
 ## Test and publish
 

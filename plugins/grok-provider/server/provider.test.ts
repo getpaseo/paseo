@@ -35,9 +35,13 @@ interface FakeGrokSession {
   /** Notifications sent right before the prompt result. */
   notifications?: Array<{ method: string; params: unknown }>;
   promptResult?: { stopReason: string; _meta?: unknown };
+  /** History sent before `session/load` answers. */
+  replay?: Array<{ method: string; params: unknown }>;
 }
 
 interface FakeGrok {
+  /** What the Paseo host offers beyond the usual. */
+  hostCapabilities?: string[];
   version?: string;
   authenticated?: boolean;
   /** Stdout of `grok update --check --json`; the command fails when absent. */
@@ -62,6 +66,8 @@ interface FakeGrok {
   interject?: { result: unknown } | { error: { code: number; message: string } };
   /** Per-session setup and replies keyed by `sessionId` for `session/load`. */
   sessions?: Record<string, FakeGrokSession>;
+  /** Notifications sent after a cancelled prompt's result. */
+  afterCancel?: Array<{ method: string; params: unknown }>;
   /** `session/update` payloads sent before a prompt ends. */
   toolUpdates?: unknown[];
   /**
@@ -145,7 +151,11 @@ function fakeGrokSource(grok: FakeGrok): string {
         const fail = (error) => send({ id, error });
         if (method === undefined) {
           if (!asked || id !== "ask-" + (sent - 1)) return;
-          if (cancelled) return send({ id: promptId, result: { stopReason: "cancelled" } });
+          if (cancelled) {
+            send({ id: promptId, result: { stopReason: "cancelled" } });
+            for (const note of grok.afterCancel ?? []) send(note);
+            return;
+          }
           for (const body of asked.after ?? []) update(activeSessionId, body);
           ask();
         } else if (method === "session/cancel" && asked) {
@@ -175,6 +185,7 @@ function fakeGrokSource(grok: FakeGrok): string {
         } else if (method === "session/load") {
           activeSessionId = params.sessionId;
           const custom = sessionFor(params.sessionId);
+          for (const note of custom?.replay ?? []) send(note);
           reply({
             modes: defaultModes,
             configOptions: custom?.configOptions ?? session.configOptions,
@@ -283,6 +294,7 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
       "prompt.image",
       "prompt.steer",
       "permission",
+      ...(grok.hostCapabilities ?? []),
     ],
   });
   connections.push(connection);
@@ -302,7 +314,8 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
           event.type === type && matches(event as Extract<ProviderEvent, { type: Type }>),
       );
       if (found) return found;
-      const failure = events.find(isFailure);
+      // A subagent's session closes before the one a test is waiting to see closed.
+      const failure = events.find((event) => event.type !== type && isFailure(event));
       if (failure) throw new Error(`No ${type} after: ${JSON.stringify(failure)}`);
       await new Promise<void>((resolve) => waiting.push(resolve));
     }
@@ -315,14 +328,20 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
     sessionId = "session",
     mode,
     persistence,
-  }: { sessionId?: string; mode?: string; persistence?: ProviderPersistence } = {}) {
+    history = "skip",
+  }: {
+    sessionId?: string;
+    mode?: string;
+    persistence?: ProviderPersistence;
+    history?: "replay" | "skip";
+  } = {}) {
     await connection.send({
       type: "session.open",
       requestId: `open-${sessionId}`,
       sessionId,
       config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, mode, persist: false },
       persistence,
-      history: "skip",
+      history,
     });
     await until("session.ready", (event) => event.sessionId === sessionId);
   }
@@ -1030,6 +1049,485 @@ describe("Grok Build plan approval", () => {
     expect(toolRows(session.events)).toMatchObject([
       { name: "plan_approval", detail: { text: plan }, metadata: { approved: true } },
     ]);
+  });
+});
+
+describe("Grok Build subagents", () => {
+  // The shapes Grok 2.0.31 puts on the wire.
+  const parent = "grok-session";
+  const child = "019ee5a1-child";
+  const spawnCall = "call-spawn\nfc_0";
+
+  const update = (sessionId: string, body: object) => ({
+    method: "session/update",
+    params: { sessionId, update: body },
+  });
+  const lifecycle = (body: object, method = "_x.ai/session_notification") => ({
+    method,
+    params: { sessionId: parent, update: body },
+  });
+  const text = ({
+    sessionId,
+    sessionUpdate,
+    value,
+  }: {
+    sessionId: string;
+    sessionUpdate: string;
+    value: string;
+  }) => update(sessionId, { sessionUpdate, content: { type: "text", text: value } });
+  const reply = (value: string, sessionId = child) =>
+    text({ sessionId, sessionUpdate: "agent_message_chunk", value });
+
+  function spawnRow({ sessionId = parent, toolCallId = spawnCall } = {}) {
+    const rawInput = { prompt: "Return SUB_OK", description: "Return SUB_OK" };
+    return [
+      update(sessionId, {
+        sessionUpdate: "tool_call",
+        toolCallId,
+        title: "spawn_subagent",
+        rawInput,
+      }),
+      update(sessionId, {
+        sessionUpdate: "tool_call_update",
+        toolCallId,
+        kind: "other",
+        title: "Return SUB_OK",
+        rawInput: { variant: "Task", ...rawInput },
+      }),
+    ];
+  }
+
+  function spawned({
+    subagentId = child,
+    parentId = parent,
+    method,
+  }: { subagentId?: string; parentId?: string; method?: string } = {}) {
+    return lifecycle(
+      {
+        sessionUpdate: "subagent_spawned",
+        subagent_id: subagentId,
+        child_session_id: subagentId,
+        parent_session_id: parentId,
+        subagent_type: "general-purpose",
+        description: "Return SUB_OK",
+      },
+      method,
+    );
+  }
+
+  function finished({ method, ...fields }: { method?: string; [field: string]: unknown } = {}) {
+    return lifecycle(
+      {
+        sessionUpdate: "subagent_finished",
+        subagent_id: child,
+        child_session_id: child,
+        status: "completed",
+        output: "SUB_OK",
+        tokens_used: 0,
+        ...fields,
+      },
+      method,
+    );
+  }
+
+  // A shell command, a file read and an MCP call, as Grok streams them in any session.
+  function toolFrames(sessionId: string) {
+    const call = ({
+      toolCallId,
+      title,
+      rawInput,
+      rawOutput,
+    }: {
+      toolCallId: string;
+      title: string;
+      rawInput: object;
+      rawOutput: object;
+    }) => [
+      update(sessionId, { sessionUpdate: "tool_call", toolCallId, title, rawInput }),
+      update(sessionId, {
+        sessionUpdate: "tool_call_update",
+        toolCallId,
+        status: "completed",
+        rawOutput,
+      }),
+    ];
+    return [
+      ...call({
+        toolCallId: "call-shell",
+        title: "run_terminal_command",
+        rawInput: { variant: "Bash", command: "ls" },
+        rawOutput: { type: "Bash", output_for_prompt: "a.txt", exit_code: 0 },
+      }),
+      ...call({
+        toolCallId: "call-read",
+        title: "read_file",
+        rawInput: { variant: "ReadFile", target_file: "a.txt" },
+        rawOutput: { type: "ReadFile", FileContent: { raw_output: "hello" } },
+      }),
+      ...call({
+        toolCallId: "call-mcp",
+        title: "use_tool",
+        rawInput: { tool_name: "linear__get_issue" },
+        rawOutput: { type: "Text" },
+      }),
+    ];
+  }
+
+  // A saved session's history arrives under the ID it was saved with.
+  function savedAs(sessionId: string, frames: { method: string; params: object }[]) {
+    return frames.map(({ method, params }) => ({
+      method,
+      params: JSON.parse(
+        JSON.stringify(params).replaceAll(`"${parent}"`, `"${sessionId}"`),
+      ) as unknown,
+    }));
+  }
+
+  async function run(grok: FakeGrok) {
+    const session = await connect({ ...grok, hostCapabilities: ["session.subsession"] });
+    await session.open();
+    await session.prompt();
+    return session;
+  }
+
+  function items(events: ProviderEvent[], sessionId: string) {
+    return events.flatMap((event) =>
+      event.type === "timeline.item" && event.sessionId === sessionId ? [event.item] : [],
+    );
+  }
+
+  // The timeline keeps the latest version of each row.
+  function rows(events: ProviderEvent[], sessionId: string) {
+    return [...new Map(items(events, sessionId).map((item) => [item.id, item])).values()];
+  }
+
+  function replies(events: ProviderEvent[], sessionId = child) {
+    return items(events, sessionId).flatMap((item) =>
+      item.type === "assistant_message" ? [item.text] : [],
+    );
+  }
+
+  function turns(events: ProviderEvent[], sessionId = child) {
+    return events.flatMap((event) =>
+      event.type === "session.turn" && event.sessionId === sessionId ? [event.state] : [],
+    );
+  }
+
+  function opened(events: ProviderEvent[]) {
+    return events.flatMap((event) =>
+      event.type === "session.opened" && event.sessionId !== "session" ? [event] : [],
+    );
+  }
+
+  it("shows a subagent's run as its own session, and none of it in the parent's", async () => {
+    const session = await run({
+      notifications: [
+        ...spawnRow(),
+        spawned(),
+        { method: "_x.ai/queue/changed", params: { sessionId: child, entries: [] } },
+        text({ sessionId: child, sessionUpdate: "user_message_chunk", value: "Return SUB_OK" }),
+        text({ sessionId: child, sessionUpdate: "agent_thought_chunk", value: "The user" }),
+        text({ sessionId: child, sessionUpdate: "agent_thought_chunk", value: " wants SUB_OK." }),
+        ...toolFrames(child),
+        reply("SUB"),
+        reply("_OK"),
+        lifecycle({ sessionUpdate: "subagent_progress", subagent_id: child, turn_count: 1 }),
+        finished(),
+        update(parent, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: spawnCall,
+          status: "completed",
+          rawOutput: { type: "SubagentCompleted", subagent_id: child, output: "SUB_OK" },
+        }),
+      ],
+    });
+
+    expect(opened(session.events)).toMatchObject([
+      {
+        sessionId: child,
+        parentSessionId: "session",
+        toolCallId: spawnCall,
+        title: "general-purpose",
+        description: "Return SUB_OK",
+        restoration: "parent",
+      },
+    ]);
+    expect(turns(session.events)).toEqual(["started", "completed"]);
+    expect(rows(session.events, child)).toMatchObject([
+      { type: "user_message", text: "Return SUB_OK" },
+      { type: "reasoning", text: "The user wants SUB_OK." },
+      { name: "run_terminal_command", status: "completed", detail: { type: "shell" } },
+      { name: "read_file", status: "completed", detail: { type: "read", content: "hello" } },
+      { name: "use_tool", status: "completed" },
+      { type: "assistant_message", text: "SUB_OK" },
+    ]);
+    expect(rows(session.events, "session")).toMatchObject([
+      { type: "user_message", text: "hello" },
+      {
+        name: "spawn_subagent",
+        status: "completed",
+        detail: { type: "sub_agent", description: "Return SUB_OK", childSessionId: child },
+      },
+    ]);
+
+    await session.connection.send({
+      type: "session.close",
+      requestId: "close",
+      sessionId: "session",
+    });
+    await session.until("session.closed", (event) => event.sessionId === "session");
+    const closed = session.events.flatMap((event) =>
+      event.type === "session.closed" ? [event.sessionId] : [],
+    );
+    expect(closed).toEqual([child, "session"]);
+  });
+
+  it("shows a subagent's tool calls the way it shows the parent's", async () => {
+    const session = await run({
+      notifications: [...toolFrames(parent), spawned(), ...toolFrames(child), finished()],
+    });
+
+    const own = rows(session.events, "session").filter((item) => item.type === "tool_call");
+    expect(own).toHaveLength(3);
+    expect(rows(session.events, child).filter((item) => item.type === "tool_call")).toEqual(own);
+  });
+
+  it.each([
+    {
+      chunks: [
+        "Done.\n\n<sub",
+        "agent_meta>id=1, tool_calls=0</subagent_",
+        "meta>\n\n<subagent_result>\nsubagent_id: 1\n",
+        "</subagent_result>",
+      ],
+      output: "Done.",
+      published: ["Done."],
+    },
+    // Only wrappers streamed, so the reply is the finished output.
+    {
+      chunks: ["<subagent_", "meta>id=1</subagent_meta>"],
+      output: "SUB_OK",
+      published: ["SUB_OK"],
+    },
+    // A wrapper the turn cut short is dropped.
+    { chunks: ["Done.\n<subagent_result>\nsubagent_id: 1"], output: "Done.", published: ["Done."] },
+    // Text that only looked like a tag arrives once the turn ends.
+    { chunks: ["a <sub"], output: "a <sub", published: ["a", "a <sub"] },
+    // A first line's indentation is markdown; the blank lines before it are not.
+    { chunks: ["\n\n    code\n", "done"], output: "", published: ["    code", "    code\ndone"] },
+  ])("never shows Grok's wrapper in $chunks", async ({ chunks, output, published }) => {
+    const session = await run({
+      notifications: [spawned(), ...chunks.map((chunk) => reply(chunk)), finished({ output })],
+    });
+
+    // Every publish, not only the last: a tag shown and then taken back is still shown.
+    expect(replies(session.events)).toEqual(published);
+    expect(rows(session.events, child)).toMatchObject([
+      { type: "assistant_message", text: published.at(-1) },
+    ]);
+  });
+
+  it("keeps the spawn link when a subagent's call with the same ID fails", async () => {
+    const childFailure = update("first", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call-2",
+      status: "failed",
+    });
+    const session = await run({
+      notifications: [
+        ...spawnRow({ sessionId: parent, toolCallId: "call-1" }),
+        spawned({ subagentId: "first" }),
+        ...spawnRow({ sessionId: parent, toolCallId: "call-2" }),
+        childFailure,
+        spawned({ subagentId: "second" }),
+      ],
+    });
+
+    expect(opened(session.events)).toMatchObject([
+      { sessionId: "first", toolCallId: "call-1" },
+      { sessionId: "second", toolCallId: "call-2" },
+    ]);
+  });
+
+  it.each([
+    { streamed: "I'll look.", published: ["I'll look.", "SUB_OK"] },
+    { streamed: "SUB_OK", published: ["SUB_OK"] },
+  ])(
+    "shows the finished answer once when a tool call follows $streamed",
+    async ({ streamed, published }) => {
+      const session = await run({
+        notifications: [spawned(), reply(streamed), ...toolFrames(child), finished()],
+      });
+
+      expect(replies(session.events)).toEqual(published);
+    },
+  );
+
+  it("leaves a finished subagent's calls alone when an update trails in", async () => {
+    const late = update(child, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call-shell",
+      status: "completed",
+    });
+    const session = await run({
+      notifications: [spawned(), ...toolFrames(child), finished(), late],
+    });
+
+    expect(rows(session.events, child)).toMatchObject([
+      { name: "run_terminal_command", detail: { type: "shell" } },
+      { name: "read_file" },
+      { name: "use_tool" },
+      { type: "assistant_message" },
+    ]);
+  });
+
+  it("publishes a subagent's prompt once and whole", async () => {
+    const prompt = (value: string) =>
+      text({ sessionId: child, sessionUpdate: "user_message_chunk", value });
+    const session = await run({
+      notifications: [spawned(), prompt("Return "), prompt("SUB_OK"), finished()],
+    });
+
+    expect(items(session.events, child).filter((item) => item.type === "user_message")).toEqual([
+      expect.objectContaining({ text: "Return SUB_OK" }),
+    ]);
+  });
+
+  it("links a retried spawn to its own call, not the one that failed", async () => {
+    const failed = update(parent, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call-1",
+      status: "failed",
+    });
+    const session = await run({
+      notifications: [
+        ...spawnRow({ sessionId: parent, toolCallId: "call-1" }),
+        failed,
+        ...spawnRow({ sessionId: parent, toolCallId: "call-2" }),
+        spawned(),
+      ],
+    });
+
+    expect(opened(session.events)).toMatchObject([{ toolCallId: "call-2" }]);
+  });
+
+  const outOfTurns = [{ type: "error", message: "Out of turns" }];
+
+  it.each([
+    ["success", "completed", []],
+    ["failed", "failed", outOfTurns],
+    ["error", "failed", outOfTurns],
+    ["cancelled", "canceled", []],
+    ["killed", "canceled", []],
+    ["stopped", "canceled", []],
+  ])("ends a subagent reported %s as %s", async (status, state, shown) => {
+    const session = await run({
+      notifications: [spawned(), finished({ status, output: null, error: "Out of turns" })],
+    });
+
+    expect(turns(session.events)).toEqual(["started", state]);
+    expect(rows(session.events, child)).toMatchObject(shown);
+  });
+
+  it("ends a subagent that finishes after the cancelled turn does", async () => {
+    const running = update(child, {
+      sessionUpdate: "tool_call",
+      toolCallId: "call-sleep",
+      title: "run_terminal_command",
+      rawInput: { variant: "Bash", command: "sleep 60" },
+    });
+    const session = await connect({
+      hostCapabilities: ["session.subsession"],
+      notifications: [spawned(), running],
+      asks: [runCommand],
+      afterCancel: [
+        finished({ status: "cancelled", output: null, error: "Subagent was cancelled" }),
+      ],
+    });
+    await session.open();
+    await session.startPrompt();
+    await session.until("session.permission");
+
+    await session.connection.send({
+      type: "session.interrupt",
+      requestId: "stop",
+      sessionId: "session",
+    });
+    await session.until(
+      "session.turn",
+      (event) => event.sessionId === child && event.state === "canceled",
+    );
+
+    expect(rows(session.events, child)).toMatchObject([{ status: "canceled" }]);
+  });
+
+  it("links subagents that share a description to their calls, nested ones included", async () => {
+    const session = await run({
+      notifications: [
+        ...spawnRow({ sessionId: parent, toolCallId: "call-1" }),
+        ...spawnRow({ sessionId: parent, toolCallId: "call-2" }),
+        spawned({ subagentId: "first" }),
+        // A nested spawn announced while the root still has one waiting for its subagent. Call IDs
+        // are per session, so the subagent's own may repeat the root's claimed one.
+        ...spawnRow({ sessionId: "first", toolCallId: "call-1" }),
+        ...spawnRow({ sessionId: "first", toolCallId: "call-nested" }),
+        spawned({ subagentId: "nested", parentId: "first" }),
+        spawned({ subagentId: "second" }),
+        // A session Grok never introduced stays out of the timeline.
+        reply("stray", "unknown"),
+      ],
+    });
+
+    expect(opened(session.events)).toMatchObject([
+      { sessionId: "first", parentSessionId: "session", toolCallId: "call-1" },
+      { sessionId: "nested", parentSessionId: "first", toolCallId: "call-1" },
+      { sessionId: "second", parentSessionId: "session", toolCallId: "call-2" },
+    ]);
+    expect(rows(session.events, "session").map((item) => item.type)).toEqual([
+      "user_message",
+      "tool_call",
+      "tool_call",
+    ]);
+    expect(items(session.events, "unknown")).toEqual([]);
+  });
+
+  it("restores subagents when a saved session loads", async () => {
+    const saved = "saved-session";
+    const replayed = "_x.ai/session/update";
+    const interrupted = "interrupted";
+    const session = await connect({
+      hostCapabilities: ["session.subsession"],
+      sessions: {
+        [saved]: {
+          replay: savedAs(saved, [
+            ...spawnRow({ sessionId: saved }),
+            update(saved, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: spawnCall,
+              status: "completed",
+              rawOutput: { type: "SubagentCompleted", subagent_id: child, output: "SUB_OK" },
+            }),
+            spawned({ method: replayed }),
+            reply("SUB_OK"),
+            finished({ method: replayed }),
+            spawned({ subagentId: interrupted, method: replayed }),
+          ]),
+        },
+      },
+    });
+
+    await session.open({
+      persistence: { version: 1, data: { sessionId: saved } },
+      history: "replay",
+    });
+
+    expect(opened(session.events)).toMatchObject([
+      { sessionId: child, parentSessionId: "session", toolCallId: spawnCall },
+      { sessionId: interrupted, parentSessionId: "session" },
+    ]);
+    expect(replies(session.events)).toEqual(["SUB_OK"]);
+    expect(turns(session.events)).toEqual(["started", "completed"]);
+    expect(turns(session.events, interrupted)).toEqual(["started", "canceled"]);
   });
 });
 

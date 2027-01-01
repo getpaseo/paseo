@@ -51,6 +51,7 @@ import type {
   AcpSteerContext,
   AcpStreamMessage,
   AcpToolCallContext,
+  AcpToolCallPresenter,
   AcpToolCallSnapshot,
   AcpToolCallTimelineResult,
   AcpTransformer,
@@ -2221,7 +2222,11 @@ class AcpRuntime {
       }
     }
     const permissionId = `permission:${request.toolCall.toolCallId}`;
-    const { presentation } = this.presentToolCall(request.toolCall);
+    const { presentation } = this.presentToolCall({
+      update: request.toolCall,
+      sessionId: this.options.boundarySessionId,
+      tool: this.toolCalls.get(request.toolCall.toolCallId),
+    });
     return new Promise((resolve) => {
       this.openPermission(
         {
@@ -2575,13 +2580,18 @@ class AcpRuntime {
   }
 
   /** Merges an update into the call's earlier updates and runs it through the transformers. */
-  private presentToolCall(
-    update: ToolCall | ToolCallUpdate,
-  ): AcpToolCallPresentation & { context: AcpToolCallContext } {
-    const tool = this.toolCalls.get(update.toolCallId);
+  private presentToolCall({
+    update,
+    sessionId,
+    tool,
+  }: {
+    update: ToolCall | ToolCallUpdate;
+    sessionId: string;
+    tool: AcpToolCallPresentation | undefined;
+  }): AcpToolCallPresentation & { context: AcpToolCallContext } {
     const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
     const context: AcpToolCallContext = {
-      sessionId: this.options.boundarySessionId,
+      sessionId,
       mcpServerNames: this.mcpServerNames,
       previous: tool?.presentation,
       contentUpdated: update.content !== undefined,
@@ -2601,6 +2611,61 @@ class AcpRuntime {
       if (transformed !== undefined) return transformed;
     }
     return undefined;
+  }
+
+  /**
+   * Applies an update to a call: its next state, the standard row to publish for it, and the items
+   * a transformer put in that row's place. The one decision behind every session's tool rows.
+   */
+  private advanceToolCall({
+    update,
+    sessionId,
+    tool,
+  }: {
+    update: ToolCall | ToolCallUpdate;
+    sessionId: string;
+    tool: AcpToolCallState | undefined;
+  }): {
+    state: AcpToolCallState;
+    row?: ToolCallTimelineItem;
+    replacement?: readonly ProviderTimelineItem[];
+  } {
+    const { source, presentation, context } = this.presentToolCall({ update, sessionId, tool });
+    const included = tool?.included ?? this.includesToolCall(presentation);
+    const replacement = included
+      ? this.transformToolCallTimeline(presentation, context)?.items
+      : undefined;
+    const rowTakesUpdate = included && replacement === undefined;
+    const hadRow = tool?.publishedToolRow ?? false;
+    const publishedToolRow = rowTakesUpdate || hadRow;
+    const state = { source, presentation, included, publishedToolRow };
+    // A replaced call keeps its row off the timeline, except to settle one already there.
+    if (!rowTakesUpdate && !(hadRow && isSettled(presentation))) return { state, replacement };
+    return { state, replacement, row: toolTimelineItem(presentation) };
+  }
+
+  /** Another session's calls, presented as this session's are and remembered apart from them. */
+  private toolCallPresenter(sessionId: string): AcpToolCallPresenter {
+    const calls = new Map<string, AcpToolCallState>();
+    return {
+      present: (update) => {
+        const parsed = rawToolCallUpdate.safeParse(update);
+        if (!parsed.success) return undefined;
+        const wire = parsed.data as ToolCall | ToolCallUpdate;
+        const tool = calls.get(wire.toolCallId);
+        const {
+          state,
+          row,
+          replacement = [],
+        } = this.advanceToolCall({
+          update: wire,
+          sessionId,
+          tool,
+        });
+        calls.set(state.presentation.id, state);
+        return { call: state.presentation, items: [...(row ? [row] : []), ...replacement] };
+      },
+    };
   }
 
   private reduceToolCall(
@@ -2625,34 +2690,23 @@ class AcpRuntime {
       current !== undefined &&
       this.liveOpenToolIds.has(current.id) &&
       this.toolKeepsTurnOpen(current);
-    const { source, presentation: snapshot, context } = this.presentToolCall(update);
-    const included = tool?.included ?? this.includesToolCall(snapshot);
-    if (!included) {
-      this.toolCalls.set(snapshot.id, {
-        source,
-        presentation: snapshot,
-        included: false,
-        publishedToolRow: false,
-      });
+    const { state, row, replacement } = this.advanceToolCall({
+      update,
+      sessionId: this.options.boundarySessionId,
+      tool,
+    });
+    if (!state.included) {
+      this.toolCalls.set(state.presentation.id, state);
       return;
     }
-    const replacement = this.transformToolCallTimeline(snapshot, context);
     if (replacement !== undefined) {
-      this.applyToolCallReplacement(
-        source,
-        snapshot,
-        replacement.items,
-        wasOpenQualifying,
-        wireSeq,
-        tool?.publishedToolRow ?? false,
-      );
+      this.applyToolCallReplacement(state, row, replacement, wasOpenQualifying, wireSeq);
       return;
     }
     const revealedAfterSuppression = tool?.included === true && !tool.publishedToolRow;
     this.publishToolCallRow(
       update.sessionUpdate === "tool_call" || revealedAfterSuppression,
-      source,
-      snapshot,
+      state,
       wasOpenQualifying,
       wireSeq,
     );
@@ -2661,17 +2715,12 @@ class AcpRuntime {
   /** Publishes a standard tool_call timeline row and updates live open-tool tracking. */
   private publishToolCallRow(
     clearsFallbackChunks: boolean,
-    source: AcpToolCallSnapshot,
-    snapshot: AcpToolCallSnapshot,
+    state: AcpToolCallState,
     wasOpenQualifying: boolean,
     wireSeq: number,
   ): void {
-    this.toolCalls.set(snapshot.id, {
-      source,
-      presentation: snapshot,
-      included: true,
-      publishedToolRow: true,
-    });
+    const snapshot = state.presentation;
+    this.toolCalls.set(snapshot.id, state);
     if (clearsFallbackChunks) this.fallbackChunkIds.clear();
     this.recordLastAssistantMessage(undefined);
     this.replacedOpenToolIds.delete(snapshot.id);
@@ -2695,31 +2744,22 @@ class AcpRuntime {
 
   /** Publishes a replaced call's timeline items and keeps its row off the timeline. */
   private applyToolCallReplacement(
-    source: AcpToolCallSnapshot,
-    snapshot: AcpToolCallSnapshot,
+    state: AcpToolCallState,
+    row: ToolCallTimelineItem | undefined,
     replacement: readonly ProviderTimelineItem[],
     wasOpenQualifying: boolean,
     wireSeq: number,
-    publishedToolRow: boolean,
   ): void {
-    this.toolCalls.set(snapshot.id, {
-      source,
-      presentation: snapshot,
-      included: true,
-      publishedToolRow,
-    });
+    const snapshot = state.presentation;
+    this.toolCalls.set(snapshot.id, state);
     const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
     this.liveOpenToolIds.delete(snapshot.id);
     if (this.replayWindow === null) {
       if (isOpen) this.replacedOpenToolIds.add(snapshot.id);
       else this.replacedOpenToolIds.delete(snapshot.id);
     }
-    if (publishedToolRow && (snapshot.status === "completed" || snapshot.status === "failed")) {
-      this.emit({
-        type: "timeline.item",
-        sessionId: this.options.boundarySessionId,
-        item: toolTimelineItem(snapshot),
-      });
+    if (row) {
+      this.emit({ type: "timeline.item", sessionId: this.options.boundarySessionId, item: row });
     }
     if (replacement.length > 0) {
       this.fallbackChunkIds.clear();
@@ -2743,6 +2783,7 @@ class AcpRuntime {
       launch: this.effectiveLaunch,
       wrap: input.config.wrap,
       history: isLoadedReplay ? "replay" : "skip",
+      toolCallPresenter: (sessionId) => this.toolCallPresenter(sessionId),
       emit: (event) => this.emitObserverEvent(event, sessionTree),
     };
     for (const transformer of this.transformers) {
@@ -2832,10 +2873,16 @@ class AcpRuntime {
   /**
    * Sees every notification in wire order. Returns "forward" for the ones the SDK should handle:
    * ACP's own notifications about this session.
+   *
+   * Observers are told through the notification lane, behind the session updates read before this
+   * message, so a call reaches `onToolCall` before any later notification reaches them. The SDK
+   * dispatches an update before it reads the next message.
    */
   private receiveNotification(method: string, params: unknown): "forward" | "consumed" {
     if (this.observerBacklog) this.observerBacklog.push({ method, params });
-    else this.notifyObservers(method, params);
+    else if (this.observers.length > 0) {
+      void this.enqueueNotification(() => this.notifyObservers(method, params));
+    }
     return this.routeNotification(method, params);
   }
 
@@ -3769,6 +3816,24 @@ function ownConnectorStream(source: Stream): {
       }
     },
   };
+}
+
+// The runtime's own updates arrive validated by the SDK. An observer holds raw JSON.
+const rawToolCallUpdate = z.looseObject({
+  sessionUpdate: z.enum(["tool_call", "tool_call_update"]),
+  toolCallId: z.string(),
+  name: z.string().nullish(),
+  title: z.string().nullish(),
+  kind: z.string().nullish(),
+  status: z.enum(["pending", "in_progress", "completed", "failed"]).nullish(),
+  rawInput: z.json().optional(),
+  rawOutput: z.json().optional(),
+  content: z.array(z.json()).nullish(),
+  locations: z.array(z.looseObject({ path: z.string() })).nullish(),
+});
+
+function isSettled(snapshot: AcpToolCallSnapshot): boolean {
+  return snapshot.status === "completed" || snapshot.status === "failed";
 }
 
 function mergeToolCallSnapshot(

@@ -33,6 +33,8 @@ const outputSchema = z.object({
     .catch(undefined),
 });
 
+const subagentSchema = z.object({ subagent_type: text, description: text, subagent_id: text });
+
 const contentSchema = z.array(
   z
     .object({
@@ -106,6 +108,19 @@ function searchDetail(parts: Parts): ProviderToolCallDetail {
   };
 }
 
+// The row for the call that starts a subagent; the subagent's own session holds its transcript.
+function subagentDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail {
+  const input = subagentSchema.safeParse(call.input).data ?? {};
+  const output = subagentSchema.safeParse(call.output).data ?? {};
+  return {
+    type: "sub_agent",
+    subAgentType: input.subagent_type ?? output.subagent_type,
+    description: input.description,
+    childSessionId: output.subagent_id,
+    log: "",
+  };
+}
+
 // `rawOutput.type` names the tool once it answers; `rawInput.variant` names it while it runs.
 const DETAILS: Readonly<Record<string, (parts: Parts) => ProviderToolCallDetail>> = {
   Bash: shellDetail,
@@ -136,7 +151,7 @@ export function mapGrokToolCall(
   context: AcpToolCallContext,
 ): AcpToolCallSnapshot {
   const name = toolName(call, context);
-  const detail = detailFor(call);
+  const detail = name === "spawn_subagent" ? subagentDetail(call) : detailFor(call);
   const mapped: AcpToolCallSnapshot = { ...call };
   if (name) mapped.name = name;
   if (detail) mapped.detail = detail;
