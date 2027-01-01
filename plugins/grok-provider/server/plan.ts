@@ -47,8 +47,9 @@ function decide(response: ProviderPermissionResponse): Decision {
     return { outcome: "approved", reply: { outcome: "approved" } };
   }
   // Dismiss carries the app's own wording as its message, which is not feedback on the plan.
-  const dismissed = response.selectedActionId === "dismiss";
-  const feedback = dismissed ? undefined : response.message?.trim();
+  // An interrupting denial asks Grok to stop, and a revision would keep it going.
+  const stop = response.selectedActionId === "dismiss" || response.interrupt === true;
+  const feedback = stop ? undefined : response.message?.trim();
   if (feedback) {
     return { outcome: "rejected", reply: { outcome: "revise", feedback } };
   }
@@ -91,6 +92,8 @@ export function grokPlanTimeline(call: AcpToolCallSnapshot): AcpToolCallTimeline
   if (call.name !== "CreatePlan") return undefined;
   const finished = call.status === "completed" || call.status === "failed";
   const plan = finished ? toolCallText(call.content) : undefined;
+  // A failure with no plan to show keeps Grok's own row, which carries the error.
+  if (call.status === "failed" && !plan) return undefined;
   if (!plan) return { items: [] };
   const outcome = call.status === "completed" ? "approved" : "rejected";
   return { items: [planRow(call.id, plan, outcome)] };

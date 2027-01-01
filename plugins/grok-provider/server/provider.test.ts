@@ -78,6 +78,7 @@ function fakeGrokSource(grok: FakeGrok): string {
       const asks = grok.asks ?? [];
       let sent = 0;
       let asked;
+      let cancelled = false;
       const ask = () => {
         asked = asks[sent];
         if (!asked) return send({ id: promptId, result: { stopReason: "end_turn" } });
@@ -112,11 +113,12 @@ function fakeGrokSource(grok: FakeGrok): string {
         const fail = (error) => send({ id, error });
         if (method === undefined) {
           if (!asked || id !== "ask-" + (sent - 1)) return;
+          if (cancelled) return send({ id: promptId, result: { stopReason: "cancelled" } });
           for (const body of asked.after ?? []) update("grok-session", body);
           ask();
         } else if (method === "session/cancel" && asked) {
-          asked = undefined;
-          send({ id: promptId, result: { stopReason: "cancelled" } });
+          // Like Grok, end the cancelled turn only once the pending request has its reply.
+          cancelled = true;
         } else if (method === "initialize") {
           reply({
             protocolVersion: params.protocolVersion,
@@ -883,6 +885,13 @@ describe("Grok Build plan approval", () => {
       { status: "completed", metadata: { approved: false } },
       "failed",
     ],
+    [
+      "a denial that interrupts",
+      { behavior: "deny", message: "Stop here", interrupt: true },
+      { outcome: "abandoned" },
+      { status: "completed", metadata: { approved: false } },
+      "failed",
+    ],
   ] as const)(
     "answers %s and keeps one plan card in the timeline",
     async (_case, response, reply, row, grokStatus) => {
@@ -913,6 +922,15 @@ describe("Grok Build plan approval", () => {
 
     expect(toolRows(session.events)).toMatchObject([{ name: "plan_approval", status: "canceled" }]);
     await expect(session.reply()).resolves.toEqual({ outcome: "abandoned" });
+  });
+
+  it("keeps Grok's row for a plan that failed without any text", async () => {
+    const { content: _content, ...failed } = finished("failed");
+    const session = await connect({ toolUpdates: [...opening, failed] });
+    await session.open();
+    await session.prompt();
+
+    expect(toolRows(session.events)).toMatchObject([{ name: "CreatePlan", status: "failed" }]);
   });
 
   it("shows the card for a finished plan that needs no answer", async () => {
