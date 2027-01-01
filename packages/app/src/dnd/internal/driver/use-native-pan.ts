@@ -74,6 +74,7 @@ export function useNativePan<T extends NativePanCallbacks>({
   const activated = useSharedValue(false);
   const startX = useSharedValue(0);
   const startY = useSharedValue(0);
+  const activationDistance = useSharedValue(0);
 
   const panState = useMemo<NativePanWorkletState>(
     () => ({
@@ -89,9 +90,11 @@ export function useNativePan<T extends NativePanCallbacks>({
       activated,
       startX,
       startY,
+      activationDistance,
     }),
     [
       activated,
+      activationDistance,
       armed,
       armedAxis,
       armedSid,
@@ -143,6 +146,8 @@ export function useNativePan<T extends NativePanCallbacks>({
           sm.fail();
         } else if (result.action === "activate") {
           sm.activate();
+          const lifted = stepNativePanUpdate(panState, overlay);
+          if (lifted) scheduleOnRN(move, lifted.sid, lifted.x, lifted.y);
         }
       })
       .onTouchesUp((e, sm) => {

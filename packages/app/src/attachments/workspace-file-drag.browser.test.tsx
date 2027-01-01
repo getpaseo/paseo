@@ -2,16 +2,27 @@ import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Dimensions, Pressable, StyleSheet as RNStyleSheet, Text, View } from "react-native";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import type { DroppedItem } from "@/components/file-drop/types";
 import { useFileDrop } from "@/components/file-drop/use-file-drop";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { CoreActionsProvider } from "@/core-actions";
 import { DragProvider } from "@/dnd";
-import { dragElementTo, elementCenter, firePointer, startPointerDrag } from "@/dnd/testing";
+import {
+  dragElementTo,
+  elementCenter,
+  firePointer,
+  holdTouch,
+  startPointerDrag,
+} from "@/dnd/testing";
+import { PointerCapabilitiesProvider } from "@/hooks/pointer-capabilities";
 import { i18n } from "@/i18n/i18next";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { TOUCH_POINTER_SOURCE } from "@/test/toolbar-chrome";
 import type { WorkspaceFileComposerAttachment, WorkspaceFileSelection } from "./types";
 import {
   useWorkspaceFileDrop,
@@ -148,6 +159,108 @@ function GuardedHarness({
     </Providers>
   );
 }
+
+// The menu needs the app keybindings, which are read through a query.
+const queryClient = new QueryClient();
+
+function TouchProviders({ children }: { children: ReactNode }) {
+  return (
+    <PointerCapabilitiesProvider value={TOUCH_POINTER_SOURCE}>
+      <QueryClientProvider client={queryClient}>
+        <CoreActionsProvider>
+          <Providers>{children}</Providers>
+        </CoreActionsProvider>
+      </QueryClientProvider>
+    </PointerCapabilitiesProvider>
+  );
+}
+
+function FileRowWithMenuHarness() {
+  return (
+    <TouchProviders>
+      <View style={layoutStyles.stage}>
+        <ContextMenu>
+          <ContextMenuTrigger style={layoutStyles.source}>
+            <WorkspaceFileDraggable
+              serverId="srv-1"
+              workspaceId="ws-1"
+              path="src/held.ts"
+              style={layoutStyles.fill}
+              testID="held-row"
+            >
+              <Text>held.ts</Text>
+            </WorkspaceFileDraggable>
+          </ContextMenuTrigger>
+          <ContextMenuContent testID="held-row-menu">
+            <Text>Copy path</Text>
+          </ContextMenuContent>
+        </ContextMenu>
+        <WorkspaceFileDropZone style={layoutStyles.target} testID="held-drop">
+          <DropConsumer serverId="srv-1" workspaceId="ws-1" onWorkspaceDrop={recordWorkspaceDrop} />
+        </WorkspaceFileDropZone>
+      </View>
+    </TouchProviders>
+  );
+}
+
+describe("holding a file row with a finger", () => {
+  const menu = () => page.getByTestId("held-row-menu");
+  const preview = () => page.getByTestId("workspace-file-drag-preview");
+
+  async function holdRow() {
+    await setTestViewport(1280, 800);
+    act(() => root?.render(<FileRowWithMenuHarness />));
+    const row = byTestId("held-row");
+    const from = elementCenter(row);
+    const to = elementCenter(byTestId("held-drop"));
+    const finger = await holdTouch(row, 1);
+    return { finger, dx: to.x - from.x, dy: to.y - from.y };
+  }
+
+  const heldFile = {
+    kind: "workspace_file",
+    path: "src/held.ts",
+    selection: { kind: "whole_file" },
+  };
+
+  it("opens the file menu when the finger trembles in place, without dragging the file", async () => {
+    const { finger } = await holdRow();
+    finger.moveBy(2, 1);
+    finger.longPress();
+    await expect.element(menu()).toBeVisible();
+    await expect.element(preview()).not.toBeInTheDocument();
+
+    finger.release();
+    await expect.element(menu()).toBeVisible();
+    expect(workspaceDrops).toEqual([]);
+  });
+
+  it("drags the file to the composer when the finger moves before the menu opens", async () => {
+    const { finger, dx, dy } = await holdRow();
+    finger.moveBy(0, 12);
+    await expect.element(preview()).toBeVisible();
+    finger.longPress();
+    await expect.element(menu()).not.toBeInTheDocument();
+
+    finger.moveBy(dx, dy);
+    finger.release();
+    expect(workspaceDrops).toEqual([heldFile]);
+  });
+
+  it("closes the open file menu and drags the file once the finger moves on", async () => {
+    const { finger, dx, dy } = await holdRow();
+    finger.longPress();
+    await expect.element(menu()).toBeVisible();
+
+    finger.moveBy(0, 31);
+    await expect.element(preview()).toBeVisible();
+    await expect.element(menu()).not.toBeInTheDocument();
+
+    finger.moveBy(dx, dy);
+    finger.release();
+    expect(workspaceDrops).toEqual([heldFile]);
+  });
+});
 
 describe("WorkspaceFileDraggable and WorkspaceFileDropZone", () => {
   it("drags a workspace file with floating preview, shows ready/active drop feedback, and attaches on drop", async () => {

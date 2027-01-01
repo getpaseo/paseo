@@ -24,6 +24,7 @@ import Animated, {
   useSharedValue,
   type SharedValue,
 } from "react-native-reanimated";
+import { TouchHoldContext } from "@/components/ui/touch-hold";
 import { isWeb } from "@/constants/platform";
 import type {
   DragHandleProps,
@@ -127,7 +128,7 @@ export function DragProvider({ children }: { children: ReactNode }): ReactElemen
   const value = useMemo(() => ({ session, overlayX, overlayY }), [overlayX, overlayY, session]);
   return (
     <DragRuntimeContext.Provider value={value}>
-      {children}
+      <TouchHoldContext.Provider value={session.holds}>{children}</TouchHoldContext.Provider>
       <DragOverlayHost session={session} overlayX={overlayX} overlayY={overlayY} />
       <DragOverlayPortalHost />
     </DragRuntimeContext.Provider>

@@ -1,9 +1,12 @@
 import { createContext } from "react";
+import type { TouchHold } from "@/components/ui/touch-hold";
 import type { DragAxis } from "../../types";
 import { constrainDragPoint, type DragSession } from "../session";
 import {
   decideNativePanMove,
   exceedsNativeHoldSlop,
+  HELD_ITEM_DRAG_FROM_MENU_PX,
+  HELD_ITEM_DRAG_PX,
   makeTimer,
   NATIVE_HOLD_MS,
   type DragSourceConfig,
@@ -39,6 +42,7 @@ export interface NativePanWorkletState {
   activated: SharedCell<boolean>;
   startX: SharedCell<number>;
   startY: SharedCell<number>;
+  activationDistance: SharedCell<number>;
 }
 
 export function createNativePanHost(options: {
@@ -65,6 +69,9 @@ export function createNativePanHost(options: {
         current.x.value = x;
         current.y.value = y;
       }
+    },
+    setActivationDistanceOnUI: (px) => {
+      state.activationDistance.value = px;
     },
     markArmedOnUI: (sid, x, y, sourceAxis, driveOverlay) => {
       state.armedSid.value = sid;
@@ -121,6 +128,7 @@ export function stepNativePanTouchesMove(
     dx: t.absoluteX - state.startX.value,
     dy: t.absoluteY - state.startY.value,
     armed: isArmed,
+    activationDistance: state.activationDistance.value,
     axis: state.armedAxis.value,
     hasSimultaneous,
   });
@@ -228,6 +236,15 @@ type GroupPhase =
       claimedFromUnclaimed: boolean;
     }
   | {
+      // The item is held and its menu may open. It lifts once the finger moves far enough.
+      status: "ready";
+      rowToken: number;
+      sid: number;
+      origin: { x: number; y: number };
+      driverOwnsOverlay: boolean;
+      hold: TouchHold;
+    }
+  | {
       status: "activating";
       rowToken: number;
       sid: number;
@@ -238,6 +255,7 @@ type GroupPhase =
       sid: number;
       dragId: number;
       session: DragSession;
+      hold: TouchHold | null;
     };
 
 export function createNativeDragGroupController(
@@ -278,11 +296,78 @@ export function createNativeDragGroupController(
     }
   };
 
-  const releaseActive = () => {
-    if (phase.status !== "active") return;
-    phase = { status: "idle" };
+  const armPan = (
+    sid: number,
+    origin: { x: number; y: number },
+    source: DragSourceConfig,
+    driverOwnsOverlay: boolean,
+    activationDistance: number,
+  ) => {
+    host.triggerHaptic();
+    host.setContentDragActive(true);
+    host.setActivationDistanceOnUI(activationDistance);
+    host.markArmedOnUI(sid, origin.x, origin.y, source.axis, driverOwnsOverlay);
+  };
+
+  const disarmPan = (hold: TouchHold | null) => {
+    hold?.end();
     host.disarmOnUI();
     host.setContentDragActive(false);
+  };
+
+  const releaseArmed = () => {
+    if (phase.status !== "ready" && phase.status !== "active") return;
+    const { hold } = phase;
+    phase = { status: "idle" };
+    disarmPan(hold);
+  };
+
+  const lift = (
+    rowToken: number,
+    sid: number,
+    { source, session }: NativeGroupRowEntry,
+    origin: { x: number; y: number },
+    driverOwnsOverlay: boolean,
+    hold: TouchHold | null,
+  ): boolean => {
+    phase = { status: "activating", rowToken, sid };
+    const dragId = session.activate({
+      ...source,
+      sourceId: source.id,
+      pointer: origin,
+      driverOwnsOverlay,
+      onRevoke: () => {
+        if (phase.status === "activating" && phase.sid === sid) {
+          phase = { status: "idle" };
+        } else if (phase.status === "active" && phase.sid === sid) {
+          releaseArmed();
+        }
+      },
+    });
+    if (phase.status !== "activating" || phase.sid !== sid) return false;
+    if (session.getStatus() !== "active") {
+      phase = { status: "idle" };
+      return false;
+    }
+    phase = { status: "active", rowToken, sid, dragId, session, hold };
+    return true;
+  };
+
+  const liftHeldItem = () => {
+    if (phase.status !== "ready") return;
+    const { rowToken, sid, origin, driverOwnsOverlay, hold } = phase;
+    const entry = rows.get(rowToken);
+    if (!entry) {
+      releaseArmed();
+      return;
+    }
+    hold.startDrag();
+    if (!lift(rowToken, sid, entry, origin, driverOwnsOverlay, hold)) {
+      disarmPan(hold);
+      return;
+    }
+    // Lifting cancels any other drag in the session, and that drag unlocks the scroll they share.
+    host.setContentDragActive(true);
   };
 
   const startPending = (
@@ -310,32 +395,22 @@ export function createNativeDragGroupController(
         return;
       }
       const { source, session, overlay } = entry;
+      const panOrigin = { x: panX, y: panY };
       const driverOwnsOverlay = host.canDriveOverlayOnUI(overlay);
       if (driverOwnsOverlay) {
         host.seedOverlayOnUI(panX, panY);
       }
-      phase = { status: "activating", rowToken, sid };
-      const dragId = session.activate({
-        ...source,
-        sourceId: source.id,
-        pointer: { x: panX, y: panY },
-        driverOwnsOverlay,
-        onRevoke: () => {
-          if (phase.status === "activating" && phase.sid === sid) {
-            phase = { status: "idle" };
-          } else if (phase.status === "active" && phase.sid === sid) {
-            releaseActive();
-          }
-        },
-      });
-      if (phase.status === "activating" && phase.sid === sid && session.getStatus() === "active") {
-        phase = { status: "active", rowToken, sid, dragId, session };
-        host.triggerHaptic();
-        host.setContentDragActive(true);
-        host.markArmedOnUI(sid, panX, panY, source.axis, driverOwnsOverlay);
-      } else if (phase.status === "activating" && phase.sid === sid) {
-        phase = { status: "idle" };
+      if (source.handleOnly) {
+        if (lift(rowToken, sid, entry, panOrigin, driverOwnsOverlay, null)) {
+          armPan(sid, panOrigin, source, driverOwnsOverlay, 0);
+        }
+        return;
       }
+      const hold = session.holds.begin(() =>
+        host.setActivationDistanceOnUI(HELD_ITEM_DRAG_FROM_MENU_PX),
+      );
+      phase = { status: "ready", rowToken, sid, origin: panOrigin, driverOwnsOverlay, hold };
+      armPan(sid, panOrigin, source, driverOwnsOverlay, HELD_ITEM_DRAG_PX);
     }, NATIVE_HOLD_MS);
   };
 
@@ -351,9 +426,13 @@ export function createNativeDragGroupController(
       phase = { status: "idle" };
       return;
     }
+    if (phase.status === "ready" && phase.sid === sid) {
+      releaseArmed();
+      return;
+    }
     if (phase.status === "active" && phase.sid === sid) {
       const { dragId, session } = phase;
-      releaseActive();
+      releaseArmed();
       if (dropAt) session.drop(dragId, dropAt);
       else session.cancel(dragId);
     }
@@ -367,7 +446,10 @@ export function createNativeDragGroupController(
       cancelPending();
     } else if (phase.status === "activating" && phase.rowToken === rowToken) {
       phase = { status: "idle" };
-    } else if (phase.status === "active" && phase.rowToken === rowToken) {
+    } else if (
+      (phase.status === "ready" || phase.status === "active") &&
+      phase.rowToken === rowToken
+    ) {
       finishBySid(phase.sid, null);
     }
   };
@@ -418,7 +500,7 @@ export function createNativeDragGroupController(
       cancelPending();
     } else if (phase.status === "activating") {
       phase = { status: "idle" };
-    } else if (phase.status === "active") {
+    } else if (phase.status === "ready" || phase.status === "active") {
       finishBySid(phase.sid, null);
     }
   };
@@ -463,6 +545,7 @@ export function createNativeDragGroupController(
         return;
       }
       if (
+        phase.status === "ready" ||
         phase.status === "active" ||
         phase.status === "activating" ||
         phase.status === "pending"
@@ -504,7 +587,9 @@ export function createNativeDragGroupController(
       }
       releasePendingBySid(sid);
     },
+    /** The pan only moves once it activates, so the first move lifts an item that was held. */
     move: (sid: number, x: number, y: number) => {
+      if (phase.status === "ready" && phase.sid === sid) liftHeldItem();
       if (phase.status === "active" && phase.sid === sid) {
         phase.session.move(phase.dragId, x, y);
       }

@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/menu";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { PressHighlightProps } from "@/components/ui/press-highlight.types";
+import { useOpenMenuFromHold } from "@/components/ui/touch-hold";
 
 /**
  * A menu opened by a long press or a right click, anchored to the point of the gesture rather
@@ -187,6 +188,7 @@ export function ContextMenuTrigger({
   const ctx = useMenuContext("ContextMenuTrigger");
   const { finePointer } = usePointerCapabilities();
   const menuConfig = useContext(ContextMenuConfigContext);
+  const openMenuFromHold = useOpenMenuFromHold();
 
   const effectiveEnabledOnMobile = enabledOnMobile && menuConfig.enabledOnMobile;
   const shouldEnableOnThisPlatform =
@@ -198,6 +200,7 @@ export function ContextMenuTrigger({
       const point = coerceEventPoint(event);
       if (!point) return;
       if (shouldOpen && !shouldOpen()) return;
+      if (!openMenuFromHold(() => ctx.setOpen(false))) return;
 
       beforeOpen?.();
       ctx.setAnchorRect({
@@ -208,7 +211,7 @@ export function ContextMenuTrigger({
       });
       ctx.setOpen(true);
     },
-    [ctx, disabled, shouldEnableOnThisPlatform, shouldOpen],
+    [ctx, disabled, openMenuFromHold, shouldEnableOnThisPlatform, shouldOpen],
   );
 
   const handleRef = useCallback(
