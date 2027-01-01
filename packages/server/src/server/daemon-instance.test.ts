@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir, uptime } from "node:os";
+import os, { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import timersPromises from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -10,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readDaemonInstance, startDaemonInstance, stopDaemonInstance } from "./daemon-instance.js";
 import { acquirePidLock, getPidLockInfo, isLocked, type PidLockInfo } from "./pid-lock.js";
 import { publishWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
+import { writeTerminalWorkerRecord } from "../terminal/terminal-worker-record.js";
 
 // A process cannot have started before the machine booted, so a lock stamped
 // before this boot names a PID that some unrelated process now holds.
@@ -110,6 +112,171 @@ describe("daemon instance identity across a reboot", () => {
     expect(existsSync(signalMarker)).toBe(false);
     expect(exited).toBe(false);
     await expect(readFile(join(paseoHome, "paseo.pid"), "utf-8")).rejects.toThrow(/ENOENT/);
+  });
+});
+
+// Codex's macOS sandbox denies the boot time, and Node then throws from `uptime()`.
+describe("daemon instance identity when the system hides its boot time", () => {
+  let paseoHome: string;
+  let bystander: ChildProcess | undefined;
+  const readableUptime = os.uptime;
+
+  beforeEach(async () => {
+    paseoHome = await mkdtemp(join(tmpdir(), "paseo-daemon-instance-hidden-boot-"));
+    setUptime(() => {
+      throw uptimeError("EPERM");
+    });
+  });
+
+  afterEach(async () => {
+    setUptime(readableUptime);
+    bystander?.kill("SIGKILL");
+    bystander = undefined;
+    await rm(paseoHome, { recursive: true, force: true });
+  });
+
+  // Node names the refused call in the message and keeps the system's own code in `info`.
+  function uptimeError(code: string): Error {
+    return Object.assign(new Error(`A system error occurred: uv_uptime returned ${code}`), {
+      code: "ERR_SYSTEM_ERROR",
+      info: { code, syscall: "uv_uptime" },
+    });
+  }
+
+  function setUptime(read: typeof readableUptime): void {
+    Object.assign(os, { uptime: read });
+    syncBuiltinESMExports();
+  }
+
+  function spawnBystander(): ChildProcess {
+    return spawn(process.execPath, ["-e", `process.on("message", () => process.send("alive"))`], {
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+  }
+
+  // An answer to a later message rules out a signal that was sent but not yet delivered.
+  async function pingBystander(child: ChildProcess): Promise<unknown> {
+    const answer = Promise.race([once(child, "message"), once(child, "exit")]);
+    child.send("ping");
+    return (await answer)[0];
+  }
+
+  test("a lock whose pid is alive has a running owner", async () => {
+    await writeLock(paseoHome, lockFor(process.pid, new Date()));
+
+    expect(await readDaemonInstance(paseoHome)).toMatchObject({ pid: process.pid });
+    expect(await isLocked(paseoHome)).toMatchObject({ locked: true });
+  });
+
+  test("a lock whose pid is gone has no running owner", async () => {
+    const exited = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+    await once(exited, "exit");
+    await writeLock(paseoHome, lockFor(exited.pid!, new Date()));
+
+    expect(await readDaemonInstance(paseoHome)).toBeNull();
+    expect(await isLocked(paseoHome)).toMatchObject({ locked: false });
+    expect(await stopDaemonInstance(paseoHome)).toMatchObject({ action: "not_running" });
+  });
+
+  test("a second supervisor cannot take the lock of a live one", async () => {
+    const lock = lockFor(process.pid, new Date());
+    await writeLock(paseoHome, lock);
+
+    await expect(
+      acquirePidLock(paseoHome, null, { ownerPid: process.pid + 10_000 }),
+    ).rejects.toThrow("Another Paseo daemon is already running");
+
+    expect(await getPidLockInfo(paseoHome)).toEqual(lock);
+  });
+
+  test("a supervisor does not adopt a lock only because it names the same pid", async () => {
+    const lock = lockFor(process.pid, new Date());
+    await writeLock(paseoHome, lock);
+
+    await expect(acquirePidLock(paseoHome, null, { ownerPid: process.pid })).rejects.toMatchObject({
+      code: "ERR_SYSTEM_ERROR",
+    });
+
+    expect(await getPidLockInfo(paseoHome)).toEqual(lock);
+  });
+
+  test.each([{ force: false }, { force: true }])(
+    "stopping with %o signals nothing, since a reboot may have handed the pid on",
+    async (options) => {
+      bystander = spawnBystander();
+      const lock = lockFor(bystander.pid!, new Date());
+      await writeLock(paseoHome, lock);
+
+      await expect(stopDaemonInstance(paseoHome, options)).rejects.toMatchObject({
+        code: "STOP_OWNER_UNVERIFIED",
+      });
+
+      expect(await pingBystander(bystander)).toBe("alive");
+      expect(await getPidLockInfo(paseoHome)).toEqual(lock);
+    },
+  );
+
+  test("stopping signals nothing when the boot time becomes readable halfway", async () => {
+    bystander = spawnBystander();
+    const upSeconds = 3600;
+    const beforeThisBoot = new Date(Date.now() - (upSeconds + 60) * 1000);
+    await writeLock(paseoHome, lockFor(bystander.pid!, beforeThisBoot));
+    let hidden = true;
+    setUptime(() => {
+      if (!hidden) return upSeconds;
+      hidden = false;
+      throw uptimeError("EPERM");
+    });
+
+    await expect(stopDaemonInstance(paseoHome)).rejects.toMatchObject({
+      code: "STOP_OWNER_UNVERIFIED",
+    });
+
+    expect(await pingBystander(bystander)).toBe("alive");
+  });
+
+  test("a daemon can still be asked to stop and keep its terminals", async () => {
+    const daemon = spawnBystander();
+    bystander = daemon;
+    await writeLock(paseoHome, lockFor(daemon.pid!, new Date()));
+
+    expect(
+      await stopDaemonInstance(paseoHome, {
+        keepTerminals: true,
+        requestShutdown: async () => void daemon.kill("SIGKILL"),
+      }),
+    ).toMatchObject({ action: "stopped", usedLifecycleRpc: true });
+  });
+
+  test("stopping neither signals nor forgets a terminal worker a daemon left behind", async () => {
+    bystander = spawnBystander();
+    const recordPath = writeTerminalWorkerRecord(paseoHome, {
+      recordId: "left-behind",
+      pid: bystander.pid!,
+      bootId: null,
+      createdAt: new Date().toISOString(),
+      protocolVersion: 1,
+      paseoVersion: "0.0.0-test",
+      socketPath: join(paseoHome, "missing.sock"),
+      secret: "not-a-real-secret",
+      terminals: [],
+    });
+
+    await expect(stopDaemonInstance(paseoHome)).rejects.toMatchObject({
+      code: "ERR_SYSTEM_ERROR",
+    });
+
+    expect(await pingBystander(bystander)).toBe("alive");
+    expect(existsSync(recordPath)).toBe(true);
+  });
+
+  test("any other uptime failure still surfaces", async () => {
+    setUptime(() => {
+      throw uptimeError("EIO");
+    });
+    await writeLock(paseoHome, lockFor(process.pid, new Date()));
+
+    await expect(readDaemonInstance(paseoHome)).rejects.toThrow("uv_uptime returned EIO");
   });
 });
 

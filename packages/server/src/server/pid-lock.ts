@@ -132,7 +132,8 @@ export function currentBootId(): string | null {
 
 /**
  * Whether a record stamped with `startedAt` (and, on Linux, `bootId`) was written during the
- * current boot. Daemon locks and terminal worker records share this rule.
+ * current boot. Daemon locks and terminal worker records share this rule. Throws when the system
+ * hides its boot time: this gates cleanup that kills processes, so the answer is never guessed.
  */
 export function writtenDuringThisBoot(stamp: {
   startedAt: string;
@@ -141,6 +142,22 @@ export function writtenDuringThisBoot(stamp: {
   const thisBoot = currentBootId();
   if (stamp.bootId && thisBoot) return stamp.bootId === thisBoot;
   return !precedesThisBoot(stamp.startedAt);
+}
+
+/**
+ * Which boot a record was written during. "unknown" where the system hides its boot time from this
+ * process: Codex's macOS sandbox refuses it, and `uptime()` then throws.
+ */
+export function bootOf(stamp: {
+  startedAt: string;
+  bootId?: string | null;
+}): "current" | "earlier" | "unknown" {
+  try {
+    return writtenDuringThisBoot(stamp) ? "current" : "earlier";
+  } catch (error) {
+    if ((error as { info?: { code?: string } } | null)?.info?.code === "EPERM") return "unknown";
+    throw error;
+  }
 }
 
 /**
@@ -155,13 +172,17 @@ export function isPidLockOwnerRunning(lock: PidLockInfo): boolean {
   return isStampedProcessRunning(lock);
 }
 
-/** Whether the process that stamped a record with its PID during this boot is still running. */
+/**
+ * Whether the process that stamped a record with its PID during this boot is still running. Where
+ * the boot is unknown, any live PID counts: enough to report a daemon or to refuse its lock, never
+ * to signal it.
+ */
 export function isStampedProcessRunning(stamp: {
   pid: number;
   startedAt: string;
   bootId?: string | null;
 }): boolean {
-  if (!writtenDuringThisBoot(stamp)) return false;
+  if (bootOf(stamp) === "earlier") return false;
   return isPidRunning(stamp.pid);
 }
 
@@ -230,7 +251,13 @@ async function clearExistingPidLock(
   lockOwnerPid: number,
 ): Promise<"already_owned" | "cleared"> {
   const lockOwnerRunning = isPidLockOwnerRunning(existingLock);
-  if (existingLock.pid === lockOwnerPid && lockOwnerRunning) {
+  // An older lock can name this PID by coincidence. Adopted, it would make this daemon look
+  // abandoned to others, so the boot is not guessed here either.
+  if (
+    existingLock.pid === lockOwnerPid &&
+    lockOwnerRunning &&
+    writtenDuringThisBoot(existingLock)
+  ) {
     await touchPidLockFile(pidPath);
     return "already_owned";
   }

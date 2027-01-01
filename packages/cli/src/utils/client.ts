@@ -93,6 +93,10 @@ function describeConnectionRemedy(code: string, target: DaemonTarget, message: s
     return "This account was revoked by the daemon's owner. Ask for a new invite.";
   if (code === "AUTH_FAILED")
     return "The daemon rejected the password. Check PASEO_PASSWORD and retry.";
+  // The system refused this process, as Codex's sandbox does, so the daemon may well be running.
+  // Some commands wrap the error twice, which puts "Cannot connect to daemon at …: " before the code.
+  if (/(?:^|: )(?:connect )?(?:EPERM|EACCES)\b/.test(message))
+    return "This process is not permitted to reach the daemon. If it runs in a sandbox, run the command outside it.";
   if (target.kind === "instance")
     return `Start with: paseo daemon start --home ${JSON.stringify(target.home)}`;
   const tlsUrl =

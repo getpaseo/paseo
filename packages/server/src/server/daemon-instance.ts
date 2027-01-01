@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  bootOf,
   getPidLockInfo,
   isPidLockOwnerRunning,
   isSamePidLock,
@@ -93,6 +94,14 @@ async function requestInstanceStop(
     }
     await requestShutdown(options.requestShutdown, instance.listen);
     return { forced, usedLifecycleRpc: true };
+  }
+  // From here on the PID itself may be signaled, and a reboot hidden from this process may have
+  // handed it to an unrelated one.
+  if (bootOf(instance) !== "current") {
+    throw new DaemonInstanceError(
+      "STOP_OWNER_UNVERIFIED",
+      `Cannot confirm that PID ${instance.pid} still belongs to the daemon for ${home}: the system boot time is hidden from this process. Run the command outside the sandbox.`,
+    );
   }
   if (process.platform === "win32") {
     if (instance.listen && options.requestShutdown) {
