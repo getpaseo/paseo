@@ -53,16 +53,20 @@ function contentText({ content }: Parts): string | undefined {
   return content.flatMap((block) => block.content?.text || []).join("\n") || undefined;
 }
 
+function failureText(parts: Parts): string | undefined {
+  if (parts.call.status !== "failed") return undefined;
+  return contentText(parts);
+}
+
 // A running command's content is its description, so output comes from `rawOutput` alone.
 function shellDetail(parts: Parts): ProviderToolCallDetail {
   const { call, input, output } = parts;
   const finished = call.status === "completed" || call.status === "failed";
-  const failureText = call.status === "failed" ? contentText(parts) : undefined;
   // Grok sends 0 while a command runs, and -1 when it has no exit status.
   const hasExitStatus = finished && output.exit_code !== undefined && output.exit_code >= 0;
   const command = input.command ?? call.title;
   const cwd = output.current_dir || undefined;
-  const outputText = output.output_for_prompt || failureText;
+  const outputText = output.output_for_prompt || failureText(parts);
   const exitCode = hasExitStatus ? output.exit_code : undefined;
   return { type: "shell", command, cwd, output: outputText, exitCode };
 }
@@ -116,16 +120,22 @@ function detailFor(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefine
   const content = contentSchema.safeParse(call.content).data ?? [];
   const parts: Parts = { call, input, output, content };
   const tool = parts.output.type ?? parts.input.variant ?? "";
-  return Object.hasOwn(DETAILS, tool) ? DETAILS[tool](parts) : undefined;
+  if (!Object.hasOwn(DETAILS, tool)) return undefined;
+  return DETAILS[tool](parts);
+}
+
+function toolName(call: AcpToolCallSnapshot, context: AcpToolCallContext) {
+  if (context.previous) return context.previous.name;
+  // A call opens titled with its tool name, such as `read_file`; later updates retitle it.
+  const opening = /^[A-Za-z][\w.-]*$/.test(call.title) ? call.title : undefined;
+  return call.name ?? opening;
 }
 
 export function mapGrokToolCall(
   call: AcpToolCallSnapshot,
   context: AcpToolCallContext,
 ): AcpToolCallSnapshot {
-  // A call opens titled with its tool name, such as `read_file`; later updates retitle it.
-  const opening = /^[A-Za-z][\w.-]*$/.test(call.title) ? call.title : undefined;
-  const name = context.previous ? context.previous.name : (call.name ?? opening);
+  const name = toolName(call, context);
   const detail = detailFor(call);
   const mapped: AcpToolCallSnapshot = { ...call };
   if (name) mapped.name = name;

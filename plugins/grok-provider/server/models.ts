@@ -44,9 +44,13 @@ interface GrokEffort {
   markedDefault: boolean;
 }
 
+function toEffortEntry(effort: Effort): z.infer<typeof effortObjectSchema> {
+  if (typeof effort === "string") return { id: effort };
+  return effort;
+}
+
 function readEffort(effort: Effort): GrokEffort | null {
-  const entry: z.infer<typeof effortObjectSchema> =
-    typeof effort === "string" ? { id: effort } : effort;
+  const entry = toEffortEntry(effort);
   const id = entry.id ?? entry.value;
   if (!id) return null;
   const label = entry.label || id.charAt(0).toUpperCase() + id.slice(1);
@@ -64,13 +68,17 @@ function toThinkingOption(
   return option;
 }
 
+function listedEfforts(metadata: z.infer<typeof metadataSchema>): Effort[] {
+  if (!metadata.supportsReasoningEffort) return [];
+  return metadata.reasoningEfforts ?? [];
+}
+
 function withThinking(
   model: ProviderModel,
   metadata: z.infer<typeof metadataSchema>,
 ): ProviderModel {
   if (metadata.supportsReasoningEffort === undefined) return model;
-  const listed = metadata.supportsReasoningEffort ? (metadata.reasoningEfforts ?? []) : [];
-  const efforts = listed.flatMap((effort) => readEffort(effort) ?? []);
+  const efforts = listedEfforts(metadata).flatMap((effort) => readEffort(effort) ?? []);
   const configured = efforts.find((effort) => effort.id === metadata.reasoningEffort);
   const defaultId = (configured ?? efforts.find((effort) => effort.markedDefault))?.id;
   const thinkingOptions = efforts.map((effort) => toThinkingOption(effort, defaultId));

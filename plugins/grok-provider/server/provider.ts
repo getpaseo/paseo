@@ -89,10 +89,10 @@ function createGrokTransformer(): AcpTransformer {
       return null;
     },
     config: (state) => ({ ...state, models: state.models.map(decorate) }),
-    command: (command) => ({
-      ...command,
-      kind: builtInCommands.has(command.name) ? "command" : "skill",
-    }),
+    command: (command) => {
+      const kind = builtInCommands.has(command.name) ? "command" : "skill";
+      return { ...command, kind };
+    },
     toolCall: mapGrokToolCall,
     error: mapGrokError,
   };
