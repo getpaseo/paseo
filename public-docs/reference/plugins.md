@@ -481,8 +481,10 @@ configuration and persistence. Providers re-read external state during `session.
 Use `runAcpProvider()` from `@getpaseo/plugin/server/acp` to adapt a command-backed ACP. Add transformer
 hooks for vendor behavior. See [Adapt an ACP agent](/docs/plugins/providers#adapt-an-acp-agent).
 
-In `discover` and `configure`, call `context.request(method, params)` to send an ACP extension
-request. The promise returns a JSON value or rejects with the agent's JSON-RPC error.
+In `discover`, `configure`, `request`, and `steer`, call `context.request(method, params)` to send an
+ACP extension request. The promise returns a JSON value or rejects with the agent's JSON-RPC error.
+See [Handle agent extensions](/docs/plugins/providers#handle-agent-extensions) for the `request`,
+`steer`, and `error` hooks.
 
 In `toolCall`, use `context.mcpServerNames` to recognize servers that Paseo supplied when it opened
 the ACP session. Include an empty-list fallback for older SDK versions or servers configured
