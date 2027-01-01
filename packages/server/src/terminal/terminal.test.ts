@@ -970,15 +970,36 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     expect(explicitEnv.COLORFGBG).toBe("7;0");
   });
 
-  it("defaults COLORTERM to truecolor when the environment does not set it", () => {
+  it("defaults COLORTERM to truecolor and strips inherited NO_COLOR", () => {
+    const baseEnv = { PATH: "/usr/bin:/bin", NO_COLOR: "1" };
     const env = buildTerminalEnvironment({
       shell: "/bin/sh",
       env: {},
-      baseEnv: { PATH: "/usr/bin:/bin", NO_COLOR: "1" },
+      baseEnv,
       paseoCliBinDir: null,
     });
     expect(env.COLORTERM).toBe("truecolor");
-    expect(env.NO_COLOR).toBe("1");
+    expect("NO_COLOR" in env).toBe(false);
+    expect(baseEnv.NO_COLOR).toBe("1");
+  });
+
+  it("strips inherited NO_COLOR case-insensitively and preserves explicit terminal NO_COLOR", () => {
+    const stripped = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", no_color: "1" },
+      paseoCliBinDir: null,
+    });
+    expect("no_color" in stripped).toBe(false);
+    expect("NO_COLOR" in stripped).toBe(false);
+
+    const explicit = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: { NO_COLOR: "1" },
+      baseEnv: { PATH: "/usr/bin:/bin", NO_COLOR: "1" },
+      paseoCliBinDir: null,
+    });
+    expect(explicit.NO_COLOR).toBe("1");
   });
 
   it("preserves an inherited COLORTERM", () => {
