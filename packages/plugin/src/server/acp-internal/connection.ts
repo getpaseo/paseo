@@ -48,6 +48,7 @@ import type {
   AcpSessionObserver,
   AcpSessionObserverContext,
   AcpSessionObserverEvent,
+  AcpSessionReadyContext,
   AcpSteerContext,
   AcpStreamMessage,
   AcpToolCallContext,
@@ -1113,6 +1114,7 @@ class AcpRuntime {
     }
     this.adoptSessionSetup(response);
     await this.applyInitialConfig(input.config);
+    await this.runSessionReady(input.config.systemPrompt);
     const canConfigure = this.canConfigureSession();
     const sessionCapabilities = connectionCapabilities.filter(
       (capability) => capability !== "session.configure" || canConfigure,
@@ -1139,6 +1141,25 @@ class AcpRuntime {
       sessionCapabilities.includes("session.persistence");
     this.isOpen = true;
     return sessionCapabilities;
+  }
+
+  /**
+   * Lets each transformer set the open session up over the agent's own extension requests, such as
+   * a system prompt the agent takes no other way.
+   */
+  private async runSessionReady(systemPrompt: string | undefined): Promise<void> {
+    const transformers = this.transformers.filter(
+      (transformer) => transformer.sessionReady !== undefined,
+    );
+    if (transformers.length === 0 || !this.nativeSessionId) return;
+    const context: AcpSessionReadyContext = {
+      sessionId: this.options.boundarySessionId,
+      nativeSessionId: this.nativeSessionId,
+      systemPrompt,
+      request: this.request,
+      agentMetadata: this.agentMetadata(),
+    };
+    for (const transformer of transformers) await transformer.sessionReady?.(context);
   }
 
   private canConfigureSession(): boolean {

@@ -25,6 +25,7 @@ import {
   type AcpOptions,
   type AcpRequestContext,
   type AcpSessionObserverContext,
+  type AcpSessionReadyContext,
   type AcpStreamMessage,
   type AcpTransformer,
   type AcpErrorContext,
@@ -14019,5 +14020,102 @@ describe("AcpTransformer.steer", () => {
     expect(events.some((event) => event.type === "timeline.item" && event.item.id === "m-2")).toBe(
       false,
     );
+  });
+});
+
+describe("AcpTransformer.sessionReady", () => {
+  const systemPrompt = "You are the Operator seat for Matty's home AI lab.";
+
+  function openWithPrompt(prompt?: string) {
+    const base = openInput();
+    return {
+      ...base,
+      config: { ...base.config, ...(prompt === undefined ? {} : { systemPrompt: prompt }) },
+    };
+  }
+
+  function answeringSetup() {
+    return {
+      handleRequest(instance: ConnectorInstance, request: AcpRequestMessage) {
+        if (request.method !== "_vendor/set-prompt") return false;
+        instance.respond(request, {});
+        return true;
+      },
+    };
+  }
+
+  it("gives a transformer the open session and the composed system prompt", async () => {
+    const setups: AcpSessionReadyContext[] = [];
+    let readyWhenSetUp: boolean | undefined;
+    let events: ProviderEvent[] = [];
+    const transformer: AcpTransformer = {
+      async sessionReady(context) {
+        readyWhenSetUp = events.some((event) => event.type === "session.ready");
+        setups.push(context);
+        await context.request("_vendor/set-prompt", { text: context.systemPrompt });
+      },
+    };
+    const provider = await connectExtensionProvider({
+      harness: answeringSetup(),
+      transformers: [transformer],
+    });
+    events = provider.events;
+    await provider.connection.send(openWithPrompt(systemPrompt));
+    await waitForEvent(provider.events, (event) => event.type === "session.ready");
+
+    expect(setups).toHaveLength(1);
+    expect(setups[0]).toMatchObject({
+      sessionId: "session-1",
+      nativeSessionId: "connector-session",
+      systemPrompt,
+      agentMetadata: null,
+    });
+    expect(readyWhenSetUp).toBe(false);
+    expect(provider.agent().requests).toContainEqual(
+      expect.objectContaining({
+        method: "_vendor/set-prompt",
+        params: { text: systemPrompt },
+      }),
+    );
+  });
+
+  it("runs for a loaded session under its persisted native session ID", async () => {
+    const setups: AcpSessionReadyContext[] = [];
+    const transformer: AcpTransformer = {
+      sessionReady(context) {
+        setups.push(context);
+      },
+    };
+    const provider = await connectExtensionProvider({
+      harness: { capabilities: { loadSession: true } },
+      transformers: [transformer],
+    });
+    await provider.connection.send({
+      ...openWithPrompt(systemPrompt),
+      persistence: { version: 1, data: { sessionId: "loaded-native" } },
+    });
+    await waitForEvent(provider.events, (event) => event.type === "session.ready");
+
+    expect(setups).toHaveLength(1);
+    expect(setups[0]).toMatchObject({
+      sessionId: "session-1",
+      nativeSessionId: "loaded-native",
+      systemPrompt,
+    });
+  });
+
+  it("fails the session open when a sessionReady transformer rejects", async () => {
+    const transformer: AcpTransformer = {
+      sessionReady() {
+        throw new Error("setup refused");
+      },
+    };
+    const { connection, events } = await connectExtensionProvider({
+      transformers: [transformer],
+    });
+    await connection.send(openWithPrompt(systemPrompt));
+    const failed = await waitForEvent(events, (event) => event.type === "request.failed");
+    expect(failed).toMatchObject({ error: { message: expect.stringContaining("setup refused") } });
+    expect(events.some((event) => event.type === "session.ready")).toBe(false);
   });
 });

@@ -250,6 +250,20 @@ export interface AcpConfigureContext extends AcpContext {
   apply(change: AcpConfigChange): Promise<void>;
 }
 
+/**
+ * The session as the agent created or loaded it, for setup the agent accepts only through its own
+ * extension requests.
+ */
+export interface AcpSessionReadyContext extends AcpContext {
+  /** The agent's own id for this session, which its extension requests expect. */
+  nativeSessionId: string;
+  /** The system prompt Paseo composed for this session, when it composed one. */
+  systemPrompt?: string;
+  request: AcpRequest;
+  /** The agent capabilities' `_meta` from `initialize`, or `null`. */
+  agentMetadata: JsonValue;
+}
+
 export type AcpConfigChange =
   | { target: "model"; value: string | null }
   | { target: "mode"; value: string | null }
@@ -377,6 +391,13 @@ export interface AcpTransformer {
    * Return `"pass"` to leave it to the next transformer and then to the adapter.
    */
   steer?(prompt: ProviderPrompt, context: AcpSteerContext): Promise<"steered" | "pass">;
+  /**
+   * Runs once the session is open, after Paseo has applied the opening model, mode and settings,
+   * and before `session.opened` is emitted. Use it for session setup an agent accepts only through
+   * its own extension requests. Transformers run in order; a rejection fails the session open, so
+   * catch the errors of a request an older agent may not know.
+   */
+  sessionReady?(context: AcpSessionReadyContext): Promise<void> | void;
   /** Rewrites each turn, prompt, request and session failure before Paseo sees it. */
   error?(error: ProviderError, context: AcpErrorContext): ProviderError;
 
