@@ -4,6 +4,8 @@ import type { CodegenTypes, HostComponent, ViewProps } from "react-native";
 export interface NativeProps extends ViewProps {
   /** Exact raw UTF-16 prompt string rendered verbatim (zero Markdown parsing). */
   source: string;
+  /** Accessible label for assistive technology; defaults to `source` when omitted. */
+  accessibilityLabel?: string;
   /** JSON-encoded array of `PromptTokenSpec` matching `source`. */
   tokensJson?: string;
   /** JSON-encoded array of `{ startUtf16, endUtf16 }` Chat Find match ranges in raw `source`. */

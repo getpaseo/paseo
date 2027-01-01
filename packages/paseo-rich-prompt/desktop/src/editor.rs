@@ -192,7 +192,7 @@ pub struct PromptEditorSurface {
     pre_composition_snapshot: Option<PreCompositionSnapshot>,
     last_emitted_text: String,
     last_emitted_selection: (i32, i32),
-    last_wrap_rows: usize,
+    last_wrap_rows: Option<usize>,
     pending_focus_intent: bool,
     _subs: Vec<Subscription>,
 }
@@ -282,13 +282,12 @@ impl PromptEditorSurface {
             }
         });
 
-        let (initial_text, initial_sel, initial_resolved, wrap_rows) = {
+        let (initial_text, initial_sel, initial_resolved) = {
             let state = textarea.read(cx);
             (
                 state.value().to_string(),
                 state.selected_range(),
                 resolved_tokens_from_spans(state.tokens()),
-                state.display_map().wrap_row_count().max(1),
             )
         };
         let initial_sel_utf16 = (
@@ -315,7 +314,7 @@ impl PromptEditorSurface {
             pre_composition_snapshot: None,
             last_emitted_text: initial_text,
             last_emitted_selection: initial_sel_utf16,
-            last_wrap_rows: wrap_rows,
+            last_wrap_rows: None,
             pending_focus_intent: auto_focus,
             _subs: vec![input_sub, observe_sub, intercept_sub],
         };
@@ -462,6 +461,7 @@ impl PromptEditorSurface {
             let next_tokens = self.config.initial_tokens_json.clone();
             self.reset(&next_text, &next_tokens, window, cx);
         } else if report_lines_changed {
+            self.last_wrap_rows = None;
             self.sync_wrap_rows(cx);
         }
 
@@ -552,6 +552,7 @@ impl PromptEditorSurface {
         self.doc_revision = self.doc_revision.wrapping_add(1);
         self.pending_paste = None;
         self.record_emitted_baseline(cx);
+        self.last_wrap_rows = None;
         self.sync_wrap_rows(cx);
         cx.notify();
     }
@@ -581,6 +582,7 @@ impl PromptEditorSurface {
         self.suppress_events = false;
 
         self.record_emitted_baseline(cx);
+        self.last_wrap_rows = None;
         self.sync_wrap_rows(cx);
         cx.notify();
     }
@@ -634,6 +636,7 @@ impl PromptEditorSurface {
         self.was_composing = false;
         self.pre_composition_snapshot = None;
         self.record_emitted_baseline(cx);
+        self.last_wrap_rows = None;
         self.sync_wrap_rows(cx);
 
         if should_refocus && self.config.editable {
@@ -996,8 +999,8 @@ impl PromptEditorSurface {
 
     fn sync_wrap_rows(&mut self, cx: &App) {
         let rows = self.textarea.read(cx).display_map().wrap_row_count().max(1);
-        if rows != self.last_wrap_rows {
-            self.last_wrap_rows = rows;
+        if self.last_wrap_rows != Some(rows) {
+            self.last_wrap_rows = Some(rows);
             if self.config.report_rendered_lines {
                 (self.emit)(EditorOutput::RenderedLinesChange { lines: rows as i32 });
             }
@@ -1008,6 +1011,9 @@ impl PromptEditorSurface {
 impl Render for PromptEditorSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_ime_state(window, cx);
+        if self.config.report_rendered_lines {
+            self.sync_wrap_rows(cx);
+        }
         let pill_theme = self.config.pill_theme;
         let font_family = self.config.font_family.clone();
         let font_size = self.config.effective_font_size();

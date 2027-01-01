@@ -1358,3 +1358,75 @@ fn sync_ime_state_during_render_never_swallows_change_text_or_selection(cx: &mut
         "expected SelectionChange(3, 3) even after sync_ime_state ran first, got: {events:?}"
     );
 }
+
+#[gpui::test]
+fn sync_wrap_rows_emits_on_mount_reset_and_report_enable(cx: &mut TestAppContext) {
+    let mut h = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: "line 1\nline 2".into(),
+            report_rendered_lines: true,
+            ..Default::default()
+        },
+    );
+    h.visual.update(|window, _| window.refresh());
+    h.visual.run_until_parked();
+    let h_rows = h.wrap_rows();
+    let mounted = h.take_events();
+    assert!(
+        mounted
+            .iter()
+            .any(|event| matches!(event, EditorOutput::RenderedLinesChange { lines: 2 })),
+        "expected initial RenderedLinesChange(2) on mount (wrap_rows={h_rows}), got: {mounted:?}"
+    );
+
+    // Resetting to a different prompt with the same row count still re-emits.
+    h.reset("alpha\nbeta", "[]");
+    let after_reset = h.take_events();
+    assert!(
+        after_reset
+            .iter()
+            .any(|event| matches!(event, EditorOutput::RenderedLinesChange { lines: 2 })),
+        "expected RenderedLinesChange(2) after reset with same row count, got: {after_reset:?}"
+    );
+
+    // Enabling report_rendered_lines from false -> true publishes the current row count.
+    let mut disabled = TestHarness::build(
+        cx,
+        EditorConfig {
+            initial_text: "one\ntwo\nthree".into(),
+            report_rendered_lines: false,
+            ..Default::default()
+        },
+    );
+    disabled.visual.update(|window, _| window.refresh());
+    disabled.visual.run_until_parked();
+    assert!(
+        !disabled
+            .take_events()
+            .iter()
+            .any(|event| matches!(event, EditorOutput::RenderedLinesChange { .. })),
+        "must not emit RenderedLinesChange while disabled"
+    );
+    let surface = disabled.surface.clone();
+    disabled.visual.update(|window, cx| {
+        surface.update(cx, |s, cx| {
+            s.update_config(
+                EditorConfig {
+                    initial_text: "one\ntwo\nthree".into(),
+                    report_rendered_lines: true,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    let after_enable = disabled.take_events();
+    assert!(
+        after_enable
+            .iter()
+            .any(|event| matches!(event, EditorOutput::RenderedLinesChange { lines: 3 })),
+        "expected RenderedLinesChange(3) when report_rendered_lines flips false -> true, got: {after_enable:?}"
+    );
+}

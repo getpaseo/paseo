@@ -285,7 +285,12 @@ export async function connectGpuiDriver(options: {
   async function visibleComposerInput(): Promise<DriverNode | undefined> {
     const [composer] = await query("testID", "message-input-root");
     const root = composer && (await nodes()).find((node) => node.tag === composer.tag);
-    return root && flatten(root).find((node) => node.component === "TextInput");
+    return (
+      root &&
+      flatten(root).find(
+        (node) => node.component === "TextInput" || node.component === "PaseoPromptEditorView",
+      )
+    );
   }
 
   async function waitForComposer(): Promise<DriverNode> {

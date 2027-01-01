@@ -39,6 +39,7 @@ function GpuiPromptText({
       style={viewStyle}
       testID={testID}
       source={source}
+      accessibilityLabel={source}
       tokensJson={tokensJson}
       fontFamily={typography.fontFamily}
       fontSize={typography.fontSize}

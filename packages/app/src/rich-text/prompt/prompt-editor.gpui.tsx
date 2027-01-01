@@ -25,6 +25,7 @@ import {
   type GpuiPromptCodec,
   type GpuiPromptPillColors,
 } from "../internal/gpui-prompt-adapter";
+import { normalizeLineBreaks } from "../prompt/text-change";
 import type { PromptEditorProps } from "./types";
 
 const PROMPT_CODEC: GpuiPromptCodec = {
@@ -54,9 +55,10 @@ function GpuiPromptEditor({ pillTheme, ...props }: ThemedEditorProps): ReactElem
     [controller],
   );
 
+  const initialText = useMemo(() => normalizeLineBreaks(props.initialText), [props.initialText]);
   const initialTokensJson = useMemo(
-    () => encodePromptTokens(tokenizePromptSpecs(props.prompt, props.initialText, "editing")),
-    [props.initialText, props.prompt],
+    () => encodePromptTokens(tokenizePromptSpecs(props.prompt, initialText, "editing")),
+    [initialText, props.prompt],
   );
 
   const handleChangeText = useCallback<NonNullable<NativeProps["onChangeText"]>>(
@@ -97,7 +99,7 @@ function GpuiPromptEditor({ pillTheme, ...props }: ThemedEditorProps): ReactElem
       ref={setViewRef}
       style={props.fullscreen ? FULLSCREEN_STYLE : NORMAL_STYLE}
       testID={props.testID}
-      initialText={props.initialText}
+      initialText={initialText}
       initialTokensJson={initialTokensJson}
       resetKey={props.resetKey}
       documentKey={props.documentKey}

@@ -255,15 +255,19 @@ describe("GpuiPromptEditorController", () => {
     expect(commands.setTokens).toHaveBeenCalledTimes(2);
     expect(commands.setTokens).toHaveBeenLastCalledWith("hello", []);
 
-    // Prompt identity change re-tokenizes the current text without altering undo history.
+    // Subsequent edits continue clearing until a full reset/replace confirms the buffer,
+    // so a stale native rejection cannot leave an invalidated pill highlighted.
     controller.onChangeText("/deploy ");
-    expect(commands.setTokens).toHaveBeenCalledTimes(2);
+    expect(commands.setTokens).toHaveBeenCalledTimes(3);
+    expect(commands.setTokens).toHaveBeenLastCalledWith("/deploy ", []);
+
+    // Prompt identity change re-tokenizes the current text without altering undo history.
     const nextPrompt = createPromptLanguage({
       atStart: [{ name: "deploy", kind: "command" }],
       inline: [],
     });
     controller.update(makeProps({ onChangeText, prompt: nextPrompt }));
-    expect(commands.setTokens).toHaveBeenCalledTimes(3);
+    expect(commands.setTokens).toHaveBeenCalledTimes(4);
     expect(commands.setTokens).toHaveBeenLastCalledWith("/deploy ", [
       expect.objectContaining({ kind: "command", label: "/deploy" }),
     ]);

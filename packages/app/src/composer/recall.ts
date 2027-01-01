@@ -63,6 +63,7 @@ export class ComposerRecall {
    */
   reservedArrowsKey(snapshot: ComposerKeyPressEvent["input"]): RecallArrowsKey {
     const isRecalling = this.isShowing(snapshot.text);
+    if (!isRecalling) this.recalled = null;
     const up = edgeDirection("ArrowUp", snapshot, isRecalling) !== null;
     const down = edgeDirection("ArrowDown", snapshot, isRecalling) !== null;
     if (up && down) return "both";

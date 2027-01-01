@@ -685,10 +685,13 @@ function ComposerAutocompleteBindingInner({
   // A recalled message is sent as is; its leading `/command` must not open the picker.
   const isShown = show && !recall.isShowing(userInput);
   const handledKeys = isShown ? autocomplete.handledKeys : EMPTY_AUTOCOMPLETE_KEYS;
-  useEffect(() => {
+  useLayoutEffect(() => {
     onKeyReservationChange(handledKeys);
   }, [handledKeys, onKeyReservationChange]);
-  useEffect(() => () => onKeyReservationChange(EMPTY_AUTOCOMPLETE_KEYS), [onKeyReservationChange]);
+  useLayoutEffect(
+    () => () => onKeyReservationChange(EMPTY_AUTOCOMPLETE_KEYS),
+    [onKeyReservationChange],
+  );
   const handleKeyPress = autocomplete.onKeyPress;
   useImperativeHandle(ref, () => ({ onKeyPress: (event) => isShown && handleKeyPress(event) }), [
     isShown,

@@ -139,9 +139,13 @@ describe("ComposerRecall", () => {
       "ArrowDown",
     ]);
 
-    // Editing the recalled text hands arrows back immediately.
+    // Editing the recalled text hands arrows back immediately and clears recall even if restored.
     expect(recall.reservedArrows({ text: `${single}!`, selection: { start: 7, end: 7 } })).toEqual(
       [],
     );
+    expect(recall.isShowing(single)).toBe(false);
+    expect(
+      recall.handleKeyPress(press("ArrowDown", single, { caret: single.length }), () => sent),
+    ).toBeNull();
   });
 });

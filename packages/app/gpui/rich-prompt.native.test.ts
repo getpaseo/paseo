@@ -87,6 +87,11 @@ test.skipIf(!endpoint || !richPromptFixture)(
     expect(sentRich.component).toBe("PaseoPromptTextView");
     expect(sentPlain.component).toBe("PaseoPromptTextView");
 
+    const sentRichProps = await driver.request<{ accessibilityLabel?: string }>("getProps", {
+      tag: sentRich.tag,
+    });
+    expect(sentRichProps.accessibilityLabel).toBe('/review @"packages/app/src/main.ts" /tdd');
+
     const editorImg = await driver.captureElement((await nodeWithId("editor-box", true)).tag);
     const sentRichImg = await driver.captureElement((await nodeWithId("sent-rich-box", true)).tag);
     const sentPlainImg = await driver.captureElement(

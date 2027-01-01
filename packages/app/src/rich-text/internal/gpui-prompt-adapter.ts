@@ -346,7 +346,9 @@ export class GpuiPromptEditorController {
       const tokens = tokenizePromptSpecs(this.props.prompt, text, "editing");
       const hasTokens = tokens.length > 0;
       if (hasTokens || this.hadTokens) {
-        this.hadTokens = hasTokens;
+        // Keep `hadTokens` true until a full buffer replacement (`replaceText`/`reset`/
+        // `documentKey`) so a rejected stale clear cannot strand highlights on screen.
+        this.hadTokens = this.hadTokens || hasTokens;
         this.commands?.setTokens(text, tokens);
       }
     }
