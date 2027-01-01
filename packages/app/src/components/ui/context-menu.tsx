@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/menu";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { PressHighlightProps } from "@/components/ui/press-highlight.types";
+import { TouchHoldContext, useTouchHolds } from "@/components/ui/touch-hold";
 
 /**
  * A menu opened by a long press or a right click, anchored to the point of the gesture rather
@@ -187,6 +188,7 @@ export function ContextMenuTrigger({
   const ctx = useMenuContext("ContextMenuTrigger");
   const { finePointer } = usePointerCapabilities();
   const menuConfig = useContext(ContextMenuConfigContext);
+  const touchHolds = useTouchHolds();
 
   const effectiveEnabledOnMobile = enabledOnMobile && menuConfig.enabledOnMobile;
   const shouldEnableOnThisPlatform =
@@ -198,6 +200,7 @@ export function ContextMenuTrigger({
       const point = coerceEventPoint(event);
       if (!point) return;
       if (shouldOpen && !shouldOpen()) return;
+      if (!touchHolds.openMenu(() => ctx.setOpen(false))) return;
 
       beforeOpen?.();
       ctx.setAnchorRect({
@@ -208,7 +211,7 @@ export function ContextMenuTrigger({
       });
       ctx.setOpen(true);
     },
-    [ctx, disabled, shouldEnableOnThisPlatform, shouldOpen],
+    [ctx, disabled, shouldEnableOnThisPlatform, shouldOpen, touchHolds],
   );
 
   const handleRef = useCallback(
@@ -267,33 +270,37 @@ export function ContextMenuTrigger({
         ? style({ pressed: false, hovered: false, open: ctx.open })
         : style;
     return (
-      <View
-        {...(props as ViewProps)}
-        ref={handleRef}
-        collapsable={false}
-        // @ts-ignore - onContextMenu is web-only and not in RN types.
-        onContextMenu={handleContextMenu}
-        style={contextOnlyStyle}
-      >
-        {children}
-      </View>
+      <TouchHoldContext.Provider value={touchHolds}>
+        <View
+          {...(props as ViewProps)}
+          ref={handleRef}
+          collapsable={false}
+          // @ts-ignore - onContextMenu is web-only and not in RN types.
+          onContextMenu={handleContextMenu}
+          style={contextOnlyStyle}
+        >
+          {children}
+        </View>
+      </TouchHoldContext.Provider>
     );
   }
 
   return (
-    <PressHighlight
-      {...props}
-      ref={handleRef}
-      collapsable={false}
-      disabled={disabled}
-      delayLongPress={longPressDelayMs}
-      onLongPress={handleLongPress}
-      // @ts-ignore - onContextMenu is web-only and not in RN types.
-      onContextMenu={handleContextMenu}
-      style={typeof style === "function" ? resolveDynamicStyle : style}
-      highlightStyle={highlightStyle}
-    >
-      {children}
-    </PressHighlight>
+    <TouchHoldContext.Provider value={touchHolds}>
+      <PressHighlight
+        {...props}
+        ref={handleRef}
+        collapsable={false}
+        disabled={disabled}
+        delayLongPress={longPressDelayMs}
+        onLongPress={handleLongPress}
+        // @ts-ignore - onContextMenu is web-only and not in RN types.
+        onContextMenu={handleContextMenu}
+        style={typeof style === "function" ? resolveDynamicStyle : style}
+        highlightStyle={highlightStyle}
+      >
+        {children}
+      </PressHighlight>
+    </TouchHoldContext.Provider>
   );
 }

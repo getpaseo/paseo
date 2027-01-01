@@ -15,6 +15,7 @@ import {
 } from "@/mobile-panels/gestures";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { usePanelStore } from "@/stores/panel-store";
+import { toTopPage } from "@/test/top-page";
 import { FlatList, ScrollView } from "./scroll-view.native";
 import { ScrollView as WebScrollView } from "./scroll-view.web";
 
@@ -59,13 +60,6 @@ function byTestID(testID: string): HTMLElement {
   return element;
 }
 
-/** Converts a point in the test frame to the top page, which draws the frame scaled to fit. */
-function toPage(x: number, y: number): { x: number; y: number } {
-  const frame = window.frameElement?.getBoundingClientRect();
-  const scale = frame ? frame.width / window.innerWidth : 1;
-  return { x: x * scale, y: y * scale };
-}
-
 function horizontalPath(direction: "left" | "right"): [number, number] {
   const width = window.innerWidth;
   return direction === "left" ? [width - 8, 20] : [20, width - 8];
@@ -83,7 +77,7 @@ async function dragAcross(row: HTMLElement, direction: "left" | "right"): Promis
   const mouse = (type: "mousePressed" | "mouseMoved" | "mouseReleased", x: number) =>
     session.send("Input.dispatchMouseEvent", {
       type,
-      ...toPage(x, y),
+      ...toTopPage(x, y),
       button: "left",
       buttons: type === "mouseReleased" ? 0 : 1,
       clickCount: 1,
@@ -199,7 +193,7 @@ async function touchSwipeAcross(row: HTMLElement, direction: "left" | "right"): 
   const y = row.getBoundingClientRect().top + 60;
   const [fromX, toX] = horizontalPath(direction);
   const touch = (type: "touchStart" | "touchMove", x: number) =>
-    session.send("Input.dispatchTouchEvent", { type, touchPoints: [toPage(x, y)] });
+    session.send("Input.dispatchTouchEvent", { type, touchPoints: [toTopPage(x, y)] });
   await touch("touchStart", fromX);
   const steps = 12;
   for (let step = 1; step <= steps; step += 1) {
