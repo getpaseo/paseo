@@ -2,7 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import { keepStorageOnNextLoad } from "./hosts";
 import { LISTING } from "./plugin-directory";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { pluginPageHost, pluginPageRoute, pluginRow } from "./plugin-gallery";
+import { pluginPageHost, pluginPageRoute, pluginRow, pluginRowLook } from "./plugin-gallery";
 
 /** Plugins on several hosts: which hosts have a plugin, and acting on some or all of them. */
 
@@ -77,6 +77,23 @@ export async function selectHostAction(
   await openHostsMenu(page);
   await hostMenuRow(page, serverId).click();
   await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
+export function directoryRowLook(page: Page) {
+  return pluginRowLook(page, PLUGIN_ID, LISTING);
+}
+
+/** The badge and muted name say it, so no line repeats it or names hosts. */
+export async function expectPluginDisabledEverywhere(
+  page: Page,
+  enabled: { name: string; description: string },
+): Promise<void> {
+  const row = pluginRow(page, PLUGIN_ID);
+  await expect(row.getByText("disabled", { exact: true })).toBeVisible();
+  await expect(row).not.toContainText("Disabled");
+  const disabled = await directoryRowLook(page);
+  expect(disabled.name).not.toBe(enabled.name);
+  expect(disabled.description).toBe(enabled.description);
 }
 
 export async function expectPluginStatus(page: Page, status: string): Promise<void> {
