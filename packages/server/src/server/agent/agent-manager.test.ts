@@ -3247,6 +3247,41 @@ test("normalizeConfig strips legacy 'default' model id", async () => {
   expect(snapshot.config.modeId).toBeUndefined();
 });
 
+test("createAgent keeps an explicit default model the provider's catalog lists", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-router-model-"));
+  const client = new (class extends TestAgentClient {
+    override async fetchCatalog() {
+      return {
+        models: [
+          { provider: this.provider, id: "default", label: "Auto" },
+          { provider: this.provider, id: "gpt-5.4", label: "GPT-5.4", isDefault: true },
+        ],
+        modes: [],
+      };
+    }
+  })();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000103",
+  });
+
+  try {
+    const snapshot = await manager.createAgent(
+      { provider: "codex", cwd: workdir, model: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    expect(snapshot.config.model).toBe("default");
+    expect(client.createdConfigs.map((config) => config.model)).toEqual(["default"]);
+  } finally {
+    await manager.closeAgent("00000000-0000-4000-8000-000000000103").catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("listDraftCommands returns no commands without guessing a missing model", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-commands-"));
   const storagePath = join(workdir, "agents");

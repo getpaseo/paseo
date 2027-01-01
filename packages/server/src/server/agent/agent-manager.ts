@@ -67,6 +67,7 @@ import {
   type AgentLaunchContext,
   type AgentSlashCommand,
   type AgentMode,
+  type AgentModelDefinition,
   type AgentPermissionRequest,
   type AgentPermissionResponse,
   type AgentPermissionResult,
@@ -10238,8 +10239,11 @@ export class AgentManager {
     }
 
     if (typeof normalized.model === "string") {
-      const trimmed = normalized.model.trim();
-      normalized.model = trimmed.length > 0 && trimmed !== "default" ? trimmed : undefined;
+      normalized.model = normalized.model.trim() || undefined;
+    }
+    // "default" means "no choice" unless the provider lists a model by that ID, such as a router.
+    if (normalized.model === "default" && !(await this.listsModel(normalized, "default"))) {
+      normalized.model = undefined;
     }
 
     const shouldResolveDefaultModel = options.resolveDefaultModel ?? true;
@@ -10267,9 +10271,19 @@ export class AgentManager {
   }
 
   private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
+    const models = await this.listProviderModels(config);
+    return (models.find((model) => model.isDefault) ?? models[0])?.id;
+  }
+
+  private async listsModel(config: AgentSessionConfig, modelId: string): Promise<boolean> {
+    const models = await this.listProviderModels(config);
+    return models.some((model) => model.id === modelId);
+  }
+
+  private async listProviderModels(config: AgentSessionConfig): Promise<AgentModelDefinition[]> {
     const client = this.clients.get(config.provider);
     if (!client) {
-      return undefined;
+      return [];
     }
     try {
       const catalog = await client.fetchCatalog({
@@ -10277,10 +10291,10 @@ export class AgentManager {
         cwd: config.cwd,
         force: false,
       });
-      return (catalog.models.find((model) => model.isDefault) ?? catalog.models[0])?.id;
+      return catalog.models;
     } catch {
-      // Provider may not support model listing — leave model undefined.
-      return undefined;
+      // Provider may not support model listing.
+      return [];
     }
   }
 

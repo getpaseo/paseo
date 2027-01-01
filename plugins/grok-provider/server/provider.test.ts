@@ -1,0 +1,656 @@
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type {
+  ProviderEvent,
+  ProviderInstallationLaunch,
+  ProviderUpdateReport,
+} from "@getpaseo/plugin/server/provider";
+import { afterEach, describe, expect, it } from "vitest";
+import { createGrokInstallation } from "./installation.js";
+import { createGrokProvider } from "./provider.js";
+import { checkGrokStatus } from "./status.js";
+
+const directories: string[] = [];
+const signal = new AbortController().signal;
+
+afterEach(async () => {
+  await Promise.all(
+    directories
+      .splice(0)
+      .map((directory) => rm(directory, { recursive: true, force: true, maxRetries: 10 })),
+  );
+});
+
+interface FakeGrok {
+  version?: string;
+  authenticated?: boolean;
+  /** Stdout of `grok update --check --json`; the command fails when absent. */
+  updateCheck?: unknown;
+  authMethods?: string[];
+  /** Refuse `session/new` until the client authenticates. */
+  requireAuth?: boolean;
+  /** The `_x.ai/models/list` payload; the extension is unknown when absent. */
+  models?: unknown;
+  /** The `_x.ai/models/update` params sent when a session opens. */
+  modelsUpdate?: unknown;
+  promptError?: { code: number; message: string; data?: unknown };
+  /** `session/update` payloads sent before a prompt ends. */
+  toolUpdates?: unknown[];
+}
+
+function fakeGrokSource(grok: FakeGrok): string {
+  return `
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const grok = ${JSON.stringify(grok)};
+    const args = process.argv.slice(2);
+    const log = (entry) => fs.appendFileSync(path.join(__dirname, "log.ndjson"), JSON.stringify(entry) + "\\n");
+    const print = (text, code = 0) => { process.stdout.write(text + "\\n"); process.exitCode = code; };
+    if (args.includes("--version")) {
+      print(grok.version ?? "grok 2.0.31 (6601fc1d2a9d, public 1.0.122) [unified]");
+    } else if (args.includes("whoami")) {
+      print(JSON.stringify({ isAuthenticated: grok.authenticated ?? true }));
+    } else if (args.includes("--check")) {
+      if (grok.updateCheck === undefined) print("Error: Grok is not updating", 1);
+      else print(JSON.stringify(grok.updateCheck));
+    } else if (args.includes("update")) {
+      log({ update: args, disabled: process.env.GROK_DISABLE_AUTOUPDATER ?? null });
+      print("Downloading grok");
+    } else {
+      log({ args, disabled: process.env.GROK_DISABLE_AUTOUPDATER ?? null });
+      let authenticated = !grok.requireAuth;
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (sessionId, body) => send({ method: "session/update", params: { sessionId, update: body } });
+      require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method, params } = JSON.parse(line);
+        log({ method, params });
+        const reply = (result) => send({ id, result });
+        const fail = (error) => send({ id, error });
+        if (method === "initialize") {
+          reply({
+            protocolVersion: params.protocolVersion,
+            agentCapabilities: { loadSession: true },
+            authMethods: (grok.authMethods ?? ["cached_token", "grok.com"]).map((name) => ({ id: name, name })),
+          });
+        } else if (method === "authenticate") {
+          authenticated = true;
+          reply({});
+        } else if (method === "session/new") {
+          if (!authenticated) return fail({ code: -32000, message: "Authentication required" });
+          if (grok.modelsUpdate) send({ method: "_x.ai/models/update", params: grok.modelsUpdate });
+          reply({
+            sessionId: "grok-session",
+            modes: {
+              currentModeId: "default",
+              availableModes: [
+                { id: "default", name: "Agent" },
+                { id: "plan", name: "Plan" },
+                { id: "ask", name: "Ask" },
+              ],
+            },
+            configOptions: [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: "grok-4.7",
+                options: [{ value: "grok-4.7", name: "Grok 4.7" }],
+              },
+            ],
+          });
+          update("grok-session", {
+            sessionUpdate: "available_commands_update",
+            availableCommands: [
+              { name: "compact", description: "Compact the conversation" },
+              { name: "deep-research", description: "Research a topic" },
+            ],
+          });
+        } else if (method === "_x.ai/models/list" && grok.models) {
+          reply({ result: grok.models });
+        } else if (method === "session/prompt") {
+          if (grok.promptError) return fail(grok.promptError);
+          for (const body of grok.toolUpdates ?? []) update("grok-session", body);
+          reply({ stopReason: "end_turn" });
+        } else if (method === "session/close") {
+          reply({});
+        } else if (id !== undefined) {
+          fail({ code: -32601, message: "Method not found" });
+        }
+      });
+    }
+  `;
+}
+
+/** A launch that runs the fake through Node, as a wrapper command would. */
+async function fakeGrok(
+  grok: FakeGrok = {},
+  env: Record<string, string> = {},
+): Promise<{ directory: string; launch: ProviderInstallationLaunch }> {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-grok-"));
+  directories.push(directory);
+  const script = path.join(directory, "fake.cjs");
+  await writeFile(script, fakeGrokSource(grok));
+  return {
+    directory,
+    launch: {
+      command: process.execPath,
+      args: [script, "--no-auto-update", "agent", "--no-leader", "stdio"],
+      env,
+      resolved: true,
+    },
+  };
+}
+
+/** A launch that runs an executable named `grok`, which `update` requires. */
+async function directFakeGrok(grok: FakeGrok = {}) {
+  const { directory } = await fakeGrok(grok);
+  const script = path.join(directory, "fake.cjs");
+  const windows = process.platform === "win32";
+  const command = path.join(directory, windows ? "grok.cmd" : "grok");
+  await writeFile(
+    command,
+    windows
+      ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
+  );
+  if (!windows) await chmod(command, 0o755);
+  const launch: ProviderInstallationLaunch = {
+    command,
+    args: ["--no-auto-update", "agent", "--no-leader", "stdio"],
+    env: {},
+    resolved: true,
+  };
+  return { directory, launch };
+}
+
+async function readLog(directory: string): Promise<Array<Record<string, unknown>>> {
+  const raw = await readFile(path.join(directory, "log.ndjson"), "utf8");
+  return raw
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
+  const { directory, launch } = await fakeGrok(grok, env);
+  const connection = await createGrokProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["session.configure", "prompt.message"],
+  });
+  const events: ProviderEvent[] = [];
+  const waiting: Array<() => void> = [];
+  connection.onEvent((event) => {
+    events.push(event);
+    for (const wake of waiting.splice(0)) wake();
+  });
+  async function until<Type extends ProviderEvent["type"]>(
+    type: Type,
+    matches: (event: Extract<ProviderEvent, { type: Type }>) => boolean = () => true,
+  ): Promise<Extract<ProviderEvent, { type: Type }>> {
+    for (;;) {
+      const found = events.find(
+        (event): event is Extract<ProviderEvent, { type: Type }> =>
+          event.type === type && matches(event as Extract<ProviderEvent, { type: Type }>),
+      );
+      if (found) return found;
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    }
+  }
+  async function discover() {
+    await connection.send({ type: "catalog", requestId: "catalog" });
+    return (await until("catalog")).catalog;
+  }
+  async function open() {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "session",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      history: "skip",
+    });
+    await until("session.ready");
+  }
+  async function prompt() {
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session",
+      prompt: {
+        clientMessageId: "message",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "hello" }] },
+      },
+    });
+    return until("session.turn", (event) => event.state !== "started");
+  }
+  return { connection, directory, events, until, discover, open, prompt };
+}
+
+const grok5 = {
+  modelId: "grok-5-beta",
+  name: "Grok 5 Beta",
+  description: "Preview model",
+  _meta: {
+    totalContextTokens: 256000,
+    contextWindows: [256000, 576000],
+    supportsReasoningEffort: true,
+    reasoningEffort: "high",
+    reasoningEfforts: [
+      "minimal",
+      { id: "high", label: "High", description: "Think longer" },
+      { value: "max" },
+    ],
+  },
+};
+const grok47 = {
+  modelId: "grok-4.7",
+  name: "Grok 4.7",
+  _meta: { totalContextTokens: 256000 },
+};
+const router = { modelId: "default", name: "Auto" };
+
+describe("Grok Build registration", () => {
+  it("is enabled by default and launches the unified CLI's ACP agent", () => {
+    const provider = createGrokProvider();
+    expect(provider).toMatchObject({
+      id: "grok",
+      label: "Grok Build",
+      docsUrl: "https://paseo.sh/docs/providers/grok",
+      command: ["grok", "--no-auto-update", "agent", "--no-leader", "stdio"],
+      installation: { installUrl: "https://docs.grok.com/build/overview" },
+    });
+    expect(provider.requiresConfiguration).toBeUndefined();
+  });
+
+  it("keeps the CLI from updating itself unless the user says otherwise", async () => {
+    const byDefault = await connect({});
+    await byDefault.discover();
+    await byDefault.connection.close();
+    expect((await readLog(byDefault.directory))[0]).toMatchObject({ disabled: "1" });
+
+    const overridden = await connect({}, { GROK_DISABLE_AUTOUPDATER: "0" });
+    await overridden.discover();
+    await overridden.connection.close();
+    expect((await readLog(overridden.directory))[0]).toMatchObject({ disabled: "0" });
+  });
+});
+
+describe("Grok Build sign-in", () => {
+  async function authenticatedMethods(grok: FakeGrok, env: Record<string, string> = {}) {
+    const session = await connect(grok, env);
+    await session.connection.send({ type: "catalog", requestId: "catalog" });
+    await session.until("catalog").catch(() => undefined);
+    await session.connection.close();
+    return (await readLog(session.directory))
+      .filter((entry) => entry.method === "authenticate")
+      .map((entry) => (entry.params as { methodId: string }).methodId);
+  }
+
+  const everyMethod = ["grok.com", "xai.api_key", "cached_token"];
+
+  it("opens sessions on a signed-in CLI without authenticating", async () => {
+    await expect(authenticatedMethods({ authMethods: everyMethod })).resolves.toEqual([]);
+  });
+
+  it.each(["XAI_API_KEY", "GROK_CODE_XAI_API_KEY"])("authenticates with %s", async (key) => {
+    await expect(
+      authenticatedMethods({ authMethods: everyMethod }, { [key]: "test" }),
+    ).resolves.toEqual(["xai.api_key"]);
+  });
+
+  it("uses the cached token when Grok asks the client to authenticate", async () => {
+    await expect(
+      authenticatedMethods({ authMethods: everyMethod, requireAuth: true }),
+    ).resolves.toEqual(["cached_token"]);
+  });
+
+  it("never starts the browser sign-in, and says how to sign in", async () => {
+    const session = await connect({ authMethods: ["grok.com"], requireAuth: true });
+    await session.connection.send({ type: "catalog", requestId: "catalog" });
+    const failed = await session.until("request.failed");
+    await session.connection.close();
+
+    expect(failed.error.message).toBe(
+      "Grok Build is not signed in. Run `grok login` (or `grok login --device-code` on remote hosts).",
+    );
+    expect((await readLog(session.directory)).some((e) => e.method === "authenticate")).toBe(false);
+  });
+});
+
+describe("Grok Build catalog", () => {
+  it("lists the models, efforts and context windows from Grok's model extension", async () => {
+    const session = await connect({
+      models: { currentModelId: "grok-4.7", availableModels: [router, grok47, grok5] },
+    });
+    const catalog = await session.discover();
+    await session.connection.close();
+
+    expect(catalog.models.map((model) => [model.id, model.contextWindowMaxTokens])).toEqual([
+      ["default", undefined],
+      ["grok-4.7", 256000],
+      ["grok-5-beta", 576000],
+    ]);
+    expect(catalog.models[1]).toMatchObject({ isDefault: true });
+    expect(catalog.models[2]).toMatchObject({
+      label: "Grok 5 Beta",
+      description: "Preview model",
+      defaultThinkingOptionId: "high",
+      thinkingOptions: [
+        { id: "minimal", label: "Minimal" },
+        { id: "high", label: "High", description: "Think longer", isDefault: true },
+        { id: "max", label: "Max" },
+      ],
+    });
+  });
+
+  it("keeps the session's model list when the extension is unavailable", async () => {
+    const session = await connect({});
+    const catalog = await session.discover();
+    await session.connection.close();
+
+    expect(catalog.models.map((model) => model.id)).toEqual(["grok-4.7"]);
+  });
+
+  it("maps Grok's modes and offers full access by default", async () => {
+    const session = await connect({});
+    const catalog = await session.discover();
+    await session.connection.close();
+
+    expect(catalog.defaultMode).toBe("full-access");
+    expect(catalog.modes).toMatchObject([
+      { id: "default", label: "Agent", permissionTier: "safe" },
+      { id: "plan", permissionTier: "safe" },
+      { id: "ask", permissionTier: "safe" },
+      { id: "full-access", permissionTier: "dangerous", isUnattended: true },
+    ]);
+  });
+
+  it("keeps model details on a running session and tells commands from skills", async () => {
+    const session = await connect({
+      modelsUpdate: { currentModelId: "grok-4.7", availableModels: [grok47] },
+    });
+    await session.open();
+    const config = await session.until("session.config");
+    const commands = await session.until("session.commands", (e) => e.commands.length > 0);
+    await session.connection.close();
+
+    expect(config.config.models).toMatchObject([
+      { id: "grok-4.7", contextWindowMaxTokens: 256000 },
+    ]);
+    expect(commands.commands.map((command) => [command.name, command.kind])).toEqual([
+      ["compact", "command"],
+      ["deep-research", "skill"],
+    ]);
+  });
+});
+
+describe("Grok Build errors", () => {
+  async function turnError(promptError: NonNullable<FakeGrok["promptError"]>) {
+    const session = await connect({ promptError });
+    await session.open();
+    const turn = await session.prompt();
+    await session.connection.close();
+    return turn.error?.message;
+  }
+
+  it.each([
+    [
+      "a usage limit",
+      {
+        code: -32003,
+        message: "Rate limited",
+        data: { message: "You've hit your usage limit", failure: "rate_limited_changeable" },
+      },
+      "You've hit your usage limit",
+    ],
+    [
+      "exhausted free usage",
+      {
+        code: -32003,
+        message: "Rate limited",
+        data: { message: "subscription:free-usage-exhausted" },
+      },
+      "Grok Build free usage is used up. Wait for it to reset or upgrade your plan.",
+    ],
+    [
+      "an exhausted balance",
+      {
+        code: -32603,
+        message: "Internal error",
+        data: { http_status: 402, message: "usage balance exhausted" },
+      },
+      "Grok Build usage balance is exhausted. Add credits or wait for your plan to reset.",
+    ],
+    [
+      "an internal error with a reason",
+      { code: -32603, message: "Internal error", data: { message: "Model is overloaded" } },
+      "Model is overloaded",
+    ],
+    ["any other error", { code: -32603, message: "Internal error" }, "Internal error"],
+  ])("explains %s", async (_case, error, message) => {
+    await expect(turnError(error)).resolves.toBe(message);
+  });
+});
+
+describe("Grok Build tool calls", () => {
+  // Grok's tool call IDs contain a newline.
+  const id = (name: string) => `call-${name}\nfc_0`;
+
+  async function rows(toolUpdates: unknown[]) {
+    const session = await connect({ toolUpdates });
+    await session.open();
+    await session.prompt();
+    await session.connection.close();
+    const latest = new Map<string, unknown>();
+    for (const event of session.events) {
+      if (event.type === "timeline.item" && event.item.type === "tool_call") {
+        latest.set(event.item.callId, event.item);
+      }
+    }
+    return latest;
+  }
+
+  const bash = (status: string, exitCode: number, output: string) => ({
+    sessionUpdate: "tool_call_update",
+    toolCallId: id("bash"),
+    status,
+    rawOutput: { type: "Bash", output_for_prompt: output, exit_code: exitCode, current_dir: "" },
+  });
+
+  const bashStart = [
+    {
+      sessionUpdate: "tool_call",
+      toolCallId: id("bash"),
+      title: "run_terminal_command",
+      rawInput: { command: "false", description: "Run false" },
+    },
+    {
+      sessionUpdate: "tool_call_update",
+      toolCallId: id("bash"),
+      kind: "execute",
+      title: "Execute `false`",
+      content: [{ type: "content", content: { type: "text", text: "Run false" } }],
+      rawInput: { variant: "Bash", command: "false", description: "Run false" },
+    },
+  ];
+
+  it("shows a running command without its description or a premature exit code", async () => {
+    const calls = await rows([...bashStart, bash("in_progress", 0, "partial")]);
+
+    expect(calls.get(id("bash"))).toMatchObject({
+      name: "run_terminal_command",
+      detail: { type: "shell", command: "false", output: "partial" },
+    });
+    expect(calls.get(id("bash"))).not.toHaveProperty("detail.exitCode", 0);
+  });
+
+  it.each([
+    [1, 1],
+    [-1, undefined],
+  ])("reports exit status %s of a finished command", async (reported, exitCode) => {
+    const calls = await rows([...bashStart, bash("completed", reported, "")]);
+
+    expect(calls.get(id("bash"))).toMatchObject({ detail: { type: "shell", exitCode } });
+  });
+
+  it("shows read files as written, new files as additions, and search matches", async () => {
+    const calls = await rows([
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: id("read"),
+        title: "read_file",
+        rawInput: { target_file: "/repo/notes.txt" },
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("read"),
+        kind: "read",
+        status: "completed",
+        locations: [{ path: "/repo/notes.txt" }],
+        content: [{ type: "content", content: { type: "text", text: "1→alpha\n" } }],
+        rawOutput: { type: "ReadFile", FileContent: { raw_output: "alpha\n" } },
+      },
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: id("write"),
+        title: "write",
+        kind: "edit",
+        status: "completed",
+        content: [{ type: "diff", path: "/repo/new.txt", oldText: null, newText: "hello\n" }],
+      },
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: id("list"),
+        title: "list_dir",
+        kind: "read",
+        status: "completed",
+        rawInput: { target_directory: "/repo", variant: "ListDir" },
+        content: [{ type: "content", content: { type: "text", text: "notes.txt" } }],
+      },
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: id("grep"),
+        title: "grep",
+        kind: "search",
+        status: "completed",
+        rawInput: { pattern: "gamma" },
+        rawOutput: {
+          type: "GrepSearch",
+          match_count: 1,
+          file_matches: [
+            { path: "/repo/notes.txt", matches: [{ line_number: 3, content: "gamma" }] },
+          ],
+        },
+      },
+    ]);
+
+    expect(calls.get(id("read"))).toMatchObject({
+      name: "read_file",
+      detail: { type: "read", filePath: "/repo/notes.txt", content: "alpha\n" },
+    });
+    expect(calls.get(id("write"))).toMatchObject({
+      detail: { type: "edit", filePath: "/repo/new.txt", oldString: "", newString: "hello\n" },
+    });
+    expect(calls.get(id("list"))).toMatchObject({
+      detail: { type: "read", filePath: "/repo", content: "notes.txt" },
+    });
+    expect(calls.get(id("grep"))).toMatchObject({
+      detail: {
+        type: "search",
+        query: "gamma",
+        content: "/repo/notes.txt:3: gamma",
+        filePaths: ["/repo/notes.txt"],
+        numMatches: 1,
+      },
+    });
+  });
+});
+
+describe("Grok Build health", () => {
+  it("is ready when signed in or given an API key", async () => {
+    const signedIn = await fakeGrok({});
+    await expect(checkGrokStatus(signedIn)).resolves.toEqual({
+      available: true,
+      diagnostic: "Signed in",
+    });
+    const keyed = await fakeGrok({ authenticated: false }, { XAI_API_KEY: "test" });
+    await expect(checkGrokStatus(keyed)).resolves.toMatchObject({ available: true });
+  });
+
+  it.each([
+    [{ authenticated: false }, "Run `grok login`"],
+    [{ version: "grok 1.4.2 (abc)" }, "Grok Build 1.4.2 is older than 2.0.0"],
+    [{ version: "not grok" }, "did not report its version"],
+  ])("explains why %j is not ready", async (grok, diagnostic) => {
+    const status = await checkGrokStatus(await fakeGrok(grok));
+
+    expect(status).toMatchObject({ available: false });
+    expect(status.diagnostic).toContain(diagnostic);
+  });
+
+  it("points at the install page when the CLI is missing", async () => {
+    const status = await checkGrokStatus({});
+
+    expect(status.diagnostic).toContain("https://docs.grok.com/build/overview");
+  });
+});
+
+describe("Grok Build installation", () => {
+  const releasePointer =
+    (version: string): typeof fetch =>
+    async (input) => {
+      expect(String(input)).toBe("https://x.ai/cli/unified/latest");
+      return new Response(`${version}\n`);
+    };
+
+  it("reads the installed version", async () => {
+    const { launch } = await fakeGrok({});
+
+    await expect(createGrokInstallation().inspect({ launch, signal })).resolves.toEqual({
+      status: "installed",
+      version: "2.0.31",
+    });
+  });
+
+  it("asks the CLI whether an update is available", async () => {
+    const { launch } = await fakeGrok({
+      updateCheck: { updateAvailable: true, latestVersion: "2.1.0" },
+    });
+
+    await expect(createGrokInstallation().checkForUpdates!({ launch, signal })).resolves.toEqual({
+      status: "available",
+      versions: ["2.1.0"],
+    });
+  });
+
+  it.each([
+    ["2.0.31", { status: "current" }],
+    ["2.1.0", { status: "available", versions: ["2.1.0"] }],
+  ])("reads release %s when the CLI has no channel to check", async (latest, result) => {
+    const { launch } = await fakeGrok({});
+    const installation = createGrokInstallation({ fetchImpl: releasePointer(latest) });
+
+    await expect(installation.checkForUpdates!({ launch, signal })).resolves.toEqual(result);
+  });
+
+  it("runs grok update and streams its output", async () => {
+    const { directory, launch } = await directFakeGrok();
+    const reports: ProviderUpdateReport[] = [];
+
+    await expect(
+      createGrokInstallation().update!({ launch, signal, report: (r) => reports.push(r) }),
+    ).resolves.toMatchObject({ status: "succeeded" });
+    expect(reports).toContainEqual({ type: "stdout", text: "Downloading grok\n" });
+    expect(await readLog(directory)).toEqual([{ update: ["update"], disabled: null }]);
+  });
+
+  it("leaves a wrapped command for the user to update", async () => {
+    const { launch } = await fakeGrok({});
+
+    await expect(
+      createGrokInstallation().update!({ launch, signal, report: () => undefined }),
+    ).resolves.toMatchObject({ status: "failed" });
+  });
+});
