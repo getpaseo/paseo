@@ -4859,6 +4859,36 @@ describe("session workspace descriptors", () => {
     },
   );
 
+  test("delivers browser automation responses in a scoped session without a scope lookup", async () => {
+    const browserToolsBroker = new BrowserToolsBroker({});
+    const receiveResponse = vi.spyOn(browserToolsBroker, "receiveResponse");
+    const list = vi.fn(async () => []);
+    const session = createSessionForTest({
+      browserToolsBroker,
+      projectRegistry: { list },
+      workspaceRegistry: { get: vi.fn(async () => null) },
+    });
+    await session.applyScope({ workspaceIds: ["ws-1"] });
+    list.mockClear();
+    try {
+      await session.handleMessage(
+        {
+          type: "browser.automation.execute.response",
+          payload: {
+            requestId: "browser-1",
+            ok: false,
+            error: { code: "browser_timeout", message: "Timed out", retryable: true },
+          },
+        },
+        {},
+      );
+      expect(receiveResponse).toHaveBeenCalledTimes(1);
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("fetch_workspaces_request includes project placement for a GitHub-backed workspace", async () => {
     const messages: unknown[] = [];
     const workspace = {
