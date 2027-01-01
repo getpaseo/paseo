@@ -1,8 +1,28 @@
 import { type PermissionResponse } from "expo-modules-core";
 import ExpoTwoWayAudioModule from "./ExpoTwoWayAudioModule";
+import {
+  type AudioInputDevice,
+  type AudioInputDeviceKind,
+  type AudioInputDevicesChangeEvent,
+  type AudioInputRouteChangeEvent,
+  type AudioInputRouteFallbackReason,
+  type AudioInputRouteResult,
+  getActiveInputDeviceOn,
+  getInputDevicesOn,
+  isInputDeviceSelectionSupportedOn,
+  setDictationInputDeviceOn,
+} from "./input-devices";
 import { type StopRecordingOptions, stopRecordingOn } from "./stop-drain";
 
-export type { StopRecordingOptions };
+export type {
+  AudioInputDevice,
+  AudioInputDeviceKind,
+  AudioInputDevicesChangeEvent,
+  AudioInputRouteChangeEvent,
+  AudioInputRouteFallbackReason,
+  AudioInputRouteResult,
+  StopRecordingOptions,
+};
 
 export async function initialize(): Promise<boolean> {
   return await ExpoTwoWayAudioModule.initialize();
@@ -40,6 +60,22 @@ export function startDictation(): boolean {
     return ExpoTwoWayAudioModule.toggleRecording(true);
   }
   return ExpoTwoWayAudioModule.startDictation();
+}
+
+export function isInputDeviceSelectionSupported(): boolean {
+  return isInputDeviceSelectionSupportedOn(ExpoTwoWayAudioModule);
+}
+
+export function getInputDevices(): AudioInputDevice[] {
+  return getInputDevicesOn(ExpoTwoWayAudioModule);
+}
+
+export function getActiveInputDevice(): AudioInputDevice | null {
+  return getActiveInputDeviceOn(ExpoTwoWayAudioModule);
+}
+
+export function setDictationInputDevice(deviceId: string | null): Promise<AudioInputRouteResult> {
+  return setDictationInputDeviceOn(ExpoTwoWayAudioModule, deviceId);
 }
 
 export function isRecording(): boolean {

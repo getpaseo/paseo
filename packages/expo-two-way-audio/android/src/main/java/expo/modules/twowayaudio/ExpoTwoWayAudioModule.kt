@@ -1,6 +1,9 @@
 package expo.modules.twowayaudio
 
 import AudioEngine
+import android.content.Context
+import android.media.AudioManager
+import android.os.Build
 import androidx.core.os.bundleOf
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -15,7 +18,11 @@ class ExpoTwoWayAudioModule : Module() {
         private const val ON_RECORDING_CHANGE_EVENT = "onRecordingChange"
         private const val ON_RECORDING_DRAIN_COMPLETE_EVENT = "onRecordingDrainComplete"
         private const val ON_AUDIO_INTERRUPTION_EVENT = "onAudioInterruption"
+        private const val ON_AUDIO_INPUT_DEVICES_CHANGE_EVENT = "onAudioInputDevicesChange"
+        private const val ON_AUDIO_INPUT_ROUTE_CHANGE_EVENT = "onAudioInputRouteChange"
         var audioEngine: AudioEngine? = null
+        @Volatile
+        private var pendingDictationInputDeviceId: String? = null
     }
 
     override fun definition() = ModuleDefinition {
@@ -26,7 +33,9 @@ class ExpoTwoWayAudioModule : Module() {
                     promise.resolve(true)
                     return@AsyncFunction
                 }
-                audioEngine = appContext.reactContext?.let { AudioEngine(it) }
+                val engine = appContext.reactContext?.let { AudioEngine(it) }
+                engine?.restorePreferredDictationDeviceId(pendingDictationInputDeviceId)
+                audioEngine = engine
                 setupCallbacks()
                 promise.resolve(true)
             } catch (e: Exception) {
@@ -34,97 +43,131 @@ class ExpoTwoWayAudioModule : Module() {
             }
         }
 
-         Function("releaseAudioSession") {
-             audioEngine?.releaseAudioSession()
-             null
-         }
+        Function("releaseAudioSession") {
+            audioEngine?.releaseAudioSession()
+            null
+        }
 
-         Function("isRecording") {
-             audioEngine?.isRecording ?: false
-         }
+        Function("isRecording") {
+            audioEngine?.isRecording ?: false
+        }
 
-         Function("startDictation") {
-             val isRecording = audioEngine?.startDictation() ?: false
-             sendEvent(ON_RECORDING_CHANGE_EVENT, mapOf("data" to isRecording))
-             isRecording
-         }
+        Function("startDictation") {
+            val isRecording = audioEngine?.startDictation() ?: false
+            sendEvent(ON_RECORDING_CHANGE_EVENT, mapOf("data" to isRecording))
+            isRecording
+        }
 
-         Function("toggleRecording") { value: Boolean ->
-             audioEngine?.let { engine ->
-                 val isRecording = engine.toggleRecording(value)
-                 sendEvent(ON_RECORDING_CHANGE_EVENT, mapOf("data" to isRecording))
-                 isRecording
-             } ?: false
-         }
+        Function("toggleRecording") { value: Boolean ->
+            audioEngine?.let { engine ->
+                val isRecording = engine.toggleRecording(value)
+                sendEvent(ON_RECORDING_CHANGE_EVENT, mapOf("data" to isRecording))
+                isRecording
+            } ?: false
+        }
 
-         Function("beginStopRecording") { requestId: Int ->
-             val engine = audioEngine ?: return@Function false
-             engine.stopRecordingAsync {
-                 sendEvent(ON_RECORDING_CHANGE_EVENT, bundleOf("data" to false))
-                 sendEvent(ON_RECORDING_DRAIN_COMPLETE_EVENT, bundleOf("requestId" to requestId))
-             }
-         }
+        Function("beginStopRecording") { requestId: Int ->
+            val engine = audioEngine ?: return@Function false
+            engine.stopRecordingAsync {
+                sendEvent(ON_RECORDING_CHANGE_EVENT, bundleOf("data" to false))
+                sendEvent(ON_RECORDING_DRAIN_COMPLETE_EVENT, bundleOf("requestId" to requestId))
+            }
+        }
 
-         Function("tearDown") {
-             audioEngine?.tearDown()
-             audioEngine = null
-             null
-         }
+        Function("getInputDevices") {
+            val devices = audioEngine?.getInputDevices() ?: enumerateDevicesWithoutEngine()
+            devices.map { it.toWireMap() }
+        }
 
-         Function("restart") {
-             audioEngine?.resumeRecordingAndPlayer()
-             sendEvent(ON_RECORDING_CHANGE_EVENT, mapOf(
-                 "data" to (audioEngine?.isRecording ?: false)
-             ))
-         }
+        Function("getActiveInputDevice") {
+            audioEngine?.getActiveInputDevice()?.toWireMap()
+        }
 
-         Function("playPCMData") { data: kotlin.ByteArray ->
-             audioEngine?.playPCMData(data)
-         }
+        AsyncFunction("setDictationInputDevice") { deviceId: String?, promise: Promise ->
+            val normalizedId = deviceId?.takeIf { it.isNotBlank() }
+            pendingDictationInputDeviceId = normalizedId
+            val engine = audioEngine
+            if (engine == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                promise.resolve(
+                    mapOf(
+                        "activeDevice" to null,
+                        "preferredDeviceId" to normalizedId,
+                    ),
+                )
+                return@AsyncFunction
+            }
+            engine.setDictationInputDevice(normalizedId) { activeDevice, preferredId, fallbackReason ->
+                val payload = mutableMapOf<String, Any?>(
+                    "activeDevice" to activeDevice?.toWireMap(),
+                    "preferredDeviceId" to preferredId,
+                )
+                if (fallbackReason != null) {
+                    payload["fallbackReason"] = fallbackReason
+                }
+                promise.resolve(payload)
+            }
+        }
 
-         Function("bypassVoiceProcessing") { bypass: Boolean ->
-             audioEngine?.bypassVoiceProcessing(bypass)
-         }
+        Function("tearDown") {
+            audioEngine?.tearDown()
+            audioEngine = null
+            null
+        }
 
-         Function("isPlaying") {
-             audioEngine?.isPlaying ?: false
-         }
+        Function("restart") {
+            audioEngine?.resumeRecordingAndPlayer()
+            sendEvent(ON_RECORDING_CHANGE_EVENT, mapOf(
+                "data" to (audioEngine?.isRecording ?: false)
+            ))
+        }
 
-         Function("stopPlayback") {
-             audioEngine?.stopPlayback()
-         }
+        Function("playPCMData") { data: kotlin.ByteArray ->
+            audioEngine?.playPCMData(data)
+        }
 
-         Function("pausePlayback") {
-             audioEngine?.pausePlayback()
-         }
+        Function("bypassVoiceProcessing") { bypass: Boolean ->
+            audioEngine?.bypassVoiceProcessing(bypass)
+        }
 
-         Function("resumePlayback") {
-             audioEngine?.resumePlayback()
-         }
+        Function("isPlaying") {
+            audioEngine?.isPlaying ?: false
+        }
+
+        Function("stopPlayback") {
+            audioEngine?.stopPlayback()
+        }
+
+        Function("pausePlayback") {
+            audioEngine?.pausePlayback()
+        }
+
+        Function("resumePlayback") {
+            audioEngine?.resumePlayback()
+        }
 
         Function("getMicrophoneModeIOS") {
             throw UnsupportedOperationException("getMicrophoneModeIOS is only supported on iOS")
         }
 
-        Function ("setMicrophoneModeIOS") {
+        Function("setMicrophoneModeIOS") {
             throw UnsupportedOperationException("setMicrophoneModeIOS is only supported on iOS")
         }
 
-         AsyncFunction("getMicrophonePermissionsAsync") { promise: Promise ->
-             Permissions.getPermissionsWithPermissionsManager(
-                 appContext.permissions,
-                 promise,
-                 android.Manifest.permission.RECORD_AUDIO
-             )
-         }
+        AsyncFunction("getMicrophonePermissionsAsync") { promise: Promise ->
+            Permissions.getPermissionsWithPermissionsManager(
+                appContext.permissions,
+                promise,
+                android.Manifest.permission.RECORD_AUDIO
+            )
+        }
 
-         AsyncFunction("requestMicrophonePermissionsAsync") { promise: Promise ->
-             Permissions.askForPermissionsWithPermissionsManager(
-                 appContext.permissions,
-                 promise,
-                 android.Manifest.permission.RECORD_AUDIO
-             )
-         }
+        AsyncFunction("requestMicrophonePermissionsAsync") { promise: Promise ->
+            Permissions.askForPermissionsWithPermissionsManager(
+                appContext.permissions,
+                promise,
+                android.Manifest.permission.RECORD_AUDIO
+            )
+        }
 
         // Register events
         Events(
@@ -133,7 +176,28 @@ class ExpoTwoWayAudioModule : Module() {
             ON_OUTPUT_VOLUME_LEVEL_EVENT,
             ON_RECORDING_CHANGE_EVENT,
             ON_RECORDING_DRAIN_COMPLETE_EVENT,
-            ON_AUDIO_INTERRUPTION_EVENT
+            ON_AUDIO_INTERRUPTION_EVENT,
+            ON_AUDIO_INPUT_DEVICES_CHANGE_EVENT,
+            ON_AUDIO_INPUT_ROUTE_CHANGE_EVENT,
+        )
+    }
+
+    private fun enumerateDevicesWithoutEngine(): List<ResolvedInputDevice> {
+        val context = appContext.reactContext ?: return emptyList()
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return emptyList()
+        val rawInputs = manager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            .map { AudioInputDevicePolicy.fromAudioDeviceInfo(it) }
+        val commSinks = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            manager.availableCommunicationDevices
+                .map { AudioInputDevicePolicy.fromAudioDeviceInfo(it) }
+        } else {
+            emptyList()
+        }
+        return AudioInputDevicePolicy.enumerateInputDevices(
+            rawInputs = rawInputs,
+            communicationSinks = commSinks,
+            deviceModel = Build.MODEL.orEmpty(),
         )
     }
 
@@ -153,6 +217,23 @@ class ExpoTwoWayAudioModule : Module() {
                 sendEvent(ON_RECORDING_CHANGE_EVENT, bundleOf(
                     "data" to (audioEngine?.isRecording ?: false)
                 ))
+            }
+            onAudioInputDevicesChangeCallback = { devices ->
+                sendEvent(
+                    ON_AUDIO_INPUT_DEVICES_CHANGE_EVENT,
+                    mapOf("devices" to devices.map { it.toWireMap() }),
+                )
+            }
+            onAudioInputRouteChangeCallback = { activeDevice, preferredDeviceId, switching, fallbackReason ->
+                val payload = mutableMapOf<String, Any?>(
+                    "activeDevice" to activeDevice?.toWireMap(),
+                    "preferredDeviceId" to preferredDeviceId,
+                    "switching" to switching,
+                )
+                if (fallbackReason != null) {
+                    payload["fallbackReason"] = fallbackReason
+                }
+                sendEvent(ON_AUDIO_INPUT_ROUTE_CHANGE_EVENT, payload)
             }
         }
     }
