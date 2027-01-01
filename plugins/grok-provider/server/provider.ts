@@ -22,6 +22,7 @@ import { approveGrokPlan, grokPlanTimeline } from "./plan.js";
 import { askGrokQuestions } from "./questions.js";
 import { checkGrokStatus } from "./status.js";
 import { steerGrokPrompt } from "./steer.js";
+import { createGrokSubagentObserver } from "./subagents.js";
 import { mapGrokToolCall } from "./tool-calls.js";
 import { createGrokTurnUsage } from "./turn-usage.js";
 
@@ -141,6 +142,7 @@ function createGrokTransformer() {
     },
     toolCall: mapGrokToolCall,
     toolCallTimeline: grokPlanTimeline,
+    createSessionObserver: createGrokSubagentObserver,
     turnEnd: turnUsage.turnEnd,
     error: mapGrokError,
   };

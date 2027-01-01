@@ -27,6 +27,10 @@ import type {
 import { createAcpProviderConnection } from "./acp-internal/connection.js";
 
 export { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
+export {
+  mergeAcpToolCallSnapshot,
+  toAcpToolCallTimelineItem,
+} from "./acp-internal/tool-call-snapshot.js";
 
 interface RunAcpProviderBaseOptions {
   id: string;
@@ -321,6 +325,8 @@ export interface AcpSessionObserverContext extends AcpContext {
   wrap?: readonly [string, ...string[]];
   /** "replay" only when an existing native session was loaded; otherwise "skip". */
   history: "replay" | "skip";
+  /** The MCP servers Paseo supplied to the session. */
+  mcpServerNames?: readonly string[];
   /**
    * Publishes an event. A `session.opened` beneath a session that is closed or did not advertise
    * `session.subsession` is dropped and logged, and closing a session closes its open descendants,
@@ -349,7 +355,8 @@ export interface AcpSessionObserver {
   /**
    * Every notification the agent sends on this connection, including the `session/update` and
    * extension notifications of other native sessions, such as subagents. Those whose
-   * `params.sessionId` differs from `nativeSessionId` reach only observers.
+   * `params.sessionId` differs from `nativeSessionId` reach only observers. A notification
+   * arrives after `onToolCall` has run for every session update sent before it.
    */
   onNotification?(notification: { method: string; params: JsonValue }): void;
   onClose?(): Promise<void> | void;

@@ -36,7 +36,6 @@ import {
   createBoundedNdJsonStream,
   ProviderStreamLimitError,
 } from "@getpaseo/protocol/provider-line-reader";
-import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
 import type {
   AcpAuthContext,
   AcpConfigAccess,
@@ -63,7 +62,12 @@ import { isAuthRequiredError, readAuthMethods } from "./authentication.js";
 import { AcpFormElicitation } from "./elicitation.js";
 import { ObserverSessionTree } from "./observer-session-tree.js";
 import { readSessionModels, type AcpSessionModels } from "./session-models.js";
-import { standardToolCallDetail } from "./tool-call-detail.js";
+import {
+  mergeToolCallSnapshot,
+  toolCallDetail,
+  toAcpToolCallTimelineItem,
+  type ToolCallTimelineItem,
+} from "./tool-call-snapshot.js";
 import {
   PROVIDER_PROTOCOL_VERSION,
   ProviderEventSchema,
@@ -86,7 +90,6 @@ import {
   type ProviderPermissionRequest,
   type ProviderPermissionResponse,
   type ProviderPrompt,
-  type ProviderToolCallDetail,
   type ProviderPersistence,
   type ProviderSessionConfig,
   type ProviderSetting,
@@ -2553,7 +2556,7 @@ class AcpRuntime {
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
-        item: terminalToolItem(toolTimelineItem(snapshot), state),
+        item: terminalToolItem(toAcpToolCallTimelineItem(snapshot), state),
       });
     }
     for (const item of this.vendorToolCalls.values()) {
@@ -2683,7 +2686,7 @@ class AcpRuntime {
     this.emit({
       type: "timeline.item",
       sessionId: this.options.boundarySessionId,
-      item: toolTimelineItem(snapshot),
+      item: toAcpToolCallTimelineItem(snapshot),
     });
     for (const observer of this.observers) {
       this.runObserverSync("onToolCall", () => observer.onToolCall?.(snapshot));
@@ -2718,7 +2721,7 @@ class AcpRuntime {
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
-        item: toolTimelineItem(snapshot),
+        item: toAcpToolCallTimelineItem(snapshot),
       });
     }
     if (replacement.length > 0) {
@@ -2743,6 +2746,7 @@ class AcpRuntime {
       launch: this.effectiveLaunch,
       wrap: input.config.wrap,
       history: isLoadedReplay ? "replay" : "skip",
+      mcpServerNames: this.mcpServerNames,
       emit: (event) => this.emitObserverEvent(event, sessionTree),
     };
     for (const transformer of this.transformers) {
@@ -2832,10 +2836,16 @@ class AcpRuntime {
   /**
    * Sees every notification in wire order. Returns "forward" for the ones the SDK should handle:
    * ACP's own notifications about this session.
+   *
+   * Observers are told through the notification lane, behind the session updates read before this
+   * message, so a call reaches `onToolCall` before any later notification reaches them. The SDK
+   * dispatches an update before it reads the next message.
    */
   private receiveNotification(method: string, params: unknown): "forward" | "consumed" {
     if (this.observerBacklog) this.observerBacklog.push({ method, params });
-    else this.notifyObservers(method, params);
+    else if (this.observers.length > 0) {
+      void this.enqueueNotification(() => this.notifyObservers(method, params));
+    }
     return this.routeNotification(method, params);
   }
 
@@ -3771,35 +3781,6 @@ function ownConnectorStream(source: Stream): {
   };
 }
 
-function mergeToolCallSnapshot(
-  update: ToolCall | ToolCallUpdate,
-  current: AcpToolCallSnapshot | undefined,
-  mcpServerNames: readonly string[],
-): AcpToolCallSnapshot {
-  const name = firstText(update.name, current?.name);
-  const mcp = name ? parseMcpToolName(name, mcpServerNames) : undefined;
-  return {
-    id: update.toolCallId,
-    name,
-    ...(mcp ? { mcp } : {}),
-    title: firstText(update.title, current?.title, update.name) ?? "Tool call",
-    kind: firstText(update.kind, current?.kind),
-    status: firstDefined(update.status, current?.status, "pending") ?? "pending",
-    input: jsonValue(firstDefined(update.rawInput, current?.input, null)),
-    output: jsonValue(firstDefined(update.rawOutput, current?.output, null)),
-    locations: update.locations?.map((location) => location.path) ?? current?.locations ?? [],
-    content: update.content === undefined ? current?.content : jsonValue(update.content),
-  };
-}
-
-function firstDefined<Value>(...values: Array<Value | undefined>): Value | undefined {
-  return values.find((value) => value !== undefined);
-}
-
-function firstText(...values: Array<string | null | undefined>): string | undefined {
-  return values.find((value): value is string => typeof value === "string");
-}
-
 function toAcpMcpServers(config: ProviderSessionConfig) {
   return Object.entries(config.mcpServers).map(([name, server]) => {
     if (server.type === "stdio") {
@@ -4000,32 +3981,6 @@ function configValues(
 }
 
 type SessionSetup = Pick<NewSessionResponse, "modes" | "configOptions">;
-
-type ToolCallTimelineItem = Extract<ProviderTimelineItem, { type: "tool_call" }>;
-
-function toolCallDetail(snapshot: AcpToolCallSnapshot): ProviderToolCallDetail {
-  return snapshot.detail ?? standardToolCallDetail(snapshot);
-}
-
-function toolTimelineItem(snapshot: AcpToolCallSnapshot): ToolCallTimelineItem {
-  const detail = toolCallDetail(snapshot);
-  const status =
-    snapshot.status === "in_progress" || snapshot.status === "pending"
-      ? "running"
-      : snapshot.status;
-  const base = {
-    type: "tool_call" as const,
-    id: snapshot.id,
-    callId: snapshot.id,
-    name: snapshot.name ?? snapshot.title,
-    ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
-    detail,
-  };
-  if (status === "failed") {
-    return { ...base, status, error: snapshot.output ?? { message: "Tool failed" } };
-  }
-  return { ...base, status, error: null };
-}
 
 // A row the turn left open ends with the turn. The wire contract requires a non-null error on a
 // failed tool call, so a canceled turn cancels its rows instead of failing them.

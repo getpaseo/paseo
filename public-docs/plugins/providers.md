@@ -908,7 +908,15 @@ transformer implements this hook, passes the Paseo session ID, native ACP sessio
 wrap configuration, history mode (`replay` only when an existing native session was loaded), and
 `emit`, and calls `onToolCall`, `onTurnEnd`, `onReady` (awaited after any history replay settles
 and before `session.ready`), and `onClose`. Observer hook errors are isolated and logged so they
-never affect the parent session.
+never affect the parent session. `onNotification` receives a notification after `onToolCall` has
+run for every session update the agent sent before it.
+
+To render another session's tool calls in an observer, pass each raw `tool_call` or
+`tool_call_update` to `mergeAcpToolCallSnapshot(update, { previous, mcpServerNames })` from
+`@getpaseo/plugin/server/acp`, with `mcpServerNames` from the observer context. Keep the result as
+the next `previous`. It returns `null` for other updates. `toAcpToolCallTimelineItem(call)` builds
+the same row the parent session would show. Your `toolCall` transformer does not run on these
+calls, so apply your own rewrites before converting.
 
 ## Test and publish
 

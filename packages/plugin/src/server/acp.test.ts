@@ -21,11 +21,14 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import {
+  mergeAcpToolCallSnapshot,
   runAcpProvider,
+  toAcpToolCallTimelineItem,
   type AcpOptions,
   type AcpRequestContext,
   type AcpSessionObserverContext,
   type AcpStreamMessage,
+  type AcpToolCallSnapshot,
   type AcpTransformer,
   type AcpErrorContext,
   type AcpTurnEndContext,
@@ -14019,5 +14022,162 @@ describe("AcpTransformer.steer", () => {
     expect(events.some((event) => event.type === "timeline.item" && event.item.id === "m-2")).toBe(
       false,
     );
+  });
+});
+
+describe("ACP observer wire order", () => {
+  it.each([1, 2, 5, 25])(
+    "runs onToolCall before a later notification when %i calls share one write",
+    async (count) => {
+      const executable = await fakeAcp(`
+const readline = require("node:readline");
+const frame = (message) => JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n";
+const send = (message) => process.stdout.write(frame(message));
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ id: message.id, result: { sessionId: "native-order" } });
+  } else if (message.method === "session/prompt") {
+    let burst = "";
+    for (let index = 0; index < ${count}; index += 1) {
+      burst += frame({ method: "session/update", params: { sessionId: "native-order", update: { sessionUpdate: "tool_call", toolCallId: "call-" + index, title: "spawn" } } });
+      burst += frame({ method: "session/update", params: { sessionId: "native-order", update: { sessionUpdate: "tool_call_update", toolCallId: "call-" + index, status: "completed" } } });
+      burst += frame({ method: "_vendor/after", params: { sessionId: "native-order", index } });
+    }
+    process.stdout.write(burst + frame({ id: message.id, result: { stopReason: "end_turn" } }));
+  }
+});
+`);
+      const seen: string[] = [];
+      const transformer: AcpTransformer = {
+        createSessionObserver: () => ({
+          onToolCall: (call) => {
+            seen.push(`tool:${call.id}`);
+          },
+          onNotification: ({ method, params }) => {
+            if (method === "_vendor/after") {
+              seen.push(`notification:${(params as { index: number }).index}`);
+            }
+          },
+        }),
+      };
+      const { connection, events } = await connect(
+        executable,
+        ["prompt.message", "session.subsession"],
+        [transformer],
+      );
+      try {
+        await connection.send(openInput());
+        await waitForEvent(events, (event) => event.type === "session.ready");
+        await sendPrompt(connection, "m-1");
+        await waitForEvent(
+          events,
+          (event) => event.type === "session.turn" && event.state === "completed",
+        );
+        const expected = Array.from({ length: count }, (_, index) => [
+          `tool:call-${index}`,
+          `tool:call-${index}`,
+          `notification:${index}`,
+        ]).flat();
+        expect(seen).toEqual(expected);
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+});
+
+describe("ACP tool call conversion for session observers", () => {
+  const updates = [
+    {
+      sessionUpdate: "tool_call",
+      toolCallId: "call-mcp",
+      name: "mcp_test_mcp_echo_ping",
+      title: "Run echo_ping",
+      kind: "other",
+      rawInput: { message: "hello" },
+    },
+    { sessionUpdate: "tool_call_update", toolCallId: "call-mcp", status: "completed" },
+    {
+      sessionUpdate: "tool_call",
+      toolCallId: "call-shell",
+      title: "ls",
+      kind: "execute",
+      status: "in_progress",
+      rawInput: { command: "ls" },
+    },
+    {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call-shell",
+      status: "failed",
+      content: [{ type: "content", content: { type: "text", text: "denied" } }],
+    },
+  ] as const;
+
+  it("converts another session's updates into the rows the parent session gets", async () => {
+    const harness = connectorHarness();
+    const childRows: unknown[] = [];
+    const transformer: AcpTransformer = {
+      createSessionObserver: (context) => {
+        const calls = new Map<string, AcpToolCallSnapshot>();
+        return {
+          onNotification: ({ params }) => {
+            const { sessionId, update } = params as {
+              sessionId: string;
+              update: { toolCallId: string };
+            };
+            if (sessionId !== "child-session") return;
+            const call = mergeAcpToolCallSnapshot(update, {
+              previous: calls.get(update.toolCallId),
+              mcpServerNames: context.mcpServerNames,
+            });
+            if (!call) return;
+            calls.set(call.id, call);
+            childRows.push(toAcpToolCallTimelineItem(call));
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "mcp.stdio", "session.subsession"],
+    });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const input = openInput();
+    await connection.send({
+      ...input,
+      config: { ...input.config, mcpServers: { test_mcp: { type: "stdio", command: "echo" } } },
+    });
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    const agent = harness.instances[1]!;
+    for (const sessionId of ["connector-session", "child-session"]) {
+      for (const update of updates) agent.notify("session/update", { sessionId, update });
+    }
+
+    await expect.poll(() => childRows.length, { timeout: 3_000 }).toBe(updates.length);
+    const parentRows = events.flatMap((event) =>
+      event.type === "timeline.item" ? [event.item] : [],
+    );
+    expect(childRows).toEqual(parentRows);
+    expect(childRows[1]).toMatchObject({ mcp: { server: "test_mcp", tool: "echo_ping" } });
+  });
+
+  it("ignores updates that are not tool calls", () => {
+    expect(
+      mergeAcpToolCallSnapshot({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "hello" },
+      }),
+    ).toBeNull();
   });
 });
