@@ -202,8 +202,6 @@ class Subagent {
 }
 
 interface SpawnCall {
-  /** The native ID of the session that made the call. */
-  owner: string;
   description?: string;
   subagentId?: string;
   claimed: boolean;
@@ -212,8 +210,11 @@ interface SpawnCall {
 class GrokSubagentObserver implements AcpSessionObserver {
   /** By native session ID, parents before their children. */
   private readonly subagents = new Map<string, Subagent>();
-  /** `spawn_subagent` calls by ID, oldest first. */
-  private readonly spawnCalls = new Map<string, SpawnCall>();
+  /**
+   * `spawn_subagent` calls by the native ID of the session that made them, then by call ID, which
+   * is only unique within a session. Oldest first.
+   */
+  private readonly spawnCalls = new Map<string, Map<string, SpawnCall>>();
 
   constructor(private readonly context: AcpSessionObserverContext) {}
 
@@ -284,20 +285,20 @@ class GrokSubagentObserver implements AcpSessionObserver {
   }
 
   private recordSpawn(owner: string, call: AcpToolCallSnapshot): void {
+    const calls = this.spawnCalls.get(owner) ?? new Map<string, SpawnCall>();
     // A failed spawn started nothing; a retry with the same description must not claim it.
     if (call.status === "failed") {
-      // Call IDs are per session, so another session's failure leaves this entry alone.
-      if (this.spawnCalls.get(call.id)?.owner === owner) this.spawnCalls.delete(call.id);
+      calls.delete(call.id);
       return;
     }
     if (call.detail?.type !== "sub_agent") return;
-    const known = this.spawnCalls.get(call.id);
-    this.spawnCalls.set(call.id, {
-      owner,
+    const known = calls.get(call.id);
+    calls.set(call.id, {
       description: call.detail.description ?? known?.description,
       subagentId: call.detail.childSessionId ?? known?.subagentId,
       claimed: known?.claimed ?? false,
     });
+    this.spawnCalls.set(owner, calls);
   }
 
   // Grok names the spawning call only by the description both carry, until the call's result.
@@ -306,7 +307,7 @@ class GrokSubagentObserver implements AcpSessionObserver {
     subagentId: string,
     description?: string,
   ): string | undefined {
-    const calls = [...this.spawnCalls].filter(([, call]) => call.owner === owner);
+    const calls = [...(this.spawnCalls.get(owner) ?? [])];
     const match =
       calls.find(([, call]) => call.subagentId === subagentId) ??
       calls.find(

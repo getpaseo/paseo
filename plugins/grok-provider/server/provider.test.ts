@@ -1429,7 +1429,9 @@ describe("Grok Build subagents", () => {
         ...spawnRow(parent, "call-1"),
         ...spawnRow(parent, "call-2"),
         spawned("first"),
-        // A nested spawn announced while the root still has one waiting for its subagent.
+        // A nested spawn announced while the root still has one waiting for its subagent. Call IDs
+        // are per session, so the subagent's own may repeat the root's claimed one.
+        ...spawnRow("first", "call-1"),
         ...spawnRow("first", "call-nested"),
         spawned("nested", "first"),
         spawned("second"),
@@ -1440,7 +1442,7 @@ describe("Grok Build subagents", () => {
 
     expect(opened(session.events)).toMatchObject([
       { sessionId: "first", parentSessionId: "session", toolCallId: "call-1" },
-      { sessionId: "nested", parentSessionId: "first", toolCallId: "call-nested" },
+      { sessionId: "nested", parentSessionId: "first", toolCallId: "call-1" },
       { sessionId: "second", parentSessionId: "session", toolCallId: "call-2" },
     ]);
     expect(rows(session.events, "session").map((item) => item.type)).toEqual([
