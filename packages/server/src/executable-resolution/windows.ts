@@ -22,7 +22,13 @@ function enumerateLiteralPathCandidates(executablePath: string): string[] {
   if (extname(executablePath)) {
     return [executablePath];
   }
-  return [executablePath, `${executablePath}.exe`, `${executablePath}.cmd`];
+  return [
+    executablePath,
+    `${executablePath}.exe`,
+    `${executablePath}.cmd`,
+    `${executablePath}.bat`,
+    `${executablePath}.com`,
+  ];
 }
 
 async function enumerateWingetPackageCandidates(
@@ -43,7 +49,10 @@ async function enumerateWingetPackageCandidates(
   }
 
   const exeName = `${name}.exe`;
-  return packageDirs.map((packageDir) => join(wingetPackages, packageDir, exeName));
+  return [
+    ...packageDirs.map((packageDir) => join(wingetPackages, packageDir, exeName)),
+    ...packageDirs.map((packageDir) => join(wingetPackages, packageDir, "bin", exeName)),
+  ];
 }
 
 async function find(input: string, options: WindowsFindExecutableOptions): Promise<string | null> {

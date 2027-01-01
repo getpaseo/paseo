@@ -1,6 +1,7 @@
 import { constants as fsConstants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { stripWindowsPathQuotes } from "@getpaseo/plugin/internal/windows-command";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
 import which from "which";
@@ -30,15 +31,6 @@ function hasPathSeparator(value: string): boolean {
   return value.includes("/") || value.includes("\\");
 }
 
-function stripWindowsPathQuotes(entry: string): string {
-  return process.platform === "win32" &&
-    entry.length >= 2 &&
-    entry.startsWith('"') &&
-    entry.endsWith('"')
-    ? entry.slice(1, -1)
-    : entry;
-}
-
 function normalizeDirectory(dir: string): string {
   const resolved = resolve(dir);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
@@ -48,10 +40,9 @@ function extractAbsolutePathDirs(rawPath: string | undefined): string[] {
   if (!rawPath) {
     return [];
   }
-  return rawPath
-    .split(delimiter)
-    .map(stripWindowsPathQuotes)
-    .filter((entry) => entry.length > 0 && isAbsolute(entry));
+  const entries = rawPath.split(delimiter);
+  const directories = process.platform === "win32" ? entries.map(stripWindowsPathQuotes) : entries;
+  return directories.filter((entry) => entry.length > 0 && isAbsolute(entry));
 }
 
 async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promise<string[]> {

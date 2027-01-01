@@ -89,4 +89,38 @@ describe("findWindowsCommand", () => {
     expect(findWindowsCommand("agent.cmd", env)).toBeUndefined();
     expect(findWindowsCommand(path.join(tools, "agent"), env)).toBeUndefined();
   });
+
+  test.each([
+    { firstKey: "Path", secondKey: "PATH", firstWins: false },
+    { firstKey: "PATH", secondKey: "Path", firstWins: true },
+    { firstKey: "Path", secondKey: "path", firstWins: true },
+    { firstKey: "path", secondKey: "Path", firstWins: false },
+  ])(
+    "uses Node's PATH precedence for $firstKey and $secondKey",
+    async ({ firstKey, secondKey, firstWins }) => {
+      const first = await mkdtemp(path.join(os.tmpdir(), "windows-command-first-"));
+      const second = await mkdtemp(path.join(os.tmpdir(), "windows-command-second-"));
+      roots.push(first, second);
+      const firstScript = path.join(first, "provider.CMD");
+      const secondScript = path.join(second, "provider.CMD");
+      await Promise.all([writeFile(firstScript, ""), writeFile(secondScript, "")]);
+
+      const env = { [firstKey]: first, [secondKey]: second, PATHEXT: ".CMD" };
+      expect(findWindowsCommand("provider", env)).toBe(firstWins ? firstScript : secondScript);
+    },
+  );
+
+  test.each([
+    { layout: "matched quotes", before: '"', after: '"' },
+    { layout: "an unmatched leading quote", before: '"', after: "" },
+    { layout: "an unmatched trailing quote", before: "", after: '"' },
+  ])("finds a script in a PATH directory with $layout", async ({ before, after }) => {
+    const tools = await mkdtemp(path.join(os.tmpdir(), "windows command tools "));
+    roots.push(tools);
+    const scriptPath = path.join(tools, "provider.CMD");
+    await writeFile(scriptPath, "");
+
+    const env = { Path: `${before}${tools}${after}`, PathExt: ".CMD" };
+    expect(findWindowsCommand("provider", env)).toBe(scriptPath);
+  });
 });

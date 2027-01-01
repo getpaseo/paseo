@@ -299,6 +299,22 @@ test.runIf(process.platform === "win32")(
   },
 );
 
+test.runIf(process.platform === "win32")(
+  "a bare Windows program in a quoted PATH directory starts directly with a multiline argument",
+  async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "plugin quoted path "));
+    roots.push(dir);
+    const script = await writeArgumentReader();
+    await copyFile(process.execPath, path.join(dir, "paseo-quoted.exe"));
+
+    const inherited = Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path");
+    const env = { ...Object.fromEntries(inherited), Path: `"${dir}"` };
+    const argument = "line one\nline two";
+    const { stdout } = await execCommand("paseo-quoted", [script, argument], { env, shell: false });
+    expect(JSON.parse(stdout)).toEqual([argument]);
+  },
+);
+
 test("withWindowsChildEnv sets NoDefaultCurrentDirectoryInExePath=1 on win32 unless provided", () => {
   expect(withWindowsChildEnv({ PATH: "C:\\Windows" }, "win32")).toEqual({
     PATH: "C:\\Windows",
