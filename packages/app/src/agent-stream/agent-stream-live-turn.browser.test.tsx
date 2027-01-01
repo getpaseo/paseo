@@ -4,6 +4,7 @@ import { View } from "react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
 import { page } from "vitest/browser";
+import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AccessAccountsSnapshot } from "@getpaseo/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -431,6 +432,76 @@ describe("AgentStreamView flat live turn", () => {
 
     for (const sample of samples) expect(sample).toEqual(baseline);
     expect(container.querySelector('[data-testid="turn-summary"]')).toBeNull();
+  });
+
+  function mountMcpApproval(overrides: Partial<AgentPermissionRequest> = {}) {
+    const props = baseProps("agent-mcp", [userPrompt("u1", "Show my agents")], [], true);
+    props.pendingPermissions.set("approval", {
+      key: "approval",
+      agentId: props.agentId,
+      request: {
+        id: "approval",
+        provider: "codex",
+        kind: "tool",
+        name: "paseo.list_agents",
+        mcp: { server: "paseo", tool: "list_agents" },
+        title: "MCP approval: paseo",
+        description: "Allow Paseo to list agents?",
+        input: { mode: "form", requestedSchema: { type: "object" }, url: null },
+        actions: [
+          { id: "deny", label: "Deny", behavior: "deny" },
+          { id: "mcp_persist_session", label: "Allow for this session", behavior: "allow" },
+          { id: "mcp_persist_always", label: "Always allow", behavior: "allow" },
+          { id: "allow_once", label: "Allow once", behavior: "allow" },
+        ],
+        ...overrides,
+      },
+    });
+    mountStream(<AgentStreamView {...props} />);
+  }
+
+  it("omits the empty Codex MCP form while keeping the tool and approval choices", () => {
+    mountMcpApproval();
+    expect(container.textContent).toContain("List agents");
+    expect(container.textContent).toContain("Allow Paseo to list agents?");
+    const choices = container.querySelectorAll(
+      '[data-testid^="permission-request-"][role="button"]',
+    );
+    expect(Array.from(choices, (button) => button.textContent)).toEqual([
+      "Deny",
+      "Allow for this session",
+      "Always allow",
+      "Allow once",
+    ]);
+    expect(container.textContent).not.toContain("Input");
+    expect(container.textContent).not.toContain("requestedSchema");
+    expect(container.textContent).not.toContain("No additional details available");
+  });
+
+  it("omits an empty openai/form with explicit empty properties", () => {
+    mountMcpApproval({
+      input: {
+        mode: "openai/form",
+        requestedSchema: { type: "object", properties: {} },
+        url: null,
+      },
+    });
+    expect(container.textContent).not.toContain("Input");
+  });
+
+  it.each([
+    { arguments: { limit: 10 } },
+    { requestedSchema: { type: "object", properties: { name: { type: "string" } } } },
+    { url: "https://example.org/approve" },
+  ])("keeps meaningful Codex MCP input visible for %j", (extra) => {
+    const input = { mode: "form", requestedSchema: { type: "object" }, url: null, ...extra };
+    mountMcpApproval({ input });
+    expect(container.textContent).toContain(JSON.stringify(input, null, 2));
+  });
+
+  it("keeps explicit tool details even when the approval form is empty", () => {
+    mountMcpApproval({ detail: { type: "unknown", input: { limit: 20 }, output: null } });
+    expect(container.textContent).toContain('"limit": 20');
   });
 
   it("renders a lone plan tool call with PlanCard rather than a plain tool badge", async () => {
