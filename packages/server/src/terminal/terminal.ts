@@ -360,8 +360,9 @@ function prepareZshShellIntegrationRuntimeDir(sourceDir = resolveZshShellIntegra
 
 function stripInheritedEnvKeys(
   env: Record<string, string | undefined>,
-  blockedLowerCaseKeys: ReadonlySet<string>,
+  blockedKeys: readonly string[],
 ): Record<string, string | undefined> {
+  const blockedLowerCaseKeys = new Set(blockedKeys.map((key) => key.toLowerCase()));
   const result: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(env)) {
     if (!blockedLowerCaseKeys.has(key.toLowerCase())) {
@@ -373,7 +374,7 @@ function stripInheritedEnvKeys(
 
 // A daemon started from a non-interactive service or CI shell may inherit NO_COLOR, which should
 // not silence color in interactive Paseo terminals unless explicitly passed in input.env.
-const STRIPPED_INHERITED_TERMINAL_ENV_KEYS = new Set(["no_color"]);
+const STRIPPED_INHERITED_TERMINAL_ENV_KEYS = ["NO_COLOR"] as const;
 
 export function buildTerminalEnvironment(
   input: BuildTerminalEnvironmentInput,
