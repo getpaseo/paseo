@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentTimelineItem, ConversationRewindCut } from "../agent-sdk-types.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
 import { limitAgentTimelineItemContent } from "../agent-timeline-content.js";
@@ -1558,6 +1558,137 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     { ...prompt("c"), provider: "codex" },
     { provider: "codex", item: { type: "assistant_message", text: "C", messageId: "answer-c" } },
   ] satisfies TimelineEntry[];
+
+  const promptB: TimelineEntry = { ...prompt("b"), provider: "codex" };
+  const [, , promptC, replyC] = codexContinuation;
+  const codexTail = [promptB, codexReply, promptC, replyC];
+
+  it.each([
+    { label: "adjacent prompts", between: [], after: [] },
+    { label: "disconnect notices", between: [notice], after: [notice] },
+  ])(
+    "reports a missing penultimate Codex reply without changing history ($label)",
+    async ({ between, after }) => {
+      const prefix = [prompt("a"), reply("A")];
+      const { backend, timeline } = await owned([
+        ...prefix,
+        { ...submitted("b"), provider: "codex" },
+        ...between,
+        { ...submitted("c"), provider: "codex" },
+        ...after,
+        replyC,
+      ]);
+      await timeline.attachProviderMessageId(scope, "b", "provider-b");
+      await timeline.attachProviderMessageId(scope, "c", "provider-c");
+      const replay = [
+        ...prefix,
+        { ...promptText("provider-b", "b"), provider: "codex" },
+        codexReply,
+        { ...promptText("provider-c", "c"), provider: "codex" },
+        replyC,
+      ] satisfies TimelineEntry[];
+      const before = await timeline.fetch(scope);
+      const published: TimelineCommit[][] = [];
+      const reload = () =>
+        timeline.reconcileProviderHistory(scope, replay, {
+          replies: [answerB, answerC],
+          publish: (commits) => published.push(commits),
+        });
+      expect(await Promise.all([reload(), reload()])).toMatchObject([
+        { kind: "diverged" },
+        { kind: "diverged" },
+      ]);
+      expect(published).toEqual([]);
+      expect(await timeline.fetch(scope)).toEqual(before);
+      expect(backend.fullHistoryReads).toBe(0);
+    },
+  );
+
+  it("checks a contiguous streamed final reply without looking past four projected rows", async () => {
+    const chunk = (text: string): TimelineEntry => ({
+      provider: "codex",
+      item: { type: "assistant_message", text, messageId: "answer-c" },
+    });
+    const replay = [promptB, codexReply, promptC, chunk("cd")];
+    for (const { tail, kind } of [
+      { tail: [chunk("cd")], kind: "diverged" },
+      { tail: [chunk("c"), chunk("d")], kind: "diverged" },
+      { tail: [notice, chunk("c"), chunk("d")], kind: "diverged" },
+      // The interruption lands beyond the four-row read, inside the merged source range.
+      { tail: [notice, chunk("c"), notice, chunk("d")], kind: "unchanged" },
+      { tail: [notice, chunk("c"), chunk("d"), notice], kind: "unchanged" },
+    ]) {
+      const { backend, timeline } = await owned([promptB, notice, promptC, ...tail]);
+      const before = await timeline.fetch(scope);
+      const rowsAfter = vi.spyOn(backend, "rowsAfter");
+      expect(
+        await timeline.reconcileProviderHistory(scope, replay, { replies: [answerB, answerC] }),
+      ).toMatchObject({ kind });
+      expect(rowsAfter.mock.calls).toEqual([[scope, { afterSeq: 1, limit: 4 }]]);
+      expect(await timeline.fetch(scope)).toEqual(before);
+    }
+  });
+
+  it("requires unique completed evidence for both replies and an idle Codex session", async () => {
+    const { timeline } = await owned([promptB, promptC, replyC]);
+    for (const replies of [
+      [answerB],
+      [answerC],
+      [answerB, answerB, answerC],
+      [answerB, { ...answerC, status: "unsuccessful" } as const],
+      [{ ...answerB, status: "non_final" } as const, answerC],
+    ]) {
+      expect(await timeline.reconcileProviderHistory(scope, codexTail, { replies })).toEqual({
+        kind: "unchanged",
+      });
+    }
+    expect(
+      await timeline.reconcileProviderHistory(scope, codexTail, {
+        replies: [answerB, answerC],
+        canRecoverReply: () => false,
+      }),
+    ).toEqual({ kind: "unchanged" });
+  });
+
+  it("leaves ambiguous or already answered penultimate turns alone", async () => {
+    const options = { replies: [answerB, answerC] };
+    const otherId: TimelineEntry = {
+      provider: "codex",
+      item: { type: "assistant_message", text: "C", messageId: "different" },
+    };
+    const otherText: TimelineEntry = {
+      provider: "codex",
+      item: { type: "assistant_message", text: "partial C", messageId: "answer-c" },
+    };
+    for (const entries of [
+      codexTail,
+      [promptB, reply("partial"), promptC, replyC],
+      [promptB, notice, notice, promptC, replyC],
+      [promptB, promptC, notice, notice, replyC],
+      [promptB, promptC, otherId],
+      [promptB, promptC, otherText],
+      [promptB, { ...promptC, turnId: "c" }, { ...replyC, turnId: "b" }],
+      [promptB, { ...promptC, rejected: true }, replyC],
+      [{ ...promptB, rejected: true }, promptC, replyC],
+      [{ ...promptB, provider: "claude" } as const, promptC, replyC],
+    ]) {
+      const { timeline } = await owned(entries);
+      expect(await timeline.reconcileProviderHistory(scope, codexTail, options)).toEqual({
+        kind: "unchanged",
+      });
+    }
+    const { timeline } = await owned([prompt("a"), promptB, promptC, replyC]);
+    for (const replay of [
+      [prompt("a"), codexReply, ...codexTail],
+      [prompt("a"), replyC, ...codexTail],
+      [prompt("a"), promptB, ...codexTail],
+      [prompt("a"), promptB, reply("extra"), codexReply, promptC, replyC],
+    ]) {
+      expect(await timeline.reconcileProviderHistory(scope, replay, options)).toEqual({
+        kind: "unchanged",
+      });
+    }
+  });
 
   it("commits a verified missing answer with the next turn once, including after failure", async () => {
     const { backend, timeline } = await owned([prompt("b"), notice]);
