@@ -40,6 +40,27 @@ interface ActivityCuratorOptions {
 /** Stands in for an agent ID when a reader must not be able to address the agent by it. */
 const REDACTED_AGENT_LABEL = "another agent";
 
+/** Matches the agent ID a generated notice names in its status line, e.g. `Agent agt_x (Title) finished.` */
+const NOTICE_AGENT_ID = /\bagent ([^\s()]+) \(/gi;
+
+/**
+ * Replaces every agent ID a delivered notice names: one the caller knows, and any the daemon's
+ * generated notification body repeats in its status line or in permission-request JSON.
+ */
+function redactAgentIdsInText(text: string, knownIds: readonly string[]): string {
+  const ids = new Set(knownIds.filter((id) => id.length > 0));
+  for (const match of text.matchAll(NOTICE_AGENT_ID)) {
+    const id = match[1];
+    if (id) ids.add(id);
+  }
+  let redacted = text;
+  for (const id of ids) {
+    if (!redacted.includes(id)) continue;
+    redacted = redacted.split(id).join(REDACTED_AGENT_LABEL);
+  }
+  return redacted;
+}
+
 export interface ActivityEntry {
   text: string;
 }
@@ -202,7 +223,12 @@ function appendToolCallEntries(
     const sender = item.agentMessage.sender;
     const senderName = sender.title ?? (options?.redactAgentIds ? REDACTED_AGENT_LABEL : sender.id);
     entries.push(activityEntry(`[Message received] ${senderName}`));
-    appendBody(entries, item.agentMessage.text);
+    appendBody(
+      entries,
+      options?.redactAgentIds
+        ? redactAgentIdsInText(item.agentMessage.text, [sender.id])
+        : item.agentMessage.text,
+    );
     return;
   }
   const legacy = item.agentMessage ? legacyAgentNotificationToolCall(item.agentMessage) : null;
@@ -213,8 +239,15 @@ function appendToolCallEntries(
       : call;
   entries.push(formatToolCallEntry(shown, options));
   // A prompt the daemon delivered is read in full, like a person's prompt.
-  if (isTimelineTurnTrigger(shown) && shown.detail.type === "plain_text")
-    appendBody(entries, shown.detail.text);
+  if (isTimelineTurnTrigger(shown) && shown.detail.type === "plain_text") {
+    const body = shown.detail.text;
+    appendBody(
+      entries,
+      options?.redactAgentIds && body
+        ? redactAgentIdsInText(body, call.agentMessage ? [call.agentMessage.sender.id] : [])
+        : body,
+    );
+  }
 }
 
 export function curateProjectedActivityEntries(

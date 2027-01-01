@@ -7,6 +7,7 @@ import {
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { formatAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
+import { formatSubscriptionNotificationBody } from "./agent-subscriptions/internal/notification.js";
 import {
   AgentTimeline,
   TimelineHistoryChangedError,
@@ -631,6 +632,65 @@ second line'`,
     expect(result).toContain("[Agent finished] agt_worker_c");
     expect(result).toContain("[Message received] agt_worker_c");
     expect(result).toContain("Peer note.");
+  });
+
+  it("redacts the worker ID from the daemon's own notification bodies in fork history", async () => {
+    const delivered = (source: Parameters<typeof formatAgentMessage>[0]["source"], text: string) =>
+      projectAgentMessages({
+        type: "user_message",
+        text: formatAgentMessage({ id: `msg-${text.length}`, source, text }),
+      })[0]!;
+    const finishedNotice = formatSubscriptionNotificationBody({
+      targetAgentId: "agt_worker_c",
+      title: "Worker C",
+      reason: "finished",
+      lastAssistantMessage: "Worker C is done.",
+    });
+    const permissionNotice = formatSubscriptionNotificationBody({
+      targetAgentId: "agt_worker_c",
+      title: "Worker C",
+      reason: "needs permission",
+      lastAssistantMessage: null,
+      permissionRequest: { id: "perm-1", provider: "codex", name: "run", kind: "tool" },
+    });
+    const result = await buildAgentForkContextAttachment({
+      agentTitle: "Source Agent",
+      boundaryMessageId: "assistant-1",
+      walkBack: await seededWalker([
+        row(
+          1,
+          delivered(
+            {
+              kind: "agent-notification",
+              agentId: "agt_worker_c",
+              title: "Worker C",
+              event: "finished",
+            },
+            finishedNotice,
+          ),
+        ),
+        row(
+          2,
+          delivered(
+            {
+              kind: "agent-notification",
+              agentId: "agt_worker_c",
+              title: "Worker C",
+              event: "permission-required",
+            },
+            permissionNotice,
+          ),
+        ),
+        row(3, { type: "assistant_message", text: "Worker C is done.", messageId: "assistant-1" }),
+      ]),
+    });
+
+    const text = result.attachment.text;
+    expect(finishedNotice).toContain("Agent agt_worker_c (Worker C) finished.");
+    expect(permissionNotice).toContain('"agentId": "agt_worker_c"');
+    expect(text).not.toContain("agt_worker_c");
+    expect(text).toContain("Agent another agent (Worker C) finished.");
+    expect(text).toContain("Worker C is done.");
   });
 
   it("does not cap fork context to the generic recent activity limit", async () => {
