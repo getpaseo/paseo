@@ -271,7 +271,11 @@ class GrokSubagentObserver implements AcpSessionObserver {
       type: "session.opened",
       sessionId: childId,
       parentSessionId,
-      toolCallId: this.claimSpawnCall(parentId, data.subagent_id, description),
+      toolCallId: this.claimSpawnCall({
+        owner: parentId,
+        subagentId: data.subagent_id,
+        description,
+      }),
       capabilities: ["session.subsession"],
       restoration: "parent",
       // `title` is the kind of subagent and `description` its task, which names its row.
@@ -302,11 +306,15 @@ class GrokSubagentObserver implements AcpSessionObserver {
   }
 
   // Grok names the spawning call only by the description both carry, until the call's result.
-  private claimSpawnCall(
-    owner: string,
-    subagentId: string,
-    description?: string,
-  ): string | undefined {
+  private claimSpawnCall({
+    owner,
+    subagentId,
+    description,
+  }: {
+    owner: string;
+    subagentId: string;
+    description: string | undefined;
+  }): string | undefined {
     const calls = [...(this.spawnCalls.get(owner) ?? [])];
     const match =
       calls.find(([, call]) => call.subagentId === subagentId) ??

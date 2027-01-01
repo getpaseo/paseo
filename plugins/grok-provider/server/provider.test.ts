@@ -1066,11 +1066,19 @@ describe("Grok Build subagents", () => {
     method,
     params: { sessionId: parent, update: body },
   });
-  const text = (sessionId: string, sessionUpdate: string, value: string) =>
-    update(sessionId, { sessionUpdate, content: { type: "text", text: value } });
-  const reply = (value: string, sessionId = child) => text(sessionId, "agent_message_chunk", value);
+  const text = ({
+    sessionId,
+    sessionUpdate,
+    value,
+  }: {
+    sessionId: string;
+    sessionUpdate: string;
+    value: string;
+  }) => update(sessionId, { sessionUpdate, content: { type: "text", text: value } });
+  const reply = (value: string, sessionId = child) =>
+    text({ sessionId, sessionUpdate: "agent_message_chunk", value });
 
-  function spawnRow(sessionId = parent, toolCallId = spawnCall) {
+  function spawnRow({ sessionId = parent, toolCallId = spawnCall } = {}) {
     const rawInput = { prompt: "Return SUB_OK", description: "Return SUB_OK" };
     return [
       update(sessionId, {
@@ -1089,7 +1097,11 @@ describe("Grok Build subagents", () => {
     ];
   }
 
-  function spawned(subagentId = child, parentId = parent, method?: string) {
+  function spawned({
+    subagentId = child,
+    parentId = parent,
+    method,
+  }: { subagentId?: string; parentId?: string; method?: string } = {}) {
     return lifecycle(
       {
         sessionUpdate: "subagent_spawned",
@@ -1103,7 +1115,7 @@ describe("Grok Build subagents", () => {
     );
   }
 
-  function finished(fields: object = {}, method?: string) {
+  function finished({ method, ...fields }: { method?: string; [field: string]: unknown } = {}) {
     return lifecycle(
       {
         sessionUpdate: "subagent_finished",
@@ -1120,7 +1132,17 @@ describe("Grok Build subagents", () => {
 
   // A shell command, a file read and an MCP call, as Grok streams them in any session.
   function toolFrames(sessionId: string) {
-    const call = (toolCallId: string, title: string, rawInput: object, rawOutput: object) => [
+    const call = ({
+      toolCallId,
+      title,
+      rawInput,
+      rawOutput,
+    }: {
+      toolCallId: string;
+      title: string;
+      rawInput: object;
+      rawOutput: object;
+    }) => [
       update(sessionId, { sessionUpdate: "tool_call", toolCallId, title, rawInput }),
       update(sessionId, {
         sessionUpdate: "tool_call_update",
@@ -1130,20 +1152,35 @@ describe("Grok Build subagents", () => {
       }),
     ];
     return [
-      ...call(
-        "call-shell",
-        "run_terminal_command",
-        { variant: "Bash", command: "ls" },
-        { type: "Bash", output_for_prompt: "a.txt", exit_code: 0 },
-      ),
-      ...call(
-        "call-read",
-        "read_file",
-        { variant: "ReadFile", target_file: "a.txt" },
-        { type: "ReadFile", FileContent: { raw_output: "hello" } },
-      ),
-      ...call("call-mcp", "use_tool", { tool_name: "linear__get_issue" }, { type: "Text" }),
+      ...call({
+        toolCallId: "call-shell",
+        title: "run_terminal_command",
+        rawInput: { variant: "Bash", command: "ls" },
+        rawOutput: { type: "Bash", output_for_prompt: "a.txt", exit_code: 0 },
+      }),
+      ...call({
+        toolCallId: "call-read",
+        title: "read_file",
+        rawInput: { variant: "ReadFile", target_file: "a.txt" },
+        rawOutput: { type: "ReadFile", FileContent: { raw_output: "hello" } },
+      }),
+      ...call({
+        toolCallId: "call-mcp",
+        title: "use_tool",
+        rawInput: { tool_name: "linear__get_issue" },
+        rawOutput: { type: "Text" },
+      }),
     ];
+  }
+
+  // A saved session's history arrives under the ID it was saved with.
+  function savedAs(sessionId: string, frames: { method: string; params: object }[]) {
+    return frames.map(({ method, params }) => ({
+      method,
+      params: JSON.parse(
+        JSON.stringify(params).replaceAll(`"${parent}"`, `"${sessionId}"`),
+      ) as unknown,
+    }));
   }
 
   async function run(grok: FakeGrok) {
@@ -1188,9 +1225,9 @@ describe("Grok Build subagents", () => {
         ...spawnRow(),
         spawned(),
         { method: "_x.ai/queue/changed", params: { sessionId: child, entries: [] } },
-        text(child, "user_message_chunk", "Return SUB_OK"),
-        text(child, "agent_thought_chunk", "The user"),
-        text(child, "agent_thought_chunk", " wants SUB_OK."),
+        text({ sessionId: child, sessionUpdate: "user_message_chunk", value: "Return SUB_OK" }),
+        text({ sessionId: child, sessionUpdate: "agent_thought_chunk", value: "The user" }),
+        text({ sessionId: child, sessionUpdate: "agent_thought_chunk", value: " wants SUB_OK." }),
         ...toolFrames(child),
         reply("SUB"),
         reply("_OK"),
@@ -1298,11 +1335,11 @@ describe("Grok Build subagents", () => {
     });
     const session = await run({
       notifications: [
-        ...spawnRow(parent, "call-1"),
-        spawned("first"),
-        ...spawnRow(parent, "call-2"),
+        ...spawnRow({ sessionId: parent, toolCallId: "call-1" }),
+        spawned({ subagentId: "first" }),
+        ...spawnRow({ sessionId: parent, toolCallId: "call-2" }),
         childFailure,
-        spawned("second"),
+        spawned({ subagentId: "second" }),
       ],
     });
 
@@ -1345,7 +1382,8 @@ describe("Grok Build subagents", () => {
   });
 
   it("publishes a subagent's prompt once and whole", async () => {
-    const prompt = (value: string) => text(child, "user_message_chunk", value);
+    const prompt = (value: string) =>
+      text({ sessionId: child, sessionUpdate: "user_message_chunk", value });
     const session = await run({
       notifications: [spawned(), prompt("Return "), prompt("SUB_OK"), finished()],
     });
@@ -1363,9 +1401,9 @@ describe("Grok Build subagents", () => {
     });
     const session = await run({
       notifications: [
-        ...spawnRow(parent, "call-1"),
+        ...spawnRow({ sessionId: parent, toolCallId: "call-1" }),
         failed,
-        ...spawnRow(parent, "call-2"),
+        ...spawnRow({ sessionId: parent, toolCallId: "call-2" }),
         spawned(),
       ],
     });
@@ -1426,15 +1464,15 @@ describe("Grok Build subagents", () => {
   it("links subagents that share a description to their calls, nested ones included", async () => {
     const session = await run({
       notifications: [
-        ...spawnRow(parent, "call-1"),
-        ...spawnRow(parent, "call-2"),
-        spawned("first"),
+        ...spawnRow({ sessionId: parent, toolCallId: "call-1" }),
+        ...spawnRow({ sessionId: parent, toolCallId: "call-2" }),
+        spawned({ subagentId: "first" }),
         // A nested spawn announced while the root still has one waiting for its subagent. Call IDs
         // are per session, so the subagent's own may repeat the root's claimed one.
-        ...spawnRow("first", "call-1"),
-        ...spawnRow("first", "call-nested"),
-        spawned("nested", "first"),
-        spawned("second"),
+        ...spawnRow({ sessionId: "first", toolCallId: "call-1" }),
+        ...spawnRow({ sessionId: "first", toolCallId: "call-nested" }),
+        spawned({ subagentId: "nested", parentId: "first" }),
+        spawned({ subagentId: "second" }),
         // A session Grok never introduced stays out of the timeline.
         reply("stray", "unknown"),
       ],
@@ -1461,25 +1499,19 @@ describe("Grok Build subagents", () => {
       hostCapabilities: ["session.subsession"],
       sessions: {
         [saved]: {
-          replay: [
-            ...spawnRow(saved),
+          replay: savedAs(saved, [
+            ...spawnRow({ sessionId: saved }),
             update(saved, {
               sessionUpdate: "tool_call_update",
               toolCallId: spawnCall,
               status: "completed",
               rawOutput: { type: "SubagentCompleted", subagent_id: child, output: "SUB_OK" },
             }),
-            spawned(child, parent, replayed),
+            spawned({ method: replayed }),
             reply("SUB_OK"),
-            finished({}, replayed),
-            spawned(interrupted, parent, replayed),
-          ].map(({ method, params }) => ({
-            method,
-            // The loaded session has its own ID.
-            params: JSON.parse(
-              JSON.stringify(params).replaceAll(`"${parent}"`, `"${saved}"`),
-            ) as unknown,
-          })),
+            finished({ method: replayed }),
+            spawned({ subagentId: interrupted, method: replayed }),
+          ]),
         },
       },
     });

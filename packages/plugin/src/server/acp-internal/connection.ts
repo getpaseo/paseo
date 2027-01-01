@@ -2222,11 +2222,11 @@ class AcpRuntime {
       }
     }
     const permissionId = `permission:${request.toolCall.toolCallId}`;
-    const { presentation } = this.presentToolCall(
-      request.toolCall,
-      this.options.boundarySessionId,
-      this.toolCalls.get(request.toolCall.toolCallId),
-    );
+    const { presentation } = this.presentToolCall({
+      update: request.toolCall,
+      sessionId: this.options.boundarySessionId,
+      tool: this.toolCalls.get(request.toolCall.toolCallId),
+    });
     return new Promise((resolve) => {
       this.openPermission(
         {
@@ -2580,11 +2580,15 @@ class AcpRuntime {
   }
 
   /** Merges an update into the call's earlier updates and runs it through the transformers. */
-  private presentToolCall(
-    update: ToolCall | ToolCallUpdate,
-    sessionId: string,
-    tool: AcpToolCallPresentation | undefined,
-  ): AcpToolCallPresentation & { context: AcpToolCallContext } {
+  private presentToolCall({
+    update,
+    sessionId,
+    tool,
+  }: {
+    update: ToolCall | ToolCallUpdate;
+    sessionId: string;
+    tool: AcpToolCallPresentation | undefined;
+  }): AcpToolCallPresentation & { context: AcpToolCallContext } {
     const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
     const context: AcpToolCallContext = {
       sessionId,
@@ -2613,16 +2617,20 @@ class AcpRuntime {
    * Applies an update to a call: its next state, the standard row to publish for it, and the items
    * a transformer put in that row's place. The one decision behind every session's tool rows.
    */
-  private advanceToolCall(
-    update: ToolCall | ToolCallUpdate,
-    sessionId: string,
-    tool: AcpToolCallState | undefined,
-  ): {
+  private advanceToolCall({
+    update,
+    sessionId,
+    tool,
+  }: {
+    update: ToolCall | ToolCallUpdate;
+    sessionId: string;
+    tool: AcpToolCallState | undefined;
+  }): {
     state: AcpToolCallState;
     row?: ToolCallTimelineItem;
     replacement?: readonly ProviderTimelineItem[];
   } {
-    const { source, presentation, context } = this.presentToolCall(update, sessionId, tool);
+    const { source, presentation, context } = this.presentToolCall({ update, sessionId, tool });
     const included = tool?.included ?? this.includesToolCall(presentation);
     const replacement = included
       ? this.transformToolCallTimeline(presentation, context)?.items
@@ -2645,7 +2653,15 @@ class AcpRuntime {
         if (!parsed.success) return undefined;
         const wire = parsed.data as ToolCall | ToolCallUpdate;
         const tool = calls.get(wire.toolCallId);
-        const { state, row, replacement = [] } = this.advanceToolCall(wire, sessionId, tool);
+        const {
+          state,
+          row,
+          replacement = [],
+        } = this.advanceToolCall({
+          update: wire,
+          sessionId,
+          tool,
+        });
         calls.set(state.presentation.id, state);
         return { call: state.presentation, items: [...(row ? [row] : []), ...replacement] };
       },
@@ -2674,11 +2690,11 @@ class AcpRuntime {
       current !== undefined &&
       this.liveOpenToolIds.has(current.id) &&
       this.toolKeepsTurnOpen(current);
-    const { state, row, replacement } = this.advanceToolCall(
+    const { state, row, replacement } = this.advanceToolCall({
       update,
-      this.options.boundarySessionId,
+      sessionId: this.options.boundarySessionId,
       tool,
-    );
+    });
     if (!state.included) {
       this.toolCalls.set(state.presentation.id, state);
       return;
