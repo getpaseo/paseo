@@ -105,6 +105,12 @@ if (mode === "osc") {
     }
   });
   process.stdout.write("\\x1b[?2031hWATCH2031_READY\\n");
+} else if (mode === "env") {
+  clearTimeout(timer);
+  const name = process.argv[3];
+  const hasKey = Object.keys(process.env).some((key) => key.toLowerCase() === name.toLowerCase());
+  process.stdout.write("ENV_CHECK:" + name + ":" + (hasKey ? "SET" : "UNSET") + "\\n");
+  process.exit(0);
 }
 `;
 
@@ -353,10 +359,8 @@ test.describe("Terminal protocol queries", () => {
 
     const expectColorFgBgUnset = async (terminalId: string): Promise<void> => {
       await visibleTerminal(page).click();
-      await visibleTerminal(page).pressSequentially('echo "CFGBG=[${COLORFGBG-unset}]"\n', {
-        delay: 0,
-      });
-      await expectTerminalOutput(terminalId, "CFGBG=[unset]");
+      await runProbe("env COLORFGBG");
+      await expectTerminalOutput(terminalId, "ENV_CHECK:COLORFGBG:UNSET");
     };
 
     const runPaletteChecks = async (
