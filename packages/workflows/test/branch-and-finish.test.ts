@@ -613,12 +613,12 @@ describe("the memory store", () => {
       throw new Error("expected a new run");
     }
     const runId = accepted.run.id;
-    const attempt = (await store.beginStepAttempt({
+    const attempt = await store.beginStepAttempt({
       runId,
       stepId: "work",
       incrementLoop: true,
       now,
-    }))!;
+    });
     return { store, runId, attemptId: attempt.id, now };
   }
 

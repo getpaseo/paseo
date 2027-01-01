@@ -20,6 +20,7 @@ import {
   type StartWorkflowInput,
   type StepAttemptRecord,
   type StepLimitWaitReason,
+  type StepWaitSpec,
   type TickResult,
   type WorkflowEngine,
   type WorkflowEngineOptions,
@@ -509,41 +510,51 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     return decision.kind === "continue";
   };
 
-  /**
-   * Parks the retry of the step's last failure behind its backoff. `undefined` when the step has no
-   * retry left; `done` when the retry can run now.
-   */
-  const scheduleRetry = async (
-    run: WorkflowRunSnapshot,
+  /** The wait for the retry that failing this attempt earns, if the step has one left. */
+  const retryWait = async (
+    runId: string,
     step: StepIR,
-  ): Promise<{ readonly done: boolean } | undefined> => {
+    attempt: StepAttemptRecord,
+    now: Date,
+  ): Promise<Extract<StepWaitSpec, { readonly kind: "pending" }> | undefined> => {
     const retry = "retry" in step ? step.retry : undefined;
     if (retry === undefined) {
       return undefined;
     }
-    const failures = trailingStepFailures(run.attempts, step.id);
+    const run = await store.loadRun(runId);
+    if (run === undefined) {
+      throw new Error(`run "${runId}" not found`);
+    }
+    const earlier = run.attempts.filter((item) => item.id !== attempt.id);
+    const failed = { ...attempt, status: "failed" as const };
+    const failures = trailingStepFailures([...earlier, failed], step.id);
     if (failures > retry.max) {
       return undefined;
     }
-    const now = clock.now();
-    const delayMs = computeBackoffMs(retry, failures);
-    const wakeAt = new Date(now.getTime() + delayMs);
-    const parked = await store.beginStepAttempt({
-      runId: run.id,
-      stepId: step.id,
-      incrementLoop: false,
-      park: { kind: "pending", reason: STEP_RETRY_BACKOFF_REASON, wakeAt },
-      now,
-    });
-    // The run was paused or cancelled meanwhile, or its retry is already parked.
-    if (parked?.status !== "waiting") {
+    const wakeAt = new Date(now.getTime() + computeBackoffMs(retry, failures));
+    return { kind: "pending", reason: STEP_RETRY_BACKOFF_REASON, wakeAt };
+  };
+
+  /** Waits out the backoff of a parked retry. `done` when it can run now. */
+  const awaitRetry = async (
+    run: WorkflowRunSnapshot,
+    now: Date,
+  ): Promise<{ readonly done: boolean }> => {
+    const parked = currentAttempt(run);
+    // Nothing to wait for: the run is held or over, or this failure was not the one to record.
+    if (
+      run.status !== "waiting" ||
+      parked?.wait?.kind !== "pending" ||
+      parked.wait.reason !== STEP_RETRY_BACKOFF_REASON ||
+      parked.wait.wakeAt === undefined
+    ) {
       return { done: false };
     }
-    if (delayMs === 0) {
+    if (parked.wait.wakeAt.getTime() <= now.getTime()) {
       return { done: true };
     }
     if (options.scheduleRunWakeup !== undefined) {
-      await options.scheduleRunWakeup(run.id, wakeAt);
+      await options.scheduleRunWakeup(run.id, parked.wait.wakeAt);
     }
     return { done: false };
   };
@@ -558,31 +569,25 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     leases: readonly ActiveAuthLease[],
   ): Promise<{ readonly done: boolean }> => {
     await revokeLeases(attempt.id, leases);
-    await store.completeStepAttempt({
+    const now = clock.now();
+    const retry = retryable ? await retryWait(runId, step, attempt, now) : undefined;
+    const run = await store.completeStepAttempt({
       runId,
       attemptId: attempt.id,
       status: "failed",
       error,
-      retryable,
-      now: clock.now(),
+      retry,
+      now,
     });
 
     // Free the step's concurrency slot immediately so waiting runs proceed while this run backs off.
     await wakeNextInLine(workflow.id, step.id, PLACE_FREED);
 
-    if (retryable) {
-      const latest = await store.loadRun(runId);
-      if (latest === undefined) {
-        throw new Error(`run "${runId}" not found`);
-      }
-      // A pause or cancel holds the run. `resume` schedules the retry that a pause interrupted.
-      if (latest.status !== "running" && latest.status !== "waiting") {
-        return { done: false };
-      }
-      const retried = await scheduleRetry(latest, step);
-      if (retried !== undefined) {
-        return retried;
-      }
+    // Only a failure that is still the last thing to happen to the run routes it. A retry parked
+    // behind it does not, and neither does a late report on an attempt that had already ended.
+    const latest = run.attempts.at(-1);
+    if (latest?.id !== attempt.id || latest.status !== "failed") {
+      return awaitRetry(run, now);
     }
 
     const routed = await settleErrorOutcome(workflow, runId, step.id, error);
@@ -1184,7 +1189,6 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
   const routeAttemptEndedWhilePaused = async (
     workflow: WorkflowIR,
     restored: WorkflowRunSnapshot,
-    pausedFromStatus: WorkflowRunSnapshot["pausedFromStatus"],
   ): Promise<void> => {
     const attempt = currentAttempt(restored);
     const step = attempt === undefined ? undefined : workflow.states[attempt.stepId];
@@ -1203,11 +1207,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     if (attempt.status !== "failed") {
       return;
     }
-    // A wait's failure is never retried, and neither is one marked permanent.
-    const retryable = pausedFromStatus === "running" && attempt.retryable !== false;
-    if (retryable && (await scheduleRetry(restored, step)) !== undefined) {
-      return;
-    }
+    // A retry is parked in the write that records its failure, so this failure has none.
     const reason = attempt.error ?? `step "${attempt.stepId}" failed while paused`;
     await settleErrorOutcome(workflow, restored.id, attempt.stepId, reason);
   };
@@ -1336,7 +1336,6 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
           attemptId: entry.attemptId,
           status: "failed",
           error: unusable,
-          retryable: false,
           now: clock.now(),
         });
         if (run.status !== "paused") {
@@ -1723,7 +1722,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         return restored;
       }
 
-      await routeAttemptEndedWhilePaused(workflow, restored, run.pausedFromStatus);
+      await routeAttemptEndedWhilePaused(workflow, restored);
 
       // A wake sent while paused was ignored, so look again now instead of waiting for another.
       const advanced = await advanceRun(runId);

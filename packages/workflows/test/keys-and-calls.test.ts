@@ -4,7 +4,7 @@ import {
   createWorkflowEngine,
   resolveWorkflowStart,
   WorkflowStartError,
-  type BeginStepAttemptInput,
+  type CompleteStepAttemptInput,
   type NormalizedIntegrationEvent,
   type WorkflowEngineOptions,
   type WorkflowRunSnapshot,
@@ -887,11 +887,11 @@ states:
     });
   };
 
-  /** A store that runs the armed hook just before the parked retry is written. */
-  const atRetryWrite = () => {
-    const hooked = interleave(createMemoryWorkflowStore(), "beginStepAttempt");
-    const isParked = (input: unknown) => (input as BeginStepAttemptInput).park !== undefined;
-    return { store: hooked.store, arm: (hook: () => Promise<void>) => hooked.arm(hook, isParked) };
+  /** A store that runs the armed hook just before a failure is recorded. */
+  const beforeFailureWrite = () => {
+    const hooked = interleave(createMemoryWorkflowStore(), "completeStepAttempt");
+    const isFailure = (input: unknown) => (input as CompleteStepAttemptInput).status === "failed";
+    return { store: hooked.store, arm: (hook: () => Promise<void>) => hooked.arm(hook, isFailure) };
   };
 
   /** A store that runs the armed hook right after the failure is recorded. */
@@ -927,11 +927,8 @@ states:
     expect((await host.load(runId)).status).toBe("succeeded");
   };
 
-  it.each([
-    ["after the failure is recorded", afterFailureWrite],
-    ["just before the retry is written", atRetryWrite],
-  ])("keeps a retry that a pause interrupts %s", async (_when, createStore) => {
-    const hooked = createStore();
+  it("keeps the retry of a failure that a pause follows", async () => {
+    const hooked = afterFailureWrite();
     const host = createHost([flaky], { store: hooked.store });
     const run = await host.engine.start({ workflowId: "flaky" });
     hooked.arm(async () => {
@@ -941,22 +938,120 @@ states:
 
     await host.engine.resume(run.id);
 
+    expect((await host.load(run.id)).attempts).toHaveLength(2);
     await retryBackedOff(host, run.id);
   });
 
-  it("parks one retry when a pause and resume both land before the retry write", async () => {
-    const hooked = atRetryWrite();
-    const host = createHost([flaky], { store: hooked.store });
-    const run = await host.engine.start({ workflowId: "flaky" });
+  const twice = `
+id: twice
+on: [{ event: manual.run, next: work }]
+states:
+  work: { kind: agent, prompt: work, retry: { max: 2, backoff: 10m }, on: { ok: success } }
+`;
+
+  const fail = (host: Host, runId: string, index: number, retryable?: boolean) =>
+    host.engine.completeAgentStep({
+      runId,
+      executionId: host.runner.requests[index]!.executionId,
+      error: "rate limited",
+      retryable,
+    });
+
+  const statuses = async (host: Host, runId: string) =>
+    (await host.load(runId)).attempts.map((attempt) => attempt.status);
+
+  it("drops a failure whose attempt a pause cancelled first", async () => {
+    const hooked = beforeFailureWrite();
+    const host = createHost([twice], { store: hooked.store });
+    const run = await host.engine.start({ workflowId: "twice" });
     hooked.arm(async () => {
       await host.engine.pause(run.id);
-      await host.engine.resume(run.id);
+    });
+
+    await fail(host, run.id, 0);
+    expect(await statuses(host, run.id)).toEqual(["cancelled"]);
+
+    await host.engine.resume(run.id);
+    expect(await statuses(host, run.id)).toEqual(["cancelled", "running"]);
+    expect(host.runner.requests).toHaveLength(2);
+  });
+
+  it.each([undefined, false])(
+    "leaves the rerun alone when a pause and resume land before a failure (retryable: %s)",
+    async (retryable) => {
+      const hooked = beforeFailureWrite();
+      const host = createHost([twice], { store: hooked.store });
+      const run = await host.engine.start({ workflowId: "twice" });
+      hooked.arm(async () => {
+        await host.engine.pause(run.id);
+        await host.engine.resume(run.id);
+      });
+
+      await fail(host, run.id, 0, retryable);
+
+      expect((await host.load(run.id)).status).toBe("running");
+      expect(await statuses(host, run.id)).toEqual(["cancelled", "running"]);
+    },
+  );
+
+  it("parks the retry of a run that was paused with the attempt still running", async () => {
+    const hooked = beforeFailureWrite();
+    const host = createHost([flaky], { store: hooked.store });
+    const run = await host.engine.start({ workflowId: "flaky" });
+    // A pause that read the run before this attempt started does not cancel it.
+    hooked.arm(async () => {
+      await hooked.store.transitionRun({
+        runId: run.id,
+        expectedStatus: ["running"],
+        status: "paused",
+        pausedFromStatus: "running",
+        now: host.clock.now(),
+      });
     });
 
     await failOnce(host, run.id);
+    expect((await host.load(run.id)).status).toBe("paused");
+    expect(await statuses(host, run.id)).toEqual(["failed", "waiting"]);
 
-    expect((await host.load(run.id)).attempts).toHaveLength(2);
+    await host.engine.resume(run.id);
     await retryBackedOff(host, run.id);
+  });
+
+  it("adds no retry for a failure that arrives again after the next attempt failed", async () => {
+    const hooked = beforeFailureWrite();
+    const host = createHost([twice], { store: hooked.store });
+    const run = await host.engine.start({ workflowId: "twice" });
+    hooked.arm(async () => {
+      await fail(host, run.id, 0);
+      host.clock.advance(10 * 60_000);
+      await host.engine.tick();
+      await fail(host, run.id, 1);
+    });
+
+    await fail(host, run.id, 0);
+
+    expect(await statuses(host, run.id)).toEqual(["failed", "failed", "waiting"]);
+    const parked = (await host.load(run.id)).attempts[2]!;
+    expect(parked.wait).toMatchObject({ reason: "step_retry_backoff" });
+    expect((parked.wait as { wakeAt: Date }).wakeAt.getTime()).toBeGreaterThan(
+      host.clock.now().getTime(),
+    );
+  });
+
+  it("does not end the run on a failure that arrives again during the retry", async () => {
+    const hooked = beforeFailureWrite();
+    const host = createHost([twice], { store: hooked.store });
+    const run = await host.engine.start({ workflowId: "twice" });
+    hooked.arm(async () => {
+      await fail(host, run.id, 0);
+      host.clock.advance(10 * 60_000);
+      await host.engine.tick();
+    });
+
+    await fail(host, run.id, 0, false);
+
+    expect((await host.load(run.id)).status).toBe("running");
+    expect(await statuses(host, run.id)).toEqual(["failed", "running"]);
   });
 
   it("stays paused instead of settling a call, and settles when resumed", async () => {

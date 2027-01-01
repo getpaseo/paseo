@@ -1132,7 +1132,7 @@ describe("pause, resume, and cancel during backoff", () => {
     expect(host.wakeups).toEqual([]);
   });
 
-  it("refuses parking a retry atomically if cancelled at the park write", async () => {
+  it("parks no retry if cancelled at the failure write", async () => {
     const workflow = defineWorkflow({
       id: "race-cancel-at-park",
       on: [{ event: "manual.run", next: "work" }],
@@ -1151,12 +1151,12 @@ describe("pause, resume, and cancel during backoff", () => {
     const host = createHost([workflow], {
       storeOverride: {
         ...baseStore,
-        async beginStepAttempt(input) {
-          if (input.park !== undefined && !cancelledOnce && engineRef !== undefined) {
+        async completeStepAttempt(input) {
+          if (input.retry !== undefined && !cancelledOnce && engineRef !== undefined) {
             cancelledOnce = true;
             await engineRef.cancel(input.runId, "cancel_at_park");
           }
-          return baseStore.beginStepAttempt(input);
+          return baseStore.completeStepAttempt(input);
         },
       },
     });
@@ -1166,7 +1166,7 @@ describe("pause, resume, and cancel during backoff", () => {
     const run = await host.start(workflow);
     expect(run.status).toBe("cancelled");
     expect(run.attempts.some((a) => a.status === "waiting")).toBe(false);
-    expect(run.attempts.map((a) => a.status)).toEqual(["failed"]);
+    expect(run.attempts.map((a) => a.status)).toEqual(["cancelled"]);
     expect(host.wakeups).toEqual([]);
   });
 });

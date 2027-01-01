@@ -289,8 +289,6 @@ export interface StepAttemptRecord {
   readonly outcome?: string;
   readonly output?: JsonObject;
   readonly error?: string;
-  /** `false` on a failed attempt that must never be retried. */
-  readonly retryable?: boolean;
   readonly wait?: StepWaitSpec;
   readonly activeLeases: readonly ActiveAuthLease[];
   readonly startedAt: Date;
@@ -391,12 +389,6 @@ export interface BeginStepAttemptInput {
   readonly incrementLoop: boolean;
   /** Set for a step with `concurrency` or `pace`: the store admits the attempt or parks it. */
   readonly limits?: StepLimitsIR;
-  /**
-   * Retries a failure: atomically parks the new attempt on a pending wait (`step_retry_backoff`)
-   * without starting it. Written only while the run is `waiting` or `running` and its latest
-   * attempt is a `failed` one of this step.
-   */
-  readonly park?: Extract<StepWaitSpec, { readonly kind: "pending" }>;
   readonly now: Date;
 }
 
@@ -419,14 +411,19 @@ export type CompleteStepAttemptInput = {
   readonly attemptId: string;
   readonly output?: JsonObject;
   readonly error?: string;
-  /** With `failed`. A store records it on the attempt. */
-  readonly retryable?: boolean;
   readonly now: Date;
 } & (
-  | { readonly status: "completed"; readonly outcome: string }
+  | { readonly status: "completed"; readonly outcome: string; readonly retry?: never }
   | {
-      readonly status: "failed" | "cancelled" | "timed_out";
+      readonly status: "failed";
       readonly outcome?: never;
+      /** The wait that the retry of this failure is parked on. */
+      readonly retry?: Extract<StepWaitSpec, { readonly kind: "pending" }>;
+    }
+  | {
+      readonly status: "cancelled" | "timed_out";
+      readonly outcome?: never;
+      readonly retry?: never;
     }
 );
 
@@ -517,8 +514,8 @@ export interface WorkflowStore {
    */
   readonly enforcesStepLimits?: true;
   /**
-   * Set once `beginStepAttempt` honors `park` atomically without starting the attempt. Without it
-   * the engine refuses to register a workflow that uses step `retry`.
+   * Set once `completeStepAttempt` applies `retry` in the same write. Without it the engine refuses
+   * to register a workflow that uses step `retry`.
    */
   readonly supportsStepRetry?: true;
   /**
@@ -575,11 +572,8 @@ export interface WorkflowStore {
    * A start is an admitted attempt. An attempt parked on a `pending` wait is not one, even if it
    * is cancelled there. A waiting or running run takes the attempt's status. A paused or ended
    * run keeps its own, and its attempt is recorded `cancelled`, so it holds no place.
-   *
-   * `undefined`, with nothing written, when `park`'s condition does not hold. A run paused while
-   * its step fails keeps that failure as its latest attempt, for `resume` to retry.
    */
-  beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord | undefined>;
+  beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord>;
   setAttemptLeases(attemptId: string, leases: readonly ActiveAuthLease[]): Promise<void>;
   setAttemptExecutionId(attemptId: string, executionId: string): Promise<void>;
   /**
@@ -613,7 +607,15 @@ export interface WorkflowStore {
     stepId: string,
     reasons: readonly StepLimitWaitReason[],
   ): Promise<SuspendedWaitRecord | undefined>;
-  /** Changes nothing when the run has ended or the attempt has. */
+  /**
+   * Ends a `running` or `waiting` attempt. Changes nothing when the run has ended or the attempt
+   * has.
+   *
+   * With `retry`, the same write adds the next attempt of the step, with the same attempt number,
+   * `waiting` on that wait. A running run moves to `waiting`, and a paused run stays `paused`. So
+   * no pause can separate a failure from its retry, and only the write that records the failure
+   * adds one.
+   */
   completeStepAttempt(input: CompleteStepAttemptInput): Promise<WorkflowRunSnapshot>;
   /**
    * Changes nothing unless the run has an expected status, which is how a concurrent `pause()` or

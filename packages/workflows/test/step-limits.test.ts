@@ -931,8 +931,8 @@ describe("memory store step admission", () => {
         limits,
         now: clock.now(),
       });
-    const running = (await begin())!;
-    const parked = (await begin())!;
+    const running = await begin();
+    const parked = await begin();
     return { clock, store, running, parked };
   }
 
@@ -993,13 +993,13 @@ describe("memory store step admission", () => {
       now: clock.now(),
     });
 
-    const attempt = (await store.beginStepAttempt({
+    const attempt = await store.beginStepAttempt({
       runId,
       stepId: "work",
       incrementLoop: true,
       limits,
       now: clock.now(),
-    }))!;
+    });
 
     expect(attempt.status).toBe("cancelled");
     expect((await store.loadRun(runId))?.status).toBe("cancelled");
@@ -1022,12 +1022,12 @@ describe("memory store step admission", () => {
       const { status } = end;
       await leaveRunning(store, nonLiveRunId, end, clock.now());
 
-      const refused = (await store.beginStepAttempt({
+      const refused = await store.beginStepAttempt({
         runId: nonLiveRunId,
         stepId: "work",
         incrementLoop: true,
         now: clock.now(),
-      }))!;
+      });
 
       expect(refused.status).toBe("cancelled");
       expect(refused.error).toBe(status);
@@ -1037,13 +1037,13 @@ describe("memory store step admission", () => {
       expect(nonLiveRun?.attempts.some((attempt) => attempt.status === "running")).toBe(false);
 
       const liveRunId = await acceptRun(store, clock.now());
-      const admitted = (await store.beginStepAttempt({
+      const admitted = await store.beginStepAttempt({
         runId: liveRunId,
         stepId: "work",
         incrementLoop: true,
         limits: { pace: { max: 1, windowMs: HOUR } },
         now: clock.now(),
-      }))!;
+      });
 
       expect(admitted.status).toBe("running");
     },
