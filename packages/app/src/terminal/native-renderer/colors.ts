@@ -146,8 +146,8 @@ function isContrastExcludedGlyph(text: string): boolean {
   if (!text) return false;
   const codePoint = text.codePointAt(0);
   if (codePoint === undefined) return false;
-  const singleCodePoint = codePoint > 0xffff ? text.length === 2 : text.length === 1;
-  if (!singleCodePoint) return false;
+  const expectedLength = codePoint > 0xffff ? 2 : 1;
+  if (text.length !== expectedLength) return false;
   return (
     (codePoint >= 0x2500 && codePoint <= 0x259f) || (codePoint >= 0xe0a4 && codePoint <= 0xe0d6)
   );
