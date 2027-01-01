@@ -8,7 +8,12 @@ import type { AttachmentPreviewUrl } from "@/attachments/use-attachment-preview-
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { useOverlayLayer } from "@/lib/overlay-root";
 import { useOverlayRegistration } from "@/keyboard";
-import { AttachmentLightbox, type ImageLightboxSource } from "./attachment-lightbox";
+import {
+  AttachmentLightbox,
+  useLightboxHardwareBackClose,
+  type ImageLightboxSource,
+} from "./attachment-lightbox";
+import type { BackPressSource } from "@/components/ui/isolated-bottom-sheet-modal";
 
 const { imageMetadata, useAttachmentPreviewUrlMock } = vi.hoisted(() => {
   const hoistedImageMetadata: AttachmentMetadata = {
@@ -153,6 +158,32 @@ function click(element: Element) {
   });
 }
 
+function createFakeBackPressSource() {
+  let handler: (() => boolean) | null = null;
+  const source: BackPressSource = {
+    subscribe(onBackPress) {
+      handler = onBackPress;
+      return () => {
+        handler = null;
+      };
+    },
+  };
+  return {
+    source,
+    pressBack: () => handler?.() ?? null,
+    isSubscribed: () => handler !== null,
+  };
+}
+
+function BackCloseProbe(props: {
+  enabled: boolean;
+  onClose: () => void;
+  backPressSource: BackPressSource;
+}) {
+  useLightboxHardwareBackClose(props);
+  return null;
+}
+
 function queryByTestId(testID: string): HTMLElement | null {
   return document.querySelector(`[data-testid="${testID}"]`);
 }
@@ -274,5 +305,28 @@ describe("AttachmentLightbox", () => {
 
     expect(closeMenu).toHaveBeenCalledTimes(1);
     expect(closeLightbox).not.toHaveBeenCalled();
+  });
+
+  it("claims Android Back and closes while the lightbox is open", () => {
+    const fake = createFakeBackPressSource();
+    const onClose = vi.fn();
+
+    render(<BackCloseProbe enabled onClose={onClose} backPressSource={fake.source} />);
+
+    expect(fake.isSubscribed()).toBe(true);
+    expect(fake.pressBack()).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases Android Back once the lightbox is closed", () => {
+    const fake = createFakeBackPressSource();
+    const onClose = vi.fn();
+
+    render(<BackCloseProbe enabled onClose={onClose} backPressSource={fake.source} />);
+    render(<BackCloseProbe enabled={false} onClose={onClose} backPressSource={fake.source} />);
+
+    expect(fake.isSubscribed()).toBe(false);
+    expect(fake.pressBack()).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
