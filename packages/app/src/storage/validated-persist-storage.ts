@@ -5,12 +5,21 @@ export function createValidatedPersistStorage<State>(
   backingStorage: StateStorage,
   stateSchema: z.ZodType<State>,
   // Opt in only when callers preserve state references until values change.
-  options: { skipUnchanged?: boolean } = {},
+  options: {
+    skipUnchanged?: boolean;
+    writeSchema?: z.ZodType<State>;
+    serialize?: (value: StorageValue<State>) => string;
+  } = {},
 ): PersistStorage<State> {
   const envelopeSchema = z.strictObject({
     state: stateSchema,
     version: z.number().int().nonnegative().optional(),
   });
+
+  const writeEnvelopeSchema = options.writeSchema
+    ? envelopeSchema.extend({ state: options.writeSchema })
+    : envelopeSchema;
+  const serialize = options.serialize ?? JSON.stringify;
 
   const accepted = new Map<string, StorageValue<State>>();
   const reading = new Set<string>();
@@ -58,7 +67,7 @@ export function createValidatedPersistStorage<State>(
         previous.version === value.version
       )
         return;
-      const result = envelopeSchema.safeParse(value);
+      const result = writeEnvelopeSchema.safeParse(value);
       if (!result.success) {
         accepted.delete(name);
         await backingStorage.removeItem(name);
@@ -66,7 +75,7 @@ export function createValidatedPersistStorage<State>(
       }
       if (options.skipUnchanged) accepted.set(name, value);
       try {
-        await backingStorage.setItem(name, JSON.stringify(result.data));
+        await backingStorage.setItem(name, serialize(result.data));
       } catch (error) {
         if (accepted.get(name) === value) accepted.delete(name);
         throw error;
