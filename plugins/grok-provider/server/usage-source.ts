@@ -19,16 +19,16 @@ import {
 import { GROK_INSTALL_URL, GROK_SIGN_IN_HINT, runGrok } from "./cli.js";
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 18_000;
-const MAX_ACCOUNTS = 64;
 const USAGE_ARGS = ["usage", "--json"] as const;
 const OPENCODE_GROK_PROVIDERS = new Set(["xai", "grok"]);
+const GLOBAL_SLOT = "global";
 
 const NOT_SIGNED_IN_PATTERN =
   /not signed in|not logged in|unauthenticated|authentication required/i;
 const UNSUPPORTED_USAGE_PATTERN =
   /(?:unexpected|unknown|unrecognized)\s+(?:argument|subcommand|command)\s+["'`]?usage["'`]?/i;
 
-const inputSchema = z.object({ account: z.string().min(1) }).strict();
+const inputSchema = z.object({ slot: z.string().min(1) }).strict();
 
 const payAsYouGoSchema = z.object({
   mode: z.string(),
@@ -321,15 +321,13 @@ export type RunGrokUsageFn = (
 
 export interface GrokUsageSourceOptions {
   commandTimeoutMs?: number;
-  maxAccounts?: number;
   runUsage?: RunGrokUsageFn;
   hasLogin?: (grokHome: string) => boolean;
 }
 
-interface AccountEntry {
+interface SlotEntry {
   grokHome: string;
   launch?: ProviderLaunch;
-  launchSource?: "global" | "session";
 }
 
 function isMatchingOpenCodeSession(scope: Extract<UsageScope, { kind: "session" }>): boolean {
@@ -347,17 +345,20 @@ function fallbackLaunch(grokHome: string): ProviderLaunch {
   return { command: "grok", args: [], env };
 }
 
+function grokSessionSlot(scope: Extract<UsageScope, { kind: "session" }>, key: string): string {
+  return scope.instance ? `instance:${scope.instance.id}` : `session:${key}`;
+}
+
 export class GrokUsageSource {
-  // Keyed by account hash so rotating launch env replaces prior credentials in place.
-  private readonly entries = new Map<string, AccountEntry>();
+  // One slot per discovery scope (global, configured instance id, or home fallback) so
+  // rotating credentials replaces that slot in place without overwriting other launches.
+  private readonly slots = new Map<string, SlotEntry>();
   private readonly commandTimeoutMs: number;
-  private readonly maxAccounts: number;
   private readonly runUsage: RunGrokUsageFn;
   private readonly hasLogin: (grokHome: string) => boolean;
 
   constructor(options: GrokUsageSourceOptions = {}) {
     this.commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
-    this.maxAccounts = options.maxAccounts ?? MAX_ACCOUNTS;
     this.runUsage =
       options.runUsage ??
       ((launch, runOptions) => runGrok(launch, USAGE_ARGS, { timeoutMs: runOptions.timeoutMs }));
@@ -376,39 +377,43 @@ export class GrokUsageSource {
       discover: async (scope) => {
         if (scope.kind === "global") {
           if (scope.launch) {
-            return [
-              this.rememberAccount(resolveGrokHome(scope.launch.env), scope.launch, "global"),
-            ];
+            return [this.setSlot(GLOBAL_SLOT, resolveGrokHome(scope.launch.env), scope.launch)];
           }
           const grokHome = resolveGrokHome(process.env);
-          return this.hasLogin(grokHome) ? [this.rememberAccount(grokHome)] : [];
+          if (this.hasLogin(grokHome)) return [this.setSlot(GLOBAL_SLOT, grokHome)];
+          this.slots.delete(GLOBAL_SLOT);
+          return [];
         }
         if (scope.provider === "grok") {
           if (scope.launch) {
-            return [
-              this.rememberAccount(resolveGrokHome(scope.launch.env), scope.launch, "session"),
-            ];
+            const grokHome = resolveGrokHome(scope.launch.env);
+            const key = hashAccountKey(grokHome);
+            return [this.setSlot(grokSessionSlot(scope, key), grokHome, scope.launch)];
           }
           const grokHome = resolveGrokHome(scope.env);
           const key = hashAccountKey(grokHome);
-          return this.entries.has(key) || this.hasLogin(grokHome)
-            ? [this.rememberAccount(grokHome)]
-            : [];
+          const slot = grokSessionSlot(scope, key);
+          if (this.hasLogin(grokHome)) return [this.setSlot(slot, grokHome)];
+          this.slots.delete(slot);
+          return [];
         }
         if (isMatchingOpenCodeSession(scope)) {
           const grokHome = resolveGrokHome(scope.env);
           const key = hashAccountKey(grokHome);
-          return this.entries.has(key) || this.hasLogin(grokHome)
-            ? [this.rememberAccount(grokHome)]
-            : [];
+          const globalEntry = this.slots.get(GLOBAL_SLOT);
+          if (globalEntry?.grokHome === grokHome || this.hasLogin(grokHome)) {
+            return [this.setSlot(`home:${key}`, grokHome)];
+          }
+          this.slots.delete(`home:${key}`);
+          return [];
         }
         return [];
       },
       fetch: async (value) => {
-        const { account } = inputSchema.parse(value);
-        const entry = this.entries.get(account);
+        const { slot } = inputSchema.parse(value);
+        const entry = this.slots.get(slot);
         if (!entry) throw new Error("Grok Build launch no longer exists");
-        const launch = entry.launch ?? fallbackLaunch(entry.grokHome);
+        const launch = this.resolveFetchLaunch(slot, entry);
 
         let stdout: string;
         try {
@@ -430,27 +435,24 @@ export class GrokUsageSource {
     };
   }
 
-  private rememberAccount(
+  private resolveFetchLaunch(slot: string, entry: SlotEntry): ProviderLaunch {
+    if (entry.launch) return entry.launch;
+    if (slot.startsWith("home:")) {
+      const globalEntry = this.slots.get(GLOBAL_SLOT);
+      if (globalEntry?.launch && globalEntry.grokHome === entry.grokHome) {
+        return globalEntry.launch;
+      }
+    }
+    return fallbackLaunch(entry.grokHome);
+  }
+
+  private setSlot(
+    slot: string,
     grokHome: string,
     launch?: ProviderLaunch,
-    launchSource?: "global" | "session",
-  ): { key: string; input: { account: string } } {
-    const key = hashAccountKey(grokHome);
-    const existing = this.entries.get(key);
-    // Keep the host's global launch from being overwritten by a session override sharing GROK_HOME.
-    const preserveGlobal = existing?.launchSource === "global" && launchSource === "session";
-    const nextLaunch = preserveGlobal ? existing.launch : (launch ?? existing?.launch);
-    const nextSource = preserveGlobal
-      ? existing.launchSource
-      : (launchSource ?? existing?.launchSource);
-    this.entries.delete(key);
-    this.entries.set(key, { grokHome, launch: nextLaunch, launchSource: nextSource });
-    while (this.entries.size > this.maxAccounts) {
-      const oldest = this.entries.keys().next().value;
-      if (oldest === undefined) break;
-      this.entries.delete(oldest);
-    }
-    return { key, input: { account: key } };
+  ): { key: string; input: { slot: string } } {
+    this.slots.set(slot, launch ? { grokHome, launch } : { grokHome });
+    return { key: hashAccountKey(grokHome), input: { slot } };
   }
 }
 
