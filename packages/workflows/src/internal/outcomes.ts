@@ -157,10 +157,11 @@ const ENGINE_ROUTE_HINTS = new Map([
 
 function engineRouteHint(step: OutcomeStepIR, key: string): string {
   const canTimeOut = step.kind !== "agent" && step.kind !== "sleep";
+  const canFail = step.kind !== "gate" && step.kind !== "sleep";
   if (key === "timeout" && !canTimeOut) {
     return "";
   }
-  if (key === "error" && step.kind !== "agent" && step.kind !== "integration") {
+  if (key === "error" && !canFail) {
     return "";
   }
   const hint = ENGINE_ROUTE_HINTS.get(key);

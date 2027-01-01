@@ -616,7 +616,6 @@ describe("the memory store", () => {
     const attempt = await store.beginStepAttempt({
       runId,
       stepId: "work",
-      incrementLoop: true,
       now,
     });
     return { store, runId, attemptId: attempt.id, now };
@@ -753,7 +752,6 @@ states:
         runId,
         expectedStatus: ["running", "waiting"],
         status: "paused",
-        pausedFromStatus: "waiting",
         now: new Date(0),
       }),
     );

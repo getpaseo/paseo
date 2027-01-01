@@ -1,153 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { defineWorkflow, finish, step } from "../src/dsl.js";
+import { defineTrigger, defineWorkflow, finish, step } from "../src/dsl.js";
 import {
-  createWorkflowEngine,
   resolveWorkflowStart,
   WorkflowStartError,
   type CompleteStepAttemptInput,
-  type NormalizedIntegrationEvent,
-  type WorkflowEngineOptions,
   type WorkflowRunSnapshot,
   type WorkflowStore,
 } from "../src/index.js";
-import type { WorkflowIR } from "../src/ir.js";
-import {
-  createFakeAgentRunner,
-  createFakeClock,
-  createFakeGateSink,
-  createMemoryWorkflowStore,
-} from "../src/testing.js";
+import { validateWorkflowIR, WorkflowValidationError } from "../src/ir.js";
+import { createFakeAgentRunner, createMemoryWorkflowStore } from "../src/testing.js";
 import { compileWorkflowYaml } from "../src/yaml.js";
-
-/** A host whose agents keep running until the test completes them. */
-function createHost(
-  workflows: readonly (string | WorkflowIR)[],
-  options: {
-    readonly store?: WorkflowStore;
-    readonly engine?: Partial<WorkflowEngineOptions>;
-  } = {},
-) {
-  const store = options.store ?? createMemoryWorkflowStore();
-  const clock = createFakeClock();
-  const runner = createFakeAgentRunner((request) => ({
-    status: "running",
-    executionId: request.executionId,
-  }));
-  const engine = createWorkflowEngine({
-    store,
-    runner,
-    clock,
-    gates: createFakeGateSink(),
-    integrations: [],
-    workflows: workflows.map((source) =>
-      typeof source === "string" ? compileWorkflowYaml(source) : source,
-    ),
-    ...options.engine,
-  });
-
-  /** Reports the latest agent of `runId`. */
-  const report = async (
-    runId: string,
-    outcome: string,
-    output?: Record<string, string>,
-  ): Promise<WorkflowRunSnapshot> => {
-    const request = runner.requests.findLast((item) => item.runId === runId);
-    if (request === undefined) {
-      throw new Error(`no agent started for ${runId}`);
-    }
-    return engine.completeAgentStep({
-      runId,
-      executionId: request.executionId,
-      outcome,
-      output,
-    });
-  };
-
-  const load = async (runId: string): Promise<WorkflowRunSnapshot> => {
-    const run = await engine.getRun(runId);
-    if (run === undefined) {
-      throw new Error(`no run ${runId}`);
-    }
-    return run;
-  };
-
-  const runsOf = (workflowId: string): Promise<readonly WorkflowRunSnapshot[]> =>
-    engine.listRuns({ workflowId });
-
-  return { engine, store, clock, runner, report, load, runsOf };
-}
-
-type Host = ReturnType<typeof createHost>;
-
-/** A store that runs `before` ahead of the first matching call of `method` made while armed. */
-function interleave<Method extends keyof WorkflowStore>(store: WorkflowStore, method: Method) {
-  let before: ((...args: unknown[]) => Promise<void>) | undefined;
-  let matches: (...args: unknown[]) => boolean = () => true;
-  const original = (store[method] as (...args: unknown[]) => Promise<unknown>).bind(store);
-  const wrapped = {
-    ...store,
-    async [method](...args: unknown[]) {
-      let hook: typeof before;
-      if (matches(...args)) {
-        hook = before;
-        before = undefined;
-      }
-      await hook?.(...args);
-      return original(...args);
-    },
-  } as WorkflowStore;
-  return {
-    store: wrapped,
-    arm(hook: (...args: unknown[]) => Promise<void>, when: typeof matches = () => true) {
-      before = hook;
-      matches = when;
-    },
-  };
-}
-
-const review = `
-id: review
-inputs:
-  pr: { type: string, required: true }
-key: "review:\${{ inputs.pr }}"
-on_conflict: { active: keep, success: keep }
-on:
-  - event: workflow.call
-    next: work
-  - event: manual.run
-    on_conflict: replace
-    next: work
-states:
-  work:
-    kind: agent
-    prompt: "review \${{ run.key }}"
-    outcomes: [approved, rejected, draft, broken]
-    on:
-      approved:
-        finish: success
-        outcome: approved
-        outputs: { pr: "\${{ inputs.pr }}" }
-      rejected: { finish: success, outcome: rejected }
-      draft: { finish: skipped, outcome: draft }
-      broken: { finish: failed, reason: boom }
-`;
-
-const caller = `
-id: caller
-on: [{ event: manual.run, next: call_review }]
-states:
-  call_review:
-    kind: workflow
-    workflow: review
-    inputs: { pr: "1" }
-    on:
-      approved:
-        finish: success
-        outcome: saw_approved
-        outputs: { pr: "\${{ steps.call_review.outputs.pr }}" }
-      draft: { finish: skipped, outcome: saw_draft }
-    on_error: { finish: failed, reason: call_failed }
-`;
+import { caller, createHost, event, interleave, review, type Host } from "./call-host.js";
 
 describe("calling a workflow", () => {
   it("waits on the called run and routes its outcome and outputs", async () => {
@@ -421,21 +284,20 @@ states:
     expect((await host.load(run.id)).status).toBe("succeeded");
   });
 
-  it("starts the replacement when cleaning up the replaced run fails", async () => {
-    const host = createHost([review, caller]);
+  it("starts the replacement when the store fails to release the replaced run", async () => {
+    const hooked = interleave(createMemoryWorkflowStore(), "cancelRunGates");
+    hooked.arm(() => Promise.reject(new Error("database unavailable")));
+    const host = createHost([review, caller], { store: hooked.store });
     const run = await host.engine.start({ workflowId: "caller" });
-    host.runner.cancel = () => Promise.reject(new Error("runner unreachable"));
 
-    await expect(host.engine.start({ workflowId: "review", inputs: { pr: "1" } })).rejects.toThrow(
-      "runner unreachable",
-    );
+    await host.engine.start({ workflowId: "review", inputs: { pr: "1" } });
 
     const replacement = (await host.runsOf("review"))[1]!;
     await host.report(replacement.id, "approved");
     expect((await host.load(run.id)).status).toBe("succeeded");
   });
 
-  it("settles the caller when a replacement finishes during a failed cleanup", async () => {
+  it("settles the caller when a replacement finishes at once", async () => {
     const approve = () => ({ status: "completed", outcome: "approved" }) as const;
     const runner = createFakeAgentRunner((request) => {
       runner.setHandler(approve);
@@ -449,10 +311,87 @@ states:
     const host = createHost([replacing, caller], { engine: { runner } });
     await host.engine.start({ workflowId: "review", inputs: { pr: "1" } });
 
-    await expect(host.engine.start({ workflowId: "caller" })).rejects.toThrow("runner unreachable");
+    expect((await host.engine.start({ workflowId: "caller" })).status).toBe("succeeded");
+  });
 
-    const [run] = await host.runsOf("caller");
-    expect(run!.status).toBe("succeeded");
+  it("fails the call when the run it waits on was deleted", async () => {
+    const memory = createMemoryWorkflowStore();
+    const deleted = new Set<string>();
+    const store: WorkflowStore = {
+      ...memory,
+      loadRun: async (runId) => (deleted.has(runId) ? undefined : memory.loadRun(runId)),
+    };
+    const host = createHost([review, caller], { store });
+    const run = await host.engine.start({ workflowId: "caller" });
+    const [target] = await host.runsOf("review");
+    deleted.add(target!.id);
+
+    const ended = await host.engine.advance(run.id);
+
+    expect(ended).toMatchObject({ status: "failed", terminalReason: "call_failed" });
+    expect(ended?.attempts[0]?.error).toContain("no longer exists");
+  });
+
+  it("fails the call when its store cleared the deleted target from the wait", async () => {
+    const memory = createMemoryWorkflowStore();
+    const settled: unknown[] = [];
+    const store: WorkflowStore = {
+      ...memory,
+      async loadRun(runId) {
+        const run = await memory.loadRun(runId);
+        const attempts = run?.attempts.map(({ wait, ...attempt }) => ({
+          ...attempt,
+          wait: wait?.kind === "workflow" ? { ...wait, targetRunId: null } : wait,
+        }));
+        return run && { ...run, attempts: attempts ?? [] };
+      },
+      async settleWorkflowCall(input) {
+        settled.push(input);
+        return undefined;
+      },
+    };
+    const host = createHost([review, caller], { store });
+
+    await host.engine.start({ workflowId: "caller" });
+
+    expect(settled[0]).toMatchObject({
+      expectedTargetRunId: null,
+      attempt: { status: "failed", error: expect.stringContaining("no longer exists") },
+    });
+  });
+
+  it("waits on a queued run until it has had its turn", async () => {
+    const queueing = review.replace(
+      "on_conflict: { active: keep, success: keep }",
+      "on_conflict: { active: queue }",
+    );
+    const host = createHost([queueing, caller]);
+    const first = await host.engine.start({ workflowId: "caller" });
+    const second = await host.engine.start({ workflowId: "caller" });
+    const [active, queued] = await host.runsOf("review");
+    expect(queued!.status).toBe("queued");
+
+    await host.report(active!.id, "draft");
+    expect(await host.load(first.id)).toMatchObject({ finishOutcome: "saw_draft" });
+    expect((await host.load(second.id)).status).toBe("waiting");
+
+    await host.report(queued!.id, "approved");
+    expect(await host.load(second.id)).toMatchObject({ finishOutcome: "saw_approved" });
+  });
+
+  it("refuses a call that keeps a success of a workflow that queues", async () => {
+    const queueing = review.replace(
+      "on_conflict: { active: keep, success: keep }",
+      "on_conflict: { active: queue }",
+    );
+    const keeping = caller.replace("    on:\n", "    on_conflict: { success: keep }\n    on:\n");
+    const host = createHost([queueing, keeping]);
+
+    const run = await host.engine.start({ workflowId: "caller" });
+
+    expect(run.terminalReason).toBe("call_failed");
+    expect(run.attempts[0]?.error).toContain("queue");
+    expect(await host.runsOf("review")).toEqual([]);
   });
 
   it("does not settle against a target that was replaced after it was read", async () => {
@@ -639,10 +578,6 @@ states:
   });
 });
 
-function event(type: string, payload: NormalizedIntegrationEvent["payload"]) {
-  return { id: "evt", type, payload, occurredAt: new Date("2026-01-01T00:00:00Z") };
-}
-
 const mapped = `
 id: mapped
 inputs:
@@ -675,6 +610,75 @@ describe("starting a run", () => {
       key: "pr:7",
       onConflict: { active: "replace", success: "replace" },
     });
+  });
+
+  it("takes an input from the caller, then the trigger, then the default", () => {
+    const workflow = compileWorkflowYaml(
+      mapped.replace("required: true }", "required: true, default: 1 }"),
+    );
+    const trigger = workflow.on[0]!;
+    const prFor = (payload: { number?: number | null }, inputs?: { pr: number }) =>
+      resolveWorkflowStart(workflow, { trigger, event: event("acme.synced", payload), inputs })
+        .inputs["pr"];
+
+    expect([prFor({ number: 7 }, { pr: 9 }), prFor({ number: 7 })]).toEqual([9, 7]);
+    expect([prFor({ number: null }), prFor({})]).toEqual([1, 1]);
+  });
+
+  it("takes each conflict rule from the call, then the trigger, then the workflow", () => {
+    const workflow = compileWorkflowYaml(`
+id: rules
+key: k
+on_conflict: { active: replace, success: keep }
+on: [{ event: workflow.call, on_conflict: { success: replace }, next: work }]
+states:
+  work: { kind: agent, prompt: work, on: { ok: success } }
+`);
+    const trigger = workflow.on[0]!;
+
+    expect(resolveWorkflowStart(workflow, { trigger }).onConflict).toEqual({
+      active: "replace",
+      success: "replace",
+    });
+    expect(
+      resolveWorkflowStart(workflow, { trigger, onConflict: { success: "keep" } }).onConflict,
+    ).toEqual({ active: "replace", success: "keep" });
+  });
+
+  const withInput = (spec: string) =>
+    compileWorkflowYaml(`
+id: typed
+inputs: { value: ${spec} }
+on: [{ event: manual.run, next: work }]
+states:
+  work: { kind: agent, prompt: work, on: { ok: success } }
+`);
+
+  it.each([
+    ["{ type: number }", "1", 'input "value" must be a number, got "1"'],
+    ["{ type: string }", 1, 'input "value" must be a string, got 1'],
+    ["{ type: boolean }", "true", 'input "value" must be a boolean, got "true"'],
+    ["{ type: string }", ["a"], 'input "value" must be a string, got ["a"]'],
+    ["{ type: string, choices: [a, b] }", "c", 'input "value" must be one of: "a", "b"; got "c"'],
+  ])("refuses an input of %s given %j", (spec, value, message) => {
+    const workflow = withInput(spec);
+
+    expect(() =>
+      resolveWorkflowStart(workflow, { trigger: workflow.on[0]!, inputs: { value } }),
+    ).toThrow(new WorkflowStartError("typed", message));
+  });
+
+  it.each([
+    ["{ type: number }", 0],
+    ["{ type: boolean }", false],
+    ["{ type: string, choices: [a, b] }", "b"],
+    ["{ type: string, choices: [a, b] }", null],
+  ])("accepts an input of %s given %j", (spec, value) => {
+    const workflow = withInput(spec);
+
+    expect(
+      resolveWorkflowStart(workflow, { trigger: workflow.on[0]!, inputs: { value } }).inputs,
+    ).toEqual({ value });
   });
 
   it("refuses a required input an event does not carry, and still starts the other workflows", async () => {
@@ -1024,7 +1028,6 @@ states:
         runId: run.id,
         expectedStatus: ["running"],
         status: "paused",
-        pausedFromStatus: "running",
         now: host.clock.now(),
       });
     });
@@ -1116,7 +1119,6 @@ states:
           runId: input.runId,
           expectedStatus: ["running"],
           status: "paused",
-          pausedFromStatus: "running",
           now: input.now,
         });
         const written = await memory.completeStepAttempt(input);
@@ -1190,6 +1192,94 @@ states:
 
     expect((await host.load(run.id)).status).toBe("paused");
     expect((await host.engine.resume(run.id)).status).toBe("succeeded");
+  });
+});
+
+describe("authoring a call", () => {
+  it.each([
+    ["input", 'use "inputs"'],
+    ["output_key", "was removed"],
+    ["correlation_key", "was removed"],
+    ["dispatch_if_missing", "was removed"],
+    ["prompt", "does not apply"],
+  ])("refuses %s on a workflow step", (key, message) => {
+    const source = caller.replace(
+      "    workflow: review\n",
+      `    workflow: review\n    ${key}: x\n`,
+    );
+
+    expect(() => compileWorkflowYaml(source)).toThrow(`states.call_review.${key}`);
+    expect(() => compileWorkflowYaml(source)).toThrow(message);
+  });
+
+  it.each(["retry: { max: 1 }", "concurrency: 1", "pace: 1/1h"])(
+    "explains why a workflow step takes no %s",
+    (limit) => {
+      const source = caller.replace("    on:\n", `    ${limit}\n    on:\n`);
+
+      expect(() => compileWorkflowYaml(source)).toThrow("only supported on agent and integration");
+    },
+  );
+
+  it.each([
+    ["retry", { retry: { max: 1 } }],
+    ["onConflict.active", { onConflict: { active: "keep" } }],
+  ])("refuses %s on a typed call", (_name, extra) => {
+    const build = () =>
+      defineWorkflow({
+        id: "typed",
+        on: [{ event: "manual.run", next: "call" }],
+        steps: {
+          call: step.workflow({ workflow: "review", on: { ok: "success" }, ...(extra as object) }),
+        },
+      });
+
+    expect(build).toThrow(WorkflowValidationError);
+  });
+
+  const ir = compileWorkflowYaml(caller);
+
+  it.each([
+    ["an unknown rule", { sucess: "keep" }, "sucess", 'unknown on_conflict rule "sucess"'],
+    ["an unknown value", { active: "signal" }, "active", "on_conflict active cannot be"],
+  ])("reports %s in an IR once, at its path", (_case, onConflict, field, message) => {
+    const broken = { ...ir, key: { kind: "literal", value: "k" }, onConflict };
+    let refusal: unknown;
+    try {
+      validateWorkflowIR(broken);
+    } catch (error) {
+      refusal = error;
+    }
+
+    expect(refusal).toBeInstanceOf(WorkflowValidationError);
+    expect((refusal as WorkflowValidationError).issues).toEqual([
+      { path: `onConflict.${field}`, message: expect.stringContaining(message) },
+    ]);
+  });
+
+  it("gives a one-step trigger its key and conflict rules", () => {
+    const run = { prompt: "hi" };
+    const on = [{ event: "manual.run" }];
+
+    expect(
+      defineTrigger({ id: "t", key: "pr:${{ inputs.pr }}", onConflict: "replace", on, run }),
+    ).toEqual(
+      compileWorkflowYaml(`
+id: t
+key: "pr:\${{ inputs.pr }}"
+on_conflict: replace
+on: [{ event: manual.run }]
+run: { prompt: hi }
+`),
+    );
+  });
+
+  it.each(["subject", "publish"])("refuses a one-step trigger with %s", (field) => {
+    const removed = { [field]: { key: "k" } };
+
+    expect(() =>
+      defineTrigger({ id: "t", on: [{ event: "manual.run" }], run: { prompt: "hi" }, ...removed }),
+    ).toThrow(`"${field}" was removed`);
   });
 });
 

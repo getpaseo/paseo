@@ -66,6 +66,10 @@ export function resolveWorkflowStart(
     if (spec.required === true && isMissing(inputs, name)) {
       refuse(`missing required input "${name}"`);
     }
+    const unusable = inputRefusal(inputs[name], spec);
+    if (unusable !== undefined) {
+      refuse(`input "${name}" ${unusable}`);
+    }
   }
 
   const keyExpression = workflow.key;
@@ -109,6 +113,22 @@ function applyInputSpec(inputs: Record<string, JsonValue>, name: string, spec: I
   if (missing && spec.default !== undefined) {
     inputs[name] = spec.default;
   }
+}
+
+/** Why an input's value does not fit its declaration. An input without a value fits any. */
+function inputRefusal(value: JsonValue | undefined, spec: InputSpecIR): string | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== spec.type) {
+    return `must be a ${spec.type}, got ${JSON.stringify(value)}`;
+  }
+  const { choices } = spec;
+  if (choices !== undefined && !choices.some((choice) => choice === value)) {
+    const allowed = choices.map((choice) => JSON.stringify(choice)).join(", ");
+    return `must be one of: ${allowed}; got ${JSON.stringify(value)}`;
+  }
+  return undefined;
 }
 
 function isMissing(inputs: Readonly<Record<string, JsonValue>>, name: string): boolean {

@@ -113,6 +113,32 @@ const BRANCH_STEP_KEYS = new Set([
   "onMaxLoopsExceeded",
 ]);
 
+const WORKFLOW_STEP_KEYS = new Set([
+  "kind",
+  "workflow",
+  "inputs",
+  "on_conflict",
+  "onConflict",
+  "timeout",
+  "max_loops",
+  "maxLoops",
+  "on",
+  "on_error",
+  "onError",
+  "on_timeout",
+  "onTimeout",
+  "on_max_loops_exceeded",
+  "onMaxLoopsExceeded",
+]);
+
+/** Keys a workflow step is likely to be given by mistake, or from before 0.7.0. */
+const WORKFLOW_STEP_KEY_HINTS = new Map([
+  ["input", 'a workflow step passes its inputs under "inputs"; use "inputs"'],
+  ["output_key", '"output_key" was removed; the called workflow\'s "key" finds its run'],
+  ["correlation_key", '"correlation_key" was removed; the called workflow\'s "key" finds its run'],
+  ["dispatch_if_missing", '"dispatch_if_missing" was removed; a call always starts a missing run'],
+]);
+
 const KNOWN_RETRY_KEYS = new Set(["max", "backoff", "strategy", "max_backoff", "maxBackoff"]);
 
 /**
@@ -481,8 +507,14 @@ function parseWorkflowStep(
   path: string,
 ): WorkflowStepIR {
   refuseStepLimits(raw, path);
-  if (raw["retry"] !== undefined) {
-    throw new WorkflowYamlError(`${path}.retry`, UNRETRYABLE_STEP_REFUSAL);
+  refuseStepRetry(raw, path, ["retry"]);
+  const unknown = Object.keys(raw).find((key) => !WORKFLOW_STEP_KEYS.has(key));
+  if (unknown !== undefined) {
+    const hint = WORKFLOW_STEP_KEY_HINTS.get(unknown);
+    throw new WorkflowYamlError(
+      `${path}.${unknown}`,
+      hint ?? `"${unknown}" does not apply to a workflow step`,
+    );
   }
   const inputs =
     raw["inputs"] === undefined ? {} : parseExprRecord(raw["inputs"], `${path}.inputs`);
@@ -607,8 +639,12 @@ function parseStepLimits(raw: Record<string, unknown>, path: string): StepLimits
   };
 }
 
-function refuseStepRetry(raw: Record<string, unknown>, path: string): void {
-  const field = ["retry", "on_error", "onError"].find((key) => raw[key] !== undefined);
+function refuseStepRetry(
+  raw: Record<string, unknown>,
+  path: string,
+  fields: readonly string[] = ["retry", "on_error", "onError"],
+): void {
+  const field = fields.find((key) => raw[key] !== undefined);
   if (field !== undefined) {
     throw new WorkflowYamlError(`${path}.${field}`, UNRETRYABLE_STEP_REFUSAL);
   }

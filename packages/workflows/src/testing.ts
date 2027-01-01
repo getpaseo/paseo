@@ -214,7 +214,6 @@ interface MutableRun {
   id: string;
   workflowId: string;
   status: WorkflowRunSnapshot["status"];
-  pausedFromStatus?: "running" | "waiting";
   key?: string;
   inputs: Record<string, JsonValue>;
   event?: WorkflowRunSnapshot["event"];
@@ -425,14 +424,19 @@ export function createMemoryWorkflowStore(): WorkflowStore {
   };
 
   const markEnded = (run: MutableRun, now: Date): void => {
-    run.pausedFromStatus = undefined;
     run.updatedAt = new Date(now.getTime());
     run.completedAt = new Date(now.getTime());
     run.finishSeq = ++finishSeq;
   };
 
-  /** Cancels a run for the one replacing it, and moves the callers waiting on it over. */
-  const supersede = (old: MutableRun, next: MutableRun, now: Date): void => {
+  /**
+   * Cancels a run for the one replacing it, and moves the callers waiting on it over. Returns the
+   * executions this cut short.
+   */
+  const supersede = (old: MutableRun, next: MutableRun, now: Date): string[] => {
+    const cancelledExecutions = old.attempts
+      .filter((attempt) => attempt.status === "running")
+      .map((attempt) => attempt.executionId);
     old.status = "cancelled";
     old.terminalReason = "superseded_by_new_run";
     markEnded(old, now);
@@ -448,6 +452,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
         attempt.wait = { ...attempt.wait, targetRunId: next.id };
       }
     }
+    return cancelledExecutions;
   };
 
   const accept = (input: AcceptWorkflowRunInput): AcceptWorkflowRunResult => {
@@ -460,10 +465,14 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       if (onConflict.active === "queue") {
         return { action: "queued", run: cloneRun(createRun(input, "queued")) };
       }
-      const cancelledRun = cloneRun(active);
       const run = createRun(input, "running");
-      supersede(active, run, input.now);
-      return { action: "replaced", run: cloneRun(run), cancelledRun };
+      const cancelledExecutions = supersede(active, run, input.now);
+      return {
+        action: "replaced",
+        run: cloneRun(run),
+        cancelledRun: cloneRun(active),
+        cancelledExecutions,
+      };
     }
     if (key !== undefined && onConflict.success === "keep") {
       const last = findLastFinishedRun(workflowId, key);
@@ -643,10 +652,8 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       if (run === undefined) {
         throw new Error(`run "${input.runId}" not found`);
       }
-      const nextCount = (run.loopCounts[input.stepId] ?? 0) + (input.incrementLoop ? 1 : 0);
-      if (input.incrementLoop) {
-        run.loopCounts[input.stepId] = nextCount;
-      }
+      const nextCount = (run.loopCounts[input.stepId] ?? 0) + 1;
+      run.loopCounts[input.stepId] = nextCount;
       const attempt = addAttempt(run, input.stepId, nextCount, input.now);
       admit(run, attempt, input.limits, input.now);
       return cloneAttempt(attempt);
@@ -707,18 +714,18 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       return cloneAttempt(attempt);
     },
 
-    async completeStepAttempt(input: CompleteStepAttemptInput): Promise<WorkflowRunSnapshot> {
+    async completeStepAttempt(
+      input: CompleteStepAttemptInput,
+    ): Promise<WorkflowRunSnapshot | undefined> {
       const run = runs.get(input.runId);
-      if (run === undefined) {
-        throw new Error(`run "${input.runId}" not found`);
-      }
       const attempt = attemptsById.get(input.attemptId);
-      if (attempt === undefined) {
-        throw new Error(`attempt "${input.attemptId}" not found`);
-      }
-      // What has ended stays ended, as in a durable store.
-      if (isRunOver(run.status) || (attempt.status !== "running" && attempt.status !== "waiting")) {
-        return cloneRun(run);
+      if (
+        run === undefined ||
+        isRunOver(run.status) ||
+        attempt?.runId !== input.runId ||
+        (attempt.status !== "running" && attempt.status !== "waiting")
+      ) {
+        return undefined;
       }
       attempt.status = input.status;
       attempt.outcome = input.outcome;
@@ -748,7 +755,6 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       }
       if (input.status !== undefined) {
         run.status = input.status;
-        run.pausedFromStatus = input.status === "paused" ? input.pausedFromStatus : undefined;
       }
       if (input.currentState !== undefined) {
         run.currentState = input.currentState;

@@ -367,7 +367,8 @@ export const ExprNodeSchema: z.ZodType<ExprNode> = z.lazy(() =>
   ]),
 );
 
-class TargetRefusal extends Error {
+/** How a shared reader, which reports to whoever called it, stops reading a field of the IR. */
+class FieldRefusal extends Error {
   constructor(
     readonly field: string,
     message: string,
@@ -376,8 +377,22 @@ class TargetRefusal extends Error {
   }
 }
 
-function refuseTarget(field: string, message: string): never {
-  throw new TargetRefusal(field, message);
+function refuseField(field: string, message: string): never {
+  throw new FieldRefusal(field, message);
+}
+
+/** Turns what `read` refuses into an issue at that field. */
+function reportRefusal<Value>(context: z.RefinementCtx, read: () => Value): Value {
+  try {
+    return read();
+  } catch (error) {
+    if (!(error instanceof FieldRefusal)) {
+      throw error;
+    }
+    const path = error.field === "" ? [] : error.field.split(".");
+    context.addIssue({ code: "custom", path, message: error.message });
+    return z.NEVER;
+  }
 }
 
 function targetOutput(value: unknown, name: string): ExprNode {
@@ -385,30 +400,20 @@ function targetOutput(value: unknown, name: string): ExprNode {
   if (parsed.success) {
     return parsed.data;
   }
-  return refuseTarget(`outputs.${name}`, "an output must be an expression");
+  return refuseField(`outputs.${name}`, "an output must be an expression");
 }
 
 const TransitionTargetSchema: z.ZodType<TransitionTargetIR> = z
   .unknown()
-  .transform((value, context) => {
-    try {
+  .transform((value, context) =>
+    reportRefusal(context, () => {
       // IR spells every target out; the string shorthand belongs to the authoring forms.
       if (typeof value === "string") {
-        refuseTarget("", "a transition target is an object");
+        refuseField("", "a transition target is an object");
       }
-      return readTransitionTarget(value, { refuse: refuseTarget, output: targetOutput });
-    } catch (error) {
-      if (!(error instanceof TargetRefusal)) {
-        throw error;
-      }
-      let path: string[] = [];
-      if (error.field !== "") {
-        path = error.field.split(".");
-      }
-      context.addIssue({ code: "custom", path, message: error.message });
-      return z.NEVER;
-    }
-  });
+      return readTransitionTarget(value, { refuse: refuseField, output: targetOutput });
+    }),
+  );
 
 const TriggerRecurrenceSchema = z
   .object({
@@ -422,12 +427,9 @@ const TriggerRecurrenceSchema = z
 function conflictRulesSchema<Rules>(
   read: (raw: unknown, refuse: RefuseConflictPolicy) => Rules,
 ): z.ZodType<Rules> {
-  return z.record(z.string(), z.unknown()).transform((raw, ctx) =>
-    read(raw, (field, message) => {
-      ctx.addIssue({ code: "custom", path: field === "" ? [] : [field], message });
-      return z.NEVER;
-    }),
-  );
+  return z
+    .record(z.string(), z.unknown())
+    .transform((raw, context) => reportRefusal(context, () => read(raw, refuseField)));
 }
 
 const TriggerIRSchema: z.ZodType<TriggerIR> = z

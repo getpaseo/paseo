@@ -223,7 +223,6 @@ async function createRunningAttempt() {
   const attempt = await store.beginStepAttempt({
     runId,
     stepId: "work",
-    incrementLoop: true,
     now: STARTED_AT,
   });
   return { store, runId, attempt };
@@ -345,7 +344,6 @@ describe("memory store resumeStepAttempt", () => {
       runId,
       expectedStatus: ["waiting"],
       status: "paused",
-      pausedFromStatus: "waiting",
       now: PARKED_AT,
     });
 

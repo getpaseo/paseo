@@ -927,7 +927,6 @@ describe("memory store step admission", () => {
       store.beginStepAttempt({
         runId: await acceptRun(store, clock.now()),
         stepId: "work",
-        incrementLoop: true,
         limits,
         now: clock.now(),
       });
@@ -966,7 +965,6 @@ describe("memory store step admission", () => {
       store.beginStepAttempt({
         runId: otherRunId,
         stepId: "work",
-        incrementLoop: true,
         limits,
         now: clock.now(),
       }),
@@ -996,7 +994,6 @@ describe("memory store step admission", () => {
     const attempt = await store.beginStepAttempt({
       runId,
       stepId: "work",
-      incrementLoop: true,
       limits,
       now: clock.now(),
     });
@@ -1025,7 +1022,6 @@ describe("memory store step admission", () => {
       const refused = await store.beginStepAttempt({
         runId: nonLiveRunId,
         stepId: "work",
-        incrementLoop: true,
         now: clock.now(),
       });
 
@@ -1040,7 +1036,6 @@ describe("memory store step admission", () => {
       const admitted = await store.beginStepAttempt({
         runId: liveRunId,
         stepId: "work",
-        incrementLoop: true,
         limits: { pace: { max: 1, windowMs: HOUR } },
         now: clock.now(),
       });

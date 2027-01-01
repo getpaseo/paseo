@@ -529,10 +529,7 @@ function buildWorkflowBlueprint(
     compile(id, extraTransitions): WorkflowStepIR {
       refuseRemovedFields(id, config);
       refuseStepLimits(id, config);
-      if ((config as { readonly retry?: unknown }).retry !== undefined) {
-        const message = `step "${id}": ${UNRETRYABLE_STEP_REFUSAL}`;
-        throw new WorkflowValidationError([{ path: `states.${id}.retry`, message }]);
-      }
+      refuseStepRetry(id, config, ["retry"]);
       let onConflict: CallConflictPolicyIR | undefined;
       if (config.onConflict !== undefined) {
         const refuse = conflictRefusal(`states.${id}.onConflict`);
@@ -833,6 +830,9 @@ export interface DefineTriggerInput<TOutcome extends string = string> {
   readonly intake?: JsonObject;
   readonly inputs?: Readonly<Record<string, InputSpecIR>>;
   readonly values?: Readonly<Record<string, ExprInput>>;
+  /** Identifies the unit of work a run is about, such as a pull request. */
+  readonly key?: StringExprInput;
+  readonly onConflict?: ConflictPolicyInput;
   readonly maxRuntime?: DurationInput;
   readonly run: AgentStepConfig<TOutcome>;
 }
@@ -960,6 +960,7 @@ export function defineTrigger<TOutcome extends string = "ok">(
     throw new Error("defineTrigger requires a non-empty name (or id)");
   }
   assertTriggerList(input.on);
+  refuseRemovedWorkflowFields(input);
 
   // Declared outcomes need their own routes; only a step without any gets `ok: success`.
   const declares = (input.run.outcomes?.length ?? 0) > 0;
@@ -976,6 +977,8 @@ export function defineTrigger<TOutcome extends string = "ok">(
     intake: input.intake,
     inputs: input.inputs,
     values: input.values,
+    key: input.key,
+    onConflict: input.onConflict,
     maxRuntime: input.maxRuntime,
     steps: {
       run: buildAgentBlueprint(runConfig),
@@ -1299,9 +1302,13 @@ function compileStepLimits(id: string, config: StepLimitConfig): StepLimitsIR {
 }
 
 /** A JavaScript caller or a spread can carry retry fields past the types. */
-function refuseStepRetry(id: string, config: object): void {
-  for (const field of ["retry", "onError"] as const) {
-    if ((config as { retry?: unknown; onError?: unknown })[field] !== undefined) {
+function refuseStepRetry(
+  id: string,
+  config: object,
+  fields: readonly string[] = ["retry", "onError"],
+): void {
+  for (const field of fields) {
+    if ((config as Record<string, unknown>)[field] !== undefined) {
       const message = `step "${id}": ${UNRETRYABLE_STEP_REFUSAL}`;
       throw new WorkflowValidationError([{ path: `states.${id}.${field}`, message }]);
     }

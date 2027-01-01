@@ -1,5 +1,6 @@
 import {
   createIntegrationRegistry,
+  type AcceptWorkflowRunResult,
   type ActiveAuthLease,
   type AgentStepRequest,
   type AgentStepStartResult,
@@ -21,6 +22,7 @@ import {
   type StepAttemptRecord,
   type StepLimitWaitReason,
   type StepWaitSpec,
+  type SuspendedWaitRecord,
   type TickResult,
   type WorkflowEngine,
   type WorkflowEngineOptions,
@@ -63,6 +65,7 @@ import {
   isErrorRetryable,
   refuseUnsupportedStepRetry,
   STEP_RETRY_BACKOFF_REASON,
+  stepRetryOf,
   trailingStepFailures,
 } from "./step-retry.js";
 import { findWorkflowCall, readCallResult } from "./workflow-call.js";
@@ -86,11 +89,15 @@ const START_WITHDRAWN: readonly StepLimitWaitReason[] = [
 ];
 
 interface AgentLaunch {
-  /** `taken`: the attempt was cancelled or paused before `start`, so no agent was launched. */
-  readonly result: AgentStepStartResult | { readonly status: "taken" };
+  /** `taken`: the attempt or its run was cancelled or paused first, so no agent was launched. */
+  readonly result: AgentStepStartResult | { readonly status: "taken"; readonly reason: string };
   /** Minted for this launch. */
   readonly leases: readonly ActiveAuthLease[];
 }
+
+type RetryWait = Extract<StepWaitSpec, { readonly kind: "pending" }> & { readonly wakeAt: Date };
+
+type ReplacedRun = Extract<AcceptWorkflowRunResult, { readonly action: "replaced" }>;
 
 const NOOP_LOGGER: IntegrationLogger = {
   debug() {},
@@ -206,10 +213,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
   const log = options.log ?? NOOP_LOGGER;
 
   const workflows = new Map<string, WorkflowIR>();
-  // Runs inside advanceRun, which never runs one twice at once.
+  // Runs inside driveExclusively, which never drives one twice at once.
   const advancingRuns = new Set<string>();
-  // Runs woken while inside advanceRun, which takes them round once more.
-  const rewake = new Set<string>();
+  // Runs with something new to do, in the order they were woken.
+  const wokenRuns = new Set<string>();
 
   const registerWorkflow = (workflow: WorkflowIR): void => {
     const validated = validateWorkflowIR(JSON.parse(JSON.stringify(workflow)), {
@@ -235,6 +242,14 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       throw new Error(`workflow "${workflowId}" is not registered`);
     }
     return wf;
+  };
+
+  const loadRunOrThrow = async (runId: string): Promise<WorkflowRunSnapshot> => {
+    const run = await store.loadRun(runId);
+    if (run === undefined) {
+      throw new Error(`run "${runId}" not found`);
+    }
+    return run;
   };
 
   const makeIntegrationContext = (integrationId: string): IntegrationContext => ({
@@ -337,12 +352,12 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     return out;
   };
 
-  /** Gets a run that has something new to do advanced, by the host or else here. */
+  /** Gets a run that has something new to do advanced: by the host, or after this operation. */
   const wake = async (runId: string): Promise<void> => {
     if (options.scheduleRunWakeup !== undefined) {
       await options.scheduleRunWakeup(runId, clock.now());
     } else {
-      await advanceRun(runId);
+      wokenRuns.add(runId);
     }
   };
 
@@ -416,49 +431,46 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return finished.run;
     }
     // It ended another way, or a pause took it. Whoever did that does its own follow-up.
-    const current = await store.loadRun(runId);
-    if (current === undefined) {
-      throw new Error(`run "${runId}" not found`);
-    }
-    return current;
+    return loadRunOrThrow(runId);
   };
 
   const applyAfterStep = async (
-    workflow: WorkflowIR,
     run: WorkflowRunSnapshot,
     stepId: string,
     decision: AfterStep,
-  ): Promise<WorkflowRunSnapshot> => {
+  ): Promise<void> => {
     if (decision.kind === "hold") {
-      return run;
+      return;
     }
     if (decision.kind === "end") {
-      return finishRun(run.id, decision.end);
+      await finishRun(run.id, decision.end);
+      return;
     }
-    const moved = await store.transitionRun({
+    await store.transitionRun({
       runId: run.id,
       expectedStatus: ["running", "waiting"],
       status: "running",
       currentState: decision.stateId,
       now: clock.now(),
     });
-    await wakeNextInLine(workflow.id, stepId);
-    return moved;
+    await wakeNextInLine(run.workflowId, stepId);
   };
 
-  const transitionAfterStep = async (
+  /** Routes `run`, as it was once its step had ended. */
+  const transitionAfterStep = (
     workflow: WorkflowIR,
-    runId: string,
+    run: WorkflowRunSnapshot,
     stepId: string,
     ending: StepEnding,
-  ): Promise<WorkflowRunSnapshot> => {
-    const run = await store.loadRun(runId);
-    if (run === undefined) {
-      throw new Error(`run "${runId}" not found`);
-    }
-    const decision = decideAfterStep(workflow, run, stepId, ending);
-    return applyAfterStep(workflow, run, stepId, decision);
-  };
+  ): Promise<void> => applyAfterStep(run, stepId, decideAfterStep(workflow, run, stepId, ending));
+
+  /** Routes a terminal failure through `onError` when configured, else fails the run. */
+  const transitionAfterFailure = (
+    workflow: WorkflowIR,
+    run: WorkflowRunSnapshot,
+    stepId: string,
+    error: string,
+  ): Promise<void> => applyAfterStep(run, stepId, decideAfterFailure(workflow, run, stepId, error));
 
   /** A rejected stop is logged and passed over: the agent may still be working. */
   const cancelExecution = async (executionId: string, reason: string): Promise<void> => {
@@ -469,43 +481,38 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     }
   };
 
-  // cancel(), pause() and a superseding run take an attempt away. Neither mark is ever undone.
+  /** Why a launching attempt may not run, if cancel(), pause() or a replacing run took it. */
   const findTakenAttempt = async (
     runId: string,
     attemptId: string,
   ): Promise<{ readonly reason: string } | undefined> => {
     const run = await store.loadRun(runId);
     const attempt = run?.attempts.find((item) => item.id === attemptId);
-    if (run?.status !== "cancelled" && attempt?.status !== "cancelled") {
+    const isHeld = run === undefined || run.status === "paused" || isRunOver(run.status);
+    // One that completed while `start` was in flight keeps its result.
+    const isTaken = attempt?.status === "cancelled" || (isHeld && attempt?.status !== "completed");
+    if (!isTaken) {
       return undefined;
     }
-    return { reason: attempt?.error ?? run?.terminalReason ?? "cancelled" };
+    return { reason: attempt?.error ?? run?.terminalReason ?? run?.status ?? "cancelled" };
   };
 
-  const parkAgentStep = async (
-    attemptId: string,
-    reason: string,
-    retryAfterMs: number | undefined,
-  ): Promise<void> => {
-    const now = clock.now();
-    const wakeAt = retryAfterMs === undefined ? undefined : new Date(now.getTime() + retryAfterMs);
-    await store.suspendStepAttempt(attemptId, { kind: "pending", reason, wakeAt }, now);
-  };
-
-  /** Routes a terminal failure through `onError` when configured, else fails the run. */
-  const settleErrorOutcome = async (
+  /** Ends an attempt that has no agent, on a run that may not start one. A resume starts anew. */
+  const withdrawAttempt = async (
     workflow: WorkflowIR,
-    runId: string,
-    stepId: string,
-    error: string,
-  ): Promise<boolean> => {
-    const run = await store.loadRun(runId);
-    if (run === undefined) {
-      throw new Error(`run "${runId}" not found`);
+    attempt: StepAttemptRecord,
+    reason: string,
+  ): Promise<void> => {
+    const withdrawn = await store.completeStepAttempt({
+      runId: attempt.runId,
+      attemptId: attempt.id,
+      status: "cancelled",
+      error: reason,
+      now: clock.now(),
+    });
+    if (withdrawn !== undefined) {
+      await wakeNextInLine(workflow.id, attempt.stepId);
     }
-    const decision = decideAfterFailure(workflow, run, stepId, error);
-    await applyAfterStep(workflow, run, stepId, decision);
-    return decision.kind === "continue";
   };
 
   /** The wait for the retry that failing this attempt earns, if the step has one left. */
@@ -514,15 +521,12 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     step: StepIR,
     attempt: StepAttemptRecord,
     now: Date,
-  ): Promise<Extract<StepWaitSpec, { readonly kind: "pending" }> | undefined> => {
-    const retry = "retry" in step ? step.retry : undefined;
+  ): Promise<RetryWait | undefined> => {
+    const retry = stepRetryOf(step);
     if (retry === undefined) {
       return undefined;
     }
-    const run = await store.loadRun(runId);
-    if (run === undefined) {
-      throw new Error(`run "${runId}" not found`);
-    }
+    const run = await loadRunOrThrow(runId);
     const earlier = run.attempts.filter((item) => item.id !== attempt.id);
     const failed = { ...attempt, status: "failed" as const };
     const failures = trailingStepFailures([...earlier, failed], step.id);
@@ -533,30 +537,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     return { kind: "pending", reason: STEP_RETRY_BACKOFF_REASON, wakeAt };
   };
 
-  /** Waits out the backoff of a parked retry. `done` when it can run now. */
-  const awaitRetry = async (
-    run: WorkflowRunSnapshot,
-    now: Date,
-  ): Promise<{ readonly done: boolean }> => {
-    const parked = currentAttempt(run);
-    // Nothing to wait for: the run is held or over, or this failure was not the one to record.
-    if (
-      run.status !== "waiting" ||
-      parked?.wait?.kind !== "pending" ||
-      parked.wait.reason !== STEP_RETRY_BACKOFF_REASON ||
-      parked.wait.wakeAt === undefined
-    ) {
-      return { done: false };
-    }
-    if (parked.wait.wakeAt.getTime() <= now.getTime()) {
-      return { done: true };
-    }
-    if (options.scheduleRunWakeup !== undefined) {
-      await options.scheduleRunWakeup(run.id, parked.wait.wakeAt);
-    }
-    return { done: false };
-  };
-
+  /** `done` when the attempt ended in this call and the run can go on. */
   const handleStepFailure = async (
     workflow: WorkflowIR,
     runId: string,
@@ -577,19 +558,25 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       retry,
       now,
     });
+    if (run === undefined) {
+      return { done: false };
+    }
 
     // Free the step's concurrency slot immediately so waiting runs proceed while this run backs off.
     await wakeNextInLine(workflow.id, step.id, PLACE_FREED);
 
-    // Only a failure that is still the last thing to happen to the run routes it. A retry parked
-    // behind it does not, and neither does a late report on an attempt that had already ended.
-    const latest = run.attempts.at(-1);
-    if (latest?.id !== attempt.id || latest.status !== "failed") {
-      return awaitRetry(run, now);
+    if (retry === undefined) {
+      await transitionAfterFailure(workflow, run, step.id, error);
+      return { done: true };
     }
-
-    const routed = await settleErrorOutcome(workflow, runId, step.id, error);
-    return { done: routed };
+    if (retry.wakeAt.getTime() <= now.getTime()) {
+      return { done: true };
+    }
+    // A paused run has its retry scheduled when it resumes.
+    if (run.status === "waiting") {
+      await options.scheduleRunWakeup?.(run.id, retry.wakeAt);
+    }
+    return { done: false };
   };
 
   /**
@@ -612,7 +599,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         return handleStepFailure(workflow, runId, step, attempt, message, false, []);
       }
     }
-    await store.completeStepAttempt({
+    const run = await store.completeStepAttempt({
       runId,
       attemptId: attempt.id,
       status: "completed",
@@ -620,7 +607,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       output,
       now: clock.now(),
     });
-    await transitionAfterStep(workflow, runId, step.id, { outcome });
+    if (run === undefined) {
+      return { done: false };
+    }
+    await transitionAfterStep(workflow, run, step.id, { outcome });
     return { done: true };
   };
 
@@ -647,8 +637,9 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       }
       const auth = await mintStepAuth(attempt.id, authSpec);
       leases = auth.leases;
-      if (await findTakenAttempt(request.runId, attempt.id)) {
-        return { result: { status: "taken" }, leases };
+      const taken = await findTakenAttempt(request.runId, attempt.id);
+      if (taken !== undefined) {
+        return { result: { status: "taken", reason: taken.reason }, leases };
       }
       return { result: await runner.start({ ...request, secrets: auth.secrets }), leases };
     } catch (error) {
@@ -676,21 +667,19 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       await revokeLeases(attempt.id, leases);
     }
     if (result.status === "taken") {
-      return { done: false };
-    }
-
-    const taken = await findTakenAttempt(runId, attempt.id);
-    if (taken !== undefined) {
-      if (result.status === "running") {
-        await cancelExecution(result.executionId ?? attempt.executionId, taken.reason);
-        await revokeLeases(attempt.id, leases);
-      }
+      await withdrawAttempt(workflow, attempt, result.reason);
       return { done: false };
     }
 
     if (result.status === "running") {
-      if (result.executionId !== undefined && result.executionId !== attempt.executionId) {
-        await store.setAttemptExecutionId(attempt.id, result.executionId);
+      const executionId = result.executionId ?? attempt.executionId;
+      const taken = await findTakenAttempt(runId, attempt.id);
+      if (taken !== undefined) {
+        await cancelExecution(executionId, taken.reason);
+        await revokeLeases(attempt.id, leases);
+        await withdrawAttempt(workflow, attempt, taken.reason);
+      } else if (executionId !== attempt.executionId) {
+        await store.setAttemptExecutionId(attempt.id, executionId);
       }
       return { done: false };
     }
@@ -699,7 +688,15 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         const message = `pending reason "${STEP_RETRY_BACKOFF_REASON}" is reserved by the engine`;
         return handleStepFailure(workflow, runId, step, attempt, message, false, []);
       }
-      await parkAgentStep(attempt.id, result.reason, result.retryAfterMs);
+      const now = clock.now();
+      const wakeAt =
+        result.retryAfterMs === undefined
+          ? undefined
+          : new Date(now.getTime() + result.retryAfterMs);
+      const wait: StepWaitSpec = { kind: "pending", reason: result.reason, wakeAt };
+      if ((await store.suspendStepAttempt(attempt.id, wait, now)) === undefined) {
+        await withdrawAttempt(workflow, attempt, result.reason);
+      }
       return { done: false };
     }
     if (result.status === "failed") {
@@ -851,7 +848,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return await handleStepFailure(workflow, run.id, step, attempt, unusable, false, []);
     }
 
-    await store.completeStepAttempt({
+    const ended = await store.completeStepAttempt({
       runId: run.id,
       attemptId: attempt.id,
       status: "completed",
@@ -859,19 +856,18 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       output: execResult.output,
       now: clock.now(),
     });
-    await transitionAfterStep(workflow, run.id, step.id, { outcome: execResult.outcome });
+    if (ended === undefined) {
+      return { done: false };
+    }
+    await transitionAfterStep(workflow, ended, step.id, { outcome: execResult.outcome });
     return { done: true };
   };
 
   /**
-   * Ends the call the run is waiting on, once the called run has ended or the step has expired.
+   * Ends the call the run is waiting on, once the called run has ended or the step has timed out.
    * `true` when the run then has a next step to take.
    */
-  const settleCall = async (
-    workflow: WorkflowIR,
-    runId: string,
-    { expiredAttemptId }: { readonly expiredAttemptId?: string } = {},
-  ): Promise<boolean> => {
+  const settleCall = async (workflow: WorkflowIR, runId: string): Promise<boolean> => {
     const run = await store.loadRun(runId);
     const call = run === undefined ? undefined : findWorkflowCall(run);
     const step = call === undefined ? undefined : workflow.states[call.attempt.stepId];
@@ -879,11 +875,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return false;
     }
 
-    const { targetRunId } = call.wait;
+    const { targetRunId, wakeAt } = call.wait;
     const target = targetRunId === null ? undefined : await store.loadRun(targetRunId);
     let result: SettleWorkflowCallInput["attempt"] | undefined = readCallResult(step, target);
-    // An expiry is for the attempt it was listed for: the run may have moved on to a later call.
-    if (result === undefined && call.attempt.id === expiredAttemptId) {
+    if (result === undefined && wakeAt !== undefined && wakeAt <= clock.now()) {
       result = { status: "timed_out" };
     }
     if (result === undefined) {
@@ -919,7 +914,6 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return false;
     }
     if (decision.kind === "continue") {
-      await wakeNextInLine(workflow.id, step.id);
       return true;
     }
     await afterRunEnded(settled);
@@ -970,9 +964,9 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return { done: false };
     }
     if (accepted.action === "replaced") {
-      await supersede(accepted.cancelledRun, () => wake(accepted.run.id));
+      await releaseReplacedRun(accepted);
     }
-    if (accepted.action === "started") {
+    if (accepted.action === "started" || accepted.action === "replaced") {
       await wake(accepted.run.id);
     }
     return { done: await settleCall(workflow, run.id) };
@@ -1036,14 +1030,16 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       const parsed = new Date(iso);
       if (Number.isNaN(parsed.getTime())) {
         const message = `invalid sleep.until timestamp: ${JSON.stringify(iso)}`;
-        await store.completeStepAttempt({
+        const failed = await store.completeStepAttempt({
           runId: run.id,
           attemptId: attempt.id,
           status: "failed",
           error: message,
           now,
         });
-        await finishRun(run.id, { status: "failed", terminalReason: message });
+        if (failed !== undefined) {
+          await finishRun(run.id, { status: "failed", terminalReason: message });
+        }
         return { done: false };
       }
       wakeAt = parsed;
@@ -1052,14 +1048,17 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     }
 
     if (wakeAt.getTime() <= now.getTime()) {
-      await store.completeStepAttempt({
+      const slept = await store.completeStepAttempt({
         runId: run.id,
         attemptId: attempt.id,
         status: "completed",
         outcome: "done",
         now,
       });
-      await transitionAfterStep(workflow, run.id, step.id, { outcome: "done" });
+      if (slept === undefined) {
+        return { done: false };
+      }
+      await transitionAfterStep(workflow, slept, step.id, { outcome: "done" });
       return { done: true };
     }
 
@@ -1074,7 +1073,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     attempt: StepAttemptRecord,
   ): Promise<{ readonly done: boolean }> => {
     const target = selectBranchTarget(workflow, run, step, attempt);
-    await store.completeStepAttempt({
+    const ended = await store.completeStepAttempt({
       runId: run.id,
       attemptId: attempt.id,
       status: "completed",
@@ -1082,7 +1081,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       outcome: "ok",
       now: clock.now(),
     });
-    await transitionAfterStep(workflow, run.id, step.id, { target });
+    if (ended === undefined) {
+      return { done: false };
+    }
+    await transitionAfterStep(workflow, ended, step.id, { target });
     return { done: true };
   };
 
@@ -1116,7 +1118,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
   ): Promise<boolean> => {
     const executedCount = run.loopCounts[step.id] ?? 0;
     if (step.maxLoops !== undefined && executedCount >= step.maxLoops) {
-      await transitionAfterStep(workflow, run.id, step.id, {
+      await transitionAfterStep(workflow, run, step.id, {
         engineResult: "max_loops_exceeded",
       });
       return true;
@@ -1140,7 +1142,6 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         ? await store.beginStepAttempt({
             runId: run.id,
             stepId: step.id,
-            incrementLoop: true,
             limits,
             now: clock.now(),
           })
@@ -1201,7 +1202,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       ending = { target: selectBranchTarget(workflow, { ...restored, attempts }, step, running) };
     }
     if (ending !== undefined) {
-      await transitionAfterStep(workflow, restored.id, attempt.stepId, ending);
+      await transitionAfterStep(workflow, restored, attempt.stepId, ending);
       return;
     }
     if (attempt.status !== "failed") {
@@ -1209,107 +1210,118 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     }
     // A retry is parked in the write that records its failure, so this failure has none.
     const reason = attempt.error ?? `step "${attempt.stepId}" failed while paused`;
-    await settleErrorOutcome(workflow, restored.id, attempt.stepId, reason);
+    await transitionAfterFailure(workflow, restored, attempt.stepId, reason);
   };
 
-  /**
-   * Takes the run as far as it can go now. Reports a step that stopped to wait after claiming its
-   * place, with the held waits that can now be admitted.
-   */
-  const driveRun = async (
-    runId: string,
-    onSuspended: (stepId: string, reasons: readonly StepLimitWaitReason[]) => void,
-  ): Promise<WorkflowRunSnapshot> => {
+  /** Takes the run as far as it can go now. */
+  const driveRun = async (runId: string): Promise<void> => {
     while (true) {
-      const run = await store.loadRun(runId);
-      if (run === undefined) {
-        throw new Error(`run "${runId}" not found`);
-      }
+      const run = await loadRunOrThrow(runId);
       if (isWaitingOnCall(run)) {
         if (await settleCall(getWorkflowOrThrow(run.workflowId), run.id)) {
           continue;
         }
-        return (await store.loadRun(run.id)) ?? run;
+        return;
       }
       const next = findResumableAttempt(run, clock.now());
       if (next.kind === "hold") {
-        return run;
+        return;
       }
-      const { parked } = next;
       const workflow = getWorkflowOrThrow(run.workflowId);
       const step: StepIR | undefined = workflow.states[run.currentState];
       if (step === undefined) {
         const terminalReason = `unknown state "${run.currentState}"`;
-        return finishRun(run.id, { status: "failed", terminalReason });
+        await finishRun(run.id, { status: "failed", terminalReason });
+        return;
       }
 
-      const attempt = await takeAttempt(workflow, run, step, parked);
+      const attempt = await takeAttempt(workflow, run, step, next.parked);
       if (attempt === "bypassed") {
         continue;
       }
       if (attempt === undefined) {
-        return (await store.loadRun(run.id)) ?? run;
+        return;
       }
 
-      const freshRun = (await store.loadRun(run.id)) ?? run;
+      const freshRun = await loadRunOrThrow(run.id);
       const result = await dispatchStepExecution(workflow, freshRun, step, attempt);
-
-      if (!result.done) {
-        const finalSnap = await store.loadRun(run.id);
-        if (finalSnap === undefined) {
-          throw new Error(`run "${run.id}" not found`);
-        }
-        const settled = finalSnap.attempts.find((item) => item.id === attempt.id);
-        if (settled?.status === "waiting") {
-          // Parked as `pending`, it never started.
-          onSuspended(step.id, settled.wait?.kind === "pending" ? START_WITHDRAWN : PLACE_FREED);
-        }
-        return finalSnap;
+      if (result.done) {
+        continue;
       }
+
+      const { attempts } = await loadRunOrThrow(run.id);
+      const stopped = attempts.find((item) => item.id === attempt.id);
+      if (stopped?.status === "waiting") {
+        // Parked as `pending`, it never started.
+        const reasons = stopped.wait?.kind === "pending" ? START_WITHDRAWN : PLACE_FREED;
+        await wakeNextInLine(workflow.id, step.id, reasons);
+      }
+      return;
+    }
+  };
+
+  const driveExclusively = async (runId: string): Promise<void> => {
+    wokenRuns.delete(runId);
+    advancingRuns.add(runId);
+    try {
+      await driveRun(runId);
+    } catch (error) {
+      // The step may have run without being routed, so a wake that came meanwhile must not repeat it.
+      wokenRuns.delete(runId);
+      throw error;
+    } finally {
+      advancingRuns.delete(runId);
+    }
+  };
+
+  /**
+   * Advances the woken runs one after another, as a host's queue would. A failure belongs to the
+   * run that had it, not to the operation that woke it. A run being driven elsewhere is left to the
+   * operation driving it, which comes here next.
+   */
+  const advanceWokenRuns = async (): Promise<void> => {
+    while (true) {
+      const runId = [...wokenRuns].find((id) => !advancingRuns.has(id));
+      if (runId === undefined) {
+        return;
+      }
+      try {
+        await driveExclusively(runId);
+      } catch (error) {
+        log.error("woken run failed to advance", { runId, error: errorMessage(error) });
+      }
+    }
+  };
+
+  /** Runs an operation that can wake runs, then advances those, even if it failed. */
+  const thenAdvanceWokenRuns = async <Result>(
+    operation: () => Promise<Result>,
+  ): Promise<Result> => {
+    try {
+      return await operation();
+    } finally {
+      await advanceWokenRuns();
     }
   };
 
   const advanceRun = async (runId: string): Promise<WorkflowRunSnapshot> => {
-    if (advancingRuns.has(runId)) {
-      // The advance in progress may already be past what this call saw, so it looks again.
-      rewake.add(runId);
-      const existing = await store.loadRun(runId);
-      if (existing === undefined) {
-        throw new Error(`run "${runId}" not found`);
+    wokenRuns.delete(runId);
+    await thenAdvanceWokenRuns(async () => {
+      // One woken earlier may be next in line for the step this run is about to take.
+      await advanceWokenRuns();
+      if (advancingRuns.has(runId)) {
+        // The advance in progress may already be past what this call saw, so the run goes again.
+        wokenRuns.add(runId);
+        return;
       }
-      return existing;
-    }
-    advancingRuns.add(runId);
-    let suspended: { stepId: string; reasons: readonly StepLimitWaitReason[] } | undefined;
-    let run: WorkflowRunSnapshot;
-    try {
-      do {
-        run = await driveRun(runId, (stepId, reasons) => {
-          suspended = { stepId, reasons };
-        });
-      } while (rewake.delete(runId));
-    } finally {
-      advancingRuns.delete(runId);
-      // Still set only when the advance failed. Only a recorded call is looked at again, before the
-      // error is reported: elsewhere another pass could repeat a step that failed to route.
-      if (rewake.delete(runId)) {
-        const failed = await store.loadRun(runId);
-        if (failed !== undefined && isWaitingOnCall(failed)) {
-          await advanceRun(runId);
-        }
-      }
-    }
-    // Nudge only now: an event for this run's wait can arrive while the next run starts, and it
-    // has to be able to advance this one.
-    if (suspended !== undefined) {
-      await wakeNextInLine(run.workflowId, suspended.stepId, suspended.reasons);
-    }
-    return run;
+      await driveExclusively(runId);
+    });
+    return loadRunOrThrow(runId);
   };
 
-  const deliverEventToSuspendedRuns = async (
+  const deliverEvent = async (
     event: NormalizedIntegrationEvent,
-  ): Promise<WorkflowRunSnapshot[]> => {
+  ): Promise<readonly WorkflowRunSnapshot[]> => {
     const resumed: WorkflowRunSnapshot[] = [];
     const waits = await store.listSuspendedWaits("integration", { includePaused: true });
 
@@ -1339,51 +1351,70 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       const workflow = getWorkflowOrThrow(run.workflowId);
       const label = `integration wait "${entry.wait.integrationId}.${entry.wait.stepName}"`;
       const unusable = checkIntegrationResult(label, entry.stepId, stepSpec, eventResult);
-      if (unusable !== undefined) {
-        await store.completeStepAttempt({
-          runId: run.id,
-          attemptId: entry.attemptId,
-          status: "failed",
-          error: unusable,
-          now: clock.now(),
-        });
-        if (run.status !== "paused") {
-          const routed = await settleErrorOutcome(workflow, run.id, entry.stepId, unusable);
-          resumed.push(routed ? await advanceRun(run.id) : ((await store.loadRun(run.id)) ?? run));
-        }
+      const completion = { runId: run.id, attemptId: entry.attemptId, now: clock.now() };
+      const { outcome, output } = eventResult;
+      const ended = await store.completeStepAttempt(
+        unusable === undefined
+          ? { ...completion, status: "completed", outcome, output }
+          : { ...completion, status: "failed", error: unusable },
+      );
+      // It ended meanwhile, or the run is paused and holds the result until resume() routes on it.
+      if (ended === undefined || ended.status === "paused") {
         continue;
       }
-
-      await store.completeStepAttempt({
-        runId: run.id,
-        attemptId: entry.attemptId,
-        status: "completed",
-        outcome: eventResult.outcome,
-        output: eventResult.output,
-        now: clock.now(),
-      });
-      if (run.status === "paused") {
-        // Record the completed wait without advancing until resume() is called.
-        continue;
+      if (unusable === undefined) {
+        await transitionAfterStep(workflow, ended, entry.stepId, { outcome });
+      } else {
+        await transitionAfterFailure(workflow, ended, entry.stepId, unusable);
       }
-      await transitionAfterStep(workflow, run.id, entry.stepId, { outcome: eventResult.outcome });
       resumed.push(await advanceRun(run.id));
     }
 
     return resumed;
   };
 
-  const cancelRunInternal = async (
-    runId: string,
-    reason = "cancelled",
-  ): Promise<WorkflowRunSnapshot> => {
-    const run = await store.loadRun(runId);
-    if (run === undefined) {
-      throw new Error(`run "${runId}" not found`);
+  /** Releases what a cancelled run may still hold, and the place it held. */
+  const releaseCancelledRun = async (
+    run: WorkflowRunSnapshot,
+    executionIds: readonly string[],
+    reason: string,
+  ): Promise<void> => {
+    for (const executionId of executionIds) {
+      await cancelExecution(executionId, reason);
     }
-    // A cancelled run can still hold leases, gates or agents: the store may have superseded it, or
-    // a revocation may have failed. So it goes through the cleanup again.
-    if (isRunOver(run.status) && run.status !== "cancelled") {
+    for (const attempt of run.attempts) {
+      await revokeLeases(attempt.id, attempt.activeLeases);
+    }
+    await store.cancelRunGates(run.id);
+    await wakeNextInLine(run.workflowId, run.currentState);
+  };
+
+  const releaseReplacedRun = async (replaced: ReplacedRun): Promise<void> => {
+    const { cancelledRun, cancelledExecutions } = replaced;
+    try {
+      await releaseCancelledRun(cancelledRun, cancelledExecutions, "superseded_by_new_run");
+    } catch (error) {
+      // The old run is cancelled either way, and its callers already wait on the replacement, which
+      // must start. `cancel(runId)` releases what is left.
+      log.error("replaced run was not fully released", {
+        runId: cancelledRun.id,
+        error: errorMessage(error),
+      });
+    }
+  };
+
+  const cancelRun = async (runId: string, reason = "cancelled"): Promise<WorkflowRunSnapshot> => {
+    const run = await loadRunOrThrow(runId);
+    if (run.status === "cancelled") {
+      // It can still hold agents, leases or gates: a stop or a revocation may have failed.
+      const cutShort = run.attempts.filter(
+        ({ status }) => status === "running" || status === "cancelled",
+      );
+      const executionIds = cutShort.map((attempt) => attempt.executionId);
+      await releaseCancelledRun(run, executionIds, reason);
+      return loadRunOrThrow(run.id);
+    }
+    if (isRunOver(run.status)) {
       return run;
     }
 
@@ -1391,9 +1422,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       if (attempt.status === "running") {
         await cancelExecution(attempt.executionId, reason);
       }
-      if (attempt.activeLeases.length > 0) {
-        await revokeLeases(attempt.id, attempt.activeLeases);
-      }
+      await revokeLeases(attempt.id, attempt.activeLeases);
       if (attempt.status === "running" || attempt.status === "waiting") {
         await store.completeStepAttempt({
           runId: run.id,
@@ -1406,18 +1435,48 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     }
 
     await store.cancelRunGates(run.id);
-    // It already ended, and finishing it again would move its end time.
-    if (run.status === "cancelled") {
-      // A stop that was rejected before may have just freed its place.
-      await wakeNextInLine(run.workflowId, run.currentState);
-      return (await store.loadRun(run.id)) ?? run;
-    }
     return finishRun(run.id, { status: "cancelled", terminalReason: reason }, [
       "queued",
       "running",
       "waiting",
       "paused",
     ]);
+  };
+
+  const pauseRun = async (runId: string): Promise<WorkflowRunSnapshot> => {
+    const run = await loadRunOrThrow(runId);
+    if (run.status !== "running" && run.status !== "waiting" && run.status !== "paused") {
+      throw new Error(`cannot pause run "${runId}" in status "${run.status}"`);
+    }
+    // Held first, so that no attempt starts behind the one being stopped.
+    const held = await store.transitionRun({
+      runId,
+      expectedStatus: ["running", "waiting"],
+      status: "paused",
+      now: clock.now(),
+    });
+    if (held.status !== "paused") {
+      return held;
+    }
+
+    // Cancel any in-flight agent execution and revoke its leases so paused runs hold zero tokens.
+    for (const attempt of held.attempts.filter((item) => item.status === "running")) {
+      await runner.cancel(attempt.executionId, "paused");
+      await revokeLeases(attempt.id, attempt.activeLeases);
+      const stopped = await store.completeStepAttempt({
+        runId,
+        attemptId: attempt.id,
+        status: "cancelled",
+        error: "paused",
+        now: clock.now(),
+      });
+      // A resume came meanwhile and found this attempt running, so the step starts again here.
+      if (stopped?.status === "running") {
+        return advanceRun(runId);
+      }
+    }
+    await wakeNextInLine(held.workflowId, held.currentState);
+    return loadRunOrThrow(runId);
   };
 
   const doesTriggerMatchEvent = (
@@ -1475,34 +1534,83 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     return matched;
   };
 
-  const cleanupSupersededRun = async (cancelledRun: WorkflowRunSnapshot): Promise<void> => {
-    for (const attempt of cancelledRun.attempts) {
-      if (attempt.status === "running") {
-        await runner.cancel(attempt.executionId, "superseded_by_new_run");
-      }
-      if (attempt.activeLeases.length > 0) {
-        await revokeLeases(attempt.id, attempt.activeLeases);
-      }
+  /** Records a gate's choice and routes on it. `undefined` when its attempt had already ended. */
+  const recordGateResolution = async (
+    gate: WorkflowGateRecord,
+    resolution: GateResolutionInput,
+    now: Date,
+  ): Promise<WorkflowRunSnapshot | undefined> => {
+    const lastGate = {
+      choice: resolution.choice,
+      note: resolution.note ?? null,
+      actor: resolution.actor ?? null,
+    };
+    const ended = await store.completeStepAttempt({
+      runId: gate.runId,
+      attemptId: gate.attemptId,
+      status: "completed",
+      outcome: resolution.choice,
+      output: lastGate,
+      now,
+    });
+    if (ended === undefined) {
+      return undefined;
     }
-    await store.cancelRunGates(cancelledRun.id);
-    await wakeNextInLine(cancelledRun.workflowId, cancelledRun.currentState);
+    // A paused run records the decision too, and holds until resume() routes on it.
+    const run = await store.transitionRun({
+      runId: gate.runId,
+      expectedStatus: ["running", "waiting", "paused"],
+      currentState: gate.stepId,
+      lastGate,
+      now,
+    });
+    const workflow = getWorkflowOrThrow(gate.workflowId);
+    await transitionAfterStep(workflow, run, gate.stepId, { outcome: resolution.choice });
+    return advanceRun(gate.runId);
   };
 
   /**
-   * Cleans up the replaced run, then starts its replacement. Waiting callers have already moved to
-   * the replacement, so it starts even when the cleanup fails.
+   * Applies the timer of a wait that is due. `undefined` when there was nothing to apply: the wait
+   * can have ended since it was read.
    */
-  const supersede = async <Started>(
-    cancelledRun: WorkflowRunSnapshot,
-    startReplacement: () => Promise<Started>,
-  ): Promise<Started> => {
-    try {
-      await cleanupSupersededRun(cancelledRun);
-    } catch (error) {
-      await startReplacement();
-      throw error;
+  const expireWait = async (
+    run: WorkflowRunSnapshot,
+    { attemptId, stepId, wait }: Omit<SuspendedWaitRecord, "runId">,
+    now: Date,
+  ): Promise<WorkflowRunSnapshot | undefined> => {
+    if (wait.kind === "pending") {
+      return isRetryDue(run, now) ? advanceRun(run.id) : undefined;
     }
-    return startReplacement();
+    if (wait.kind === "workflow") {
+      return advanceRun(run.id);
+    }
+    const workflow = getWorkflowOrThrow(run.workflowId);
+    if (wait.kind === "gate") {
+      const expired = await store.expireGate(wait.gateId);
+      if (expired !== undefined) {
+        await gates.onGateExpired?.(expired);
+      } else {
+        // Answered just in time, but its attempt has yet to record that: the answer stands.
+        const gate = await store.getGate(wait.gateId);
+        if (gate?.resolution !== undefined) {
+          return recordGateResolution(gate, gate.resolution, now);
+        }
+      }
+    }
+
+    const completion = { runId: run.id, attemptId, now };
+    const ended = await store.completeStepAttempt(
+      wait.kind === "sleep"
+        ? { ...completion, status: "completed", outcome: "done" }
+        : { ...completion, status: "timed_out" },
+    );
+    if (ended === undefined) {
+      return undefined;
+    }
+    const ending: StepEnding =
+      wait.kind === "sleep" ? { outcome: "done" } : { engineResult: "timed_out" };
+    await transitionAfterStep(workflow, ended, stepId, ending);
+    return advanceRun(run.id);
   };
 
   const startRun = async (
@@ -1516,13 +1624,27 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return accepted.run;
     }
     if (accepted.action === "replaced") {
-      return supersede(accepted.cancelledRun, () => advanceRun(accepted.run.id));
+      await releaseReplacedRun(accepted);
     }
     return advanceRun(accepted.run.id);
   };
 
+  /**
+   * Advances the run once its step is settled. A step that is not `done` leaves the run alone: it
+   * backs off, or the attempt had already ended and whoever ended it moves the run.
+   */
+  const goOnWhenDone = (
+    runId: string,
+    settle: () => Promise<{ readonly done: boolean }>,
+  ): Promise<WorkflowRunSnapshot> =>
+    thenAdvanceWokenRuns(async () => {
+      const { done } = await settle();
+      return done ? advanceRun(runId) : loadRunOrThrow(runId);
+    });
+
   const engine: WorkflowEngine = {
     registerWorkflow,
+    deliverEvent,
 
     async start(input: StartWorkflowInput): Promise<WorkflowRunSnapshot> {
       const workflow = getWorkflowOrThrow(input.workflowId);
@@ -1535,7 +1657,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     },
 
     async ingest(event: NormalizedIntegrationEvent): Promise<IngestResult> {
-      const resumedRuns = await deliverEventToSuspendedRuns(event);
+      const resumedRuns = await deliverEvent(event);
       const matchedRuns: WorkflowRunSnapshot[] = [];
 
       const refusals: WorkflowStartError[] = [];
@@ -1566,10 +1688,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     },
 
     async completeAgentStep(input: CompleteAgentStepInput): Promise<WorkflowRunSnapshot> {
-      const run = await store.loadRun(input.runId);
-      if (run === undefined) {
-        throw new Error(`run "${input.runId}" not found`);
-      }
+      const run = await loadRunOrThrow(input.runId);
       const attempt = run.attempts.find(
         (item) => item.executionId === input.executionId && item.status === "running",
       );
@@ -1585,20 +1704,13 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         throw new Error(`state "${attempt.stepId}" is not an agent step`);
       }
 
-      if (input.error !== undefined) {
-        const result = await handleStepFailure(
-          workflow,
-          run.id,
-          step,
-          attempt,
-          input.error,
-          input.retryable !== false,
-          attempt.activeLeases,
+      const { error } = input;
+      if (error !== undefined) {
+        const retryable = input.retryable !== false;
+        const leases = attempt.activeLeases;
+        return goOnWhenDone(run.id, () =>
+          handleStepFailure(workflow, run.id, step, attempt, error, retryable, leases),
         );
-        if (result.done) {
-          return advanceRun(run.id);
-        }
-        return (await store.loadRun(run.id)) ?? run;
       }
 
       // A refused outcome leaves the attempt running with its credentials, so the agent can retry.
@@ -1608,8 +1720,9 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       }
 
       await revokeLeases(attempt.id, attempt.activeLeases);
-      await recordAgentResult(workflow, step, attempt, checked, input.output);
-      return advanceRun(run.id);
+      return goOnWhenDone(run.id, () =>
+        recordAgentResult(workflow, step, attempt, checked, input.output),
+      );
     },
 
     async resolveGate(
@@ -1643,90 +1756,38 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
       await gates.onGateResolved?.(resolved);
 
-      const gateState = {
-        choice: resolution.choice,
-        note: resolution.note ?? null,
-        actor: resolution.actor ?? null,
-      };
-      await store.completeStepAttempt({
-        runId: resolved.runId,
-        attemptId: resolved.attemptId,
-        status: "completed",
-        outcome: resolution.choice,
-        output: gateState,
-        now,
-      });
-      // A paused run records the decision too, and holds until resume() routes on it.
-      await store.transitionRun({
-        runId: resolved.runId,
-        expectedStatus: ["running", "waiting", "paused"],
-        currentState: resolved.stepId,
-        lastGate: gateState,
-        now,
-      });
-
-      const workflow = getWorkflowOrThrow(resolved.workflowId);
-      await transitionAfterStep(workflow, resolved.runId, resolved.stepId, {
-        outcome: resolution.choice,
-      });
-      return advanceRun(resolved.runId);
+      // A timeout can have recorded this choice first, and then it moves the run.
+      const advanced = await recordGateResolution(resolved, resolution, now);
+      return advanced ?? loadRunOrThrow(resolved.runId);
     },
 
-    async pause(runId: string): Promise<WorkflowRunSnapshot> {
-      const run = await store.loadRun(runId);
-      if (run === undefined) {
-        throw new Error(`run "${runId}" not found`);
-      }
-      if (run.status === "paused") {
-        return run;
-      }
-      if (run.status !== "running" && run.status !== "waiting") {
-        throw new Error(`cannot pause run "${runId}" in status "${run.status}"`);
-      }
-
-      // Cancel any in-flight agent execution and revoke its leases so paused runs hold zero tokens.
-      for (const attempt of run.attempts) {
-        if (attempt.status === "running") {
-          await runner.cancel(attempt.executionId, "paused");
-          await revokeLeases(attempt.id, attempt.activeLeases);
-          await store.completeStepAttempt({
-            runId: run.id,
-            attemptId: attempt.id,
-            status: "cancelled",
-            error: "paused",
-            now: clock.now(),
-          });
-        }
-      }
-
-      const paused = await store.transitionRun({
-        runId: run.id,
-        expectedStatus: ["running", "waiting"],
-        status: "paused",
-        pausedFromStatus: run.status,
-        now: clock.now(),
-      });
-      await wakeNextInLine(run.workflowId, run.currentState);
-      return paused;
+    pause(runId: string): Promise<WorkflowRunSnapshot> {
+      return thenAdvanceWokenRuns(() => pauseRun(runId));
     },
 
     async resume(runId: string): Promise<WorkflowRunSnapshot> {
-      const run = await store.loadRun(runId);
-      if (run === undefined) {
-        throw new Error(`run "${runId}" not found`);
-      }
+      const run = await loadRunOrThrow(runId);
       if (run.status !== "paused") {
         throw new Error(`cannot resume run "${runId}" in status "${run.status}"`);
       }
 
       const workflow = getWorkflowOrThrow(run.workflowId);
-      // The attempts say where the run stopped better than what pause() read of its status.
-      const restored = await store.transitionRun({
+      // The attempts say where the run stopped.
+      let restored = await store.transitionRun({
         runId: run.id,
         expectedStatus: ["paused"],
-        status: currentAttempt(run)?.status === "waiting" ? "waiting" : "running",
+        status: isCurrentAttemptWaiting(run) ? "waiting" : "running",
         now: clock.now(),
       });
+      // The step failed since it was read above, and parked its retry on a run it found paused.
+      if (restored.status === "running" && isCurrentAttemptWaiting(restored)) {
+        restored = await store.transitionRun({
+          runId: run.id,
+          expectedStatus: ["running"],
+          status: "waiting",
+          now: clock.now(),
+        });
+      }
       if (restored.status !== "running" && restored.status !== "waiting") {
         return restored;
       }
@@ -1735,79 +1796,41 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
       // A wake sent while paused was ignored, so look again now instead of waiting for another.
       const advanced = await advanceRun(runId);
-      if (advanced.status !== "waiting") {
+      const attempt = currentAttempt(advanced);
+      const wait = attempt?.wait;
+      if (advanced.status !== "waiting" || attempt === undefined || wait === undefined) {
         return advanced;
       }
-      const parked = findParkedAttempt(advanced);
-      if (parked !== undefined && isBackoffNotDue(parked, clock.now())) {
-        if (options.scheduleRunWakeup !== undefined && parked.wait?.wakeAt !== undefined) {
-          await options.scheduleRunWakeup(runId, parked.wait.wakeAt);
-        }
-        return advanced;
+      const now = clock.now();
+      // A timer that expired while paused.
+      if (wait.wakeAt !== undefined && wait.wakeAt <= now) {
+        const due = { attemptId: attempt.id, stepId: attempt.stepId, wait };
+        return (await expireWait(advanced, due, now)) ?? loadRunOrThrow(runId);
       }
-      // Timers and timeouts that expired while paused.
-      await engine.tick();
-      return (await store.loadRun(runId)) ?? advanced;
+      if (isBackoffNotDue(attempt, now) && wait.wakeAt !== undefined) {
+        await options.scheduleRunWakeup?.(runId, wait.wakeAt);
+      }
+      return advanced;
     },
 
-    async cancel(runId: string, reason?: string): Promise<WorkflowRunSnapshot> {
-      return cancelRunInternal(runId, reason);
+    cancel(runId: string, reason?: string): Promise<WorkflowRunSnapshot> {
+      return thenAdvanceWokenRuns(() => cancelRun(runId, reason));
     },
 
     async tick(): Promise<TickResult> {
       const now = clock.now();
-      const expired = await store.findExpiredWaits(now);
-      const wokenRuns: WorkflowRunSnapshot[] = [];
-
-      for (const entry of expired) {
+      const advanced: WorkflowRunSnapshot[] = [];
+      for (const entry of await store.findExpiredWaits(now)) {
         const run = await store.loadRun(entry.runId);
-        if (run === undefined || run.status !== "waiting") {
+        if (run?.status !== "waiting") {
           continue;
         }
-        if (entry.wait.kind === "pending") {
-          // The list predates earlier entries: a host may have retried and re-parked this run since.
-          if (isRetryDue(run, now)) {
-            wokenRuns.push(await advanceRun(run.id));
-          }
-          continue;
+        const after = await expireWait(run, entry, now);
+        if (after !== undefined) {
+          advanced.push(after);
         }
-        const workflow = getWorkflowOrThrow(run.workflowId);
-        if (entry.wait.kind === "workflow") {
-          await settleCall(workflow, run.id, { expiredAttemptId: entry.attemptId });
-          wokenRuns.push(await advanceRun(run.id));
-          continue;
-        }
-        if (entry.wait.kind === "sleep") {
-          await store.completeStepAttempt({
-            runId: run.id,
-            attemptId: entry.attemptId,
-            status: "completed",
-            outcome: "done",
-            now,
-          });
-          await transitionAfterStep(workflow, run.id, entry.stepId, { outcome: "done" });
-          wokenRuns.push(await advanceRun(run.id));
-          continue;
-        }
-
-        if (entry.wait.kind === "gate") {
-          const expiredGate = await store.expireGate(entry.wait.gateId);
-          if (expiredGate !== undefined) {
-            await gates.onGateExpired?.(expiredGate);
-          }
-        }
-
-        await store.completeStepAttempt({
-          runId: run.id,
-          attemptId: entry.attemptId,
-          status: "timed_out",
-          now,
-        });
-        await transitionAfterStep(workflow, run.id, entry.stepId, { engineResult: "timed_out" });
-        wokenRuns.push(await advanceRun(run.id));
       }
-
-      return { wokenRuns };
+      return { wokenRuns: advanced };
     },
 
     getRun(runId: string): Promise<WorkflowRunSnapshot | undefined> {
@@ -1846,6 +1869,10 @@ function isWaitingOnCall(run: WorkflowRunSnapshot): boolean {
 function currentAttempt(run: WorkflowRunSnapshot): StepAttemptRecord | undefined {
   const last = run.attempts.at(-1);
   return last?.stepId === run.currentState ? last : undefined;
+}
+
+function isCurrentAttemptWaiting(run: WorkflowRunSnapshot): boolean {
+  return currentAttempt(run)?.status === "waiting";
 }
 
 /** The current step's attempt, when its agent has yet to start and can be retried. */

@@ -49,7 +49,7 @@ defineWorkflow({
 
 - Multiple triggers may share an `event`. Triggers are matched in declaration order; the first match wins and starts the run at `trigger.next`.
 - An earlier trigger on an `event` with no `connection` and no non-empty `filters` shadows any later trigger on the same `event` (including duplicate `manual.run` triggers) and is refused by `validateWorkflowIR`.
-- `defineTrigger` and the single-state `run:` YAML shorthand take the same `on` list without `next`, since their only state is `run`.
+- `defineTrigger` and the single-state `run:` YAML shorthand take the same `on` list without `next`, since their only state is `run`. They take `inputs`, `key` and `on_conflict` like any workflow.
 - `engine.start({ workflowId })` starts at the `manual.run` trigger's `next` step and throws if none exists. With `event`, it matches `on` in order and throws if no trigger matches.
 
 ## Inputs
@@ -67,6 +67,8 @@ on:
 ```
 
 An input the caller passes wins over the trigger's mapping. A mapping that reads nothing leaves the input to its `default`. A `required` input must end up with a value other than `null`, however the run starts.
+
+A value other than `null` must have the declared `type` and, with `choices`, be one of them. Nothing is converted: `"7"` is not a `number`. Otherwise the start is refused.
 
 ## Keys
 
@@ -127,6 +129,8 @@ step.workflow({
 `on` routes the called run's finish outcome, whether it ended `succeeded` or `skipped`. `steps.<id>.outputs` holds its `outputs`.
 
 Everything else is a step error, which follows `on_error` or fails the caller. That covers a called run that ends `failed` or `cancelled`, an outcome with no route, and a start that is refused, for example for a disabled workflow or a missing input.
+
+After `timeout` the step times out on the next `tick()`, or sooner if the run is advanced or resumed. A called run that has ended by then still counts. The called run itself goes on.
 
 A call can override `on_conflict.success` only. It cannot queue behind or replace an active run unless the called workflow says so.
 
@@ -322,18 +326,21 @@ Engine-detected contract and schema errors (unregistered integration, invalid in
 
 ## Writing a store
 
-`WorkflowStore` documents each method, and `createMemoryWorkflowStore` is a reference implementation. Six rules keep runs correct when a host stops halfway or two things happen at once:
+`WorkflowStore` documents each method, and `createMemoryWorkflowStore` is a reference implementation. Seven rules keep runs correct when a host stops halfway or two things happen at once:
 
 - `acceptRun`, `callWorkflow`, `settleWorkflowCall`, `finishRun` and `completeStepAttempt` are each one transaction. At most one run of a workflow's key is active.
 - `transitionRun` and `finishRun` write only while the run has one of `expectedStatus`, so a pause or cancel is never overwritten.
 - `settleWorkflowCall` writes only while the caller still waits on `expectedTargetRunId`. Replacing a called run moves its callers to the new one.
-- `completeStepAttempt` writes nothing once the attempt has ended, so a late report cannot add a second `retry`.
+- `completeStepAttempt` resolves to `undefined` and writes nothing once the run or the attempt has ended. The engine moves a run on only after a write that ended its attempt, so a late or repeated report changes nothing.
+- A `replaced` result returns `cancelledRun` as the write left it, and the execution ids of the attempts that were `running` before it as `cancelledExecutions`. The engine stops those agents.
 - Record `finishOutcome` on an ended run. A waiting caller routes on it.
 - Once a run is `succeeded`, `failed`, `skipped` or `cancelled`, the run and its attempts stay as they are. An agent the runner could not stop may still report afterwards.
 
-If your host lets only one process advance a run at a time, pass `scheduleRunWakeup` to `createWorkflowEngine`. The engine calls it when a step limit has room, a called run ends, or a run is started by a call or leaves the queue. Without it the engine advances that run inside the current call.
+If your host lets only one process advance a run at a time, pass `scheduleRunWakeup` to `createWorkflowEngine`. The engine calls it when a step limit has room, a called run ends, or a run is started by a call or leaves the queue. Without it the engine advances those runs one after another before the current call returns. One that fails to advance is logged, and `advance(runId)` tries it again.
 
-A host that accepts runs itself calls `resolveWorkflowStart` to get the inputs, key and conflict rules the engine would use. It throws `WorkflowStartError` when the workflow cannot start.
+`ingest` resumes the runs waiting on an event, then starts the workflows it triggers. A host that starts runs itself calls `deliverEvent` instead, which only does the first part.
+
+Such a host calls `resolveWorkflowStart` to get the inputs, key and conflict rules the engine would use. It throws `WorkflowStartError` when the workflow cannot start. When `acceptRun` then returns `replaced`, call `engine.cancel(cancelledRun.id)` to stop the old run's agents and release its leases and gates. Repeat it if a stop failed. The old run's workflow need not be registered.
 
 ## Deploy checks
 
@@ -352,6 +359,7 @@ A host that accepts runs itself calls `resolveWorkflowStart` to get the inputs, 
 - a cycle in which no step has a loop limit (including cycles through `on_error`)
 - `concurrency`, `pace` or `retry` on a step other than `agent` or `integration`
 - `on_error` on a gate or sleep step
+- an unknown key on a `workflow` step in YAML, such as `input` for `inputs`
 - `active: queue` with `success: keep`
 - a `workflow.call` trigger with a `connection` or `filters`
 - a workflow that calls itself

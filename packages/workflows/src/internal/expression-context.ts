@@ -27,7 +27,7 @@ function stepState(prev: StepEvalState | undefined, attempt: StepAttemptRecord):
  * the engine sees.
  *
  * `execution.id` is the attempt's execution id when evaluating inside a step attempt (step
- * inputs, prompts, outcomes), and the run id otherwise (finish outputs, published payloads).
+ * inputs, prompts, outcomes), and the run id otherwise (finish outputs).
  */
 export function buildExpressionContext(
   workflow: WorkflowIR,
