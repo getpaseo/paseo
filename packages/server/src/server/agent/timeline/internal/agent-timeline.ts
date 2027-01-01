@@ -339,6 +339,28 @@ export class AgentTimeline {
       const last = gap === 1 ? await this.backendFor(scope).lastItem(scope) : undefined;
       const resolved =
         plan.kind === "check_reply" ? resolveReply(plan, entries, gap, last, options) : plan;
+      // A later answer seals the gap. Report it only after ruling out append-only recovery.
+      if (
+        resolved.kind === "unchanged" &&
+        plan.kind === "check_reply" &&
+        plan.previous &&
+        replyStatus(plan.previous.reply.item, entries, options?.replies) === "completed" &&
+        replyStatus(plan.reply.item, entries, options?.replies) === "completed"
+      ) {
+        const rows = await this.backendFor(scope).rowsAfter(scope, {
+          afterSeq: plan.previous.promptSeq,
+          limit: 4,
+        });
+        if (
+          hasMissingPreviousReply(rows, plan.previous.promptSeq, plan, head.seq) &&
+          options?.canRecoverReply?.() !== false
+        ) {
+          return {
+            kind: "diverged",
+            reason: "A completed Codex reply is missing before the last prompt",
+          };
+        }
+      }
       if (resolved.kind !== "append") return resolved;
       const commits = await this.commit(scope, resolved.entries);
       const failure = publishCommitted(options?.publish, commits);
@@ -1109,6 +1131,40 @@ function resolveReply(
     return { kind: "append", entries: plan.continuation };
   }
   return { kind: "append", entries: [plan.reply, ...(plan.continuation ?? [])] };
+}
+
+function hasMissingPreviousReply(
+  rows: readonly ProjectedTimelineRow[],
+  previousSeq: number,
+  plan: ReplyPlan,
+  headSeq: number,
+): boolean {
+  const reply = plan.reply.item;
+  const prompt = rows[plan.promptSeq - previousSeq - 1];
+  const last = rows.at(-1);
+  return (
+    prompt?.item.type === "user_message" &&
+    rows.every(
+      (row, index) =>
+        row.seqStart === previousSeq + index + 1 &&
+        (row === last || row.seqStart === row.seqEnd) &&
+        !row.rejected &&
+        (row.provider === undefined || row.provider === "codex") &&
+        (row === prompt || row === last || row.item.type === "notification"),
+    ) &&
+    last?.provider === "codex" &&
+    last.seqStart <= plan.promptSeq + 2 &&
+    last.seqEnd === headSeq &&
+    // A streamed answer can span many events, but an interruption may lie beyond our row limit.
+    last.sourceSeqRanges.length === 1 &&
+    last.sourceSeqRanges[0].startSeq === last.seqStart &&
+    last.sourceSeqRanges[0].endSeq === headSeq &&
+    (!prompt.turnId || !last.turnId || prompt.turnId === last.turnId) &&
+    last.item.type === "assistant_message" &&
+    reply.type === "assistant_message" &&
+    last.item.messageId === reply.messageId &&
+    last.item.text === reply.text
+  );
 }
 
 function providerHistoryEntry(entry: TimelineEntry): TimelineEntry {

@@ -11,6 +11,7 @@ export type ProviderHistoryPlan =
       promptSeq: number;
       reply: TimelineEntry;
       continuation?: TimelineEntry[];
+      previous?: { promptSeq: number; reply: TimelineEntry };
     }
   | { kind: "append"; entries: TimelineEntry[] }
   | { kind: "diverged"; reason: string };
@@ -73,7 +74,7 @@ export function planProviderHistory(input: {
   const next = provider[owned.prompts.length];
   if (!next) {
     if (owned.trailingUndeliveredPrompt) return { kind: "unchanged" };
-    return planFinalReply(segmentRows.at(-1), provider, input.provider);
+    return planMatchedTail(segmentRows, provider, input.provider);
   }
   if (owned.trailingUndeliveredPrompt) {
     return { kind: "diverged", reason: "A prompt the provider did not receive is last" };
@@ -95,6 +96,33 @@ export function planProviderHistory(input: {
     }
   }
   return { kind: "append", entries: continuation };
+}
+
+function planMatchedTail(
+  rows: readonly PromptTimelineRow[],
+  prompts: readonly ProviderPrompt[],
+  entries: readonly TimelineEntry[],
+): ProviderHistoryPlan {
+  const last = rows.at(-1);
+  const plan = planFinalReply(last, prompts, entries);
+  const prior = rows.at(-2);
+  if (
+    plan.kind !== "check_reply" ||
+    !prior ||
+    prior.provider !== "codex" ||
+    last?.provider !== "codex" ||
+    last.seqStart - prior.seqStart > 2 ||
+    (prior.item.clientMessageId !== undefined && !prior.providerMessageId) ||
+    !prompts.at(-2)?.id?.trim() ||
+    !prompts.at(-1)?.id?.trim() ||
+    entries.slice(-4).some((entry) => entry.provider !== "codex" || entry.rejected)
+  ) {
+    return plan;
+  }
+  const previous = planFinalReply(prior, prompts, entries, prompts.at(-1));
+  return previous.kind === "check_reply"
+    ? { ...plan, previous: { promptSeq: previous.promptSeq, reply: previous.reply } }
+    : plan;
 }
 
 // Only a single, unambiguous reply to the final prompt can be restored append-only.
