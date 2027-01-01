@@ -26,6 +26,7 @@ import {
 } from "@/sidebar-nav";
 import { pluginIconComponent } from "@/plugins/icons";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { SidebarWorkspacesSection } from "./sidebar-workspaces-section";
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
@@ -158,6 +159,7 @@ export function SidebarNavSection(): ReactElement {
   const { arrangement, setVisible, move } = useSidebarArrangement(useSidebarLayout());
   return (
     <>
+      <SidebarWorkspacesSection />
       <SidebarViewPicker />
       {sidebarPlaces(arrangement).map((place) => (
         <SidebarPlaceCard key={place.id} place={place} onMove={move} onSetVisible={setVisible} />

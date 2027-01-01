@@ -242,18 +242,22 @@ export function SettingsSwitch({
   );
 }
 
+type AppSettingsOption<Value extends string> = SettingsSelectProps<Value>["options"][number] & {
+  disabled?: boolean;
+};
+
 function SettingsOption<Value extends string>({
   option,
   selected,
   onValueChange,
 }: {
-  option: { label: string; value: Value };
+  option: AppSettingsOption<Value>;
   selected: boolean;
   onValueChange(value: Value): void;
 }) {
   const select = useCallback(() => onValueChange(option.value), [onValueChange, option.value]);
   return (
-    <DropdownMenuItem selected={selected} onSelect={select}>
+    <DropdownMenuItem selected={selected} onSelect={select} disabled={option.disabled}>
       {option.label}
     </DropdownMenuItem>
   );
@@ -272,8 +276,9 @@ export function SettingsSelect<Value extends string>({
   onCustomValue,
   emptyText,
   ...row
-}: Omit<SettingsSelectProps<Value>, "value"> &
+}: Omit<SettingsSelectProps<Value>, "value" | "options"> &
   AppRowExtras & {
+    options: readonly AppSettingsOption<Value>[];
     /** Undefined while nothing is chosen, which no option stands for. */
     value: Value | undefined;
     placeholder?: string;

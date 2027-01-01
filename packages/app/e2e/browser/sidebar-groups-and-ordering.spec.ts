@@ -1,3 +1,5 @@
+import { leaveSettings, openSidebarNavSettings } from "../support/helpers/sidebar-nav-settings";
+import { openSettingsFromCompactSidebar, openSettingsSection } from "../support/helpers/settings";
 import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
@@ -478,7 +480,19 @@ async function runSortAndManualOrderJourney(page: Page): Promise<void> {
         ]);
         await expectDomTestIdOrder(page, rowSelector, [newRowId, oldRowId]);
 
-        await selectWorkspaceSort(page, "Manual");
+        await openSidebarNavSettings(page);
+        await page.getByRole("button", { name: "Grouping: Project" }).click();
+        await page.getByRole("menuitem", { name: "Status", exact: true }).click();
+        await expect(page.getByRole("button", { name: "Workspace sort: Created" })).toBeDisabled();
+        await page.getByRole("button", { name: "Grouping: Status" }).click();
+        await page.getByRole("menuitem", { name: "Project", exact: true }).click();
+        await page.getByRole("button", { name: "Workspace sort: Created" }).click();
+        await page.getByRole("menuitem", { name: "Manual", exact: true }).click();
+        await leaveSettings(page);
+        await page.getByLabel("Display preferences", { exact: true }).click();
+        await expect(page.getByRole("menuitem", { name: /^Sort/ })).toContainText("Manual");
+        await page.keyboard.press("Escape");
+
         await expectDomTestIdOrder(page, rowSelector, [oldRowId, newRowId]);
 
         await selectWorkspaceSort(page, "Created");
@@ -496,6 +510,24 @@ async function runSortAndManualOrderJourney(page: Page): Promise<void> {
         await reconnectSidebar(page);
         await selectWorkspaceSort(page, "Manual");
         await expectDomTestIdOrder(page, rowSelector, [oldRowId, newRowId]);
+        await openSidebarNavSettings(page);
+        await expect(page.getByRole("button", { name: "Workspace sort: Manual" })).toBeVisible();
+
+        await leaveSettings(page);
+        await selectSidebarGrouping(page, "none");
+        await openSidebarNavSettings(page);
+        await expect(page.getByRole("button", { name: "Grouping: None" })).toBeVisible();
+        await page.getByRole("button", { name: "Workspace sort: Created" }).click();
+        await expect(page.getByRole("menuitem", { name: "Manual", exact: true })).toHaveCount(0);
+        await page.getByRole("menuitem", { name: "Status change", exact: true }).click();
+        await page.getByRole("button", { name: "Grouping: None" }).click();
+        await page.getByRole("menuitem", { name: "Project", exact: true }).click();
+        await expect(page.getByRole("button", { name: "Workspace sort: Created" })).toBeVisible();
+        await page.getByRole("button", { name: "Grouping: Project" }).click();
+        await page.getByRole("menuitem", { name: "None", exact: true }).click();
+        await expect(
+          page.getByRole("button", { name: "Workspace sort: Status change" }),
+        ).toBeVisible();
       });
     },
     () => [() => seed.cleanup()],
@@ -1729,6 +1761,28 @@ async function runOldDaemonCompatibilityJourney(page: Page): Promise<void> {
         await expect(page).toHaveURL(new RegExp(second.workspace!.id));
       });
 
+      await openSidebarNavSettings(page);
+      await expect(
+        page.getByText("Update hosts to sort workspaces", { exact: false }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Workspace sort: Last prompt" }).click();
+      await expect(page.getByRole("menuitem", { name: "Created", exact: true })).toBeDisabled();
+      await expect(page.getByRole("menuitem", { name: "Last prompt", exact: true })).toBeDisabled();
+      await expect(page.getByRole("menuitem", { name: "Manual", exact: true })).toBeEnabled();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Grouping: Project" }).click();
+      await page.getByRole("menuitem", { name: "None", exact: true }).click();
+      await page.getByRole("button", { name: "Workspace sort: Last prompt" }).click();
+      await expect(page.getByRole("menuitem", { name: "Created", exact: true })).toBeDisabled();
+      await expect(page.getByRole("menuitem", { name: "Last prompt", exact: true })).toBeDisabled();
+      await expect(page.getByRole("menuitem", { name: "Status", exact: true })).toBeEnabled();
+      await expect(
+        page.getByRole("menuitem", { name: "Status change", exact: true }),
+      ).toBeEnabled();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Grouping: None" }).click();
+      await page.getByRole("menuitem", { name: "Project", exact: true }).click();
+      await leaveSettings(page);
       await test.step("gates sorting behind host update in Project mode and omits Sort in Status mode", async () => {
         await page.getByLabel("Display preferences", { exact: true }).click();
         await page.getByRole("menuitem", { name: /^Sort/ }).click();
@@ -1862,3 +1916,26 @@ metroTest(
     await runOldDaemonCompatibilityJourney(page);
   },
 );
+
+test.describe("Compact workspace sorting preferences", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  test("workspace grouping and sort are accessible in compact Sidebar settings", async ({
+    page,
+  }) => {
+    await gotoAppShell(page);
+    await page.getByRole("button", { name: "Open menu", exact: true }).click();
+    await openSettingsFromCompactSidebar(page);
+    await openSettingsSection(page, "sidebar");
+
+    await expect(page.getByRole("button", { name: "Grouping: Project" })).toBeInViewport();
+    await page.getByRole("button", { name: "Workspace sort: Created" }).tap();
+    await page.getByRole("menuitem", { name: "Manual", exact: true }).tap();
+    await expect(page.getByRole("button", { name: "Workspace sort: Manual" })).toBeInViewport();
+    await page.getByRole("button", { name: "Grouping: Project" }).tap();
+    await page.getByRole("menuitem", { name: "Status", exact: true }).tap();
+    await expect(page.getByRole("button", { name: "Workspace sort: Manual" })).toBeDisabled();
+    await page.getByRole("button", { name: "Grouping: Status" }).tap();
+    await page.getByRole("menuitem", { name: "Project", exact: true }).tap();
+    await expect(page.getByRole("button", { name: "Workspace sort: Manual" })).toBeEnabled();
+  });
+});

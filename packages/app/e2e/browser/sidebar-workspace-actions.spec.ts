@@ -1,3 +1,5 @@
+import { openSidebarNavSettings } from "../support/helpers/sidebar-nav-settings";
+import { expectSettingsHostPickerLabel, selectSettingsHost } from "../support/helpers/settings";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
@@ -769,6 +771,24 @@ async function runOfflineCachedSortJourney(page: Page): Promise<void> {
         await addConnectedHostsAndReload(page, hosts);
         await cacheSecondaryHostWorkspace(page, laptop.serverId, workspace.workspaceId);
         await expectTimeSortingAvailable(page);
+        await page.getByLabel("Display preferences", { exact: true }).click();
+        await page.getByTestId("sidebar-display-host-filter").click();
+        await page.getByTestId(`sidebar-host-filter-${laptop.serverId}`).click();
+        await page.keyboard.press("Escape");
+        await openSidebarNavSettings(page);
+        await selectSettingsHost(page, laptop.serverId);
+        await expectSettingsHostPickerLabel(page, "Laptop");
+        await page.getByRole("button", { name: "Workspace sort: Created" }).click();
+        const created = page.getByRole("menuitem", { name: "Created", exact: true });
+        const lastPrompt = page.getByRole("menuitem", { name: "Last prompt", exact: true });
+        await expect(created).toBeEnabled();
+        await expect(lastPrompt).toBeEnabled();
+        await expect(page.getByText("Update hosts to sort workspaces")).toHaveCount(0);
+        await lastPrompt.click();
+        await expect(
+          page.getByRole("button", { name: "Workspace sort: Last prompt" }),
+        ).toBeVisible();
+        await expect(lastPrompt).toBeHidden();
       });
     },
     () => cleanups,

@@ -3742,6 +3742,12 @@ export const ar: TranslationResources = {
         description: "عرض مخطط للتنقل بين المطالبات",
       },
       sidebar: {
+        workspaces: {
+          title: "مساحات العمل",
+          sortLabel: "ترتيب مساحات العمل",
+          manualHint: "اختر «يدوي» لسحب مساحات العمل وترتيبها داخل كل مشروع.",
+          statusHint: "الترتيب ثابت عند التجميع حسب الحالة.",
+        },
         view: {
           title: "عرض الشريط الجانبي",
           label: "العرض",
