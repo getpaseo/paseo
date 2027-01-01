@@ -69,6 +69,7 @@ import {
   AcpSessionMessageAssembler,
   AcpSubagentRegistry,
   extractSessionReference,
+  type AcpSessionMessageOp,
 } from "./subagents.js";
 import { standardToolCallDetail, type SubagentDetailLookup } from "./tool-call-detail.js";
 import {
@@ -767,7 +768,6 @@ interface AcpChildState {
     string
   >;
   pendingUserMessage: { id: string; text: string; messageId?: string } | null;
-  pendingSessionMessage: { messageId: string; effectiveMessageId: string; text: string } | null;
   turnSequence: number;
   activeTurnId: string | null;
 }
@@ -2508,7 +2508,7 @@ class AcpRuntime {
     this.reduceUpdate(notification.update, wireSeq);
   }
 
-  private boundaryChildSessionId(nativeChildId: string): string {
+  private childRoutingId(nativeChildId: string): string {
     return `${this.options.boundarySessionId}:${nativeChildId}`;
   }
 
@@ -2518,7 +2518,6 @@ class AcpRuntime {
     return {
       title: child.title,
       description: child.description,
-      publishedSessionId: this.boundaryChildSessionId(child.id),
     };
   };
 
@@ -2531,18 +2530,24 @@ class AcpRuntime {
     const result = this.subagents.applySubagentUpdate(outerSessionId, update, { isReplay });
     if (!result) return;
     const { record } = result;
-    const childBoundaryId = this.boundaryChildSessionId(record.id);
+    const childBoundaryId = this.childRoutingId(record.id);
     const childState = this.ensureChildState(record.id);
+    if (outerSessionId !== this.nativeSessionId) {
+      this.flushChildPendingMessages(outerSessionId, this.ensureChildState(outerSessionId));
+    }
     this.flushChildPendingMessages(record.id, childState);
 
-    if (result.cancelledNow || (!isReplay && result.statusChanged && record.status !== "running")) {
+    if (result.resetFallbackMessageIds) {
+      childState.fallbackChunkIds.clear();
+    }
+    if (result.cancelPermissions) {
       this.cancelSessionPermissions(record.id);
     }
 
     const parentBoundaryId =
       record.parentSessionId === this.nativeSessionId
         ? this.options.boundarySessionId
-        : this.boundaryChildSessionId(record.parentSessionId);
+        : this.childRoutingId(record.parentSessionId);
 
     if (result.isNew) {
       this.emitNativeSubagentEvent({
@@ -2552,6 +2557,7 @@ class AcpRuntime {
         ...(record.toolCallId ? { toolCallId: record.toolCallId } : {}),
         capabilities: ["session.subsession"],
         restoration: "parent",
+        persistence: { version: 1, data: { sessionId: record.id } },
         ...(record.title ? { title: record.title } : {}),
         ...(record.description ? { description: record.description } : {}),
         cwd: record.effectiveCwd || this.rootCwd,
@@ -2566,14 +2572,13 @@ class AcpRuntime {
           turnId: `acp-subagent:${record.id}:${++childState.turnSequence}`,
           errorMessage: result.errorMessage,
           isReplay,
-          terminalizeTools: false,
+          terminalizeTools: result.terminalizeTools,
         });
       }
       return;
     }
 
     if (!result.statusChanged) return;
-    childState.fallbackChunkIds.clear();
     if (record.status === "running") {
       const turnId = `acp-subagent:${record.id}:${++childState.turnSequence}`;
       childState.activeTurnId = turnId;
@@ -2595,7 +2600,7 @@ class AcpRuntime {
       turnId,
       errorMessage: result.errorMessage,
       isReplay,
-      terminalizeTools: !isReplay && (record.status === "canceled" || record.status === "failed"),
+      terminalizeTools: result.terminalizeTools,
     });
   }
 
@@ -2606,11 +2611,11 @@ class AcpRuntime {
     turnId: string;
     errorMessage: string | null;
     isReplay: boolean;
-    terminalizeTools: boolean;
+    terminalizeTools: "canceled" | "failed" | null;
   }): void {
     const { childBoundaryId, childState, status, turnId, errorMessage, isReplay } = params;
-    if (params.terminalizeTools && (status === "canceled" || status === "failed")) {
-      this.terminalizeChildOpenTools(childBoundaryId, childState, status);
+    if (params.terminalizeTools) {
+      this.terminalizeChildOpenTools(childBoundaryId, childState, params.terminalizeTools);
     }
     if (errorMessage && !(isReplay && this.replayWindow === "skip")) {
       this.emitNativeSubagentEvent({
@@ -2663,7 +2668,6 @@ class AcpRuntime {
         toolCalls: new Map(),
         fallbackChunkIds: new Map(),
         pendingUserMessage: null,
-        pendingSessionMessage: null,
         turnSequence: 0,
         activeTurnId: null,
       };
@@ -2678,7 +2682,7 @@ class AcpRuntime {
     childState.pendingUserMessage = null;
     this.emitNativeSubagentEvent({
       type: "timeline.item",
-      sessionId: this.boundaryChildSessionId(childSessionId),
+      sessionId: this.childRoutingId(childSessionId),
       item: {
         type: "user_message",
         id: pending.id,
@@ -2688,20 +2692,30 @@ class AcpRuntime {
     });
   }
 
-  private flushChildSessionMessage(childSessionId: string, childState: AcpChildState): void {
-    const pending = childState.pendingSessionMessage;
-    if (!pending) return;
-    childState.pendingSessionMessage = null;
-    this.emitNativeSubagentEvent({
-      type: "timeline.item",
-      sessionId: this.boundaryChildSessionId(childSessionId),
-      item: {
-        type: "user_message",
-        id: JSON.stringify(["session_message", pending.effectiveMessageId]),
-        text: pending.text,
-        messageId: pending.effectiveMessageId,
-      },
-    });
+  private applyChildSessionMessageOps(
+    childSessionId: string,
+    ops: readonly AcpSessionMessageOp[],
+  ): void {
+    const childBoundaryId = this.childRoutingId(childSessionId);
+    for (const op of ops) {
+      if (op.type === "clear") {
+        this.prunePendingChildSessionMessage(childBoundaryId, op.previousEffectiveMessageId);
+        continue;
+      }
+      if (op.kind === "replace") {
+        this.prunePendingChildSessionMessage(childBoundaryId, op.previousEffectiveMessageId);
+      }
+      this.emitNativeSubagentEvent({
+        type: "timeline.item",
+        sessionId: childBoundaryId,
+        item: {
+          type: op.role,
+          id: JSON.stringify(["session_message", op.effectiveMessageId]),
+          text: op.text,
+          messageId: op.effectiveMessageId,
+        },
+      });
+    }
   }
 
   private prunePendingChildSessionMessage(
@@ -2722,12 +2736,15 @@ class AcpRuntime {
 
   private flushChildPendingMessages(childSessionId: string, childState: AcpChildState): void {
     this.flushChildUserMessage(childSessionId, childState);
-    this.flushChildSessionMessage(childSessionId, childState);
+    this.applyChildSessionMessageOps(childSessionId, this.sessionMessages.flush(childSessionId));
   }
 
   private flushAllChildPendingMessages(): void {
     for (const [childSessionId, childState] of this.childStates) {
-      this.flushChildPendingMessages(childSessionId, childState);
+      this.flushChildUserMessage(childSessionId, childState);
+    }
+    for (const { sessionId, ops } of this.sessionMessages.flushAll()) {
+      this.applyChildSessionMessageOps(sessionId, ops);
     }
   }
 
@@ -2753,7 +2770,7 @@ class AcpRuntime {
       if (childState) childState.activeTurnId = null;
       this.emitNativeSubagentEvent({
         type: "session.turn",
-        sessionId: this.boundaryChildSessionId(record.id),
+        sessionId: this.childRoutingId(record.id),
         turnId,
         state: "completed",
       });
@@ -2762,21 +2779,30 @@ class AcpRuntime {
 
   private reduceChildUpdate(childSessionId: string, update: SessionUpdate): void {
     const childState = this.ensureChildState(childSessionId);
-    const childBoundaryId = this.boundaryChildSessionId(childSessionId);
+    const childBoundaryId = this.childRoutingId(childSessionId);
     if (update.sessionUpdate !== "user_message_chunk") {
       this.flushChildUserMessage(childSessionId, childState);
     }
-    const continuesPendingSessionMessage =
-      update.sessionUpdate === "session_message_chunk" ||
-      (update.sessionUpdate === "session_message" &&
-        update.messageId === childState.pendingSessionMessage?.messageId);
-    if (!continuesPendingSessionMessage) {
-      this.flushChildSessionMessage(childSessionId, childState);
+    if (
+      update.sessionUpdate !== "session_message" &&
+      update.sessionUpdate !== "session_message_chunk"
+    ) {
+      this.applyChildSessionMessageOps(childSessionId, this.sessionMessages.flush(childSessionId));
     }
     switch (update.sessionUpdate) {
       case "session_message":
+        childState.fallbackChunkIds.clear();
+        this.applyChildSessionMessageOps(
+          childSessionId,
+          this.sessionMessages.reduceMessage(childSessionId, update),
+        );
+        return;
       case "session_message_chunk":
-        this.reduceChildSessionMessage(childSessionId, childState, update);
+        childState.fallbackChunkIds.clear();
+        this.applyChildSessionMessageOps(
+          childSessionId,
+          this.sessionMessages.reduceChunk(childSessionId, update),
+        );
         return;
       case "agent_message_chunk":
       case "agent_thought_chunk":
@@ -2820,87 +2846,6 @@ class AcpRuntime {
     }
   }
 
-  private reduceChildSessionMessage(
-    childSessionId: string,
-    childState: AcpChildState,
-    update: Extract<SessionUpdate, { sessionUpdate: "session_message" | "session_message_chunk" }>,
-  ): void {
-    const childBoundaryId = this.boundaryChildSessionId(childSessionId);
-    childState.fallbackChunkIds.clear();
-    if (update.sessionUpdate === "session_message") {
-      const assembled = this.sessionMessages.applyMessage(childSessionId, update);
-      const matchesPending = childState.pendingSessionMessage?.messageId === update.messageId;
-      if (!assembled) {
-        if (matchesPending) childState.pendingSessionMessage = null;
-        return;
-      }
-      if (assembled.kind === "clear") {
-        if (matchesPending) childState.pendingSessionMessage = null;
-        this.prunePendingChildSessionMessage(childBoundaryId, assembled.previousEffectiveMessageId);
-        return;
-      }
-      if (assembled.kind === "replace") {
-        this.prunePendingChildSessionMessage(childBoundaryId, assembled.previousEffectiveMessageId);
-      }
-      if (assembled.role === "user_message") {
-        if (matchesPending) {
-          childState.pendingSessionMessage = null;
-          this.emitNativeSubagentEvent({
-            type: "timeline.item",
-            sessionId: childBoundaryId,
-            item: {
-              type: "user_message",
-              id: JSON.stringify(["session_message", assembled.effectiveMessageId]),
-              text: assembled.text,
-              messageId: assembled.effectiveMessageId,
-            },
-          });
-          return;
-        }
-        if (!assembled.textChanged) return;
-      } else if (!assembled.textChanged) {
-        return;
-      }
-      this.emitNativeSubagentEvent({
-        type: "timeline.item",
-        sessionId: childBoundaryId,
-        item: {
-          type: assembled.role,
-          id: JSON.stringify(["session_message", assembled.effectiveMessageId]),
-          text: assembled.text,
-          messageId: assembled.effectiveMessageId,
-        },
-      });
-      return;
-    }
-    const assembled = this.sessionMessages.applyChunk(childSessionId, update);
-    if (!assembled) return;
-    if (assembled.role === "user_message") {
-      if (
-        childState.pendingSessionMessage &&
-        childState.pendingSessionMessage.messageId !== assembled.messageId
-      ) {
-        this.flushChildSessionMessage(childSessionId, childState);
-      }
-      childState.pendingSessionMessage = {
-        messageId: assembled.messageId,
-        effectiveMessageId: assembled.effectiveMessageId,
-        text: assembled.text,
-      };
-      return;
-    }
-    this.emitNativeSubagentEvent({
-      type: "timeline.item",
-      sessionId: childBoundaryId,
-      item: {
-        type: "assistant_message",
-        id: JSON.stringify(["session_message", assembled.effectiveMessageId]),
-        text: assembled.text,
-        messageId: assembled.effectiveMessageId,
-      },
-    });
-  }
-
   private reduceChildTextChunk(
     childSessionId: string,
     childState: AcpChildState,
@@ -2909,7 +2854,7 @@ class AcpRuntime {
       { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk" }
     >,
   ): void {
-    const childBoundaryId = this.boundaryChildSessionId(childSessionId);
+    const childBoundaryId = this.childRoutingId(childSessionId);
     for (const other of [
       "agent_message_chunk",
       "agent_thought_chunk",
@@ -2972,7 +2917,7 @@ class AcpRuntime {
     if (update.sessionUpdate === "tool_call") childState.fallbackChunkIds.clear();
     this.emitNativeSubagentEvent({
       type: "timeline.item",
-      sessionId: this.boundaryChildSessionId(childSessionId),
+      sessionId: this.childRoutingId(childSessionId),
       item: this.buildToolTimelineItem(presentation),
     });
   }
@@ -2983,7 +2928,7 @@ class AcpRuntime {
   ): AcpToolCallPresentation {
     const childState = this.ensureChildState(childSessionId);
     const { source, presentation } = this.presentToolCallFor(
-      this.boundaryChildSessionId(childSessionId),
+      this.childRoutingId(childSessionId),
       childState.toolCalls,
       update,
     );

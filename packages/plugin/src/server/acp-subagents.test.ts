@@ -444,7 +444,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
           type: "sub_agent",
           subAgentType: "Test investigator",
           description: "Finds failing test",
-          childSessionId: "paseo-root:child-1",
+          childSessionId: "child-1",
           log: "",
         },
       });
@@ -1348,7 +1348,228 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       await connection.close();
     }
   });
+
+  it("keeps plain childSessionId for early tool refs, separates replayed ID-less turns, and orders incoming before outgoing chunks", async () => {
+    const harness = createFakeAcpHarness({
+      capabilities: { loadSession: true },
+      onRequest: handleReplayTurnsAndEarlyRefRequest,
+    });
+
+    const connection = await runAcpProvider({
+      id: "fake-acp-order",
+      label: "Fake ACP Order",
+      connector: harness.connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission", "session.persistence", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send(
+        openSessionInput({
+          persistence: { version: 1, data: { sessionId: "native-root" } },
+          history: "replay",
+        }),
+      );
+      await waitForEvent(events, (e) => e.type === "session.ready");
+
+      // Replayed ID-less replies across two turns keep distinct IDs (never merge into AB) and stay inactive.
+      const replayedReplies = events
+        .filter(
+          (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
+            e.type === "timeline.item" &&
+            e.sessionId === "paseo-root:child-turns" &&
+            e.item.type === "assistant_message",
+        )
+        .map((e) =>
+          e.item.type === "assistant_message" ? { id: e.item.id, text: e.item.text } : null,
+        );
+      expect(replayedReplies).toHaveLength(2);
+      expect(replayedReplies[0]?.text).toBe("Reply A");
+      expect(replayedReplies[1]?.text).toBe("Reply B");
+      expect(replayedReplies[0]?.id).not.toBe(replayedReplies[1]?.id);
+
+      const replayedChildTurns = events.filter(
+        (e) => e.type === "session.turn" && e.sessionId === "paseo-root:child-turns",
+      );
+      expect(replayedChildTurns.at(-1)).toMatchObject({ state: "completed" });
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-root",
+        prompt: {
+          clientMessageId: "m-order",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (e) => e.type === "session.turn" && e.sessionId === "paseo-root" && e.state === "completed",
+      );
+
+      // Early session tool call before subagent_update carries plain native childSessionId matching persistence.
+      const earlyTool = events.find(
+        (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
+          e.type === "timeline.item" &&
+          e.sessionId === "paseo-root" &&
+          e.item.type === "tool_call" &&
+          e.item.callId === "call-early",
+      );
+      expect(earlyTool?.item).toMatchObject({
+        type: "tool_call",
+        detail: { type: "sub_agent", childSessionId: "child-early" },
+      });
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "session.opened",
+          sessionId: "paseo-root:child-early",
+          toolCallId: "call-early",
+          persistence: { version: 1, data: { sessionId: "child-early" } },
+        }),
+      );
+
+      // Incoming prompt chunk flushes BEFORE outgoing reply chunk when both headers were pre-established.
+      const childOrder = events
+        .filter(
+          (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
+            e.type === "timeline.item" &&
+            e.sessionId === "paseo-root:child-early" &&
+            (e.item.type === "user_message" || e.item.type === "assistant_message"),
+        )
+        .map((e) => ({
+          type: e.item.type,
+          text: "text" in e.item ? e.item.text : "",
+        }));
+      expect(childOrder).toEqual([
+        { type: "user_message", text: "Prompt first" },
+        { type: "assistant_message", text: "Reply second" },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
 });
+
+function handleReplayTurnsAndEarlyRefRequest(
+  agent: FakeAgentInstance,
+  request: RequestMessage,
+): boolean | void {
+  if (request.method === "session/load") {
+    const { sessionId } = request.params as { sessionId: string };
+    agent.notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate: "subagent_update",
+        sessionId: "child-turns",
+        title: "Multi-turn replay",
+        state: { state: "running" },
+      },
+    });
+    agent.notify("session/update", {
+      sessionId: "child-turns",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Reply A" },
+      },
+    });
+    agent.notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate: "subagent_update",
+        sessionId: "child-turns",
+        state: { state: "idle", stopReason: "end_turn" },
+      },
+    });
+    agent.notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate: "subagent_update",
+        sessionId: "child-turns",
+        state: { state: "running" },
+      },
+    });
+    agent.notify("session/update", {
+      sessionId: "child-turns",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Reply B" },
+      },
+    });
+    agent.respond(request, {});
+    return true;
+  }
+  if (request.method === "session/prompt") {
+    const { sessionId } = request.params as { sessionId: string };
+    // Tool call references child-early BEFORE subagent_update arrives.
+    agent.notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call-early",
+        title: "Delegate early",
+        status: "in_progress",
+        content: [{ type: "session", sessionId: "child-early" }],
+      },
+    });
+    agent.notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate: "subagent_update",
+        sessionId: "child-early",
+        title: "Early worker",
+        state: { state: "running" },
+      },
+    });
+    // Establish both incoming and outgoing headers before streaming chunks.
+    agent.notify("session/update", {
+      sessionId: "child-early",
+      update: {
+        sessionUpdate: "session_message",
+        messageId: "m-in",
+        senderSessionId: sessionId,
+        recipientSessionId: "child-early",
+      },
+    });
+    agent.notify("session/update", {
+      sessionId: "child-early",
+      update: {
+        sessionUpdate: "session_message",
+        messageId: "m-out",
+        senderSessionId: "child-early",
+        recipientSessionId: sessionId,
+      },
+    });
+    agent.notify("session/update", {
+      sessionId: "child-early",
+      update: {
+        sessionUpdate: "session_message_chunk",
+        messageId: "m-in",
+        content: { type: "text", text: "Prompt first" },
+      },
+    });
+    agent.notify("session/update", {
+      sessionId: "child-early",
+      update: {
+        sessionUpdate: "session_message_chunk",
+        messageId: "m-out",
+        content: { type: "text", text: "Reply second" },
+      },
+    });
+    agent.notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate: "subagent_update",
+        sessionId: "child-early",
+        state: { state: "idle", stopReason: "end_turn" },
+      },
+    });
+    agent.respond(request, { stopReason: "end_turn" });
+    return true;
+  }
+}
 
 function handleSessionMessageReplacementRequest(
   agent: FakeAgentInstance,

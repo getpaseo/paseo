@@ -1460,4 +1460,123 @@ rl.on("line", (line) => {
       await session.close();
     }
   });
+
+  test("keeps replayed ID-less child replies across separate turns distinct while leaving child inactive", async () => {
+    const script = await createFakeAgentScript(
+      tempDir,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+    });
+  } else if (msg.method === "session/load") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "root-turns",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "c-turns",
+          title: "Replay worker",
+          state: { state: "running" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-turns",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Reply A" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "root-turns",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "c-turns",
+          state: { state: "idle", stopReason: "end_turn" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "root-turns",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "c-turns",
+          state: { state: "running" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-turns",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Reply B" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+});
+`,
+    );
+
+    const client = new ACPAgentClient({
+      provider: "generic-acp",
+      logger: createTestLogger(),
+      defaultCommand: [process.execPath, script],
+      capabilities: DEFAULT_ACP_CAPABILITIES,
+    });
+    const session = await client.resumeSession({
+      provider: "generic-acp",
+      sessionId: "root-turns",
+      metadata: { provider: "generic-acp", cwd: tempDir },
+    });
+
+    try {
+      const replayed = new ImportedHistory();
+      for await (const event of session.streamHistory()) replayed.add(event);
+      const subEvents = replayed.result().providerSubagentEvents.map((e) => e.event);
+
+      const upserts = subEvents.filter((e) => e.type === "upsert" && e.id === "c-turns");
+      expect(upserts.at(-1)).toMatchObject({ status: "completed" });
+
+      const rows = subEvents
+        .filter((e) => e.type === "timeline" && e.id === "c-turns")
+        .map((e, index) => ({
+          seq: index + 1,
+          timestamp: "2027-01-01T00:00:00.000Z",
+          item: e.type === "timeline" ? e.item : { type: "assistant_message" as const, text: "" },
+        }));
+      const projected = projectTimelineRows({ rows, mode: "projected" })
+        .filter((row) => row.item.type === "assistant_message")
+        .map((row) => (row.item.type === "assistant_message" ? row.item.text : ""));
+      expect(projected).toEqual(["Reply A", "Reply B"]);
+    } finally {
+      await session.close();
+    }
+  });
 });

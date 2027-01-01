@@ -179,8 +179,17 @@ describe("AcpSubagentRegistry", () => {
     });
     expect(result?.record.status).toBe("canceled");
     expect(result?.cancelledNow).toBe(true);
+    expect(result?.cancelPermissions).toBe(true);
+    expect(result?.terminalizeTools).toBe("canceled");
+    expect(result?.resetFallbackMessageIds).toBe(true);
+  });
 
-    // Replay: historical running and capabilities MUST NOT become active/permitted.
+  it("maps historical work states during session/load replay without activating children", () => {
+    const registry = new AcpSubagentRegistry();
+    registry.reset("root-1", "/repo");
+
+    // Replay: historical running and capabilities MUST NOT become active/permitted,
+    // and consecutive state updates still mark turn boundaries even though status stays completed.
     const replayedRunning = registry.applySubagentUpdate(
       "root-1",
       {
@@ -192,8 +201,33 @@ describe("AcpSubagentRegistry", () => {
     );
     expect(replayedRunning?.record.status).toBe("completed");
     expect(replayedRunning?.record.canCancel).toBe(false);
+    expect(replayedRunning?.cancelPermissions).toBe(false);
+    expect(replayedRunning?.terminalizeTools).toBeNull();
 
-    // Replay: historical terminal error/cancelled outcomes are preserved.
+    const replayedIdle = registry.applySubagentUpdate(
+      "root-1",
+      {
+        sessionId: "c-replay-running",
+        state: { state: "idle", stopReason: "end_turn" },
+      },
+      { isReplay: true },
+    );
+    expect(replayedIdle?.record.status).toBe("completed");
+    expect(replayedIdle?.statusChanged).toBe(false);
+    expect(replayedIdle?.resetFallbackMessageIds).toBe(true);
+
+    const replayedSecondRun = registry.applySubagentUpdate(
+      "root-1",
+      {
+        sessionId: "c-replay-running",
+        state: { state: "running" },
+      },
+      { isReplay: true },
+    );
+    expect(replayedSecondRun?.record.status).toBe("completed");
+    expect(replayedSecondRun?.resetFallbackMessageIds).toBe(true);
+
+    // Replay: historical terminal error/cancelled outcomes are preserved without live tool termination.
     const replayedFailed = registry.applySubagentUpdate(
       "root-1",
       {
@@ -208,6 +242,7 @@ describe("AcpSubagentRegistry", () => {
     );
     expect(replayedFailed?.record.status).toBe("failed");
     expect(replayedFailed?.errorMessage).toBe("Timed out");
+    expect(replayedFailed?.terminalizeTools).toBeNull();
   });
 
   it("links spawning toolCallId and extracts session references into sub_agent details", () => {
@@ -247,174 +282,211 @@ describe("AcpSubagentRegistry", () => {
     });
   });
 
-  it("assembles session_message and session_message_chunk by direction and messageId", () => {
+  it("assembles ordered session_message and session_message_chunk operations by direction and messageId", () => {
     const assembler = new AcpSessionMessageAssembler();
 
     // Incoming message from parent -> user_message.
-    const incoming = assembler.applyMessage("child-1", {
-      messageId: "m-in-1",
-      senderSessionId: "root-1",
-      recipientSessionId: "child-1",
-      content: [{ type: "text", text: "Investigate flaky test" }],
-    });
-    expect(incoming).toEqual({
-      kind: "append",
-      role: "user_message",
-      messageId: "m-in-1",
-      effectiveMessageId: "m-in-1",
-      previousEffectiveMessageId: null,
-      text: "Investigate flaky test",
-      delta: "Investigate flaky test",
-      textChanged: true,
-      isChunk: false,
-    });
-
-    // Streamed incoming chunks via metadata header + chunks.
     expect(
-      assembler.applyMessage("child-1", {
+      assembler.reduceMessage("child-1", {
+        messageId: "m-in-1",
+        senderSessionId: "root-1",
+        recipientSessionId: "child-1",
+        content: [{ type: "text", text: "Investigate flaky test" }],
+      }),
+    ).toEqual([
+      {
+        type: "emit",
+        kind: "append",
+        role: "user_message",
+        messageId: "m-in-1",
+        effectiveMessageId: "m-in-1",
+        previousEffectiveMessageId: null,
+        text: "Investigate flaky test",
+        delta: "Investigate flaky test",
+      },
+    ]);
+
+    // Pre-established incoming and outgoing headers: incoming chunk buffers until outgoing chunk
+    // arrives, which flushes the incoming prompt BEFORE emitting the outgoing reply.
+    expect(
+      assembler.reduceMessage("child-1", {
         messageId: "m-in-2",
         senderSessionId: "root-1",
         recipientSessionId: "child-1",
       }),
-    ).toBeNull();
+    ).toEqual([]);
     expect(
-      assembler.applyChunk("child-1", {
+      assembler.reduceMessage("child-1", {
+        messageId: "m-out-stream",
+        senderSessionId: "child-1",
+        recipientSessionId: "root-1",
+      }),
+    ).toEqual([]);
+    expect(
+      assembler.reduceChunk("child-1", {
         messageId: "m-in-2",
         content: { type: "text", text: "Part 1 " },
       }),
-    ).toEqual({
-      kind: "append",
-      role: "user_message",
-      messageId: "m-in-2",
-      effectiveMessageId: "m-in-2",
-      previousEffectiveMessageId: null,
-      text: "Part 1 ",
-      delta: "Part 1 ",
-      textChanged: true,
-      isChunk: true,
-    });
+    ).toEqual([]);
     expect(
-      assembler.applyChunk("child-1", {
+      assembler.reduceChunk("child-1", {
         messageId: "m-in-2",
         content: { type: "text", text: "Part 2" },
       }),
-    ).toEqual({
-      kind: "append",
-      role: "user_message",
-      messageId: "m-in-2",
-      effectiveMessageId: "m-in-2",
-      previousEffectiveMessageId: null,
-      text: "Part 1 Part 2",
-      delta: "Part 2",
-      textChanged: true,
-      isChunk: true,
-    });
+    ).toEqual([]);
+    expect(
+      assembler.reduceChunk("child-1", {
+        messageId: "m-out-stream",
+        content: { type: "text", text: "On it" },
+      }),
+    ).toEqual([
+      {
+        type: "emit",
+        kind: "append",
+        role: "user_message",
+        messageId: "m-in-2",
+        effectiveMessageId: "m-in-2",
+        previousEffectiveMessageId: null,
+        text: "Part 1 Part 2",
+        delta: "Part 1 Part 2",
+      },
+      {
+        type: "emit",
+        kind: "append",
+        role: "assistant_message",
+        messageId: "m-out-stream",
+        effectiveMessageId: "m-out-stream",
+        previousEffectiveMessageId: null,
+        text: "On it",
+        delta: "On it",
+      },
+    ]);
 
     // Outgoing message from child back to parent -> assistant_message.
-    const outgoing = assembler.applyMessage("child-1", {
-      messageId: "m-out-1",
-      senderSessionId: "child-1",
-      recipientSessionId: "root-1",
-      content: [{ type: "text", text: "Found race condition" }],
-    });
-    expect(outgoing).toEqual({
-      kind: "append",
-      role: "assistant_message",
-      messageId: "m-out-1",
-      effectiveMessageId: "m-out-1",
-      previousEffectiveMessageId: null,
-      text: "Found race condition",
-      delta: "Found race condition",
-      textChanged: true,
-      isChunk: false,
-    });
-
-    // Metadata-only patch or repeated identical snapshot reports zero new delta.
     expect(
-      assembler.applyMessage("child-1", {
+      assembler.reduceMessage("child-1", {
+        messageId: "m-out-1",
+        senderSessionId: "child-1",
+        recipientSessionId: "root-1",
+        content: [{ type: "text", text: "Found race condition" }],
+      }),
+    ).toEqual([
+      {
+        type: "emit",
+        kind: "append",
+        role: "assistant_message",
+        messageId: "m-out-1",
+        effectiveMessageId: "m-out-1",
+        previousEffectiveMessageId: null,
+        text: "Found race condition",
+        delta: "Found race condition",
+      },
+    ]);
+
+    // Metadata-only patch or repeated identical snapshot emits nothing.
+    expect(
+      assembler.reduceMessage("child-1", {
         messageId: "m-out-1",
         recipientMessageId: "parent-msg-1",
       }),
-    ).toEqual({
-      kind: "unchanged",
-      role: "assistant_message",
-      messageId: "m-out-1",
-      effectiveMessageId: "m-out-1",
-      previousEffectiveMessageId: null,
-      text: "Found race condition",
-      delta: "",
-      textChanged: false,
-      isChunk: false,
-    });
+    ).toEqual([]);
     expect(
-      assembler.applyMessage("child-1", {
+      assembler.reduceMessage("child-1", {
         messageId: "m-out-1",
         content: [{ type: "text", text: "Found race condition" }],
       }),
-    ).toEqual({
-      kind: "unchanged",
-      role: "assistant_message",
-      messageId: "m-out-1",
-      effectiveMessageId: "m-out-1",
-      previousEffectiveMessageId: null,
-      text: "Found race condition",
-      delta: "",
-      textChanged: false,
-      isChunk: false,
-    });
+    ).toEqual([]);
 
     // Non-prefix replacement bumps effectiveMessageId so timelines do not merge Draft + Final.
     expect(
-      assembler.applyMessage("child-1", {
+      assembler.reduceMessage("child-1", {
         messageId: "m-out-1",
         content: [{ type: "text", text: "Final fix verified" }],
       }),
-    ).toEqual({
-      kind: "replace",
-      role: "assistant_message",
-      messageId: "m-out-1",
-      effectiveMessageId: "m-out-1#1",
-      previousEffectiveMessageId: "m-out-1",
-      text: "Final fix verified",
-      delta: "Final fix verified",
-      textChanged: true,
-      isChunk: false,
-    });
+    ).toEqual([
+      {
+        type: "emit",
+        kind: "replace",
+        role: "assistant_message",
+        messageId: "m-out-1",
+        effectiveMessageId: "m-out-1#1",
+        previousEffectiveMessageId: "m-out-1",
+        text: "Final fix verified",
+        delta: "Final fix verified",
+      },
+    ]);
 
-    // Clearing content reports an explicit clear event and advances the revision.
+    // Clearing emitted content reports an explicit clear op and advances the revision.
     expect(
-      assembler.applyMessage("child-1", {
+      assembler.reduceMessage("child-1", {
         messageId: "m-out-1",
         content: [],
       }),
-    ).toEqual({
-      kind: "clear",
-      role: "assistant_message",
-      messageId: "m-out-1",
-      effectiveMessageId: "m-out-1#2",
-      previousEffectiveMessageId: "m-out-1#1",
-      text: "",
-      delta: "",
-      textChanged: true,
-      isChunk: false,
-    });
+    ).toEqual([
+      {
+        type: "clear",
+        role: "assistant_message",
+        messageId: "m-out-1",
+        effectiveMessageId: "m-out-1#2",
+        previousEffectiveMessageId: "m-out-1#1",
+      },
+    ]);
 
     // Subsequent text after a clear starts cleanly on the bumped revision ID.
     expect(
-      assembler.applyMessage("child-1", {
+      assembler.reduceMessage("child-1", {
         messageId: "m-out-1",
         content: [{ type: "text", text: "After clear" }],
       }),
-    ).toEqual({
-      kind: "append",
-      role: "assistant_message",
-      messageId: "m-out-1",
-      effectiveMessageId: "m-out-1#2",
-      previousEffectiveMessageId: null,
-      text: "After clear",
-      delta: "After clear",
-      textChanged: true,
-      isChunk: false,
-    });
+    ).toEqual([
+      {
+        type: "emit",
+        kind: "append",
+        role: "assistant_message",
+        messageId: "m-out-1",
+        effectiveMessageId: "m-out-1#2",
+        previousEffectiveMessageId: null,
+        text: "After clear",
+        delta: "After clear",
+      },
+    ]);
+
+    // Buffered incoming chunk followed by identical final snapshot emits once; buffered clear drops silently.
+    expect(
+      assembler.reduceChunk("child-1", {
+        messageId: "m-in-3",
+        content: { type: "text", text: "Check " },
+      }),
+    ).toEqual([]);
+    expect(
+      assembler.reduceMessage("child-1", {
+        messageId: "m-in-3",
+        content: [{ type: "text", text: "Check tests" }],
+      }),
+    ).toEqual([
+      {
+        type: "emit",
+        kind: "append",
+        role: "user_message",
+        messageId: "m-in-3",
+        effectiveMessageId: "m-in-3",
+        previousEffectiveMessageId: null,
+        text: "Check tests",
+        delta: "Check tests",
+      },
+    ]);
+    expect(
+      assembler.reduceChunk("child-1", {
+        messageId: "m-in-4",
+        content: { type: "text", text: "Drop me" },
+      }),
+    ).toEqual([]);
+    expect(
+      assembler.reduceMessage("child-1", {
+        messageId: "m-in-4",
+        content: [],
+      }),
+    ).toEqual([]);
+    expect(assembler.flush("child-1")).toEqual([]);
   });
 });
