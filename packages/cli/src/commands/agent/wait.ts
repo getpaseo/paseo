@@ -1,5 +1,9 @@
 import { Command } from "commander";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { AgentMessageWaitResult } from "@getpaseo/protocol/messages";
+import {
+  HostFeatureUnsupportedError,
+  type DaemonClientCore,
+} from "@getpaseo/client/internal/daemon-client-core";
 import { connectToDaemon } from "../../utils/client.js";
 import type {
   CommandOptions,
@@ -28,7 +32,27 @@ export const agentWaitSchema: OutputSchema<AgentWaitResult> = {
   ],
 };
 
+const messageWaitSchema: OutputSchema<AgentMessageWaitResult> = {
+  idField: "agentId",
+  columns: [],
+  renderHuman: (result) => {
+    if (result.type !== "single") return "";
+    const { agentId, messageId, status, reply, error, sharedTurn, permission } = result.data;
+    return [
+      [agentId, messageId, status, sharedTurn ? "(shared turn)" : null].filter(Boolean).join(" "),
+      permission ? "Permission request " + permission.id : null,
+      reply,
+      error,
+    ]
+      .filter((line) => line !== null)
+      .join("\n");
+  },
+};
+
+export type AgentWaitOutput = AgentWaitResult | AgentMessageWaitResult;
+
 export interface AgentWaitOptions extends CommandOptions {
+  messageId?: string;
   timeout?: string;
   host?: string;
 }
@@ -45,7 +69,7 @@ function appendRecentActivity(message: string, transcript: string | null): strin
 }
 
 export async function getRecentActivityTranscript(
-  client: Pick<DaemonClient, "fetchAgentTimeline">,
+  client: Pick<DaemonClientCore, "fetchAgentTimeline">,
   agentId: string,
 ): Promise<string | null> {
   try {
@@ -151,9 +175,13 @@ const waitBlockingHelp =
 
 export function addWaitOptions(cmd: Command): Command {
   return cmd
-    .description("Wait for an agent to become idle")
+    .description("Wait for an agent to become idle or collect the reply to a specific message")
     .argument("<id>", "Agent ID (or prefix)")
-    .option("--timeout <seconds>", "Maximum wait time (default: no limit)")
+    .option("--message-id <id>", "Wait for the reply to this message")
+    .option(
+      "--timeout <seconds>",
+      "Maximum wait time (default: no limit, or 10 minutes with --message-id)",
+    )
     .addHelpText("after", waitBlockingHelp);
 }
 
@@ -161,7 +189,7 @@ export async function runWaitCommand(
   agentIdArg: string,
   options: AgentWaitOptions,
   _command: Command,
-): Promise<SingleResult<AgentWaitResult>> {
+): Promise<SingleResult<AgentWaitResult> | SingleResult<AgentMessageWaitResult>> {
   if (!agentIdArg || agentIdArg.trim().length === 0) {
     throw {
       code: "MISSING_AGENT_ID",
@@ -170,49 +198,52 @@ export async function runWaitCommand(
     } satisfies CommandError;
   }
 
+  const messageId = options.messageId;
+  if (messageId !== undefined && !messageId.trim()) {
+    throw {
+      code: "INVALID_MESSAGE_ID",
+      message: "Message ID must not be blank",
+    } satisfies CommandError;
+  }
   const { timeoutMs, timeoutLabel } = parseWaitTimeout(options.timeout);
 
   const client = await connectToDaemon({ target: options.daemonTarget });
 
+  if (messageId) {
+    try {
+      const data = await client.waitForAgentMessage(agentIdArg, messageId, {
+        timeoutMs: timeoutMs || undefined,
+      });
+      return { type: "single", data, schema: messageWaitSchema };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw {
+        code:
+          error instanceof HostFeatureUnsupportedError ? "HOST_FEATURE_UNSUPPORTED" : "WAIT_FAILED",
+        message,
+      } satisfies CommandError;
+    } finally {
+      await client.close().catch(() => {});
+    }
+  }
+
   let reply: Omit<Parameters<typeof buildWaitResult>[0], "timeoutLabel">;
   try {
-    try {
-      const state = await client.waitForFinish(agentIdArg, timeoutMs);
-      const resolvedAgentId = state.final?.id ?? agentIdArg;
-      const recentActivity =
-        state.status === "timeout" || state.status === "idle"
-          ? await getRecentActivityTranscript(client, resolvedAgentId)
-          : null;
-
-      await client.close();
-
-      reply = { state, resolvedAgentId, recentActivity };
-    } catch (waitErr) {
-      await client.close().catch(() => {});
-
-      const waitMessage = waitErr instanceof Error ? waitErr.message : String(waitErr);
-
-      // Other errors
-      const error: CommandError = {
-        code: "WAIT_FAILED",
-        message: `Failed to wait for agent: ${waitMessage}`,
-      };
-      throw error;
-    }
-  } catch (err) {
+    const state = await client.waitForFinish(agentIdArg, timeoutMs);
+    const resolvedAgentId = state.final?.id ?? agentIdArg;
+    const recentActivity =
+      state.status === "timeout" || state.status === "idle"
+        ? await getRecentActivityTranscript(client, resolvedAgentId)
+        : null;
+    await client.close();
+    reply = { state, resolvedAgentId, recentActivity };
+  } catch (error) {
     await client.close().catch(() => {});
-
-    // Re-throw CommandError as-is
-    if (err && typeof err === "object" && "code" in err) {
-      throw err;
-    }
-
-    const message = err instanceof Error ? err.message : String(err);
-    const error: CommandError = {
+    const message = error instanceof Error ? error.message : String(error);
+    throw {
       code: "WAIT_FAILED",
-      message: `Failed to wait for agent: ${message}`,
-    };
-    throw error;
+      message: "Failed to wait for agent: " + message,
+    } satisfies CommandError;
   }
 
   return {

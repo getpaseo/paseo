@@ -41,6 +41,8 @@ Alias: `paseo agent run <prompt>`. Creates an agent with an initial task and wai
 
 **Workspace placement order**: `--new-workspace` (cannot be combined with `--workspace`), then `--workspace <id>`, then the calling agent's workspace when `PASEO_AGENT_ID` is set (making the new agent its subagent), then `PASEO_WORKSPACE_ID`, and finally a new local workspace for `--cwd`.
 
+`paseo run --no-wait --json` returns the agent ID and the initial prompt’s `messageId`. Use both IDs to collect that reply later.
+
 ```bash
 paseo run --provider codex/gpt-5.4 "fix the flaky test"
 paseo run --no-wait --workspace ws_123 "review the current diff"
@@ -82,6 +84,8 @@ Alias: `paseo agent send <id> [prompt]`. Sends a follow-up prompt to an existing
 | `--no-wait`                            | Return immediately without waiting for completion. |
 
 For retryable automation, assign one stable `--message-id` to one logical message and reuse it for every retry. The daemon deduplicates by agent and message ID; reusing an ID with different message content is rejected.
+
+`--no-wait --json` always returns `messageId`. The CLI generates one if you omit `--message-id`. A message ID must contain a non-whitespace character. Completed delivery receipts last 14 days.
 
 **`--behavior` defaults**:
 
@@ -126,16 +130,34 @@ paseo logs abc123 -f --filter tools
 
 :::
 
-:::entry[`paseo wait <id>` — Wait for an agent to finish {#paseo-wait}]
-Alias: `paseo agent wait <id>`. Blocks until the agent becomes idle, requests permission, errors, or reaches `--timeout`. Prints the last 5 activity items on `idle` or `timeout`.
+:::entry[`paseo wait <id>` — Wait for an agent or collect a message reply {#paseo-wait}]
+The alias is `paseo agent wait <id>`. The default wait ends when the agent becomes idle, requests permission, errors, or reaches `--timeout`. It prints the last five activity items on `idle` or `timeout`.
 
-| Flag                   | Description                                                                                         |
-| ---------------------- | --------------------------------------------------------------------------------------------------- |
-| `--timeout <duration>` | Maximum wait time in seconds or duration syntax (for example `60`, `30s`, `5m`). Default: no limit. |
+| Flag                   | Description                                                                                                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--message-id <id>`    | Collect the result of the turn that handled this message.                                                                                                          |
+| `--timeout <duration>` | Maximum wait time in seconds or duration syntax, such as `60`, `30s`, or `5m`. Defaults to 10 minutes for a message wait. An agent-wide wait has no default limit. |
+
+A message wait returns `agentId`, `messageId`, `turnId`, `status`, `reply`, `sharedTurn`, `permission`, and `error` in JSON. Pass the ID from the send. `turnId` is informational.
+
+| Status       | Meaning                                                                                                                                                                                                                                                                                                                  |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `queued`     | The message is saved and has yet to start. A queue held until the next prompt returns immediately with the reason in `error`.                                                                                                                                                                                            |
+| `running`    | The message was being dispatched or its turn was still running when the wait ended.                                                                                                                                                                                                                                      |
+| `permission` | The turn needs permission. Answer the request in `permission`, then wait again.                                                                                                                                                                                                                                          |
+| `completed`  | The turn ended. `reply` contains its last assistant message, if any. If rewind removed that reply, `reply` is null and `error` explains why.                                                                                                                                                                             |
+| `failed`     | The turn failed or the message was rejected. `error` gives the reason.                                                                                                                                                                                                                                                   |
+| `canceled`   | The turn was interrupted or the message left the queue undelivered.                                                                                                                                                                                                                                                      |
+| `unknown`    | The daemon has evidence of the message but cannot verify its outcome. If conversation history could not be saved, `reply` is null and `error` gives the reason, or is null if the daemon could not save the outcome either. Out-of-band commands such as `/goal pause` also return this status with a reason in `error`. |
+| `not_found`  | The daemon has no trace of the message ID for this agent. A send could still be in transit.                                                                                                                                                                                                                              |
+
+Batched messages and messages steered into the same turn return that turn’s reply with `sharedTurn: true`. Long replies retain the timeline’s truncation marker at about 256 KiB. Use `paseo logs` for partial output from failed or canceled turns. Completion describes the turn. Detached background work and task success require their own checks.
+
+Completed results survive daemon restart and agent archival. A daemon restart during the turn yields `unknown`. If you lose the send response, look up the same ID. On `not_found` you can retry the same ID and content. Pause automatic retries on `unknown`. An unknown agent ID causes the command to exit with an error.
 
 ```bash
 paseo wait abc123
-paseo wait abc123 --timeout 60
+paseo wait abc123 --message-id bgrun-build-173 --timeout 300 --json
 ```
 
 :::

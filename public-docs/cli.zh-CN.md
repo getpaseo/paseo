@@ -85,17 +85,22 @@ paseo status                                    # Check local daemon status
 
 要让 Agent 运行返回结构化结果，可向 `paseo run` 传入 `--output-schema`，指定一个 JSON Schema 文件路径或内联 JSON Schema 对象。该模式只在 stdout 输出通过校验的 JSON 数据，不能与 `--no-wait` 同时使用。
 
-捕获 Agent ID、等待完成并确认其达到 `idle` 后查看结果：
+保存启动命令返回的 Agent ID 与消息 ID，以便稍后读取初始提示词的回复。即使 Agent 已经处理了另一条消息，查询仍会返回指定消息的结果。
 
 ```bash
-agent_id=$(paseo run --provider codex --no-wait -q --title api-tests "run the API test suite and fix failures")
-status=$(paseo wait "$agent_id" --json | jq -r '.status')
-if [ "$status" = "idle" ]; then
-  paseo logs "$agent_id" --tail 10
-else
-  echo "Agent stopped with status: $status" >&2
-  exit 1
-fi
+sent=$(paseo run --provider codex --no-wait --json "Run the API tests and summarize the result")
+agent_id=$(jq -er .agentId <<< "$sent")
+id=$(jq -er .messageId <<< "$sent")
+paseo wait "$agent_id" --message-id "$id" --timeout 300 --json |
+  jq -er 'select(.status == "completed").reply'
+```
+
+对于已有 Agent，请在发送前为每条消息选定唯一 ID。即使发送响应丢失，也可以用同一个 ID 查询。
+
+```bash
+id=$(uuidgen)
+paseo send "$agent_id" --message-id "$id" --no-wait --json --prompt-file task.md
+paseo wait "$agent_id" --message-id "$id" --timeout 300 --json
 ```
 
 以换行分隔的 JSON（NDJSON）流式读取实时时间线条目：

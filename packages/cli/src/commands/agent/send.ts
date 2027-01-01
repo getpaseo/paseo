@@ -15,6 +15,7 @@ import { extname, resolve } from "node:path";
 /** Result type for agent send command */
 export interface AgentSendResult {
   agentId: string;
+  messageId?: string;
   status: "queued" | "sent" | "completed" | "timeout" | "permission" | "error";
   /** How the host delivered the message when it did not stay queued. */
   disposition?: AgentMessageDisposition;
@@ -180,6 +181,7 @@ function buildSendResult(agentIdArg: string, state: SendWaitState): AgentSendRes
 export function buildNoWaitResult(agentId: string, receipt: AgentMessageReceipt): AgentSendResult {
   return {
     agentId,
+    messageId: receipt.messageId,
     status: receipt.deliveryStatus ?? "sent",
     ...(receipt.disposition ? { disposition: receipt.disposition } : {}),
     ...(receipt.activeTurnBehavior ? { activeTurnBehavior: receipt.activeTurnBehavior } : {}),
@@ -212,8 +214,8 @@ export async function runSendCommand(
     throw error;
   }
 
-  const messageId = options.messageId?.trim();
-  if (options.messageId !== undefined && !messageId) {
+  const messageId = options.messageId;
+  if (messageId !== undefined && !messageId.trim()) {
     const error: CommandError = {
       code: "INVALID_MESSAGE_ID",
       message: "Message ID must not be blank",

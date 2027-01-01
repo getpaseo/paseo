@@ -41,6 +41,8 @@ Paseo CLI 命令、子命令、参数与默认值的完整参考。关于目标�
 
 **工作区选择优先级**：`--new-workspace`（不能与 `--workspace` 同时使用），其次是 `--workspace <id>`，其次是设置 `PASEO_AGENT_ID` 时调用方 Agent 所在的工作区（此时新 Agent 会成为其子 Agent），其次是 `PASEO_WORKSPACE_ID`，最后是为 `--cwd` 新建本地工作区。
 
+`paseo run --no-wait --json` 返回 Agent ID 以及初始提示词的 `messageId`。使用这两个 ID 可在稍后获取该消息的回复。
+
 ```bash
 paseo run --provider codex/gpt-5.4 "fix the flaky test"
 paseo run --no-wait --workspace ws_123 "review the current diff"
@@ -82,6 +84,8 @@ paseo ls --background --label team=core
 | `--no-wait`                            | 不等待完成，立即返回。               |
 
 需要重试的自动化任务应为每条逻辑消息分配一个稳定的 `--message-id`，并在每次重试时重复使用。daemon 按 Agent 和消息 ID 去重；使用相同 ID 发送不同内容会被拒绝。
+
+`--no-wait --json` 始终返回 `messageId`。省略 `--message-id` 时，CLI 会生成一个 ID。消息 ID 不能为空。已完成的投递回执保留 14 天。
 
 **`--behavior` 默认值**：
 
@@ -126,16 +130,34 @@ paseo logs abc123 -f --filter tools
 
 :::
 
-:::entry[`paseo wait <id>` — 等待 Agent 完成 {#paseo-wait}]
-别名：`paseo agent wait <id>`。阻塞直到 Agent 变为 `idle`、请求权限、出错或达到 `--timeout`。在 `idle` 或 `timeout` 时会附带最近 5 条活动预览。
+:::entry[`paseo wait <id>` — 等待 Agent 完成或获取消息回复 {#paseo-wait}]
+别名 `paseo agent wait <id>`。默认等待 Agent 变为 `idle`、请求权限、出错或达到 `--timeout`。在 `idle` 或 `timeout` 时会附带最近 5 条活动预览。
 
-| 参数                   | 说明                                                                     |
-| ---------------------- | ------------------------------------------------------------------------ |
-| `--timeout <duration>` | 最长等待时间，支持秒数或时长格式（例如 `60`、`30s`、`5m`）。默认无限制。 |
+| 参数                   | 说明                                                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `--message-id <id>`    | 获取处理指定消息的轮次结果。                                                                                  |
+| `--timeout <duration>` | 最长等待时间，支持秒数或时长（如 `60`、`30s`、`5m`）。按消息等待时默认为 10 分钟，按 Agent 等待时默认无上限。 |
+
+按消息等待时，JSON 包含 `agentId`、`messageId`、`turnId`、`status`、`reply`、`sharedTurn`、`permission` 和 `error`。请使用发送时的消息 ID。`turnId` 仅供参考。
+
+| 状态         | 含义                                                                                                                                                                                                                                         |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queued`     | 消息已保存，尚未开始。如果队列需要另一条提示词才能继续，命令会立即返回，并在 `error` 中说明原因。                                                                                                                                            |
+| `running`    | 等待结束时，消息正在投递或轮次仍在运行。                                                                                                                                                                                                     |
+| `permission` | 轮次正在等待权限。处理 `permission` 后可以继续等待。                                                                                                                                                                                         |
+| `completed`  | 轮次已结束。`reply` 为最后一条助手消息，没有回复时为 `null`。如果回退移除了该条回复，`reply` 为 `null`，`error` 会说明原因。                                                                                                                 |
+| `failed`     | 轮次失败或消息未能开始。`error` 包含原因。                                                                                                                                                                                                   |
+| `canceled`   | 轮次被中断，或消息未投递便离开队列。                                                                                                                                                                                                         |
+| `unknown`    | Daemon 有该消息的记录，但无法验证其结果。如果对话历史未能保存，`reply` 为 `null`，`error` 会说明原因；如果 Daemon 也无法保存该消息的结果，`error` 则为 `null`。`/goal pause` 等在轮次之外执行的命令也会返回此状态，并在 `error` 中说明原因。 |
+| `not_found`  | Daemon 未在此 Agent 中找到该消息 ID。发送请求仍可能在传输中。                                                                                                                                                                                |
+
+批量处理或追加到同一轮次的消息会得到相同的回复，且 `sharedTurn` 为 `true`。长回复沿用时间线的约 256 KiB 上限及截断标记。失败或中断时，部分输出可通过 `paseo logs` 查看。`completed` 表示轮次已结束，任务是否成功和后台工作是否完成需另行确认。
+
+已完成的结果可在重启与归档后读取。重启时还在运行的消息会返回 `unknown`。如果发送响应丢失，请按原 ID 查询。收到 `not_found` 时，可以用相同的 ID 和内容重试。收到 `unknown` 时，请勿自动重发。Agent ID 无法解析时，命令会报错退出。
 
 ```bash
 paseo wait abc123
-paseo wait abc123 --timeout 60
+paseo wait abc123 --message-id bgrun-build-173 --timeout 300 --json
 ```
 
 :::

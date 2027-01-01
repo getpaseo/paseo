@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { renderAsync, createOutputOptions } from "../../output/index.js";
 import { addSendOptions, buildNoWaitResult, runSendCommand } from "./send.js";
 
 const agentId = "11111111-1111-4111-8111-111111111111";
@@ -16,7 +17,10 @@ vi.mock("../../utils/client.js", () => ({
 
 beforeEach(() => {
   mocks.sendAgentMessage.mockReset();
-  mocks.sendAgentMessage.mockResolvedValue({ deliveryStatus: "queued" });
+  mocks.sendAgentMessage.mockResolvedValue({
+    deliveryStatus: "queued",
+    messageId: "generated-message",
+  });
   mocks.close.mockReset();
   mocks.connectToDaemon.mockReset();
   mocks.connectToDaemon.mockResolvedValue({
@@ -55,6 +59,24 @@ describe("message identity", () => {
       sourceAgentId: undefined,
       activeTurnBehavior: undefined,
       messageId: "bgrun-123",
+    });
+  });
+
+  it("prints the generated message ID in no-wait JSON", async () => {
+    const result = await runSendCommand(
+      agentId,
+      "Example prompt",
+      {
+        daemonTarget: { kind: "endpoint", host: "example.test:12345" },
+        wait: false,
+      },
+      new Command(),
+    );
+    const json = await renderAsync(result, createOutputOptions({ format: "json" }));
+    expect(JSON.parse(json)).toMatchObject({
+      agentId,
+      messageId: "generated-message",
+      status: "queued",
     });
   });
 
@@ -101,6 +123,7 @@ describe("buildNoWaitResult", () => {
       }),
     ).toEqual({
       agentId,
+      messageId: "implementation-result",
       status: "queued",
       activeTurnBehavior: "steer",
       message: "The agent is idle, so your message starts a turn now.",
@@ -118,6 +141,7 @@ describe("buildNoWaitResult", () => {
       }),
     ).toEqual({
       agentId,
+      messageId: "implementation-result",
       status: "sent",
       disposition: "steered",
       activeTurnBehavior: "steer",
@@ -129,6 +153,7 @@ describe("buildNoWaitResult", () => {
   it("leaves the behavior out when the host does not report one", () => {
     expect(buildNoWaitResult(agentId, { messageId: "implementation-result" })).toEqual({
       agentId,
+      messageId: "implementation-result",
       status: "sent",
       message: "Message sent, not waiting for completion",
     });

@@ -1,3 +1,4 @@
+import type { AgentWaitOutput } from "./commands/agent/wait.js";
 import { Command, Option } from "commander";
 import { withOutput } from "./output/with-output.js";
 import {
@@ -153,11 +154,11 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   {
     name: "wait",
     args: ["<id>"],
-    description: "Wait for an agent to become idle",
+    description: "Wait for an agent to become idle or collect the reply to a specific message",
     load: async () => {
       const { addWaitOptions, runWaitCommand } = await import("./commands/agent/wait.js");
       return addJsonAndDaemonHostOptions(addWaitOptions(new Command("wait"))).action(
-        withOutput(runWaitCommand),
+        withOutput<AgentWaitOutput, [string]>(runWaitCommand),
       );
     },
   },

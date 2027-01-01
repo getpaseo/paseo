@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Command, Option } from "commander";
 import {
   getStructuredAgentResponse,
@@ -98,6 +99,7 @@ export function addRunOptions(cmd: Command): Command {
 /** Result type for agent run command */
 export interface AgentRunResult {
   agentId: string;
+  messageId?: string;
   status: "created" | "running" | "completed" | "timeout" | "permission" | "error";
   provider: string;
   cwd: string;
@@ -707,7 +709,7 @@ export async function runRunCommand(
       };
     }
 
-    // Create the agent
+    const messageId = waitsForFinish(options) ? undefined : randomUUID();
     const agent = await client.createAgent({
       provider: resolvedProviderModel.provider,
       cwd: runCwd,
@@ -718,13 +720,14 @@ export async function runRunCommand(
       model: resolvedProviderModel.model,
       thinkingOptionId,
       initialPrompt: prompt,
+      clientMessageId: messageId,
       images,
       env: requestEnv,
       labels: Object.keys(labels).length > 0 ? labels : undefined,
     });
 
     // Default run behavior is foreground: wait for completion unless --no-wait is set.
-    if (waitsForFinish(options)) {
+    if (!messageId) {
       const state = await client.waitForFinish(agent.id, waitTimeoutMs);
       await client.close();
 
@@ -742,7 +745,7 @@ export async function runRunCommand(
 
     return {
       type: "single",
-      data: toRunResult(agent),
+      data: { ...toRunResult(agent), messageId },
       schema: agentRunSchema,
     };
   } catch (err) {

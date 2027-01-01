@@ -1,10 +1,16 @@
+import { Command } from "commander";
 import { describe, expect, it } from "vitest";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type {
   DaemonClient,
   FetchAgentTimelinePayload,
 } from "@getpaseo/client/internal/daemon-client";
-import { buildWaitResult, getRecentActivityTranscript } from "./wait.js";
+import {
+  addWaitOptions,
+  buildWaitResult,
+  getRecentActivityTranscript,
+  runWaitCommand,
+} from "./wait.js";
 
 const agentId = "11111111-1111-4111-8111-111111111111";
 
@@ -99,5 +105,39 @@ describe("buildWaitResult", () => {
         projection: "projected",
       }),
     ]);
+  });
+});
+
+it("parses --message-id on wait and rejects a blank ID", async () => {
+  const command = addWaitOptions(new Command());
+  command.action(() => {});
+  await command.parseAsync([agentId, "--message-id", "caller-id", "--timeout", "300"], {
+    from: "user",
+  });
+  expect(command.opts()).toEqual({ messageId: "caller-id", timeout: "300" });
+  await expect(
+    runWaitCommand(
+      agentId,
+      {
+        messageId: " \t ",
+        daemonTarget: { kind: "endpoint", host: "example.test:12345" },
+      },
+      command,
+    ),
+  ).rejects.toMatchObject({ code: "INVALID_MESSAGE_ID" });
+});
+
+it("keeps plain wait's activity preview in its existing result", () => {
+  expect(
+    buildWaitResult({
+      state: { status: "idle", final: null, error: null, lastMessage: "reply B" },
+      resolvedAgentId: agentId,
+      recentActivity: "recent activity B",
+      timeoutLabel: null,
+    }),
+  ).toEqual({
+    agentId,
+    status: "idle",
+    message: "Agent is idle.\nLast 5 activity items:\nrecent activity B",
   });
 });
