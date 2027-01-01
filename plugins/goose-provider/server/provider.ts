@@ -2,6 +2,7 @@ import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { gooseConfigFingerprint } from "./catalog-cache-key.js";
 import { gooseModels } from "./models.js";
+import { gooseSystemPrompt } from "./system-prompt.js";
 
 export function createGooseProvider(): ProviderRegistration {
   const provider = runAcpProvider({
@@ -10,7 +11,7 @@ export function createGooseProvider(): ProviderRegistration {
     description: "A local, extensible, open source AI agent that automates engineering tasks",
     icon: "icon.svg",
     command: ["goose", "acp"],
-    transformers: [gooseModels],
+    transformers: [gooseModels, gooseSystemPrompt],
   });
   return {
     ...provider,
