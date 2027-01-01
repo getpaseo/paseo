@@ -18,12 +18,16 @@ import { grokEnv } from "./cli.js";
 import { mapGrokError } from "./errors.js";
 import { createGrokInstallation } from "./installation.js";
 import { decorateGrokModel, readGrokModelList } from "./models.js";
-import { approveGrokPlan, grokPlanTimeline } from "./plan.js";
+import { approveGrokPlan } from "./plan.js";
 import { askGrokQuestions } from "./questions.js";
 import { checkGrokStatus } from "./status.js";
 import { steerGrokPrompt } from "./steer.js";
 import { createGrokSubagentObserver } from "./subagents.js";
-import { mapGrokToolCall } from "./tool-calls.js";
+import {
+  buildCompletedBackgroundShellItem,
+  grokToolCallTimeline,
+  mapGrokToolCall,
+} from "./tool-calls.js";
 import { createGrokTurnUsage } from "./turn-usage.js";
 
 const GROK_DOCS_URL = "https://paseo.sh/docs/providers/grok";
@@ -86,9 +90,74 @@ const extensionRequests = new Map<string, ExtensionAnswer>([
 // Grok answers extension requests with the payload under a second `result`.
 const extensionResultSchema = z.object({ result: z.json() });
 
+const TASK_NOTIFICATION_METHODS = new Set([
+  "_x.ai/task_backgrounded",
+  "_x.ai/task_completed",
+  "_x.ai/session_notification",
+  "_x.ai/session/update",
+]);
+
+const taskNotificationSchema = z.object({
+  update: z.object({
+    sessionUpdate: z.string(),
+    task_id: z.string().optional().catch(undefined),
+    tool_call_id: z.string().optional().catch(undefined),
+    command: z.string().optional().catch(undefined),
+    cwd: z.string().optional().catch(undefined),
+    task_snapshot: z
+      .object({
+        task_id: z.string(),
+        command: z.string().optional().catch(undefined),
+        cwd: z.string().optional().catch(undefined),
+        output: z.string().optional().catch(undefined),
+        exit_code: z.number().int().optional().catch(undefined),
+        signal: z.string().nullish().catch(undefined),
+      })
+      .optional()
+      .catch(undefined),
+  }),
+});
+
 /** One connection's view of Grok. It keeps the model `_meta` that config options leave out. */
 function createGrokTransformer() {
   const metadata = new Map<string, ProviderModel["metadata"]>();
+  const backgroundTasks = new Map<
+    string,
+    Map<string, { toolCallId: string; command: string; cwd?: string }>
+  >();
+  function handleTaskNotification(sessionId: string, method: string, params: unknown) {
+    if (!TASK_NOTIFICATION_METHODS.has(method)) return undefined;
+    const update = taskNotificationSchema.safeParse(params).data?.update;
+    if (update?.sessionUpdate === "task_backgrounded" && update.task_id && update.command) {
+      const tasks = backgroundTasks.get(sessionId) ?? new Map();
+      tasks.set(update.task_id, {
+        toolCallId: update.tool_call_id ?? update.task_id,
+        command: update.command,
+        cwd: update.cwd,
+      });
+      backgroundTasks.set(sessionId, tasks);
+      return null;
+    }
+    if (update?.sessionUpdate === "task_completed" && update.task_snapshot) {
+      const snap = update.task_snapshot;
+      const tasks = backgroundTasks.get(sessionId);
+      const tracked = tasks?.get(snap.task_id);
+      if (!tracked) return null;
+      tasks?.delete(snap.task_id);
+      return {
+        type: "timeline" as const,
+        item: buildCompletedBackgroundShellItem({
+          toolCallId: tracked.toolCallId,
+          command: snap.command || tracked.command,
+          cwd: snap.cwd || tracked.cwd,
+          output: snap.output || undefined,
+          exitCode: snap.exit_code,
+          signal: snap.signal ?? null,
+        }),
+      };
+    }
+    return undefined;
+  }
   function remember(models: readonly ProviderModel[]): void {
     for (const model of models) {
       if (model.metadata !== undefined) metadata.set(model.id, model.metadata);
@@ -132,6 +201,12 @@ function createGrokTransformer() {
         remember(readGrokModelList(notification.params) ?? []);
         return null;
       }
+      const taskUpdate = handleTaskNotification(
+        context.sessionId,
+        notification.method,
+        notification.params,
+      );
+      if (taskUpdate !== undefined) return taskUpdate;
       return turnUsage.notification(notification, context);
     },
     config: (state, context) => {
@@ -145,7 +220,7 @@ function createGrokTransformer() {
       return { ...command, kind };
     },
     toolCall: mapGrokToolCall,
-    toolCallTimeline: grokPlanTimeline,
+    toolCallTimeline: grokToolCallTimeline,
     createSessionObserver: createGrokSubagentObserver,
     turnEnd: turnUsage.turnEnd,
     error: mapGrokError,
@@ -153,8 +228,14 @@ function createGrokTransformer() {
 
   return {
     transformer,
-    forgetSession: turnUsage.forgetSession,
-    clear: turnUsage.clear,
+    forgetSession(sessionId: string) {
+      backgroundTasks.delete(sessionId);
+      turnUsage.forgetSession(sessionId);
+    },
+    clear() {
+      backgroundTasks.clear();
+      turnUsage.clear();
+    },
   };
 }
 
@@ -225,6 +306,7 @@ export function createGrokProvider(): ProviderRegistration {
       acpOptions: {
         selectAuthMethod: (context) => selectGrokAuthMethod(env, context),
         waitForInitialCommands: true,
+        clientCapabilities: { meta: { "x.ai/bashOutputNoColor": true } },
         autoAcceptMode: { mode: fullAccessMode, nativeMode: "default" },
         modeMetadata,
       },
