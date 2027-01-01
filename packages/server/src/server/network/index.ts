@@ -1,11 +1,13 @@
 import type { Agent } from "node:http";
 import { EnvHttpProxyAgent, Pool, setGlobalDispatcher } from "undici";
 import { HttpsProxyAgent } from "https-proxy-agent";
+import { macOSSystemProxy } from "./macos-system-proxy.js";
 
 interface ProxyEnvironment {
   httpProxy: string;
   httpsProxy: string;
   noProxy: string;
+  bypass?: (url: URL) => boolean;
 }
 
 let environment = readEnvironment(process.env, process.platform).environment;
@@ -81,22 +83,59 @@ export function initializeEnvironmentProxy(
   platform: NodeJS.Platform = process.platform,
 ): string[] {
   const resolved = readEnvironment(env, platform);
-  environment = resolved.environment;
+  installProxy(resolved.environment);
+  return resolved.ignored;
+}
+
+interface DaemonProxyOptions {
+  desktopManaged?: boolean;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  readSystemProxy?: () => string | Promise<string>;
+}
+
+export async function initializeDaemonProxy({
+  desktopManaged,
+  env = process.env,
+  platform = process.platform,
+  readSystemProxy,
+}: DaemonProxyOptions): Promise<string[]> {
+  const { environment: explicit, ignored } = readEnvironment(env, platform);
+  const system =
+    platform === "darwin" &&
+    desktopManaged &&
+    !explicit.httpProxy &&
+    !explicit.httpsProxy &&
+    ignored.length === 0
+      ? await macOSSystemProxy(readSystemProxy)
+      : undefined;
+  installProxy({ ...explicit, ...system });
+  return ignored;
+}
+
+function installProxy(settings: ProxyEnvironment): void {
+  environment = settings;
+  const { bypass } = settings;
   setGlobalDispatcher(
     new EnvHttpProxyAgent({
       httpProxy: environment.httpProxy,
       httpsProxy: environment.httpsProxy,
       noProxy: bypassList(environment.noProxy),
       clientFactory: proxyClient,
+      // Undici defaults HTTPS to the HTTP proxy. macOS switches are independent,
+      // and its subnet and simple-host exclusions cannot be expressed in NO_PROXY.
+      factory: bypass
+        ? (origin, options) => new Pool(origin, bypass(new URL(origin)) ? undefined : options)
+        : undefined,
     }),
   );
-  return resolved.ignored;
 }
 
 /** ws uses Node HTTP agents rather than the fetch dispatcher. */
 export function webSocketProxyAgent(address: string): Agent | undefined {
   const url = new URL(address);
   const hostname = url.hostname.toLowerCase();
+  if (environment.bypass?.(url)) return undefined;
   const port = url.port || (url.protocol === "wss:" ? "443" : "80");
   const entries = bypassList(environment.noProxy)
     .toLowerCase()
