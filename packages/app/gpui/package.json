@@ -1,6 +1,6 @@
 {
   "name": "paseo-gpui",
-  "version": "0.23.1",
+  "version": "0.23.3",
   "private": true,
   "dependencies": {
     "@react-native-gpui/audio-capture": "https://github.com/getpaseo/react-native-gpui/releases/download/paseo-49/react-native-gpui-audio-capture-0.0.1.tgz",
