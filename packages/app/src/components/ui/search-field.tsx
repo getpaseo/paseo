@@ -3,6 +3,7 @@ import {
   Pressable,
   View,
   type NativeSyntheticEvent,
+  type PressableStateCallbackType,
   type TextInputKeyPressEventData,
   type TextInputProps,
 } from "react-native";
@@ -53,6 +54,7 @@ export interface SearchFieldProps {
   /** Escape empties the field. Off where Escape already closes the surface around it. */
   clearOnEscape?: boolean;
   autoFocus?: boolean;
+  onFocus?: () => void;
   onSubmitEditing?: () => void;
   /** After the text and the clear button, such as a loading indicator. */
   trailing?: ReactNode;
@@ -81,6 +83,7 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       variant = "default",
       clearOnEscape = false,
       autoFocus,
+      onFocus,
       onSubmitEditing,
       trailing,
       role,
@@ -170,6 +173,7 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
         autoCorrect={false}
         returnKeyType="search"
         autoFocus={autoFocus}
+        onFocus={onFocus}
         onSubmitEditing={onSubmitEditing}
         trailing={trailingContent}
         onKeyPress={clearOnEscape ? handleKeyPress : undefined}
@@ -203,6 +207,25 @@ function FloatingClearSlot({
   accessibilityLabel: string;
   testID?: string;
 }) {
+  const renderDisc = useCallback(
+    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => (
+      <View
+        style={[
+          styles.floatingClearDisc,
+          hovered ? styles.floatingClearDiscHovered : null,
+          pressed ? styles.floatingClearDiscPressed : null,
+        ]}
+      >
+        <ThemedX
+          size={FLOATING_CLEAR_GLYPH_SIZE}
+          strokeWidth={FLOATING_CLEAR_GLYPH_STROKE}
+          absoluteStrokeWidth
+          uniProps={floatingFillColorMapping}
+        />
+      </View>
+    ),
+    [],
+  );
   if (!visible) return <View style={styles.floatingTrailingSlot} />;
   return (
     <Pressable
@@ -212,14 +235,7 @@ function FloatingClearSlot({
       testID={testID}
       style={styles.floatingTrailingSlot}
     >
-      <View style={styles.floatingClearDisc}>
-        <ThemedX
-          size={FLOATING_CLEAR_GLYPH_SIZE}
-          strokeWidth={FLOATING_CLEAR_GLYPH_STROKE}
-          absoluteStrokeWidth
-          uniProps={floatingFillColorMapping}
-        />
-      </View>
+      {renderDisc}
     </Pressable>
   );
 }
@@ -277,6 +293,12 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.foregroundMuted,
     alignItems: "center",
     justifyContent: "center",
+  },
+  floatingClearDiscHovered: {
+    backgroundColor: theme.colors.foreground,
+  },
+  floatingClearDiscPressed: {
+    opacity: 0.85,
   },
   leadingSlot: {
     width: 16,

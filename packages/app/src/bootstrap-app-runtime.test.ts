@@ -67,7 +67,22 @@ it("starts catalog sync, discards only orphaned drafts, and hydrates workspace s
   let catalogStarts = 0;
   let catalogStops = 0;
   let hydrateCalls = 0;
+  let prefetchCalls = 0;
+  let prefetchDisposals = 0;
+  let hostBootstrapCalls = 0;
+  const events: string[] = [];
   const runtime = createAppRuntime({
+    prefetchStartupStorage: () => {
+      prefetchCalls += 1;
+      events.push("prefetch");
+      return () => {
+        prefetchDisposals += 1;
+      };
+    },
+    startHostRuntimeBootstrap: async () => {
+      hostBootstrapCalls += 1;
+      events.push("host-bootstrap");
+    },
     startPluginCatalogSync: () => {
       catalogStarts += 1;
       return () => {
@@ -77,6 +92,7 @@ it("starts catalog sync, discards only orphaned drafts, and hydrates workspace s
     sweepOrphanedWorkspaceDrafts,
     hydrateLastWorkspaceSelection: async () => {
       hydrateCalls += 1;
+      events.push("hydrate-workspace");
     },
   });
 
@@ -85,11 +101,15 @@ it("starts catalog sync, discards only orphaned drafts, and hydrates workspace s
   try {
     // Repeat start while active must not re-run startup services.
     runtime.start();
+    expect(prefetchCalls).toBe(1);
+    expect(hostBootstrapCalls).toBe(1);
     expect(catalogStarts).toBe(1);
     expect(catalogStops).toBe(0);
     expect(hydrateCalls).toBe(1);
+    expect(events[0]).toBe("prefetch");
 
     await vi.waitFor(() => {
+      expect(prefetchDisposals).toBe(1);
       expect(useDraftStore.getState().drafts[orphanDraftKey]).toMatchObject({
         lifecycle: "abandoned",
         input: { text: "", attachments: [] },
@@ -106,6 +126,8 @@ it("starts catalog sync, discards only orphaned drafts, and hydrates workspace s
     expect(catalogStops).toBe(1);
 
     restartedStop = runtime.start();
+    expect(prefetchCalls).toBe(2);
+    expect(hostBootstrapCalls).toBe(2);
     expect(catalogStarts).toBe(2);
     expect(catalogStops).toBe(1);
     expect(hydrateCalls).toBe(2);

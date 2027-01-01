@@ -388,7 +388,11 @@
     "metaTitle": "Paseo – 随时随地运行 Claude Code、Codex、Copilot、OpenCode",
     "metaDescription": "面向 Claude Code、Codex、OpenCode、Pi 以及另外 30 多个编程 Agent 的开源应用。在你自己的机器上并行运行多个 Agent。编辑器、终端、diff、拉取请求和浏览器集于一个窗口。桌面端一次下载即可使用，iOS 和 Android 上提供完整应用。",
     "title": "面向 Agent 的<br/>开发环境",
-    "subtitle": "同时运行多个编程 Agent，<mobileBreak/>在任何机器上。<br/>在桌前，也在手机上。"
+    "subtitle": "同时运行多个编程 Agent，<mobileBreak/>在任何机器上。<br/>在桌前，也在手机上。",
+    "announcement": {
+      "tag": "博客",
+      "label": "Paseo 的第一年，以及接下来要做的事"
+    }
   },
   "agents": {
     "metaTitle": "支持的 Agent – Paseo 可运行的所有编程 Agent",
@@ -659,7 +663,13 @@
     "nightlyAndroidNote": "作为 Paseo Nightly 并行安装",
     "nightlyIosNote": "会覆盖 App Store 版 Paseo。可随时从 App Store 重新安装以切回稳定版。",
     "reportIssue": "报告问题",
-    "viewChanges": "查看更改"
+    "viewChanges": "查看更改",
+    "nativeDesktop": "原生桌面端（实验性）",
+    "nativeDesktopDescription": "使用 GPUI 而非 Electron 运行的桌面应用",
+    "nativeMacRequirement": "需要 macOS 15 或更高版本",
+    "nativeLinuxRequirement": "需要 Vulkan",
+    "nativeSetup": "请保持当前的 Paseo 应用打开，原生应用会连接到它。更新需要手动下载。",
+    "discussOnDiscord": "在 Discord 上讨论"
   },
   "thanks": {
     "metaTitle": "感谢下载 Paseo",

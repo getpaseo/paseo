@@ -1,19 +1,29 @@
 use crate::image_source::{resolve_image_source, ImageFit, ImageSource};
 use crate::model::{
     argb_or, normalize_font_family, parse_font_weight, text_align_of, AstNode, BlockStyle,
-    LinkVariantStyle, MarkdownSnapshot, MarkdownStyle,
+    FindMatchStyle, LinkVariantStyle, MarkdownSnapshot, MarkdownStyle,
 };
 use react_native_gpui::host_component::{
     measure_rich_text, measure_text, rich_text_range_rects, RichParagraph, RichTextAlign,
     RichTextRun, TextStyle,
 };
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkInfo {
+    pub id: usize,
+    pub url: String,
+    pub source_type: String,
+    pub title: Option<String>,
+    pub text: String,
+}
 
 #[derive(Clone, Debug)]
 pub struct LinkSpan {
     pub byte_range: Range<usize>,
-    pub url: String,
-    pub source_type: String,
+    pub info: Arc<LinkInfo>,
 }
 
 #[derive(Clone, Debug)]
@@ -22,8 +32,7 @@ pub struct InteractiveLinkRect {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    pub url: String,
-    pub source_type: String,
+    pub info: Arc<LinkInfo>,
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +124,7 @@ pub struct LaidOutCodeBlock {
     pub inset: f32,
     pub header_height: f32,
     pub header_font_size: f32,
+    pub header_font_family: String,
     pub language: String,
     pub display_language: String,
     pub code: String,
@@ -169,6 +179,7 @@ pub struct LaidOutTableCell {
     pub pad_y: f32,
     pub bg_color: u32,
     pub paragraph: RichParagraph,
+    pub links: Vec<LinkSpan>,
     pub text_width: f32,
     pub text_height: f32,
 }
@@ -251,6 +262,7 @@ pub struct LaidOutDocument {
     pub selectable: bool,
     /// ARGB, `0` when the app did not choose one.
     pub selection_color: u32,
+    pub find_match: FindMatchStyle,
     pub width: f32,
     pub height: f32,
     pub items: Vec<LaidOutItem>,
@@ -258,6 +270,8 @@ pub struct LaidOutDocument {
     pub task_toggles: Vec<InteractiveTaskRect>,
     pub code_copies: Vec<InteractiveCopyRect>,
     pub images: Vec<InteractiveImageRect>,
+    pub image_press_enabled: bool,
+    pub image_context_menu_enabled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -271,8 +285,10 @@ struct InlineCtx {
     line_height: f32,
     underline: bool,
     strikethrough: bool,
+    link_id: Option<usize>,
     link_url: Option<String>,
     link_source_type: Option<String>,
+    link_title: Option<String>,
 }
 
 impl InlineCtx {
@@ -307,8 +323,10 @@ impl InlineCtx {
             line_height,
             underline: false,
             strikethrough: false,
+            link_id: None,
             link_url: None,
             link_source_type: None,
+            link_title: None,
         }
     }
 }
@@ -328,10 +346,20 @@ struct InlineImageSpan {
     height: f32,
 }
 
+struct BuildingLink {
+    byte_range: Range<usize>,
+    id: usize,
+    url: String,
+    source_type: String,
+    title: Option<String>,
+    text: String,
+}
+
 struct InlineBuilder<'a> {
     style: &'a MarkdownStyle,
+    next_link_id: &'a mut usize,
     runs: Vec<RichTextRun>,
-    links: Vec<LinkSpan>,
+    links: Vec<BuildingLink>,
     plain_text: String,
     /// `None` where the caller cannot paint over its text (table cells), so an
     /// image there stays its alt text.
@@ -339,9 +367,10 @@ struct InlineBuilder<'a> {
 }
 
 impl<'a> InlineBuilder<'a> {
-    fn new(style: &'a MarkdownStyle) -> Self {
+    fn new(style: &'a MarkdownStyle, next_link_id: &'a mut usize) -> Self {
         Self {
             style,
+            next_link_id,
             runs: Vec::new(),
             links: Vec::new(),
             plain_text: String::new(),
@@ -426,22 +455,31 @@ impl<'a> InlineBuilder<'a> {
         self.plain_text.push_str(text);
         let end = self.plain_text.len();
 
-        if let (Some(url), Some(src)) = (&ctx.link_url, &ctx.link_source_type) {
+        if let (Some(link_id), Some(url), Some(src)) =
+            (ctx.link_id, &ctx.link_url, &ctx.link_source_type)
+        {
             if let Some(last) = self.links.last_mut() {
-                if last.byte_range.end == start && last.url == *url && last.source_type == *src {
+                if last.byte_range.end == start && last.id == link_id {
                     last.byte_range.end = end;
+                    last.text.push_str(text);
                 } else {
-                    self.links.push(LinkSpan {
+                    self.links.push(BuildingLink {
                         byte_range: start..end,
+                        id: link_id,
                         url: url.clone(),
                         source_type: src.clone(),
+                        title: ctx.link_title.clone(),
+                        text: text.to_string(),
                     });
                 }
             } else {
-                self.links.push(LinkSpan {
+                self.links.push(BuildingLink {
                     byte_range: start..end,
+                    id: link_id,
                     url: url.clone(),
                     source_type: src.clone(),
+                    title: ctx.link_title.clone(),
+                    text: text.to_string(),
                 });
             }
         }
@@ -625,8 +663,15 @@ impl<'a> InlineBuilder<'a> {
                     next.background_color = link_bg;
                 }
                 if !url.is_empty() {
+                    let link_id = *self.next_link_id;
+                    *self.next_link_id += 1;
+                    next.link_id = Some(link_id);
                     next.link_url = Some(url);
                     next.link_source_type = Some(source_type.to_string());
+                    next.link_title = node
+                        .attr("title")
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
                 }
                 for child in node.children_slice() {
                     self.walk(child, &next);
@@ -656,13 +701,36 @@ impl<'a> InlineBuilder<'a> {
     }
 
     fn finish(self, text_align: RichTextAlign) -> BuiltParagraph {
+        let mut shared_info: HashMap<usize, Arc<LinkInfo>> = HashMap::new();
+        let links = self
+            .links
+            .into_iter()
+            .map(|link| {
+                let info = shared_info
+                    .entry(link.id)
+                    .or_insert_with(|| {
+                        Arc::new(LinkInfo {
+                            id: link.id,
+                            url: link.url,
+                            source_type: link.source_type,
+                            title: link.title,
+                            text: link.text,
+                        })
+                    })
+                    .clone();
+                LinkSpan {
+                    byte_range: link.byte_range,
+                    info,
+                }
+            })
+            .collect();
         BuiltParagraph {
             paragraph: RichParagraph {
                 runs: self.runs,
                 text_align,
                 max_lines: 0,
             },
-            links: self.links,
+            links,
             plain_text: self.plain_text,
             inline_images: self.inline_images.unwrap_or_default(),
         }
@@ -680,6 +748,7 @@ struct LayoutEngine<'a> {
     snapshot: &'a MarkdownSnapshot,
     doc: LaidOutDocument,
     task_index: i32,
+    next_link_id: usize,
 }
 
 impl<'a> LayoutEngine<'a> {
@@ -688,6 +757,7 @@ impl<'a> LayoutEngine<'a> {
             snapshot,
             doc: LaidOutDocument::default(),
             task_index: 0,
+            next_link_id: 1,
         }
     }
 
@@ -739,8 +809,8 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
-    /// Makes a painted image pressable when the snapshot asks for image presses.
-    fn register_image_press(
+    /// Makes a painted image interactive when the snapshot asks for image presses or context menus.
+    fn register_image_rect(
         &mut self,
         x: f32,
         y: f32,
@@ -749,7 +819,9 @@ impl<'a> LayoutEngine<'a> {
         url: &str,
         alt_text: &str,
     ) {
-        if !self.snapshot.enable_image_press || url.is_empty() {
+        if (!self.snapshot.enable_image_press && !self.snapshot.enable_image_context_menu)
+            || url.is_empty()
+        {
             return;
         }
         self.doc.images.push(InteractiveImageRect {
@@ -787,7 +859,8 @@ impl<'a> LayoutEngine<'a> {
         if strikethrough_all {
             ctx.strikethrough = true;
         }
-        let mut builder = InlineBuilder::new(self.style()).with_inline_images();
+        let mut builder =
+            InlineBuilder::new(&self.snapshot.style, &mut self.next_link_id).with_inline_images();
         if node.node_type == "LatexMathDisplay" {
             builder.walk(node, &ctx);
         } else {
@@ -824,8 +897,7 @@ impl<'a> LayoutEngine<'a> {
                             y: y + ry,
                             width: rw,
                             height: rh,
-                            url: link.url.clone(),
-                            source_type: link.source_type.clone(),
+                            info: link.info.clone(),
                         });
                     }
                 }
@@ -850,7 +922,7 @@ impl<'a> LayoutEngine<'a> {
             let height = image.height.min(rh);
             let rect_x = x + rx;
             let rect_y = y + ry + (rh - height) * 0.5;
-            self.register_image_press(rect_x, rect_y, width, height, &image.url, &image.alt_text);
+            self.register_image_rect(rect_x, rect_y, width, height, &image.url, &image.alt_text);
             self.doc.items.push(LaidOutItem::InlineImage {
                 x: rect_x,
                 y: rect_y,
@@ -1374,10 +1446,12 @@ impl<'a> LayoutEngine<'a> {
                 let pad = if cb.padding > 0.0 { cb.padding } else { 12.0 };
                 let inset = pad + border_width;
                 let header_font_size = font_size * 0.85;
+                let header_font_family = normalize_font_family(&self.style().paragraph.font_family);
                 let header_h = if self.snapshot.is_gfm {
                     let label_h = measure_text(
                         "Ag",
                         &TextStyle {
+                            family: header_font_family.clone(),
                             size: header_font_size,
                             weight: 500,
                             ..Default::default()
@@ -1492,6 +1566,7 @@ impl<'a> LayoutEngine<'a> {
                         inset,
                         header_height: header_h,
                         header_font_size,
+                        header_font_family,
                         language,
                         display_language,
                         code,
@@ -1616,10 +1691,13 @@ impl<'a> LayoutEngine<'a> {
                             line_height,
                             underline: false,
                             strikethrough: false,
+                            link_id: None,
                             link_url: None,
                             link_source_type: None,
+                            link_title: None,
                         };
-                        let mut builder = InlineBuilder::new(self.style());
+                        let mut builder =
+                            InlineBuilder::new(&self.snapshot.style, &mut self.next_link_id);
                         if let Some(c) = cell_node {
                             for ch in c.children_slice() {
                                 builder.walk(ch, &ctx);
@@ -1720,8 +1798,7 @@ impl<'a> LayoutEngine<'a> {
                                     y: cur_y + pad_y + ry,
                                     width: rw,
                                     height: rh,
-                                    url: link.url.clone(),
-                                    source_type: link.source_type.clone(),
+                                    info: link.info.clone(),
                                 });
                             }
                         }
@@ -1735,6 +1812,7 @@ impl<'a> LayoutEngine<'a> {
                             pad_y,
                             bg_color: row_bg,
                             paragraph: cell.paragraph,
+                            links: cell.links,
                             text_width: text_w,
                             text_height: th,
                         });
@@ -1810,7 +1888,7 @@ impl<'a> LayoutEngine<'a> {
                     &im.resize_mode,
                     im.aspect_ratio > 0.0 || im.max_height > 0.0,
                 );
-                self.register_image_press(x, y, w, h, &url, &alt_text);
+                self.register_image_rect(x, y, w, h, &url, &alt_text);
                 self.doc.items.push(LaidOutItem::Image {
                     x,
                     y,
@@ -1863,6 +1941,9 @@ impl<'a> LayoutEngine<'a> {
         self.doc.content_hash = self.snapshot.content_hash;
         self.doc.selectable = self.snapshot.selectable;
         self.doc.selection_color = self.snapshot.selection_color;
+        self.doc.find_match = self.snapshot.style.find_match;
+        self.doc.image_press_enabled = self.snapshot.enable_image_press;
+        self.doc.image_context_menu_enabled = self.snapshot.enable_image_context_menu;
         let children = self.snapshot.ast.children_slice();
         let (content_w, total_h) = self.layout_children(
             children,
@@ -2074,19 +2155,78 @@ mod tests {
     }
 
     #[test]
-    fn normalize_font_family_matches_text_renderer() {
+    fn normalize_font_family_preserves_css_stacks_and_explicit_families() {
         assert_eq!(normalize_font_family(""), "");
-        assert_eq!(normalize_font_family("normal"), "");
-        assert_eq!(normalize_font_family("System"), "");
-        assert_eq!(normalize_font_family("sans-serif"), "");
+        assert_eq!(normalize_font_family("   "), "");
+        assert_eq!(normalize_font_family("normal"), "normal");
+        assert_eq!(normalize_font_family("System"), "System");
+        assert_eq!(normalize_font_family("sans-serif"), "sans-serif");
         assert_eq!(
             normalize_font_family("system-ui, -apple-system, sans-serif"),
-            ""
+            "system-ui, -apple-system, sans-serif"
         );
         assert_eq!(normalize_font_family("monospace"), "monospace");
-        assert_eq!(normalize_font_family("ui-monospace"), "monospace");
-        assert_eq!(normalize_font_family("Menlo, Monaco"), "monospace");
+        assert_eq!(normalize_font_family("ui-monospace"), "ui-monospace");
+        assert_eq!(normalize_font_family("Monaco"), "Monaco");
+        assert_eq!(normalize_font_family("Courier New"), "Courier New");
+        assert_eq!(normalize_font_family("Roboto"), "Roboto");
+        assert_eq!(
+            normalize_font_family("  'Fira Code', Menlo, monospace  "),
+            "'Fira Code', Menlo, monospace"
+        );
         assert_eq!(normalize_font_family("CustomFont"), "CustomFont");
+    }
+
+    #[test]
+    fn code_and_prose_runs_preserve_font_stacks_and_code_block_header_inherits_ui_font() {
+        let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "ast": {
+                "type": "Document",
+                "children": [
+                    {
+                        "type": "Paragraph",
+                        "children": [
+                            { "type": "Text", "content": "hello " },
+                            { "type": "Code", "content": "x" }
+                        ]
+                    },
+                    {
+                        "type": "CodeBlock",
+                        "content": "let a = 1;",
+                        "attributes": { "language": "rust" }
+                    }
+                ]
+            },
+            "isGFM": true,
+            "style": {
+                "paragraph": { "fontFamily": "Roboto", "fontSize": 15 },
+                "code": { "fontFamily": "'Fira Code', Menlo, monospace" },
+                "codeBlock": { "fontFamily": "Monaco", "fontSize": 13 }
+            }
+        }))
+        .unwrap();
+        let doc = layout_document(&snap, Some(500.0));
+        let para = doc
+            .items
+            .iter()
+            .find_map(|item| match item {
+                LaidOutItem::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .expect("paragraph");
+        assert_eq!(para.paragraph.runs[0].family, "Roboto");
+        assert_eq!(para.paragraph.runs[1].family, "'Fira Code', Menlo, monospace");
+
+        let cb = doc
+            .items
+            .iter()
+            .find_map(|item| match item {
+                LaidOutItem::CodeBlock(cb) => Some(cb),
+                _ => None,
+            })
+            .expect("code block");
+        assert_eq!(cb.paragraph.runs[0].family, "Monaco");
+        assert_eq!(cb.header_font_family, "Roboto");
     }
 
     #[test]
@@ -2158,8 +2298,8 @@ mod tests {
         assert!((body_runs[3].size - 12.0).abs() < 0.01);
         assert_eq!(body_runs[3].family, "monospace");
         assert_eq!(paras[2].links.len(), 2);
-        assert_eq!(paras[2].links[0].source_type, "markdown");
-        assert_eq!(paras[2].links[1].source_type, "inline-code");
+        assert_eq!(paras[2].links[0].info.source_type, "markdown");
+        assert_eq!(paras[2].links[1].info.source_type, "inline-code");
     }
 
     #[test]
@@ -2619,5 +2759,146 @@ mod tests {
             *image_y + *height,
             "zero marginBottom must not inject extra spacing below the image"
         );
+    }
+
+    #[test]
+    fn image_context_menu_records_image_rects_without_enabling_press() {
+        let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "contentHash": 30,
+            "enableImagePress": false,
+            "enableImageContextMenu": true,
+            "style": {
+                "image": { "height": 180 }
+            },
+            "ast": {
+                "type": "Document",
+                "children": [
+                    {
+                        "type": "Image",
+                        "attributes": { "url": "file:///tmp/diagram.png", "alt": "Diagram" }
+                    }
+                ]
+            }
+        }))
+        .expect("snapshot");
+
+        let doc = layout_document(&snap, Some(320.0));
+        assert!(!doc.image_press_enabled);
+        assert!(doc.image_context_menu_enabled);
+        assert_eq!(doc.images.len(), 1);
+        assert_eq!(doc.images[0].url, "file:///tmp/diagram.png");
+        assert_eq!(doc.images[0].alt_text, "Diagram");
+    }
+
+    #[test]
+    fn layout_assigns_unique_link_ids_titles_and_visible_text_for_paragraph_and_table_links() {
+        let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "contentHash": 42,
+            "isGFM": true,
+            "style": { "paragraph": { "fontSize": 14, "lineHeight": 20 } },
+            "ast": {
+                "type": "Document",
+                "children": [
+                    {
+                        "type": "Paragraph",
+                        "children": [
+                            {
+                                "type": "Link",
+                                "attributes": { "url": "https://example.com", "title": "First doc" },
+                                "children": [
+                                    { "type": "Text", "content": "Docs" }
+                                ]
+                            },
+                            { "type": "Text", "content": " and " },
+                            {
+                                "type": "Link",
+                                "attributes": { "url": "https://example.com" },
+                                "children": [
+                                    { "type": "Text", "content": "Again" }
+                                ]
+                            }
+                        ]
+                    },
+                    {
+                        "type": "Table",
+                        "children": [
+                            {
+                                "type": "TableBody",
+                                "children": [
+                                    {
+                                        "type": "TableRow",
+                                        "children": [
+                                            {
+                                                "type": "TableCell",
+                                                "children": [
+                                                    {
+                                                        "type": "Link",
+                                                        "attributes": { "url": "src/index.ts:12", "title": "Entry" },
+                                                        "children": [
+                                                            { "type": "Text", "content": "index.ts" }
+                                                        ]
+                                                    }
+                                                ]
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        }))
+        .expect("snapshot");
+
+        let doc = layout_document(&snap, Some(400.0));
+        let para = doc
+            .items
+            .iter()
+            .find_map(|item| match item {
+                LaidOutItem::Paragraph(para) => Some(para),
+                _ => None,
+            })
+            .expect("paragraph");
+        assert_eq!(para.links.len(), 2);
+        assert_ne!(para.links[0].info.id, para.links[1].info.id);
+        assert_eq!(para.links[0].info.title.as_deref(), Some("First doc"));
+        assert_eq!(para.links[0].info.text, "Docs");
+        assert_eq!(para.links[1].info.title, None);
+        assert_eq!(para.links[1].info.text, "Again");
+
+        let table = doc
+            .items
+            .iter()
+            .find_map(|item| match item {
+                LaidOutItem::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("table");
+        assert_eq!(table.cells.len(), 1);
+        assert_eq!(table.cells[0].links.len(), 1);
+        assert_ne!(table.cells[0].links[0].info.id, para.links[0].info.id);
+        assert_ne!(table.cells[0].links[0].info.id, para.links[1].info.id);
+        assert_eq!(table.cells[0].links[0].info.title.as_deref(), Some("Entry"));
+        assert_eq!(table.cells[0].links[0].info.text, "index.ts");
+        for rect in &table.links {
+            assert!(Arc::ptr_eq(&table.cells[0].links[0].info, &rect.info));
+        }
+
+        // Multiple LinkSpans built from one occurrence share a single Arc<LinkInfo>.
+        let mut next_id = 10;
+        let mut builder = InlineBuilder::new(&snap.style, &mut next_id);
+        let mut ctx = InlineCtx::from_block(&snap.style.paragraph, 14.0, 400, 0xFF00_0000);
+        ctx.link_id = Some(99);
+        ctx.link_url = Some("https://shared.example".to_string());
+        ctx.link_source_type = Some("markdown".to_string());
+        ctx.link_title = Some("Shared".to_string());
+        builder.push_text("part1", &ctx);
+        // Simulate a non-contiguous gap (e.g. an inline image boundary).
+        builder.plain_text.push(' ');
+        builder.push_text("part2", &ctx);
+        let built = builder.finish(RichTextAlign::Left);
+        assert_eq!(built.links.len(), 2);
+        assert!(Arc::ptr_eq(&built.links[0].info, &built.links[1].info));
     }
 }

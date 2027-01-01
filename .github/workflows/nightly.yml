@@ -320,6 +320,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          PASEO_GPUI_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
           repo_root="$PWD"

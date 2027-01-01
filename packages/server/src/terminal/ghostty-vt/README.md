@@ -22,9 +22,9 @@ command's output or writing the unsolicited scheme report belongs to the caller.
 
 - `node scripts/fetch-official-wasm.mjs` downloads the release and checks both the hash and the signature.
 - `node scripts/fetch-official-wasm.mjs --verify` checks the committed `wasm/ghostty-vt.wasm` offline.
-- `node scripts/build-callbacks-wasm.mjs` regenerates `wasm/ghostty-callbacks.wasm`, a 243-byte module.
+- `node scripts/build-callbacks-wasm.mjs` regenerates `wasm/ghostty-callbacks.wasm`, a 275-byte module.
   libghostty-vt calls back through function pointers, which are indices into a WebAssembly table
-  that only WebAssembly functions can fill. This module holds six forwarding functions that call one
+  that only WebAssembly functions can fill. This module holds seven forwarding functions that call one
   JS import. `--check` verifies it still matches the generator.
 
 Struct layouts and enum values are read from `ghostty_type_json()` at load time (`internal/abi.ts`),

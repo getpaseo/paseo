@@ -36,6 +36,13 @@ export const NO_RAW_SETTINGS_ROW_MESSAGE =
   "SettingsSwitch, SettingsSelect, SettingsInput, SettingsAction, or SettingsDetailRow from " +
   "@/components/settings instead.";
 
+const RAW_SETTINGS_SECTION_PROPS = new Set(["section", "sectionHeader", "sectionHeaderTitle"]);
+
+export const NO_RAW_SETTINGS_SECTION_MESSAGE =
+  "Raw settings section styles bypass the spacing and text rail that SettingsSection owns. Use " +
+  "SettingsSection, without a title for a search field or an alert, or SettingsHeadingText for a " +
+  "card's title, from @/components/settings.";
+
 const noRawTextInput = {
   create(context) {
     return {
@@ -781,13 +788,72 @@ function isHandRolledSettingsRowStyle(node) {
   return hasRowDirection && hasSpaceBetween;
 }
 
+/** The entries a `settingsStyles` initializer defines, bare or inside `StyleSheet.create`. */
+function stylesheetEntries(node) {
+  if (node?.type === "CallExpression") return stylesheetEntries(node.arguments[0]);
+  if (node?.type === "ArrowFunctionExpression") return stylesheetEntries(node.body);
+  if (node?.type !== "ObjectExpression") return [];
+  return node.properties.filter((property) => property.type === "Property");
+}
+
+/**
+ * Reports `settingsStyles.<key>` for the keys a component owns, and reports
+ * `styles/settings.ts` defining one of them again.
+ */
+function ownedSettingsStyleVisitors(context, ownedKeys, message) {
+  const filename = context.filename.replaceAll("\\", "/");
+  const isSettingsStylesFile = filename.endsWith("/packages/app/src/styles/settings.ts");
+  return {
+    MemberExpression(node) {
+      if (node.computed && node.property.type !== "Literal") return;
+      const name = propertyName(node.property);
+      if (typeof name !== "string" || !ownedKeys.has(name)) return;
+      if (isSettingsStylesBinding(node.object, context.sourceCode)) {
+        context.report({ node: node.property, message });
+      }
+    },
+    VariableDeclarator(node) {
+      if (isSettingsStylesFile && node.id.name === "settingsStyles") {
+        for (const entry of stylesheetEntries(node.init)) {
+          if (entry.computed && entry.key.type !== "Literal") continue;
+          if (ownedKeys.has(propertyName(entry.key))) {
+            context.report({ node: entry.key, message });
+          }
+        }
+        return;
+      }
+      if (
+        node.id.type !== "ObjectPattern" ||
+        !isSettingsStylesBinding(node.init, context.sourceCode)
+      ) {
+        return;
+      }
+      for (const property of node.id.properties) {
+        if (property.type === "Property" && ownedKeys.has(propertyName(property.key))) {
+          context.report({ node: property, message });
+        }
+      }
+    },
+  };
+}
+
+const noRawSettingsSection = {
+  create(context) {
+    return ownedSettingsStyleVisitors(
+      context,
+      RAW_SETTINGS_SECTION_PROPS,
+      NO_RAW_SETTINGS_SECTION_MESSAGE,
+    );
+  },
+};
+
 const noRawSettingsRow = {
   create(context) {
     const filename = context.filename.replaceAll("\\", "/");
-    const isSettingsStylesFile = filename.endsWith("/packages/app/src/styles/settings.ts");
     const isSettingsScreen =
       SETTINGS_SCREEN_RE.test(filename) && !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(filename);
     return {
+      ...ownedSettingsStyleVisitors(context, RAW_SETTINGS_ROW_PROPS, NO_RAW_SETTINGS_ROW_MESSAGE),
       ImportDeclaration(node) {
         if (
           !isSettingsScreen ||
@@ -806,40 +872,9 @@ const noRawSettingsRow = {
           }
         }
       },
-      MemberExpression(node) {
-        if (node.computed && node.property.type !== "Literal") return;
-        const name = propertyName(node.property);
-        if (typeof name !== "string" || !RAW_SETTINGS_ROW_PROPS.has(name)) return;
-        if (isSettingsStylesBinding(node.object, context.sourceCode)) {
-          context.report({ node: node.property, message: NO_RAW_SETTINGS_ROW_MESSAGE });
-        }
-      },
-      VariableDeclarator(node) {
-        if (
-          node.id.type !== "ObjectPattern" ||
-          !isSettingsStylesBinding(node.init, context.sourceCode)
-        ) {
-          return;
-        }
-        for (const property of node.id.properties) {
-          if (
-            property.type === "Property" &&
-            RAW_SETTINGS_ROW_PROPS.has(propertyName(property.key))
-          ) {
-            context.report({ node: property, message: NO_RAW_SETTINGS_ROW_MESSAGE });
-          }
-        }
-      },
       ObjectExpression(node) {
         if (isSettingsScreen && isHandRolledSettingsRowStyle(node)) {
           context.report({ node, message: NO_RAW_SETTINGS_ROW_MESSAGE });
-        }
-      },
-      Property(node) {
-        if (!isSettingsStylesFile || node.computed) return;
-        const name = propertyName(node.key);
-        if (typeof name === "string" && RAW_SETTINGS_ROW_PROPS.has(name)) {
-          context.report({ node: node.key, message: NO_RAW_SETTINGS_ROW_MESSAGE });
         }
       },
     };
@@ -2330,6 +2365,7 @@ export default {
     "no-raw-pid-liveness-assert": noRawPidLivenessAssert,
     "no-raw-pressable": noRawPressable,
     "no-raw-settings-row": noRawSettingsRow,
+    "no-raw-settings-section": noRawSettingsSection,
     "no-raw-temp-fs": noRawTempFs,
     "no-raw-text-input": noRawTextInput,
     "no-raw-window-geometry": noRawWindowGeometry,

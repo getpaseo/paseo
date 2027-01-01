@@ -134,7 +134,6 @@ export interface CreateTerminalOptions {
   defaultColors?: TerminalDefaultColors;
   shell?: string;
   env?: Record<string, string>;
-  activityEnv?: Record<string, string>;
   rows?: number;
   cols?: number;
   name?: string;
@@ -167,8 +166,8 @@ function resolveInitialTitleMode(presetTitle: string | undefined): "auto" | "man
   return presetTitle?.trim() ? "manual" : "auto";
 }
 
-// Claude runs no `Stop` hook when the user interrupts a turn, so a standalone Ctrl-C or Escape
-// clears a working state. The exact match leaves out escape sequences and pasted text.
+// A standalone Ctrl-C or Escape clears a working state when the agent emits no completion status
+// on interrupt. The exact match leaves out escape sequences and pasted text.
 function isTerminalActivityInterruptInput(data: string): boolean {
   return data === "\x03" || data === "\x1b";
 }
@@ -180,7 +179,6 @@ interface BuildTerminalEnvironmentInput {
   baseEnv?: Record<string, string>;
   zshShellIntegrationDir?: string;
   paseoCliBinDir?: string | null;
-  paseoHookCliPath?: string | null;
 }
 
 interface EnsureNodePtySpawnHelperExecutableOptions {
@@ -378,38 +376,20 @@ export function buildTerminalEnvironment(
     input.env,
     terminalOverrides,
   );
-  const envWithAgentHooks = prependPaseoCliToPath(
+  const envWithPaseoCli = prependPaseoCliToPath(
     baseEnv,
     input.paseoCliBinDir === undefined ? resolvePaseoCliBinDir() : input.paseoCliBinDir,
   );
-  const envWithHookCli = injectPaseoHookCli(
-    envWithAgentHooks,
-    input.paseoHookCliPath === undefined ? resolvePaseoCliExecutablePath() : input.paseoHookCliPath,
-  );
 
   if (basename(input.shell) !== "zsh") {
-    return envWithHookCli;
+    return envWithPaseoCli;
   }
 
-  const originalZdotdir = envWithHookCli.ZDOTDIR ?? "";
+  const originalZdotdir = envWithPaseoCli.ZDOTDIR ?? "";
   return {
-    ...envWithHookCli,
+    ...envWithPaseoCli,
     PASEO_ZSH_ZDOTDIR: originalZdotdir,
     ZDOTDIR: prepareZshShellIntegrationRuntimeDir(input.zshShellIntegrationDir),
-  };
-}
-
-function injectPaseoHookCli(
-  env: Record<string, string>,
-  cliPath: string | null,
-): Record<string, string> {
-  if (!cliPath) {
-    return env;
-  }
-
-  return {
-    ...env,
-    PASEO_HOOK_CLI: resolvePath(resolveExternalProcessPath(cliPath)),
   };
 }
 
@@ -417,15 +397,11 @@ function injectPaseoHookCli(
 // daemon controlling a detached worker does), this process's otherwise.
 function resolveTerminalEnvironmentSource(
   input: Pick<CreateTerminalOptions, "baseEnv" | "paseoCliPath">,
-): Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir" | "paseoHookCliPath"> {
-  const source: Pick<
-    BuildTerminalEnvironmentInput,
-    "baseEnv" | "paseoCliBinDir" | "paseoHookCliPath"
-  > = {};
+): Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir"> {
+  const source: Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir"> = {};
   if (input.baseEnv) source.baseEnv = input.baseEnv;
   if (input.paseoCliPath !== undefined) {
     source.paseoCliBinDir = input.paseoCliPath ? dirname(input.paseoCliPath) : null;
-    source.paseoHookCliPath = input.paseoCliPath;
   }
   return source;
 }
@@ -664,7 +640,6 @@ export async function createTerminal(
     defaultColors,
     shell,
     env = {},
-    activityEnv = {},
     rows = 24,
     cols = 80,
     name = "Terminal",
@@ -714,7 +689,7 @@ export async function createTerminal(
     shell: spawnCommand,
     env: {
       ...env,
-      ...activityEnv,
+      PASEO_TERMINAL_ID: id,
       PASEO_WORKSPACE_ID: workspaceId,
     },
     ...(defaultColors ? { defaultColors } : {}),
@@ -732,7 +707,16 @@ export async function createTerminal(
     callbacks: {
       onWritePty: (data) => ptyProcess.write(data),
       onTitleChange: handleTerminalTitleChange,
-      onCommandFinished: emitCommandFinished,
+      onCommandFinished: (info) => {
+        activityTracker.clear();
+        emitCommandFinished(info);
+      },
+      onPromptStart: () => {
+        activityTracker.clear();
+      },
+      onProgramStatus: (status) => {
+        activityTracker.applyProgramStatus(status);
+      },
     },
   });
 
@@ -744,6 +728,9 @@ export async function createTerminal(
       rows,
       cwd,
       env: terminalEnv,
+      // Windows' inbox conhost.exe drops all inbound OSC sequences (including OSC 7501;? replies);
+      // node-pty's bundled conpty.dll delivers them intact.
+      ...(process.platform === "win32" ? { useConptyDll: true } : {}),
     });
   } catch (error) {
     terminal.dispose();

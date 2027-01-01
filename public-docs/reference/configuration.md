@@ -44,8 +44,8 @@ Stored at `$PASEO_HOME/config.json` (`~/.paseo/config.json` by default). The dae
 | `daemon.git.maxProcessesPerSecond`         | `number`             | `64`                                         | Positive integer limit on Git processes started per second.                                                                                                   |
 | `daemon.git.maxProcessConcurrency`         | `number`             | `8`                                          | Positive integer limit on concurrent Git processes.                                                                                                           |
 | `daemon.autoArchiveAfterMerge`             | `boolean`            | `false`                                      | Automatically archive safe worktree workspaces after their branch is merged.                                                                                  |
-| `daemon.enableTerminalAgentHooks`          | `boolean`            | `false`                                      | Install and report terminal agent activity hooks for supported providers.                                                                                     |
 | `daemon.appendSystemPrompt`                | `string`             | `""`                                         | Extra text appended to the system prompt of launched agents.                                                                                                  |
+| `daemon.defaultSystemPrompt`               | `boolean`            | `false`                                      | Append Paseo's built-in prompt, which tells interactive agents they run in Paseo and which tools are on.                                                      |
 | `daemon.terminalProfiles`                  | `TerminalProfile[]`  | Built-in defaults                            | Named terminal launch commands. Each item accepts `{ id, name, command, args?, icon? }`. An explicit `[]` removes built-in defaults.                          |
 | `daemon.agentProfiles`                     | `AgentProfile[]`     | —                                            | Named agent launch bundles. Each item accepts `{ id, name, provider, icon?, color?, model?, modeId?, thinkingOptionId?, options?, systemPrompt?, notes? }`.   |
 | `daemon.cors.allowedOrigins`               | `string[]`           | `["https://app.paseo.sh"]`                   | Allowed CORS origins for browser requests.                                                                                                                    |
@@ -129,8 +129,8 @@ Running `paseo reload` (or `paseo daemon config set`) validates the entire `conf
 - `daemon.usage.enabled`
 - `daemon.git.maxProcessesPerSecond` and `daemon.git.maxProcessConcurrency`
 - `daemon.autoArchiveAfterMerge`
-- `daemon.enableTerminalAgentHooks`
 - `daemon.appendSystemPrompt`
+- `daemon.defaultSystemPrompt`
 - `daemon.hostnames`, `daemon.cors.allowedOrigins`, and `daemon.trustedProxies`
 - `daemon.agentProfiles` and `daemon.terminalProfiles`
 - `agents.providers`
@@ -274,11 +274,8 @@ Active under foreground `paseo daemon run`, Docker, and direct supervisor launch
 
 Set automatically by the daemon in launched agent processes and workspace terminals.
 
-| Variable                      | Set in                                       | Description                                                                                                                                                     |
-| ----------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PASEO_AGENT_ID`              | Agent processes                              | ID of the running agent session. Used by CLI commands such as `paseo run`, `paseo send`, `paseo schedule`, and `paseo heartbeat` to identify the calling agent. |
-| `PASEO_WORKSPACE_ID`          | Agent processes, terminals, and `portScript` | ID of the workspace owning the agent or terminal.                                                                                                               |
-| `PASEO_TERMINAL_ID`           | Workspace terminals                          | ID of the workspace terminal session. Used by terminal activity hooks and process cleanup.                                                                      |
-| `PASEO_ACTIVITY_TOKEN`        | Workspace terminals                          | Per-terminal token authenticating terminal activity hook callbacks to the daemon.                                                                               |
-| `PASEO_TERMINAL_ACTIVITY_URL` | Workspace terminals                          | Local daemon endpoint receiving terminal activity hook events.                                                                                                  |
-| `PASEO_HOOK_CLI`              | Workspace terminals                          | Resolved path to the `paseo` CLI binary invoked by installed terminal agent hooks.                                                                              |
+| Variable             | Set in                                       | Description                                                                                                                                                     |
+| -------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PASEO_AGENT_ID`     | Agent processes                              | ID of the running agent session. Used by CLI commands such as `paseo run`, `paseo send`, `paseo schedule`, and `paseo heartbeat` to identify the calling agent. |
+| `PASEO_WORKSPACE_ID` | Agent processes, terminals, and `portScript` | ID of the workspace owning the agent or terminal.                                                                                                               |
+| `PASEO_TERMINAL_ID`  | Workspace terminals                          | ID of the workspace terminal session. Used by process cleanup.                                                                                                  |

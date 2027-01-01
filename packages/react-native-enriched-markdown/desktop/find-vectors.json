@@ -1,0 +1,464 @@
+[
+  {
+    "name": "ascii ignores case",
+    "query": "needle",
+    "text": "Needle NEEDLE needle nEeDlE",
+    "ranges": [
+      [
+        0,
+        6
+      ],
+      [
+        7,
+        13
+      ],
+      [
+        14,
+        20
+      ],
+      [
+        21,
+        27
+      ]
+    ]
+  },
+  {
+    "name": "final sigma",
+    "query": "σοφος",
+    "text": "ΣΟΦΟΣ σοφος σοφοσ σοφοΣ",
+    "ranges": [
+      [
+        0,
+        5
+      ],
+      [
+        6,
+        11
+      ],
+      [
+        12,
+        17
+      ],
+      [
+        18,
+        23
+      ]
+    ]
+  },
+  {
+    "name": "final sigma in the query",
+    "query": "ΟΔΟΣ",
+    "text": "οδος οδοσ",
+    "ranges": [
+      [
+        0,
+        4
+      ],
+      [
+        5,
+        9
+      ]
+    ]
+  },
+  {
+    "name": "long s",
+    "query": "s",
+    "text": "s S ſ",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        4,
+        5
+      ]
+    ]
+  },
+  {
+    "name": "micro sign and mu",
+    "query": "µ",
+    "text": "µ μ Μ m",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        4,
+        5
+      ]
+    ]
+  },
+  {
+    "name": "kelvin sign",
+    "query": "k",
+    "text": "k K \u212a",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        4,
+        5
+      ]
+    ]
+  },
+  {
+    "name": "angstrom sign",
+    "query": "å",
+    "text": "å Å \u212b a",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        4,
+        5
+      ]
+    ]
+  },
+  {
+    "name": "accented letters",
+    "query": "ünïcode",
+    "text": "Ünïcode ÜNÏCODE unicode",
+    "ranges": [
+      [
+        0,
+        7
+      ],
+      [
+        8,
+        15
+      ]
+    ]
+  },
+  {
+    "name": "sharp s folds to its capital only",
+    "query": "ß",
+    "text": "ß ẞ ss SS",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ]
+    ]
+  },
+  {
+    "name": "dotted capital i is not i",
+    "query": "i",
+    "text": "i I İ ı",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ]
+    ]
+  },
+  {
+    "name": "titlecase digraph",
+    "query": "ǆ",
+    "text": "Ǆ ǅ ǆ",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        4,
+        5
+      ]
+    ]
+  },
+  {
+    "name": "iota subscript and prosgegrammeni",
+    "query": "ι",
+    "text": "\u0345 ι Ι \u1fbe",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        6,
+        7
+      ]
+    ]
+  },
+  {
+    "name": "cyrillic rounded ve",
+    "query": "в",
+    "text": "В в \u1c80",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        4,
+        5
+      ]
+    ]
+  },
+  {
+    "name": "letters outside the basic plane",
+    "query": "𐐨",
+    "text": "a𐐀b𐐨",
+    "ranges": [
+      [
+        1,
+        3
+      ],
+      [
+        4,
+        6
+      ]
+    ]
+  },
+  {
+    "name": "offsets after an emoji",
+    "query": "done",
+    "text": "😀 done, Done",
+    "ranges": [
+      [
+        3,
+        7
+      ],
+      [
+        9,
+        13
+      ]
+    ]
+  },
+  {
+    "name": "words span any whitespace run",
+    "query": "hello world",
+    "text": "Hello  World, hello\nworld, hello\t\r\nworld, helloworld",
+    "ranges": [
+      [
+        0,
+        12
+      ],
+      [
+        14,
+        25
+      ],
+      [
+        27,
+        40
+      ]
+    ]
+  },
+  {
+    "name": "query is trimmed and split",
+    "query": "  hello \n  world  ",
+    "text": "say hello world now",
+    "ranges": [
+      [
+        4,
+        15
+      ]
+    ]
+  },
+  {
+    "name": "no-break and ideographic spaces",
+    "query": "a b",
+    "text": "a\u00a0b a\u3000b a\u2003b a\u202fb",
+    "ranges": [
+      [
+        0,
+        3
+      ],
+      [
+        4,
+        7
+      ],
+      [
+        8,
+        11
+      ],
+      [
+        12,
+        15
+      ]
+    ]
+  },
+  {
+    "name": "byte order mark counts as whitespace",
+    "query": "a b",
+    "text": "a\ufeffb",
+    "ranges": [
+      [
+        0,
+        3
+      ]
+    ]
+  },
+  {
+    "name": "next line does not count as whitespace",
+    "query": "a b",
+    "text": "a\u0085b",
+    "ranges": []
+  },
+  {
+    "name": "zero width space does not count as whitespace",
+    "query": "a b",
+    "text": "a\u200bb",
+    "ranges": []
+  },
+  {
+    "name": "no-break space in the query",
+    "query": "a\u00a0b",
+    "text": "a b",
+    "ranges": [
+      [
+        0,
+        3
+      ]
+    ]
+  },
+  {
+    "name": "matches do not overlap",
+    "query": "aa",
+    "text": "aaaaa",
+    "ranges": [
+      [
+        0,
+        2
+      ],
+      [
+        2,
+        4
+      ]
+    ]
+  },
+  {
+    "name": "regex characters are literal",
+    "query": "a.b",
+    "text": "a.b axb A.B",
+    "ranges": [
+      [
+        0,
+        3
+      ],
+      [
+        8,
+        11
+      ]
+    ]
+  },
+  {
+    "name": "more regex characters",
+    "query": "f(x) [0] {1} ^$ a+b* c? d|e \\",
+    "text": "f(x) [0] {1} ^$ a+b* c? d|e \\",
+    "ranges": [
+      [
+        0,
+        29
+      ]
+    ]
+  },
+  {
+    "name": "hash ampersand tilde and dash",
+    "query": "#1 && ~a -b",
+    "text": "#1 && ~a -b",
+    "ranges": [
+      [
+        0,
+        11
+      ]
+    ]
+  },
+  {
+    "name": "markdown syntax is plain text",
+    "query": "**bold**",
+    "text": "bold **bold**",
+    "ranges": [
+      [
+        5,
+        13
+      ]
+    ]
+  },
+  {
+    "name": "cjk",
+    "query": "漢字",
+    "text": "漢字と漢字",
+    "ranges": [
+      [
+        0,
+        2
+      ],
+      [
+        3,
+        5
+      ]
+    ]
+  },
+  {
+    "name": "no match",
+    "query": "absent",
+    "text": "nothing here",
+    "ranges": []
+  },
+  {
+    "name": "empty query",
+    "query": "",
+    "text": "anything",
+    "ranges": []
+  },
+  {
+    "name": "blank query",
+    "query": " \n\t ",
+    "text": "a \n\t b",
+    "ranges": []
+  },
+  {
+    "name": "empty text",
+    "query": "a",
+    "text": "",
+    "ranges": []
+  }
+]

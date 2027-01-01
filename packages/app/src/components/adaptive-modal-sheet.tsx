@@ -1086,7 +1086,7 @@ function AdaptiveModalSheetPresentation({
     [keyboard?.keys],
   );
   const overlayHandle = useOverlayRegistration({
-    name: "paseo/dialog",
+    name: "paseo.dialog",
     keys: overlayKeys,
     active: visible,
     layer: modalLayer,

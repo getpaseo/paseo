@@ -654,6 +654,13 @@ export const fr: TranslationResources = {
       linkCopiedLabel: "Lien",
       openFailed: "Impossible d'ouvrir le lien",
     },
+    imageActions: {
+      copyImage: "Copier l'image",
+      saveImageAs: "Enregistrer l'image sous…",
+      imageCopiedLabel: "Image",
+      copyFailed: "Impossible de copier l'image",
+      saveFailed: "Impossible d'enregistrer l'image",
+    },
     fileActions: {
       revealInFiles: "Afficher dans Fichiers",
       openInDefaultApp: "Ouvrir avec l’application par défaut",
@@ -792,6 +799,7 @@ export const fr: TranslationResources = {
         reservedName: "Ce nom est réservé. Choisissez-en un autre.",
         invalidName: "Saisissez un nom de 80 caractères maximum.",
         notFound: "Ce profil n'existe plus.",
+        loadFailed: "Impossible de charger les profils de navigateur.",
         saveFailed: "Impossible d'enregistrer le profil. Réessayez.",
         attachFailed: "Impossible d'ouvrir cet onglet dans son profil de navigateur.",
       },
@@ -1048,6 +1056,7 @@ export const fr: TranslationResources = {
       actions: {
         moreOptions: "Plus d’options",
         moreActions: "Plus d’actions",
+        gitActions: "Actions Git",
         commit: {
           label: "Commiter",
           pending: "Commit en cours…",
@@ -1063,10 +1072,48 @@ export const fr: TranslationResources = {
           pending: "Push en cours…",
           success: "Push effectué",
         },
-        pullAndPush: {
-          label: "Pull et push",
-          pending: "Pull et push en cours…",
-          success: "Pull et push effectués",
+        fetch: {
+          label: "Fetch",
+          pending: "Récupération...",
+          success: "Récupéré",
+        },
+        pullRebase: {
+          label: "Pull (rebase)",
+          pending: "Pull en cours...",
+          success: "Pull terminé",
+        },
+        publish: {
+          label: "Publier",
+          pending: "Publication...",
+          success: "Publiée",
+        },
+        republish: {
+          label: "Republier",
+          pending: "Publication...",
+          success: "Publiée",
+        },
+        forcePush: {
+          label: "Forcer le push",
+          pending: "Push en cours...",
+          success: "Push terminé",
+        },
+        sync: {
+          label: "Synchroniser",
+          pending: "Synchronisation...",
+          success: "Synchronisé",
+        },
+        commitAndPush: {
+          label: "Commit et push",
+          pending: "Commit et push en cours...",
+          success: "Commit et push terminés",
+        },
+        commitPushAndCreatePr: {
+          label: "Commit, push et créer la PR",
+          pending: "Création de la PR...",
+          success: "PR créée",
+          label_mr: "Commit, push et créer la MR",
+          pending_mr: "Création de la MR...",
+          success_mr: "MR créée",
         },
         viewPr: "Voir la PR",
         createPr: {
@@ -1078,21 +1125,22 @@ export const fr: TranslationResources = {
           success_mr: "MR créée",
         },
         mergeBranch: {
-          label: "Fusionner en local",
+          label: "Fusionner la branche",
           pending: "Fusion…",
           success: "Fusionné",
         },
         mergeFromBase: {
           label: "Mettre à jour depuis {{baseRef}}",
+          commandLabel: "Mettre à jour depuis la branche de base",
           pending: "Mise à jour…",
           success: "Mis à jour",
         },
         archive: {
           label: "Archiver l’espace de travail",
-          pending: "Archivage…",
-          success: "Archivé",
         },
         mergePr: {
+          label: "Fusionner la PR",
+          label_mr: "Fusionner la MR",
           squash: "Fusionner la PR (squash)",
           merge: "Fusionner la PR (merge)",
           rebase: "Fusionner la PR (rebase)",
@@ -1115,6 +1163,18 @@ export const fr: TranslationResources = {
           disabled: "Fusion automatique désactivée",
         },
         unavailable: {
+          commitNothing: "Aucune modification à valider.",
+          commitConflicts: "Résolvez les conflits de fusion avant de faire un commit",
+          createPrExists: "Cette branche a déjà une {{noun}}.",
+          forcePushUnpublished: "Publiez la branche avant de forcer le push.",
+          syncNoRemote: "Aucun dépôt distant configuré pour cette branche.",
+          syncDirty: "Validez ou abandonnez les modifications locales avant de synchroniser.",
+          syncConflicts: "Résolvez les conflits de fusion avant de synchroniser.",
+          syncUnpublished: "Publiez la branche avant de synchroniser.",
+          syncInSync: "La branche est déjà synchronisée.",
+          busy: "Une autre opération Git est encore en cours.",
+          branchChanged:
+            "La branche active a changé, les étapes restantes n'ont donc pas été exécutées.",
           viewPrNoForge: "Connectez {{brand}} pour voir les {{noun}}.",
           pullNoRemote: "Aucun dépôt distant configuré pour cette branche.",
           pullDirty: "Commitez ou remisez les modifications locales avant le pull.",
@@ -1122,13 +1182,6 @@ export const fr: TranslationResources = {
           pushNoRemote: "Aucun dépôt distant configuré pour cette branche.",
           pushBehind: "Récupérez les modifications plus récentes avant de pousser.",
           pushNothing: "Rien à pousser.",
-          pushUpstreamGone: "La branche distante n’existe plus.",
-          pullAndPushNoRemote: "Aucun dépôt distant configuré pour cette branche.",
-          pullAndPushDirty:
-            "Commitez ou remisez les modifications locales avant le pull et le push.",
-          pullAndPushNoIncoming: "Aucune modification entrante à récupérer.",
-          pullAndPushInSync: "La branche est déjà synchronisée.",
-          pullAndPushNothingToPush: "Rien à pousser après le pull.",
           createPrNoForge: "Connectez {{brand}} pour créer une {{noun}}.",
           createPrNoCommits: "Aucun nouveau commit sur cette branche pour l’instant.",
           mergeNoBase: "Branche de base introuvable.",
@@ -1137,25 +1190,19 @@ export const fr: TranslationResources = {
           updateNoBase: "Branche de base introuvable.",
           updateDirty: "Commitez ou remisez les modifications locales avant la mise à jour.",
           updateCurrent: "Déjà à jour avec {{baseRef}}.",
-          mergePrNoGithub: "Connectez GitHub pour fusionner cette PR.",
           archiveNotWorktree: "Seuls les worktrees Paseo peuvent être archivés ici.",
-          mergePrNoForge: "Connectez {{brand}} pour fusionner cette {{noun}}.",
-          mergePrMissing: "Aucune pull request pour l’instant.",
-          mergePrDraft: "La pull request est encore un brouillon.",
-          mergePrMerged: "La pull request est déjà fusionnée.",
-          mergePrClosed: "La pull request est fermée.",
-          mergePrConflicts: "La pull request a des conflits de fusion.",
-          mergePrQueue: "Ce dépôt utilise une file d’attente de fusion.",
-          mergePrNotReady:
-            "{{brand}} n’a pas encore marqué cette {{noun}} comme prête à être fusionnée.",
           autoMergeCannotDisable:
             "La fusion automatique est activée, mais ce compte ne peut pas la désactiver.",
         },
         toasts: {
+          failedFetch: "Échec du fetch",
+          failedSync: "Échec de la synchronisation",
+          failedForcePush: "Échec du push forcé",
+          failedCommitAndPush: "Échec du commit et push",
+          failedCommitPushAndCreatePr: "Échec du commit, du push et de la création de la PR",
           failedCommit: "Impossible de commiter",
           failedPull: "Échec du pull",
           failedPush: "Échec du push",
-          failedPullAndPush: "Échec du pull et du push",
           failedCreatePr: "Impossible de créer la PR",
           failedMergePr: "Impossible de fusionner la PR",
           failedEnableAutoMerge: "Impossible d’activer la fusion automatique",
@@ -1163,6 +1210,13 @@ export const fr: TranslationResources = {
           baseRefUnavailable: "Référence de base indisponible",
           failedMerge: "Échec de la fusion",
           failedMergeFromBase: "Échec de la fusion depuis la base",
+        },
+        log: {
+          view: "Voir le journal",
+          title: "Sortie Git",
+          copy: "Copier le journal",
+          copied: "Journal",
+          copyFailed: "Impossible de copier le journal",
         },
         archiveWarning: {
           title: "Archiver « {{workspaceName}} » ?",
@@ -1192,9 +1246,19 @@ export const fr: TranslationResources = {
           pluginWarning: "{{plugin}} : {{warning}}",
         },
       },
+      branch: {
+        notPublished: "Non publiée",
+        upstreamGone: "Branche distante supprimée",
+        detached: "Détachée",
+        signInFailed: "Échec de connexion",
+        fetchFailed: "Échec du fetch",
+        fetchedAgo: "Dernier fetch {{time}}",
+        lastFetched: "Dernier fetch {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "Branche de base",
+          comparedTo: "vs {{baseRef}}",
         },
         openChangesTab: "Ouvrir l’onglet Modifications",
         openDiffTab: "Ouvrir l’onglet Diff",
@@ -1210,7 +1274,6 @@ export const fr: TranslationResources = {
         split: "Diff côte à côte",
         switchToUnified: "Passer au diff unifié",
         switchToSplit: "Passer au diff côte à côte",
-        options: "Options du diff",
         inlineDiff: "Diff en ligne",
         hideWhitespace: "Masquer les espaces",
         showWhitespace: "Afficher les espaces",
@@ -1232,7 +1295,8 @@ export const fr: TranslationResources = {
         all: "Toutes les modifications",
         uncommitted: "Non commité",
         committed: "Commité",
-        branchUnknown: "Inconnue",
+        conflicts_one: "{{count}} conflit",
+        conflicts_other: "{{count}} conflits",
         base: "base",
         newFile: "Nouveau",
         deletedFile: "Supprimé",
@@ -1323,6 +1387,11 @@ export const fr: TranslationResources = {
           noActivity: "Aucune activité pour le moment",
         },
         approvals: "{{given}} sur {{required}} approbations",
+        readyToMerge: "Prête à fusionner",
+        mergeConflicts: {
+          title: "Conflits de fusion",
+          hint: "Mettez à jour depuis {{baseRef}} et résolvez-les",
+        },
         accessibility: {
           pullRequest: "Pull request #{{number}}",
           pullRequest_mr: "Merge request !{{number}}",
@@ -1988,8 +2057,9 @@ export const fr: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "Impossible de charger les branches. Rouvrez le sélecteur pour réessayer.",
-    triggerTooltip: "Changer la branche de l’espace de travail",
     currentBranch: "Branche actuelle : {{branchName}}. Appuyez pour changer de branche.",
+    detachedHead: "HEAD détaché sur {{commit}}. Appuyez pour changer de branche.",
+    unknown: "Branche inconnue",
     placeholder: "Changer de branche…",
     searchPlaceholder: "Filtrer les branches…",
     empty: "Aucune branche trouvée.",
@@ -2214,6 +2284,7 @@ export const fr: TranslationResources = {
   devices: {
     title: "Appareils",
     waysToConnect: "Moyens de connexion",
+    waysToConnectOff: "Désactivé",
     docs: "Docs",
     docsAccessibility: "Ouvrir la documentation sur la connectivité",
     refresh: "Actualiser",
@@ -3183,12 +3254,9 @@ export const fr: TranslationResources = {
     loading: "Chargement des paramètres…",
     loadFailed: "Impossible de charger les paramètres",
     groups: {
-      app: "Cet appareil",
-      host: "Hôte",
-    },
-    hostPicker: {
-      switchHost: "Changer d’hôte",
-      local: "Local",
+      app: "Cette application",
+      onThisDevice: "Sur cet appareil",
+      onThisHost: "Sur cet hôte",
     },
     backToWorkspace: "Retour",
     addHost: "Ajouter un hôte",
@@ -3219,9 +3287,6 @@ export const fr: TranslationResources = {
       about: "À propos",
     },
     clientHosts: {
-      title: "Hôtes enregistrés",
-      info: "Hôtes auxquels cet appareil se connecte. Les noms, icônes, badges et routes ici ne concernent que cet appareil.",
-      backToHosts: "Retour aux hôtes",
       routesTitle: "Comment cet appareil se connecte",
       routesInfo:
         "Routes enregistrées utilisées par cet appareil pour joindre cet hôte. Paseo choisit la plus rapide disponible.",
@@ -3353,7 +3418,7 @@ export const fr: TranslationResources = {
     },
     hostSections: {
       projects: "Projets",
-      connections: "Connexions",
+      connection: "Connexion",
       agents: "Agents",
       tools: "Outils et instructions",
       agentProfiles: "Profils d’agent",
@@ -3777,6 +3842,8 @@ export const fr: TranslationResources = {
     shortcuts: {
       dialogTitle: "Raccourcis",
       searchPlaceholder: "Rechercher des raccourcis",
+      clearSearch: "Effacer la recherche",
+      noSearchMatches: "Aucun raccourci ne correspond à « {{query}} »",
       unavailableOnMobile: "Les raccourcis clavier ne sont disponibles que sur l’app de bureau",
       capturePrompt: "Appuyez sur le raccourci…",
       captureIndexPrompt: "Terminez par un chiffre de 1 à 9.",
@@ -3798,6 +3865,7 @@ export const fr: TranslationResources = {
         workspaces: "Projets et espaces de travail",
         tabsPanes: "Onglets et panneaux",
         layout: "Disposition",
+        git: "Git",
         agentInput: "Zone de saisie",
       },
       help: {
@@ -3885,7 +3953,7 @@ export const fr: TranslationResources = {
         guidance: "Supprimez cet hôte, puis ajoutez-le à nouveau avec son mot de passe.",
       },
       appearance: {
-        title: "Apparence",
+        title: "Nom et icône",
         name: {
           label: "Nom",
         },
@@ -4042,6 +4110,10 @@ export const fr: TranslationResources = {
           accessibilityLabel: "Activer les outils",
           updateFailed: "Impossible de mettre à jour les outils.",
         },
+        defaultSystemPrompt: {
+          title: "Prompt système par défaut",
+          hint: "Indique aux agents qu’ils s’exécutent dans Paseo et quelles fonctionnalités de Paseo sont activées",
+        },
         systemPrompt: {
           title: "Prompt système",
           hint: "Ajoute un prompt système à tous les agents",
@@ -4074,7 +4146,6 @@ export const fr: TranslationResources = {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Connectez-vous à cet hôte pour gérer les espaces de travail",
       },
-      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connectez-vous à cet hôte pour gérer les profils de terminal",
         sectionTitle: "Profils de terminal",

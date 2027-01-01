@@ -116,10 +116,10 @@ export function SidebarSelectionHost({
 
   // Select mode is its own scope, so it keeps the archive action for its whole lifetime: pressing
   // it at 0 selected or during a worktree check never falls through to archive the open workspace.
-  const actionScope = useActionScope("paseo/sidebar-selection", {
+  const actionScope = useActionScope("paseo.sidebar-selection", {
     active: selectionMode && active,
   });
-  useActionHandler("paseo/workspace.archive", handleArchiveSelected, { scope: actionScope });
+  useActionHandler("paseo.workspace.archive", handleArchiveSelected, { scope: actionScope });
 
   const persistentToast = useMemo<ToastState | null>(() => {
     if (!selectionMode || !active) return null;

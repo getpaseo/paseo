@@ -4,6 +4,7 @@ import type {
   DictationAudioSourceController,
   DictationAudioSourceStopOptions,
 } from "./audio-source.types";
+import type { AcquireRecordingWake } from "./recording-wake";
 
 /** The dictation target the microphone is capturing for. */
 export interface MicrophoneHolder {
@@ -29,9 +30,11 @@ export interface DictationMicrophone {
 export function createDictationMicrophone(deps: {
   createAudioSource: (config: DictationAudioSourceConfig) => DictationAudioSourceController;
   outputMute: OutputMute;
+  acquireRecordingWake: AcquireRecordingWake;
   onHolderChange: (targetKey: string | null) => void;
 }): DictationMicrophone {
   let holder: MicrophoneHolder | null = null;
+  let releaseWake: (() => Promise<void>) | null = null;
   // Kept once opened: starting a recording must not wait for the native engine to initialize again.
   let source: DictationAudioSourceController | null = null;
 
@@ -45,6 +48,9 @@ export function createDictationMicrophone(deps: {
       return;
     }
     holder = null;
+    const pendingWakeRelease = releaseWake;
+    releaseWake = null;
+    void pendingWakeRelease?.();
     deps.onHolderChange(null);
   }
 
@@ -90,6 +96,9 @@ export function createDictationMicrophone(deps: {
           release(next);
         }
         throw error;
+      }
+      if (holder === next) {
+        releaseWake = deps.acquireRecordingWake();
       }
     },
 

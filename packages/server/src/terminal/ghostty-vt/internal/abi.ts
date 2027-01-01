@@ -38,6 +38,10 @@ export interface GhosttyAbi {
   readonly pointTagScreen: number;
   readonly screen: Readonly<Record<"PRIMARY" | "ALTERNATE", number>>;
   readonly colorScheme: Readonly<Record<"LIGHT" | "DARK", number>>;
+  readonly programStatusState: Readonly<
+    Record<"IDLE" | "WORKING" | "DONE" | "BLOCKED" | "ERROR" | "CLEAR", number>
+  >;
+  readonly programStatusKind: Readonly<Record<"NONE" | "PERMISSION" | "QUESTION" | "AUTH", number>>;
   readonly unknownSequenceTagOsc: number;
   readonly layout: {
     readonly point: { size: number; tag: number; x: number; y: number };
@@ -58,12 +62,23 @@ export interface GhosttyAbi {
       oscContentPtr: number;
       oscContentLen: number;
     };
+    readonly programStatus: {
+      size: number;
+      state: number;
+      kind: number;
+      progress: number;
+      id: { ptr: number; len: number };
+      app: { ptr: number; len: number };
+      title: { ptr: number; len: number };
+      message: { ptr: number; len: number };
+    };
   };
 }
 
 // The names the runtime consumes. The loader requires exactly these, so an upgrade that
 // drops an option nothing here uses still loads.
 const OPTION_NAMES = [
+  "PROGRAM_STATUS",
   "WRITE_PTY",
   "TITLE_CHANGED",
   "COLOR_SCHEME",
@@ -160,6 +175,11 @@ export function readAbi(typeJson: unknown): GhosttyAbi {
   const single = (enumName: string, name: string): number =>
     pick(enumName, types[enumName], [name])[name];
 
+  const stringField = (typeName: string, fieldName: string): { ptr: number; len: number } => ({
+    ptr: describe(typeName, fieldName, "ptr"),
+    len: describe(typeName, fieldName, "len"),
+  });
+
   return {
     version: json.library_version,
     option: pick("GhosttyTerminalOption", types.GhosttyTerminalOption, OPTION_NAMES),
@@ -175,6 +195,20 @@ export function readAbi(typeJson: unknown): GhosttyAbi {
     pointTagScreen: single("GhosttyPointTag", "SCREEN"),
     screen: pick("GhosttyTerminalScreen", types.GhosttyTerminalScreen, ["PRIMARY", "ALTERNATE"]),
     colorScheme: pick("GhosttyColorScheme", types.GhosttyColorScheme, ["LIGHT", "DARK"]),
+    programStatusState: pick("GhosttyProgramStatusState", types.GhosttyProgramStatusState, [
+      "IDLE",
+      "WORKING",
+      "DONE",
+      "BLOCKED",
+      "ERROR",
+      "CLEAR",
+    ]),
+    programStatusKind: pick("GhosttyProgramStatusKind", types.GhosttyProgramStatusKind, [
+      "NONE",
+      "PERMISSION",
+      "QUESTION",
+      "AUTH",
+    ]),
     unknownSequenceTagOsc: single("GhosttyTerminalUnknownSequenceTag", "OSC"),
     layout: {
       point: {
@@ -213,6 +247,16 @@ export function readAbi(typeJson: unknown): GhosttyAbi {
         oscTruncated: describe("GhosttyTerminalUnknownSequence", "value", "osc", "truncated"),
         oscContentPtr: describe("GhosttyTerminalUnknownSequence", "value", "osc", "content", "ptr"),
         oscContentLen: describe("GhosttyTerminalUnknownSequence", "value", "osc", "content", "len"),
+      },
+      programStatus: {
+        size: sizeOf("GhosttyTerminalProgramStatus"),
+        state: describe("GhosttyTerminalProgramStatus", "state"),
+        kind: describe("GhosttyTerminalProgramStatus", "kind"),
+        progress: describe("GhosttyTerminalProgramStatus", "progress"),
+        id: stringField("GhosttyTerminalProgramStatus", "id"),
+        app: stringField("GhosttyTerminalProgramStatus", "app"),
+        title: stringField("GhosttyTerminalProgramStatus", "title"),
+        message: stringField("GhosttyTerminalProgramStatus", "message"),
       },
     },
   };

@@ -401,10 +401,6 @@ export const HelloRejectedOpenUrlActionSchema = z.object({
   label: z.string().min(1).max(HELLO_REJECTED_ACTION_LABEL_MAX).optional(),
 });
 
-export const HelloRejectedActionSchema = z.discriminatedUnion("type", [
-  HelloRejectedOpenUrlActionSchema,
-]);
-
 export type AccessSessionEvictResponse = z.infer<typeof AccessSessionEvictResponseSchema>;
 export type AccessSessionSetScopeRequest = z.infer<typeof AccessSessionSetScopeRequestSchema>;
 export type AccessSessionSetScopeResponse = z.infer<typeof AccessSessionSetScopeResponseSchema>;

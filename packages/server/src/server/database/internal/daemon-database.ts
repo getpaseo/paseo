@@ -108,6 +108,10 @@ export function openDaemonDatabase(input: {
     if (isFile) createPrivateFileIfMissing(input.path);
     connection = new sqlite.DatabaseSync(input.path, { timeout: BUSY_TIMEOUT_MS });
     assertSupported(connection);
+    // SQLite's built-in LOWER() folds ASCII only; Windows cwd queries need JS Unicode lowercasing.
+    connection.function("unicode_lower", { deterministic: true }, (value) =>
+      typeof value === "string" ? value.toLowerCase() : value,
+    );
     assertCompatibleSchema({ connection, path: input.path, modules: input.modules });
     // The file holds every prompt and reply. Tighten existing files before WAL mode creates
     // sidecars that inherit the database file's mode, and again after migration creates them.

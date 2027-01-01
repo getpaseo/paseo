@@ -1,4 +1,4 @@
-import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
+import { ChatFind, ChatFindExpansion, ChatFindRow } from "@/agent-stream/chat-find";
 import { permissionRequestTitle } from "@/agent-stream/permission-title";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useRetainedValue } from "@/hooks/use-retained-value";
@@ -94,7 +94,7 @@ import { renderStreamRow, type RenderStreamItem } from "./stream-row";
 import { type NearBottom, useIsNearBottom, useNearBottom } from "./near-bottom";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
 import { useChatOutline } from "@/agent-stream/chat-outline/use-chat-outline";
-import { CHAT_COLUMN_RAIL_DATASET, useChatOutlineRail } from "@/chat-rail";
+import { useChatColumnRailPadding, useChatOutlineRail } from "@/chat-rail";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import {
@@ -331,6 +331,7 @@ function codeBlockPlace({
   };
 }
 
+const SCROLL_TO_BOTTOM_BUTTON_SIZE = 48;
 const EMPTY_PENDING_MESSAGE_SUBMISSIONS: readonly PendingMessageSubmission[] = [];
 
 function resolveBottomOverlayControlOffset(clearance: number | undefined): number {
@@ -437,13 +438,14 @@ function ScrollToBottomButton({
 }) {
   const { t } = useTranslation();
   const isNearBottom = useIsNearBottom(nearBottom);
+  const railPadding = useChatColumnRailPadding();
   const containerStyle = useMemo(
-    () => [stylesheet.scrollToBottomContainer, { bottom: bottomOffset }],
-    [bottomOffset],
+    () => [stylesheet.scrollToBottomContainer, { bottom: bottomOffset }, railPadding],
+    [bottomOffset, railPadding],
   );
   if (isNearBottom && !isTimelineDetached) return null;
   return (
-    <View style={containerStyle} dataSet={CHAT_COLUMN_RAIL_DATASET} pointerEvents="box-none">
+    <View style={containerStyle} pointerEvents="box-none">
       <Animated.View entering={scrollIndicatorFadeIn} exiting={scrollIndicatorFadeOut}>
         <Pressable
           style={stylesheet.scrollToBottomButton}
@@ -877,26 +879,31 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           layoutItem.belowItem?.kind === "user_message" ? layoutItem.belowItem : null,
         );
         return (
-          <UserMessage
-            itemId={item.id}
-            serverId={resolvedServerId}
-            agentId={agentId}
-            messageId={item.messageId}
-            message={item.text}
-            sender={item.sender}
-            author={attribution.author}
-            images={item.images}
-            attachments={item.attachments}
-            timestamp={item.timestamp.getTime()}
-            capabilities={canRewindPrompt ? context.capabilities : undefined}
-            client={client}
-            isFirstInGroup={layoutItem.isFirstInUserGroup || attribution.startsRun}
-            isLastInGroup={layoutItem.isLastInUserGroup || attribution.endsRun}
-            isPending={
-              item.clientMessageId !== undefined &&
-              pendingClientMessageIds.has(item.clientMessageId)
-            }
-          />
+          <ChatFindExpansion messageId={getStreamItemMessageId(item)}>
+            {(renderFullContent) => (
+              <UserMessage
+                renderFullContent={renderFullContent}
+                itemId={item.id}
+                serverId={resolvedServerId}
+                agentId={agentId}
+                messageId={item.messageId}
+                message={item.text}
+                sender={item.sender}
+                author={attribution.author}
+                images={item.images}
+                attachments={item.attachments}
+                timestamp={item.timestamp.getTime()}
+                capabilities={canRewindPrompt ? context.capabilities : undefined}
+                client={client}
+                isFirstInGroup={layoutItem.isFirstInUserGroup || attribution.startsRun}
+                isLastInGroup={layoutItem.isLastInUserGroup || attribution.endsRun}
+                isPending={
+                  item.clientMessageId !== undefined &&
+                  pendingClientMessageIds.has(item.clientMessageId)
+                }
+              />
+            )}
+          </ChatFindExpansion>
         );
       },
       [
@@ -1164,7 +1171,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const renderStreamItem = useCallback<RenderStreamItem>(
       (item, layoutItem) => {
         const content = renderStreamItemContent(item, layoutItem);
-        return renderStreamItemWithTurnFooter({
+        const row = renderStreamItemWithTurnFooter({
           content,
           layoutItem,
           turnIndent: getTurnIndent(layoutItem),
@@ -1172,6 +1179,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           supportsTimelineCursor: supportsAgentForkContextCursor,
           onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
         });
+        if (!row) return row;
+        return (
+          <ChatFindRow rowId={item.id} messageId={getStreamItemMessageId(item)}>
+            {row}
+          </ChatFindRow>
+        );
       },
       [
         getTurnIndent,
@@ -1423,8 +1436,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                         : stylesheet.listContentContainerWide,
                       forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
                       contentMaxWidth,
-                      outlineInset,
                       bottomOverlayInset,
+                      bottomControlCover: scrollToBottomOffset + SCROLL_TO_BOTTOM_BUTTON_SIZE,
                     })}
                   </UserMessageExpansionContext.Provider>
                 </ToolCallExpansionContext.Provider>
@@ -2034,8 +2047,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     alignItems: "center",
   },
   scrollToBottomButton: {
-    width: 48,
-    height: 48,
+    width: SCROLL_TO_BOTTOM_BUTTON_SIZE,
+    height: SCROLL_TO_BOTTOM_BUTTON_SIZE,
     borderRadius: 24,
     backgroundColor: theme.colors.surface2,
     alignItems: "center",

@@ -7,11 +7,14 @@ import { useTranslation } from "react-i18next";
 import type { Theme } from "@/styles/theme";
 import { getForgePresentation, type Forge } from "@/git/forge";
 import { ForgeBrandIcon, getForgeBrandColorMapping } from "@/git/forge-icon";
-import { type CheckoutGitActionStatus, useCheckoutGitActionsStore } from "@/git/actions-store";
+import { GIT_ACTION_ICONS } from "@/git/action-icons";
+import { type CheckoutGitAsyncActionId, useCheckoutGitActionsStore } from "@/git/actions-store";
+import { useGitErrorToast } from "@/git/error-log";
 import { type CheckoutStatusPayload, useCheckoutStatusQuery } from "@/git/use-status-query";
-import { type CheckoutPrStatusPayload, useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
+import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
 import {
   buildGitActions,
+  getPushLabelKey,
   narrowPullRequestState,
   readBaseBranchRelation,
   readSyncRemotes,
@@ -19,23 +22,16 @@ import {
   type BaseBranchRelation,
   type BuildGitActionsInput,
   type GitAction,
+  type GitActionId,
   type GitActions,
-  type GitUpstreamState,
   type SyncRemotes,
 } from "@/git/policy";
 import { deriveMergeCapability } from "@/git/merge-capability";
 import type { CheckoutPrMergeMethod } from "@getpaseo/protocol/messages";
 import { openForgeUrl } from "@/git/open-forge-url";
 import { useToast } from "@/contexts/toast-context";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
-import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
-import { getFocusedWorkspaceSelection } from "@/navigation/workspace-route-navigation";
-import { selectGitActionsWorkspace } from "@/git/actions-workspace";
-import {
-  createWorktreeArchiveWarningLabels,
-  type WorktreeArchiveWarningLabels,
-} from "@/git/worktree-archive-warning";
-import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
+import { useSessionStore } from "@/stores/session-store";
+import { useHostFeature } from "@/runtime/host-features";
 import { readValidatedString } from "@/storage/validated-storage";
 
 export type { GitActionId, GitAction, GitActions } from "@/git/policy";
@@ -87,69 +83,66 @@ function openURLInNewTab(url: string): void {
   void openForgeUrl(url);
 }
 
-function isActionDisabled(actionsDisabled: boolean, status: CheckoutGitActionStatus): boolean {
-  return actionsDisabled || status === "pending";
-}
-
-function resolveBranchLabel(input: {
-  currentBranch: string | null | undefined;
-  notGit: boolean;
-  notRepositoryLabel: string;
-  unknownLabel: string;
-}): string {
-  if (input.currentBranch && input.currentBranch !== "HEAD") {
-    return input.currentBranch;
-  }
-  if (input.notGit) {
-    return input.notRepositoryLabel;
-  }
-  return input.unknownLabel;
-}
-
 function formatBaseRefLabel(baseRef: string | undefined, fallbackLabel: string): string {
   if (!baseRef) return fallbackLabel;
   const trimmed = baseRef.replace(/^refs\/(heads|remotes)\//, "").trim();
   return trimmed.startsWith("origin/") ? trimmed.slice("origin/".length) : trimmed;
 }
 
-type PrStatusValue = NonNullable<CheckoutPrStatusPayload["status"]> | null;
-
-interface DeriveGitActionsStateArgs {
-  isGit: boolean;
-  status: CheckoutStatusPayload | null;
-  gitStatus: CheckoutStatusPayload | null;
-  prStatus: PrStatusValue;
-  hasUncommittedChanges: boolean;
-  postShipArchiveSuggested: boolean;
-  isStatusLoading: boolean;
-}
-
 const NO_SYNC_REMOTES: SyncRemotes = { hasPullRemote: false, hasPushRemote: false };
 const NOT_ON_A_BASE: BaseBranchRelation = { isOnBaseBranch: false, canMergeLocally: false };
 
-interface DerivedGitActionsState extends SyncRemotes {
-  actionsDisabled: boolean;
-  aheadCount: number;
-  behindBaseCount: number;
-  aheadOfOrigin: number | null;
-  behindOfOrigin: number | null;
-  hasPullRequest: boolean;
-  upstream: GitUpstreamState;
-  isPaseoOwnedWorktree: boolean;
-  isOnBaseBranch: boolean;
-  canMergeLocally: boolean;
-  shouldPromoteArchive: boolean;
-}
+type CheckoutFacts = Pick<
+  BuildGitActionsInput,
+  | "hasPullRemote"
+  | "hasPushRemote"
+  | "upstream"
+  | "isPaseoOwnedWorktree"
+  | "isOnBaseBranch"
+  | "canMergeLocally"
+  | "hasUncommittedChanges"
+  | "hasConflicts"
+  | "fetchState"
+  | "aheadCount"
+  | "behindBaseCount"
+  | "aheadOfOrigin"
+  | "behindOfOrigin"
+>;
 
-interface GitCommitCounts {
-  aheadCount: number;
-  behindBaseCount: number;
-  aheadOfOrigin: number | null;
-  behindOfOrigin: number | null;
-}
+type PullRequestFacts = Pick<
+  BuildGitActionsInput,
+  | "hasPullRequest"
+  | "pullRequestUrl"
+  | "pullRequestState"
+  | "pullRequestIsDraft"
+  | "pullRequestIsMerged"
+  | "pullRequestMergeable"
+  | "mergeCapability"
+>;
 
-function extractGitCommitCounts(gitStatus: CheckoutStatusPayload | null): GitCommitCounts {
+function readPullRequestFacts(
+  prStatus: ReturnType<typeof useCheckoutPrStatusQuery>["status"],
+): PullRequestFacts {
   return {
+    hasPullRequest: Boolean(prStatus?.url),
+    pullRequestUrl: prStatus?.url ?? null,
+    pullRequestState: narrowPullRequestState(prStatus?.state),
+    pullRequestIsDraft: prStatus?.isDraft ?? false,
+    pullRequestIsMerged: prStatus?.isMerged ?? false,
+    pullRequestMergeable: prStatus?.mergeable ?? "UNKNOWN",
+    mergeCapability: deriveMergeCapability(prStatus?.forgeSpecific, prStatus?.github),
+  };
+}
+
+function readCheckoutFacts(gitStatus: CheckoutStatusPayload | null): CheckoutFacts {
+  return {
+    ...(gitStatus ? readSyncRemotes(gitStatus) : NO_SYNC_REMOTES),
+    ...(gitStatus ? readBaseBranchRelation(gitStatus) : NOT_ON_A_BASE),
+    upstream: gitStatus ? readUpstreamState(gitStatus) : "unknown",
+    isPaseoOwnedWorktree: gitStatus?.isPaseoOwnedWorktree ?? false,
+    hasUncommittedChanges: Boolean(gitStatus?.isDirty),
+    hasConflicts: gitStatus?.hasConflicts === true,
+    fetchState: gitStatus?.fetchState ?? null,
     aheadCount: gitStatus?.aheadBehind?.ahead ?? 0,
     behindBaseCount: gitStatus?.aheadBehind?.behind ?? 0,
     aheadOfOrigin: gitStatus?.aheadOfOrigin ?? null,
@@ -157,165 +150,31 @@ function extractGitCommitCounts(gitStatus: CheckoutStatusPayload | null): GitCom
   };
 }
 
-function computeShouldPromoteArchive(input: {
-  hasUncommittedChanges: boolean;
-  postShipArchiveSuggested: boolean;
-  isMergedPullRequest: boolean;
-}): boolean {
-  return (
-    !input.hasUncommittedChanges && (input.postShipArchiveSuggested || input.isMergedPullRequest)
-  );
-}
-
-function deriveGitActionsState(args: DeriveGitActionsStateArgs): DerivedGitActionsState {
-  const {
-    isGit,
-    status,
-    gitStatus,
-    prStatus,
-    hasUncommittedChanges,
-    postShipArchiveSuggested,
-    isStatusLoading,
-  } = args;
-  const actionsDisabled = !isGit || Boolean(status?.error) || isStatusLoading;
-  const isPaseoOwnedWorktree = gitStatus?.isPaseoOwnedWorktree ?? false;
-  const isMergedPullRequest = Boolean(prStatus?.isMerged);
-  return {
-    actionsDisabled,
-    ...extractGitCommitCounts(gitStatus),
-    hasPullRequest: Boolean(prStatus?.url),
-    ...(gitStatus ? readSyncRemotes(gitStatus) : NO_SYNC_REMOTES),
-    upstream: gitStatus ? readUpstreamState(gitStatus) : "unknown",
-    isPaseoOwnedWorktree,
-    ...(gitStatus ? readBaseBranchRelation(gitStatus) : NOT_ON_A_BASE),
-    shouldPromoteArchive: computeShouldPromoteArchive({
-      hasUncommittedChanges,
-      postShipArchiveSuggested,
-      isMergedPullRequest,
-    }),
-  };
-}
-
 interface UseGitActionsInput {
   serverId: string;
-  /** The workspace these actions belong to; a retained, hidden workspace passes its own. */
-  workspaceId: string | null | undefined;
   cwd: string;
-  icons: {
-    commit: ReactElement;
-    pull: ReactElement;
-    push: ReactElement;
-    pullAndPush: ReactElement;
-    merge: ReactElement;
-    mergeFromBase: ReactElement;
-    archive: ReactElement;
-  };
 }
 
 interface UseGitActionsResult {
   gitActions: GitActions;
-  branchLabel: string;
   isGit: boolean;
-  /** Archives this workspace, Git or not. Null while it cannot be archived. */
-  archiveWorkspace: (() => void) | null;
 }
 
-interface UseWorkspaceScreenArchiveControllerInput {
-  serverId: string;
-  workspaceId: string | null | undefined;
-  workspaceDirectory: string | null | undefined;
-  branchLabel: string;
-  gitStatus: CheckoutStatusPayload | null;
-  t: (key: string, options?: Record<string, unknown>) => string;
+interface OperationToasts {
+  success: string;
+  failure: string;
 }
 
-function resolveWorkspaceArchiveRisk(
-  workspace: WorkspaceDescriptor | null,
-  gitStatus: CheckoutStatusPayload | null,
-): { isDirty: boolean | null | undefined; aheadOfOrigin: number | null | undefined } {
-  return {
-    isDirty: gitStatus?.isDirty ?? workspace?.gitRuntime?.isDirty,
-    aheadOfOrigin: gitStatus?.aheadOfOrigin ?? workspace?.gitRuntime?.aheadOfOrigin,
-  };
-}
-
-function canArchiveWorkspace(
-  workspace: WorkspaceDescriptor | null,
-  risk: ReturnType<typeof resolveWorkspaceArchiveRisk>,
-): boolean {
-  return (
-    workspace !== null &&
-    (workspace.workspaceKind !== "worktree" ||
-      (risk.isDirty !== undefined && risk.aheadOfOrigin !== undefined))
-  );
-}
-
-function availableArchive(
-  controller: { canArchive: boolean; isArchiving: boolean },
-  archive: () => void,
-): (() => void) | null {
-  return controller.canArchive && !controller.isArchiving ? archive : null;
-}
-
-function useWorkspaceScreenArchiveController({
-  serverId,
-  workspaceId,
-  workspaceDirectory,
-  branchLabel,
-  gitStatus,
-  t,
-}: UseWorkspaceScreenArchiveControllerInput) {
-  const workspaceDescriptor = useSessionStore((state) =>
-    selectGitActionsWorkspace(state, { serverId, workspaceId, workspaceDirectory }),
-  );
-  const [isHidingWorkspace, setIsHidingWorkspace] = useState(false);
-  const archiveRisk = resolveWorkspaceArchiveRisk(workspaceDescriptor, gitStatus);
-
-  const controller = useWorkspaceArchive({
-    serverId,
-    workspaceId: workspaceDescriptor?.id ?? "",
-    workspaceKind: workspaceDescriptor?.workspaceKind ?? "directory",
-    workspaceDirectory: workspaceDescriptor?.workspaceDirectory ?? "",
-    name: workspaceDescriptor?.name ?? branchLabel,
-    diffStat: workspaceDescriptor?.diffStat ?? null,
-    warningLabels: getWorktreeArchiveWarningLabels(t),
-    onSetHiding: setIsHidingWorkspace,
-    onArchiveStarted: (archived) => {
-      redirectIfArchivingActiveWorkspace({
-        ...archived,
-        activeWorkspaceSelection: getFocusedWorkspaceSelection(),
-      });
-    },
-  });
-
-  return {
-    ...controller,
-    isArchiving:
-      workspaceDescriptor?.archivingAt != null || isHidingWorkspace || controller.isConfirming,
-    showArchiveIndicator:
-      workspaceDescriptor?.archivingAt != null || controller.isShowingArchiveIndicator,
-    canArchive: canArchiveWorkspace(workspaceDescriptor, archiveRisk),
-  };
-}
-
-export function useGitActions({
-  serverId,
-  workspaceId,
-  cwd,
-  icons,
-}: UseGitActionsInput): UseGitActionsResult {
+export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActionsResult {
   const { t } = useTranslation();
   const toast = useToast();
-  const [postShipArchiveSuggested, setPostShipArchiveSuggested] = useState(false);
+  const reportError = useGitErrorToast();
   const [shipDefault, setShipDefault] = useState<"merge" | "pr">("pr");
 
   const { status, isLoading: isStatusLoading } = useCheckoutStatusQuery({ serverId, cwd });
   const gitStatus = status && status.isGit ? status : null;
   const isGit = Boolean(gitStatus);
-  const notGit = status !== null && !status.isGit && !status.error;
   const baseRef = gitStatus?.baseRef ?? undefined;
-
-  const hasUncommittedChanges = Boolean(gitStatus?.isDirty);
 
   const {
     status: prStatus,
@@ -331,12 +190,6 @@ export function useGitActions({
     () => formatBaseRefLabel(baseRef, t("workspace.git.diff.base")),
     [baseRef, t],
   );
-  const branchLabel = resolveBranchLabel({
-    currentBranch: gitStatus?.currentBranch,
-    notGit,
-    notRepositoryLabel: t("workspace.git.diff.notRepository"),
-    unknownLabel: t("workspace.git.diff.branchUnknown"),
-  });
 
   // Ship default persistence
   const shipDefaultStorageKey = useMemo(() => {
@@ -382,649 +235,222 @@ export function useGitActions({
     [shipDefaultStorageKey],
   );
 
-  useEffect(() => {
-    setPostShipArchiveSuggested(false);
-  }, [cwd]);
-
-  const commitStatus = useCheckoutGitActionsStore((s) =>
-    s.getStatus({ serverId, cwd, actionId: "commit" }),
-  );
-  const pullStatus = useCheckoutGitActionsStore((s) =>
-    s.getStatus({ serverId, cwd, actionId: "pull" }),
-  );
-  const pushStatus = useCheckoutGitActionsStore((s) =>
-    s.getStatus({ serverId, cwd, actionId: "push" }),
-  );
-  const pullAndPushStatus = useCheckoutGitActionsStore((s) =>
-    s.getStatus({ serverId, cwd, actionId: "pull-and-push" }),
-  );
-  const prCreateStatus = useCheckoutGitActionsStore((s) =>
-    s.getStatus({ serverId, cwd, actionId: "create-pr" }),
-  );
-  const mergePrStatuses: Record<CheckoutPrMergeMethod, CheckoutGitActionStatus> = {
-    squash: useCheckoutGitActionsStore((s) =>
-      s.getStatus({ serverId, cwd, actionId: "merge-pr-squash" }),
-    ),
-    merge: useCheckoutGitActionsStore((s) =>
-      s.getStatus({ serverId, cwd, actionId: "merge-pr-merge" }),
-    ),
-    rebase: useCheckoutGitActionsStore((s) =>
-      s.getStatus({ serverId, cwd, actionId: "merge-pr-rebase" }),
-    ),
-  };
-  const enablePrAutoMergeStatuses: Record<CheckoutPrMergeMethod, CheckoutGitActionStatus> = {
-    squash: useCheckoutGitActionsStore((s) =>
-      s.getStatus({ serverId, cwd, actionId: "enable-pr-auto-merge-squash" }),
-    ),
-    merge: useCheckoutGitActionsStore((s) =>
-      s.getStatus({ serverId, cwd, actionId: "enable-pr-auto-merge-merge" }),
-    ),
-    rebase: useCheckoutGitActionsStore((s) =>
-      s.getStatus({ serverId, cwd, actionId: "enable-pr-auto-merge-rebase" }),
-    ),
-  };
-  const disablePrAutoMergeStatus = useCheckoutGitActionsStore((s) =>
-    s.getStatus({ serverId, cwd, actionId: "disable-pr-auto-merge" }),
-  );
-  const mergeStatus = useCheckoutGitActionsStore((s) =>
-    s.getStatus({ serverId, cwd, actionId: "merge-branch" }),
-  );
-  const mergeFromBaseStatus = useCheckoutGitActionsStore((s) =>
-    s.getStatus({ serverId, cwd, actionId: "merge-from-base" }),
-  );
-
-  const runCommit = useCheckoutGitActionsStore((s) => s.commit);
-  const runPull = useCheckoutGitActionsStore((s) => s.pull);
-  const runPush = useCheckoutGitActionsStore((s) => s.push);
-  const runPullAndPush = useCheckoutGitActionsStore((s) => s.pullAndPush);
-  const runCreatePr = useCheckoutGitActionsStore((s) => s.createPr);
-  const runMergePr = useCheckoutGitActionsStore((s) => s.mergePr);
-  const runEnablePrAutoMerge = useCheckoutGitActionsStore((s) => s.enablePrAutoMerge);
-  const runDisablePrAutoMerge = useCheckoutGitActionsStore((s) => s.disablePrAutoMerge);
-  const runMergeBranch = useCheckoutGitActionsStore((s) => s.mergeBranch);
-  const runMergeFromBase = useCheckoutGitActionsStore((s) => s.mergeFromBase);
+  const statuses = useCheckoutGitActionsStore((s) => s.getStatuses({ serverId, cwd }));
+  const isBusy = useCheckoutGitActionsStore((s) => s.isBusy({ serverId, cwd }));
+  // COMPAT(checkoutRemoteOps): added in v0.23.0, remove gate after 2027-06-28.
+  const supportsRemoteOps = useHostFeature(serverId, "checkoutRemoteOps");
   const githubAutoMergeActionsEnabled = useSessionStore(
     (s) =>
       s.sessions[serverId]?.serverInfo?.features?.checkoutForgeSetAutoMerge === true ||
       s.sessions[serverId]?.serverInfo?.features?.checkoutGithubSetAutoMerge === true,
   );
 
-  const toastActionError = useCallback(
-    (error: unknown, fallback: string) => {
-      const message = error instanceof Error ? error.message : fallback;
-      toast.error(message);
-    },
-    [toast],
-  );
+  const pushLabelKey = getPushLabelKey(readCheckoutFacts(gitStatus));
+  const pushSuccessKey = `${pushLabelKey}.success`;
+  // Publishing makes the remote branch, so it reads as a cloud action the way fetching does.
+  const pushIcon = pushLabelKey === "push" ? GIT_ACTION_ICONS.push : GIT_ACTION_ICONS.publish;
 
-  const toastActionSuccess = useCallback(
-    (message: string) => {
-      toast.show(message, { variant: "success" });
-    },
-    [toast],
-  );
+  const handlers = useMemo(() => {
+    const store = useCheckoutGitActionsStore.getState();
+    const target = { serverId, cwd };
+    const vocabulary = forgeVocabulary(forge);
 
-  // Handlers
-  const handleCommit = useCallback(() => {
-    void runCommit({ serverId, cwd })
-      .then(() => {
-        toastActionSuccess(t("workspace.git.actions.commit.success"));
-        return;
-      })
-      .catch((err) => {
-        toastActionError(err, t("workspace.git.actions.toasts.failedCommit"));
-      });
-  }, [cwd, runCommit, serverId, t, toastActionError, toastActionSuccess]);
-
-  const handlePull = useCallback(() => {
-    void runPull({ serverId, cwd })
-      .then(() => {
-        toastActionSuccess(t("workspace.git.actions.pull.success"));
-        return;
-      })
-      .catch((err) => {
-        toastActionError(err, t("workspace.git.actions.toasts.failedPull"));
-      });
-  }, [cwd, runPull, serverId, t, toastActionError, toastActionSuccess]);
-
-  const handlePush = useCallback(() => {
-    void runPush({ serverId, cwd })
-      .then(() => {
-        toastActionSuccess(t("workspace.git.actions.push.success"));
-        return;
-      })
-      .catch((err) => {
-        toastActionError(err, t("workspace.git.actions.toasts.failedPush"));
-      });
-  }, [cwd, runPush, serverId, t, toastActionError, toastActionSuccess]);
-
-  const handlePullAndPush = useCallback(() => {
-    void runPullAndPush({ serverId, cwd })
-      .then(() => {
-        toastActionSuccess(t("workspace.git.actions.pullAndPush.success"));
-        return;
-      })
-      .catch((err) => {
-        toastActionError(err, t("workspace.git.actions.toasts.failedPullAndPush"));
-      });
-  }, [cwd, runPullAndPush, serverId, t, toastActionError, toastActionSuccess]);
-
-  const handleCreatePr = useCallback(() => {
-    void persistShipDefault("pr");
-    void runCreatePr({ serverId, cwd })
-      .then(() => {
-        toastActionSuccess(t("workspace.git.actions.createPr.success", forgeVocabulary(forge)));
-        return;
-      })
-      .catch((err) => {
-        toastActionError(err, t("workspace.git.actions.toasts.failedCreatePr"));
-      });
-  }, [
-    cwd,
-    forge,
-    persistShipDefault,
-    runCreatePr,
-    serverId,
-    t,
-    toastActionError,
-    toastActionSuccess,
-  ]);
-
-  const handleMergePr = useCallback(
-    (method: CheckoutPrMergeMethod) => {
-      void persistShipDefault("pr");
-      void runMergePr({ serverId, cwd, method })
-        .then(() => {
-          setPostShipArchiveSuggested(true);
-          toastActionSuccess(t("workspace.git.actions.mergePr.success", forgeVocabulary(forge)));
-          return;
-        })
-        .catch((err) => {
-          toastActionError(err, t("workspace.git.actions.toasts.failedMergePr"));
-        });
-    },
-    [cwd, forge, persistShipDefault, runMergePr, serverId, t, toastActionError, toastActionSuccess],
-  );
-
-  const handleEnablePrAutoMerge = useCallback(
-    (method: CheckoutPrMergeMethod) => {
-      void persistShipDefault("pr");
-      void runEnablePrAutoMerge({ serverId, cwd, method })
-        .then(() => {
-          toastActionSuccess(t("workspace.git.actions.autoMerge.enabled"));
-          return;
-        })
-        .catch((err) => {
-          toastActionError(err, t("workspace.git.actions.toasts.failedEnableAutoMerge"));
-        });
-    },
-    [
-      cwd,
-      persistShipDefault,
-      runEnablePrAutoMerge,
-      serverId,
-      t,
-      toastActionError,
-      toastActionSuccess,
-    ],
-  );
-
-  const handleDisablePrAutoMerge = useCallback(() => {
-    void runDisablePrAutoMerge({ serverId, cwd })
-      .then(() => {
-        toastActionSuccess(t("workspace.git.actions.autoMerge.disabled"));
-        return;
-      })
-      .catch((err) => {
-        toastActionError(err, t("workspace.git.actions.toasts.failedDisableAutoMerge"));
-      });
-  }, [cwd, runDisablePrAutoMerge, serverId, t, toastActionError, toastActionSuccess]);
-
-  const handleMergeBranch = useCallback(() => {
-    if (!baseRef) {
-      toast.error(t("workspace.git.actions.toasts.baseRefUnavailable"));
-      return;
+    function report(operation: Promise<void>, { success, failure }: OperationToasts) {
+      void operation
+        .then(() => toast.show(success, { variant: "success" }))
+        .catch((error) => reportError(error, failure));
     }
-    void persistShipDefault("merge");
-    void runMergeBranch({ serverId, cwd, baseRef })
-      .then(() => {
-        setPostShipArchiveSuggested(true);
-        toastActionSuccess(t("workspace.git.actions.mergeBranch.success"));
+
+    function toasts(successKey: string, failureKey: string): OperationToasts {
+      return {
+        success: t(`workspace.git.actions.${successKey}`, vocabulary),
+        failure: t(`workspace.git.actions.toasts.${failureKey}`),
+      };
+    }
+
+    function mergePr(method: CheckoutPrMergeMethod) {
+      void persistShipDefault("pr");
+      report(store.mergePr({ ...target, method }), toasts("mergePr.success", "failedMergePr"));
+    }
+
+    function enableAutoMerge(method: CheckoutPrMergeMethod) {
+      void persistShipDefault("pr");
+      report(
+        store.enablePrAutoMerge({ ...target, method }),
+        toasts("autoMerge.enabled", "failedEnableAutoMerge"),
+      );
+    }
+
+    function withBaseRef(run: (baseRef: string) => void) {
+      if (!baseRef) {
+        toast.error(t("workspace.git.actions.toasts.baseRefUnavailable"));
         return;
-      })
-      .catch((err) => {
-        toastActionError(err, t("workspace.git.actions.toasts.failedMerge"));
-      });
+      }
+      run(baseRef);
+    }
+
+    return {
+      commit: () => report(store.commit(target), toasts("commit.success", "failedCommit")),
+      commitAndPush: () =>
+        report(store.commitAndPush(target), toasts("commitAndPush.success", "failedCommitAndPush")),
+      commitPushAndCreatePr: () => {
+        void persistShipDefault("pr");
+        report(
+          store.commitPushAndCreatePr(target),
+          toasts("commitPushAndCreatePr.success", "failedCommitPushAndCreatePr"),
+        );
+      },
+      fetch: () => report(store.fetch(target), toasts("fetch.success", "failedFetch")),
+      pull: () => report(store.pull(target), toasts("pull.success", "failedPull")),
+      pullRebase: () =>
+        report(store.pullRebase(target), toasts("pullRebase.success", "failedPull")),
+      push: () => report(store.push(target), toasts(pushSuccessKey, "failedPush")),
+      forcePush: () =>
+        report(store.forcePush(target), toasts("forcePush.success", "failedForcePush")),
+      sync: () => report(store.sync(target), toasts("sync.success", "failedSync")),
+      createPr: () => {
+        void persistShipDefault("pr");
+        report(store.createPr(target), toasts("createPr.success", "failedCreatePr"));
+      },
+      viewPr: () => {
+        if (prStatus?.url) {
+          openURLInNewTab(prStatus.url);
+        }
+      },
+      mergePr,
+      enableAutoMerge,
+      disableAutoMerge: () =>
+        report(
+          store.disablePrAutoMerge(target),
+          toasts("autoMerge.disabled", "failedDisableAutoMerge"),
+        ),
+      mergeBranch: () =>
+        withBaseRef((ref) => {
+          void persistShipDefault("merge");
+          report(
+            store.mergeBranch({ ...target, baseRef: ref }),
+            toasts("mergeBranch.success", "failedMerge"),
+          );
+        }),
+      mergeFromBase: () =>
+        withBaseRef((ref) =>
+          report(
+            store.mergeFromBase({ ...target, baseRef: ref }),
+            toasts("mergeFromBase.success", "failedMergeFromBase"),
+          ),
+        ),
+    };
   }, [
     baseRef,
     cwd,
+    forge,
     persistShipDefault,
-    runMergeBranch,
+    prStatus?.url,
+    pushSuccessKey,
+    reportError,
     serverId,
     t,
     toast,
-    toastActionError,
-    toastActionSuccess,
   ]);
 
-  const handleMergeFromBase = useCallback(() => {
-    if (!baseRef) {
-      toast.error(t("workspace.git.actions.toasts.baseRefUnavailable"));
-      return;
+  const actionsDisabled = !isGit || Boolean(status?.error) || isStatusLoading;
+  const runtime = useMemo<BuildGitActionsInput["runtime"]>(() => {
+    // While one operation changes the checkout, no other one can start.
+    function operation(
+      actionId: GitActionId & CheckoutGitAsyncActionId,
+      icon: ReactElement,
+      handler: () => void,
+    ) {
+      return {
+        disabled: actionsDisabled || isBusy,
+        status: statuses[actionId] ?? "idle",
+        icon,
+        handler,
+      };
     }
-    void runMergeFromBase({ serverId, cwd, baseRef })
-      .then(() => {
-        toastActionSuccess(t("workspace.git.actions.mergeFromBase.success"));
-        return;
-      })
-      .catch((err) => {
-        toastActionError(err, t("workspace.git.actions.toasts.failedMergeFromBase"));
-      });
-  }, [baseRef, cwd, runMergeFromBase, serverId, t, toast, toastActionError, toastActionSuccess]);
 
-  const archiveController = useWorkspaceScreenArchiveController({
-    serverId,
-    workspaceId,
-    workspaceDirectory: status?.cwd,
-    branchLabel,
-    gitStatus,
-    t,
-  });
-
-  const handleArchiveWorkspace = useCallback(() => {
-    archiveController.archive();
-  }, [archiveController]);
-
-  const derived = deriveGitActionsState({
-    isGit,
-    status,
-    gitStatus,
-    prStatus,
-    hasUncommittedChanges,
-    postShipArchiveSuggested,
-    isStatusLoading,
-  });
-  const {
-    actionsDisabled,
-    aheadCount,
-    behindBaseCount,
-    aheadOfOrigin,
-    behindOfOrigin,
-    hasPullRequest,
-    hasPullRemote,
-    hasPushRemote,
-    upstream,
-    isPaseoOwnedWorktree,
-    isOnBaseBranch,
-    canMergeLocally,
-    shouldPromoteArchive,
-  } = derived;
-
-  const handlePrAction = useCallback(() => {
-    if (prStatus?.url) {
-      openURLInNewTab(prStatus.url);
-      return;
-    }
-    handleCreatePr();
-  }, [prStatus?.url, handleCreatePr]);
-
-  // Build actions
-  const gitActionsInput = useMemo<BuildGitActionsInput>(() => {
-    const presentation = getForgePresentation(forge);
     return {
+      commit: operation("commit", GIT_ACTION_ICONS.commit, handlers.commit),
+      "commit-and-push": operation(
+        "commit-and-push",
+        GIT_ACTION_ICONS.commit,
+        handlers.commitAndPush,
+      ),
+      "commit-push-and-create-pr": operation(
+        "commit-push-and-create-pr",
+        GIT_ACTION_ICONS.commit,
+        handlers.commitPushAndCreatePr,
+      ),
+      fetch: operation("fetch", GIT_ACTION_ICONS.fetch, handlers.fetch),
+      pull: operation("pull", GIT_ACTION_ICONS.pull, handlers.pull),
+      "pull-rebase": operation("pull-rebase", GIT_ACTION_ICONS.pull, handlers.pullRebase),
+      push: operation("push", pushIcon, handlers.push),
+      "force-push": operation("force-push", GIT_ACTION_ICONS.push, handlers.forcePush),
+      sync: operation("sync", GIT_ACTION_ICONS.sync, handlers.sync),
+      "create-pr": operation("create-pr", prIcon, handlers.createPr),
+      // Opening a page changes nothing, so it waits for no operation.
+      "view-pr": {
+        disabled: actionsDisabled,
+        status: "idle",
+        icon: prIcon,
+        handler: handlers.viewPr,
+      },
+      "merge-pr-squash": operation("merge-pr-squash", prIcon, () => handlers.mergePr("squash")),
+      "merge-pr-merge": operation("merge-pr-merge", prIcon, () => handlers.mergePr("merge")),
+      "merge-pr-rebase": operation("merge-pr-rebase", prIcon, () => handlers.mergePr("rebase")),
+      "enable-pr-auto-merge-squash": operation("enable-pr-auto-merge-squash", prIcon, () =>
+        handlers.enableAutoMerge("squash"),
+      ),
+      "enable-pr-auto-merge-merge": operation("enable-pr-auto-merge-merge", prIcon, () =>
+        handlers.enableAutoMerge("merge"),
+      ),
+      "enable-pr-auto-merge-rebase": operation("enable-pr-auto-merge-rebase", prIcon, () =>
+        handlers.enableAutoMerge("rebase"),
+      ),
+      "disable-pr-auto-merge": operation(
+        "disable-pr-auto-merge",
+        prIcon,
+        handlers.disableAutoMerge,
+      ),
+      "merge-branch": operation("merge-branch", GIT_ACTION_ICONS.merge, handlers.mergeBranch),
+      "merge-from-base": operation(
+        "merge-from-base",
+        GIT_ACTION_ICONS.mergeFromBase,
+        handlers.mergeFromBase,
+      ),
+    };
+  }, [actionsDisabled, handlers, isBusy, prIcon, pushIcon, statuses]);
+
+  const gitActions = useMemo<GitActions>(() => {
+    const presentation = getForgePresentation(forge);
+    return buildGitActions({
+      ...readCheckoutFacts(gitStatus),
       isGit,
       githubFeaturesEnabled,
       forgeBrandLabel: presentation.brandLabel,
       forgeChangeRequestNoun: presentation.changeRequestAbbrev,
+      changeRequestContext: presentation.changeRequestContext,
       githubAutoMergeActionsEnabled,
-      hasPullRequest,
-      pullRequestUrl: prStatus?.url ?? null,
-      pullRequestState: narrowPullRequestState(prStatus?.state),
-      pullRequestIsDraft: prStatus?.isDraft ?? false,
-      pullRequestIsMerged: prStatus?.isMerged ?? false,
-      pullRequestMergeable: prStatus?.mergeable ?? "UNKNOWN",
-      mergeCapability: deriveMergeCapability(prStatus?.forgeSpecific, prStatus?.github),
-      hasPullRemote,
-      hasPushRemote,
-      upstream,
-      isPaseoOwnedWorktree,
-      isOnBaseBranch,
-      canMergeLocally,
-      hasUncommittedChanges,
+      supportsRemoteOps,
+      ...readPullRequestFacts(prStatus),
       baseRefAvailable: Boolean(baseRef),
       baseRefLabel,
-      aheadCount,
-      behindBaseCount,
-      aheadOfOrigin,
-      behindOfOrigin,
-      shouldPromoteArchive,
       shipDefault,
-      runtime: {
-        commit: {
-          disabled: isActionDisabled(actionsDisabled, commitStatus),
-          status: commitStatus,
-          icon: icons.commit,
-          handler: handleCommit,
-        },
-        pull: {
-          disabled: isActionDisabled(actionsDisabled, pullStatus),
-          status: pullStatus,
-          icon: icons.pull,
-          handler: handlePull,
-        },
-        push: {
-          disabled: isActionDisabled(actionsDisabled, pushStatus),
-          status: pushStatus,
-          icon: icons.push,
-          handler: handlePush,
-        },
-        "pull-and-push": {
-          disabled: isActionDisabled(actionsDisabled, pullAndPushStatus),
-          status: pullAndPushStatus,
-          icon: icons.pullAndPush,
-          handler: handlePullAndPush,
-        },
-        pr: {
-          disabled: isActionDisabled(actionsDisabled, prCreateStatus),
-          status: hasPullRequest ? "idle" : prCreateStatus,
-          icon: prIcon,
-          handler: handlePrAction,
-        },
-        "merge-pr-squash": {
-          disabled: isActionDisabled(actionsDisabled, mergePrStatuses.squash),
-          status: mergePrStatuses.squash,
-          icon: prIcon,
-          handler: () => handleMergePr("squash"),
-        },
-        "merge-pr-merge": {
-          disabled: isActionDisabled(actionsDisabled, mergePrStatuses.merge),
-          status: mergePrStatuses.merge,
-          icon: prIcon,
-          handler: () => handleMergePr("merge"),
-        },
-        "merge-pr-rebase": {
-          disabled: isActionDisabled(actionsDisabled, mergePrStatuses.rebase),
-          status: mergePrStatuses.rebase,
-          icon: prIcon,
-          handler: () => handleMergePr("rebase"),
-        },
-        "enable-pr-auto-merge-squash": {
-          disabled: isActionDisabled(actionsDisabled, enablePrAutoMergeStatuses.squash),
-          status: enablePrAutoMergeStatuses.squash,
-          icon: prIcon,
-          handler: () => handleEnablePrAutoMerge("squash"),
-        },
-        "enable-pr-auto-merge-merge": {
-          disabled: isActionDisabled(actionsDisabled, enablePrAutoMergeStatuses.merge),
-          status: enablePrAutoMergeStatuses.merge,
-          icon: prIcon,
-          handler: () => handleEnablePrAutoMerge("merge"),
-        },
-        "enable-pr-auto-merge-rebase": {
-          disabled: isActionDisabled(actionsDisabled, enablePrAutoMergeStatuses.rebase),
-          status: enablePrAutoMergeStatuses.rebase,
-          icon: prIcon,
-          handler: () => handleEnablePrAutoMerge("rebase"),
-        },
-        "disable-pr-auto-merge": {
-          disabled: isActionDisabled(actionsDisabled, disablePrAutoMergeStatus),
-          status: disablePrAutoMergeStatus,
-          icon: prIcon,
-          handler: handleDisablePrAutoMerge,
-        },
-        "merge-branch": {
-          disabled: isActionDisabled(actionsDisabled, mergeStatus),
-          status: mergeStatus,
-          icon: icons.merge,
-          handler: handleMergeBranch,
-        },
-        "merge-from-base": {
-          disabled: isActionDisabled(actionsDisabled, mergeFromBaseStatus),
-          status: mergeFromBaseStatus,
-          icon: icons.mergeFromBase,
-          handler: handleMergeFromBase,
-        },
-        "archive-workspace": {
-          disabled: !archiveController.canArchive || archiveController.isArchiving,
-          status: archiveController.showArchiveIndicator ? "pending" : "idle",
-          icon: icons.archive,
-          handler: handleArchiveWorkspace,
-        },
-      },
-    };
+      runtime,
+    });
   }, [
-    isGit,
-    hasPullRemote,
-    hasPushRemote,
-    upstream,
-    hasPullRequest,
-    prStatus?.url,
-    prStatus?.state,
-    prStatus?.isDraft,
-    prStatus?.isMerged,
-    prStatus?.mergeable,
-    prStatus?.forgeSpecific,
-    prStatus?.github,
-    aheadCount,
-    behindBaseCount,
-    isPaseoOwnedWorktree,
-    isOnBaseBranch,
-    canMergeLocally,
-    githubFeaturesEnabled,
-    forge,
-    githubAutoMergeActionsEnabled,
-    hasUncommittedChanges,
-    aheadOfOrigin,
-    behindOfOrigin,
-    shipDefault,
-    baseRefLabel,
-    shouldPromoteArchive,
-    actionsDisabled,
-    commitStatus,
-    pullStatus,
-    pushStatus,
-    pullAndPushStatus,
-    prCreateStatus,
-    mergePrStatuses.squash,
-    mergePrStatuses.merge,
-    mergePrStatuses.rebase,
-    enablePrAutoMergeStatuses.squash,
-    enablePrAutoMergeStatuses.merge,
-    enablePrAutoMergeStatuses.rebase,
-    disablePrAutoMergeStatus,
-    mergeStatus,
-    mergeFromBaseStatus,
-    archiveController.canArchive,
-    archiveController.isArchiving,
-    archiveController.showArchiveIndicator,
-    handleCommit,
-    handlePull,
-    handlePush,
-    handlePullAndPush,
-    handlePrAction,
-    handleMergePr,
-    handleEnablePrAutoMerge,
-    handleDisablePrAutoMerge,
-    handleMergeBranch,
-    handleMergeFromBase,
-    handleArchiveWorkspace,
-    icons,
-    prIcon,
     baseRef,
+    baseRefLabel,
+    forge,
+    gitStatus,
+    githubAutoMergeActionsEnabled,
+    githubFeaturesEnabled,
+    isGit,
+    prStatus,
+    runtime,
+    shipDefault,
+    supportsRemoteOps,
   ]);
 
-  const gitActions: GitActions = useMemo(
-    () =>
-      translateGitActions(buildGitActions(gitActionsInput), {
-        baseRefLabel,
-        hasPullRequest,
-        forge,
-        t,
-      }),
-    [gitActionsInput, baseRefLabel, hasPullRequest, forge, t],
-  );
-
-  return {
-    gitActions,
-    branchLabel,
-    isGit,
-    archiveWorkspace: availableArchive(archiveController, handleArchiveWorkspace),
-  };
-}
-
-function translateGitActions(
-  actions: GitActions,
-  input: {
-    baseRefLabel: string;
-    hasPullRequest: boolean;
-    forge: Forge;
-    t: (key: string, options?: Record<string, unknown>) => string;
-  },
-): GitActions {
-  return {
-    primary: actions.primary ? translateGitAction(actions.primary, input) : null,
-    secondary: actions.secondary.map((action) => translateGitAction(action, input)),
-    menu: actions.menu.map((action) => translateGitAction(action, input)),
-  };
-}
-
-function translateGitAction(
-  action: GitAction,
-  {
-    baseRefLabel,
-    hasPullRequest,
-    forge,
-    t,
-  }: {
-    baseRefLabel: string;
-    hasPullRequest: boolean;
-    forge: Forge;
-    t: (key: string, options?: Record<string, unknown>) => string;
-  },
-): GitAction {
-  const labels = getTranslatedGitActionLabels(action, { baseRefLabel, hasPullRequest, forge, t });
-  return {
-    ...action,
-    ...labels,
-  };
-}
-
-function getTranslatedGitActionLabels(
-  action: GitAction,
-  {
-    baseRefLabel,
-    hasPullRequest,
-    forge,
-    t,
-  }: {
-    baseRefLabel: string;
-    hasPullRequest: boolean;
-    forge: Forge;
-    t: (key: string, options?: Record<string, unknown>) => string;
-  },
-): Pick<GitAction, "label" | "pendingLabel" | "successLabel"> {
-  switch (action.id) {
-    case "commit":
-      return {
-        label: t("workspace.git.actions.commit.label"),
-        pendingLabel: t("workspace.git.actions.commit.pending"),
-        successLabel: t("workspace.git.actions.commit.success"),
-      };
-    case "pull":
-      return {
-        label: t("workspace.git.actions.pull.label"),
-        pendingLabel: t("workspace.git.actions.pull.pending"),
-        successLabel: t("workspace.git.actions.pull.success"),
-      };
-    case "push":
-      return {
-        label: t("workspace.git.actions.push.label"),
-        pendingLabel: t("workspace.git.actions.push.pending"),
-        successLabel: t("workspace.git.actions.push.success"),
-      };
-    case "pull-and-push":
-      return {
-        label: t("workspace.git.actions.pullAndPush.label"),
-        pendingLabel: t("workspace.git.actions.pullAndPush.pending"),
-        successLabel: t("workspace.git.actions.pullAndPush.success"),
-      };
-    case "pr":
-      return hasPullRequest
-        ? {
-            label: t("workspace.git.actions.viewPr", forgeVocabulary(forge)),
-            pendingLabel: t("workspace.git.actions.viewPr", forgeVocabulary(forge)),
-            successLabel: t("workspace.git.actions.viewPr", forgeVocabulary(forge)),
-          }
-        : {
-            label: t("workspace.git.actions.createPr.label", forgeVocabulary(forge)),
-            pendingLabel: t("workspace.git.actions.createPr.pending", forgeVocabulary(forge)),
-            successLabel: t("workspace.git.actions.createPr.success", forgeVocabulary(forge)),
-          };
-    case "merge-pr-squash":
-      return {
-        label: t("workspace.git.actions.mergePr.squash", forgeVocabulary(forge)),
-        pendingLabel: t("workspace.git.actions.mergePr.pending", forgeVocabulary(forge)),
-        successLabel: t("workspace.git.actions.mergePr.success", forgeVocabulary(forge)),
-      };
-    case "merge-pr-merge":
-      return {
-        label: t("workspace.git.actions.mergePr.merge", forgeVocabulary(forge)),
-        pendingLabel: t("workspace.git.actions.mergePr.pending", forgeVocabulary(forge)),
-        successLabel: t("workspace.git.actions.mergePr.success", forgeVocabulary(forge)),
-      };
-    case "merge-pr-rebase":
-      return {
-        label: t("workspace.git.actions.mergePr.rebase", forgeVocabulary(forge)),
-        pendingLabel: t("workspace.git.actions.mergePr.pending", forgeVocabulary(forge)),
-        successLabel: t("workspace.git.actions.mergePr.success", forgeVocabulary(forge)),
-      };
-    case "enable-pr-auto-merge-squash":
-      return {
-        label: t("workspace.git.actions.autoMerge.enableSquash"),
-        pendingLabel: t("workspace.git.actions.autoMerge.enabling"),
-        successLabel: t("workspace.git.actions.autoMerge.enabled"),
-      };
-    case "enable-pr-auto-merge-merge":
-      return {
-        label: t("workspace.git.actions.autoMerge.enableMerge"),
-        pendingLabel: t("workspace.git.actions.autoMerge.enabling"),
-        successLabel: t("workspace.git.actions.autoMerge.enabled"),
-      };
-    case "enable-pr-auto-merge-rebase":
-      return {
-        label: t("workspace.git.actions.autoMerge.enableRebase"),
-        pendingLabel: t("workspace.git.actions.autoMerge.enabling"),
-        successLabel: t("workspace.git.actions.autoMerge.enabled"),
-      };
-    case "disable-pr-auto-merge":
-      return {
-        label: t("workspace.git.actions.autoMerge.enabled"),
-        pendingLabel: t("workspace.git.actions.autoMerge.disabling"),
-        successLabel: t("workspace.git.actions.autoMerge.disabled"),
-      };
-    case "merge-branch":
-      return {
-        label: t("workspace.git.actions.mergeBranch.label"),
-        pendingLabel: t("workspace.git.actions.mergeBranch.pending"),
-        successLabel: t("workspace.git.actions.mergeBranch.success"),
-      };
-    case "merge-from-base":
-      return {
-        label: t("workspace.git.actions.mergeFromBase.label", { baseRef: baseRefLabel }),
-        pendingLabel: t("workspace.git.actions.mergeFromBase.pending"),
-        successLabel: t("workspace.git.actions.mergeFromBase.success"),
-      };
-    case "archive-workspace":
-      return {
-        label: t("workspace.git.actions.archive.label"),
-        pendingLabel: t("workspace.git.actions.archive.pending"),
-        successLabel: t("workspace.git.actions.archive.success"),
-      };
-  }
-}
-
-function getWorktreeArchiveWarningLabels(
-  t: (key: string, options?: Record<string, unknown>) => string,
-): WorktreeArchiveWarningLabels {
-  return createWorktreeArchiveWarningLabels(t);
+  return { gitActions, isGit };
 }

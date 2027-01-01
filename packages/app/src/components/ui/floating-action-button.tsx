@@ -48,7 +48,10 @@ export const FloatingButton = forwardRef<View, FloatingButtonProps>(function Flo
   ref,
 ) {
   const isCompact = useIsCompactFormFactor();
+  const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
+  const handlePointerEnter = useCallback(() => setHovered(true), []);
+  const handlePointerLeave = useCallback(() => setHovered(false), []);
   const handlePressIn = useCallback(() => setPressed(true), []);
   const handlePressOut = useCallback(() => setPressed(false), []);
   const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
@@ -58,6 +61,7 @@ export const FloatingButton = forwardRef<View, FloatingButtonProps>(function Flo
       tone={tone}
       interactive={!disabled}
       disabled={disabled}
+      hovered={hovered}
       pressed={pressed}
       style={[styles.buttonSurface, label && styles.labeledSurface, style]}
     >
@@ -67,6 +71,8 @@ export const FloatingButton = forwardRef<View, FloatingButtonProps>(function Flo
         accessibilityLabel={accessibilityLabel}
         accessibilityState={accessibilityState}
         disabled={disabled}
+        onPointerEnter={disabled ? undefined : handlePointerEnter}
+        onPointerLeave={handlePointerLeave}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
         onPress={onPress}

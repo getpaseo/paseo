@@ -85,7 +85,7 @@ export function HorizontalScroll({
       ref={scrollRef}
       horizontal
       nestedScrollEnabled
-      showsHorizontalScrollIndicator
+      showsHorizontalScrollIndicator={false}
       bounces={false}
       style={rootStyle}
       contentContainerStyle={spacerStyle}

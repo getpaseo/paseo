@@ -652,6 +652,13 @@ export const ja: TranslationResources = {
       linkCopiedLabel: "リンク",
       openFailed: "リンクを開けませんでした",
     },
+    imageActions: {
+      copyImage: "画像をコピー",
+      saveImageAs: "名前を付けて画像を保存…",
+      imageCopiedLabel: "画像",
+      copyFailed: "画像をコピーできませんでした",
+      saveFailed: "画像を保存できませんでした",
+    },
     fileActions: {
       revealInFiles: "ファイル一覧で表示",
       openInDefaultApp: "既定のアプリで開く",
@@ -789,6 +796,7 @@ export const ja: TranslationResources = {
         reservedName: "この名前は予約されています。別の名前を選んでください。",
         invalidName: "80文字以内の名前を入力してください。",
         notFound: "このプロファイルはもう存在しません。",
+        loadFailed: "ブラウザープロファイルを読み込めませんでした。",
         saveFailed: "プロファイルを保存できませんでした。もう一度お試しください。",
         attachFailed: "このタブを該当のブラウザープロファイルで開けませんでした。",
       },
@@ -1043,6 +1051,7 @@ export const ja: TranslationResources = {
       actions: {
         moreOptions: "その他のオプション",
         moreActions: "その他のアクション",
+        gitActions: "Git 操作",
         commit: {
           label: "コミット",
           pending: "コミット中...",
@@ -1058,10 +1067,48 @@ export const ja: TranslationResources = {
           pending: "プッシュ中...",
           success: "プッシュしました",
         },
-        pullAndPush: {
-          label: "プルしてプッシュ",
-          pending: "プルしてプッシュ中...",
-          success: "プルしてプッシュしました",
+        fetch: {
+          label: "フェッチ",
+          pending: "フェッチ中...",
+          success: "フェッチしました",
+        },
+        pullRebase: {
+          label: "プル（リベース）",
+          pending: "プル中...",
+          success: "プルしました",
+        },
+        publish: {
+          label: "公開",
+          pending: "公開中...",
+          success: "公開しました",
+        },
+        republish: {
+          label: "再公開",
+          pending: "公開中...",
+          success: "公開しました",
+        },
+        forcePush: {
+          label: "強制プッシュ",
+          pending: "プッシュ中...",
+          success: "プッシュしました",
+        },
+        sync: {
+          label: "同期",
+          pending: "同期中...",
+          success: "同期しました",
+        },
+        commitAndPush: {
+          label: "コミットしてプッシュ",
+          pending: "コミットしてプッシュ中...",
+          success: "コミットしてプッシュしました",
+        },
+        commitPushAndCreatePr: {
+          label: "コミット、プッシュして PR を作成",
+          pending: "PR を作成中...",
+          success: "PR を作成しました",
+          label_mr: "コミット、プッシュして MR を作成",
+          pending_mr: "MR を作成中...",
+          success_mr: "MR を作成しました",
         },
         viewPr: "PRを表示",
         createPr: {
@@ -1073,21 +1120,22 @@ export const ja: TranslationResources = {
           success_mr: "MRが作成されました",
         },
         mergeBranch: {
-          label: "ローカルでマージ",
+          label: "ブランチをマージ",
           pending: "マージ中...",
           success: "マージしました",
         },
         mergeFromBase: {
           label: "{{baseRef}}から更新",
+          commandLabel: "ベースブランチから更新",
           pending: "更新中...",
           success: "更新しました",
         },
         archive: {
           label: "ワークスペースをアーカイブ",
-          pending: "アーカイブ中...",
-          success: "アーカイブしました",
         },
         mergePr: {
+          label: "PR をマージ",
+          label_mr: "MR をマージ",
           squash: "PRをマージ（スカッシュ）",
           merge: "PRをマージ（マージ）",
           rebase: "PRをマージ（リベース）",
@@ -1110,6 +1158,18 @@ export const ja: TranslationResources = {
           disabled: "自動マージが無効になりました",
         },
         unavailable: {
+          commitNothing: "コミットする変更はありません。",
+          commitConflicts: "コミットする前にマージの競合を解決してください",
+          createPrExists: "このブランチにはすでに {{noun}} があります。",
+          forcePushUnpublished: "強制プッシュする前にブランチを公開してください。",
+          syncNoRemote: "このブランチにはリモートが設定されていません。",
+          syncDirty: "同期する前にローカルの変更をコミットするか破棄してください。",
+          syncConflicts: "同期する前にマージの競合を解決してください。",
+          syncUnpublished: "同期する前にブランチを公開してください。",
+          syncInSync: "ブランチはすでに同期されています。",
+          busy: "別の Git 操作がまだ実行中です。",
+          branchChanged:
+            "チェックアウト中のブランチが変わったため、残りの手順は実行されませんでした。",
           viewPrNoForge: "{{noun}}を表示するには{{brand}}を接続してください。",
           pullNoRemote: "このブランチにはリモートが設定されていません。",
           pullDirty: "プルする前にローカルの変更をコミットまたはスタッシュしてください。",
@@ -1117,13 +1177,6 @@ export const ja: TranslationResources = {
           pushNoRemote: "このブランチにはリモートが設定されていません。",
           pushBehind: "プッシュする前に新しい変更をプルしてください。",
           pushNothing: "プッシュする変更はありません。",
-          pushUpstreamGone: "追跡先のブランチはもう存在しません。",
-          pullAndPushNoRemote: "このブランチにはリモートが設定されていません。",
-          pullAndPushDirty:
-            "プル＆プッシュする前にローカルの変更をコミットまたはスタッシュしてください。",
-          pullAndPushNoIncoming: "プルする受信変更はありません。",
-          pullAndPushInSync: "ブランチはすでに同期されています。",
-          pullAndPushNothingToPush: "プル後にプッシュする変更はありません。",
           createPrNoForge: "{{noun}}を作成するには{{brand}}を接続してください。",
           createPrNoCommits: "このブランチに新しいコミットがまだありません。",
           mergeNoBase: "ベースブランチが見つかりませんでした。",
@@ -1132,23 +1185,18 @@ export const ja: TranslationResources = {
           updateNoBase: "ベースブランチが見つかりませんでした。",
           updateDirty: "更新する前にローカルの変更をコミットまたはスタッシュしてください。",
           updateCurrent: "すでに{{baseRef}}と最新です。",
-          mergePrNoGithub: "このPRをマージするにはGitHubを接続してください。",
           archiveNotWorktree: "ここでアーカイブできるのはPaseoワークツリーのみです。",
-          mergePrNoForge: "この{{noun}}をマージするには{{brand}}を接続してください。",
-          mergePrMissing: "プルリクエストがまだありません。",
-          mergePrDraft: "プルリクエストはまだドラフトです。",
-          mergePrMerged: "プルリクエストはすでにマージ済みです。",
-          mergePrClosed: "プルリクエストはクローズされています。",
-          mergePrConflicts: "プルリクエストにマージコンフリクトがあります。",
-          mergePrQueue: "このリポジトリはマージキューを使用しています。",
-          mergePrNotReady: "{{brand}} でこの {{noun}} はまだマージ可能になっていません。",
           autoMergeCannotDisable: "自動マージは有効ですが、このアカウントでは無効にできません。",
         },
         toasts: {
+          failedFetch: "フェッチに失敗しました",
+          failedSync: "同期に失敗しました",
+          failedForcePush: "強制プッシュに失敗しました",
+          failedCommitAndPush: "コミットとプッシュに失敗しました",
+          failedCommitPushAndCreatePr: "コミット、プッシュ、PR の作成に失敗しました",
           failedCommit: "コミットに失敗しました",
           failedPull: "プルに失敗しました",
           failedPush: "プッシュに失敗しました",
-          failedPullAndPush: "プル＆プッシュに失敗しました",
           failedCreatePr: "PRの作成に失敗しました",
           failedMergePr: "PRのマージに失敗しました",
           failedEnableAutoMerge: "自動マージの有効化に失敗しました",
@@ -1156,6 +1204,13 @@ export const ja: TranslationResources = {
           baseRefUnavailable: "ベースRefが利用できません",
           failedMerge: "マージに失敗しました",
           failedMergeFromBase: "ベースからのマージに失敗しました",
+        },
+        log: {
+          view: "ログを表示",
+          title: "Git の出力",
+          copy: "ログをコピー",
+          copied: "ログ",
+          copyFailed: "ログをコピーできませんでした",
         },
         archiveWarning: {
           title: '"{{workspaceName}}"をアーカイブしますか？',
@@ -1184,9 +1239,19 @@ export const ja: TranslationResources = {
           pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
+      branch: {
+        notPublished: "未公開",
+        upstreamGone: "上流ブランチなし",
+        detached: "デタッチ状態",
+        signInFailed: "サインインに失敗",
+        fetchFailed: "フェッチに失敗",
+        fetchedAgo: "フェッチ: {{time}}",
+        lastFetched: "最終フェッチ: {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "ベースブランチ",
+          comparedTo: "vs {{baseRef}}",
         },
         openChangesTab: "変更タブを開く",
         openDiffTab: "差分タブを開く",
@@ -1202,7 +1267,6 @@ export const ja: TranslationResources = {
         split: "左右比較",
         switchToUnified: "ユニファイド差分に切り替え",
         switchToSplit: "左右比較差分に切り替え",
-        options: "差分オプション",
         inlineDiff: "インライン差分",
         hideWhitespace: "空白を非表示",
         showWhitespace: "空白を表示",
@@ -1224,7 +1288,8 @@ export const ja: TranslationResources = {
         all: "すべての変更",
         uncommitted: "未コミット",
         committed: "コミット済み",
-        branchUnknown: "不明",
+        conflicts_one: "{{count}} 件の競合",
+        conflicts_other: "{{count}} 件の競合",
         base: "ベース",
         newFile: "新規",
         deletedFile: "削除済み",
@@ -1315,6 +1380,11 @@ export const ja: TranslationResources = {
           noActivity: "まだアクティビティはありません",
         },
         approvals: "{{given}} / {{required}} 承認",
+        readyToMerge: "マージ可能",
+        mergeConflicts: {
+          title: "マージの競合",
+          hint: "{{baseRef}} から更新して解決してください",
+        },
         accessibility: {
           pullRequest: "プルリクエスト#{{number}}",
           pullRequest_mr: "マージリクエスト !{{number}}",
@@ -1956,8 +2026,9 @@ export const ja: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "ブランチを読み込めませんでした。選択画面を開き直してお試しください。",
-    triggerTooltip: "ワークスペースのブランチを切り替え",
     currentBranch: "現在のブランチ: {{branchName}}。押してブランチを切り替えてください。",
+    detachedHead: "{{commit}} でデタッチ状態です。押してブランチを切り替えます。",
+    unknown: "不明なブランチ",
     placeholder: "ブランチを切り替え...",
     searchPlaceholder: "ブランチをフィルタ...",
     empty: "ブランチが見つかりません。",
@@ -2180,6 +2251,7 @@ export const ja: TranslationResources = {
   devices: {
     title: "デバイス",
     waysToConnect: "接続方法",
+    waysToConnectOff: "オフ",
     docs: "ドキュメント",
     docsAccessibility: "接続のドキュメントを開く",
     refresh: "更新",
@@ -3135,12 +3207,9 @@ export const ja: TranslationResources = {
     loading: "設定を読み込み中...",
     loadFailed: "設定を読み込めませんでした",
     groups: {
-      app: "このデバイス",
-      host: "ホスト",
-    },
-    hostPicker: {
-      switchHost: "ホストを切り替え",
-      local: "ローカル",
+      app: "このアプリ",
+      onThisDevice: "このデバイス上",
+      onThisHost: "このホスト上",
     },
     backToWorkspace: "戻る",
     addHost: "ホストを追加",
@@ -3171,9 +3240,6 @@ export const ja: TranslationResources = {
       about: "アプリ情報",
     },
     clientHosts: {
-      title: "保存済みホスト",
-      info: "このデバイスが接続するホストです。ここでの名前、アイコン、バッジ、経路はこのデバイスにのみ反映されます。",
-      backToHosts: "ホスト一覧に戻る",
       routesTitle: "このデバイスの接続経路",
       routesInfo:
         "このデバイスがこのホストに到達するために保存された経路です。Paseoは利用可能な最速の経路を選びます。",
@@ -3261,7 +3327,7 @@ export const ja: TranslationResources = {
     },
     hostSections: {
       projects: "プロジェクト",
-      connections: "接続",
+      connection: "接続",
       agents: "エージェント",
       tools: "ツールとプロンプト",
       agentProfiles: "エージェントプロファイル",
@@ -3676,6 +3742,8 @@ export const ja: TranslationResources = {
     shortcuts: {
       dialogTitle: "ショートカット",
       searchPlaceholder: "ショートカットを検索",
+      clearSearch: "検索をクリア",
+      noSearchMatches: "「{{query}}」に一致するショートカットはありません",
       unavailableOnMobile: "キーボードショートカットはデスクトップでのみ利用できます",
       capturePrompt: "ショートカットを押してください...",
       captureIndexPrompt: "最後に1〜9の数字を入力してください。",
@@ -3697,6 +3765,7 @@ export const ja: TranslationResources = {
         workspaces: "プロジェクト＆ワークスペース",
         tabsPanes: "タブ＆ペイン",
         layout: "レイアウト",
+        git: "Git",
         agentInput: "エージェント入力",
       },
       help: {
@@ -3784,7 +3853,7 @@ export const ja: TranslationResources = {
         guidance: "このホストを削除し、パスワードを入力して追加し直してください。",
       },
       appearance: {
-        title: "外観",
+        title: "名前とアイコン",
         name: {
           label: "名前",
         },
@@ -3938,6 +4007,10 @@ export const ja: TranslationResources = {
           accessibilityLabel: "ツールを有効にする",
           updateFailed: "ツールを更新できませんでした。",
         },
+        defaultSystemPrompt: {
+          title: "デフォルトのシステムプロンプト",
+          hint: "Paseo 内で実行していることと、有効な Paseo の機能をエージェントに伝えます",
+        },
         systemPrompt: {
           title: "システムプロンプト",
           hint: "すべてのエージェントにシステムプロンプトを追加します",
@@ -3970,7 +4043,6 @@ export const ja: TranslationResources = {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "ワークスペースを管理するにはこのホストに接続してください",
       },
-      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "ターミナルプロファイルを管理するにはこのホストに接続してください",
         sectionTitle: "ターミナルプロファイル",

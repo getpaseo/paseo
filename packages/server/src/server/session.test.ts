@@ -59,6 +59,7 @@ import type { AgentManagerEvent } from "./agent/agent-manager.js";
 import type { TimelineHead, TimelineScope } from "./agent/timeline/index.js";
 import { DeferredTimelineBackend } from "./agent/timeline/testing.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
+import { AccessError } from "./access/index.js";
 import { WorkspaceLabelError, type WorkspaceLabelService } from "./workspace-labels/index.js";
 import {
   createPersistedProjectRecord,
@@ -72,6 +73,7 @@ import {
   asSessionInternals as asSessionInternalsHelper,
   asAgentManager,
   asAgentStorage,
+  type AgentStorageStub,
   asDownloadTokenStore,
   asPushNotifications,
   asLiveHeartbeats,
@@ -84,6 +86,7 @@ import {
   createProviderSnapshot,
   createProviderSnapshotManagerStub,
 } from "./test-utils/session-stubs.js";
+import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
 import { isPlatform } from "../test-utils/platform.js";
 import {
   GitHubAuthenticationError,
@@ -334,7 +337,7 @@ type SessionAgentManagerOption =
 
 type SessionAgentStorageOption =
   | {
-      agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
+      agentStorage?: AgentStorageStub;
       realAgentStorage?: never;
     }
   | {
@@ -498,10 +501,41 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       existsOnDisk: vi.fn(),
       ...options.projectRegistry,
     },
-    workspaceRegistry: options.workspaceRegistry ?? {
+    workspaceRegistry: {
       listActive: async () => [],
       get: vi.fn(),
       list: vi.fn().mockResolvedValue([]),
+      listMetadataByIds: async function (ids: readonly string[]) {
+        const out = new Map();
+        const getWorkspace = this.get as
+          | ((id: string) => Promise<{
+              workspaceId: string;
+              projectId?: string | null;
+              background?: boolean;
+              archivedAt?: string | null;
+            } | null>)
+          | undefined;
+        for (const id of ids) {
+          const ws = await getWorkspace?.(id);
+          if (ws) {
+            out.set(id, {
+              workspaceId: ws.workspaceId,
+              projectId: ws.projectId ?? null,
+              background: ws.background === true,
+              archivedAt: ws.archivedAt ?? null,
+            });
+          }
+        }
+        return out;
+      },
+      listWorkspaceIdsByFilter: async function (filter) {
+        const listAll =
+          (this.listAll as (() => Promise<PersistedWorkspaceRecord[]>) | undefined) ??
+          (this.listActive as (() => Promise<PersistedWorkspaceRecord[]>) | undefined) ??
+          (async () => []);
+        return workspaceReadsFromListAll.listWorkspaceIdsByFilter.call({ listAll }, filter);
+      },
+      ...options.workspaceRegistry,
     },
     workspaceLabelService: options.workspaceLabelService,
     filesystem: options.filesystem,
@@ -2280,12 +2314,14 @@ describe("project config RPC authorization", () => {
 });
 
 test("push token registration can be revoked by the connected client", async () => {
+  const registered: string[] = [];
   const renewed: string[] = [];
   const revoked: string[] = [];
   const messages: unknown[] = [];
   const session = createSessionForTest({
     messages,
     pushNotifications: asPushNotifications({
+      register: (token: string) => registered.push(token),
       renew: (token: string) => renewed.push(token),
       revoke: (token: string) => revoked.push(token),
     }),
@@ -2308,7 +2344,8 @@ test("push token registration can be revoked by the connected client", async () 
     appVisible: false,
   });
 
-  expect(renewed).toEqual(["ExponentPushToken[test-device]"]);
+  expect(registered).toEqual(["ExponentPushToken[test-device]"]);
+  expect(renewed).toEqual([]);
   expect(revoked).toEqual(["ExponentPushToken[test-device]"]);
   expect(messages).toEqual([
     {
@@ -2318,11 +2355,11 @@ test("push token registration can be revoked by the connected client", async () 
   ]);
 });
 
-test("push token registration forwards notification preferences to pushNotifications.renew", async () => {
-  const renewed: Array<{ token: string; preferences: unknown }> = [];
+test("push token registration forwards notification preferences", async () => {
+  const registered: Array<{ token: string; preferences: unknown }> = [];
   const session = createSessionForTest({
     pushNotifications: asPushNotifications({
-      renew: (token: string, preferences?: unknown) => renewed.push({ token, preferences }),
+      register: (token: string, preferences?: unknown) => registered.push({ token, preferences }),
     }),
   });
 
@@ -2347,7 +2384,7 @@ test("push token registration forwards notification preferences to pushNotificat
     preferences,
   });
 
-  expect(renewed).toEqual([
+  expect(registered).toEqual([
     {
       token: "ExponentPushToken[prefs-device]",
       preferences,
@@ -2356,11 +2393,13 @@ test("push token registration forwards notification preferences to pushNotificat
 });
 
 test("push token revocation only acknowledges durable removal", async () => {
+  const registered: string[] = [];
   const renewed: string[] = [];
   const messages: SessionOutboundMessage[] = [];
   const session = createSessionForTest({
     messages,
     pushNotifications: asPushNotifications({
+      register: (token: string) => registered.push(token),
       renew: (token: string) => renewed.push(token),
       revoke: () => {
         throw new Error("disk full");
@@ -2385,7 +2424,8 @@ test("push token revocation only acknowledges durable removal", async () => {
     appVisible: false,
   });
 
-  expect(renewed).toEqual(["ExponentPushToken[test-device]", "ExponentPushToken[test-device]"]);
+  expect(registered).toEqual(["ExponentPushToken[test-device]"]);
+  expect(renewed).toEqual(["ExponentPushToken[test-device]"]);
   expect(messages.some((message) => message.type === "push.unregister.response")).toBe(false);
   expect(messages).toContainEqual({
     type: "rpc_error",
@@ -2396,6 +2436,39 @@ test("push token revocation only acknowledges durable removal", async () => {
       code: "handler_error",
     },
   });
+});
+
+test("refusing to unregister someone else's phone is an answer, not a failure", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    pushNotifications: asPushNotifications({
+      revoke: () => {
+        throw new AccessError("permission_denied", "This device is registered to another account", {
+          kind: "any_permission",
+          permissions: ["access.manage"],
+        });
+      },
+    }),
+  });
+
+  await session.handleMessage({
+    type: "push.unregister.request",
+    token: "ExponentPushToken[test-device]",
+    requestId: "revoke-refused",
+  });
+
+  expect(messages).toEqual([
+    {
+      type: "rpc_error",
+      payload: {
+        requestId: "revoke-refused",
+        requestType: "push.unregister.request",
+        error: "This device is registered to another account",
+        code: "permission_denied",
+      },
+    },
+  ]);
 });
 
 describe("daemon status + pairing RPC", () => {
@@ -3085,7 +3158,7 @@ diff --git a/file.txt b/file.txt
     agentResponseMocks.generateStructuredAgentResponseWithFallback.mockResolvedValue({
       message: "Update file",
     });
-    checkoutGitMocks.commitChanges.mockResolvedValue(undefined);
+    checkoutGitMocks.commitChanges.mockResolvedValue({});
     const session = createSessionForTest({ workspaceGitService });
 
     await session.handleMessage({
@@ -3110,7 +3183,7 @@ diff --git a/file.txt b/file.txt
     };
     const session = createSessionForTest({ checkoutDiffManager, workspaceGitService, messages });
 
-    checkoutGitMocks.commitChanges.mockResolvedValue(undefined);
+    checkoutGitMocks.commitChanges.mockResolvedValue({});
 
     await session.handleMessage({
       type: "checkout_commit_request",
@@ -3120,10 +3193,11 @@ diff --git a/file.txt b/file.txt
       requestId: "request-commit",
     });
 
-    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith("/tmp/request-worktree", {
-      message: "Ship it",
-      addAll: true,
-    });
+    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { message: "Ship it", addAll: true },
+      undefined,
+    );
     expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledTimes(1);
     expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
@@ -3164,7 +3238,7 @@ diff --git a/file.txt b/file.txt
     agentResponseMocks.generateStructuredAgentResponseWithFallback.mockResolvedValue({
       message: "Update file",
     });
-    checkoutGitMocks.commitChanges.mockResolvedValue(undefined);
+    checkoutGitMocks.commitChanges.mockResolvedValue({});
     const session = createSessionForTest({ workspaceGitService, messages });
 
     await session.handleMessage({
@@ -3189,10 +3263,11 @@ diff --git a/file.txt b/file.txt
         }),
       }),
     );
-    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith("/tmp/request-worktree", {
-      message: "Update file",
-      addAll: true,
-    });
+    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { message: "Update file", addAll: true },
+      undefined,
+    );
     expect(messages).toContainEqual({
       type: "checkout_commit_response",
       payload: {
@@ -3269,7 +3344,7 @@ diff --git a/file.txt b/file.txt
     agentResponseMocks.generateStructuredAgentResponseWithFallback.mockRejectedValue(
       new StructuredAgentFallbackError([]),
     );
-    checkoutGitMocks.commitChanges.mockResolvedValue(undefined);
+    checkoutGitMocks.commitChanges.mockResolvedValue({});
     const session = createSessionForTest({ workspaceGitService, messages });
 
     await session.handleMessage({
@@ -3280,10 +3355,11 @@ diff --git a/file.txt b/file.txt
       requestId: "request-generated-commit-fallback",
     });
 
-    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith("/tmp/request-worktree", {
-      message: "Update files",
-      addAll: true,
-    });
+    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { message: "Update files", addAll: true },
+      undefined,
+    );
     expect(messages).toContainEqual({
       type: "checkout_commit_response",
       payload: {
@@ -4315,7 +4391,7 @@ describe("session checkout pull and push handling", () => {
     const github = { invalidate: vi.fn() };
     const workspaceGitService = { getSnapshot: vi.fn().mockResolvedValue({}) };
     const session = createSessionForTest({ github, workspaceGitService, messages });
-    checkoutGitMocks.pullCurrentBranch.mockResolvedValue(undefined);
+    checkoutGitMocks.pullCurrentBranch.mockResolvedValue({ output: "Fast-forward" });
 
     await session.handleMessage({
       type: "checkout_pull_request",
@@ -4323,7 +4399,11 @@ describe("session checkout pull and push handling", () => {
       requestId: "request-pull",
     });
 
-    expect(checkoutGitMocks.pullCurrentBranch).toHaveBeenCalledWith("/tmp/request-worktree");
+    expect(checkoutGitMocks.pullCurrentBranch).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { rebase: undefined },
+      undefined,
+    );
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
       includeForge: true,
@@ -4335,6 +4415,7 @@ describe("session checkout pull and push handling", () => {
       payload: {
         cwd: "/tmp/request-worktree",
         success: true,
+        output: "Fast-forward",
         error: null,
         requestId: "request-pull",
       },
@@ -4346,7 +4427,7 @@ describe("session checkout pull and push handling", () => {
     const github = { invalidate: vi.fn() };
     const workspaceGitService = { getSnapshot: vi.fn().mockResolvedValue({}) };
     const session = createSessionForTest({ github, workspaceGitService, messages });
-    checkoutGitMocks.pushCurrentBranch.mockResolvedValue(undefined);
+    checkoutGitMocks.pushCurrentBranch.mockResolvedValue({ output: "main -> main" });
 
     await session.handleMessage({
       type: "checkout_push_request",
@@ -4356,7 +4437,7 @@ describe("session checkout pull and push handling", () => {
 
     expect(checkoutGitMocks.pushCurrentBranch).toHaveBeenCalledWith(
       "/tmp/request-worktree",
-      undefined,
+      { forceWithLease: undefined },
       { paseoHome: "/tmp/paseo-home", worktreesRoot: undefined },
     );
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
@@ -4370,6 +4451,7 @@ describe("session checkout pull and push handling", () => {
       payload: {
         cwd: "/tmp/request-worktree",
         success: true,
+        output: "main -> main",
         error: null,
         requestId: "request-push",
       },
@@ -4480,6 +4562,7 @@ describe("session checkout status handling", () => {
         mainRepoRoot: null,
         currentBranch: "feature/service",
         isDirty: true,
+        headShortSha: null,
         baseRef: "main",
         aheadBehind: { ahead: 2, behind: 1 },
         aheadOfOrigin: 2,
@@ -6791,7 +6874,7 @@ function createStoredAgentSessionFixture(options: {
     },
     agentStorage: {
       get: async (agentId: string) => storedById.get(agentId) ?? null,
-      listAll: async () => [...storedById.values()],
+      records: () => [...storedById.values()],
       // Tests here ask for agents by their full ID.
       listIdsByPrefix: async (agentId: string) => (storedById.has(agentId) ? [agentId] : []),
     },
@@ -7676,7 +7759,7 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
           clearPendingPermissions: request.clearPendingPermissions,
           idleOnly: request.idleOnly,
         });
-        return "turn_started";
+        return { disposition: "turn_started", started: Promise.resolve() };
       },
       onError: (error) => {
         throw error;
@@ -7698,7 +7781,7 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
                 config: { title: null },
               } as never)
             : undefined,
-        setTitle: async (id: string, title: string) => {
+        updateAgentMetadata: async (id: string, { title }: { title: string }) => {
           setTitles.push([id, title]);
         },
       },
@@ -7791,7 +7874,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      dispatch: async () => "turn_started",
+      dispatch: async () => ({ disposition: "turn_started", started: Promise.resolve() }),
       onError: (error) => {
         throw error;
       },
@@ -7972,7 +8055,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
       paseoHome: receiptDir,
       isRunning: () => running,
       canSteer: () => true,
-      dispatch: () => inFlight.promise,
+      dispatch: async () => ({ disposition: await inFlight.promise, started: Promise.resolve() }),
       onError: (error) => {
         throw error;
       },
@@ -7985,7 +8068,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
       paseoHome: receiptDir,
       agentManager: {
         waitForAgentClose: async () => undefined,
-        setTitle: async () => {},
+        updateAgentMetadata: async () => {},
         getAgent: (id: string) =>
           id === "agent-1"
             ? ({ id: "agent-1", status: "running", config: { title: "Agent 1" } } as never)
@@ -8098,7 +8181,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
       canSteer: () => true,
       dispatch: async (request) => {
         dispatchedBehaviors.push(request.activeTurnBehavior);
-        return inFlight.promise;
+        return { disposition: await inFlight.promise, started: Promise.resolve() };
       },
       onError: (error) => {
         throw error;
@@ -8200,7 +8283,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
       store: createMemoryAgentMessageQueueStore(),
       paseoHome: receiptDir,
       isRunning: () => true,
-      dispatch: async () => "turn_started",
+      dispatch: async () => ({ disposition: "turn_started", started: Promise.resolve() }),
       onError: (error) => {
         throw error;
       },
@@ -8483,7 +8566,6 @@ describe("session agent_update and agent_stream ordering", () => {
           new Promise<StoredAgentRecord | null>((resolve) => {
             storageReads.push({ resolve });
           }),
-        listAll: async () => [],
       },
       workspaceRegistry: { get: vi.fn(async () => workspace) },
       projectRegistry: { get: async () => project },
@@ -8650,7 +8732,7 @@ describe("session agent_update and agent_stream ordering", () => {
           activeTurnBehavior: request.activeTurnBehavior,
           idleOnly: request.idleOnly,
         });
-        return "steered";
+        return { disposition: "steered" };
       },
     });
 
@@ -8715,7 +8797,7 @@ describe("session agent_update and agent_stream ordering", () => {
         dispatchCount += 1;
         await gate.promise;
         if (!request.admit()) throw new Error("not admitted");
-        return "steered";
+        return { disposition: "steered" };
       },
     });
 
@@ -8889,7 +8971,7 @@ describe("session agent_update and agent_stream ordering", () => {
         upsert: async (record: StoredAgentRecord) => {
           storedRecord = record;
         },
-        listAll: async () => [storedRecord],
+        records: () => [storedRecord],
       },
       workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
       projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
@@ -9080,7 +9162,7 @@ describe("session agent_update and agent_stream ordering", () => {
         upsert: async (record: StoredAgentRecord) => {
           storedRecord = record;
         },
-        listAll: async () => [storedRecord],
+        records: () => [storedRecord],
       },
       workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
       projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
@@ -9224,7 +9306,7 @@ describe("session agent_update and agent_stream ordering", () => {
         upsert: async (record: StoredAgentRecord) => {
           storedRecord = record;
         },
-        listAll: async () => [storedRecord],
+        records: () => [storedRecord],
       },
       workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
       projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
@@ -9372,7 +9454,7 @@ describe("session agent_update and agent_stream ordering", () => {
         upsert: async (record: StoredAgentRecord) => {
           storedRecord = record;
         },
-        listAll: async () => [storedRecord],
+        records: () => [storedRecord],
       },
       workspaceRegistry: {
         get: async (id: string) => {
@@ -9545,7 +9627,7 @@ describe("session agent_update and agent_stream ordering", () => {
       },
       agentStorage: {
         get: async (id: string) => (id === storedRecord.id ? storedRecord : null),
-        listAll: async () => [storedRecord],
+        records: () => [storedRecord],
       },
       workspaceRegistry: {
         get: async (id: string) => (id === workspaceId ? workspace : null),

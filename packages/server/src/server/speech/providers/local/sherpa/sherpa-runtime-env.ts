@@ -50,6 +50,7 @@ export function prependEnvPath(existing: string | undefined, value: string): str
 export function resolveSherpaLoaderEnv(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
+  options?: { resolveFrom?: string },
 ): SherpaLoaderEnvResolution | null {
   const key = sherpaLoaderEnvKey(platform);
   if (!key) {
@@ -57,9 +58,13 @@ export function resolveSherpaLoaderEnv(
   }
 
   const packageName = sherpaPlatformPackageName(platform, arch);
-  const require = createRequire(import.meta.url);
+  const serverRequire = createRequire(options?.resolveFrom ?? import.meta.url);
   try {
-    const pkgJson = require.resolve(`${packageName}/package.json`);
+    // Anchor resolution on sherpa-onnx-node so strict package managers (pnpm, Yarn PnP)
+    // resolve its optional platform package from sherpa-onnx-node's own dependency graph.
+    const sherpaManifest = serverRequire.resolve("sherpa-onnx-node/package.json");
+    const sherpaRequire = createRequire(sherpaManifest);
+    const pkgJson = sherpaRequire.resolve(`${packageName}/package.json`);
     return {
       key,
       libDir: path.dirname(pkgJson),

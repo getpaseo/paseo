@@ -14,14 +14,17 @@ import { toStoredAgentRecord } from "./agent-projections.js";
 import { importLegacyAgentRecords } from "./agent-storage-legacy.js";
 import {
   AgentStorageTable,
+  MAX_AGENT_QUERY_LIMIT,
   agentStorageSchema,
   encodeAgentRecord,
   isMidTurn,
+  resolveAgentRowOrderDirections,
   type ImportHoldings,
   providerSessionHandles,
   type AgentHead,
-  type AgentOrderBatch,
-  type AgentOrderQuery,
+  type AgentQueryFilter,
+  type AgentRowBatch,
+  type AgentRowQuery,
 } from "./agent-storage-table.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import {
@@ -191,17 +194,31 @@ function foldLegacyRecordFields(record: RawStoredAgentRecord): StoredAgentRecord
 
 const STORED_AGENT_SCHEMA = RAW_STORED_AGENT_SCHEMA.transform(foldLegacyRecordFields);
 
-export { agentStorageSchema, isMidTurn, providerSessionHandles };
+export {
+  MAX_AGENT_QUERY_LIMIT,
+  agentStorageSchema,
+  isMidTurn,
+  providerSessionHandles,
+  resolveAgentRowOrderDirections,
+};
 export type {
   AgentHead,
-  AgentListRow,
-  AgentOrderKey,
-  AgentOrderPosition,
-  AgentOrderQuery,
+  AgentQueryFilter,
+  AgentQueryPosition,
+  AgentQueryRow,
+  AgentRowBatch,
+  AgentRowOrder,
+  AgentRowQuery,
+  AgentSortKey,
+  AgentSortSpec,
 } from "./agent-storage-table.js";
 
 export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
   return STORED_AGENT_SCHEMA.parse(value);
+}
+
+export function nextAgentUpdatedAt(previousMs: number): Date {
+  return new Date(Math.max(Date.now(), previousMs + 1));
 }
 
 type StoredPersistenceHandle = z.infer<typeof PERSISTENCE_HANDLE_OBJECT_SCHEMA>;
@@ -325,6 +342,8 @@ export interface AgentRecordChange {
 
 export type AgentRecordChangeListener = (change: AgentRecordChange) => void;
 
+type RecordMutationResult = "applied" | "skipped";
+
 export interface AgentStorageOptions {
   /** Opened with `agentStorageSchema`. The caller closes it. */
   database: DaemonDatabase;
@@ -336,7 +355,7 @@ export interface AgentStorageOptions {
  */
 export class AgentStorage {
   private readonly recordChangeListeners = new Set<AgentRecordChangeListener>();
-  private readonly pendingWrites = new Map<string, Promise<void>>();
+  private readonly pendingWrites = new Map<string, Promise<RecordMutationResult>>();
   private readonly deleting = new Set<string>();
   /** Unarchived records. */
   private readonly active = new Map<string, StoredAgentRecord>();
@@ -383,22 +402,47 @@ export class AgentStorage {
     }
   }
 
-  /** Reads every archived record. Prefer a narrower query. */
-  async listAll(): Promise<StoredAgentRecord[]> {
-    const table = await this.load();
-    return this.preferCached(table.readAll());
-  }
-
-  async listActive(options?: { includeArchived?: boolean }): Promise<StoredAgentRecord[]> {
-    if (options?.includeArchived) return this.listAll();
+  /** Returns unarchived agents from memory only. */
+  async listActive(): Promise<StoredAgentRecord[]> {
     await this.load();
     return Array.from(this.active.values());
   }
 
-  /** A batch of agents in order, without reading their records. `get` reads one. */
-  async listOrdered(query: AgentOrderQuery): Promise<AgentOrderBatch> {
+  /** Strictly bounded slim-row query with keyset pagination and zero `record_json` output columns. */
+  async queryRows(query: AgentRowQuery): Promise<AgentRowBatch> {
     const table = await this.load();
-    return table.readOrdered(query);
+    return table.queryRows(query);
+  }
+
+  /** Counts matching non-internal agents grouped by workspace ID without hydrating `record_json`. */
+  async countByWorkspace(filter: AgentQueryFilter): Promise<Map<string, number>> {
+    const table = await this.load();
+    return table.countByWorkspace(filter);
+  }
+
+  /** Batch-hydrates full records for `agentIds`, serving unarchived records from memory first. */
+  async getMany(agentIds: readonly string[]): Promise<Map<string, StoredAgentRecord>> {
+    const table = await this.load();
+    const result = new Map<string, StoredAgentRecord>();
+    if (agentIds.length === 0) return result;
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    for (const agentId of agentIds) {
+      if (seen.has(agentId)) continue;
+      seen.add(agentId);
+      const cached = this.active.get(agentId);
+      if (cached) {
+        result.set(agentId, cached);
+      } else {
+        missing.push(agentId);
+      }
+    }
+    if (missing.length > 0) {
+      for (const [id, record] of table.getMany(missing)) {
+        result.set(id, record);
+      }
+    }
+    return result;
   }
 
   /** Archived records that still say a turn was under way, for startup to close. */
@@ -438,6 +482,10 @@ export class AgentStorage {
   async listWithoutWorkspaceId(): Promise<StoredAgentRecord[]> {
     const table = await this.load();
     return this.preferCached(table.readWithoutWorkspaceId());
+  }
+
+  async archivedAgentUpdates(workspaceIds: readonly string[]) {
+    return (await this.load()).readArchivedAgentUpdates(workspaceIds);
   }
 
   async lastUserMessageAtByWorkspace(
@@ -517,18 +565,17 @@ export class AgentStorage {
   private queueRecordMutation(
     agentId: string,
     mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord | null,
-  ): Promise<void> {
+    onStored?: () => void,
+  ): Promise<RecordMutationResult> {
     const previous = this.waitForPendingWrite(agentId);
-    const next = previous.then(async () => {
-      if (this.deleting.has(agentId)) {
-        return undefined;
-      }
-
+    const next = previous.then(async (): Promise<RecordMutationResult> => {
       const table = await this.load();
+      if (this.deleting.has(agentId)) return "skipped";
+
       const existing = this.read(table, agentId);
       const record = mutate(existing);
-      if (record) this.writeRecord(table, record, existing);
-      return undefined;
+      if (record) this.writeRecord(table, record, existing, onStored);
+      return "applied";
     });
 
     const tracked = next.finally(() => {
@@ -545,13 +592,16 @@ export class AgentStorage {
     table: AgentStorageTable,
     record: StoredAgentRecord,
     previous: StoredAgentRecord | null,
+    onStored?: () => void,
   ): void {
     // Cache what a later read of the database returns. The copy also keeps a caller that goes on
     // editing its record from editing the stored one. A record no read could parse, say from a
     // provider's stray value, is kept as written rather than failing the write.
     const copy: StoredAgentRecord = JSON.parse(encodeAgentRecord(record));
     const next = STORED_AGENT_SCHEMA.safeParse(copy).data ?? copy;
-    if (!table.writeIfChanged(next)) return;
+    const changed = table.writeIfChanged(next);
+    onStored?.();
+    if (!changed) return;
     this.cacheRecord(next);
     this.emitRecordChange({ previous, next });
   }
@@ -581,6 +631,7 @@ export class AgentStorage {
       title?: string | null;
       internal?: boolean;
       previousSessions?: StoredPersistenceHandle[];
+      pendingFields?: Pick<ManagedAgent, "metadata"> | Pick<ManagedAgent, "labels">;
     },
   ): Promise<void> {
     await this.load();
@@ -590,14 +641,29 @@ export class AgentStorage {
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "internal");
     const hasPreviousSessionsOverride =
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "previousSessions");
-    await this.queueRecordMutation(agent.id, (existing) =>
-      mergeStoredAgentSnapshot(agent, existing, {
-        hasTitleOverride,
-        hasInternalOverride,
-        hasPreviousSessionsOverride,
-        options,
-      }),
+    const fields = options?.pendingFields;
+    let updatedAt: Date;
+    const result = await this.queueRecordMutation(
+      agent.id,
+      (existing) => {
+        let snapshot = agent;
+        if (fields) {
+          updatedAt = nextAgentUpdatedAt(agent.updatedAt.getTime());
+          snapshot = { ...agent, ...fields, updatedAt };
+        }
+        return mergeStoredAgentSnapshot(snapshot, existing, {
+          hasTitleOverride,
+          hasInternalOverride,
+          hasPreviousSessionsOverride,
+          options,
+        });
+      },
+      // Publish inside the write queue, before listeners or another snapshot can read the agent.
+      fields ? () => Object.assign(agent, fields, { updatedAt }) : undefined,
     );
+    if (fields && result === "skipped") {
+      throw new Error(`Agent ${agent.id} is being deleted`);
+    }
   }
 
   async setArchivedQueueIds(
@@ -731,7 +797,7 @@ export class AgentStorage {
    * fails just because an earlier write did. Callers that must observe their
    * own write's outcome await the promise queueRecordMutation returns.
    */
-  private waitForPendingWrite(agentId: string): Promise<void> {
-    return (this.pendingWrites.get(agentId) ?? Promise.resolve()).catch(() => undefined);
+  private async waitForPendingWrite(agentId: string): Promise<void> {
+    await this.pendingWrites.get(agentId)?.catch(() => undefined);
   }
 }

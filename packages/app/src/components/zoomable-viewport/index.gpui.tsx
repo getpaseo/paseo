@@ -33,7 +33,14 @@ interface GpuiWheelEventData {
   readonly offsetY: number;
 }
 
+// Matches `DesktopContextMenuEventData` published by `@react-native-gpui/core/types.d.ts`.
+interface GpuiContextMenuEventData {
+  readonly pageX: number;
+  readonly pageY: number;
+}
+
 type GpuiWheelHandler = (event: NativeSyntheticEvent<GpuiWheelEventData>) => void;
+type GpuiContextMenuHandler = (event: NativeSyntheticEvent<GpuiContextMenuEventData>) => void;
 
 interface ActiveDrag {
   startPageX: number;
@@ -50,6 +57,7 @@ export function ZoomableViewport({
   fit,
   maxScale = DEFAULT_MAX_SCALE,
   minScale = DEFAULT_MIN_SCALE,
+  onContentContextMenu,
   onPressOutsideContent,
   style,
   testID,
@@ -70,6 +78,7 @@ export function ZoomableViewport({
     canPanAtCurrentTransform,
   } = useDesktopViewport({ contentSize, fit, maxScale, minScale });
 
+  const canvasRef = useRef<View | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const dragRef = useRef<ActiveDrag | null>(null);
   const lastClickRef = useRef<TimedClick | null>(null);
@@ -183,15 +192,40 @@ export function ZoomableViewport({
     [transform.scale],
   );
 
-  // GPUI's desktop View delivers `onWheel`, which core React Native ViewProps do not list.
-  const wheelProps = useMemo(
-    () => ({ onWheel: handleWheel }) satisfies Record<"onWheel", GpuiWheelHandler> as ViewProps,
-    [handleWheel],
+  const handleContextMenu = useCallback<GpuiContextMenuHandler>(
+    (event) => {
+      if (!onContentContextMenu) return;
+      const { pageX, pageY } = event.nativeEvent;
+      const canvas = canvasRef.current;
+      if (!canvas?.measureInWindow) return;
+      canvas.measureInWindow((canvasX, canvasY) => {
+        if (!Number.isFinite(canvasX) || !Number.isFinite(canvasY)) return;
+        if (!isPointInsideContent({ x: pageX - canvasX, y: pageY - canvasY })) return;
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        onContentContextMenu({ pageX, pageY });
+      });
+    },
+    [isPointInsideContent, onContentContextMenu],
+  );
+
+  // GPUI's desktop View delivers `onWheel` and `onContextMenu`, which core React Native ViewProps do not list.
+  const desktopEventProps = useMemo(
+    () =>
+      ({
+        onWheel: handleWheel,
+        onContextMenu: onContentContextMenu ? handleContextMenu : undefined,
+      }) satisfies {
+        onWheel: GpuiWheelHandler;
+        onContextMenu: GpuiContextMenuHandler | undefined;
+      } as ViewProps,
+    [handleContextMenu, handleWheel, onContentContextMenu],
   );
 
   return (
     <View onLayout={handleLayout} style={[styles.root, style]} testID={testID}>
       <View
+        ref={canvasRef}
         accessibilityLabel={accessibilityLabel}
         accessibilityRole={accessibilityLabel ? "image" : undefined}
         onPointerCancel={handlePointerCancel}
@@ -201,7 +235,7 @@ export function ZoomableViewport({
         pointerEvents="box-only"
         style={canvasStyle}
         testID={testID ? `${testID}-canvas` : undefined}
-        {...wheelProps}
+        {...desktopEventProps}
       >
         {fittedContent ? (
           <View style={frameStyle}>

@@ -1,5 +1,5 @@
 import type { StepIR, TransitionTargetIR, WorkflowValidationIssue } from "../ir.js";
-import { outcomeRoute, routesOf, timeoutRoute } from "./routes.js";
+import { errorRoute, outcomeRoute, routesOf, timeoutRoute } from "./routes.js";
 
 /**
  * Validate transition targets and bounded-cycle safety:
@@ -61,7 +61,7 @@ export function validateStateGraph(
 }
 
 /** A way a step ends that the engine decides. It is not an outcome. */
-export type EngineResult = "timed_out" | "skipped" | "max_loops_exceeded";
+export type EngineResult = "timed_out" | "skipped" | "max_loops_exceeded" | "error";
 
 export type StepEnding = { readonly outcome: string } | { readonly engineResult: EngineResult };
 
@@ -104,6 +104,8 @@ function routeFor(step: StepIR, ending: StepEnding): TransitionTargetIR | undefi
       return step.onSkipped;
     case "max_loops_exceeded":
       return step.onMaxLoopsExceeded;
+    case "error":
+      return errorRoute(step);
   }
 }
 
@@ -118,6 +120,8 @@ function unhandledReason(stepId: string, ending: StepEnding): string {
       return `step "${stepId}" was skipped and has no on_skipped route`;
     case "max_loops_exceeded":
       return `step "${stepId}" reached its loop limit and has no on_max_loops_exceeded route`;
+    case "error":
+      return `step "${stepId}" failed and has no on_error route`;
   }
 }
 

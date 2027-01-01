@@ -2456,7 +2456,9 @@ describe("ClaudeAgentSession features", () => {
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
     try {
-      await session.startTurn("hello");
+      await expect(session.startTurn("hello")).rejects.toThrow(
+        "Thinking option 'off' is not available for model 'claude-fable-5'",
+      );
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "turn_failed",

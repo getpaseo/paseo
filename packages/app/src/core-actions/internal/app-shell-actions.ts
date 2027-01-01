@@ -136,7 +136,7 @@ export function useAppShellActions({
   // Escape on desktop Settings goes back to the workspace. The composers that
   // stay mounted under it take no keys, so this is the only handler left.
   const settingsCoversWorkspace = useSettingsCoversWorkspace();
-  useActionHandler("paseo/agent.interrupt", () => returnFromSettings(shell), {
+  useActionHandler("paseo.agent.interrupt", () => returnFromSettings(shell), {
     enabled: settingsCoversWorkspace,
   });
 }

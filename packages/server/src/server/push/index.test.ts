@@ -8,7 +8,8 @@ import {
   type NotificationPreferences,
 } from "@getpaseo/protocol/notification-preferences";
 
-import type { PushPayload } from "./index.js";
+import { OWNER_PUSH_AUTH } from "../test-utils/recording-push-notifications.js";
+import type { PushPayload, PushRegistration, PushSubscriptionAuth } from "./index.js";
 import { createPushNotifications } from "./index.js";
 
 function createLogger(): pino.Logger {
@@ -44,9 +45,12 @@ describe("push notifications", () => {
       deliver: async (tokens) => deliveries.push(tokens),
     });
 
-    pushNotifications.renew("ExponentPushToken[offline-device]");
+    pushNotifications.renew({ token: "ExponentPushToken[offline-device]", auth: OWNER_PUSH_AUTH });
     now += 48 * 60 * 60 * 1000;
-    await pushNotifications.send({ title: "Agent finished", body: "Done" });
+    await pushNotifications.send(pushNotifications.registrations(), {
+      title: "Agent finished",
+      body: "Done",
+    });
 
     expect(deliveries).toEqual([]);
     expect(JSON.parse(readFileSync(filePath, "utf8"))).toEqual({ subscriptions: [] });
@@ -63,11 +67,51 @@ describe("push notifications", () => {
       deliver: async (tokens) => deliveries.push(tokens),
     });
 
-    pushNotifications.renew("ExponentPushToken[online-device]");
+    pushNotifications.renew({ token: "ExponentPushToken[online-device]", auth: OWNER_PUSH_AUTH });
     pushNotifications.revoke("ExponentPushToken[online-device]");
-    await pushNotifications.send({ title: "Agent finished", body: "Done" });
+    await pushNotifications.send(pushNotifications.registrations(), {
+      title: "Agent finished",
+      body: "Done",
+    });
 
     expect(deliveries).toEqual([]);
+  });
+
+  test("a push reaches a phone only while the registration it was meant for lasts", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-push-notifications-"));
+    homes.push(home);
+    const token = "ExponentPushToken[phone]";
+    const deliveries: string[][] = [];
+    const pushNotifications = createPushNotifications({
+      logger: createLogger(),
+      filePath: path.join(home, "push-tokens.json"),
+      deliver: async (tokens) => deliveries.push(tokens),
+    });
+    const sendTo = async (recipients: readonly PushRegistration[]) => {
+      deliveries.length = 0;
+      await pushNotifications.send(recipients, { title: "Agent finished", body: "Done" });
+      return deliveries;
+    };
+
+    pushNotifications.renew({ token, auth: OWNER_PUSH_AUTH });
+    const first = structuredClone(pushNotifications.registrations());
+    // Renewing with the same login, or with other preferences, is still the same registration.
+    pushNotifications.renew({
+      token,
+      auth: structuredClone(OWNER_PUSH_AUTH),
+      preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+    });
+    expect(await sendTo(first)).toEqual([[token]]);
+
+    pushNotifications.updateAuth((auth) => ({ ...auth, scope: { workspaceIds: ["w-1"] } }));
+    expect(await sendTo(first)).toEqual([]);
+    const second = pushNotifications.registrations();
+    expect(await sendTo(second)).toEqual([[token]]);
+
+    pushNotifications.revoke(token);
+    pushNotifications.renew({ token, auth: second[0].auth! });
+    expect(await sendTo(second)).toEqual([]);
+    expect(await sendTo(pushNotifications.registrations())).toEqual([[token]]);
   });
 
   test("tokens registered without preferences retain legacy push filtering while explicit defaults apply new defaults", async () => {
@@ -81,17 +125,23 @@ describe("push notifications", () => {
       deliver: async (tokens) => deliveries.push(tokens),
     });
 
-    pushNotifications.renew("ExponentPushToken[legacy-device]");
-    pushNotifications.renew("ExponentPushToken[modern-device]", DEFAULT_NOTIFICATION_PREFERENCES);
+    pushNotifications.renew({ token: "ExponentPushToken[legacy-device]", auth: OWNER_PUSH_AUTH });
+    pushNotifications.renew({
+      token: "ExponentPushToken[modern-device]",
+      auth: OWNER_PUSH_AUTH,
+      preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+    });
 
     // Legacy tokens keep finished pushes and skip error pushes; modern defaults flip that.
     await pushNotifications.send(
+      pushNotifications.registrations(),
       { title: "Agent finished", body: "Done" },
       { kind: "agent", reason: "finished" },
     );
     expect(deliveries).toEqual([["ExponentPushToken[legacy-device]"]]);
 
     await pushNotifications.send(
+      pushNotifications.registrations(),
       { title: "Agent needs attention", body: "Encountered an error." },
       { kind: "agent", reason: "error" },
     );
@@ -146,17 +196,31 @@ describe("push notifications", () => {
       },
     };
 
-    pushNotifications.renew("ExponentPushToken[phone-a]", phoneAPrefs);
-    pushNotifications.renew("ExponentPushToken[phone-b]", phoneBPrefs);
-    pushNotifications.renew("ExponentPushToken[phone-c]", phoneCPrefs);
+    pushNotifications.renew({
+      token: "ExponentPushToken[phone-a]",
+      auth: OWNER_PUSH_AUTH,
+      preferences: phoneAPrefs,
+    });
+    pushNotifications.renew({
+      token: "ExponentPushToken[phone-b]",
+      auth: OWNER_PUSH_AUTH,
+      preferences: phoneBPrefs,
+    });
+    pushNotifications.renew({
+      token: "ExponentPushToken[phone-c]",
+      auth: OWNER_PUSH_AUTH,
+      preferences: phoneCPrefs,
+    });
 
     await pushNotifications.send(
+      pushNotifications.registrations(),
       { title: "Agent finished", body: "Done" },
       { kind: "agent", reason: "finished" },
     );
     expect(deliveries).toEqual([["ExponentPushToken[phone-a]"]]);
 
     await pushNotifications.send(
+      pushNotifications.registrations(),
       { title: "Plugin alert", body: "Check failed" },
       { kind: "plugin", pluginId: "muted-on-a" },
     );
@@ -180,14 +244,22 @@ describe("push notifications", () => {
         await gate;
       },
     });
-    pushNotifications.renew("ExponentPushToken[legacy]");
-    pushNotifications.renew("ExponentPushToken[full]", {
-      ...DEFAULT_NOTIFICATION_PREFERENCES,
-      hidePreviews: false,
+    pushNotifications.renew({ token: "ExponentPushToken[legacy]", auth: OWNER_PUSH_AUTH });
+    pushNotifications.renew({
+      token: "ExponentPushToken[full]",
+      auth: OWNER_PUSH_AUTH,
+      preferences: {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        hidePreviews: false,
+      },
     });
-    pushNotifications.renew("ExponentPushToken[private]", {
-      ...DEFAULT_NOTIFICATION_PREFERENCES,
-      hidePreviews: true,
+    pushNotifications.renew({
+      token: "ExponentPushToken[private]",
+      auth: OWNER_PUSH_AUTH,
+      preferences: {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        hidePreviews: true,
+      },
     });
     const payload: PushPayload = {
       title: "Agent needs permission",
@@ -195,7 +267,10 @@ describe("push notifications", () => {
       data: { serverId: "host-a", workspaceId: "workspace-b", agentId: "agent-c" },
     };
 
-    const pendingSend = pushNotifications.send(payload, { kind: "agent", reason: "permission" });
+    const pendingSend = pushNotifications.send(pushNotifications.registrations(), payload, {
+      kind: "agent",
+      reason: "permission",
+    });
 
     // Both deliveries must start while the gate is closed, so neither waits on the other.
     await vi.waitFor(() => expect(deliveries).toHaveLength(2));
@@ -278,14 +353,49 @@ describe("push notifications", () => {
         delivered.push(payload);
       },
     });
-    pushNotifications.renew("ExponentPushToken[private]", {
-      ...DEFAULT_NOTIFICATION_PREFERENCES,
-      hidePreviews: true,
-      events: { ...DEFAULT_NOTIFICATION_PREFERENCES.events, agentFinished: true },
+    pushNotifications.renew({
+      token: "ExponentPushToken[private]",
+      auth: OWNER_PUSH_AUTH,
+      preferences: {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        hidePreviews: true,
+        events: { ...DEFAULT_NOTIFICATION_PREFERENCES.events, agentFinished: true },
+      },
     });
 
-    await pushNotifications.send({ title: "secret-title", body: "secret-body", data }, kind);
+    await pushNotifications.send(
+      pushNotifications.registrations(),
+      { title: "secret-title", body: "secret-body", data },
+      kind,
+    );
 
     expect(delivered).toEqual([{ ...expected, body: "Open Paseo to view." }]);
+  });
+
+  test("delivers only to the named recipients, and only while their login is unchanged", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-push-notifications-"));
+    homes.push(home);
+    const deliveries: string[][] = [];
+    const pushNotifications = createPushNotifications({
+      logger: createLogger(),
+      filePath: path.join(home, "push-tokens.json"),
+      deliver: async (tokens) => deliveries.push(tokens),
+    });
+    const bob: PushSubscriptionAuth = { ...OWNER_PUSH_AUTH, accountId: "bob" };
+    for (const token of ["kept", "skipped", "revoked", "narrowed", "taken-over"]) {
+      pushNotifications.renew({ token, auth: OWNER_PUSH_AUTH });
+    }
+    const recipients = pushNotifications.registrations().filter(({ token }) => token !== "skipped");
+
+    pushNotifications.renew({ token: "kept", auth: { ...OWNER_PUSH_AUTH } });
+    pushNotifications.revoke("revoked");
+    pushNotifications.renew({
+      token: "narrowed",
+      auth: { ...OWNER_PUSH_AUTH, scope: { workspaceIds: ["workspace-1"] } },
+    });
+    pushNotifications.renew({ token: "taken-over", auth: bob });
+    await pushNotifications.send(recipients, { title: "Agent finished", body: "Done" });
+
+    expect(deliveries).toEqual([["kept"]]);
   });
 });

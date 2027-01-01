@@ -7,6 +7,8 @@ export interface CodeBlockRendererProps {
     language: string;
     /** Nothing follows the block in the document, so an unclosed fence can only be this one. */
     endsDocument: boolean;
+    /** Whether the block has the line that closes its fence. An indented block has none. */
+    closed: boolean;
 }
 export interface LinkRendererProps {
     link: LinkPressEvent;

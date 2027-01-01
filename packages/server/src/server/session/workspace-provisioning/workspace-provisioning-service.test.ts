@@ -558,6 +558,8 @@ test("uses one workspace snapshot when reopening an archived workspace", async (
     listAll: () => workspaceRegistry.listAll(),
     countAll: () => workspaceRegistry.countAll(),
     listArchived: (query) => workspaceRegistry.listArchived(query),
+    listMetadataByIds: (workspaceIds) => workspaceRegistry.listMetadataByIds(workspaceIds),
+    listWorkspaceIdsByFilter: (filter) => workspaceRegistry.listWorkspaceIdsByFilter(filter),
     listUntrusted: () => workspaceRegistry.listUntrusted(),
     listByDirectories: async () => (reads++ === 0 ? archived : []),
     listNearDirectories: (directories, options) =>

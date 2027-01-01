@@ -1,9 +1,12 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { resolveResourceBudgets } from "../../../src/constants/resource-budget-tables";
+import { expectChatLoaded } from "./agent-stream";
 import { openSettings } from "./app";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "./settings";
 import { runWorkspaceActionFromCommandCenter } from "./command-center-workspace-actions";
 import { seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { loadSessionMessageReaders } from "./new-workspace";
+import type { SeedDaemonClient } from "./seed-client";
 
 export async function withStreamingMarkdownOutline(
   run: (agent: MockAgentWorkspace) => Promise<void>,
@@ -277,4 +280,31 @@ export async function observePromptIndexRequests(page: Page) {
     },
     requestedAgentIds: () => [...new Set(agentIds)],
   };
+}
+
+/**
+ * Visits enough other chats in the pane to unmount `agent`'s tab. Its transcript stays in
+ * memory, so reopening the tab draws it without asking the host.
+ */
+export async function unmountChatByVisitingOtherChats(
+  page: Page,
+  agent: { client: SeedDaemonClient; cwd: string; workspaceId: string },
+): Promise<void> {
+  const { mountedTabsPerPane } = resolveResourceBudgets({ isNative: false });
+  for (let index = 0; index < mountedTabsPerPane; index += 1) {
+    const other = await agent.client.createAgent({
+      provider: "mock",
+      cwd: agent.cwd,
+      workspaceId: agent.workspaceId,
+      title: `Other chat ${index + 1}`,
+      modeId: "load-test",
+      model: "ten-second-stream",
+    });
+    await openAgentTab(page, other.id);
+    await expectChatLoaded(page, other.id);
+  }
+}
+
+export async function openAgentTab(page: Page, agentId: string): Promise<void> {
+  await page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true }).click();
 }
