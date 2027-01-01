@@ -21,6 +21,7 @@ const usageSchema = z.object({
 const sessionNotificationSchema = z.object({
   update: z.object({
     sessionUpdate: z.string(),
+    prompt_id: z.string().min(1).optional().catch(undefined),
     type: z.string().optional().catch(undefined),
     message: z.string().optional().catch(undefined),
     usage: usageSchema.optional().catch(undefined),
@@ -28,6 +29,7 @@ const sessionNotificationSchema = z.object({
 });
 
 const resultMetaSchema = z.object({
+  promptId: z.string().min(1).optional().catch(undefined),
   modelId: z.string().min(1).optional().catch(undefined),
   totalTokens: tokenCount,
   usage: usageSchema.optional().catch(undefined),
@@ -52,10 +54,15 @@ function toCumulativeUsage(raw: z.infer<typeof usageSchema>): ProviderUsage | nu
   return usage;
 }
 
+interface TurnCachedTokens {
+  promptId: string;
+  cachedInputTokens: number | undefined;
+}
+
 interface SessionModelState {
   modelId: string | undefined;
   contextWindows: Map<string, number>;
-  turnCachedInputTokens?: number;
+  turnCached?: TurnCachedTokens;
 }
 
 export interface GrokTurnUsage {
@@ -76,17 +83,19 @@ export interface GrokTurnUsage {
 function buildTurnResultUsage(
   meta: z.infer<typeof resultMetaSchema>,
   session: SessionModelState | undefined,
-  turnCachedInputTokens: number | undefined,
+  turnCached: TurnCachedTokens | undefined,
   contextWindowFor: (modelId: string | undefined) => number | undefined,
 ): ProviderUsage {
   const cumulative = meta.usage ? toCumulativeUsage(meta.usage) : null;
   const usage: ProviderUsage = cumulative ? { ...cumulative } : {};
+  const matchesTurn = meta.promptId !== undefined && turnCached?.promptId === meta.promptId;
   if (
     cumulative &&
     cumulative.cachedInputTokens === undefined &&
-    turnCachedInputTokens !== undefined
+    matchesTurn &&
+    turnCached.cachedInputTokens !== undefined
   ) {
-    usage.cachedInputTokens = turnCachedInputTokens;
+    usage.cachedInputTokens = turnCached.cachedInputTokens;
   }
   // On 2.0.31, `_meta.totalTokens` is last-call context size, not cumulative total tokens.
   if ((meta.totalTokens ?? 0) > 0) {
@@ -116,7 +125,7 @@ export function createGrokTurnUsage(
       sessions.set(sessionId, {
         modelId,
         contextWindows,
-        turnCachedInputTokens: existing?.turnCachedInputTokens,
+        turnCached: existing?.turnCached,
       });
     },
 
@@ -137,7 +146,11 @@ export function createGrokTurnUsage(
         const usage = toCumulativeUsage(update.usage);
         if (usage) {
           const session = sessions.get(context.sessionId);
-          if (session) session.turnCachedInputTokens = usage.cachedInputTokens;
+          if (session) {
+            session.turnCached = update.prompt_id
+              ? { promptId: update.prompt_id, cachedInputTokens: usage.cachedInputTokens }
+              : undefined;
+          }
           return { type: "usage", usage };
         }
         return null;
@@ -158,13 +171,13 @@ export function createGrokTurnUsage(
     },
 
     turnEnd(context) {
+      const session = sessions.get(context.sessionId);
+      const turnCached = session?.turnCached;
+      if (session) session.turnCached = undefined;
       const parsed = resultMetaSchema.safeParse(context.resultMeta);
       if (!parsed.success) return undefined;
       const meta = parsed.data;
-      const session = sessions.get(context.sessionId);
-      const turnCachedInputTokens = session?.turnCachedInputTokens;
-      if (session) session.turnCachedInputTokens = undefined;
-      const usage = buildTurnResultUsage(meta, session, turnCachedInputTokens, contextWindowFor);
+      const usage = buildTurnResultUsage(meta, session, turnCached, contextWindowFor);
       if (Object.keys(usage).length > 0) {
         context.emit?.({ type: "usage", usage });
       }

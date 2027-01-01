@@ -1441,7 +1441,7 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
     expect(usages.at(-1)?.usage.cachedInputTokens).toBeUndefined();
   });
 
-  it("preserves turn_completed cachedInputTokens when resultMeta.usage omits cachedReadTokens", () => {
+  it("preserves same-turn cachedInputTokens only when prompt IDs match", () => {
     const emitted: unknown[] = [];
     const usage = createGrokTurnUsage(() => 256000);
     usage.recordSessionConfig("s", "grok-4.7", [
@@ -1453,6 +1453,7 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
         params: {
           update: {
             sessionUpdate: "turn_completed",
+            prompt_id: "prompt-a",
             usage: { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 2560 },
           },
         },
@@ -1467,6 +1468,7 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
       sessionId: "s",
       stopReason: "end_turn",
       resultMeta: {
+        promptId: "prompt-a",
         modelId: "grok-4.7",
         totalTokens: 1050,
         usage: { inputTokens: 1000, outputTokens: 50 },
@@ -1485,6 +1487,49 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
         },
       },
     ]);
+
+    // Turn A with missing `_meta` followed by Turn B omitting cachedReadTokens never inherits A's cache.
+    usage.notification(
+      {
+        method: "_x.ai/session_notification",
+        params: {
+          update: {
+            sessionUpdate: "turn_completed",
+            prompt_id: "prompt-c",
+            usage: { inputTokens: 800, outputTokens: 40, cachedReadTokens: 2560 },
+          },
+        },
+      },
+      { sessionId: "s" },
+    );
+    usage.turnEnd({ sessionId: "s", stopReason: "end_turn", emit: (u) => emitted.push(u) });
+    // Also simulate explicit Stop skipping turnEnd between prompt-d and prompt-e.
+    usage.notification(
+      {
+        method: "_x.ai/session_notification",
+        params: {
+          update: {
+            sessionUpdate: "turn_completed",
+            prompt_id: "prompt-d",
+            usage: { inputTokens: 800, outputTokens: 40, cachedReadTokens: 2560 },
+          },
+        },
+      },
+      { sessionId: "s" },
+    );
+    usage.turnEnd({
+      sessionId: "s",
+      stopReason: "end_turn",
+      resultMeta: {
+        promptId: "prompt-e",
+        usage: { inputTokens: 500, outputTokens: 20 },
+      },
+      emit: (update) => emitted.push(update),
+    });
+    expect(emitted.at(-1)).toStrictEqual({
+      type: "usage",
+      usage: { inputTokens: 500, outputTokens: 20, cachedInputTokens: undefined },
+    });
   });
 
   it("releases session limits on retirement, failed open, send rejection, and close", async () => {
