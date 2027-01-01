@@ -12,7 +12,12 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
-import type { ProjectedTimelineRow, TimelineRetirement } from "../../timeline-projection.js";
+import type {
+  CommittedTimelineEntry,
+  ProjectedTimelineRow,
+  TimelineRetirement,
+} from "../../timeline-projection.js";
+export type { CommittedTimelineEntry };
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 
 /** Root history uses `agentId` alone; provider-child history adds the child's id. */
@@ -289,11 +294,6 @@ export interface AgentTimelineBackend {
   ): MaybePromise<void>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */
   lastAssistantMessage(scope: TimelineScope, turnId?: string): MaybePromise<string | null>;
-}
-
-export interface CommittedTimelineEntry {
-  seq: number;
-  item: AgentTimelineItem;
 }
 
 /** The scope has no history: it was never created, or it was deleted. */
