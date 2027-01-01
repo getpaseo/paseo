@@ -48,6 +48,11 @@ export interface PluginSettings<Schema extends ZodType> {
   subscribe(listener: (state: PluginSettingsState<Schema>) => void | Promise<void>): PluginCleanup;
 }
 
+export interface PluginAgentWork {
+  agentId: string;
+  state: "pending" | "needs_input";
+}
+
 /** The daemon a server plugin runs in. */
 export interface PluginServerHost {
   /** The daemon's server ID, the same value client code reads as `host.id`. */
@@ -111,6 +116,9 @@ export interface PluginServerContext extends PluginLifecycleRegistration {
   registerUsageSource(source: UsageSourceRegistration): void;
   registerWorktreeManager(manager: WorktreeManagerRegistration): () => void;
   registerTunnelProvider(provider: TunnelProviderRegistration): () => void;
+  /** Replace one process-local registration, or release it with null. Pending work
+   * quiets ordinary finishes until released. A needs_input registration takes priority. */
+  setAgentWork?(workId: string, work: PluginAgentWork | null): void;
   registerAccessAuthenticator(authenticator: AccessAuthenticatorRegistration): () => void;
   notifications: PluginNotifications;
 }

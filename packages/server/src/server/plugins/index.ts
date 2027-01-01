@@ -1,3 +1,4 @@
+import type { AgentWorkScope } from "./agent-work.js";
 import type { PluginSessionsRuntime } from "./agent-tools.js";
 import type { PluginLifecycle } from "./lifecycle/index.js";
 import path from "node:path";
@@ -117,6 +118,7 @@ interface GroupStart {
 }
 
 interface PluginServiceDependencies {
+  openAgentWork?: () => AgentWorkScope;
   authenticationOptions?: ConstructorParameters<
     typeof import("../authentication/index.js").AuthenticationService
   >[0];
@@ -197,6 +199,7 @@ export class PluginService {
         authenticationOptions: dependencies.authenticationOptions,
         settingsDirectory: dependencies.settingsDirectory,
         dataDirectory: dependencies.dataDirectory,
+        openAgentWork: dependencies.openAgentWork,
         isPluginRequired: (pluginId) => this.isEnabledRequired(pluginId),
         // Do not reload the plugin catalog on settings save; reloading destroys open drafts.
         onSettingsChanged: (pluginId, settingsId) => {
