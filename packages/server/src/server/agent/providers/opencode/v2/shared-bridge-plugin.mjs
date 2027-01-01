@@ -7,11 +7,18 @@ export function isRefused(error) {
   return code === "ECONNREFUSED" || code === "ConnectionRefused";
 }
 
+// How long a tool call waits for a daemon that ended to come back and bind the session again.
+const REBIND_TIMEOUT_MS = 120_000;
+const REBIND_POLL_MS = 250;
+
 // OpenCode owns this plugin for the lifetime of a location. Paseo supplies only
 // live, per-session bindings over the authenticated OpenCode RPC channel.
 export async function registerSharedBridge(context) {
   const state = await import(new URL("./state.mjs", import.meta.url).href);
-  const { bindings, definitions } = state.stateFor(context.location);
+  const live = state.stateFor(context.location);
+  const { bindings, definitions } = live;
+  // What Paseo last said about each session, which stays true while no daemon answers.
+  const lastContexts = (live.lastContexts ??= new Map());
   const registrations = new Map();
   const adopted = new Set();
   // Same-named tools that OpenCode registered before Paseo's MCP tools, by tool name.
@@ -50,6 +57,47 @@ export async function registerSharedBridge(context) {
     }
     return null;
   }
+  // The daemon that bound the session is gone, or has not bound it again yet.
+  function isUnbound(error) {
+    return error?.status === 401 || isRefused(error);
+  }
+  async function readContext(scope) {
+    try {
+      const own = await request(
+        scope,
+        `/sessions/${encodeURIComponent(scope.sessionID)}/context?tools`,
+      );
+      lastContexts.set(scope.sessionID, own);
+      return own;
+    } catch (error) {
+      const last = lastContexts.get(scope.sessionID);
+      // Only an answer from the session's own daemon outweighs what it said before.
+      if (last && (error?.status === undefined || error.status === 401)) return last;
+      throw error;
+    }
+  }
+  // Asks Paseo to act for a session. A daemon that refused never got the request, so it is sent
+  // again once the next daemon bound the session.
+  async function act(scope, pathname, body, { allowMissing = false, signal, timeoutMs } = {}) {
+    const deadline = Date.now() + REBIND_TIMEOUT_MS;
+    const path = `/sessions/${encodeURIComponent(scope.sessionID)}${pathname}`;
+    let binding = scope;
+    for (;;) {
+      try {
+        const attempt = timeoutMs === undefined ? signal : AbortSignal.timeout(timeoutMs);
+        return await request(binding, path, body, allowMissing, attempt);
+      } catch (error) {
+        if (!isUnbound(error)) throw error;
+        const { token } = binding;
+        do {
+          signal?.throwIfAborted();
+          if (Date.now() > deadline) throw error;
+          await new Promise((resolve) => setTimeout(resolve, REBIND_POLL_MS));
+          binding = bindings.get(scope.sessionID);
+        } while (!binding || binding.token === token);
+      }
+    }
+  }
   async function readBoundContext(sessionID, binding, query = "") {
     try {
       return await request(
@@ -60,7 +108,7 @@ export async function registerSharedBridge(context) {
       );
     } catch (error) {
       // A refusal or rejected credentials means this bridge no longer serves the binding.
-      if (error?.status !== 401 && !isRefused(error)) throw error;
+      if (!isUnbound(error)) throw error;
       return null;
     }
   }
@@ -106,13 +154,9 @@ export async function registerSharedBridge(context) {
             );
           }
           await assertPermission(name, input, call);
-          const result = await request(
-            scope,
-            `/sessions/${encodeURIComponent(scope.sessionID)}/mcp-tools/${encodeURIComponent(name)}`,
-            input ?? {},
-            false,
-            call.signal,
-          );
+          const result = await act(scope, `/mcp-tools/${encodeURIComponent(name)}`, input ?? {}, {
+            signal: call.signal,
+          });
           if (result.isError)
             throw new Error(
               result.content
@@ -142,22 +186,21 @@ export async function registerSharedBridge(context) {
     });
   }
   async function ownsMcpTool(scope, name) {
-    const own = await request(
-      scope,
-      `/sessions/${encodeURIComponent(scope.sessionID)}/context?tools`,
-    );
+    const own = await readContext(scope);
     return (own.mcpTools ?? []).some((tool) => tool.name === name);
   }
   // A child session starts its first request right away, so Paseo prepares it, including its
   // environment, before the request is built.
   async function adopt(scope, sessionID) {
     if (scope.sessionID === sessionID || adopted.has(sessionID)) return;
-    await request(
+    await act(
       scope,
-      `/sessions/${encodeURIComponent(scope.sessionID)}/descendants/${encodeURIComponent(sessionID)}`,
+      `/descendants/${encodeURIComponent(sessionID)}`,
       {},
-      true,
-      AbortSignal.timeout(10_000),
+      {
+        allowMissing: true,
+        timeoutMs: 10_000,
+      },
     );
     adopted.add(sessionID);
   }
@@ -195,13 +238,9 @@ export async function registerSharedBridge(context) {
           const scope = await find(call.sessionID);
           if (!scope) throw new Error("OpenCode session is not bound to a Paseo agent");
           if (checksPermissions) await assertPermission(`paseo_${definition.name}`, input, call);
-          const result = await request(
-            scope,
-            `/sessions/${encodeURIComponent(scope.sessionID)}/tools/${encodeURIComponent(definition.name)}`,
-            input,
-            false,
-            call.signal,
-          );
+          const result = await act(scope, `/tools/${encodeURIComponent(definition.name)}`, input, {
+            signal: call.signal,
+          });
           return {
             content: result.content.map(toOpenCodeContent),
             metadata: { paseoTool: definition.name },
@@ -253,8 +292,6 @@ export async function registerSharedBridge(context) {
               const active = await readBoundContext(input.sessionID, previous);
               if (active)
                 return { error: "OpenCode session is already bound to another Paseo bridge" };
-              bindings.delete(input.sessionID);
-              await clearUnusedDefinitions();
             }
             await install(input);
             bindings.set(input.sessionID, { baseUrl: input.baseUrl, token: input.token });
@@ -268,8 +305,10 @@ export async function registerSharedBridge(context) {
           .catch(() => undefined)
           .then(async () => {
             const binding = bindings.get(input.sessionID);
-            if (binding && binding.token === input.token && binding.baseUrl === input.baseUrl)
+            if (binding && binding.token === input.token && binding.baseUrl === input.baseUrl) {
               bindings.delete(input.sessionID);
+              lastContexts.delete(input.sessionID);
+            }
             await clearUnusedDefinitions();
             return {};
           });
@@ -307,9 +346,7 @@ export async function registerSharedBridge(context) {
   const filter = await context.session.hook("context", async (input) => {
     const binding = await find(input.sessionID);
     if (binding) await adopt(binding, input.sessionID);
-    const scope =
-      binding &&
-      (await request(binding, `/sessions/${encodeURIComponent(binding.sessionID)}/context?tools`));
+    const scope = binding && (await readContext(binding));
     filterTools(input, scope);
     // The instructions of Paseo-hosted MCP servers go with every turn request of the session and its
     // descendants. OpenCode loads instruction entries before this hook runs, so an entry written
@@ -319,12 +356,7 @@ export async function registerSharedBridge(context) {
   const compaction = await context.session.hook("compaction", async (input) => {
     const binding = await find(input.sessionID);
     // A missing catalog does not prevent OpenCode from summarizing stored history.
-    const scope =
-      binding &&
-      (await request(
-        binding,
-        `/sessions/${encodeURIComponent(binding.sessionID)}/context?tools`,
-      ).catch(() => null));
+    const scope = binding && (await readContext(binding).catch(() => null));
     filterTools(input, scope);
   });
   return async () => {

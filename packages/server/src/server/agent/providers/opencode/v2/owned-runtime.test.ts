@@ -215,3 +215,46 @@ test("owned helper does not accumulate abort listeners across 2000 requests and 
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("a later runtime continues on the helper an earlier daemon left, and stops it at the end", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-opencode-adopt-"));
+  const script = path.join(root, "server.cjs");
+  await writeFile(
+    script,
+    `
+    const http = require('node:http');
+    const server = http.createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(request.url.includes('active') ? { data: {} } : { version: '2.0.10', pid: process.pid, urls: [], paths: { tmp: '/tmp' } }));
+    });
+    server.listen(0, '127.0.0.1', () => console.log('server listening on http://127.0.0.1:' + server.address().port));
+  `,
+  );
+  const options = {
+    logger: createTestLogger(),
+    selection: { kind: "owned" as const },
+    settings: { command: { mode: "replace" as const, argv: [process.execPath, script] } },
+  };
+  const earlier = new V2Runtime(options);
+  const later = new V2Runtime(options);
+  try {
+    const { server } = await earlier.acquire();
+    const [first, second] = await Promise.all([
+      later.acquire({ adopt: server }),
+      later.acquire({ adopt: server }),
+    ]);
+    expect((await first.client.server.info()).pid).toBe(server?.pid);
+    expect(second.server).toEqual(server);
+    // Later agents share it too, so an agent that leaves does not stop it.
+    await Promise.all([first.release(), second.release()]);
+    expect((await later.acquire()).server).toEqual(server);
+
+    await later.shutdown();
+    expect((await first.exited).message).toContain("exited");
+    await expect(new V2Runtime(options).acquire({ adopt: server })).rejects.toThrow();
+  } finally {
+    await later.shutdown();
+    await earlier.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);

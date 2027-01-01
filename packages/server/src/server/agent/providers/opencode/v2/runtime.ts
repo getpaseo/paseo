@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import type { Logger } from "pino";
 import type { LaunchWrap } from "../../../../../utils/launch-wrap.js";
+import { readProcessBirth, waitForProcessEnd } from "../../../../../utils/process-birth.js";
 import { spawnProcess, waitForSpawnedPid } from "../../../../../utils/spawn.js";
 import { terminateWithTreeKill } from "../../../../../utils/tree-kill.js";
 import {
@@ -13,7 +14,10 @@ import {
   resolveProviderLaunch,
   type ProviderRuntimeSettings,
 } from "../../../provider-launch-config.js";
-import type { ManagedProcessRegistry } from "../../../../managed-processes/managed-processes.js";
+import {
+  createPidTarget,
+  type ManagedProcessRegistry,
+} from "../../../../managed-processes/managed-processes.js";
 import { resolveOpenCodeHomeDir } from "../paths.js";
 import { AbortGroup } from "./abort-scope.js";
 import { raceProviderRefreshAbort } from "../../../provider-refresh-deadline.js";
@@ -23,6 +27,7 @@ import {
   selectOpenCodeService,
   type OpenCodeServiceSelection,
 } from "./service-selection.js";
+import { ServerOutput, type OwnedServer } from "./owned-server.js";
 import { bridgeBindings, connectSharedService } from "./shared-service.js";
 import {
   hasManagedBridge,
@@ -33,8 +38,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OpenCodeBridge } from "../bridge.js";
 
+const STARTUP_TIMEOUT_MS = 30_000;
+const ACTIVITY_TIMEOUT_MS = 5_000;
+const TERMINATION = { gracefulTimeoutMs: 5_000, forceTimeoutMs: 1_000 };
+
 export interface V2Connection {
   client: V2Api;
+  /** The server, when Paseo started it and a later daemon could continue on it. */
+  server?: OwnedServer;
   release(): Promise<void>;
   retain(): V2Connection;
   /** True when releasing this lease would stop the server, with every execution inside it. */
@@ -46,12 +57,23 @@ export interface V2Connection {
 }
 interface Generation {
   client: V2Api;
+  server?: OwnedServer;
   users: number;
   stop(): Promise<void>;
   exited: Promise<Error>;
   bindSession(sessionId: string, cwd: string): Promise<void>;
   unbindSession(sessionId: string, cwd: string): Promise<void>;
   refreshLocation(cwd: string, signal?: AbortSignal): Promise<void>;
+}
+interface RunningServer {
+  url: string;
+  password: string;
+  pid: number | undefined;
+  /** Null when the process cannot be told from a later one with its pid. */
+  birth: string | null;
+  exited: Promise<Error>;
+  stop(): Promise<void>;
+  deadline: number;
 }
 export interface V2RuntimeOptions {
   logger: Logger;
@@ -73,6 +95,8 @@ export interface V2RuntimeAcquireOptions {
   signal?: AbortSignal;
   /** Start a server for this caller alone. Other callers never share it. */
   dedicated?: V2DedicatedLaunch;
+  /** Continue on this server, which an earlier daemon started, instead of starting one. */
+  adopt?: OwnedServer;
 }
 
 // The runtime owns a credential for each subprocess; sessions only receive its authenticated client.
@@ -80,6 +104,8 @@ export class V2Runtime {
   private current: Promise<Generation> | null = null;
   private generations = new Set<Generation>();
   private starts = new Set<Promise<Generation>>();
+  /** Servers of earlier daemons by process identity. They stay until no session works in them. */
+  private readonly adopted = new Map<string, Promise<Generation>>();
   private closed = false;
   private readonly selection: Promise<OpenCodeServiceSelection>;
 
@@ -103,9 +129,7 @@ export class V2Runtime {
     this.assertBridgePort();
     const selection = await raceProviderRefreshAbort(input.signal, this.selection);
     if (selection.kind === "explicit") this.assertExplicitConfiguration();
-    const pending = input.dedicated
-      ? this.startTracked(input.dedicated)
-      : (this.current ??= this.startTracked());
+    const pending = this.selectGeneration(input);
     let generation: Generation;
     try {
       generation = await raceProviderRefreshAbort(input.signal, pending);
@@ -141,6 +165,19 @@ export class V2Runtime {
     return connection;
   }
 
+  private selectGeneration({ adopt, dedicated }: V2RuntimeAcquireOptions): Promise<Generation> {
+    if (!adopt) {
+      return dedicated
+        ? this.track(this.start(dedicated))
+        : (this.current ??= this.track(this.start(undefined)));
+    }
+    const identity = `${adopt.pid}:${adopt.birth}`;
+    const pending = this.adopted.get(identity) ?? this.track(this.adopt(adopt));
+    this.adopted.set(identity, pending);
+    if (!dedicated) this.current ??= pending;
+    return pending;
+  }
+
   private assertBridgePort(): void {
     const port = this.options.settings?.env?.PASEO_OPENCODE_BRIDGE_PORT;
     if (!port || !this.options.bridge) return;
@@ -169,11 +206,15 @@ export class V2Runtime {
       generation.users -= 1;
       if (generation.users !== 0) return;
       if (this.current === pending) return;
+      const adopted = [...this.adopted.values()].includes(pending);
+      if (adopted && (await isServerWorking(generation))) return;
+      if (generation.users !== 0) return;
       this.generations.delete(generation);
       await generation.stop();
     };
     return {
       client: generation.client,
+      server: generation.server,
       release,
       retain: () => this.lease(generation, pending),
       releaseStopsServer: () => !released && generation.users === 1 && this.current !== pending,
@@ -192,8 +233,7 @@ export class V2Runtime {
     this.current = null;
   }
 
-  private startTracked(dedicated?: V2DedicatedLaunch): Promise<Generation> {
-    const pending = this.start(dedicated);
+  private track(pending: Promise<Generation>): Promise<Generation> {
     this.starts.add(pending);
     void pending.then(
       (generation) =>
@@ -255,29 +295,40 @@ export class V2Runtime {
       ? configured
       : decorateOpenCodeV2Env(configured, plugin, bridge ? {} : { mode: "structured-only" });
     const args = [...launch.args, "serve", "--hostname", "127.0.0.1", "--port", "0"];
-    const process = spawnProcess(launch.command, args, {
-      cwd,
-      detached: globalThis.process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-      wrap: dedicated?.wrap,
-      ...createProviderEnvSpec({
-        runtimeSettings: settings,
-        overlays: [{ ...decorated, OPENCODE_PASSWORD: password }],
-      }),
+    const output = await ServerOutput.create();
+    let process: ReturnType<typeof spawnProcess>;
+    try {
+      process = spawnProcess(launch.command, args, {
+        cwd,
+        detached: globalThis.process.platform !== "win32",
+        // Provider errors may contain credentials, so they are not retained.
+        stdio: ["ignore", output.fd, "ignore"],
+        wrap: dedicated?.wrap,
+        ...createProviderEnvSpec({
+          runtimeSettings: settings,
+          overlays: [{ ...decorated, OPENCODE_PASSWORD: password }],
+        }),
+      });
+    } catch (error) {
+      await output.close();
+      throw error;
+    } finally {
+      await output.unlink();
+    }
+    let failure: Error | null = null;
+    process.once("error", (error) => {
+      failure = error;
     });
-    const requestAbort = new AbortGroup();
     const exited = new Promise<Error>((resolve) =>
       process.once("exit", (code) => {
-        const error = new Error(`OpenCode helper server exited (${code})`);
-        requestAbort.abort(error);
-        resolve(error);
+        failure = new Error(`OpenCode helper server exited (${code})`);
+        resolve(failure);
       }),
     );
-    let stopped: Promise<void> | undefined;
-    const record = managedProcesses
+    const recorded = managedProcesses
       ? waitForSpawnedPid(process).then((pid) =>
           pid === null
-            ? null
+            ? undefined
             : managedProcesses
                 .record({
                   owner: { provider: "opencode", kind: "helper-server" },
@@ -287,48 +338,60 @@ export class V2Runtime {
                 })
                 .catch((error: unknown) => {
                   logger.warn({ error }, "Could not record OpenCode helper process");
-                  return null;
                 }),
         )
-      : Promise.resolve(null);
-    const stop = () => {
-      stopped ??= (async () => {
-        await terminateWithTreeKill(process, { gracefulTimeoutMs: 5_000, forceTimeoutMs: 1_000 });
-        const entry = await record;
-        if (entry) await managedProcesses?.remove(entry.id);
-      })();
-      return stopped;
+      : Promise.resolve();
+    const deadline = Date.now() + STARTUP_TIMEOUT_MS;
+    const stop = async () => {
+      await terminateWithTreeKill(process, TERMINATION);
+      await recorded;
+      if (process.pid !== undefined) await this.forgetProcess(process.pid);
     };
-    const deadline = Date.now() + 30_000;
+    let url: string;
     try {
-      const url = await new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(
-          () => finish(new Error("OpenCode v2 server startup timed out after 30s")),
-          30_000,
-        );
-        let buffer = "";
-        const finish = (result: string | Error) => {
-          clearTimeout(timer);
-          process.stdout?.off("data", onData);
-          process.off("error", onError);
-          process.off("exit", onExit);
-          if (result instanceof Error) reject(result);
-          else resolve(result);
-        };
-        const onData = (chunk: Buffer) => {
-          buffer = (buffer + chunk.toString()).slice(-8192);
-          const match = buffer.match(/server listening on (http:\/\/127\.0\.0\.1:\d+)(?:\r?\n)/);
-          if (match) finish(match[1]);
-        };
-        const onError = (error: Error) => finish(error);
-        const onExit = (code: number | null) =>
-          finish(new Error(`OpenCode v2 server exited during startup (${code})`));
-        process.stdout?.on("data", onData);
-        process.once("error", onError);
-        process.once("exit", onExit);
-        // Drain stderr without retaining provider output that may contain credentials.
-        process.stderr?.on("data", () => undefined);
-      });
+      url = await output.listeningUrl({ failure: () => failure, deadline });
+    } catch (error) {
+      await stop();
+      throw error;
+    } finally {
+      await output.close();
+    }
+    const birth = process.pid === undefined ? null : await readProcessBirth(process.pid);
+    return this.openGeneration({ url, password, exited, stop, deadline, pid: process.pid, birth });
+  }
+
+  /** Continues on a server an earlier daemon started. It is ended when it does not answer. */
+  private async adopt(server: OwnedServer): Promise<Generation> {
+    return this.openGeneration({
+      ...server,
+      exited: waitForProcessEnd(server).then(() => new Error("OpenCode helper server exited")),
+      stop: async () => {
+        await terminateWithTreeKill(createPidTarget(server.pid), {
+          ...TERMINATION,
+          ownsProcessGroup: true,
+        });
+        await this.forgetProcess(server.pid);
+      },
+      deadline: Date.now() + STARTUP_TIMEOUT_MS,
+    });
+  }
+
+  private async forgetProcess(pid: number): Promise<void> {
+    const { managedProcesses } = this.options;
+    for (const entry of (await managedProcesses?.list()) ?? [])
+      if (entry.pid === pid) await managedProcesses?.remove(entry.id);
+  }
+
+  private async openGeneration(server: RunningServer): Promise<Generation> {
+    const { url, password, pid, birth, deadline } = server;
+    const requestAbort = new AbortGroup();
+    const exited = server.exited.then((error) => {
+      requestAbort.abort(error);
+      return error;
+    });
+    let stopped: Promise<void> | undefined;
+    const stop = () => (stopped ??= server.stop());
+    try {
       const client = OpenCode.make({
         baseUrl: url,
         headers: {
@@ -342,19 +405,30 @@ export class V2Runtime {
         users: 0,
         stop,
         exited,
-        ...bridgeBindings(client, bridge),
+        ...(pid !== undefined && birth ? { server: { pid, birth, url, password } } : {}),
+        ...bridgeBindings(client, this.options.bridge),
       };
       this.generations.add(generation);
-      process.once("exit", () => {
-        this.generations.delete(generation);
-        void stop().catch((error: unknown) =>
-          logger.warn({ error }, "OpenCode process cleanup failed"),
+      void exited
+        .then(() => {
+          this.generations.delete(generation);
+          return stop();
+        })
+        .catch((error: unknown) =>
+          this.options.logger.warn({ error }, "OpenCode process cleanup failed"),
         );
-      });
       return generation;
     } catch (error) {
       await stop();
       throw error;
     }
   }
+}
+
+/** Whether a session works in the server, on behalf of an agent that has not come back yet. */
+async function isServerWorking(generation: Generation): Promise<boolean> {
+  const active = await generation.client.session
+    .active({ signal: AbortSignal.timeout(ACTIVITY_TIMEOUT_MS) })
+    .catch(() => ({}));
+  return Object.keys(active).length > 0;
 }

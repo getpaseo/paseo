@@ -201,6 +201,8 @@ export async function stopDaemonInstance(
   // The supervisor already closed the terminals unless it was killed; this confirms it, and
   // after --force (no graceful shutdown happened) does it at once.
   await closeLeftoverTerminals(home, { keepTerminals: options.keepTerminals, forced });
+  const { terminateAgentProcesses } = await import("./agent/agent-process/leftover-processes.js");
+  await terminateAgentProcesses(home);
   return { action: "stopped", pid: instance.pid, forced, usedLifecycleRpc };
 }
 

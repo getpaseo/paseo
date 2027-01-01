@@ -1,4 +1,6 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type { AgentProcessHost } from "../../../agent-process/agent-process-host.js";
+import { InterruptedOutputGate } from "../../../agent-process/interrupted-output-gate.js";
 import { applyProviderOptionsPatch } from "../../../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../../../provider-options.js";
 import { isOpenCodeLocationNotFound } from "../http-error.js";
@@ -51,6 +53,7 @@ import { SessionUsage } from "./usage.js";
 import { createSessionMetricsReporter } from "../../metrics.js";
 import { findLastReplyTokens, replayedTurnMetrics, sessionMetrics } from "./metrics.js";
 import type { SessionMcp } from "./session-mcp.js";
+import type { OpenCodeTakeover, TurnRecord } from "./takeover.js";
 
 /** Exceeds 3x OpenCode's 15s SSE keepalive heartbeat so half-open sockets reconnect without thrashing idle streams. */
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
@@ -83,6 +86,10 @@ export interface OpenCodeV2SessionOptions {
   moved?: (connection: V2Connection) => void;
   historyOnly?: boolean;
   streamIdleTimeoutMs?: number;
+  /** Keeps what a later daemon needs to continue with this session. */
+  processHost?: AgentProcessHost;
+  /** Continue where an earlier daemon was when it ended. */
+  takeover?: OpenCodeTakeover | null;
 }
 
 export class OpenCodeV2Session implements AgentSession {
@@ -130,6 +137,10 @@ export class OpenCodeV2Session implements AgentSession {
   private readonly moved: ((connection: V2Connection) => void) | undefined;
   private readonly historyOnly: boolean;
   private readonly streamIdleTimeoutMs: number;
+  private readonly processHost: AgentProcessHost | undefined;
+  private readonly takeover: OpenCodeTakeover | null;
+  private readonly gate = new InterruptedOutputGate();
+  private progressQueued = false;
   constructor(options: OpenCodeV2SessionOptions) {
     const { info, config, bindChild } = options;
     this.connection = options.connection;
@@ -148,6 +159,8 @@ export class OpenCodeV2Session implements AgentSession {
     this.moved = options.moved;
     this.historyOnly = options.historyOnly ?? false;
     this.streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
+    this.processHost = options.processHost;
+    this.takeover = options.takeover ?? null;
     this.background = new OpenCodeBackgroundInventory({
       id: info.id,
       cwd: config.cwd,
@@ -195,6 +208,7 @@ export class OpenCodeV2Session implements AgentSession {
         return { info: this.info, history: this.history };
       },
       scheduleReconcile: () => this.scheduleReconcile(),
+      recordTurn: this.processHost && ((turn) => this.recordTurn(turn)),
       reportReconciliationError: (error) =>
         this.logger.warn(
           { error: toDiagnosticErrorMessage(error) },
@@ -251,7 +265,8 @@ export class OpenCodeV2Session implements AgentSession {
     const location = { directory: this.config.cwd };
     this.modes = modesFromV2((await this.client.agent.list({ location })).data);
     const initialHistory = await messages(this.client, this.id, { signal: this.abort.signal });
-    await this.timeline.messages(initialHistory, () => {});
+    if (this.takeover) await this.restore(this.takeover, initialHistory);
+    else await this.timeline.messages(initialHistory, () => {});
     this.lastReplyTokens = findLastReplyTokens(initialHistory);
     this.history = retainParentHistory(initialHistory);
     this.initialBackgroundSeed = initialHistory;
@@ -260,6 +275,43 @@ export class OpenCodeV2Session implements AgentSession {
     } finally {
       this.initialBackgroundSeed = null;
     }
+    await this.joinServer();
+  }
+  /** What OpenCode did without a daemon waits for the first subscriber. */
+  private async restore({ turn, published }: OpenCodeTakeover, history: SessionMessageInfo[]) {
+    if (turn) await this.turns.restore(turn);
+    this.gate.endReplay(turn && { type: "turn_started", provider: "opencode", turnId: turn.id });
+    await this.timeline.restore(history, published, (event) => this.emitTimeline(event));
+  }
+  private async joinServer() {
+    if (!this.processHost || this.historyOnly) return;
+    const server = this.connection.server ?? null;
+    await this.processHost.join(server, { server, published: this.timeline.published() });
+    this.reportProgress();
+  }
+  private async recordTurn(turn: TurnRecord) {
+    this.processHost?.beginTurn(turn.id);
+    this.processHost?.note({ turn });
+    await this.processHost?.saved();
+  }
+  /** Follows the events it covers, so it is saved only once the daemon recorded them. */
+  private reportProgress() {
+    if (!this.processHost || this.progressQueued) return;
+    this.progressQueued = true;
+    setImmediate(() => {
+      this.progressQueued = false;
+      if (!this.processHost || this.closed) return;
+      const turnId = this.turns.id ?? null;
+      if (turnId === null) this.timeline.completeThrough(this.history);
+      const isWorking =
+        this.children.isWorking() || Boolean(this.background.snapshot()?.items?.length);
+      this.deliver(
+        this.processHost.reached(
+          { published: this.timeline.published() },
+          { turnId, settled: turnId === null && !isWorking },
+        ),
+      );
+    });
   }
   private watchExit(connection: V2Connection) {
     void connection.exited.then((error) => {
@@ -351,16 +403,20 @@ export class OpenCodeV2Session implements AgentSession {
       throw error;
     }
     this.moved?.(next);
+    await this.processHost?.leave();
+    await this.joinServer();
     await old.release();
   }
   subscribe(callback: (event: AgentStreamEvent) => void) {
     this.listeners.add(callback);
     const background = this.background.snapshot();
     if (background) callback(background);
+    const held = this.gate.release();
     // Reopening can adopt an execution during initialization, before its caller
     // can subscribe. Deliver that live turn so it remains visible and interruptible.
-    if (this.turns.id)
+    if (this.turns.id && !held.some((event) => event.type === "turn_started"))
       callback({ type: "turn_started", provider: "opencode", turnId: this.turns.id });
+    for (const event of held) callback(event);
     return () => {
       this.listeners.delete(callback);
     };
@@ -368,6 +424,11 @@ export class OpenCodeV2Session implements AgentSession {
   private readonly toolCallTurnIds = new Map<string, string>();
   private readonly messageTurnIds = new Map<string, string>();
   private emit(event: AgentStreamEvent) {
+    this.deliver(event);
+    this.reportProgress();
+  }
+  private deliver(event: AgentStreamEvent) {
+    if (!this.gate.admit(event)) return;
     for (const listener of this.listeners) listener(event);
   }
   private resolveTimelineTurnId(event: AgentStreamEvent): string | undefined {
@@ -903,6 +964,7 @@ export class OpenCodeV2Session implements AgentSession {
       if (!this.persist) await this.client.session.remove({ sessionID: this.id });
     } finally {
       await this.mcp?.close();
+      await this.processHost?.leave();
       await this.connection.release();
     }
     this.toolCallTurnIds.clear();

@@ -75,6 +75,30 @@ describe("managed process registry", () => {
     expect(await restartedRegistry.list()).toEqual([]);
   });
 
+  test("leaves a helper alone that agents still work in", async () => {
+    tempHome = await mkdtemp(path.join(tmpdir(), "paseo-managed-processes-"));
+    const terminator = new FakeProcessTerminator();
+    const registry = createManagedProcessRegistry({
+      paseoHome: tempHome,
+      processTable: new FakeProcessTable([
+        { pid: 4105, commandLine: "opencode serve --port 4105", startedAt: "start-token" },
+      ]),
+      terminateProcess: terminator.terminate,
+      logger: createTestLogger(),
+    });
+    await registry.record({
+      owner: { provider: "opencode", kind: "helper-server" },
+      pid: 4105,
+      command: "opencode",
+      args: ["serve", "--port", "4105"],
+      metadata: { port: 4105 },
+    });
+
+    expect(await registry.reapStale(new Set([4105]))).toMatchObject({ checked: 0, terminated: 0 });
+    expect(terminator.terminatedPids).toEqual([]);
+    expect(await registry.list()).toHaveLength(1);
+  });
+
   test("deletes a dead helper process record without terminating a PID", async () => {
     tempHome = await mkdtemp(path.join(tmpdir(), "paseo-managed-processes-"));
     const processTable = new FakeProcessTable([

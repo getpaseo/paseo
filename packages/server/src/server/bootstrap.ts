@@ -123,6 +123,8 @@ import type { LocalSpeechProviderConfig } from "./speech/providers/local/config.
 import type { RequestedSpeechProviders } from "./speech/speech-types.js";
 import { createSpeechService, type SpeechService } from "./speech/speech-runtime.js";
 import { createSpeechSettingsOwner } from "./speech/speech-settings.js";
+import { ensureAgentLoaded } from "./agent/agent-loading.js";
+import { AgentProcessStore } from "./agent/agent-process/agent-process-store.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import { AgentProjector } from "./agent/agent-projections.js";
 import {
@@ -491,9 +493,10 @@ function createBootstrapManagedProcessRegistry(
 
 async function reconcileManagedProcessLedger(
   managedProcesses: ManagedProcessRegistry,
+  inUse: ReadonlySet<number>,
   logger: Logger,
 ): Promise<void> {
-  const reapResult = await managedProcesses.reapStale();
+  const reapResult = await managedProcesses.reapStale(inUse);
   if (reapResult.checked > 0 || reapResult.errors.length > 0) {
     logger.info(reapResult, "Managed helper process ledger reconciled");
   }
@@ -782,10 +785,16 @@ async function assemblePaseoDaemon({
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
   const daemonKeyPair = await loadOrCreateDaemonKeyPair(config.paseoHome, logger);
   const managedProcesses = createBootstrapManagedProcessRegistry(config, logger);
+  const agentProcesses = new AgentProcessStore({ paseoHome: config.paseoHome, logger });
+  await agentProcesses.collect();
   // Reconcile the helper-process ledger in the background so it never blocks the
   // daemon from coming up; terminating a live leftover can take a few seconds.
   // Best-effort, so a failure is logged here rather than crashing startup.
-  void reconcileManagedProcessLedger(managedProcesses, logger).catch((error) => {
+  void reconcileManagedProcessLedger(
+    managedProcesses,
+    agentProcesses.interruptedServers(),
+    logger,
+  ).catch((error) => {
     logger.warn({ err: error }, "Failed to reconcile managed helper process ledger");
   });
   const relaySecurityLogger = logger.child({ module: "relay-security" });
@@ -833,8 +842,8 @@ async function assemblePaseoDaemon({
   });
 
   // Per-agent capability tokens authenticating local agent processes to the
-  // Agent MCP endpoint (/_internal/mcp/agents). Random 256-bit tokens kept strictly in
-  // memory and revoked on close, archive, delete, or daemon shutdown.
+  // Agent MCP endpoint (/_internal/mcp/agents). Random 256-bit tokens, revoked on close,
+  // archive, delete, or daemon shutdown.
   const agentMcpTokens = new AgentMcpTokenRegistry();
 
   const listenTarget = parseListenString(splitListen(config.listen)[0]);
@@ -1281,6 +1290,7 @@ async function assemblePaseoDaemon({
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
     },
     mcpTokenRegistry: agentMcpTokens,
+    agentProcesses,
     hasActiveVoiceTools,
     resolvePaseoToolPolicy: (provider) =>
       resolvePaseoToolPolicy(provider, daemonConfigStore.get().providers),
@@ -1356,6 +1366,19 @@ async function assemblePaseoDaemon({
       logger,
     }),
     report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
+    processes: {
+      agentIds: () => agentProcesses.interruptedAgentIds(),
+      takeOver: async (agentId) => {
+        await ensureAgentLoaded(agentId, {
+          agentManager,
+          agentStorage,
+          logger,
+          purpose: "interactive",
+        });
+        return agentProcesses.wasTakenOver(agentId);
+      },
+      discard: (agentId) => agentProcesses.discard(agentId),
+    },
     settings: () => ({
       enabled: daemonConfigStore.get().resumeOnStartup === true,
       prompt: daemonConfigStore.get().resumePrompt ?? "Resume working.",

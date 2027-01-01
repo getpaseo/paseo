@@ -1,0 +1,4 @@
+{
+  "id": "scripted-plugin",
+  "requirements": { "paseo": ">=0.16.0" }
+}

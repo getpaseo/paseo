@@ -12,8 +12,10 @@ function hashToken(token: string): string {
 /**
  * Owns per-agent capability tokens authenticating local agent processes to the
  * daemon's `/_internal/mcp/agents` endpoint. Tokens are 256-bit random values indexed by
- * SHA-256 hash for O(1) lookup, kept strictly in memory, and invalidated as
- * soon as the bound agent closes, archives, deletes, or the daemon stops.
+ * SHA-256 hash for O(1) lookup and invalidated as soon as the bound agent
+ * closes, archives, deletes, or the daemon stops. The registry is memory only;
+ * the token of a process that can outlive the daemon is also in that process's
+ * private record, from which the next daemon restores it.
  */
 export class AgentMcpTokenRegistry {
   private readonly byHash = new Map<string, string>();
@@ -26,10 +28,16 @@ export class AgentMcpTokenRegistry {
     }
 
     const token = randomBytes(32).toString("base64url");
+    this.restore(agentId, token);
+    return token;
+  }
+
+  /** Accepts a token again that an agent process started by an earlier daemon still presents. */
+  restore(agentId: string, token: string): void {
+    this.revoke(agentId);
     const hash = hashToken(token);
     this.byAgent.set(agentId, { token, hash });
     this.byHash.set(hash, agentId);
-    return token;
   }
 
   get(agentId: string): string | null {

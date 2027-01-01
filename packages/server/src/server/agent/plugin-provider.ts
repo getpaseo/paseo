@@ -3,7 +3,9 @@ import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { readFileStamp } from "../../utils/file-stamp.js";
 import { stripAgentIdentityEnv } from "../paseo-env.js";
+import { InterruptedOutputGate } from "./agent-process/interrupted-output-gate.js";
 import { FORMER_ACP_PROVIDER_IDS } from "./former-acp-providers.js";
+import { PluginAgentProcess, type HostedAgentSession } from "./plugin-agent-process.js";
 import { PluginSessionHistory } from "./plugin-session-history.js";
 import { join, resolve as resolvePath } from "node:path";
 import type { Logger } from "pino";
@@ -150,6 +152,8 @@ interface OpenProviderSessionInput {
   config: ProviderSessionConfig;
   persistence?: ProviderPersistence;
   history: "replay" | "skip";
+  /** Runs the agent when the plugin can work on a process of the daemon. */
+  process?: PluginAgentProcess;
 }
 
 function deferred<Value>(): Deferred<Value> {
@@ -473,12 +477,19 @@ class ProviderRuntime {
       throw new Error(`Provider session already exists: ${input.sessionId}`);
     }
     const connection = await this.getConnection();
-    input = { ...input, config: configFor(connection.capabilities, input.config) };
-    requireProviderCapabilities(connection.capabilities, {
+    const { process } = input;
+    const open: Extract<ProviderInput, { type: "session.open" }> = {
       type: "session.open",
-      requestId: "capability-check",
-      ...input,
-    });
+      requestId: randomUUID(),
+      sessionId: input.sessionId,
+      config: configFor(connection.capabilities, input.config),
+      persistence: input.persistence,
+      history: input.history,
+      ...(process && connection.capabilities.includes("session.host_process")
+        ? { process: process.interrupted ? "interrupted" : "new" }
+        : {}),
+    };
+    requireProviderCapabilities(connection.capabilities, open);
     const session = new ProviderRuntimeSession(
       this,
       connection,
@@ -486,20 +497,14 @@ class ProviderRuntime {
       input.sessionId,
       "core",
     );
+    session.process = process ?? null;
     this.sessions.set(input.sessionId, session);
     this.providerSessions.set(input.sessionId, session);
-    const requestId = randomUUID();
+    const { requestId } = open;
     const ready = session.beginOpen(requestId);
     this.sessionRequests.set(requestId, input.sessionId);
     try {
-      await connection.send({
-        type: "session.open",
-        requestId,
-        sessionId: input.sessionId,
-        config: input.config,
-        persistence: input.persistence,
-        history: input.history,
-      });
+      await connection.send(open);
       await ready;
       return session;
     } catch (error) {
@@ -661,6 +666,11 @@ class ProviderRuntime {
       clientInfo: resolvePluginClientInfo(),
       versions: [PROVIDER_PROTOCOL_VERSION],
       capabilities: PROVIDER_CAPABILITIES,
+      openProcess: (request) => {
+        const process = this.sessions.get(request.sessionId)?.process;
+        if (!process) throw new Error(`No process was offered to session ${request.sessionId}`);
+        return process.open(request);
+      },
     });
     if (this.closed || generation !== this.generation) {
       await rawConnection.close().catch(() => undefined);
@@ -891,6 +901,7 @@ class ProviderRuntimeSession {
   config: ProviderConfigState = { models: [], modes: [], thinkingOptions: [] };
   commands: ProviderCommand[] = [];
   persistence: ProviderPersistence | null = null;
+  process: PluginAgentProcess | null = null;
 
   constructor(
     private readonly runtime: ProviderRuntime,
@@ -1228,7 +1239,7 @@ export class PluginAgentClientRegistry {
         });
       };
       const createClient = (runtimeSettings?: ProviderRuntimeSettings) => {
-        const created = new PluginAgentClient(registration, release, runtimeSettings);
+        const created = new PluginAgentClient(registration, release, this.logger, runtimeSettings);
         clients.add(created);
         return created;
       };
@@ -1326,6 +1337,7 @@ class PluginAgentClient implements AgentClient {
     registration: ProviderRegistration,
     /** Stops this client and forgets it, once it is retired and idle. */
     private readonly release: (client: PluginAgentClient) => void,
+    private readonly logger: Logger,
     runtimeSettings?: ProviderRuntimeSettings,
   ) {
     this.provider = registration.id;
@@ -1526,6 +1538,9 @@ class PluginAgentClient implements AgentClient {
     persist: boolean;
   }): Promise<PluginAgentSession> {
     const sessionId = randomUUID();
+    const host = input.launchContext?.processHost;
+    const process = host ? new PluginAgentProcess(host, this.logger) : undefined;
+    const interrupted = process?.interrupted ?? false;
     this.openingSessions += 1;
     let bridge: ProviderRuntimeSession;
     try {
@@ -1534,9 +1549,11 @@ class PluginAgentClient implements AgentClient {
         config: mapSessionConfig(input.config, input.launchContext, input.persist),
         persistence: input.persistence,
         history: input.history,
+        process,
       });
     } catch (error) {
       // No session will close to signal idleness, so a replaced client must be released here.
+      await process?.close().catch(() => undefined);
       this.openingSessions -= 1;
       this.releaseWhenIdle();
       throw error;
@@ -1574,6 +1591,7 @@ class PluginAgentClient implements AgentClient {
           },
           persistence,
           history: "replay",
+          process,
         });
       },
       bind,
@@ -1587,6 +1605,8 @@ class PluginAgentClient implements AgentClient {
     );
     this.liveSessions.add(session);
     bind(bridge);
+    // The plugin can finish opening before the hosted process attaches to its streams.
+    if (interrupted && process?.hasHostedAgent) await session.takeOver();
     return session;
   }
 
@@ -1641,7 +1661,7 @@ function isTextSnapshotItem(
   );
 }
 
-class PluginAgentSession implements AgentSession {
+class PluginAgentSession implements AgentSession, HostedAgentSession {
   readonly initialTimeline: ImportedProviderSession["timeline"];
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
   private readonly history = new PluginSessionHistory();
@@ -1666,7 +1686,8 @@ class PluginAgentSession implements AgentSession {
   private readonly committedOptions: Record<string, JsonValue>;
   /** While `applyOptions` waits on the plugin, its `session.config` answers that call. */
   private applyingOptions = false;
-  private currentTurnId: string | null = null;
+  currentTurnId: string | null = null;
+  private readonly outputGate = new InterruptedOutputGate();
   private closed = false;
   private closePromise: Promise<void> | null = null;
   private heldDuringClose: AgentStreamEvent[] | null = null;
@@ -1693,6 +1714,7 @@ class PluginAgentSession implements AgentSession {
     private readonly usageLaunch: ProviderLaunch | undefined,
   ) {
     this.subagentIdsBySession.set(bridge.id, null);
+    bridge.process?.attach(this);
     // Every setting the session opened with that was not given, including ones nobody set.
     this.committedOptions = { ...givenOptions };
     this.openOptionsPatch = this.optionDifferences(givenOptions);
@@ -1762,7 +1784,7 @@ class PluginAgentSession implements AgentSession {
   ): Promise<{ turnId: string }> {
     this.assertReplayComplete();
     const clientMessageId = options.clientMessageId ?? randomUUID();
-    const result = await this.bridge.prompt({
+    const result = await this.prompt({
       clientMessageId,
       delivery: "auto",
       input: mapPromptInput(prompt, this.bridge.commands),
@@ -1790,7 +1812,7 @@ class PluginAgentSession implements AgentSession {
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
     this.assertReplayComplete();
-    const result = await this.bridge.prompt({
+    const result = await this.prompt({
       clientMessageId: options.clientMessageId ?? randomUUID(),
       delivery: "steer",
       input: { type: "message", content: mapPromptContent(prompt) },
@@ -1802,9 +1824,51 @@ class PluginAgentSession implements AgentSession {
       : { status: "unavailable" };
   }
 
+  private async prompt(prompt: ProviderPrompt) {
+    const { process } = this.bridge;
+    process?.sending(prompt);
+    let sent = false;
+    try {
+      const result = await this.bridge.prompt(prompt);
+      sent = result.type === "turn" || result.type === "steer";
+      return result;
+    } finally {
+      if (!sent) process?.notSent(prompt);
+    }
+  }
+
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
     this.listeners.add(callback);
+    for (const event of this.outputGate.release()) this.emit(event);
     return () => this.listeners.delete(callback);
+  }
+
+  /** Continues with the agent an earlier daemon left working, from where that daemon was. */
+  async takeOver(): Promise<void> {
+    this.outputGate.startReplay();
+    try {
+      await this.bridge.process?.replay();
+    } catch (error) {
+      await this.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async repeatPrompt(prompt: ProviderPrompt): Promise<boolean> {
+    try {
+      return (await this.bridge.prompt(prompt)).type !== "failed";
+    } catch {
+      return false;
+    }
+  }
+
+  replayEnded(): void {
+    const { currentTurnId: turnId, provider } = this;
+    this.outputGate.endReplay(turnId ? { type: "turn_started", provider, turnId } : null);
+  }
+
+  deliver(event: AgentStreamEvent): void {
+    this.emit(event);
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
@@ -2027,6 +2091,9 @@ class PluginAgentSession implements AgentSession {
     for (const next of translated) {
       this.history.push(next);
       if (live) this.emit(next);
+    }
+    if (event.type === "session.turn" && event.state !== "started") {
+      this.bridge.process?.turnEnded();
     }
   }
 
@@ -2372,6 +2439,7 @@ class PluginAgentSession implements AgentSession {
     }
     const bridge = await this.reopen(replay.persistence, replay.config, this.committedOptions);
     this.bridge = bridge;
+    bridge.process?.attach(this);
     this.subagentIdsBySession.set(bridge.id, null);
     for (const event of bridge.history) this.accept(event, false);
     this.unsubscribe = bridge.onEvent((event) => this.accept(event, true));
@@ -2430,6 +2498,7 @@ class PluginAgentSession implements AgentSession {
       this.heldDuringClose.push(event);
       return;
     }
+    if (!this.outputGate.admit(event)) return;
     for (const listener of this.listeners) listener(event);
   }
 }

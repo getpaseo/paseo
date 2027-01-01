@@ -8,7 +8,7 @@ import {
   type AgentStreamCoalescerTimers,
 } from "./agent-stream-coalescer.js";
 
-function createHarness(windowMs?: number) {
+function createHarness(windowMs?: number, onFlushed?: (agentId: string) => void) {
   const flushes: AgentStreamCoalescerFlush[] = [];
   const timers: AgentStreamCoalescerTimers = {
     setTimeout,
@@ -20,6 +20,7 @@ function createHarness(windowMs?: number) {
     onFlush: (payload) => {
       flushes.push(payload);
     },
+    onFlushed,
   });
 
   return { coalescer, flushes };
@@ -804,5 +805,22 @@ describe("AgentStreamCoalescer", () => {
       { type: "reasoning", text: "r" },
       { type: "assistant_message", text: "b" },
     ]);
+  });
+
+  test("reports when nothing of an agent is buffered any more", async () => {
+    const flushed: string[] = [];
+    const { coalescer, flushes } = createHarness(undefined, (agentId) => flushed.push(agentId));
+    primeLeadingEdge(coalescer, flushes);
+    flushed.length = 0;
+
+    coalescer.handle("agent-1", assistant("a"));
+    expect(coalescer.hasBuffered("agent-1")).toBe(true);
+    expect(flushed).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(60);
+
+    expect(flushes).toHaveLength(1);
+    expect(flushed).toEqual(["agent-1"]);
+    expect(coalescer.hasBuffered("agent-1")).toBe(false);
   });
 });

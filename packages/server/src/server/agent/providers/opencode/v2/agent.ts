@@ -2,6 +2,7 @@ import { OpenCodeV2Session } from "./session.js";
 import { V2_CAPABILITIES } from "./capabilities.js";
 import { controls, permissionRules, applyResumeOverrides } from "./configuration.js";
 import { SessionMcp } from "./session-mcp.js";
+import { readOpenCodeTakeover, type OpenCodeTakeover } from "./takeover.js";
 import { commands } from "./commands.js";
 
 import { waitForLocationReady } from "./readiness.js";
@@ -53,6 +54,7 @@ interface ResumeTarget {
   overrides: Partial<AgentSessionConfig> | undefined;
   launch: AgentLaunchContext | undefined;
   historyOnly: boolean;
+  takeover?: OpenCodeTakeover | null;
 }
 interface PreparedLaunch {
   launch: AgentLaunchContext | undefined;
@@ -163,18 +165,22 @@ export class OpenCodeV2AgentClient implements AgentClient {
     launch?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
+    const takeover = readOpenCodeTakeover(launch?.processHost);
     return this.resumeOn(
       async () => {
         // A live connection may run outside this launch's wrap, so a wrapped resume starts its own.
         const live = launch?.wrap
           ? undefined
           : this.connections.get(handle.nativeHandle ?? handle.sessionId)?.retain();
-        return live ?? (await this.runtime.acquire({ dedicated: dedicatedLaunch(launch) }));
+        if (live) return live;
+        const adopt = takeover?.server ?? undefined;
+        return this.runtime.acquire({ dedicated: dedicatedLaunch(launch), adopt });
       },
       {
         handle,
         overrides,
         launch,
+        takeover,
         historyOnly: options?.purpose === "history",
         authoritativeConfig: options?.authoritativeConfig === true,
       },
@@ -187,6 +193,7 @@ export class OpenCodeV2AgentClient implements AgentClient {
       overrides,
       launch,
       historyOnly,
+      takeover,
       authoritativeConfig = false,
     }: ResumeTarget & {
       authoritativeConfig?: boolean;
@@ -216,7 +223,7 @@ export class OpenCodeV2AgentClient implements AgentClient {
             authoritativeConfig,
           });
         }
-        return await this.attach(connection, info, config, prepared, true, historyOnly);
+        return await this.attach(connection, info, config, prepared, true, historyOnly, takeover);
       } catch (error) {
         await connection.release();
         throw error;
@@ -260,6 +267,7 @@ export class OpenCodeV2AgentClient implements AgentClient {
     { launch, environment, harnessEnvironment, mcp }: PreparedLaunch,
     persist: boolean,
     historyOnly = false,
+    takeover: OpenCodeTakeover | null = null,
   ) {
     let ownedConnection = connection;
     const bridge = this.options.bridge;
@@ -314,6 +322,8 @@ export class OpenCodeV2AgentClient implements AgentClient {
       acquire: () => this.runtime.acquire({ dedicated: dedicatedLaunch(launch) }),
       moved,
       historyOnly,
+      processHost: launch?.processHost,
+      takeover,
     });
     try {
       await session.initialize();

@@ -275,6 +275,15 @@ export type AgentStreamEvent =
       windows: import("@getpaseo/plugin/server/usage").UsageWindow[];
       balances?: import("@getpaseo/plugin/server/usage").UsageBalance[];
       planLabel?: string;
+    }
+  | {
+      /**
+       * The session handled its process's output up to a position. The daemon calls `save` once
+       * everything the session emitted before this is recorded; it never leaves the daemon.
+       */
+      type: "process_output_handled";
+      provider: AgentProvider;
+      save: () => void;
     };
 
 export function getAgentStreamEventTurnId(event: AgentStreamEvent): string | undefined {
@@ -456,6 +465,12 @@ export interface AgentLaunchContext {
    * AgentSessionConfig; providers may adapt it to their native tool surface.
    */
   paseoTools?: PaseoToolCatalog;
+  /**
+   * Runs the provider process so that it survives a daemon crash, or takes over the one an
+   * earlier daemon left running. Absent where processes cannot survive, and for agents that must
+   * leave nothing behind.
+   */
+  processHost?: import("./agent-process/agent-process-host.js").AgentProcessHost;
 }
 
 export interface AgentCreateSessionOptions {

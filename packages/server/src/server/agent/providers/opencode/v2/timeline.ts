@@ -12,6 +12,7 @@ import type {
   McpToolIdentity,
 } from "../../../agent-sdk-types.js";
 import type { SessionMcp } from "./session-mcp.js";
+import type { PublishedMessages } from "./takeover.js";
 
 function textPartKey(messageID: string, part: "text" | "reasoning", ordinal: number): string {
   return `${messageID}:${part}:${ordinal}`;
@@ -44,6 +45,107 @@ export class V2Timeline {
   private readonly settledAssistants = new Set<string>();
   private readonly acceptedStructuredTurns = new Set<string>();
   private lastUserTurn: { userId: string; structured: boolean } | null = null;
+  /** Everything up to this message is published. */
+  private through: string | null = null;
+  /** Later messages that are published whole. */
+  private whole: string[] = [];
+  /** Later messages of which only a part may be published. */
+  private readonly partial = new Set<string>();
+  /** Lengths of texts an earlier daemon published, until a snapshot shows those texts. */
+  private readonly alreadyPublished = new Map<string, number>();
+
+  /** What a later daemon needs to continue where this timeline stands. */
+  published(): PublishedMessages {
+    const parts: PublishedMessages["parts"] = {};
+    for (const [key, text] of this.content) {
+      const separator = key.indexOf(":");
+      // A compaction has no parts: its entry is its state.
+      if (separator < 0) parts[key] = text;
+      else if (this.partial.has(key.slice(0, separator))) parts[key] = text.length;
+    }
+    for (const [key, length] of this.alreadyPublished) parts[key] = length;
+    for (const [key, part] of this.toolParts)
+      if (this.partial.has(key.slice(0, key.indexOf(":")))) parts[key] = part.state.status;
+    return { through: this.through, whole: [...this.whole], parts };
+  }
+
+  /** Nothing in `history` will change any more, so it counts as published. */
+  completeThrough(history: readonly SessionMessageInfo[]): void {
+    this.through = history.at(-1)?.id ?? this.through;
+    this.whole = [];
+    this.partial.clear();
+    this.alreadyPublished.clear();
+  }
+
+  /**
+   * Rebuilds the timeline an earlier daemon had from `history`, then publishes what that daemon
+   * did not. Throws when `history` no longer holds what it published.
+   */
+  async restore(
+    history: SessionMessageInfo[],
+    published: PublishedMessages,
+    publish: (event: AgentStreamEvent) => void,
+  ): Promise<void> {
+    const first = history.findLastIndex((message) => message.id === published.through) + 1;
+    if (published.through !== null && first === 0)
+      throw new Error("OpenCode no longer has the messages Paseo recorded");
+    const whole = new Set(published.whole);
+    for (const message of history.slice(first))
+      if (!whole.has(message.id)) this.restoreParts(message, published.parts);
+    this.through = published.through;
+    let index = 0;
+    await this.messages(
+      history,
+      (event) => {
+        if (index >= first && !whole.has(history[index].id)) publish(event);
+      },
+      () => {
+        index += 1;
+      },
+    );
+  }
+
+  private restoreParts(message: SessionMessageInfo, parts: PublishedMessages["parts"]): void {
+    if (message.type === "compaction") {
+      const state = parts[message.id];
+      if (typeof state === "string") this.content.set(message.id, state);
+      return;
+    }
+    if (message.type !== "assistant") return;
+    for (const [key, value] of Object.entries(parts)) {
+      if (!key.startsWith(`${message.id}:`) || typeof value !== "number") continue;
+      if (key.includes(":image:")) this.content.set(key, "");
+      else if (/:(?:text|reasoning):/.test(key)) this.alreadyPublished.set(key, value);
+    }
+    for (const [partIndex, part] of message.content.entries()) {
+      if (part.type !== "tool") continue;
+      const key = `${message.id}:${partIndex}`;
+      const { state } = part;
+      const isFinal = state.status === "completed" || state.status === "error";
+      if (isFinal && parts[key] === state.status) this.toolParts.set(key, structuredClone(part));
+      if (part.name === STRUCTURED_OUTPUT_TOOL && typeof parts[key] === "number" && isFinal)
+        this.content.set(key, JSON.stringify(state.metadata?.paseoStructuredOutput));
+    }
+  }
+
+  private advance(messages: readonly SessionMessageInfo[]): void {
+    let index = messages.findLastIndex((message) => message.id === this.through) + 1;
+    while (index < messages.length && this.isPublishedWhole(messages[index])) {
+      this.through = messages[index].id;
+      index += 1;
+    }
+    this.whole = messages
+      .slice(index)
+      .filter((message) => this.isPublishedWhole(message))
+      .map((message) => message.id);
+  }
+
+  private isPublishedWhole(message: SessionMessageInfo): boolean {
+    if (message.type === "user") return this.emittedUsers.has(message.id);
+    if (message.type === "assistant") return this.settledAssistants.has(message.id);
+    if (message.type === "compaction") return this.content.get(message.id) === "completed";
+    return true;
+  }
 
   resetStreams() {
     this.streams.clear();
@@ -51,6 +153,7 @@ export class V2Timeline {
 
   startPart(part: TextPartIdentity) {
     if (this.settledAssistants.has(part.assistantMessageID)) return;
+    this.partial.add(part.assistantMessageID);
     const key = textPartKey(part.assistantMessageID, part.type, part.ordinal);
     const emitted = this.content.get(key);
     this.streams.set(key, {
@@ -185,6 +288,7 @@ export class V2Timeline {
       else if (message.type === "compaction") this.compactionMessage(message, push);
       published?.(message);
     }
+    this.advance(messages);
   }
 
   private userMessage(
@@ -237,10 +341,12 @@ export class V2Timeline {
     }
     if (isAssistantSettled(message)) {
       this.settledAssistants.add(message.id);
+      this.partial.delete(message.id);
       this.snapshotAssistants.delete(message.id);
       this.evictMessageContent(message, textOrdinal, reasoningOrdinal);
     } else {
       this.snapshotAssistants.add(message.id);
+      this.partial.add(message.id);
     }
   }
 
@@ -314,6 +420,12 @@ export class V2Timeline {
   ) {
     if (state.structured && part.type === "text") return;
     const key = textPartKey(messageID, part.type, ordinal);
+    const alreadyPublished = this.alreadyPublished.get(key);
+    if (alreadyPublished !== undefined) {
+      if (part.text.length < alreadyPublished) return;
+      this.alreadyPublished.delete(key);
+      this.content.set(key, part.text.slice(0, alreadyPublished));
+    }
     const previous = this.content.get(key) ?? "";
     // Upstream snapshots may briefly lag the volatile delta stream.
     if (part.text.length <= previous.length) return;
@@ -384,11 +496,11 @@ export class V2Timeline {
     for (const [index, image] of images.entries()) {
       const imageKey = `${key}:image:${index}`;
       if (this.content.has(imageKey)) continue;
-      this.content.set(imageKey, "");
       const imageItem = await renderProviderImageOutputAsAssistantMarkdown(
         { url: image.uri, mimeType: image.mime },
         { materialize: materializeProviderImage, toolCallId: part.id, imageIndex: index },
       );
+      this.content.set(imageKey, "");
       if (imageItem) push(imageItem);
     }
   }

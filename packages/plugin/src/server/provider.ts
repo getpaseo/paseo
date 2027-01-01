@@ -21,6 +21,7 @@ export const PROVIDER_CAPABILITIES = [
   "session.can_stop_runtime",
   "session.archive",
   "session.configure",
+  "session.host_process",
   "session.launch_wrap",
   "session.list",
   "session.metrics",
@@ -294,6 +295,44 @@ export interface ProviderConnectRequest {
   clientInfo?: ProviderClientInfo;
   versions: readonly number[];
   capabilities: readonly string[];
+  /** Present when `session.host_process` is offered. */
+  openProcess?: OpenProviderProcess;
+}
+
+export interface ProviderProcessRequest {
+  /** The session, opened with `process`, that the process works for. */
+  sessionId: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  cwd?: string;
+  wrap?: readonly [string, ...string[]];
+}
+
+/** An ACP agent that Paseo runs for the plugin, so that it survives a Paseo crash. */
+export interface ProviderProcess {
+  /** The JSON-RPC messages the agent prints. */
+  readable: ReadableStream<ProviderProcessMessage>;
+  /** Closing or aborting it ends the agent, and settles once the agent is gone. */
+  writable: WritableStream<ProviderProcessMessage>;
+  /** Resolves with what ended the agent, after its last message. */
+  exited: Promise<string>;
+}
+
+export type ProviderProcessMessage = Record<string, unknown>;
+
+export type OpenProviderProcess = (request: ProviderProcessRequest) => ProviderProcess;
+
+/**
+ * A notification Paseo puts between the agent's messages. The plugin sends it back once it has
+ * emitted every event that the messages before it cause.
+ */
+export const PROCESS_MARK_METHOD = "_paseo/process_mark";
+
+export interface ProcessMark {
+  id: number;
+  /** The messages before this mark repeated what the agent did before Paseo came back. */
+  replayEnded: boolean;
 }
 
 export interface ProviderConnection {
@@ -486,6 +525,13 @@ export type ProviderInput =
       config: ProviderSessionConfig;
       persistence?: ProviderPersistence;
       history: "replay" | "skip";
+      /**
+       * Start the agent through `ProviderConnectRequest.openProcess`. Sent only with
+       * `session.host_process`. "interrupted": it is still running since before a Paseo crash, and
+       * Paseo answers the requests that open the session, then sends the prompts it is working on
+       * again and repeats its messages from there.
+       */
+      process?: "new" | "interrupted";
     }
   | { type: "session.prompt"; sessionId: string; prompt: ProviderPrompt }
   | { type: "session.interrupt"; requestId: string; sessionId: string }
@@ -959,6 +1005,7 @@ export function requiredProviderCapabilities(input: ProviderInput): readonly Pro
       if (input.persistence) capabilities.push("session.persistence");
       if (input.config.toolPolicy) capabilities.push("permission.tool_policy");
       if (input.config.wrap) capabilities.push("session.launch_wrap");
+      if (input.process) capabilities.push("session.host_process");
       return capabilities;
     }
     case "session.prompt":
@@ -1223,6 +1270,7 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       config: sessionConfigSchema,
       persistence: persistenceSchema.optional(),
       history: z.enum(["replay", "skip"]),
+      process: z.enum(["new", "interrupted"]).optional(),
     })
     .strip(),
   z

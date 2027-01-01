@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 
+import { OUTPUT_OFFSET_KEY, REPLAY_END_TYPE } from "../../agent-process/agent-process-host.js";
 import { ProviderLineReader, ProviderStreamLimitError } from "../jsonl-frame-decoder.js";
 
 // A measured long-thread resume was 19.75 MB; preserve the existing 32 MiB fixture
@@ -221,6 +222,15 @@ function readProviderTurnId(params: unknown): string | undefined {
   return isRecord(turn) && typeof turn.id === "string" ? turn.id : undefined;
 }
 
+/** Follows the output of a process that may outlive this daemon. */
+export interface CodexOutputObserver {
+  /** Called in output order, before and after the message ending at `offset` is dispatched. */
+  dispatching(offset: number): void;
+  dispatched(offset: number): void;
+  /** The output an earlier daemon had recorded ends here. */
+  replayEnded(): void;
+}
+
 export class CodexAppServerClient {
   private readonly stdoutLineReader: { close(): void };
   private activeProviderRequests = 0;
@@ -228,7 +238,7 @@ export class CodexAppServerClient {
   private readonly requestHandlers = new Map<string, RequestHandler>();
   private notificationHandler: NotificationHandler | null = null;
   private unexpectedTerminationHandler: UnexpectedTerminationHandler | null = null;
-  private nextId = 1;
+  private nextId: number;
   private disposed = false;
   private exited = false;
   private disposing: Promise<void> | null = null;
@@ -240,9 +250,15 @@ export class CodexAppServerClient {
     private readonly child: ChildProcessWithoutNullStreams,
     private readonly logger: Logger,
     private readonly getTraceContext: () => CodexAppServerTraceContext = () => ({}),
-    options: { ownsProcessGroup?: boolean } = {},
+    private readonly options: {
+      ownsProcessGroup?: boolean;
+      /** Request ids up to this one belong to earlier daemons. */
+      requestIdBase?: number;
+      output?: CodexOutputObserver;
+    } = {},
   ) {
     this.ownsProcessGroup = options.ownsProcessGroup ?? false;
+    this.nextId = (options.requestIdBase ?? 0) + 1;
     // Split only on LF: U+2028/U+2029 are valid raw characters inside Codex JSON.
     const reader = new ProviderLineReader(
       CODEX_PROVIDER_LINE_BYTES,
@@ -466,6 +482,24 @@ export class CodexAppServerClient {
       return;
     }
 
+    const { output } = this.options;
+    if (output && raw.type === REPLAY_END_TYPE) {
+      output.replayEnded();
+      return;
+    }
+    const offset = output ? raw[OUTPUT_OFFSET_KEY] : undefined;
+    if (typeof offset !== "number") {
+      await this.dispatch(raw);
+      return;
+    }
+    output?.dispatching(offset);
+    const answered = this.dispatch(raw);
+    output?.dispatched(offset);
+    await answered;
+  }
+
+  /** Resolves once a request from Codex is answered; anything else is dispatched at once. */
+  private async dispatch(raw: Record<string, unknown>): Promise<void> {
     if (isJsonRpcResponse(raw)) {
       const id = raw.id;
       if (raw.result !== undefined || raw.error) {

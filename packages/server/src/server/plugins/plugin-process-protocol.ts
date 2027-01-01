@@ -28,6 +28,8 @@ import type {
   ProviderEvent,
   ProviderInput,
   ProviderInstallationLaunch,
+  ProviderProcessMessage,
+  ProviderProcessRequest,
   ProviderStatusRequest,
   ProviderUpdateReport,
 } from "@getpaseo/plugin/server/provider";
@@ -334,7 +336,7 @@ export type PluginProcessRequest =
       type: "provider.connect";
       providerId: string;
       connectionId: string;
-      request: ProviderConnectRequest;
+      request: Omit<ProviderConnectRequest, "openProcess">;
     }
   | {
       type: "provider.send";
@@ -343,6 +345,13 @@ export type PluginProcessRequest =
       input: ProviderInput;
     }
   | { type: "provider.close"; connectionId: string }
+  | {
+      type: "provider.process.message";
+      connectionId: string;
+      processId: string;
+      message: ProviderProcessMessage;
+    }
+  | { type: "provider.process.exited"; connectionId: string; processId: string; reason: string }
   | { type: "notification.result"; requestId: string; result: PluginNotificationSendResult }
   | { type: "notification.error"; requestId: string; error: string }
   | { type: "shutdown" }
@@ -409,6 +418,19 @@ export type PluginProcessMessage =
     }
   | { type: "provider.event"; connectionId: string; event: ProviderEvent }
   | { type: "provider.closed"; connectionId: string; error?: string }
+  | {
+      type: "provider.process.open";
+      connectionId: string;
+      processId: string;
+      request: ProviderProcessRequest;
+    }
+  | {
+      type: "provider.process.message";
+      connectionId: string;
+      processId: string;
+      message: ProviderProcessMessage;
+    }
+  | { type: "provider.process.close"; connectionId: string; processId: string }
   | { type: "notification.send"; requestId: string; input: unknown }
   | { type: "paseo_frame"; data: string | Uint8Array; isBinary: boolean; callScopeId?: string }
   | { type: "paseo_close"; callScopeId?: string };
@@ -546,6 +568,27 @@ const providerConnectRequestSchema = z
     clientInfo: ProviderClientInfoSchema.optional(),
     versions: z.array(z.number().int().positive()),
     capabilities: z.array(z.string()),
+  })
+  .strict();
+const providerProcessFields = {
+  connectionId: z.string().min(1),
+  processId: z.string().min(1),
+};
+const providerProcessMessageSchema = z
+  .object({
+    type: z.literal("provider.process.message"),
+    ...providerProcessFields,
+    message: z.record(z.string(), z.unknown()),
+  })
+  .strict();
+const providerProcessRequestSchema = z
+  .object({
+    sessionId: z.string().min(1),
+    command: z.string().min(1),
+    args: z.array(z.string()),
+    env: z.record(z.string(), z.string()),
+    cwd: z.string().optional(),
+    wrap: z.tuple([z.string()], z.string()).optional(),
   })
   .strict();
 const frameFields = {
@@ -778,6 +821,14 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
       })
       .strict(),
     z.object({ type: z.literal("provider.close"), connectionId: z.string().min(1) }).strict(),
+    providerProcessMessageSchema,
+    z
+      .object({
+        type: z.literal("provider.process.exited"),
+        ...providerProcessFields,
+        reason: z.string(),
+      })
+      .strict(),
     z
       .object({
         type: z.literal("notification.result"),
@@ -944,6 +995,15 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         error: z.string().optional(),
       })
       .strict(),
+    z
+      .object({
+        type: z.literal("provider.process.open"),
+        ...providerProcessFields,
+        request: providerProcessRequestSchema,
+      })
+      .strict(),
+    providerProcessMessageSchema,
+    z.object({ type: z.literal("provider.process.close"), ...providerProcessFields }).strict(),
     z
       .object({
         type: z.literal("notification.send"),

@@ -10,12 +10,14 @@ import {
   type Agent,
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
-import type {
-  ProviderCapability,
-  ProviderConnection,
-  ProviderEvent,
-  ProviderInput,
-  ProviderPermissionResponse,
+import {
+  PROCESS_MARK_METHOD,
+  type ProviderCapability,
+  type ProviderConnection,
+  type ProviderEvent,
+  type ProviderInput,
+  type ProviderPermissionResponse,
+  type ProviderProcessMessage,
 } from "./provider.js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -2940,16 +2942,16 @@ describe("runAcpProvider streamed chunks without messageId (#4699)", () => {
         : [],
     );
     expect(items).toEqual([
-      { id: "agent_message_chunk:1", text: "- **Current tem" },
-      { id: "agent_message_chunk:1", text: "- **Current temperature**: 25°C" },
-      { id: "agent_message_chunk:2", text: "next turn" },
-      { id: "agent_thought_chunk:3", text: "think A" },
+      { id: "agent_message_chunk:acp:first:1", text: "- **Current tem" },
+      { id: "agent_message_chunk:acp:first:1", text: "- **Current temperature**: 25°C" },
+      { id: "agent_message_chunk:acp:second:1", text: "next turn" },
+      { id: "agent_thought_chunk:acp:third:1", text: "think A" },
       {
         id: JSON.stringify(["agent_message_chunk", "m-explicit"]),
         messageId: "m-explicit",
         text: "say",
       },
-      { id: "agent_thought_chunk:4", text: "think B" },
+      { id: "agent_thought_chunk:acp:third:2", text: "think B" },
     ]);
     await connection.close();
   });
@@ -3372,7 +3374,7 @@ describe("ACP session history replay", () => {
       );
       expect(timelineProjection(events)).toEqual([
         { type: "user_message", id: "echo-1", text: "hello" },
-        { type: "assistant_message", id: "agent_message_chunk:1", text: "Acknowledged" },
+        { type: "assistant_message", id: "agent_message_chunk:acp:echo-1:1", text: "Acknowledged" },
       ]);
     } finally {
       await connection.close();
@@ -12542,5 +12544,192 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
     t.respond(0, "max_tokens");
     await t.expectEnd("failed");
     expect(t.ends()).toMatchObject([{ error: { message: "executor error" } }]);
+  });
+});
+
+describe("runAcpProvider hosted process marks", () => {
+  it("answers process marks during ordered session/load so applyInitialConfig never deadlocks", async () => {
+    const configOptions = (model: string) => [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: model,
+        options: [
+          { value: "m1", name: "M1" },
+          { value: "m2", name: "M2" },
+        ],
+      },
+    ];
+    let currentModel = "m1";
+    let pendingMark: (() => void) | null = null;
+    const outboundQueue: ProviderProcessMessage[] = [];
+    let controller!: ReadableStreamDefaultController<ProviderProcessMessage>;
+    let resolveExited!: (reason: string) => void;
+    const exited = new Promise<string>((resolve) => {
+      resolveExited = resolve;
+    });
+
+    const flush = () => {
+      if (pendingMark) return;
+      while (outboundQueue.length > 0) {
+        controller.enqueue(outboundQueue.shift()!);
+      }
+    };
+
+    const sendWithBlockingMark = (messages: ProviderProcessMessage[]) => {
+      outboundQueue.push(...messages);
+      if (pendingMark) return;
+      flush();
+      const markId = 1;
+      controller.enqueue({
+        jsonrpc: "2.0",
+        method: PROCESS_MARK_METHOD,
+        params: { id: markId, replayEnded: false },
+      });
+      pendingMark = () => {
+        pendingMark = null;
+        flush();
+      };
+    };
+
+    const probeExecutable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        protocolVersion: message.params.protocolVersion,
+        agentCapabilities: { loadSession: true },
+        agentInfo: { name: "Test ACP Server", version: "2.0.0" },
+      },
+    });
+  }
+});
+`);
+    const registration = runAcpProvider({
+      id: "test-acp-ordered-load-mark",
+      label: "Test ACP Ordered Load Mark",
+      command: [process.execPath, probeExecutable],
+      acpOptions: {
+        waitForInitialCommands: true,
+        loadReplayEndsAtResponse: () => true,
+      },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["session.persistence", "session.configure", "session.host_process"],
+      openProcess: () => ({
+        readable: new ReadableStream<ProviderProcessMessage>({
+          start(ctrl) {
+            controller = ctrl;
+          },
+        }),
+        writable: new WritableStream<ProviderProcessMessage>({
+          write(message) {
+            if (message.method === PROCESS_MARK_METHOD) {
+              pendingMark?.();
+              return;
+            }
+            if (message.method === "initialize") {
+              controller.enqueue({
+                jsonrpc: "2.0",
+                id: message.id,
+                result: {
+                  protocolVersion: 1,
+                  agentCapabilities: { loadSession: true },
+                  agentInfo: { name: "Test ACP Server", version: "2.0.0" },
+                },
+              });
+              return;
+            }
+            if (message.method === "session/load") {
+              // Simulate a host that sends PROCESS_MARK_METHOD right after session/load + post-load
+              // updates and pauses subsequent deliveries until the plugin echoes the mark.
+              sendWithBlockingMark([
+                {
+                  jsonrpc: "2.0",
+                  method: "session/update",
+                  params: {
+                    sessionId: "native-ordered",
+                    update: {
+                      sessionUpdate: "agent_message_chunk",
+                      content: { type: "text", text: "replayed" },
+                    },
+                  },
+                },
+                {
+                  jsonrpc: "2.0",
+                  id: message.id,
+                  result: {
+                    sessionId: "native-ordered",
+                    configOptions: configOptions(currentModel),
+                  },
+                },
+                {
+                  jsonrpc: "2.0",
+                  method: "session/update",
+                  params: {
+                    sessionId: "native-ordered",
+                    update: {
+                      sessionUpdate: "available_commands_update",
+                      availableCommands: [{ name: "goal", description: "Goal" }],
+                    },
+                  },
+                },
+              ]);
+              return;
+            }
+            if (message.method === "session/set_config_option") {
+              const params = message.params as { value?: string } | undefined;
+              if (typeof params?.value === "string") currentModel = params.value;
+              outboundQueue.push({
+                jsonrpc: "2.0",
+                id: message.id,
+                result: { configOptions: configOptions(currentModel) },
+              });
+              flush();
+            }
+          },
+          close() {
+            resolveExited("closed");
+          },
+        }),
+        exited,
+      }),
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send({
+        ...openInput(),
+        requestId: "open-ordered-mark",
+        sessionId: "s-ordered-mark",
+        process: "new",
+        persistence: { version: 1, data: { sessionId: "native-ordered" } },
+        config: {
+          ...openInput().config,
+          model: "m2",
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.requestId === "open-ordered-mark",
+      );
+      expect(currentModel).toBe("m2");
+      const openedIndex = events.findIndex((event) => event.type === "session.opened");
+      const commandsIndex = events.findIndex((event) => event.type === "session.commands");
+      expect(openedIndex).toBeGreaterThanOrEqual(0);
+      expect(commandsIndex).toBeGreaterThan(openedIndex);
+    } finally {
+      await connection.close();
+    }
   });
 });
