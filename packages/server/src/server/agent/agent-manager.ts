@@ -273,15 +273,25 @@ function toSerializableAgentConfig(config: AgentSessionConfig): SerializableAgen
 }
 
 /** The session lists the modes it accepts. A mode it does not list can never succeed. */
-function assertModeListed(
-  agent: Pick<ManagedAgent, "provider" | "availableModes">,
-  modeId: string,
-): void {
-  if (agent.availableModes.length === 0) return;
+function assertModeListed(params: {
+  agent: Pick<ManagedAgent, "provider" | "availableModes" | "availableModesLoaded">;
+  modeId: string;
+  cause?: unknown;
+}): void {
+  const { agent, modeId, cause } = params;
+  if (!agent.availableModesLoaded) return;
+  if (agent.availableModes.length === 0) {
+    const message =
+      cause instanceof Error && cause.message
+        ? cause.message
+        : `${agent.provider} does not expose selectable modes`;
+    throw new AgentModeUnavailableError(message, cause !== undefined ? { cause } : undefined);
+  }
   if (agent.availableModes.some((mode) => mode.id === modeId)) return;
   const valid = agent.availableModes.map((mode) => mode.id).join(", ");
   throw new AgentModeUnavailableError(
     `Invalid mode "${modeId}" for ${agent.provider}. Valid modes are: ${valid}`,
+    cause !== undefined ? { cause } : undefined,
   );
 }
 
@@ -4916,12 +4926,6 @@ export class AgentManager {
     }
   }
 
-  /** Throws AgentModeUnavailableError when the loaded agent's session does not list the mode. */
-  assertModeAvailable(agentId: string, modeId: string): void {
-    const agent = this.getAgent(agentId);
-    if (agent) assertModeListed(agent, modeId);
-  }
-
   async applyAgentConfig(
     agentId: string,
     patch: AgentConfigPatch,
@@ -4929,7 +4933,7 @@ export class AgentManager {
   ): Promise<AgentProviderNotice | null> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
     if (patch.modeId !== undefined && patch.modeId !== null && patch.modeId.trim().length === 0) {
-      throw new Error("Mode ID cannot be empty");
+      throw new AgentModeUnavailableError("Mode ID cannot be empty");
     }
     return this.runLifecycleMutation(agentId, async () => {
       const target = await this.resolveConfigTargetUnlocked(agentId, options);
@@ -5066,7 +5070,17 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     modeId: string,
   ): Promise<AgentProviderNotice | null> {
-    const notice = (await agent.session.setMode(modeId)) ?? null;
+    let notice: AgentProviderNotice | null;
+    try {
+      notice = (await agent.session.setMode(modeId)) ?? null;
+    } catch (error) {
+      if (isStaleProviderSessionError(error)) {
+        throw error;
+      }
+      // The provider refused the mode. If the session has loaded its modes and does not list it, no retry can succeed.
+      assertModeListed({ agent, modeId, cause: error });
+      throw error;
+    }
     await this.drainSessionEvents(agent.id);
     const currentMode = (await agent.session.getCurrentMode()) ?? modeId;
     agent.config.modeId = currentMode ?? undefined;
