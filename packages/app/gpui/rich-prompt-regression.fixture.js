@@ -10,7 +10,6 @@ import {
   encodePromptTokens,
 } from "../../paseo-rich-prompt/src";
 import { PromptEditor, PromptText, createPromptLanguage } from "../src/rich-text";
-import { tokenizePromptSpecs } from "../src/rich-text/internal/gpui-prompt-adapter";
 import { KeyboardRoot } from "../src/keyboard";
 import { UnistylesProvider } from "./adapters/unistyles";
 
@@ -33,9 +32,17 @@ const EXTENDED_PROMPT = createPromptLanguage({
 const INITIAL_RICH_TEXT = '/review @"packages/app/src/main.ts" /tdd ';
 const SENT_EOF_TEXT = '/review @"packages/app/src/main.ts" /tdd';
 const HIGHLIGHT_SOURCE = 'Check @"packages/app/src/main.ts" please';
-const HIGHLIGHT_TOKENS = encodePromptTokens(
-  tokenizePromptSpecs(BASE_PROMPT, HIGHLIGHT_SOURCE, "sent"),
-);
+const HIGHLIGHT_TOKENS = encodePromptTokens([
+  {
+    id: "6:packages/app/src/main.ts",
+    kind: "file",
+    label: "main.ts",
+    text: '@"packages/app/src/main.ts"',
+    title: "packages/app/src/main.ts",
+    startUtf16: 6,
+    endUtf16: 33,
+  },
+]);
 // Matches the hidden directory "packages/app" inside the abbreviated file pill.
 const HIGHLIGHT_RANGES = encodePromptHighlightRanges([{ startUtf16: 8, endUtf16: 20 }]);
 
