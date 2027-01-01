@@ -258,8 +258,11 @@ describe("AcpSubagentRegistry", () => {
       content: [{ type: "text", text: "Investigate flaky test" }],
     });
     expect(incoming).toEqual({
+      kind: "append",
       role: "user_message",
       messageId: "m-in-1",
+      effectiveMessageId: "m-in-1",
+      previousEffectiveMessageId: null,
       text: "Investigate flaky test",
       delta: "Investigate flaky test",
       textChanged: true,
@@ -280,8 +283,11 @@ describe("AcpSubagentRegistry", () => {
         content: { type: "text", text: "Part 1 " },
       }),
     ).toEqual({
+      kind: "append",
       role: "user_message",
       messageId: "m-in-2",
+      effectiveMessageId: "m-in-2",
+      previousEffectiveMessageId: null,
       text: "Part 1 ",
       delta: "Part 1 ",
       textChanged: true,
@@ -293,8 +299,11 @@ describe("AcpSubagentRegistry", () => {
         content: { type: "text", text: "Part 2" },
       }),
     ).toEqual({
+      kind: "append",
       role: "user_message",
       messageId: "m-in-2",
+      effectiveMessageId: "m-in-2",
+      previousEffectiveMessageId: null,
       text: "Part 1 Part 2",
       delta: "Part 2",
       textChanged: true,
@@ -309,8 +318,11 @@ describe("AcpSubagentRegistry", () => {
       content: [{ type: "text", text: "Found race condition" }],
     });
     expect(outgoing).toEqual({
+      kind: "append",
       role: "assistant_message",
       messageId: "m-out-1",
+      effectiveMessageId: "m-out-1",
+      previousEffectiveMessageId: null,
       text: "Found race condition",
       delta: "Found race condition",
       textChanged: true,
@@ -324,8 +336,11 @@ describe("AcpSubagentRegistry", () => {
         recipientMessageId: "parent-msg-1",
       }),
     ).toEqual({
+      kind: "unchanged",
       role: "assistant_message",
       messageId: "m-out-1",
+      effectiveMessageId: "m-out-1",
+      previousEffectiveMessageId: null,
       text: "Found race condition",
       delta: "",
       textChanged: false,
@@ -337,11 +352,68 @@ describe("AcpSubagentRegistry", () => {
         content: [{ type: "text", text: "Found race condition" }],
       }),
     ).toEqual({
+      kind: "unchanged",
       role: "assistant_message",
       messageId: "m-out-1",
+      effectiveMessageId: "m-out-1",
+      previousEffectiveMessageId: null,
       text: "Found race condition",
       delta: "",
       textChanged: false,
+      isChunk: false,
+    });
+
+    // Non-prefix replacement bumps effectiveMessageId so timelines do not merge Draft + Final.
+    expect(
+      assembler.applyMessage("child-1", {
+        messageId: "m-out-1",
+        content: [{ type: "text", text: "Final fix verified" }],
+      }),
+    ).toEqual({
+      kind: "replace",
+      role: "assistant_message",
+      messageId: "m-out-1",
+      effectiveMessageId: "m-out-1#1",
+      previousEffectiveMessageId: "m-out-1",
+      text: "Final fix verified",
+      delta: "Final fix verified",
+      textChanged: true,
+      isChunk: false,
+    });
+
+    // Clearing content reports an explicit clear event and advances the revision.
+    expect(
+      assembler.applyMessage("child-1", {
+        messageId: "m-out-1",
+        content: [],
+      }),
+    ).toEqual({
+      kind: "clear",
+      role: "assistant_message",
+      messageId: "m-out-1",
+      effectiveMessageId: "m-out-1#2",
+      previousEffectiveMessageId: "m-out-1#1",
+      text: "",
+      delta: "",
+      textChanged: true,
+      isChunk: false,
+    });
+
+    // Subsequent text after a clear starts cleanly on the bumped revision ID.
+    expect(
+      assembler.applyMessage("child-1", {
+        messageId: "m-out-1",
+        content: [{ type: "text", text: "After clear" }],
+      }),
+    ).toEqual({
+      kind: "append",
+      role: "assistant_message",
+      messageId: "m-out-1",
+      effectiveMessageId: "m-out-1#2",
+      previousEffectiveMessageId: null,
+      text: "After clear",
+      delta: "After clear",
+      textChanged: true,
       isChunk: false,
     });
   });

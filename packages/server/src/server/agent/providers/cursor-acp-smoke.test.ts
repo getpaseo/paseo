@@ -99,16 +99,14 @@ afterEach(() => {
 runCursorACPSmoke("real cursor-acp@0.1.0 smoke", () => {
   test("reconnect skips invalid persisted values again on a fresh session", async () => {
     const requestSpy = vi.spyOn(ClientContext.prototype, "request");
-    const setModeSpy = {
-      get calls() {
-        return requestSpy.mock.calls.filter(([method]) => method === methods.agent.session.setMode);
-      },
-    };
-    const setModelSpy = {
-      get calls() {
-        return requestSpy.mock.calls.filter(([method]) => method === "session/set_model");
-      },
-    };
+    const setModeCalls = () =>
+      requestSpy.mock.calls
+        .filter(([method]) => method === methods.agent.session.setMode)
+        .map(([, params]) => params as { modeId?: string });
+    const setModelCalls = () =>
+      requestSpy.mock.calls
+        .filter(([method]) => method === "session/set_model")
+        .map(([, params]) => params as { modelId?: string });
     const requestPermissionSpy = vi.spyOn(ACPAgentSession.prototype, "requestPermission");
     const logger = createSmokeLogger();
     const reconnectLogger = createSmokeLogger();
@@ -133,8 +131,8 @@ runCursorACPSmoke("real cursor-acp@0.1.0 smoke", () => {
       evidence.availableModes = await session.getAvailableModes();
       evidence.warnings = logger.warn.mock.calls;
       evidence.initialCurrentMode = await session.getCurrentMode();
-      evidence.acceptEditsRpcSent = setModeSpy.mock.calls.some(
-        ([params]) => params.modeId === "acceptEdits",
+      evidence.acceptEditsRpcSent = setModeCalls().some(
+        (params) => params.modeId === "acceptEdits",
       );
 
       await session.close();
@@ -165,9 +163,7 @@ runCursorACPSmoke("real cursor-acp@0.1.0 smoke", () => {
       );
       expect(evidence.reconnectCurrentMode).toBe("default");
       expect(evidence.requestPermissionCalls).toBe(0);
-      expect(setModelSpy).not.toHaveBeenCalledWith(
-        expect.objectContaining({ modelId: cursorClaudeModel }),
-      );
+      expect(setModelCalls().some((params) => params.modelId === cursorClaudeModel)).toBe(false);
     } catch (error) {
       evidence.error = formatError(error);
       throw error;

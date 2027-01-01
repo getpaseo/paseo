@@ -308,6 +308,7 @@ describe("GenericACPAgentClient diagnostics", () => {
               writeTextFile: true,
             },
             terminal: true,
+            subagents: {},
           },
         },
         {
@@ -317,6 +318,7 @@ describe("GenericACPAgentClient diagnostics", () => {
               writeTextFile: true,
             },
             terminal: true,
+            subagents: {},
           },
         },
       ]);

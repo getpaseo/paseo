@@ -5,11 +5,13 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTempDir, removeTempDir } from "../../../test-utils/temp-dir.js";
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import { ImportedHistory } from "../provider-session-import.js";
+import { projectTimelineRows } from "../timeline-projection.js";
 import {
   ACPAgentClient,
   buildACPClientCapabilities,
   DEFAULT_ACP_CAPABILITIES,
 } from "./acp-agent.js";
+import { ACPProviderOptionsSchema } from "./acp-options.js";
 
 function createTestLogger() {
   return pino({ level: "silent" });
@@ -38,7 +40,10 @@ describe("ACPAgentSession ACP v1 subagents", () => {
       terminal: true,
       subagents: {},
     });
-    expect(buildACPClientCapabilities(undefined, { subagents: null })).toEqual({
+    const parsedOverride = ACPProviderOptionsSchema.parse({
+      clientCapabilities: { subagents: null },
+    });
+    expect(buildACPClientCapabilities(undefined, parsedOverride.clientCapabilities)).toEqual({
       fs: { readTextFile: false, writeTextFile: false },
       terminal: true,
       subagents: null,
@@ -1013,6 +1018,444 @@ rl.on("line", (line) => {
       expect(turn1?.messageId).toBeTruthy();
       expect(turn2?.messageId).toBeTruthy();
       expect(turn1?.messageId).not.toBe(turn2?.messageId);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("coalesces replayed child tool updates, merges permission toolCall patches, avoids double user prompts, and propagates inherited cwd updates", async () => {
+    const script = await createFakeAgentScript(
+      tempDir,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+let rpcId = 0;
+const waiters = new Map();
+function request(method, params) {
+  return new Promise((resolve, reject) => {
+    rpcId += 1;
+    waiters.set(rpcId, { resolve, reject });
+    send({ jsonrpc: "2.0", id: rpcId, method, params });
+  });
+}
+rl.on("line", async (line) => {
+  const msg = JSON.parse(line);
+  if (!msg.method && msg.id !== undefined) {
+    const w = waiters.get(msg.id);
+    if (w) {
+      waiters.delete(msg.id);
+      if (msg.error) w.reject(msg.error);
+      else w.resolve(msg.result);
+    }
+    return;
+  }
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { protocolVersion: msg.params.protocolVersion, agentCapabilities: { loadSession: true } },
+    });
+    return;
+  }
+  if (msg.method === "session/load") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: msg.params.sessionId,
+        update: { sessionUpdate: "subagent_update", sessionId: "c-load", title: "Loader" },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-load",
+        update: { sessionUpdate: "tool_call", toolCallId: "t-1", title: "Run", kind: "execute", status: "in_progress", rawOutput: { output: "step 1" } },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-load",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "t-1", status: "completed", rawOutput: { output: "step 1\\nstep 2" } },
+      },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    // 1. Announce child + inheriting grandchild, then update child cwd -> grandchild inherits it.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: msg.params.sessionId,
+        update: { sessionUpdate: "subagent_update", sessionId: "c-live", title: "Parent child", cwd: "/wt/a", state: { state: "running" } },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-live",
+        update: { sessionUpdate: "subagent_update", sessionId: "g-live", title: "Grandchild" },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: msg.params.sessionId,
+        update: { sessionUpdate: "subagent_update", sessionId: "c-live", cwd: "/wt/b" },
+      },
+    });
+    // 2. Streamed incoming session_message_chunk followed by final session_message with same ID -> one user_message.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-live",
+        update: { sessionUpdate: "session_message_chunk", messageId: "sm-in", content: { type: "text", text: "Check " } },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-live",
+        update: { sessionUpdate: "session_message", messageId: "sm-in", content: [{ type: "text", text: "Check tests" }] },
+      },
+    });
+    // 3. Tool call cached as pending without rawInput, then permission request supplies rawInput command.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-live",
+        update: { sessionUpdate: "tool_call", toolCallId: "t-perm", title: "Run cmd", kind: "execute", status: "pending" },
+      },
+    });
+    await request("session/request_permission", {
+      sessionId: "c-live",
+      toolCall: { toolCallId: "t-perm", rawInput: { command: "npm test" } },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    });
+    // 4. Cancel child while t-perm is still running -> tool call terminalizes as canceled.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: msg.params.sessionId,
+        update: { sessionUpdate: "subagent_update", sessionId: "c-live", state: { state: "idle", stopReason: "cancelled" } },
+      },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+    );
+
+    const client = new ACPAgentClient({
+      provider: "generic-acp",
+      logger: createTestLogger(),
+      defaultCommand: [process.execPath, script],
+      capabilities: DEFAULT_ACP_CAPABILITIES,
+    });
+    const session = await client.resumeSession({
+      provider: "generic-acp",
+      sessionId: "root-load",
+      nativeHandle: "root-load",
+      metadata: { provider: "generic-acp", cwd: tempDir },
+    });
+    const events: AgentStreamEvent[] = [];
+    let permCommand: unknown = null;
+    session.subscribe((event) => {
+      events.push(event);
+      if (event.type === "permission_requested") {
+        permCommand = event.request.detail?.type === "shell" ? event.request.detail.command : null;
+        void session.respondToPermission(event.request.id, { behavior: "allow" });
+      }
+    });
+
+    try {
+      // Replayed child tool_call updates coalesced into 1 final entry.
+      const replayed = new ImportedHistory();
+      for await (const event of session.streamHistory()) replayed.add(event);
+      const replayedTools = replayed
+        .result()
+        .providerSubagentEvents.filter(
+          (e) => e.event.type === "timeline" && e.event.item.type === "tool_call",
+        );
+      expect(replayedTools).toHaveLength(1);
+      expect(replayedTools[0]?.event).toMatchObject({
+        type: "timeline",
+        id: "c-load",
+        item: { callId: "t-1", status: "completed" },
+      });
+
+      await session.run("Go");
+
+      // Permission prompt merged params.toolCall.rawInput over cached pending snapshot.
+      expect(permCommand).toBe("npm test");
+
+      const subEvents = events
+        .filter(
+          (e): e is Extract<AgentStreamEvent, { type: "provider_subagent" }> =>
+            e.type === "provider_subagent",
+        )
+        .map((e) => e.event);
+
+      // Inherited cwd update propagated to grandchild.
+      expect(subEvents).toContainEqual(
+        expect.objectContaining({ type: "upsert", id: "g-live", cwd: "/wt/b" }),
+      );
+
+      // Streamed chunk + final session_message emitted exactly one user_message.
+      const childUserMsgs = subEvents.filter(
+        (e) => e.type === "timeline" && e.id === "c-live" && e.item.type === "user_message",
+      );
+      expect(childUserMsgs).toHaveLength(1);
+      expect(childUserMsgs[0]).toMatchObject({ item: { text: "Check tests" } });
+
+      // Unfinished child tool call terminalized as canceled on idle/cancelled.
+      expect(subEvents).toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          id: "c-live",
+          item: expect.objectContaining({ callId: "t-perm", status: "canceled" }),
+        }),
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("handles session_message replacements and clears in replay and live child timelines without DraftFinal concatenation", async () => {
+    const script = await createFakeAgentScript(
+      tempDir,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+    });
+  } else if (msg.method === "session/load") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "root-corr",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "c-replay",
+          title: "Replay child",
+          state: { state: "idle", stopReason: "end_turn" },
+        },
+      },
+    });
+    // Replayed replacement: Draft -> Final
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-replay",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "m-repl",
+          senderSessionId: "c-replay",
+          recipientSessionId: "root-corr",
+          content: [{ type: "text", text: "Draft" }],
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-replay",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "m-repl",
+          content: [{ type: "text", text: "Final" }],
+        },
+      },
+    });
+    // Replayed clear: Temporary -> []
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-replay",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "m-clear",
+          senderSessionId: "c-replay",
+          recipientSessionId: "root-corr",
+          content: [{ type: "text", text: "Temporary" }],
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-replay",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "m-clear",
+          content: [],
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "root-corr",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "c-live",
+          title: "Live child",
+          state: { state: "running" },
+        },
+      },
+    });
+    // Live outgoing replacement: Draft -> Final
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-live",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "m-live",
+          senderSessionId: "c-live",
+          recipientSessionId: "root-corr",
+          content: [{ type: "text", text: "Draft" }],
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-live",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "m-live",
+          content: [{ type: "text", text: "Final" }],
+        },
+      },
+    });
+    // Live clear followed by fresh text on same logical messageId
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-live",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "m-live",
+          content: [],
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-live",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "m-live",
+          content: [{ type: "text", text: "Fresh" }],
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "root-corr",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "c-live",
+          state: { state: "idle", stopReason: "end_turn" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+    );
+
+    const client = new ACPAgentClient({
+      provider: "generic-acp",
+      logger: createTestLogger(),
+      defaultCommand: [process.execPath, script],
+      capabilities: DEFAULT_ACP_CAPABILITIES,
+    });
+    const session = await client.resumeSession({
+      provider: "generic-acp",
+      sessionId: "root-corr",
+      metadata: { provider: "generic-acp", cwd: tempDir },
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    try {
+      const replayed = new ImportedHistory();
+      for await (const event of session.streamHistory()) replayed.add(event);
+      const replayedAssistant = replayed
+        .result()
+        .providerSubagentEvents.filter(
+          (e) =>
+            e.event.type === "timeline" &&
+            e.event.id === "c-replay" &&
+            e.event.item.type === "assistant_message",
+        )
+        .map((e) => (e.event.type === "timeline" ? e.event.item : null));
+      // Replay drops replaced Draft and cleared Temporary completely.
+      expect(replayedAssistant).toEqual([
+        { type: "assistant_message", text: "Final", messageId: "m-repl#1" },
+      ]);
+
+      await session.run("Go");
+
+      const liveRows = events
+        .filter(
+          (e): e is Extract<AgentStreamEvent, { type: "provider_subagent" }> =>
+            e.type === "provider_subagent" &&
+            e.event.type === "timeline" &&
+            e.event.id === "c-live",
+        )
+        .map((e, index) => ({
+          seq: index + 1,
+          timestamp: "2027-01-01T00:00:00.000Z",
+          item:
+            e.event.type === "timeline"
+              ? e.event.item
+              : { type: "assistant_message" as const, text: "" },
+        }));
+      const projected = projectTimelineRows({ rows: liveRows, mode: "projected" })
+        .filter((row) => row.item.type === "assistant_message")
+        .map((row) => (row.item.type === "assistant_message" ? row.item.text : ""));
+      // Distinct bumped revision IDs prevent DraftFinal or FinalFresh concatenation.
+      expect(projected).toEqual(["Draft", "Final", "Fresh"]);
     } finally {
       await session.close();
     }

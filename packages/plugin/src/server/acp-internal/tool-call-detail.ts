@@ -54,22 +54,27 @@ const KIND_DETAILS = new Map<string, KindDetail>(
   } satisfies Record<string, KindDetail>),
 );
 
+export type SubagentDetailLookup = (
+  sessionId: string,
+) =>
+  | (Pick<AcpSubagentRecord, "title" | "description"> & { publishedSessionId?: string })
+  | undefined;
+
 /**
  * The row for a tool call whose transformers set no detail, read from the call's ACP `kind`,
  * `rawInput`, `rawOutput`, `content` and `locations` the way the ACP spec defines them.
  */
 export function standardToolCallDetail(
   call: AcpToolCallSnapshot,
-  lookupSubagent?: (
-    sessionId: string,
-  ) => Pick<AcpSubagentRecord, "title" | "description"> | undefined,
+  lookupSubagent?: SubagentDetailLookup,
 ): ProviderToolCallDetail {
   const referencedSessionId = extractSessionReference(call.content);
   if (referencedSessionId) {
+    const child = lookupSubagent?.(referencedSessionId);
     return buildSubAgentToolCallDetail({
-      childSessionId: referencedSessionId,
+      childSessionId: child?.publishedSessionId ?? referencedSessionId,
       toolTitle: call.title,
-      child: lookupSubagent?.(referencedSessionId),
+      child,
     });
   }
   const parts: ToolCallParts = {

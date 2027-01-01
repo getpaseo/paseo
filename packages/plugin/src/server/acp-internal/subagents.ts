@@ -33,6 +33,8 @@ export interface AcpSubagentApplyResult {
   readonly cancelledNow: boolean;
   /** Present when an idle `stopReason: "error"` snapshot includes an error message. */
   readonly errorMessage: string | null;
+  /** Descendants whose inherited `effectiveCwd` changed because this child's `cwd` changed. */
+  readonly inheritedCwdUpdates: readonly AcpSubagentRecord[];
 }
 
 interface StoredSubagent {
@@ -180,7 +182,11 @@ export class AcpSubagentRegistry {
       child.canCancel = canCancelFromCapabilities(update.capabilities);
     }
 
-    const mapped = mapSubagentState(update.state, child.status, isReplay);
+    const mapped = mapSubagentState({
+      state: update.state,
+      currentStatus: child.status,
+      isReplay,
+    });
     if (mapped.status !== null) {
       child.status = mapped.status;
     }
@@ -191,11 +197,8 @@ export class AcpSubagentRegistry {
 
     const record = this.snapshot(child);
     const statusChanged = !isNew && previousStatus !== record.status;
-    const metadataChanged =
-      previousSnapshot !== null &&
-      (previousSnapshot.title !== record.title ||
-        previousSnapshot.description !== record.description ||
-        previousSnapshot.effectiveCwd !== record.effectiveCwd);
+    const { cwdChanged, metadataChanged } = diffSubagentMetadata(previousSnapshot, record);
+    const inheritedCwdUpdates = cwdChanged ? this.inheritingDescendantsOf(childId) : [];
 
     return {
       record,
@@ -205,7 +208,17 @@ export class AcpSubagentRegistry {
       metadataChanged,
       cancelledNow: mapped.cancelledNow,
       errorMessage: mapped.errorMessage,
+      inheritedCwdUpdates,
     };
+  }
+
+  private inheritingDescendantsOf(parentId: string): AcpSubagentRecord[] {
+    const updated: AcpSubagentRecord[] = [];
+    for (const candidate of this.children.values()) {
+      if (candidate.parentSessionId !== parentId || candidate.ownCwd !== null) continue;
+      updated.push(this.snapshot(candidate), ...this.inheritingDescendantsOf(candidate.id));
+    }
+    return updated;
   }
 
   private createChildRecord(outerSessionId: string, childId: string): StoredSubagent {
@@ -292,11 +305,12 @@ function canCancelFromCapabilities(capabilities: SubagentUpdate["capabilities"])
   );
 }
 
-function mapSubagentState(
-  state: StateUpdate | null | undefined,
-  currentStatus: AcpSubagentStatus,
-  isReplay: boolean,
-): MappedState {
+function mapSubagentState(input: {
+  state: StateUpdate | null | undefined;
+  currentStatus: AcpSubagentStatus;
+  isReplay: boolean;
+}): MappedState {
+  const { state, currentStatus, isReplay } = input;
   if (state === undefined) {
     return { status: null, cancelledNow: false, errorMessage: null };
   }
@@ -360,9 +374,14 @@ function mapSubagentState(
   return { status: null, cancelledNow: false, errorMessage: null };
 }
 
+export type AssembledSessionMessageKind = "append" | "replace" | "clear" | "unchanged";
+
 export interface AssembledSessionMessage {
+  readonly kind: AssembledSessionMessageKind;
   readonly role: "user_message" | "assistant_message";
   readonly messageId: string;
+  readonly effectiveMessageId: string;
+  readonly previousEffectiveMessageId: string | null;
   readonly text: string;
   readonly delta: string;
   readonly textChanged: boolean;
@@ -373,6 +392,22 @@ interface StoredSessionMessage {
   senderSessionId: string | null;
   recipientSessionId: string | null;
   text: string;
+  revision: number;
+}
+
+function effectiveSessionMessageId(messageId: string, revision: number): string {
+  return revision === 0 ? messageId : `${messageId}#${revision}`;
+}
+
+function diffSubagentMetadata(
+  previous: AcpSubagentRecord | null,
+  current: AcpSubagentRecord,
+): { cwdChanged: boolean; metadataChanged: boolean } {
+  if (previous === null) return { cwdChanged: false, metadataChanged: false };
+  const cwdChanged = previous.effectiveCwd !== current.effectiveCwd;
+  const metadataChanged =
+    cwdChanged || previous.title !== current.title || previous.description !== current.description;
+  return { cwdChanged, metadataChanged };
 }
 
 /**
@@ -400,6 +435,7 @@ export class AcpSessionMessageAssembler {
       senderSessionId: null,
       recipientSessionId: null,
       text: "",
+      revision: 0,
     };
     if (update.senderSessionId !== undefined) {
       stored.senderSessionId = update.senderSessionId ?? null;
@@ -408,27 +444,90 @@ export class AcpSessionMessageAssembler {
       stored.recipientSessionId = update.recipientSessionId ?? null;
     }
     const previousText = stored.text;
-    let delta = "";
-    if (update.content !== undefined) {
-      if (update.content === null || update.content.length === 0) {
-        stored.text = "";
-      } else {
-        const nextText = update.content
-          .map(acpContentBlockToText)
-          .filter((part) => part.length > 0)
-          .join("\n");
-        delta = nextText.startsWith(previousText) ? nextText.slice(previousText.length) : nextText;
-        stored.text = nextText;
-      }
-    }
+    const previousEffectiveId = effectiveSessionMessageId(update.messageId, stored.revision);
     this.messages.set(key, stored);
-    if (!stored.text) return null;
+
+    if (update.content === undefined) {
+      if (!stored.text) return null;
+      return {
+        kind: "unchanged",
+        role: sessionMessageRole(sessionId, stored),
+        messageId: update.messageId,
+        effectiveMessageId: previousEffectiveId,
+        previousEffectiveMessageId: null,
+        text: stored.text,
+        delta: "",
+        textChanged: false,
+        isChunk: false,
+      };
+    }
+
+    const nextText =
+      update.content === null || update.content.length === 0
+        ? ""
+        : update.content
+            .map(acpContentBlockToText)
+            .filter((part) => part.length > 0)
+            .join("\n");
+
+    if (!nextText) {
+      stored.text = "";
+      if (!previousText) return null;
+      stored.revision += 1;
+      return {
+        kind: "clear",
+        role: sessionMessageRole(sessionId, stored),
+        messageId: update.messageId,
+        effectiveMessageId: effectiveSessionMessageId(update.messageId, stored.revision),
+        previousEffectiveMessageId: previousEffectiveId,
+        text: "",
+        delta: "",
+        textChanged: true,
+        isChunk: false,
+      };
+    }
+
+    if (nextText === previousText) {
+      return {
+        kind: "unchanged",
+        role: sessionMessageRole(sessionId, stored),
+        messageId: update.messageId,
+        effectiveMessageId: previousEffectiveId,
+        previousEffectiveMessageId: null,
+        text: stored.text,
+        delta: "",
+        textChanged: false,
+        isChunk: false,
+      };
+    }
+
+    if (previousText.length === 0 || nextText.startsWith(previousText)) {
+      const delta = nextText.slice(previousText.length);
+      stored.text = nextText;
+      return {
+        kind: "append",
+        role: sessionMessageRole(sessionId, stored),
+        messageId: update.messageId,
+        effectiveMessageId: previousEffectiveId,
+        previousEffectiveMessageId: null,
+        text: stored.text,
+        delta,
+        textChanged: true,
+        isChunk: false,
+      };
+    }
+
+    stored.text = nextText;
+    stored.revision += 1;
     return {
+      kind: "replace",
       role: sessionMessageRole(sessionId, stored),
       messageId: update.messageId,
+      effectiveMessageId: effectiveSessionMessageId(update.messageId, stored.revision),
+      previousEffectiveMessageId: previousEffectiveId,
       text: stored.text,
-      delta,
-      textChanged: stored.text !== previousText,
+      delta: nextText,
+      textChanged: true,
       isChunk: false,
     };
   }
@@ -439,14 +538,18 @@ export class AcpSessionMessageAssembler {
       senderSessionId: null,
       recipientSessionId: null,
       text: "",
+      revision: 0,
     };
     const chunkText = acpContentBlockToText(update.content);
     this.messages.set(key, stored);
     if (!chunkText) return null;
     stored.text += chunkText;
     return {
+      kind: "append",
       role: sessionMessageRole(sessionId, stored),
       messageId: update.messageId,
+      effectiveMessageId: effectiveSessionMessageId(update.messageId, stored.revision),
+      previousEffectiveMessageId: null,
       text: stored.text,
       delta: chunkText,
       textChanged: true,
