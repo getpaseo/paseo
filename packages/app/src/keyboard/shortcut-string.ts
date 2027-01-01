@@ -229,7 +229,7 @@ export function comboStringToShortcutKeys(comboString: string): ShortcutKey[] {
     if (part === "Shift" && impliesShift) continue;
     switch (part) {
       case "Cmd":
-        keys.push("mod");
+        keys.push("meta");
         break;
       // `parseShortcutString` accepts `Mod`, so the display path has to as well
       // or a combo it can match would render the literal word.

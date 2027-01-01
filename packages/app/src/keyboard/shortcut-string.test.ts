@@ -114,7 +114,7 @@ describe("parseShortcutString round-trips punctuation keys", () => {
 describe("comboStringToShortcutKeys", () => {
   it("maps every modifier spelling onto its display token", () => {
     expect(comboStringToShortcutKeys("Cmd+Ctrl+Alt+Shift+K")).toEqual([
-      "mod",
+      "meta",
       "ctrl",
       "alt",
       "shift",
@@ -124,14 +124,23 @@ describe("comboStringToShortcutKeys", () => {
     expect(comboStringToShortcutKeys("Mod+K")).toEqual(["mod", "K"]);
   });
 
+  it("keeps explicit Cmd distinct from Ctrl on non-mac platforms", () => {
+    expect(comboStringToShortcutKeys("Cmd+[")).toEqual(["meta", "["]);
+    expect(comboStringToShortcutKeys("Ctrl+[")).toEqual(["ctrl", "["]);
+    expect(formatShortcut(comboStringToShortcutKeys("Cmd+["), "non-mac")).toBe("Win+[");
+    expect(formatShortcut(comboStringToShortcutKeys("Ctrl+["), "non-mac")).toBe("Ctrl+[");
+    expect(formatShortcut(comboStringToShortcutKeys("Mod+["), "non-mac")).toBe("Ctrl+[");
+    expect(formatShortcut(comboStringToShortcutKeys("Cmd+["), "mac")).toBe("⌘[");
+  });
+
   it("drops the Shift that a shifted character already implies", () => {
     expect(comboStringToShortcutKeys("Shift+?")).toEqual(["?"]);
-    expect(comboStringToShortcutKeys("Cmd+Shift+?")).toEqual(["mod", "?"]);
+    expect(comboStringToShortcutKeys("Cmd+Shift+?")).toEqual(["meta", "?"]);
     expect(comboStringToShortcutKeys("Shift+/")).toEqual(["shift", "/"]);
   });
 
   it("hands named keys to the display table under the names it uses", () => {
-    expect(comboStringToShortcutKeys("Cmd+Shift+ArrowLeft")).toEqual(["mod", "shift", "Left"]);
+    expect(comboStringToShortcutKeys("Cmd+Shift+ArrowLeft")).toEqual(["meta", "shift", "Left"]);
     expect(formatShortcut(comboStringToShortcutKeys("Cmd+Shift+ArrowLeft"), "mac")).toBe("⇧⌘←");
     expect(formatShortcut(comboStringToShortcutKeys("Escape"), "mac")).toBe("Esc");
     expect(formatShortcut(comboStringToShortcutKeys("Backspace"), "mac")).toBe("⌫");
