@@ -1,6 +1,8 @@
 import {
   runAcpProvider,
   type AcpModeMetadata,
+  type AcpRequestContext,
+  type AcpRequestResult,
   type AcpTransformer,
 } from "@getpaseo/plugin/server/acp";
 import type {
@@ -15,6 +17,8 @@ import { grokEnv } from "./cli.js";
 import { mapGrokError } from "./errors.js";
 import { createGrokInstallation } from "./installation.js";
 import { decorateGrokModel, readGrokModelList } from "./models.js";
+import { approveGrokPlan, grokPlanTimeline } from "./plan.js";
+import { askGrokQuestions } from "./questions.js";
 import { checkGrokStatus } from "./status.js";
 import { mapGrokToolCall } from "./tool-calls.js";
 
@@ -60,6 +64,19 @@ const fullAccessMode = {
   permissionTier: "dangerous",
 } as const;
 
+type ExtensionAnswer = (
+  params: unknown,
+  context: AcpRequestContext,
+) => Promise<Extract<AcpRequestResult, { handled: true }>["result"]>;
+
+// What Grok asks the client, under either spelling of its extension prefix.
+const extensionRequests = new Map<string, ExtensionAnswer>([
+  ["_x.ai/ask_user_question", askGrokQuestions],
+  ["x.ai/ask_user_question", askGrokQuestions],
+  ["_x.ai/exit_plan_mode", approveGrokPlan],
+  ["x.ai/exit_plan_mode", approveGrokPlan],
+]);
+
 // Grok answers extension requests with the payload under a second `result`.
 const extensionResultSchema = z.object({ result: z.json() });
 
@@ -86,6 +103,11 @@ function createGrokTransformer(): AcpTransformer {
       const models = available.map(decorate);
       return { ...catalog, models };
     },
+    async request({ method, params }, context) {
+      const answer = extensionRequests.get(method);
+      if (!answer) return { handled: false };
+      return { handled: true, result: await answer(params, context) };
+    },
     notification({ method, params }) {
       if (method === "_x.ai/models/update") remember(readGrokModelList(params) ?? []);
       return null;
@@ -99,6 +121,7 @@ function createGrokTransformer(): AcpTransformer {
       return { ...command, kind };
     },
     toolCall: mapGrokToolCall,
+    toolCallTimeline: grokPlanTimeline,
     error: mapGrokError,
   };
 }

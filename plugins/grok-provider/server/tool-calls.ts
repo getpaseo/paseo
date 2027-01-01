@@ -46,16 +46,17 @@ interface Parts {
   call: AcpToolCallSnapshot;
   input: z.infer<typeof inputSchema>;
   output: z.infer<typeof outputSchema>;
-  content: z.infer<typeof contentSchema>;
 }
 
-function contentText({ content }: Parts): string | undefined {
-  return content.flatMap((block) => block.content?.text || []).join("\n") || undefined;
+/** The text of a call's ACP `content` blocks. */
+export function toolCallText(content: AcpToolCallSnapshot["content"]): string | undefined {
+  const blocks = contentSchema.safeParse(content).data ?? [];
+  return blocks.flatMap((block) => block.content?.text || []).join("\n") || undefined;
 }
 
 function failureText(parts: Parts): string | undefined {
   if (parts.call.status !== "failed") return undefined;
-  return contentText(parts);
+  return toolCallText(parts.call.content);
 }
 
 // A running command's content is its description, so output comes from `rawOutput` alone.
@@ -75,7 +76,7 @@ function shellDetail(parts: Parts): ProviderToolCallDetail {
 function readDetail(parts: Parts): ProviderToolCallDetail {
   const { call, input, output } = parts;
   const filePath = call.locations[0] ?? input.target_file ?? input.target_directory ?? call.title;
-  const content = output.FileContent?.raw_output ?? contentText(parts);
+  const content = output.FileContent?.raw_output ?? toolCallText(parts.call.content);
   return {
     type: "read",
     filePath,
@@ -92,7 +93,7 @@ function searchDetail(parts: Parts): ProviderToolCallDetail {
     matches.map((match) => `${path}:${match.line_number}: ${match.content}`),
   );
   // A failed search has no matches, only the text that explains why.
-  const content = matchLines?.join("\n") ?? contentText(parts);
+  const content = matchLines?.join("\n") ?? toolCallText(parts.call.content);
   const filePaths = files?.map((file) => file.path);
   const query = input.pattern ?? call.title;
   return {
@@ -117,8 +118,7 @@ const DETAILS: Readonly<Record<string, (parts: Parts) => ProviderToolCallDetail>
 function detailFor(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefined {
   const input = inputSchema.safeParse(call.input).data ?? {};
   const output = outputSchema.safeParse(call.output).data ?? {};
-  const content = contentSchema.safeParse(call.content).data ?? [];
-  const parts: Parts = { call, input, output, content };
+  const parts: Parts = { call, input, output };
   const tool = parts.output.type ?? parts.input.variant ?? "";
   if (!Object.hasOwn(DETAILS, tool)) return undefined;
   return DETAILS[tool](parts);

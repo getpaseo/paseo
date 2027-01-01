@@ -4,6 +4,7 @@ import path from "node:path";
 import type {
   ProviderEvent,
   ProviderInstallationLaunch,
+  ProviderPermissionResponse,
   ProviderPersistence,
   ProviderUpdateReport,
 } from "@getpaseo/plugin/server/provider";
@@ -44,6 +45,11 @@ interface FakeGrok {
   toolUpdates?: unknown[];
   /** Ask to run a command during a prompt, and end the turn once the client answers. */
   asksPermission?: boolean;
+  /**
+   * Extension requests sent during a prompt, one at a time, each followed by its `after` updates
+   * once answered. The turn ends after the last, or when the client cancels it.
+   */
+  asks?: Array<{ method: string; params: unknown; after?: unknown[] }>;
 }
 
 function fakeGrokSource(grok: FakeGrok): string {
@@ -71,6 +77,13 @@ function fakeGrokSource(grok: FakeGrok): string {
       log({ args, disabled: process.env.GROK_DISABLE_AUTOUPDATER ?? null });
       let authenticated = !grok.requireAuth;
       let promptId;
+      const asks = [...(grok.asks ?? [])];
+      let asked;
+      const ask = () => {
+        asked = asks.shift();
+        if (!asked) return send({ id: promptId, result: { stopReason: "end_turn" } });
+        send({ id: "ask", method: asked.method, params: asked.params });
+      };
       const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
       const update = (sessionId, body) => send({ method: "session/update", params: { sessionId, update: body } });
       const session = {
@@ -99,7 +112,13 @@ function fakeGrokSource(grok: FakeGrok): string {
         const reply = (result) => send({ id, result });
         const fail = (error) => send({ id, error });
         if (method === undefined) {
-          send({ id: promptId, result: { stopReason: "end_turn" } });
+          if (id !== "ask") return send({ id: promptId, result: { stopReason: "end_turn" } });
+          if (!asked) return;
+          for (const body of asked.after ?? []) update("grok-session", body);
+          ask();
+        } else if (method === "session/cancel" && asked) {
+          asked = undefined;
+          send({ id: promptId, result: { stopReason: "cancelled" } });
         } else if (method === "initialize") {
           reply({
             protocolVersion: params.protocolVersion,
@@ -127,6 +146,10 @@ function fakeGrokSource(grok: FakeGrok): string {
         } else if (method === "session/prompt") {
           if (grok.promptError) return fail(grok.promptError);
           for (const body of grok.toolUpdates ?? []) update("grok-session", body);
+          if (grok.asks) {
+            promptId = id;
+            return ask();
+          }
           if (!grok.asksPermission) return reply({ stopReason: "end_turn" });
           promptId = id;
           send({
@@ -213,7 +236,7 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
   const connection = await createGrokProvider().connect({
     launch,
     versions: [1],
-    capabilities: ["session.configure", "session.persistence", "prompt.message"],
+    capabilities: ["session.configure", "session.persistence", "prompt.message", "permission"],
   });
   connections.push(connection);
   const events: ProviderEvent[] = [];
@@ -642,6 +665,266 @@ describe("Grok Build tool calls", () => {
         numMatches: 1,
       },
     });
+  });
+});
+
+/** Opens a session whose prompt makes Grok send `grok.asks`, and waits for the first question. */
+async function asked(grok: FakeGrok) {
+  const session = await connect(grok);
+  await session.open();
+  await session.startPrompt();
+  const { request } = await session.until("session.permission");
+
+  async function replies() {
+    const log = await readLog(session.directory);
+    return log.flatMap((entry) => (entry.method === undefined && entry.result ? entry.result : []));
+  }
+  /** Answers the question and returns what Grok received once the turn ended. */
+  async function answer(response: ProviderPermissionResponse) {
+    await session.connection.send({
+      type: "session.permission",
+      sessionId: "session",
+      permissionId: request.id,
+      response,
+    });
+    await session.until("session.turn", (event) => event.state !== "started");
+    return (await replies())[0];
+  }
+  return { ...session, request, replies, answer };
+}
+
+function toolRows(events: ProviderEvent[]) {
+  return events.flatMap((event) =>
+    event.type === "timeline.item" && event.item.type === "tool_call" ? [event.item] : [],
+  );
+}
+
+describe("Grok Build questions", () => {
+  const ask = (questions: unknown[], method = "_x.ai/ask_user_question"): FakeGrok => ({
+    asks: [
+      {
+        method,
+        params: { sessionId: "grok-session", toolCallId: "call-ask", questions, mode: "default" },
+      },
+    ],
+  });
+  const single = {
+    question: "Which option do you want?",
+    options: [
+      { label: "Option A", description: "", id: "a" },
+      { label: "Option B", description: "The second", id: "b" },
+    ],
+    multiSelect: false,
+    id: "choice",
+  };
+  const multi = {
+    question: "Which letters?",
+    options: [{ label: "A, B" }, { label: "A" }, { label: "B" }],
+    multiSelect: true,
+  };
+  const allow = (answers: Record<string, string>) => ({
+    behavior: "allow" as const,
+    updatedInput: { answers },
+  });
+
+  it.each(["_x.ai/ask_user_question", "x.ai/ask_user_question"])(
+    "shows %s on the question card and answers by question text",
+    async (method) => {
+      const session = await asked(ask([single], method));
+
+      expect(session.request).toMatchObject({ name: "AskUserQuestion", kind: "question" });
+      expect(session.request.input).toEqual({
+        questions: [
+          {
+            question: "Which option do you want?",
+            header: "Question",
+            options: [{ label: "Option A" }, { label: "Option B", description: "The second" }],
+            multiSelect: false,
+            allowOther: true,
+          },
+        ],
+      });
+      await expect(session.answer(allow({ Question: "Option B" }))).resolves.toEqual({
+        outcome: "accepted",
+        answers: { "Which option do you want?": "Option B" },
+      });
+    },
+  );
+
+  it("sends a typed answer as Other with notes", async () => {
+    const session = await asked(ask([single]));
+
+    await expect(session.answer(allow({ Question: "Neither, thanks" }))).resolves.toEqual({
+      outcome: "accepted",
+      answers: { "Which option do you want?": "Other" },
+      annotations: { "Which option do you want?": { notes: "Neither, thanks" } },
+    });
+  });
+
+  it.each([
+    ["the comma label", "A,B", ["A, B"], undefined],
+    ["two plain labels", "A, B", ["A", "B"], undefined],
+    ["all three", "A,B, A, B", ["A, B", "A", "B"], undefined],
+    ["a label and typed text", "B, my own, words", ["B", "Other"], "my own, words"],
+  ])("reads a multi-select answer of %s", async (_case, answer, picked, notes) => {
+    const session = await asked(ask([multi]));
+
+    expect(session.request.input).toMatchObject({
+      questions: [{ options: [{ label: "A,B" }, { label: "A" }, { label: "B" }] }],
+    });
+    await expect(session.answer(allow({ Question: answer }))).resolves.toStrictEqual({
+      outcome: "accepted",
+      answers: { "Which letters?": picked },
+      ...(notes ? { annotations: { "Which letters?": { notes } } } : {}),
+    });
+  });
+
+  it("keeps labels apart that differ only by the space after a comma", async () => {
+    const session = await asked(
+      ask([{ ...multi, options: [{ label: "A,B" }, { label: "A, B" }] }]),
+    );
+
+    expect(session.request.input).toMatchObject({
+      questions: [{ options: [{ label: "A,B" }, { label: "A,B (2)" }] }],
+    });
+    await expect(session.answer(allow({ Question: "A,B (2)" }))).resolves.toMatchObject({
+      answers: { "Which letters?": ["A, B"] },
+    });
+  });
+
+  it("answers each of several questions", async () => {
+    const session = await asked(ask([single, multi]));
+
+    await expect(
+      session.answer(allow({ "Question 1": "Option A", "Question 2": "A" })),
+    ).resolves.toEqual({
+      outcome: "accepted",
+      answers: { "Which option do you want?": "Option A", "Which letters?": ["A"] },
+    });
+  });
+
+  it("cancels when the user dismisses the card", async () => {
+    const session = await asked(ask([single]));
+
+    await expect(session.answer({ behavior: "deny" })).resolves.toEqual({ outcome: "cancelled" });
+  });
+});
+
+describe("Grok Build plan approval", () => {
+  const id = "call-plan\nfc_0";
+  const plan = "# Create hello.txt\n\n- Add `hello.txt`.";
+  const frontmatter = "---\nname: Create hello.txt\ntodos:\n  - id: write-hello\n---\n\n";
+
+  const opening = [
+    { sessionUpdate: "tool_call", toolCallId: id, title: "CreatePlan" },
+    { sessionUpdate: "tool_call_update", toolCallId: id, kind: "think", title: "CreatePlan" },
+  ];
+  const finished = (status: "completed" | "failed") => ({
+    sessionUpdate: "tool_call_update",
+    toolCallId: id,
+    kind: "think",
+    status,
+    title: "CreatePlan",
+    content: [{ type: "content", content: { type: "text", text: plan } }],
+  });
+
+  function planning({
+    planContent = `${frontmatter}${plan}\n`,
+    method = "_x.ai/exit_plan_mode",
+    after = [] as unknown[],
+  } = {}): FakeGrok {
+    const params = { sessionId: "grok-session", toolCallId: id, planContent };
+    return { toolUpdates: opening, asks: [{ method, params, after }] };
+  }
+
+  it.each(["_x.ai/exit_plan_mode", "x.ai/exit_plan_mode"])(
+    "shows %s on the plan card without its file header",
+    async (method) => {
+      const session = await asked(planning({ method }));
+
+      expect(session.request).toMatchObject({
+        name: "plan_approval",
+        kind: "plan",
+        input: { plan },
+        metadata: { planText: plan },
+        actions: [
+          { id: "dismiss", behavior: "deny" },
+          { id: "implement", behavior: "allow" },
+        ],
+      });
+      expect(toolRows(session.events)).toEqual([]);
+    },
+  );
+
+  it("shows the whole text when a plan is nothing but its header", async () => {
+    const session = await asked(planning({ planContent: frontmatter }));
+
+    expect(session.request.input).toEqual({ plan: frontmatter });
+  });
+
+  it.each([
+    [
+      "Implement",
+      { behavior: "allow", selectedActionId: "implement" },
+      { outcome: "approved" },
+      { status: "completed", metadata: { approved: true } },
+      "completed",
+    ],
+    [
+      "Dismiss",
+      { behavior: "deny", selectedActionId: "dismiss", message: "Denied by user" },
+      { outcome: "abandoned" },
+      { status: "completed", metadata: { approved: false } },
+      "failed",
+    ],
+    [
+      "feedback",
+      { behavior: "deny", message: "Add a test" },
+      { outcome: "revise", feedback: "Add a test" },
+      { status: "completed", metadata: { approved: false } },
+      "failed",
+    ],
+  ] as const)(
+    "answers %s and keeps one plan card in the timeline",
+    async (_case, response, reply, row, grokStatus) => {
+      const session = await asked(planning({ after: [finished(grokStatus)] }));
+
+      await expect(session.answer(response)).resolves.toEqual(reply);
+      const rows = toolRows(session.events);
+      expect(new Set(rows.map((item) => item.callId))).toEqual(new Set([id]));
+      for (const item of rows) {
+        expect(item).toMatchObject({
+          name: "plan_approval",
+          detail: { type: "plan", text: plan },
+          ...row,
+        });
+      }
+    },
+  );
+
+  it("abandons the plan and marks it canceled when the user stops the turn", async () => {
+    const session = await asked(planning());
+
+    await session.connection.send({
+      type: "session.interrupt",
+      requestId: "stop",
+      sessionId: "session",
+    });
+    await session.until("session.turn", (event) => event.state === "canceled");
+    await session.until("timeline.item", (event) => event.item.type === "tool_call");
+
+    expect(toolRows(session.events)).toMatchObject([{ name: "plan_approval", status: "canceled" }]);
+    await expect(session.replies()).resolves.toEqual([{ outcome: "abandoned" }]);
+  });
+
+  it("shows the card for a finished plan that needs no answer", async () => {
+    const session = await connect({ toolUpdates: [...opening, finished("completed")] });
+    await session.open();
+    await session.prompt();
+
+    expect(toolRows(session.events)).toMatchObject([
+      { name: "plan_approval", detail: { text: plan }, metadata: { approved: true } },
+    ]);
   });
 });
 
