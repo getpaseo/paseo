@@ -114,6 +114,9 @@ async function openUpdatedRelayClient(args: {
   channel: SecureChannel;
   serverInfo: { features?: Record<string, unknown> };
   messages: unknown[];
+  wireOutbound: Array<{ isBinary: boolean; byteLength: number }>;
+  wireInbound: Array<{ isBinary: boolean; text: string | null }>;
+  retryHello: () => void;
   waitFor: (predicate: (message: unknown) => boolean) => Promise<unknown>;
   close: () => void;
 }> {
@@ -125,8 +128,18 @@ async function openUpdatedRelayClient(args: {
       role: "client",
     }),
   );
+  const wireOutbound: Array<{ isBinary: boolean; byteLength: number }> = [];
+  const wireInbound: Array<{ isBinary: boolean; text: string | null }> = [];
+  let helloText: string | undefined;
   const transport: Transport = {
-    send: (data) => ws.send(data),
+    send: (data) => {
+      if (typeof data === "string") helloText ??= data;
+      wireOutbound.push({
+        isBinary: typeof data !== "string",
+        byteLength: typeof data === "string" ? Buffer.byteLength(data, "utf8") : data.byteLength,
+      });
+      ws.send(data);
+    },
     close: (code?: number, reason?: string) => ws.close(code, reason),
     onmessage: null,
     onclose: null,
@@ -134,10 +147,10 @@ async function openUpdatedRelayClient(args: {
   };
   ws.on("message", (data, isBinary) => {
     const buffer = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
+    const text = isBinary ? null : buffer.toString("utf8");
+    wireInbound.push({ isBinary, text });
     transport.onmessage?.({
-      data: isBinary
-        ? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength)
-        : buffer.toString("utf8"),
+      data: text ?? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
       isBinary,
     });
   });
@@ -202,6 +215,12 @@ async function openUpdatedRelayClient(args: {
     channel,
     serverInfo: serverInfoMessage.message.payload,
     messages,
+    wireOutbound,
+    wireInbound,
+    retryHello: () => {
+      if (helloText === undefined) throw new Error("Missing relay handshake hello");
+      transport.send(helloText);
+    },
     waitFor,
     close: () => ws.close(),
   };
@@ -316,7 +335,7 @@ async function waitForCapturedLog(
 
 (shouldRunRelayE2e ? describe : describe.skip)("Relay transport (E2EE) - daemon E2E", () => {
   let relayPort: number;
-  let relayProcess: ChildProcess | null = null;
+  let localRelay: { child: ChildProcess; closed: Promise<void> } | null = null;
   let relayStdoutLines: string[] = [];
   // PASEO_RELAY_E2E_PORT points at an already-running relay (for example the
   // Elixir relay) so the same daemon/client exchanges run against both.
@@ -345,7 +364,7 @@ async function waitForCapturedLog(
     if (options.useLocalRelay !== false) {
       relayArgs.push("--var", "PASEO_RELAY_UPSTREAM:");
     }
-    relayProcess = spawn(
+    const relayProcess = spawn(
       process.execPath,
       [
         "--experimental-vm-modules",
@@ -359,6 +378,12 @@ async function waitForCapturedLog(
         detached: false,
       },
     );
+
+    // Wrangler can exit while esbuild still writes to the inherited pipes.
+    localRelay = {
+      child: relayProcess,
+      closed: new Promise<void>((resolve) => relayProcess.once("close", () => resolve())),
+    };
 
     relayProcess.stdout?.on("data", (data: Buffer) => {
       const lines = data
@@ -387,13 +412,12 @@ async function waitForCapturedLog(
   };
 
   const stopRelay = async () => {
-    if (!relayProcess) return;
-    const process = relayProcess;
-    relayProcess = null;
-    if (process.exitCode !== null || process.signalCode !== null) return;
-    const exited = once(process, "exit");
-    process.kill("SIGTERM");
-    await withTimeout(exited, 10000, "Local relay did not stop");
+    if (!localRelay) return;
+    const { child, closed } = localRelay;
+    localRelay = null;
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    await withTimeout(closed, 10000, "Local relay did not stop");
+    expect(child.stderr?.closed).toBe(true);
   };
 
   // Needs to stop and restart the relay, which only the spawned wrangler relay allows.
@@ -458,7 +482,7 @@ async function waitForCapturedLog(
           update() {},
         });
         const workspace = await remote.workspaces.create({
-          source: { kind: "directory", path: b.staticDir },
+          source: { kind: "directory", path: b.workDir },
           title: "Relayed workspace",
         });
         const terminal = await workspace.terminals.create({
@@ -631,10 +655,10 @@ async function waitForCapturedLog(
             },
           ];
           const creation = client.createWorkspace({
-            source: { kind: "directory", path: daemon.staticDir },
+            source: { kind: "directory", path: daemon.workDir },
             agent: {
               provider: "claude",
-              cwd: daemon.staticDir,
+              cwd: daemon.workDir,
               initialPrompt: "Describe these screens.",
               images,
             },
@@ -646,17 +670,17 @@ async function waitForCapturedLog(
         expect((await client.fetchAgents()).entries).toHaveLength(supportsDrain ? 2 : 0);
         await expect(
           client.createWorkspace({
-            source: { kind: "directory", path: daemon.staticDir },
+            source: { kind: "directory", path: daemon.workDir },
             agent: {
               provider: "claude",
-              cwd: daemon.staticDir,
+              cwd: daemon.workDir,
               initialPrompt: "Describe these screens.",
               images: [{ data: "A".repeat(101 * 1024 * 1024), mimeType: "image/png" }],
             },
           }),
         ).rejects.toThrow(/too large.*100\.0 MiB/);
         expect((await client.fetchAgents()).entries).toHaveLength(supportsDrain ? 2 : 0);
-        const agent = await client.createAgent({ provider: "claude", cwd: daemon.staticDir });
+        const agent = await client.createAgent({ provider: "claude", cwd: daemon.workDir });
         const attachment = client.sendMessage(agent.id, "Describe these screens.", {
           images: [{ data: "A".repeat(40 * 1024 * 1024), mimeType: "image/png" }],
         });
@@ -749,7 +773,7 @@ async function waitForCapturedLog(
       const statuses: string[] = [];
       client.subscribeConnectionStatus((state) => statuses.push(state.status));
 
-      const agent = await client.createAgent({ provider: "claude", cwd: daemon.staticDir });
+      const agent = await client.createAgent({ provider: "claude", cwd: daemon.workDir });
 
       // 13 photos × 2 MiB = 26 MiB (> 24 MiB) uploaded sequentially over encrypted relay
       const photoCount = 13;
@@ -987,11 +1011,31 @@ async function waitForCapturedLog(
         expect(client.channel.securityMode()).toBe("protected");
         expect(client.serverInfo.features?.relayProtectedSecurity).toBe(true);
 
-        await client.channel.send(JSON.stringify({ type: "ping" }));
+        const pingPayload = JSON.stringify({ type: "ping" });
+        const inboundBeforeRetry = client.wireInbound.length;
+        client.retryHello();
+        const outboundBeforePing = client.wireOutbound.length;
+        await client.channel.send(pingPayload);
         const pong = await client.waitFor(
           (message) => (message as { type?: string }).type === "pong",
         );
         expect(pong).toEqual({ type: "pong" });
+        // Handshake frames (e2ee_hello / e2ee_ready) are text; every protected
+        // application JSON frame (hello, server_info, ping, pong) crosses as binary.
+        expect(client.wireOutbound[0]?.isBinary).toBe(false);
+        const readyText = client.wireInbound[0]?.text;
+        if (readyText == null) throw new Error("Missing text relay handshake ready");
+        expect(JSON.parse(readyText)).toMatchObject({ type: "e2ee_ready" });
+        expect(client.wireInbound.slice(inboundBeforeRetry)).toContainEqual({
+          isBinary: false,
+          text: readyText,
+        });
+        const pingWire = client.wireOutbound[outboundBeforePing];
+        expect(pingWire?.isBinary).toBe(true);
+        expect(pingWire?.byteLength).toBe(client.channel.outboundWireByteLength(pingPayload));
+        const applicationFrames = client.wireInbound.filter((frame) => frame.text !== readyText);
+        expect(applicationFrames.length).toBeGreaterThanOrEqual(2);
+        expect(applicationFrames.every((frame) => frame.isBinary)).toBe(true);
         await waitForCapturedLog(
           lines,
           (line) => line.includes('"securityMode":"protected"'),

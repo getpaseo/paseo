@@ -1,8 +1,15 @@
 import {
+  Children,
+  createContext,
+  Fragment,
+  isValidElement,
   useCallback,
+  useContext,
+  useMemo,
   type ComponentProps,
   type PropsWithChildren,
   type ReactElement,
+  type ReactNode,
   type Ref,
 } from "react";
 import {
@@ -13,7 +20,8 @@ import {
   type ViewProps,
   type ViewStyle,
 } from "react-native";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import {
   MenuHint,
   MenuItem,
@@ -27,13 +35,14 @@ import {
 } from "@/components/ui/menu";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { PressHighlightProps } from "@/components/ui/press-highlight.types";
+import { TouchHoldContext, useTouchHolds } from "@/components/ui/touch-hold";
 
 /**
  * A menu opened by a long press or a right click, anchored to the point of the gesture rather
  * than to a trigger box.
  *
  * Everything below the trigger is the shared menu engine — see `@/components/ui/menu` and
- * docs/menus.md. Only the way it opens is different from `dropdown-menu.tsx`.
+ * docs/design.md §6. Only the way it opens is different from `dropdown-menu.tsx`.
  */
 
 export { MenuItem as ContextMenuItem };
@@ -42,18 +51,71 @@ export { MenuSeparator as ContextMenuSeparator };
 export { MenuHint as ContextMenuHint };
 export type { ActionStatus } from "@/components/ui/menu";
 
+const ContextMenuConfigContext = createContext<{
+  enabledOnMobile: boolean;
+  skipContent: boolean;
+}>({
+  enabledOnMobile: true,
+  skipContent: false,
+});
+
+function hasMobileDisabledTrigger(children: ReactNode): boolean {
+  let disabled = false;
+  Children.forEach(children, (child) => {
+    if (
+      disabled ||
+      !isValidElement<{ children?: ReactNode; enabledOnMobile?: boolean; enabled?: boolean }>(child)
+    ) {
+      return;
+    }
+    if (child.type === ContextMenuContent) {
+      return;
+    }
+    if (child.type === ContextMenuTrigger) {
+      if (child.props.enabledOnMobile === false || child.props.enabled === false) {
+        disabled = true;
+      }
+      return;
+    }
+    if (typeof child.type === "string" || child.type === Fragment || child.type === View) {
+      if (hasMobileDisabledTrigger(child.props.children)) {
+        disabled = true;
+      }
+    }
+  });
+  return disabled;
+}
+
 /**
  * Context menus use the mobile menu convention by default: long press opens a bottom sheet on a
  * compact layout, while right click opens an anchored popover on a wide layout.
  */
 export function ContextMenu({
   compactMode = "sheet",
+  enabledOnMobile,
+  open,
+  children,
   ...props
-}: ComponentProps<typeof MenuRoot>): ReactElement {
-  return <MenuRoot {...props} compactMode={compactMode} />;
+}: ComponentProps<typeof MenuRoot> & { enabledOnMobile?: boolean }): ReactElement {
+  const { finePointer } = usePointerCapabilities();
+  const resolvedEnabledOnMobile = enabledOnMobile ?? !hasMobileDisabledTrigger(children);
+  const skipContent = !finePointer && !resolvedEnabledOnMobile;
+  const config = useMemo(
+    () => ({ enabledOnMobile: resolvedEnabledOnMobile, skipContent }),
+    [resolvedEnabledOnMobile, skipContent],
+  );
+  return (
+    <ContextMenuConfigContext.Provider value={config}>
+      <MenuRoot {...props} open={skipContent ? false : open} compactMode={compactMode}>
+        {children}
+      </MenuRoot>
+    </ContextMenuConfigContext.Provider>
+  );
 }
 
 export function ContextMenuContent(props: MenuSurfaceProps): ReactElement | null {
+  const { skipContent } = useContext(ContextMenuConfigContext);
+  if (skipContent) return null;
   return <MenuSurface {...props} />;
 }
 
@@ -106,6 +168,7 @@ export function ContextMenuTrigger({
   enabledOnWeb = true,
   longPressDelayMs,
   onContextMenu,
+  shouldOpen,
   triggerRef,
   ...props
 }: PropsWithChildren<
@@ -116,20 +179,30 @@ export function ContextMenuTrigger({
     enabledOnWeb?: boolean;
     longPressDelayMs?: number;
     onContextMenu?: (event: unknown) => void;
+    /** Optional predicate run before suppressing the event and opening. Return false to veto. */
+    shouldOpen?: () => boolean;
     triggerRef?: Ref<View | null>;
     contextOnly?: boolean;
   }
 >): ReactElement {
   const ctx = useMenuContext("ContextMenuTrigger");
+  const { finePointer } = usePointerCapabilities();
+  const menuConfig = useContext(ContextMenuConfigContext);
+  const touchHolds = useTouchHolds();
 
-  const shouldEnableOnThisPlatform = enabled && (isWeb ? enabledOnWeb : enabledOnMobile);
+  const effectiveEnabledOnMobile = enabledOnMobile && menuConfig.enabledOnMobile;
+  const shouldEnableOnThisPlatform =
+    enabled && (finePointer ? enabledOnWeb : effectiveEnabledOnMobile);
 
   const openAtEvent = useCallback(
-    (event: unknown) => {
+    (event: unknown, beforeOpen?: () => void) => {
       if (!shouldEnableOnThisPlatform || disabled) return;
       const point = coerceEventPoint(event);
       if (!point) return;
+      if (shouldOpen && !shouldOpen()) return;
+      if (!touchHolds.openMenu(() => ctx.setOpen(false))) return;
 
+      beforeOpen?.();
       ctx.setAnchorRect({
         x: point.pageX,
         y: point.pageY,
@@ -138,7 +211,7 @@ export function ContextMenuTrigger({
       });
       ctx.setOpen(true);
     },
-    [ctx, disabled, shouldEnableOnThisPlatform],
+    [ctx, disabled, shouldEnableOnThisPlatform, shouldOpen, touchHolds],
   );
 
   const handleRef = useCallback(
@@ -157,26 +230,28 @@ export function ContextMenuTrigger({
     },
     [propsOnLongPress, openAtEvent],
   );
-  // The web menu opens on right-click, not long press. Any onLongPress makes react-native-web cancel
-  // the click that ends a held press, and only a later press-in clears that, which Ctrl+click never
-  // gets. So on web, pass the caller's onLongPress through and nothing else.
-  const handleLongPress = isWeb ? propsOnLongPress : handleNativeLongPress;
+  // Web (including touch browsers) and fine-pointer desktops (GPUI) open context menus on
+  // right-click, not long press. On web, any onLongPress makes react-native-web suppress the
+  // release click on a held press even when enabledOnMobile is false; on GPUI desktop, holding
+  // left-click should stay click/drag-only.
+  const handleLongPress = isWeb || finePointer ? propsOnLongPress : handleNativeLongPress;
 
   const handleContextMenu = useCallback(
     (event: unknown) => {
       // A trigger with no menu of its own leaves the browser's menu alone, e.g. copy and paste
-      // in a field rendered inside it.
-      if (isNative || !shouldEnableOnThisPlatform) return;
-      if (typeof event === "object" && event !== null) {
-        const preventDefault = Reflect.get(event, "preventDefault");
-        const stopPropagation = Reflect.get(event, "stopPropagation");
-        if (isCallable(preventDefault)) preventDefault.call(event);
-        if (isCallable(stopPropagation)) stopPropagation.call(event);
-      }
-      onContextMenu?.(event);
-      openAtEvent(event);
+      // in a field rendered inside it. Touch-first native platforms never fire this event, so
+      // it only arrives from a mouse: the browser, or a desktop renderer such as GPUI.
+      openAtEvent(event, () => {
+        if (typeof event === "object" && event !== null) {
+          const preventDefault = Reflect.get(event, "preventDefault");
+          const stopPropagation = Reflect.get(event, "stopPropagation");
+          if (isCallable(preventDefault)) preventDefault.call(event);
+          if (isCallable(stopPropagation)) stopPropagation.call(event);
+        }
+        onContextMenu?.(event);
+      });
     },
-    [onContextMenu, openAtEvent, shouldEnableOnThisPlatform],
+    [onContextMenu, openAtEvent],
   );
 
   const resolveDynamicStyle = useCallback(
@@ -195,33 +270,37 @@ export function ContextMenuTrigger({
         ? style({ pressed: false, hovered: false, open: ctx.open })
         : style;
     return (
-      <View
-        {...(props as ViewProps)}
-        ref={handleRef}
-        collapsable={false}
-        // @ts-ignore - onContextMenu is web-only and not in RN types.
-        onContextMenu={handleContextMenu}
-        style={contextOnlyStyle}
-      >
-        {children}
-      </View>
+      <TouchHoldContext.Provider value={touchHolds}>
+        <View
+          {...(props as ViewProps)}
+          ref={handleRef}
+          collapsable={false}
+          // @ts-ignore - onContextMenu is web-only and not in RN types.
+          onContextMenu={handleContextMenu}
+          style={contextOnlyStyle}
+        >
+          {children}
+        </View>
+      </TouchHoldContext.Provider>
     );
   }
 
   return (
-    <PressHighlight
-      {...props}
-      ref={handleRef}
-      collapsable={false}
-      disabled={disabled}
-      delayLongPress={longPressDelayMs}
-      onLongPress={handleLongPress}
-      // @ts-ignore - onContextMenu is web-only and not in RN types.
-      onContextMenu={handleContextMenu}
-      style={typeof style === "function" ? resolveDynamicStyle : style}
-      highlightStyle={highlightStyle}
-    >
-      {children}
-    </PressHighlight>
+    <TouchHoldContext.Provider value={touchHolds}>
+      <PressHighlight
+        {...props}
+        ref={handleRef}
+        collapsable={false}
+        disabled={disabled}
+        delayLongPress={longPressDelayMs}
+        onLongPress={handleLongPress}
+        // @ts-ignore - onContextMenu is web-only and not in RN types.
+        onContextMenu={handleContextMenu}
+        style={typeof style === "function" ? resolveDynamicStyle : style}
+        highlightStyle={highlightStyle}
+      >
+        {children}
+      </PressHighlight>
+    </TouchHoldContext.Provider>
   );
 }

@@ -1,10 +1,11 @@
-import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import type { ModalComponent, ModalContentProps, ModalProps } from "@getpaseo/plugin/client/ui";
-import { usePluginRuntimeContextBridge } from "@getpaseo/plugin/client/host";
 import { createContext, useCallback, useContext, useMemo, useRef, type ReactNode } from "react";
 import { useAssistantFileLinkEnvironmentBridge } from "@/assistant-file-links";
-import { ToastApiProvider, useToast as useAppToast } from "@/contexts/toast-api-context";
-import { usePluginInstallationServerIdBridge } from "../installation-provider";
+import { useMarkdownOccurrenceBridge } from "@/components/markdown/occurrence-context";
+import { SeparateSettingsCards } from "@/components/settings";
+import { usePluginMarkdownSurfaceBridge } from "../markdown-surface";
+import { PluginOverlayLeaveProvider, useLeavePluginOverlay } from "../overlay-leave";
+import { usePluginPortalContextBridge } from "./portal-context-bridge";
 
 interface ModalContextValue {
   open: boolean;
@@ -39,20 +40,32 @@ function ModalContent({
   scrollable = true,
 }: ModalContentProps) {
   const modal = useModalContext();
-  const queryClient = useQueryClient();
-  const toast = useAppToast();
-  const bridgePluginRuntime = usePluginRuntimeContextBridge();
-  const bridgePluginServerId = usePluginInstallationServerIdBridge();
+  const bridgePluginPortal = usePluginPortalContextBridge();
   const bridgeFileLinkEnvironment = useAssistantFileLinkEnvironmentBridge();
+  const bridgeMarkdownOccurrence = useMarkdownOccurrenceBridge();
+  const bridgeMarkdownSurface = usePluginMarkdownSurfaceBridge();
+  // Leaving from inside the modal also leaves the overlay that opened it.
+  const leaveOuterOverlay = useLeavePluginOverlay();
+  const { dismiss } = modal;
+  const leave = useCallback(() => {
+    dismiss();
+    leaveOuterOverlay();
+  }, [dismiss, leaveOuterOverlay]);
   const contextBridge = useCallback(
-    (content: ReactNode) => (
-      <QueryClientProvider client={queryClient}>
-        <ToastApiProvider api={toast}>
-          {bridgeFileLinkEnvironment(bridgePluginServerId(bridgePluginRuntime(content)))}
-        </ToastApiProvider>
-      </QueryClientProvider>
-    ),
-    [bridgeFileLinkEnvironment, bridgePluginRuntime, bridgePluginServerId, queryClient, toast],
+    (content: ReactNode) =>
+      bridgePluginPortal(
+        bridgeMarkdownOccurrence(
+          bridgeFileLinkEnvironment(
+            bridgeMarkdownSurface(<SeparateSettingsCards>{content}</SeparateSettingsCards>),
+          ),
+        ),
+      ),
+    [
+      bridgeFileLinkEnvironment,
+      bridgeMarkdownOccurrence,
+      bridgeMarkdownSurface,
+      bridgePluginPortal,
+    ],
   );
   const { AdaptiveModalSheet } =
     require("../../components/adaptive-modal-sheet") as typeof import("../../components/adaptive-modal-sheet");
@@ -68,7 +81,7 @@ function ModalContent({
       scrollable={scrollable}
       desktopHeight={scrollable ? undefined : "85%"}
     >
-      {children}
+      <PluginOverlayLeaveProvider value={leave}>{children}</PluginOverlayLeaveProvider>
     </AdaptiveModalSheet>
   );
 }

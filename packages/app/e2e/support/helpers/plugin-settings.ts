@@ -2,26 +2,31 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { copyPluginExample, pluginRequirements } from "./plugin-fixture";
-import { expect, test as base, type Page } from "../fixtures";
+import {
+  copyPluginExample,
+  pluginRequirements,
+  withInstalledPreparedPlugins,
+  type InstalledPluginControls,
+} from "./plugin-fixture";
+import { expect, type Page } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
-import { goBackInSettings, openCompactSettings, openHostSection } from "./settings";
+import { goBackInSettings, openCompactSettings } from "./settings";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
-import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import {
   backToPlugins,
+  expectPluginsRoute,
+  openHostPlugins,
   openPluginPage,
   openPluginPageActions,
   pluginPageName,
   pluginPageRoute,
   pluginRow,
-  pluginsRoute,
-  turnPluginOff,
-  turnPluginOn,
+  turnPluginPageOff,
+  turnPluginPageOn,
+  pluginRowMenu,
 } from "./plugin-gallery";
-
-type SettingsClient = Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>;
 
 const TABBED_PLUGIN_ID = "settings-tabs";
 const TABBED_PLUGIN_NAME = "Tabbed settings";
@@ -71,32 +76,24 @@ async function writeTabbedPlugin() {
   return { directory, cleanup: () => rm(directory, { recursive: true, force: true }) };
 }
 
-export const test = base.extend<{ settingsPlugin: SettingsClient }>({
-  settingsPlugin: [
-    async ({ e2eWorker, page }, provide, testInfo) => {
-      void e2eWorker;
-      const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-      const previous = await client.getDaemonConfig();
-      const example = await copyPluginExample("settings");
-      const tabbed = await writeTabbedPlugin();
-      try {
-        await client.patchDaemonConfig({ pluginsEnabled: true });
-        await client.installDirectoryPlugin(example.directory);
-        await client.installDirectoryPlugin(tabbed.directory);
-        await provide(client);
-        await page.screenshot({ path: testInfo.outputPath("settings.png") });
-      } finally {
-        await client.removePlugin("settings-example");
-        await client.removePlugin(TABBED_PLUGIN_ID);
-        await client.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled });
-        await client.close();
-        await example.cleanup();
-        await tabbed.cleanup();
-      }
-    },
-    { auto: true },
-  ],
-});
+export async function withSettingsPlugins(
+  run: (controls: InstalledPluginControls) => Promise<void>,
+): Promise<void> {
+  const example = await copyPluginExample("settings");
+  const tabbed = await writeTabbedPlugin();
+  try {
+    await withInstalledPreparedPlugins(
+      [
+        { id: "settings-example", directory: example.directory },
+        { id: TABBED_PLUGIN_ID, directory: tabbed.directory },
+      ],
+      run,
+    );
+  } finally {
+    await example.cleanup();
+    await tabbed.cleanup();
+  }
+}
 
 export async function openDisplaySettings(page: Page) {
   await gotoAppShell(page);
@@ -107,11 +104,11 @@ export async function openDisplaySettings(page: Page) {
 export async function openCompactDisplaySettings(page: Page) {
   await gotoAppShell(page);
   await approveClientPluginsInUi(page, ["settings-example", TABBED_PLUGIN_ID]);
-  await openCompactSettings(page, new URL(page.url()).pathname);
+  await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: getServerId() }));
   await openSettingsExamplePage(page);
 }
 async function openSettingsExamplePage(page: Page) {
-  await openHostSection(page, getServerId(), "plugins");
+  await openHostPlugins(page);
   await openPluginPage(page, "settings-example");
   await expectSettingsExampleScreen(page);
 }
@@ -121,13 +118,6 @@ async function expectSettingsExampleScreen(page: Page) {
   await expect(page.getByTestId("plugin-settings-tabs")).toHaveCount(0);
   await expectAppRoute(page, pluginPageRoute("settings-example"));
 }
-export async function openPluginsPage(page: Page) {
-  await gotoAppShell(page);
-  await approveClientPluginsInUi(page, ["settings-example", TABBED_PLUGIN_ID]);
-  await openSettings(page);
-  await openHostSection(page, getServerId(), "plugins");
-}
-/** The page's menu holds plugin actions only; its settings screens are on the page itself. */
 export async function expectActionsMenuWithoutSettings(page: Page) {
   await openPluginPageActions(page, TABBED_PLUGIN_NAME);
   await expect(page.getByRole("menuitem", { name: "Reload", exact: true })).toBeVisible();
@@ -138,21 +128,21 @@ export async function expectActionsMenuWithoutSettings(page: Page) {
 /** Turning a plugin off unloads its settings screens, so its page no longer shows them. */
 export async function expectSettingsFollowPluginSwitch(page: Page) {
   await openPluginPage(page, "settings-example");
-  await turnPluginOff(page, "settings-example");
+  await turnPluginPageOff(page, "settings-example");
   await expectSettingsHidden(page);
-  await turnPluginOn(page, "settings-example");
+  await turnPluginPageOn(page, "settings-example");
   await expect(page.getByRole("switch", { name: "Show metadata" })).toBeVisible();
 }
 export async function expectSettingsHidden(page: Page) {
   await expect(page.getByRole("switch", { name: "Show metadata" })).toHaveCount(0);
 }
-/** A manifest `name` titles the row and its switch, and opens the plugin's page. */
+/** A manifest `name` titles the row and its menu, and opens the plugin's page. */
 export async function expectNamedPluginRow(page: Page) {
   const row = pluginRow(page, TABBED_PLUGIN_ID);
   await expect(row.getByText(TABBED_PLUGIN_NAME, { exact: true })).toBeVisible();
-  await expect(
-    page.getByRole("switch", { name: `${TABBED_PLUGIN_NAME}: Disable`, exact: true }),
-  ).toBeVisible();
+  await expect(pluginRowMenu(page, TABBED_PLUGIN_ID)).toHaveAccessibleName(
+    `Actions for ${TABBED_PLUGIN_NAME}`,
+  );
   await expect(row).toHaveAccessibleName(TABBED_PLUGIN_NAME);
 }
 /** The page names the plugin by its manifest name, with the ID beneath it. */
@@ -244,13 +234,13 @@ export async function discardTitle(page: Page) {
 }
 export async function returnAndReopenSettings(page: Page) {
   await goBackInSettings(page);
-  await expectAppRoute(page, pluginsRoute());
+  await expectPluginsRoute(page);
   await openPluginPage(page, "settings-example");
   await expectSettingsExampleScreen(page);
 }
 export async function returnToPluginsPage(page: Page) {
   await backToPlugins(page, "settings-example");
-  await expectAppRoute(page, pluginsRoute());
+  await expectPluginsRoute(page);
 }
 export async function expectSettingsUnavailable(page: Page) {
   await expect(

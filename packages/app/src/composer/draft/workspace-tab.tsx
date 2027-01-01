@@ -4,10 +4,12 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { Keyboard, StyleSheet as RNStyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
-import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
+import { useChatColumnRailPadding } from "@/chat-rail";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import invariant from "tiny-invariant";
 import { Composer } from "@/composer";
+import type { DictationTarget } from "@/dictation";
+import { useReturnToPaneTab } from "@/panels/use-return-to-pane-tab";
 import { type ComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
 import { ComposerImportPill } from "@/composer/draft/import-pill";
 import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
@@ -40,10 +42,8 @@ import {
 } from "@/attachments/workspace-attachments-store";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import {
-  buildWorkspaceTabPersistenceKey,
-  type WorkspaceDraftTabSetup,
-} from "@/workspace-tabs/model";
+import type { WorkspaceDraftTabSetup } from "@/workspace-tabs/model";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
 import { draftCreationKey } from "@/composer/draft/creation-key";
@@ -282,8 +282,7 @@ function buildDraftInitialValues(input: {
 }
 
 interface WorkspaceDraftComposerProps {
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef;
   tabId: string;
   draftId: string;
   initialSetup?: WorkspaceDraftTabSetup;
@@ -308,8 +307,7 @@ function resolveImportPillPress(
  * the timeline from the create-flow store while the agent is created.
  */
 export function WorkspaceDraftComposer({
-  serverId,
-  workspaceId,
+  workspace,
   tabId,
   draftId,
   initialSetup = undefined,
@@ -318,6 +316,7 @@ export function WorkspaceDraftComposer({
   onCreated,
   onOpenImportSheet,
 }: WorkspaceDraftComposerProps) {
+  const { serverId, workspaceId } = workspace;
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -342,6 +341,11 @@ export function WorkspaceDraftComposer({
         draftId,
       }),
     [draftId, serverId, tabId],
+  );
+  const returnToTab = useReturnToPaneTab();
+  const dictationTarget = useMemo<DictationTarget>(
+    () => ({ key: draftStoreKey, sendsTo: draftStoreKey, open: returnToTab }),
+    [draftStoreKey, returnToTab],
   );
   const draftInput = useAgentInputDraft({
     draftKey: draftStoreKey,
@@ -391,6 +395,7 @@ export function WorkspaceDraftComposer({
   }, [pendingCreateAttempt]);
   const allowsEmptyAutoSubmit = pendingAutoSubmit?.allowEmptyText === true;
   const isCompactFormFactor = useIsCompactFormFactor();
+  const railPadding = useChatColumnRailPadding();
   const isComposerFullscreen = useComposerFullscreen(editingSession);
   const { onLayout: onInputAreaLayout, isBelow: isCompactComposerLayout } = useContainerWidthBelow(
     COMPACT_CONTENT_WIDTH,
@@ -417,78 +422,87 @@ export function WorkspaceDraftComposer({
       }
       openWorkspaceChanges({
         isCompact: isCompactFormFactor,
-        workspaceKey: buildWorkspaceTabPersistenceKey({ serverId, workspaceId: workspaceId ?? "" }),
+        workspaceKey: workspace.key,
         preferences: openInSidePane,
       });
     },
-    [isCompactFormFactor, openInSidePane, serverId, workspaceId],
+    [isCompactFormFactor, openInSidePane, workspace.key],
   );
 
-  const { formErrorMessage, isSubmitting, handleCreateFromInput, continueCreateFromAttempt } =
-    useDraftAgentCreateFlow<Agent, AgentSnapshotPayload>({
-      draftId,
-      getPendingServerId: () => serverId,
-      initialAttempt: initialCreateAttempt,
-      allowEmptyText: allowsEmptyAutoSubmit,
-      validateBeforeSubmit: ({ text, attachments }) => {
-        const allowsEmptyDraftText = shouldAllowEmptyDraftText({
-          allowsEmptyAutoSubmit,
-          attachments,
-        });
-        return validateDraftSubmission({
-          text,
-          allowsEmptyAutoSubmit: allowsEmptyDraftText,
-          composerState,
-          autoSubmitConfig,
-          workspaceDirectory: draftWorkingDirectory,
-          isConnected,
-        });
-      },
-      onBeforeSubmit: async () => {
-        await composerState.persistFormPreferences();
-        if (isWeb) {
-          (document.activeElement as HTMLElement | null)?.blur?.();
-        }
-        Keyboard.dismiss();
-      },
-      buildDraftAgent: (attempt) =>
-        buildDraftAgentSnapshot({
-          attempt,
-          serverId,
-          tabId,
-          workspaceDirectory: draftWorkingDirectory,
-          autoSubmitConfig,
-          composerState,
-          selectModelMessage: t("workspaceSetup.errors.selectModel"),
-        }),
-      createRequest: async ({ attempt, text, images, attachments, cwd }) => {
-        if (pendingAutoSubmit?.agentCreation) {
-          const result = await pendingAutoSubmit.agentCreation.result;
-          return { agentId: result.id, result };
-        }
-        return submitDraftCreateRequest({
-          draftId,
-          attempt,
-          text,
-          images,
-          attachments,
-          cwd,
-          client,
-          workspaceDirectory: draftWorkingDirectory,
-          workspaceId: workspaceFields?.id ?? null,
-          autoSubmitConfig,
-          composerState,
-          hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
-          selectModelMessage: t("workspaceSetup.errors.selectModel"),
-        });
-      },
-      onCreateSuccess: ({ result }) => {
-        clearDraftInput("sent");
-        clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
-        useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
-        onCreated(result);
-      },
-    });
+  const {
+    formErrorMessage,
+    dismissFormError,
+    isSubmitting,
+    handleCreateFromInput,
+    continueCreateFromAttempt,
+  } = useDraftAgentCreateFlow<Agent, AgentSnapshotPayload>({
+    draftId,
+    getPendingServerId: () => serverId,
+    initialAttempt: initialCreateAttempt,
+    allowEmptyText: allowsEmptyAutoSubmit,
+    validateBeforeSubmit: ({ text, attachments }) => {
+      const allowsEmptyDraftText = shouldAllowEmptyDraftText({
+        allowsEmptyAutoSubmit,
+        attachments,
+      });
+      return validateDraftSubmission({
+        text,
+        allowsEmptyAutoSubmit: allowsEmptyDraftText,
+        composerState,
+        autoSubmitConfig,
+        workspaceDirectory: draftWorkingDirectory,
+        isConnected,
+      });
+    },
+    onBeforeSubmit: async () => {
+      await composerState.persistFormPreferences();
+      if (isWeb) {
+        (document.activeElement as HTMLElement | null)?.blur?.();
+      }
+      Keyboard.dismiss();
+    },
+    buildDraftAgent: (attempt) =>
+      buildDraftAgentSnapshot({
+        attempt,
+        serverId,
+        tabId,
+        workspaceDirectory: draftWorkingDirectory,
+        autoSubmitConfig,
+        composerState,
+        selectModelMessage: t("workspaceSetup.errors.selectModel"),
+      }),
+    createRequest: async ({ attempt, text, images, attachments, cwd }) => {
+      if (pendingAutoSubmit?.agentCreation) {
+        const result = await pendingAutoSubmit.agentCreation.result;
+        return { agentId: result.id, result };
+      }
+      return submitDraftCreateRequest({
+        draftId,
+        attempt,
+        text,
+        images,
+        attachments,
+        cwd,
+        client,
+        workspaceDirectory: draftWorkingDirectory,
+        workspaceId: workspaceFields?.id ?? null,
+        autoSubmitConfig,
+        composerState,
+        hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
+        selectModelMessage: t("workspaceSetup.errors.selectModel"),
+      });
+    },
+    onCreateSuccess: ({ result }) => {
+      clearDraftInput("sent");
+      clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
+      useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
+      onCreated(result);
+    },
+  });
+  const composerError = useMemo(
+    () => (formErrorMessage ? { message: formErrorMessage, dismiss: dismissFormError } : null),
+    [dismissFormError, formErrorMessage],
+  );
   const isReadyForPendingAutoSubmit = Boolean(
     pendingAutoSubmit &&
     draftInput.isHydrated &&
@@ -501,7 +515,7 @@ export function WorkspaceDraftComposer({
     if (!isReadyForPendingAutoSubmit) {
       return;
     }
-    const submitKey = `${serverId}:${workspaceId}:${draftId}`;
+    const submitKey = `${workspace.key}:${draftId}`;
     if (autoSubmitKeyRef.current === submitKey) {
       return;
     }
@@ -541,6 +555,7 @@ export function WorkspaceDraftComposer({
     serverId,
     setDraftAttachments,
     replaceDraftText,
+    workspace.key,
     workspaceId,
   ]);
 
@@ -565,7 +580,13 @@ export function WorkspaceDraftComposer({
   return (
     <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
       {importPillPress && !isComposerFullscreen ? (
-        <View style={styles.importPillRow} dataSet={CHAT_COLUMN_RAIL_DATASET}>
+        <View
+          style={[
+            styles.importPillRow,
+            isCompactFormFactor ? styles.importPillRowCompact : styles.importPillRowWide,
+            railPadding,
+          ]}
+        >
           <View style={styles.importPillContent}>
             <ComposerImportPill onPress={importPillPress} />
           </View>
@@ -574,6 +595,7 @@ export function WorkspaceDraftComposer({
       <Composer
         agentId={tabId}
         serverId={serverId}
+        dictationTarget={dictationTarget}
         workspaceId={workspaceId}
         isPaneFocused={isPaneFocused}
         onSubmitMessage={handleCreateFromInput}
@@ -596,7 +618,7 @@ export function WorkspaceDraftComposer({
         commandDraft={composerState.commandDraft}
         agentControls={composerAgentControls}
         isCompactLayout={isCompactComposerLayout}
-        error={formErrorMessage || null}
+        error={composerError}
       />
     </View>
   );
@@ -615,15 +637,15 @@ const styles = StyleSheet.create((theme) => ({
   importPillRow: {
     width: "100%",
     paddingHorizontal: theme.spacing[4],
-    paddingTop: {
-      xs: COMPOSER_PILL_CLEARANCE.compact,
-      md: COMPOSER_PILL_CLEARANCE.wide,
-    },
-    paddingBottom: {
-      xs: COMPOSER_PILL_CLEARANCE.compact,
-      md: COMPOSER_PILL_CLEARANCE.wide,
-    },
     alignItems: "center",
+  },
+  importPillRowCompact: {
+    paddingTop: COMPOSER_PILL_CLEARANCE.compact,
+    paddingBottom: COMPOSER_PILL_CLEARANCE.compact,
+  },
+  importPillRowWide: {
+    paddingTop: COMPOSER_PILL_CLEARANCE.wide,
+    paddingBottom: COMPOSER_PILL_CLEARANCE.wide,
   },
   importPillContent: {
     width: "100%",

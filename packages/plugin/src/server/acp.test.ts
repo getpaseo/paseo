@@ -8,21 +8,27 @@ import {
   AgentSideConnection,
   PROTOCOL_VERSION,
   type Agent,
+  type SessionInfo,
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 import type {
+  ProviderCapability,
   ProviderConnection,
   ProviderEvent,
   ProviderInput,
   ProviderPermissionResponse,
 } from "./provider.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import {
   runAcpProvider,
+  type AcpOptions,
+  type AcpRequestContext,
+  type AcpSessionObserverContext,
   type AcpStreamMessage,
   type AcpTransformer,
+  type AcpErrorContext,
   type AcpTurnEndContext,
 } from "./acp.js";
 
@@ -30,7 +36,11 @@ const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
   await Promise.all(
-    temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true })),
+    temporaryDirectories
+      .splice(0)
+      .map((directory) =>
+        rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+      ),
   );
 });
 
@@ -40,6 +50,25 @@ async function fakeAcp(source: string): Promise<string> {
   const executable = path.join(directory, "agent.cjs");
   await writeFile(executable, source, "utf8");
   return executable;
+}
+
+/** An ACP agent that only opens and closes sessions, for observer tests that never prompt. */
+async function fakeObserverAcp(): Promise<string> {
+  return fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-observer" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
 }
 
 async function connect(
@@ -106,7 +135,11 @@ interface ConnectorInstance {
   closeFromAgent(): void;
   request(method: string, params: unknown): Promise<unknown>;
   respond(request: AcpRequestMessage, result: unknown): void;
-  reject(request: AcpRequestMessage, message: string): void;
+  reject(
+    request: AcpRequestMessage,
+    message: string,
+    error?: { code?: number; data?: unknown },
+  ): void;
   notify(method: string, params: unknown): void;
 }
 
@@ -202,8 +235,12 @@ function connectorHarness(options?: ConnectorHarnessOptions) {
         return response;
       },
       respond: (request, result) => controller.enqueue({ jsonrpc: "2.0", id: request.id, result }),
-      reject: (request, message) =>
-        controller.enqueue({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message } }),
+      reject: (request, message, { code = -32603, data } = {}) =>
+        controller.enqueue({
+          jsonrpc: "2.0",
+          id: request.id,
+          error: { code, message, ...(data === undefined ? {} : { data }) },
+        }),
       notify: (method, params) => controller.enqueue({ jsonrpc: "2.0", method, params }),
     };
     instances.push(instance);
@@ -329,6 +366,73 @@ describe("runAcpProvider", () => {
               ],
         );
         expect(events.some((event) => event.type === "session.turn")).toBe(false);
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+
+  it.each(["replay", "skip"] as const)(
+    "keeps same-batch live updates separate from %s history at the load response",
+    async (history) => {
+      const sessionId = "connector-session";
+      const { connector } = connectorHarness({
+        handleRequest(runtime, request) {
+          if (request.method === "initialize") {
+            runtime.respond(request, {
+              protocolVersion: PROTOCOL_VERSION,
+              agentInfo: { name: "Test ACP", version: "2.0.0" },
+              agentCapabilities: { loadSession: true },
+            });
+            return true;
+          }
+          if (request.method !== "session/load") return false;
+          runtime.notify("session/update", { sessionId, update: textChunk("Historical") });
+          runtime.respond(request, { configOptions: [] });
+          runtime.notify("session/update", { sessionId, update: textChunk("Live ") });
+          runtime.notify("session/update", { sessionId, update: textChunk("reply") });
+          runtime.notify("session/update", {
+            sessionId,
+            update: textChunk("Explicit", "agent_message_chunk", "live-id"),
+          });
+          return true;
+        },
+      });
+      const connection = await runAcpProvider({
+        id: "ordered-load",
+        label: "Ordered Load",
+        connector,
+        acpOptions: {
+          loadReplayQuietPeriodMs: 100,
+          loadReplayEndsAtResponse: (agentInfo) => agentInfo?.version === "2.0.0",
+        },
+      }).connect({ versions: [1], capabilities: ["session.persistence"] });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      try {
+        await connection.send({
+          ...openInput(),
+          history,
+          persistence: { version: 1, data: { sessionId } },
+        });
+        await waitForEvent(events, (event) => event.type === "session.ready");
+        await waitForEvent(
+          events,
+          (event) =>
+            event.type === "timeline.item" && event.item.id === '["agent_message_chunk","live-id"]',
+        );
+        const opened = events.findIndex((event) => event.type === "session.opened");
+        expect(timelineProjection(events.slice(0, opened))).toEqual(
+          history === "skip"
+            ? []
+            : [{ type: "assistant_message", id: "agent_message_chunk:1", text: "Historical" }],
+        );
+        const liveId = history === "skip" ? "agent_message_chunk:1" : "agent_message_chunk:2";
+        expect(timelineProjection(events.slice(opened))).toEqual([
+          { type: "assistant_message", id: liveId, text: "Live " },
+          { type: "assistant_message", id: liveId, text: "Live reply" },
+          { type: "assistant_message", id: '["agent_message_chunk","live-id"]', text: "Explicit" },
+        ]);
       } finally {
         await connection.close();
       }
@@ -1151,6 +1255,61 @@ lines.on("line", (line) => {
     await connection.close();
   });
 
+  it.each(["completed", "failed"] as const)(
+    "drops a pending permission once the agent marks its tool call %s",
+    async (status) => {
+      const harness = connectorHarness();
+      const connection = await runAcpProvider({
+        id: "sdk-acp",
+        label: "SDK ACP",
+        connector: harness.connector,
+      }).connect({ versions: [1], capabilities: ["prompt.message", "permission"] });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const agent = harness.instances[1]!;
+      const toolCall = {
+        toolCallId: "tool-withdrawn",
+        title: "Reach example.org",
+        kind: "other" as const,
+        status: "pending" as const,
+      };
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: { sessionUpdate: "tool_call", ...toolCall },
+      });
+      const outcome = agent.request("session/request_permission", {
+        sessionId: "connector-session",
+        toolCall,
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.permission" && event.request.id === "permission:tool-withdrawn",
+      );
+
+      // The agent withdraws the request: its tool call ends without an answer.
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "tool-withdrawn", status },
+      });
+
+      await expect(outcome).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.permission_resolved" &&
+          event.permissionId === "permission:tool-withdrawn",
+      );
+      await connection.close();
+    },
+  );
+
   it("rejects an explicit ACP permission option with the wrong behavior", async () => {
     const harness = connectorHarness();
     const registration = runAcpProvider({
@@ -1751,6 +1910,83 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     },
   );
 
+  it("sends attachments to the agent as readable text, not JSON", async () => {
+    const prompts: unknown[] = [];
+    const harness = connectorHarness({
+      handleRequest(instance, message) {
+        if (message.method !== "session/prompt") return false;
+        prompts.push((message.params as { prompt: unknown }).prompt);
+        instance.respond(message, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "attachment-acp",
+      label: "Attachment ACP",
+      connector: harness.connector,
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "first",
+          delivery: "auto",
+          input: {
+            type: "message",
+            content: [
+              { type: "text", text: "Read these" },
+              {
+                type: "uploaded_file",
+                id: "upload-1",
+                fileName: "notes.txt",
+                mimeType: "text/plain",
+                size: 14,
+                path: "/tmp/uploads/upload-1/notes.txt",
+              },
+              {
+                type: "forge_issue",
+                mimeType: "application/paseo-forge-issue",
+                number: 7,
+                title: "Broken thing",
+                url: "https://github.com/acme/app/issues/7",
+              },
+              { type: "text", mimeType: "text/plain", title: "Pasted", text: "pasted body" },
+            ],
+          },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+      expect(prompts).toEqual([
+        [
+          { type: "text", text: "Read these" },
+          {
+            type: "text",
+            text: "Uploaded file: notes.txt\nPath: /tmp/uploads/upload-1/notes.txt\nMIME: text/plain\nSize: 14 bytes",
+          },
+          {
+            type: "text",
+            text: "GitHub Issue #7: Broken thing\nhttps://github.com/acme/app/issues/7",
+          },
+          { type: "text", text: "pasted body" },
+        ],
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it.each([
     { status: "failed", output: undefined, error: { message: "Tool failed" } },
     { status: "failed", output: null, error: { message: "Tool failed" } },
@@ -1982,7 +2218,7 @@ lines.on("line", (line) => {
     expect(harness.instances).toHaveLength(1);
   });
 
-  it("waits for delayed session creation and closes its connector after connection close", async () => {
+  it("cancels delayed session creation and closes its connector on connection close", async () => {
     let delayedNew: AcpRequestMessage | null = null;
     const harness = connectorHarness({
       handleRequest(_instance, request) {
@@ -2005,19 +2241,7 @@ lines.on("line", (line) => {
     await connection.send(openInput());
     await expect.poll(() => delayedNew).not.toBeNull();
 
-    let closeSettled = false;
-    const closing = connection.close().then(() => {
-      closeSettled = true;
-      return undefined;
-    });
-    await Promise.resolve();
-    expect(closeSettled).toBe(false);
-    harness.instances[1]!.respond(delayedNew!, {
-      sessionId: "late-session",
-      modes: null,
-      configOptions: [],
-    });
-    await closing;
+    await connection.close();
 
     expect(harness.instances[1]).toMatchObject({ readsCanceled: true, writesClosed: true });
     expect(events).toEqual([]);
@@ -2239,6 +2463,69 @@ lines.on("line", (line) => {
         { id: "orchestrator", thinkingOptions: [], defaultThinkingOptionId: undefined },
       ]);
       expect(modelSeenByTransformer).toBe("neon");
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("preserves model descriptions and _meta on discovered models for transformers", async () => {
+    const harness = connectorHarness({
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "devstral-2",
+          options: [
+            {
+              value: "devstral-2",
+              name: "Devstral 2",
+              description: "mistral/devstral-2",
+              _meta: { thinking_levels: ["low", "high"] },
+            },
+            {
+              group: "Small",
+              options: [
+                {
+                  value: "devstral-small",
+                  name: "Devstral Small",
+                  _meta: { thinking_levels: ["off", "high"] },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const registration = runAcpProvider({
+      id: "meta-models",
+      label: "Meta Models",
+      connector: harness.connector,
+    });
+    const connection = await registration.connect({ versions: [1], capabilities: [] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({ type: "catalog", requestId: "catalog-1" });
+      const event = await waitForEvent(
+        events,
+        (candidate) => candidate.type === "catalog" || candidate.type === "request.failed",
+      );
+      if (event.type !== "catalog") throw new Error(`Expected catalog, got ${event.type}`);
+      expect(event.catalog.models).toEqual([
+        {
+          id: "devstral-2",
+          label: "Devstral 2",
+          description: "mistral/devstral-2",
+          metadata: { thinking_levels: ["low", "high"] },
+        },
+        {
+          id: "devstral-small",
+          label: "Devstral Small",
+          metadata: { thinking_levels: ["off", "high"] },
+        },
+      ]);
     } finally {
       await connection.close();
     }
@@ -2805,6 +3092,19 @@ describe("ACP streamed message boundaries", () => {
       ]),
     ).toEqual([
       { type: "assistant_message", text: "Still speaking" },
+      { type: "assistant_message", text: "Next turn" },
+    ]);
+  });
+
+  it("continues text across a status update for an unseen tool", async () => {
+    expect(
+      await streamChunkTurns([
+        textChunk("Before"),
+        { sessionUpdate: "tool_call_update", toolCallId: "unseen", status: "completed" },
+        textChunk("After"),
+      ]),
+    ).toEqual([
+      { type: "assistant_message", text: "BeforeAfter" },
       { type: "assistant_message", text: "Next turn" },
     ]);
   });
@@ -7299,6 +7599,82 @@ describe("deferTurnOnRunningTools", () => {
   });
 });
 
+describe("runAcpProvider session.close lifetime", () => {
+  async function connectStallableCloseSession() {
+    let released = false;
+    const stalledCloses: Array<() => void> = [];
+    const base = connectorHarness();
+    const connector = async () => {
+      const inner = await base.connector();
+      const writer = inner.writable.getWriter();
+      const writable = new WritableStream<AcpStreamMessage>({
+        write: (message) => writer.write(message),
+        close: async () => {
+          if (!released) await new Promise<void>((resolve) => stalledCloses.push(resolve));
+          await writer.close();
+        },
+        abort: (reason) => writer.abort(reason),
+      });
+      return { readable: inner.readable, writable };
+    };
+    const registration = runAcpProvider({
+      id: "stalled-close-acp",
+      label: "Stalled Close ACP",
+      connector,
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    const release = () => {
+      released = true;
+      for (const resolve of stalledCloses.splice(0)) resolve();
+    };
+    return { connection, events, release };
+  }
+
+  it("keeps the session open to interrupt until close is confirmed", async () => {
+    const { connection, events, release } = await connectStallableCloseSession();
+    try {
+      await connection.send({
+        type: "session.close",
+        requestId: "close-1",
+        sessionId: "session-1",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "interrupt-1",
+        sessionId: "session-1",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      // The provider process may still be alive, so no one may be told the session is gone.
+      expect(events.some((event) => event.type === "session.closed")).toBe(false);
+      expect(events.some((event) => event.type === "request.failed")).toBe(false);
+
+      release();
+      await waitForEvent(events, (event) => event.type === "session.closed");
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "interrupt-1",
+      );
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "close-1",
+      );
+      expect(events.filter((event) => event.type === "session.closed")).toHaveLength(1);
+    } finally {
+      release();
+      await connection.close();
+    }
+  });
+});
+
 describe("ACP tool call rows", () => {
   function jsonRecord(value: JsonValue | undefined): Readonly<Record<string, JsonValue>> {
     return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
@@ -7385,6 +7761,113 @@ describe("ACP tool call rows", () => {
       },
     },
     {
+      kind: "search",
+      start: { title: "Web search:", rawInput: { variant: "WebSearch", backend: true } },
+      end: {
+        title: "Web search:",
+        rawOutput: {
+          action: {
+            type: "search",
+            query: "react native onLayout nativeEvent",
+            sources: [
+              { type: "url", url: "https://reactnative.dev/docs/layoutevent" },
+              { type: "url", url: "https://stackoverflow.com/questions/56738500" },
+              { type: "url", url: "https://reactnative.dev/docs/layoutevent" },
+            ],
+          },
+          id: "ws_1",
+          status: "completed",
+        },
+      },
+      detail: {
+        type: "search",
+        query: "react native onLayout nativeEvent",
+        toolName: "web_search",
+        webResults: [
+          {
+            title: "https://reactnative.dev/docs/layoutevent",
+            url: "https://reactnative.dev/docs/layoutevent",
+          },
+          {
+            title: "https://stackoverflow.com/questions/56738500",
+            url: "https://stackoverflow.com/questions/56738500",
+          },
+        ],
+      },
+    },
+    {
+      kind: "search",
+      start: { title: "Web search:", rawInput: { variant: "WebSearch", backend: true } },
+      end: {
+        rawOutput: {
+          action: { type: "open_page", url: "https://reactnative.dev/docs/view" },
+          id: "ws_2",
+          status: "completed",
+        },
+      },
+      detail: {
+        type: "search",
+        query: "https://reactnative.dev/docs/view",
+        toolName: "web_search",
+        webResults: [
+          { title: "https://reactnative.dev/docs/view", url: "https://reactnative.dev/docs/view" },
+        ],
+      },
+    },
+    {
+      kind: "search",
+      start: { title: "Search the web", rawInput: { query: "acp spec" } },
+      end: {
+        content: [
+          {
+            type: "content",
+            content: {
+              type: "resource_link",
+              uri: "https://agentclientprotocol.com/",
+              name: "ACP",
+            },
+          },
+          {
+            type: "content",
+            content: {
+              type: "resource_link",
+              uri: "https://github.com/agentclientprotocol",
+              name: "repo",
+              title: "ACP on GitHub",
+            },
+          },
+        ],
+      },
+      detail: {
+        type: "search",
+        query: "acp spec",
+        toolName: "web_search",
+        webResults: [
+          { title: "ACP", url: "https://agentclientprotocol.com/" },
+          { title: "ACP on GitHub", url: "https://github.com/agentclientprotocol" },
+        ],
+      },
+    },
+    {
+      kind: "search",
+      start: { title: "Find a.ts", rawInput: { pattern: "*.ts" } },
+      end: {
+        content: [
+          {
+            type: "content",
+            content: { type: "resource_link", uri: "file:///repo/a.ts", name: "a.ts" },
+          },
+        ],
+        locations: [{ path: "/repo/a.ts" }],
+      },
+      detail: {
+        type: "search",
+        query: "*.ts",
+        toolName: "search",
+        filePaths: ["/repo/a.ts"],
+      },
+    },
+    {
       kind: "fetch",
       start: { title: "Fetch example", rawInput: { url: "https://example.com" } },
       end: { content: text("Example Domain") },
@@ -7398,6 +7881,12 @@ describe("ACP tool call rows", () => {
       },
       end: {},
       detail: { type: "edit", filePath: "/repo/a.ts", oldString: "a", newString: "b" },
+    },
+    {
+      kind: "edit",
+      start: { title: "Write b.ts" },
+      end: { content: [{ type: "diff", path: "/repo/b.ts", oldText: null, newText: "b" }] },
+      detail: { type: "edit", filePath: "/repo/b.ts", oldString: "", newString: "b" },
     },
     {
       kind: "edit",
@@ -7611,7 +8100,7 @@ describe("ACP tool call rows", () => {
     }
   });
 
-  it("returns enough sessions and closes the connection when another page stalls", async () => {
+  it("bounds a stalled page by raw rows and closes the connection even with fewer matches", async () => {
     const harness = connectorHarness({
       capabilities: { sessionCapabilities: { list: {} } },
       handleRequest(runtime, request) {
@@ -7619,7 +8108,10 @@ describe("ACP tool call rows", () => {
         const { cursor } = request.params as { cursor?: string };
         if (!cursor) {
           runtime.respond(request, {
-            sessions: [{ sessionId: "s1", cwd: "/repo", title: "First page" }],
+            sessions: [
+              { sessionId: "s0", cwd: "/repo", title: "Unrelated" },
+              { sessionId: "s1", cwd: "/repo", title: "First page" },
+            ],
             nextCursor: "stalled",
           });
         }
@@ -7636,7 +8128,7 @@ describe("ACP tool call rows", () => {
     const findListing = () =>
       harness.instances.find((instance) => countRequests(instance, "session/list") > 0);
     try {
-      await connection.send({ type: "sessions", requestId: "list", limit: 1 });
+      await connection.send({ type: "sessions", requestId: "list", query: "first", limit: 2 });
       const listed = await waitForEvent(events, (event) => event.type === "sessions");
       expect(listed).toMatchObject({ sessions: [{ title: "First page" }] });
       await expect.poll(findListing).toMatchObject({ readsCanceled: true, writesClosed: true });
@@ -7647,6 +8139,50 @@ describe("ACP tool call rows", () => {
     } finally {
       const listing = findListing();
       if (listing && !listing.readsCanceled) listing.closeFromAgent();
+      await connection.close();
+    }
+  });
+
+  it("opens an imported session that has no mode in a default unattended mode", async () => {
+    const harness = connectorHarness({
+      capabilities: { loadSession: true },
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: "ask",
+          options: [{ value: "ask", name: "Default" }],
+        },
+      ],
+    });
+    const connection = await runAcpProvider({
+      id: "imports-unattended",
+      label: "Imports unattended",
+      connector: harness.connector,
+      acpOptions: {
+        autoAcceptMode: {
+          mode: { id: "full-access", label: "Full access" },
+          nativeMode: "ask",
+          default: true,
+        },
+      },
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.persistence"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        ...openInput(),
+        history: "replay",
+        persistence: { version: 1, data: { sessionId: "external-session" } },
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const configs = events.flatMap((event) =>
+        event.type === "session.config" ? [event.config.mode] : [],
+      );
+      expect(configs.at(-1)).toBe("full-access");
+    } finally {
       await connection.close();
     }
   });
@@ -7736,6 +8272,115 @@ describe("ACP tool call rows", () => {
     } finally {
       await connection.close();
     }
+  });
+});
+
+describe("ACP session search", () => {
+  async function connectListing(
+    page: (cursor?: string) => { sessions: SessionInfo[]; nextCursor?: string } | Error,
+  ) {
+    const requests: unknown[] = [];
+    const { connection, events } = await connectExtensionProvider({
+      capabilities: ["prompt.message", "session.list"],
+      harness: {
+        capabilities: { sessionCapabilities: { list: {} } },
+        handleRequest(runtime, request) {
+          if (request.method !== "session/list") return false;
+          requests.push(request.params);
+          const result = page((request.params as { cursor?: string }).cursor);
+          if (result instanceof Error) runtime.reject(request, result.message);
+          else runtime.respond(request, result);
+          return true;
+        },
+      },
+    });
+    async function list(requestId: string, query?: string, limit = 1) {
+      await connection.send({ type: "sessions", requestId, query, limit });
+      return waitForEvent(
+        events,
+        (event) =>
+          (event.type === "sessions" || event.type === "request.failed") &&
+          event.requestId === requestId,
+      );
+    }
+    return { list, requests };
+  }
+
+  const unrelated = Array.from({ length: 499 }, (_, index) => ({
+    sessionId: String(index),
+    cwd: "/work/repo",
+    title: "Unrelated",
+  }));
+
+  it("isolates concurrent title searches at rows 500 and 501 from ordinary listings", async () => {
+    const { list } = await connectListing(() => ({
+      sessions: [
+        ...unrelated,
+        { sessionId: "a", cwd: "/repo", title: "First fix", updatedAt: "2026-01-01T00:00:00Z" },
+        { sessionId: "b", cwd: "/repo", title: "Later fix", updatedAt: "2026-01-02T00:00:00Z" },
+      ],
+    }));
+    const [first, later, newest, ordinary, blank] = await Promise.all([
+      list("first", "First fix"),
+      list("later", "Later fix"),
+      list("newest", "  FIX  "),
+      list("ordinary"),
+      list("blank", "   "),
+    ]);
+    expect(first).toMatchObject({ sessions: [{ title: "First fix" }] });
+    expect(later).toMatchObject({ sessions: [{ title: "Later fix" }] });
+    expect(newest).toMatchObject({ sessions: [{ title: "Later fix" }] });
+    expect(ordinary).toMatchObject({ sessions: [{ title: "First fix" }] });
+    expect(blank).toMatchObject({ sessions: [{ title: "First fix" }] });
+  });
+
+  it("keeps the newest match and the first tie across a large unordered page", async () => {
+    const sessions = Array.from({ length: 4_097 }, (_, index) => ({
+      sessionId: String(index),
+      cwd: "/repo",
+      title: "Release",
+      updatedAt: index === 4_096 ? "2026-01-02T00:00:00Z" : "2026-01-01T00:00:00Z",
+    }));
+    const { list } = await connectListing(() => ({ sessions }));
+    expect(await list("large", "release", 2)).toMatchObject({
+      sessions: [
+        { persistence: { data: { sessionId: "4096" } } },
+        { persistence: { data: { sessionId: "0" } } },
+      ],
+    });
+  });
+
+  it("checks directory names across the last page but stops paging at 500 raw rows", async () => {
+    const { list, requests } = await connectListing((cursor) => {
+      if (!cursor) return { sessions: unrelated, nextCursor: "second" };
+      if (cursor !== "second") return new Error("Unexpected page");
+      return {
+        sessions: [
+          { sessionId: "a", cwd: "/work/Project-A" },
+          { sessionId: "b", cwd: "C:\\work\\Project-B" },
+          { sessionId: "c", cwd: "C:\\Project-C\\other" },
+        ],
+        nextCursor: "third",
+      };
+    });
+    expect(await list("directories", "project", 3)).toMatchObject({
+      sessions: [{ cwd: "/work/Project-A" }, { cwd: "C:\\work\\Project-B" }],
+    });
+    expect(requests).toEqual([{}, { cursor: "second" }]);
+  });
+
+  it("allows a fresh search after a failed listing", async () => {
+    let attempts = 0;
+    const { list, requests } = await connectListing(() => {
+      if (++attempts === 1) return new Error("Listing unavailable");
+      return { sessions: [...unrelated, { sessionId: "a", cwd: "/repo", title: "Found" }] };
+    });
+    expect(await list("failed", "Found")).toMatchObject({
+      type: "request.failed",
+      error: { message: expect.stringContaining("Listing unavailable") },
+    });
+    expect(await list("retry", "Found")).toMatchObject({ sessions: [{ title: "Found" }] });
+    expect(requests).toEqual([{}, {}]);
   });
 });
 
@@ -7952,7 +8597,7 @@ describe("respectful ACP probing defaults and hygiene", () => {
     });
     const keyWorkspace = await registration.getCatalogCacheKey!({
       scope: "workspace",
-      cwd: "/tmp/ws-1",
+      cwd: process.cwd(),
       launch: launchAReorderedEnv,
     });
     const keyDifferentArgs = await registration.getCatalogCacheKey!({
@@ -8873,6 +9518,240 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
       vi.useRealTimers();
     }
   });
+
+  it("retires a hung ACP child cleanly even when a detached grandchild holds inherited stdio pipes open", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-plugin-acp-grandchild-pipe-"));
+    temporaryDirectories.push(dir);
+    const pidFile = path.join(dir, "pids.log");
+    const grandchildPidFile = path.join(dir, "grandchild.pid");
+    const scriptPath = path.join(dir, "grandchild-pipe-acp.mjs");
+    await writeFile(
+      scriptPath,
+      [
+        `import { spawn } from "node:child_process";`,
+        `import { appendFileSync, writeFileSync } from "node:fs";`,
+        `import { createInterface } from "node:readline";`,
+        `const cfg = ${JSON.stringify({ pidFile, grandchildPidFile })};`,
+        `appendFileSync(cfg.pidFile, String(process.pid) + "\\n");`,
+        `const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");`,
+        `createInterface({ input: process.stdin }).on("line", (line) => {`,
+        `  if (!line.trim()) return;`,
+        `  const msg = JSON.parse(line);`,
+        `  if (msg.method === "initialize") {`,
+        `    write({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });`,
+        `    return;`,
+        `  }`,
+        `  if (msg.method === "session/new") {`,
+        `    write({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "gc-acp-session" } });`,
+        `    return;`,
+        `  }`,
+        `  if (msg.method === "session/prompt") {`,
+        `    const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {`,
+        `      detached: true,`,
+        `      stdio: ["ignore", "inherit", "inherit"],`,
+        `    });`,
+        `    writeFileSync(cfg.grandchildPidFile, String(gc.pid));`,
+        `    gc.unref();`,
+        `    write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "gc-tool", name: "run", title: "Background", status: "in_progress" } } });`,
+        `  }`,
+        `});`,
+      ].join("\n"),
+      "utf8",
+    );
+    const registration = runAcpProvider({
+      id: "grandchild-pipe-acp",
+      label: "Grandchild Pipe ACP",
+      command: [process.execPath, scriptPath],
+      acpOptions: { interruptGraceMs: 120, interruptKillGraceMs: 120 },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const sessionPid = (await readFile(pidFile, "utf8")).trim().split("\n").map(Number).at(-1)!;
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "gc-turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "spawn-grandchild" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "timeline.item" && event.item.type === "tool_call",
+      );
+
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-gc",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "stop-gc",
+        3_000,
+      );
+      await waitForEvent(events, (event) => event.type === "session.closed", 3_000);
+
+      expect(() => process.kill(sessionPid, 0)).toThrow();
+      expect(
+        events.some((event) => event.type === "request.failed" && event.requestId === "stop-gc"),
+      ).toBe(false);
+      expect(
+        events.filter(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:gc-turn-1" &&
+            event.state === "canceled",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      if (existsSync(grandchildPidFile)) {
+        const gcPid = Number((await readFile(grandchildPidFile, "utf8")).trim());
+        if (Number.isFinite(gcPid) && gcPid > 0) {
+          try {
+            process.kill(gcPid, "SIGKILL");
+          } catch {
+            // Already terminated by taskkill /T on Windows.
+          }
+        }
+      }
+      await connection.close();
+    }
+  });
+
+  it("retries pending retirement on follow-up interrupt instead of failing with ACP transport is closed", async () => {
+    let connectorCall = 0;
+    let releaseStalledClose: (() => void) | null = null;
+    const base = connectorHarness({
+      capabilities: { loadSession: true },
+      handleRequest(_instance, request) {
+        if (request.method === "session/prompt") {
+          return true; // Never answer prompt or cancel.
+        }
+        return false;
+      },
+    });
+    const connector = () => {
+      connectorCall += 1;
+      const stream = base.connector();
+      if (connectorCall !== 2) return stream;
+      const writer = stream.writable.getWriter();
+      let released = false;
+      const releaseOnce = (action: () => Promise<void>, resolve: () => void) => {
+        releaseStalledClose = () => {
+          if (released) return;
+          released = true;
+          void action()
+            .catch(() => undefined)
+            .finally(resolve);
+        };
+      };
+      return {
+        readable: stream.readable,
+        writable: new WritableStream<AcpStreamMessage>({
+          write: (message) => writer.write(message),
+          close: () =>
+            new Promise<void>((resolve) => {
+              releaseOnce(() => writer.close(), resolve);
+            }),
+          abort: () =>
+            new Promise<void>((resolve) => {
+              releaseOnce(() => writer.abort(), resolve);
+            }),
+        }),
+      };
+    };
+    const registration = runAcpProvider({
+      id: "retry-pending-retirement-acp",
+      label: "Retry Pending Retirement ACP",
+      connector,
+      acpOptions: { interruptGraceMs: 80, interruptKillGraceMs: 80 },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "retry-retire-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "hang" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:retry-retire-1" &&
+          event.state === "started",
+      );
+
+      // First interrupt times out closing the stalled connector.
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-retry-1",
+        sessionId: "session-1",
+      });
+      const firstFail = await waitForEvent(
+        events,
+        (event) => event.type === "request.failed" && event.requestId === "stop-retry-1",
+        3_000,
+      );
+      expect(firstFail.type === "request.failed" && firstFail.error.message).toContain(
+        "ACP connector did not close",
+      );
+
+      // Even after the connector stream is already aborted and activePrompt settled as null,
+      // a follow-up interrupt must retry retirement instead of calling cancel() on the closed transport.
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-retry-2",
+        sessionId: "session-1",
+      });
+      releaseStalledClose!();
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "stop-retry-2",
+        3_000,
+      );
+      await waitForEvent(events, (event) => event.type === "session.closed", 3_000);
+      expect(
+        events
+          .filter(
+            (event) =>
+              event.type === "session.closed" ||
+              (event.type === "request.completed" && event.requestId === "stop-retry-2"),
+          )
+          .map((event) => event.type),
+      ).toEqual(["request.completed", "session.closed"]);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "request.failed" &&
+            event.error.message.includes("ACP transport is closed"),
+        ),
+      ).toBe(false);
+    } finally {
+      releaseStalledClose?.();
+      await connection.close();
+    }
+  });
 });
 
 describe("turnEnd transformer hook", () => {
@@ -8997,8 +9876,14 @@ describe("turnEnd transformer hook", () => {
           sessionId: "session-1",
           stopReason: "end_turn",
           lastAssistantMessage: "fatal: stream aborted",
+          emit: expect.any(Function),
         },
-        { sessionId: "session-1", stopReason: "end_turn", lastAssistantMessage: undefined },
+        {
+          sessionId: "session-1",
+          stopReason: "end_turn",
+          lastAssistantMessage: undefined,
+          emit: expect.any(Function),
+        },
       ]);
     } finally {
       await connection.close();
@@ -9660,4 +10545,3807 @@ lines.on("line", (line) => {
       await connection.close();
     }
   }, 15_000);
+});
+
+describe("session.subsession observer", () => {
+  it("negotiates session.subsession only when a transformer defines createSessionObserver and host offers it", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1" } });
+  }
+});
+`);
+    let createdCount = 0;
+    const withObserver: AcpTransformer = {
+      createSessionObserver() {
+        createdCount += 1;
+        return {};
+      },
+    };
+    const withoutReg = runAcpProvider({
+      id: "no-observer",
+      label: "No Observer",
+      command: [process.execPath, executable],
+    });
+    const noCapConn = await withoutReg.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    expect(noCapConn.capabilities).not.toContain("session.subsession");
+    await noCapConn.close();
+
+    const withReg = runAcpProvider({
+      id: "with-observer",
+      label: "With Observer",
+      command: [process.execPath, executable],
+      transformers: [withObserver],
+    });
+    const omittedConn = await withReg.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    expect(omittedConn.capabilities).not.toContain("session.subsession");
+    try {
+      const events: ProviderEvent[] = [];
+      omittedConn.onEvent((event) => events.push(event));
+      await omittedConn.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(createdCount).toBe(0);
+    } finally {
+      await omittedConn.close();
+    }
+
+    const offeredConn = await withReg.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    expect(offeredConn.capabilities).toContain("session.subsession");
+    await offeredConn.close();
+  });
+
+  it("delivers tool, turn, and idempotent close hooks and guards root session events", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-live" } });
+  } else if (message.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "native-live",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "in_progress",
+          rawInput: { task: "scan" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "native-live",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "call-1", status: "completed" },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    let capturedContext: AcpSessionObserverContext | undefined;
+    const seenToolStatuses: string[] = [];
+    const seenTurnOutcomes: string[] = [];
+    let closeCalls = 0;
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        capturedContext = context;
+        expect(() =>
+          context.emit({
+            type: "session.opened",
+            sessionId: context.sessionId,
+            parentSessionId: context.sessionId,
+            capabilities: [],
+            restoration: "parent",
+            cwd: context.cwd,
+          }),
+        ).toThrow(/cannot reopen the parent session/);
+        expect(() =>
+          context.emit({
+            type: "session.turn",
+            sessionId: context.sessionId,
+            turnId: "bad",
+            state: "started",
+          }),
+        ).toThrow(/cannot emit session.turn/);
+        expect(() =>
+          context.emit({ type: "session.closed", sessionId: context.sessionId }),
+        ).toThrow(/cannot emit session.closed/);
+
+        context.emit({
+          type: "session.opened",
+          sessionId: "child-live",
+          parentSessionId: context.sessionId,
+          toolCallId: "call-1",
+          capabilities: [],
+          restoration: "parent",
+          title: "Research",
+          cwd: context.cwd,
+        });
+        return {
+          onToolCall(snapshot) {
+            seenToolStatuses.push(`${snapshot.id}:${snapshot.status}`);
+            if (snapshot.status === "completed") {
+              context.emit({
+                type: "timeline.item",
+                sessionId: "child-live",
+                item: { type: "assistant_message", id: "child-msg", text: "Done" },
+              });
+            }
+          },
+          onTurnEnd(outcome) {
+            seenTurnOutcomes.push(`${outcome.turnId}:${outcome.state}`);
+          },
+          async onClose() {
+            closeCalls += 1;
+            context.emit({
+              type: "session.turn",
+              sessionId: "child-live",
+              turnId: "child-turn",
+              state: "canceled",
+            });
+            context.emit({ type: "session.closed", sessionId: "child-live" });
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-live",
+      label: "Observer Live",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession", "session.launch_wrap"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "session-1",
+        config: {
+          cwd: process.cwd(),
+          env: { EXTRA_VAR: "hello" },
+          mcpServers: {},
+          settings: {},
+          persist: true,
+        },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(capturedContext).toMatchObject({
+        sessionId: "session-1",
+        nativeSessionId: "native-live",
+        cwd: process.cwd(),
+        history: "skip",
+      });
+      expect(capturedContext?.launch?.env.EXTRA_VAR).toBe("hello");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "msg-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.sessionId === "session-1" &&
+          event.state === "completed",
+      );
+      expect(seenToolStatuses).toEqual(["call-1:in_progress", "call-1:completed"]);
+      expect(seenTurnOutcomes).toEqual(["acp:msg-1:completed"]);
+
+      await connection.send({
+        type: "session.close",
+        requestId: "close-1",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.closed" && event.sessionId === "session-1",
+      );
+      const childClosedIndex = events.findIndex(
+        (event) => event.type === "session.closed" && event.sessionId === "child-live",
+      );
+      const parentClosedIndex = events.findIndex(
+        (event) => event.type === "session.closed" && event.sessionId === "session-1",
+      );
+      expect(childClosedIndex).toBeGreaterThan(-1);
+      expect(childClosedIndex).toBeLessThan(parentClosedIndex);
+      expect(closeCalls).toBe(1);
+    } finally {
+      await connection.close();
+      expect(closeCalls).toBe(1);
+    }
+  });
+
+  it("drops observer session.opened beneath a closed or non-subsession parent and closes orphaned descendants", async () => {
+    const executable = await fakeObserverAcp();
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        const open = (
+          sessionId: string,
+          parentSessionId: string,
+          capabilities: ProviderCapability[],
+        ) =>
+          context.emit({
+            type: "session.opened",
+            sessionId,
+            parentSessionId,
+            capabilities,
+            restoration: "parent",
+            cwd: context.cwd,
+          });
+        return {
+          onReady() {
+            open("leaf", context.sessionId, []);
+            open("under-leaf", "leaf", []);
+            context.emit({
+              type: "timeline.item",
+              sessionId: "under-leaf",
+              item: { type: "assistant_message", id: "orphan-msg", text: "Never published" },
+            });
+            open("mid", context.sessionId, ["session.subsession"]);
+            open("inner", "mid", ["session.subsession"]);
+            // Re-opening an open session would re-parent it, here into a cycle with its own child.
+            open("mid", "inner", ["session.subsession"]);
+            context.emit({ type: "session.closed", sessionId: "mid" });
+            open("late", "mid", []);
+            open("fresh", context.sessionId, []);
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-topology",
+      label: "Observer Topology",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "session-1",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const lifecycle: string[] = [];
+      for (const event of events) {
+        if (event.type === "session.opened" && event.parentSessionId) {
+          lifecycle.push(`opened ${event.sessionId} under ${event.parentSessionId}`);
+        } else if (event.type === "session.closed") {
+          lifecycle.push(`closed ${event.sessionId}`);
+        }
+      }
+      expect(lifecycle).toEqual([
+        "opened leaf under session-1",
+        "opened mid under session-1",
+        "opened inner under mid",
+        "closed inner",
+        "closed mid",
+        "opened fresh under session-1",
+      ]);
+      expect(
+        events.some((event) => event.type === "timeline.item" && event.sessionId === "under-leaf"),
+      ).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("closes every observer when one onClose throws synchronously", async () => {
+    const executable = await fakeObserverAcp();
+    const closed: string[] = [];
+    const throwing: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          onClose() {
+            closed.push("throwing");
+            throw new Error("observer close failed");
+          },
+        };
+      },
+    };
+    const recording: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          onClose() {
+            closed.push("recording");
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-throw",
+      label: "Observer Throw",
+      command: [process.execPath, executable],
+      transformers: [throwing, recording],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "session-1",
+        config: {
+          cwd: process.cwd(),
+          env: {},
+          mcpServers: {},
+          settings: {},
+          persist: true,
+        },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+    } finally {
+      await connection.close();
+    }
+    expect(closed.sort()).toEqual(["recording", "throwing"]);
+  });
+
+  it("isolates errors thrown by createSessionObserver, onReady, onToolCall, and onTurnEnd from the parent session and sibling observers", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-isolated" } });
+  } else if (message.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "native-isolated",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-iso-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "completed",
+          rawInput: { task: "scan" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const siblingCalls: string[] = [];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const brokenCreate: AcpTransformer = {
+      createSessionObserver() {
+        throw new Error("create failed");
+      },
+    };
+    const brokenHooks: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          async onReady() {
+            throw new Error("ready failed");
+          },
+          onToolCall() {
+            throw new Error("toolCall failed");
+          },
+          onTurnEnd() {
+            throw new Error("turnEnd failed");
+          },
+        };
+      },
+    };
+    const healthySibling: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          onReady() {
+            siblingCalls.push("ready");
+          },
+          onToolCall(snapshot) {
+            siblingCalls.push(`tool:${snapshot.id}`);
+          },
+          onTurnEnd(outcome) {
+            siblingCalls.push(`turn:${outcome.state}`);
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-isolated",
+      label: "Observer Isolated",
+      command: [process.execPath, executable],
+      transformers: [brokenCreate, brokenHooks, healthySibling],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-iso",
+        sessionId: "session-iso",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-iso",
+        prompt: {
+          clientMessageId: "msg-iso",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.sessionId === "session-iso" &&
+          event.state === "completed",
+      );
+      expect(siblingCalls).toEqual(["ready", "tool:call-iso-1", "turn:completed"]);
+      expect(errorSpy).toHaveBeenCalledTimes(4);
+    } finally {
+      errorSpy.mockRestore();
+      await connection.close();
+    }
+  });
+
+  it("awaits onReady before emitting session.ready and feeds pre-opened replayed tool calls", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { protocolVersion: message.params.protocolVersion, agentCapabilities: { loadSession: true } },
+    });
+  } else if (message.method === "session/load") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: message.params.sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "replay-call-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "completed",
+          rawInput: { Role: "Explorer" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { modes: null, configOptions: [] } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const replayCalls: string[] = [];
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        return {
+          onToolCall(snapshot) {
+            replayCalls.push(snapshot.id);
+          },
+          async onReady() {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            context.emit({
+              type: "session.opened",
+              sessionId: "replayed-child",
+              parentSessionId: context.sessionId,
+              toolCallId: replayCalls[0],
+              capabilities: [],
+              restoration: "parent",
+              title: "Explorer",
+              cwd: context.cwd,
+            });
+            context.emit({
+              type: "session.turn",
+              sessionId: "replayed-child",
+              turnId: "replayed-turn",
+              state: "completed",
+            });
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-replay",
+      label: "Observer Replay",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-replay",
+        sessionId: "session-replay",
+        persistence: { version: 1, data: { sessionId: "native-replay" } },
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "replay",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const childOpenIndex = events.findIndex(
+        (event) => event.type === "session.opened" && event.sessionId === "replayed-child",
+      );
+      const childTurnIndex = events.findIndex(
+        (event) => event.type === "session.turn" && event.sessionId === "replayed-child",
+      );
+      const readyIndex = events.findIndex((event) => event.type === "session.ready");
+      expect(childOpenIndex).toBeGreaterThan(-1);
+      expect(childTurnIndex).toBeGreaterThan(childOpenIndex);
+      expect(readyIndex).toBeGreaterThan(childTurnIndex);
+      expect(replayCalls).toEqual(["replay-call-1"]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("awaits onReady before emitting session.ready when history is skipped", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-ready", modes: null, configOptions: [] } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const readyGate = Promise.withResolvers<void>();
+    let readyEntered = false;
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        return {
+          async onReady() {
+            readyEntered = true;
+            await readyGate.promise;
+            context.emit({
+              type: "session.opened",
+              sessionId: "baseline-child",
+              parentSessionId: context.sessionId,
+              capabilities: [],
+              restoration: "parent",
+              title: "Baseline",
+              cwd: context.cwd,
+            });
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-ready",
+      label: "Observer Ready",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      const opened = connection.send({
+        type: "session.open",
+        requestId: "open-ready",
+        sessionId: "session-ready",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await expect.poll(() => readyEntered).toBe(true);
+      expect(events.some((event) => event.type === "session.ready")).toBe(false);
+      readyGate.resolve();
+      await opened;
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const childIndex = events.findIndex(
+        (event) => event.type === "session.opened" && event.sessionId === "baseline-child",
+      );
+      const readyIndex = events.findIndex((event) => event.type === "session.ready");
+      expect(childIndex).toBeGreaterThan(-1);
+      expect(readyIndex).toBeGreaterThan(childIndex);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("reports skip history to observers when replay is requested without a loaded session", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-replay-new", modes: null, configOptions: [] } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    let history: string | undefined;
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        history = context.history;
+        return {};
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-replay-new",
+      label: "Observer Replay New",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-replay-new",
+        sessionId: "session-replay-new",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "replay",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(history).toBe("skip");
+    } finally {
+      await connection.close();
+    }
+  });
+});
+
+describe("toolCallTimeline", () => {
+  const notify = (instance: ConnectorInstance, update: unknown) =>
+    instance.notify("session/update", { sessionId: "connector-session", update });
+
+  async function runTimelineSession(options: {
+    acpOptions?: NonNullable<Parameters<typeof runAcpProvider>[0]["acpOptions"]>;
+    capabilities?: Record<string, unknown>;
+    handleMessage?: ConnectorHarnessOptions["handleMessage"];
+    handleRequest?(instance: ConnectorInstance, request: AcpRequestMessage): boolean;
+    transformer: AcpTransformer;
+  }) {
+    const turnEnds: AcpTurnEndContext[] = [];
+    const harness = connectorHarness({
+      capabilities: options.capabilities,
+      handleMessage: options.handleMessage,
+      handleRequest: options.handleRequest,
+    });
+    const connection = await runAcpProvider({
+      id: "tool-call-timeline",
+      label: "Tool Call Timeline",
+      connector: harness.connector,
+      acpOptions: options.acpOptions,
+      transformers: [
+        options.transformer,
+        {
+          turnEnd(context) {
+            turnEnds.push(context);
+            return null;
+          },
+        },
+      ],
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.persistence"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const timeline = () =>
+      events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []));
+    const messages = () => {
+      const texts = new Map<string, string>();
+      for (const item of timeline())
+        if (item.type === "assistant_message") texts.set(item.id, item.text);
+      return [...texts.values()];
+    };
+    return { connection, events, turnEnds, timeline, messages };
+  }
+
+  const mapStepsTransformer: AcpTransformer = {
+    toolCallTimeline(toolCall) {
+      if (toolCall.name !== "update_steps" || toolCall.status === "failed") return undefined;
+      if (toolCall.status === "pending" || toolCall.status === "in_progress") return { items: [] };
+      const steps =
+        typeof toolCall.input === "object" &&
+        toolCall.input !== null &&
+        !Array.isArray(toolCall.input) &&
+        Array.isArray(toolCall.input.steps)
+          ? toolCall.input.steps
+          : null;
+      if (!steps) return undefined;
+      return {
+        items: [
+          {
+            type: "todo",
+            id: "acp-plan",
+            items: steps.map((step, index) => {
+              const entry = step as { title: string; status: string };
+              return {
+                id: String(index),
+                text: entry.title,
+                status: entry.status === "done" ? "completed" : "pending",
+                completed: entry.status === "done",
+              };
+            }),
+          },
+        ],
+      };
+    },
+  };
+
+  it("replaces a tool call with emitted timeline items and suppresses intermediate updates", async () => {
+    const session = await runTimelineSession({
+      acpOptions: { deferTurnOnRunningTools: { settleDelayMs: 20, quietLimitMs: 500 } },
+      transformer: mapStepsTransformer,
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const promptText =
+          (request.params as { prompt: Array<{ text?: string }> }).prompt[0]?.text ?? "";
+        if (promptText === "first") {
+          notify(instance, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Before " },
+          });
+          notify(instance, {
+            sessionUpdate: "tool_call",
+            toolCallId: "steps-1",
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+            rawInput: { steps: [{ title: "One", status: "pending" }] },
+          });
+          notify(instance, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "middle" },
+          });
+          notify(instance, {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "steps-1",
+            status: "completed",
+            rawInput: { steps: [{ title: "One", status: "done" }] },
+          });
+          notify(instance, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "After" },
+          });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
+        notify(instance, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Trailing" },
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-2",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "completed",
+          rawInput: { steps: [{ title: "Two", status: "done" }] },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "first" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-1" &&
+          event.state === "completed",
+      );
+
+      expect(session.messages()).toEqual(["Before middle", "After"]);
+      expect(session.timeline().filter((item) => item.type === "tool_call")).toEqual([]);
+      expect(session.timeline().filter((item) => item.type === "todo")).toEqual([
+        {
+          type: "todo",
+          id: "acp-plan",
+          items: [{ id: "0", text: "One", status: "completed", completed: true }],
+        },
+      ]);
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-2",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "second" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-2" &&
+          event.state === "completed",
+      );
+      expect(session.turnEnds[1]?.lastAssistantMessage).toBeUndefined();
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("closes a published tool row when a later update is replaced by timeline items", async () => {
+    const session = await runTimelineSession({
+      transformer: {
+        toolCallTimeline(toolCall) {
+          if (toolCall.name !== "update_steps" || toolCall.status !== "completed") return undefined;
+          return {
+            items: [
+              {
+                type: "todo",
+                id: "acp-plan",
+                items: [{ id: "step", text: "Step", status: "completed", completed: true }],
+              },
+            ],
+          };
+        },
+      },
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-late",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { steps: [{ title: "Step", status: "in_progress" }] },
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "steps-late",
+          status: "completed",
+          rawInput: { steps: [{ title: "Step", status: "done" }] },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "late-replace",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:late-replace" &&
+          event.state === "completed",
+      );
+      const toolRows = session.timeline().filter((item) => item.type === "tool_call");
+      expect(toolRows.at(-1)).toMatchObject({ id: "steps-late", status: "completed" });
+      expect(session.timeline().some((item) => item.type === "todo")).toBe(true);
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("does not terminalize a suppressed tool call when a turn ends or cancels", async () => {
+    let promptRequest: AcpRequestMessage | null = null;
+    const session = await runTimelineSession({
+      transformer: mapStepsTransformer,
+      handleMessage(instance, message) {
+        if ("method" in message && message.method === "session/cancel") {
+          if (promptRequest) {
+            instance.respond(promptRequest, { stopReason: "cancelled" });
+            promptRequest = null;
+          }
+          return true;
+        }
+        return false;
+      },
+      handleRequest(instance, request) {
+        if (request.method === "session/prompt") {
+          const text =
+            (request.params as { prompt: Array<{ text?: string }> }).prompt[0]?.text ?? "";
+          notify(instance, {
+            sessionUpdate: "tool_call",
+            toolCallId: `steps-${text}`,
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+            rawInput: { steps: [{ title: "Step", status: "pending" }] },
+          });
+          if (text === "end") {
+            instance.respond(request, { stopReason: "end_turn" });
+          } else {
+            promptRequest = request;
+          }
+          return true;
+        }
+        return false;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-end",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "end" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-end" &&
+          event.state === "completed",
+      );
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-cancel",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "cancel" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-cancel" &&
+          event.state === "started",
+      );
+      await session.connection.send({
+        type: "session.interrupt",
+        requestId: "interrupt-1",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-cancel" &&
+          event.state === "canceled",
+      );
+
+      expect(session.timeline().filter((item) => item.type === "tool_call")).toEqual([]);
+      expect(session.timeline().filter((item) => item.type === "todo")).toEqual([]);
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("falls back to normal tool_call rows when toolCallTimeline returns undefined", async () => {
+    const session = await runTimelineSession({
+      transformer: mapStepsTransformer,
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "cmd-1",
+          name: "run_command",
+          title: "Run pwd",
+          kind: "execute",
+          status: "completed",
+          rawInput: { command: "pwd" },
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-bad",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "completed",
+          rawInput: { bad: true },
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-failed",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "failed",
+          rawInput: { steps: [{ title: "One", status: "pending" }] },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+
+      expect(
+        session
+          .timeline()
+          .flatMap((item) => (item.type === "tool_call" ? [[item.id, item.status]] : [])),
+      ).toEqual([
+        ["cmd-1", "completed"],
+        ["steps-bad", "completed"],
+        ["steps-failed", "failed"],
+      ]);
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("does not publish a failed update_steps card when a replaced-open call echoes back during cancel", async () => {
+    const session = await runTimelineSession({
+      acpOptions: { deferTurnOnRunningTools: { settleDelayMs: 20, quietLimitMs: 500 } },
+      transformer: mapStepsTransformer,
+      handleMessage(instance, message) {
+        if (!("method" in message) || message.method !== "session/cancel") return false;
+        // The agent reports its suppressed update_steps call as failed once Stop arrives.
+        notify(instance, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "steps-open",
+          status: "failed",
+          rawInput: { steps: [{ title: "One", status: "in_progress" }] },
+        });
+        return true;
+      },
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        // A qualifying running tool that keeps the deferred turn open.
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "cmd-open",
+          name: "run_command",
+          title: "Background job",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { CommandLine: "sleep 100" },
+        });
+        // A replaced update_steps call that should be suppressed on cancel.
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-open",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { steps: [{ title: "One", status: "in_progress" }] },
+        });
+        // end_turn while cmd-open still runs: the turn stays deferred, so Stop retires it.
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-cancel",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "run" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.id === "cmd-open",
+      );
+      await session.connection.send({
+        type: "session.interrupt",
+        requestId: "stop-1",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-cancel" &&
+          event.state === "canceled",
+      );
+      // The suppressed update_steps failure echo must not appear as a tool_call item.
+      const toolItems = session
+        .timeline()
+        .flatMap((item) => (item.type === "tool_call" ? [[item.id, item.status]] : []));
+      expect(toolItems.some(([id]) => id === "steps-open")).toBe(false);
+    } finally {
+      await session.connection.close();
+    }
+  });
+  it("runs toolCallTimeline during session/load replay", async () => {
+    const session = await runTimelineSession({
+      capabilities: { loadSession: true },
+      transformer: mapStepsTransformer,
+      handleRequest(instance, request) {
+        if (request.method !== "session/load") return false;
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-replay",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "completed",
+          rawInput: { steps: [{ title: "Saved step", status: "done" }] },
+        });
+        instance.respond(request, { modes: null, configOptions: [] });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send({
+        ...openInput(),
+        persistence: { version: 1, data: { sessionId: "connector-session" } },
+        history: "replay",
+      });
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+
+      expect(session.timeline().filter((item) => item.type === "tool_call")).toEqual([]);
+      expect(session.timeline().filter((item) => item.type === "todo")).toEqual([
+        {
+          type: "todo",
+          id: "acp-plan",
+          items: [{ id: "0", text: "Saved step", status: "completed", completed: true }],
+        },
+      ]);
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("lets the first non-undefined toolCallTimeline transformer win, including empty suppression", async () => {
+    const secondCalls: string[] = [];
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "suppressed-1",
+          name: "suppress_me",
+          title: "Suppress",
+          kind: "other",
+          status: "completed",
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "handled-by-second",
+          name: "second_tool",
+          title: "Second",
+          kind: "other",
+          status: "completed",
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "tool-call-timeline-chain",
+      label: "Tool Call Timeline Chain",
+      connector: harness.connector,
+      transformers: [
+        {
+          toolCallTimeline(call) {
+            if (call.name === "suppress_me") return { items: [] };
+            return undefined;
+          },
+        },
+        {
+          toolCallTimeline(call) {
+            secondCalls.push(call.id);
+            if (call.name === "second_tool") {
+              return {
+                items: [
+                  { type: "notification", id: "second-notice", level: "info", message: "ok" },
+                ],
+              };
+            }
+            return undefined;
+          },
+        },
+      ],
+    }).connect({ versions: [1], capabilities: ["prompt.message"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-chain",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-chain" &&
+          event.state === "completed",
+      );
+      expect(secondCalls).toEqual(["handled-by-second"]);
+      expect(
+        events.flatMap((e) =>
+          e.type === "timeline.item" && e.item.type !== "user_message" ? [e.item] : [],
+        ),
+      ).toEqual([{ type: "notification", id: "second-notice", level: "info", message: "ok" }]);
+    } finally {
+      await connection.close();
+    }
+  });
+});
+
+describe("runAcpProvider MCP tool identity", () => {
+  const mcp = { server: "test_mcp", tool: "echo_ping" };
+
+  // What agy 1.5.25 sends for an MCP call: the same `name` on the row and on the permission.
+  const toolCall = {
+    toolCallId: "call-mcp",
+    name: "mcp_test_mcp_echo_ping",
+    title: "Run mcp_test_mcp_echo_ping",
+    kind: "other",
+    status: "pending",
+    rawInput: { message: "hello" },
+  };
+
+  async function callMcpTool(transformers?: readonly AcpTransformer[]) {
+    const harness = connectorHarness();
+    const registration = runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+      transformers,
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission", "mcp.stdio"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const input = openInput();
+    await connection.send({
+      ...input,
+      config: { ...input.config, mcpServers: { test_mcp: { type: "stdio", command: "echo" } } },
+    });
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    const agent = harness.instances[1]!;
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: { sessionUpdate: "tool_call", ...toolCall },
+    });
+    void agent.request("session/request_permission", {
+      sessionId: "connector-session",
+      // A permission may repeat only the call id; the row's earlier updates still name it.
+      toolCall: { toolCallId: "call-mcp" },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    });
+    const permission = await waitForEvent(events, (event) => event.type === "session.permission");
+    const row = await waitForEvent(events, (event) => event.type === "timeline.item");
+    await connection.close();
+    return { permission, row };
+  }
+
+  it("reads the identity of a configured server's tool on the row and the permission", async () => {
+    const { permission, row } = await callMcpTool();
+
+    expect(row).toMatchObject({ item: { name: "mcp_test_mcp_echo_ping", mcp } });
+    expect(permission).toMatchObject({ request: { name: "mcp_test_mcp_echo_ping", mcp } });
+  });
+
+  it("asks permission under the name and identity a transformer presents", async () => {
+    const presented = { server: "vendor", tool: "ping" };
+    const { permission, row } = await callMcpTool([
+      { toolCall: (call) => ({ ...call, name: "vendor.ping", mcp: presented }) },
+    ]);
+
+    expect(row).toMatchObject({ item: { name: "vendor.ping", mcp: presented } });
+    expect(permission).toMatchObject({ request: { name: "vendor.ping", mcp: presented } });
+  });
+});
+
+describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
+  it("decorates modes in discovery and session config and changes cache keys per modeMetadata table", async () => {
+    const launch = { command: "/usr/bin/agent", args: ["acp"], env: { A: "1" } };
+    const bare = runAcpProvider({ id: "mode-meta", label: "Mode Meta", command: ["agent", "acp"] });
+    const tableA = {
+      ask: { permissionTier: "safe" as const, icon: "Shield" as const },
+    };
+    const tableB = {
+      ask: { permissionTier: "moderate" as const, icon: "ShieldPlus" as const },
+    };
+    const baseKey = await bare.getCatalogCacheKey!({ scope: "global", launch });
+    const keyA = await runAcpProvider({
+      id: "mode-meta",
+      label: "Mode Meta",
+      command: ["agent", "acp"],
+      acpOptions: { modeMetadata: tableA },
+    }).getCatalogCacheKey!({ scope: "global", launch });
+    const keyB = await runAcpProvider({
+      id: "mode-meta",
+      label: "Mode Meta",
+      command: ["agent", "acp"],
+      acpOptions: { modeMetadata: tableB },
+    }).getCatalogCacheKey!({ scope: "global", launch });
+
+    expect(keyA).toBeDefined();
+    expect(keyB).toBeDefined();
+    expect(keyA).not.toBe(baseKey);
+    expect(keyB).not.toBe(baseKey);
+    expect(keyA).not.toBe(keyB);
+
+    const harness = connectorHarness({
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: "ask",
+          options: [{ value: "ask", name: "Ask" }],
+        },
+      ],
+    });
+    const registration = runAcpProvider({
+      id: "mode-meta",
+      label: "Mode Meta",
+      connector: harness.connector,
+      acpOptions: { modeMetadata: tableA },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({ type: "catalog", requestId: "cat-1" });
+      const catalogEvent = await waitForEvent(
+        events,
+        (event): event is Extract<ProviderEvent, { type: "catalog" }> => event.type === "catalog",
+      );
+      expect(catalogEvent.catalog.modes).toContainEqual(
+        expect.objectContaining({ id: "ask", permissionTier: "safe", icon: "Shield" }),
+      );
+
+      await connection.send(openInput());
+      const configEvent = await waitForEvent(
+        events,
+        (event): event is Extract<ProviderEvent, { type: "session.config" }> =>
+          event.type === "session.config",
+      );
+      expect(configEvent.config.modes).toContainEqual(
+        expect.objectContaining({ id: "ask", permissionTier: "safe", icon: "Shield" }),
+      );
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("sets context.contentUpdated only when the incoming ACP tool update supplies content or null", async () => {
+    const observations: Array<{ contentUpdated?: boolean; content: unknown }> = [];
+    const harness = connectorHarness({
+      promptUpdates: () => [
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "bash-1",
+          title: "bash",
+          kind: "execute",
+          status: "in_progress",
+          content: [{ type: "content", content: { type: "text", text: "first\n" } }],
+        },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bash-1",
+          kind: "execute",
+          status: "in_progress",
+          title: "Still running",
+        },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bash-1",
+          kind: "execute",
+          status: "completed",
+          content: null,
+        },
+      ],
+    });
+    const registration = runAcpProvider({
+      id: "tool-content-flag",
+      label: "Tool Content Flag",
+      connector: harness.connector,
+      transformers: [
+        {
+          toolCall(snapshot, context) {
+            observations.push({
+              contentUpdated: context.contentUpdated,
+              content: snapshot.content,
+            });
+            return snapshot;
+          },
+        },
+      ],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "first",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "run" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+      expect(observations).toEqual([
+        {
+          contentUpdated: true,
+          content: [{ type: "content", content: { type: "text", text: "first\n" } }],
+        },
+        {
+          contentUpdated: false,
+          content: [{ type: "content", content: { type: "text", text: "first\n" } }],
+        },
+        {
+          contentUpdated: true,
+          content: null,
+        },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("preserves JSON-RPC error code and message on request.failed", async () => {
+    const { connector } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/new") return false;
+        instance.reject(request, "Authentication required", {
+          code: -32000,
+          data: { reason: "signed_out" },
+        });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({ id: "rpc-err", label: "RPC Err", connector }).connect(
+      { versions: [1], capabilities: ["prompt.message"] },
+    );
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      const failed = await waitForEvent(events, (event) => event.type === "request.failed");
+      expect(failed).toMatchObject({
+        type: "request.failed",
+        error: {
+          message: "Authentication required",
+          code: "-32000",
+          diagnostic: 'Authentication required | code=-32000 | data={"reason":"signed_out"}',
+        },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+});
+
+describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
+  async function openTurn(transformers?: AcpTransformer[], settleDelayMs?: number) {
+    const prompts: AcpRequestMessage[] = [];
+    let cancels = 0;
+    const harness = connectorHarness({
+      handleMessage(_, message) {
+        if (!("method" in message) || message.method !== "session/cancel") return false;
+        cancels++;
+        return true;
+      },
+      handleRequest(_, request) {
+        if (request.method !== "session/prompt") return false;
+        prompts.push(request);
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "pending-steer",
+      label: "Pending Steer",
+      connector: harness.connector,
+      transformers,
+      acpOptions: {
+        deferTurnOnRunningTools: {
+          steerPendingPrompt: true,
+          quietLimitMs: 10_000,
+          ...(settleDelayMs !== undefined ? { settleDelayMs } : {}),
+        },
+      },
+    }).connect({ versions: [1], capabilities: ["prompt.message", "prompt.steer"] });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (e) => e.type === "session.ready");
+    const send = (text: string, delivery: "auto" | "steer" = "steer") =>
+      connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: text,
+          delivery,
+          input: { type: "message", content: [{ type: "text", text }] },
+        },
+      });
+    const received = (...steers: string[]) =>
+      expect
+        .poll(() => prompts)
+        .toMatchObject(["initial", ...steers].map((text) => ({ params: { prompt: [{ text }] } })));
+    await send("initial", "auto");
+    await received();
+    const peer = harness.instances.at(-1)!;
+    const notify = (update: SessionUpdate) =>
+      peer.notify("session/update", { sessionId: "connector-session", update });
+    const ends = () => events.filter((e) => e.type === "session.turn" && e.state !== "started");
+    return {
+      events,
+      prompts,
+      peer,
+      notify,
+      send,
+      received,
+      ends,
+      assistantMessages: () =>
+        events.flatMap((e) =>
+          e.type === "timeline.item" && e.item.type === "assistant_message"
+            ? [{ id: e.item.id, text: e.item.text }]
+            : [],
+        ),
+      notices: () => events.flatMap((e) => (e.type === "session.notice" ? [e.notice] : [])),
+      cancels: () => cancels,
+      respond: (i: number, stopReason = "end_turn") => peer.respond(prompts[i]!, { stopReason }),
+      reject: (i: number, options?: { code?: number; data?: unknown }) =>
+        peer.reject(prompts[i]!, "model overloaded", options),
+      tool: (toolCallId: string, status: "in_progress" | "completed") =>
+        notify(
+          status === "in_progress"
+            ? { sessionUpdate: "tool_call", toolCallId, title: toolCallId, status }
+            : { sessionUpdate: "tool_call_update", toolCallId, status },
+        ),
+      tools: () =>
+        events.flatMap((e) =>
+          e.type === "timeline.item" && e.item.type === "tool_call"
+            ? [[e.item.callId, e.item.status]]
+            : [],
+        ),
+      async reply(text: string, withId = true) {
+        notify(textChunk(text, "agent_message_chunk", withId ? text : undefined));
+        notify({ sessionUpdate: "usage_update", used: 150, size: 1000 });
+        await waitForEvent(
+          events,
+          (e) =>
+            e.type === "timeline.item" &&
+            e.item.type === "assistant_message" &&
+            e.item.text === text,
+        );
+        expect(ends()).toEqual([]);
+      },
+      async stop() {
+        await connection.send({
+          type: "session.interrupt",
+          requestId: "stop",
+          sessionId: "session-1",
+        });
+        await expect.poll(() => cancels).toBe(1);
+      },
+      async expectEnd(state: string) {
+        await expect
+          .poll(ends, { timeout: 3_000 })
+          .toMatchObject([{ turnId: "acp:initial", state }]);
+      },
+    };
+  }
+
+  it.each([1, 2])(
+    "ignores a superseded token limit with steer %i answering first",
+    async (first) => {
+      const t = await openTurn(undefined, 200);
+      t.tool("worker", "in_progress");
+      await t.send("A");
+      await t.received("A");
+      t.respond(0);
+      await t.send("B");
+      await t.received("A", "B");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        for (const i of [first, 3 - first]) t.respond(i, i === 1 ? "max_tokens" : "end_turn");
+        await vi.advanceTimersByTimeAsync(500);
+        expect(t.ends()).toEqual([]);
+        expect(t.tools()).toEqual([["worker", "running"]]);
+      } finally {
+        vi.useRealTimers();
+      }
+      t.tool("worker", "completed");
+      await t.reply("Worker result");
+      await t.expectEnd("completed");
+    },
+  );
+
+  it.each([1, 2])(
+    "keeps a token limit if the newer steer is rejected, reply %i first",
+    async (first) => {
+      const t = await openTurn();
+      t.tool("worker", "in_progress");
+      await t.send("A");
+      await t.received("A");
+      t.respond(0);
+      await t.send("B");
+      await t.received("A", "B");
+      for (const i of [first, 3 - first]) {
+        if (i === 1) t.respond(i, "max_tokens");
+        else t.reject(i);
+      }
+      await t.expectEnd("completed");
+      expect(t.notices()).toMatchObject([{ id: "acp:steer-error:B" }]);
+      expect(t.tools().at(-1)).toEqual(["worker", "completed"]);
+    },
+  );
+
+  it.each([1, 2])(
+    "drains a rejected steer without waiting for quiet, reply %i first",
+    async (first) => {
+      const t = await openTurn();
+      await t.send("A");
+      await t.received("A");
+      t.respond(0);
+      await t.send("B");
+      await t.received("A", "B");
+      for (const i of [first, 3 - first]) {
+        if (i === 1) t.respond(i);
+        else t.reject(i);
+      }
+      await t.expectEnd("completed");
+      expect(t.notices()).toMatchObject([{ id: "acp:steer-error:B" }]);
+    },
+  );
+
+  it("waits for the background reply when a later steer overlaps tool completion", async () => {
+    const t = await openTurn(undefined, 200);
+    t.tool("worker", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    // Drive both initial responses and drainNotifications under the same fake clock so
+    // the turn is guaranteed to be in deferred state before B is sent.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      t.respond(0);
+      t.respond(1);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(t.ends()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+    await t.send("B");
+    await t.received("A", "B");
+    t.tool("worker", "completed");
+    await t.reply("Steer reply", false);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      t.respond(2);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(t.ends()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+    await t.reply("Background result", false);
+    await t.expectEnd("completed");
+    const steerMessage = t.assistantMessages().find((m) => m.text === "Steer reply");
+    const backgroundMessage = t.assistantMessages().find((m) => m.text === "Background result");
+    expect(steerMessage).toBeDefined();
+    expect(backgroundMessage).toBeDefined();
+    expect(backgroundMessage?.id).not.toBe(steerMessage?.id);
+  });
+
+  it("separates an unlabelled background reply sent immediately after a steer response", async () => {
+    const t = await openTurn(undefined, 40);
+    t.tool("worker", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    t.respond(0);
+    await t.reply("Steer reply", false);
+    // The steer's end_turn, worker completion and the first background chunk arrive back to
+    // back. Deferred mode starts from a drain timer, so run it on the fake clock: the
+    // continuation below is then sent after deferred entry, and must join the same message.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      t.respond(1);
+      t.tool("worker", "completed");
+      t.notify(textChunk("Background ", "agent_message_chunk"));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(t.ends()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+    t.notify(textChunk("result", "agent_message_chunk"));
+    t.notify({ sessionUpdate: "usage_update", used: 200, size: 1000 });
+    await t.expectEnd("completed");
+    const messages = t.assistantMessages();
+    const steerMessage = messages.find((m) => m.text === "Steer reply");
+    const backgroundMessage = messages.find((m) => m.text === "Background result");
+    expect(steerMessage).toBeDefined();
+    expect(backgroundMessage).toBeDefined();
+    expect(backgroundMessage?.id).not.toBe(steerMessage?.id);
+    expect(messages.some((m) => m.text.includes("Steer replyBackground"))).toBe(false);
+  });
+
+  it("reports accepted unsent steers before session.runtime_failed on unexpected transport close", async () => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.send("B");
+    await t.received("A");
+    t.peer.closeFromAgent();
+    await waitForEvent(t.events, (e) => e.type === "session.runtime_failed");
+    const noticeIndex = t.events.findIndex(
+      (e) => e.type === "session.notice" && e.notice.id === "acp:steer-error:B",
+    );
+    const runtimeFailedIndex = t.events.findIndex((e) => e.type === "session.runtime_failed");
+    expect(noticeIndex).toBeGreaterThanOrEqual(0);
+    expect(runtimeFailedIndex).toBeGreaterThan(noticeIndex);
+    expect(t.notices().filter((n) => n.id === "acp:steer-error:B")).toHaveLength(1);
+  });
+
+  it("keeps both workers running across an acknowledged steer and two more follow-ups", async () => {
+    const t = await openTurn();
+    t.tool("red", "in_progress");
+    t.tool("blue", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    t.respond(0);
+    await t.reply("Acknowledged A");
+    expect(t.events).toContainEqual(
+      expect.objectContaining({
+        type: "session.prompt_result",
+        clientMessageId: "A",
+        result: { type: "steer", turnId: "acp:initial" },
+      }),
+    );
+    await Promise.all([t.send("B"), t.send("C")]);
+    await t.received("A", "B");
+    t.respond(1);
+    await t.received("A", "B", "C");
+    t.respond(2);
+    t.tool("blue", "completed");
+    t.tool("red", "completed");
+    await t.reply("Both workers finished.");
+    t.respond(3);
+    await t.expectEnd("completed");
+    expect(t.cancels()).toBe(0);
+    expect(t.tools()).toEqual([
+      ["red", "running"],
+      ["blue", "running"],
+      ["blue", "completed"],
+      ["red", "completed"],
+    ]);
+  });
+
+  it("finishes immediately after the last reply when no tool is open", async () => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.received("A");
+    t.respond(0);
+    await t.reply("Short answer.");
+    t.respond(1);
+    await t.expectEnd("completed");
+  });
+
+  it("settles on the worker's final reply when it outlives both prompts", async () => {
+    const t = await openTurn();
+    t.tool("worker", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    t.respond(0);
+    await t.reply("Still waiting for the worker.");
+    t.respond(1);
+    t.tool("worker", "completed");
+    await t.reply("Worker finished.");
+    await t.expectEnd("completed");
+  });
+
+  it("keeps the running tool on a single steer even if that steer answers first", async () => {
+    const t = await openTurn();
+    t.tool("cmd", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    t.respond(1);
+    t.tool("cmd", "completed");
+    t.respond(0);
+    await t.expectEnd("completed");
+    expect(t.tools()).toEqual([
+      ["cmd", "running"],
+      ["cmd", "completed"],
+    ]);
+    expect(t.cancels()).toBe(0);
+  });
+
+  it.each([0, 1])(
+    "closes open tools on max_tokens with prompt %i answering first",
+    async (first) => {
+      const t = await openTurn();
+      t.tool("cmd", "in_progress");
+      await t.send("A");
+      await t.received("A");
+      for (const i of [first, 1 - first]) t.respond(i, i === 1 ? "max_tokens" : "end_turn");
+      await t.expectEnd("completed");
+      expect(t.tools()).toEqual([
+        ["cmd", "running"],
+        ["cmd", "completed"],
+      ]);
+    },
+  );
+
+  it.each([
+    ["cancelled", "end_turn", "canceled"],
+    ["max_tokens", "cancelled", "canceled"],
+    ["max_tokens", "end_turn", "completed"],
+  ])("drains out-of-order steers (%s, %s)", async (second, first, state) => {
+    const t = await openTurn();
+    t.tool("cmd", "in_progress");
+    await t.send("A");
+    await t.send("B");
+    await t.received("A");
+    t.respond(0);
+    await t.received("A", "B");
+    t.respond(2, second);
+    await t.reply("Still draining A");
+    t.respond(1, first);
+    await t.expectEnd(state);
+  });
+
+  it("honors Stop while the last prompt's updates are draining", async () => {
+    const t = await openTurn();
+    t.tool("worker", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      t.respond(0);
+      t.respond(1);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await t.stop();
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    await t.expectEnd("canceled");
+    expect(t.tools()).toEqual([
+      ["worker", "running"],
+      ["worker", "canceled"],
+    ]);
+  });
+
+  it.each([false, true])(
+    "drains Stop without sending queued steers (handoff: %s)",
+    async (handoff) => {
+      const t = await openTurn();
+      for (const id of ["A", "B", "C"]) await t.send(id);
+      await t.received("A");
+      if (handoff) {
+        t.respond(0);
+        await t.received("A", "B");
+      }
+      await t.stop();
+      expect(t.notices().map((notice) => notice.id)).toEqual(
+        handoff ? ["acp:steer-error:C"] : ["acp:steer-error:B", "acp:steer-error:C"],
+      );
+      t.respond(handoff ? 2 : 0, "cancelled");
+      await t.reply("Stopping the follow-up.");
+      t.respond(1, "cancelled");
+      await t.expectEnd("canceled");
+      expect(t.prompts).toHaveLength(handoff ? 3 : 2);
+      expect(t.cancels()).toBe(1);
+    },
+  );
+
+  it.each([
+    ["error", "end_turn", "failed"],
+    ["max_tokens", "cancelled", "canceled"],
+  ])("reports an unsent steer after %s and drains the sent one", async (original, steer, state) => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.send("B");
+    await t.received("A");
+    if (original === "error") t.reject(0, { code: -32001 });
+    else t.respond(0, original);
+    t.respond(1, steer);
+    await t.expectEnd(state);
+    if (original === "error") {
+      expect(t.ends()).toMatchObject([
+        {
+          state: "failed",
+          error: {
+            message: "model overloaded",
+            code: "-32001",
+          },
+        },
+      ]);
+    }
+    expect(t.prompts).toHaveLength(2);
+    expect(t.notices()).toMatchObject([{ id: "acp:steer-error:B" }]);
+  });
+
+  it("does not send queued work past a cancellation already received on the wire", async () => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.send("B");
+    await t.received("A");
+    t.respond(0);
+    t.respond(1, "cancelled");
+    await t.expectEnd("canceled");
+    expect(t.prompts).toHaveLength(2);
+  });
+
+  it("continues queued steers when an earlier steer hits its token limit", async () => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.send("B");
+    await t.received("A");
+    t.respond(1, "max_tokens");
+    await t.received("A", "B");
+    t.respond(0);
+    t.respond(2);
+    await t.expectEnd("completed");
+  });
+
+  const reasons = ["end_turn", "max_tokens", "refusal", "cancelled"];
+  const pairs = reasons.flatMap((initial) => reasons.map((steer) => ({ initial, steer })));
+  describe.each(pairs)("initial $initial, steer $steer", ({ initial, steer }) => {
+    const replies = [initial, steer];
+    it.each([
+      [0, false],
+      [1, false],
+      [0, true],
+      [1, true],
+    ] as const)("merges both replies (first %i, Stop %s)", async (first, stop) => {
+      const t = await openTurn([
+        {
+          turnEnd: ({ stopReason }) =>
+            stopReason === "refusal" ? { state: "failed", error: { message: "refused" } } : null,
+        },
+      ]);
+      await t.send("A");
+      await t.send("B");
+      await t.received("A");
+      if (stop) await t.stop();
+      for (const i of [first, 1 - first]) t.respond(i, replies[i]);
+
+      const result = replies.includes("refusal") ? "failed" : "completed";
+      const expected = stop || replies.includes("cancelled") ? "canceled" : result;
+      const sendsB = expected === "completed" && initial === "end_turn";
+      if (sendsB) {
+        await t.received("A", "B");
+        t.respond(2);
+      }
+      await t.expectEnd(expected);
+      expect(t.prompts).toHaveLength(sendsB ? 3 : 2);
+      expect(t.notices()).toMatchObject(sendsB ? [] : [{ id: "acp:steer-error:B" }]);
+    });
+  });
+
+  it.each(["RPC", "transformer"])("releases the right steer after a %s error", async (source) => {
+    const t = await openTurn([
+      {
+        turnEnd({ stopReason }) {
+          if (stopReason === "refusal") throw new Error("model overloaded");
+          return null;
+        },
+      },
+    ]);
+    for (const id of ["A", "B", "C"]) await t.send(id);
+    await t.received("A");
+    t.respond(0);
+    await t.received("A", "B");
+    if (source === "RPC") t.reject(2);
+    else t.respond(2, "refusal");
+    await t.received("A", "B", "C");
+    t.respond(3);
+    t.respond(1);
+    await t.expectEnd("completed");
+    expect(t.notices()).toMatchObject([
+      { id: "acp:steer-error:B", description: expect.stringContaining("model overloaded") },
+    ]);
+  });
+
+  it("honors a steer cancellation before the original reply", async () => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.received("A");
+    t.respond(1, "cancelled");
+    t.respond(0);
+    await t.expectEnd("canceled");
+  });
+
+  it("retains a transformer failure from the steer when the original finishes normally", async () => {
+    const t = await openTurn([
+      {
+        turnEnd: ({ stopReason, lastAssistantMessage }) =>
+          stopReason === "end_turn" && lastAssistantMessage === "executor error"
+            ? { state: "failed", error: { message: "executor error" } }
+            : null,
+      },
+    ]);
+    await t.send("A");
+    await t.received("A");
+    await t.reply("executor error");
+    t.respond(1, "end_turn");
+    t.respond(0, "max_tokens");
+    await t.expectEnd("failed");
+    expect(t.ends()).toMatchObject([{ error: { message: "executor error" } }]);
+  });
+});
+
+const EXTENSION_HOST_CAPABILITIES = [
+  "prompt.message",
+  "prompt.steer",
+  "session.configure",
+  "session.persistence",
+  "session.subsession",
+  "session.metrics",
+  "permission",
+];
+
+interface ExtensionProviderOptions {
+  harness?: ConnectorHarnessOptions;
+  transformers?: readonly AcpTransformer[];
+  acpOptions?: AcpOptions;
+  capabilities?: readonly string[];
+}
+
+async function connectExtensionProvider(options: ExtensionProviderOptions = {}) {
+  const { connector, instances } = connectorHarness(options.harness);
+  const connection = await runAcpProvider({
+    id: "extensions",
+    label: "Extensions",
+    connector,
+    transformers: options.transformers,
+    acpOptions: options.acpOptions,
+  }).connect({
+    versions: [1],
+    capabilities: [...(options.capabilities ?? EXTENSION_HOST_CAPABILITIES)],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  onTestFinished(() => connection.close());
+  /** The agent instance serving the latest runtime. */
+  const agent = () => instances.at(-1)!;
+  return { connection, events, agent, instances };
+}
+
+async function openExtensionSession(
+  options: ExtensionProviderOptions & {
+    open?: Partial<Extract<ProviderInput, { type: "session.open" }>>;
+  } = {},
+) {
+  const provider = await connectExtensionProvider(options);
+  await provider.connection.send({ ...openInput(), ...options.open });
+  await waitForEvent(provider.events, (event) => event.type === "session.ready");
+  return provider;
+}
+
+function sendPrompt(
+  connection: ProviderConnection,
+  clientMessageId: string,
+  delivery: "auto" | "steer" = "auto",
+) {
+  return connection.send({
+    type: "session.prompt",
+    sessionId: "session-1",
+    prompt: {
+      clientMessageId,
+      delivery,
+      input: { type: "message", content: [{ type: "text", text: clientMessageId }] },
+    },
+  });
+}
+
+/** Keeps every `session/prompt` unanswered so a test can act while the turn runs. */
+const holdPrompts: ConnectorHarnessOptions = {
+  handleRequest: (_instance, request) => request.method === "session/prompt",
+};
+
+function heldPrompt(instance: ConnectorInstance): AcpRequestMessage {
+  return instance.requests.find((request) => request.method === "session/prompt")!;
+}
+
+function notifySession(
+  instance: ConnectorInstance,
+  update: unknown,
+  sessionId = "connector-session",
+) {
+  instance.notify("session/update", { sessionId, update });
+}
+
+function textUpdate(text: string) {
+  return { sessionUpdate: "agent_message_chunk", content: { type: "text", text } };
+}
+
+function turnEnded(events: ProviderEvent[], turnId: string) {
+  return waitForEvent(
+    events,
+    (event) =>
+      event.type === "session.turn" && event.turnId === turnId && event.state !== "started",
+  );
+}
+
+function permissionRequests(events: ProviderEvent[]) {
+  return events.flatMap((event) => (event.type === "session.permission" ? [event.request] : []));
+}
+
+/** Answers `_vendor/ask` with the user's decision, recording what it returned. */
+function askingTransformer() {
+  const answers: ProviderPermissionResponse[] = [];
+  const transformer: AcpTransformer = {
+    async request(request, context) {
+      if (request.method !== "_vendor/ask") return { handled: false };
+      const answer = await context.promptPermission({
+        name: "vendor_question",
+        kind: "question",
+        title: "Continue?",
+      });
+      answers.push(answer);
+      return { handled: true, result: { outcome: answer.behavior } };
+    },
+  };
+  return { transformer, answers };
+}
+
+describe("ACP agent extension requests", () => {
+  it("gives a request to the first transformer that handles it and rejects unknown ones", async () => {
+    const seen: string[] = [];
+    const passes: AcpTransformer = {
+      async request(request) {
+        seen.push(request.method);
+        return { handled: false };
+      },
+    };
+    const reachedAfter: string[] = [];
+    const trailing: AcpTransformer = {
+      async request(request) {
+        reachedAfter.push(request.method);
+        return { handled: false };
+      },
+    };
+    const answers: AcpTransformer = {
+      async request(request) {
+        if (request.method !== "_vendor/echo") return { handled: false };
+        return { handled: true, result: { echoed: request.params } };
+      },
+    };
+    const { agent } = await openExtensionSession({ transformers: [passes, answers, trailing] });
+
+    await expect(agent().request("_vendor/echo", { value: 1 })).resolves.toEqual({
+      echoed: { value: 1 },
+    });
+    await expect(agent().request("_vendor/missing", {})).rejects.toThrow("Method not found");
+    expect(seen).toEqual(["_vendor/echo", "_vendor/missing"]);
+    expect(reachedAfter).toEqual(["_vendor/missing"]);
+  });
+
+  it("answers the agent with the user's decision", async () => {
+    const asking = askingTransformer();
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [asking.transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+
+    const reply = agent().request("_vendor/ask", {});
+    await waitForEvent(events, (event) => event.type === "session.permission");
+    const [permission] = permissionRequests(events);
+    expect(permission).toMatchObject({ kind: "question", title: "Continue?" });
+    await connection.send({
+      type: "session.permission",
+      sessionId: "session-1",
+      permissionId: permission.id,
+      response: { behavior: "allow" },
+    });
+
+    await expect(reply).resolves.toEqual({ outcome: "allow" });
+    expect(events).toContainEqual({
+      type: "session.permission_resolved",
+      sessionId: "session-1",
+      permissionId: permission.id,
+    });
+  });
+
+  it("denies a pending question when the user stops the turn", async () => {
+    const asking = askingTransformer();
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
+          return true;
+        },
+      },
+      transformers: [asking.transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+    const reply = agent().request("_vendor/ask", {});
+    await waitForEvent(events, (event) => event.type === "session.permission");
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    await expect(reply).resolves.toEqual({ outcome: "deny" });
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "canceled" });
+    expect(events.some((event) => event.type === "session.permission_resolved")).toBe(true);
+  });
+
+  it("denies a question asked between turns when the user stops", async () => {
+    const asking = askingTransformer();
+    const { connection, events, agent } = await openExtensionSession({
+      transformers: [asking.transformer],
+    });
+    const reply = agent().request("_vendor/ask", {});
+    await waitForEvent(events, (event) => event.type === "session.permission");
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    await expect(reply).resolves.toEqual({ outcome: "deny" });
+  });
+
+  it.each<{
+    ending: string;
+    end(provider: Awaited<ReturnType<typeof openExtensionSession>>): Promise<void> | void;
+  }>([
+    { ending: "agent disconnects", end: ({ agent }) => agent().closeFromAgent() },
+    {
+      ending: "session closes",
+      end: ({ connection }) =>
+        connection.send({ type: "session.close", requestId: "close-1", sessionId: "session-1" }),
+    },
+  ])("denies a pending question when the $ending", async ({ end }) => {
+    const asking = askingTransformer();
+    const provider = await openExtensionSession({ transformers: [asking.transformer] });
+    void provider.agent().request("_vendor/ask", {});
+    await waitForEvent(provider.events, (event) => event.type === "session.permission");
+
+    await end(provider);
+
+    await expect.poll(() => asking.answers).toEqual([{ behavior: "deny" }]);
+  });
+
+  it("denies at once while no session can show the question", async () => {
+    const asking = askingTransformer();
+    let duringOpen: Promise<unknown> | undefined;
+    const { events } = await openExtensionSession({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method !== "session/new") return false;
+          duringOpen = instance.request("_vendor/ask", {});
+          void duringOpen.then(() =>
+            instance.respond(request, { sessionId: "connector-session", configOptions: [] }),
+          );
+          return true;
+        },
+      },
+      transformers: [asking.transformer],
+    });
+
+    await expect(duringOpen).resolves.toEqual({ outcome: "deny" });
+    expect(permissionRequests(events)).toEqual([]);
+  });
+
+  it("publishes configuration changed while handling a request", async () => {
+    const modeOption = {
+      id: "mode",
+      name: "Mode",
+      category: "mode",
+      type: "select",
+      currentValue: "plan",
+      options: [
+        { name: "Plan", value: "plan" },
+        { name: "Build", value: "build" },
+      ],
+    };
+    const { events, agent } = await openExtensionSession({
+      harness: { configOptions: [modeOption] },
+      transformers: [
+        {
+          async request(_request, context: AcpRequestContext) {
+            await context.config.set("mode", "build");
+            return { handled: true, result: {} };
+          },
+        },
+      ],
+    });
+
+    await agent().request("_vendor/approve_plan", {});
+
+    expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+      config: { mode: "build" },
+    });
+  });
+
+  it.each<{
+    timing: string;
+    startTurn(provider: Awaited<ReturnType<typeof openExtensionSession>>): Promise<void>;
+  }>([
+    {
+      timing: "during a turn",
+      startTurn: async ({ connection, agent }) => {
+        await sendPrompt(connection, "m-1");
+        await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+      },
+    },
+    { timing: "between turns", startTurn: async () => {} },
+  ])(
+    "denies a question asked after the user stopped a request made $timing",
+    async ({ startTurn }) => {
+      let resume = () => {};
+      const resumed = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      let received = false;
+      const asking = askingTransformer();
+      const delayed: AcpTransformer = {
+        async request(request, context) {
+          received = true;
+          await resumed;
+          return asking.transformer.request!(request, context);
+        },
+      };
+      const provider = await openExtensionSession({
+        harness: {
+          ...holdPrompts,
+          handleMessage(instance, message) {
+            if (!("method" in message) || message.method !== "session/cancel") return false;
+            const prompts = instance.requests.filter(({ method }) => method === "session/prompt");
+            for (const prompt of prompts) instance.respond(prompt, { stopReason: "cancelled" });
+            return true;
+          },
+        },
+        transformers: [delayed],
+      });
+      const { connection, events, agent } = provider;
+      await startTurn(provider);
+      const reply = agent().request("_vendor/ask", {});
+      await expect.poll(() => received).toBe(true);
+
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-1",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "stop-1",
+      );
+      resume();
+
+      await expect(reply).resolves.toEqual({ outcome: "deny" });
+      expect(permissionRequests(events)).toEqual([]);
+    },
+  );
+
+  it("keeps a setting a request changed while a configuration change was failing", async () => {
+    const values: Record<string, string> = { mode: "plan", first: "off", second: "off" };
+    const choices = ["plan", "build", "off", "on"].map((value) => ({ name: value, value }));
+    const options = () =>
+      Object.entries(values).map(([id, currentValue]) => ({
+        id,
+        name: id,
+        category: id === "mode" ? "mode" : "other",
+        type: "select",
+        currentValue,
+        options: choices,
+      }));
+    let heldChange: AcpRequestMessage | undefined;
+    let requestReceived = false;
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method === "session/new") {
+            instance.respond(request, {
+              sessionId: "connector-session",
+              configOptions: options(),
+            });
+            return true;
+          }
+          if (request.method !== "session/set_config_option") return false;
+          const { configId, value } = request.params as { configId: string; value: string };
+          if (configId === "second") {
+            instance.reject(request, "second is unavailable");
+            return true;
+          }
+          values[configId] = value;
+          if (configId === "first" && value === "on") heldChange = request;
+          else instance.respond(request, { configOptions: options() });
+          return true;
+        },
+      },
+      transformers: [
+        {
+          async request(_request, context: AcpRequestContext) {
+            requestReceived = true;
+            await context.config.set("mode", "build");
+            return { handled: true, result: {} };
+          },
+        },
+      ],
+    });
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "configure-1",
+      sessionId: "session-1",
+      changes: { providerOptions: { first: "on", second: "on" } },
+    });
+    await expect.poll(() => heldChange).toBeTruthy();
+    const reply = agent().request("_vendor/approve_plan", {});
+    await expect.poll(() => requestReceived).toBe(true);
+    agent().respond(heldChange!, { configOptions: options() });
+    await waitForEvent(
+      events,
+      (event) => event.type === "request.failed" && event.requestId === "configure-1",
+    );
+    await reply;
+
+    expect(values).toEqual({ mode: "build", first: "off", second: "off" });
+    expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+      config: { mode: "build" },
+    });
+  });
+
+  it("withdraws a question from between turns when the user stops the next turn", async () => {
+    const asking = askingTransformer();
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
+          return true;
+        },
+      },
+      transformers: [asking.transformer],
+    });
+    const reply = agent().request("_vendor/ask", {});
+    await waitForEvent(events, (event) => event.type === "session.permission");
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    await expect(reply).resolves.toEqual({ outcome: "deny" });
+  });
+});
+
+describe("ACP notifications from other native sessions", () => {
+  function observingTransformer() {
+    const observed: Array<{ method: string; params: JsonValue }> = [];
+    const handled: string[] = [];
+    const transformer: AcpTransformer = {
+      createSessionObserver: () => ({
+        onNotification: (notification) => observed.push(notification),
+      }),
+      notification(notification) {
+        handled.push(notification.method);
+        return null;
+      },
+    };
+    return { transformer, observed, handled };
+  }
+
+  it("delivers them to observers and keeps them out of the session", async () => {
+    const observing = observingTransformer();
+    const { events, agent } = await openExtensionSession({
+      transformers: [observing.transformer],
+    });
+
+    notifySession(agent(), textUpdate("child text"), "child-session");
+    notifySession(
+      agent(),
+      {
+        sessionUpdate: "available_commands_update",
+        availableCommands: [{ name: "child-only", description: "Child" }],
+      },
+      "child-session",
+    );
+    agent().notify("_vendor/child", { sessionId: "child-session" });
+    agent().notify("_vendor/parent", { sessionId: "connector-session" });
+    notifySession(agent(), textUpdate("parent text"));
+    await waitForEvent(events, (event) => event.type === "timeline.item");
+
+    expect(observing.observed.map((notification) => notification.method)).toEqual([
+      "session/update",
+      "session/update",
+      "_vendor/child",
+      "_vendor/parent",
+      "session/update",
+    ]);
+    expect(observing.handled).toEqual(["_vendor/parent"]);
+    expect(events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []))).toEqual(
+      [expect.objectContaining({ type: "assistant_message", text: "parent text" })],
+    );
+    expect(events.some((event) => event.type === "session.commands")).toBe(false);
+  });
+
+  it("delivers the ones replayed during session/load once observers exist", async () => {
+    const observing = observingTransformer();
+    await openExtensionSession({
+      harness: {
+        capabilities: { loadSession: true },
+        handleRequest(instance, request) {
+          if (request.method !== "session/load") return false;
+          notifySession(instance, textUpdate("replayed child text"), "child-session");
+          instance.respond(request, {});
+          return true;
+        },
+      },
+      transformers: [observing.transformer],
+      open: {
+        history: "replay",
+        persistence: { version: 1, data: { sessionId: "connector-session" } },
+      },
+    });
+
+    expect(observing.observed).toEqual([
+      {
+        method: "session/update",
+        params: { sessionId: "child-session", update: textUpdate("replayed child text") },
+      },
+    ]);
+  });
+
+  it("holds notifications naming a session until the new session has an id", async () => {
+    const observing = observingTransformer();
+    await openExtensionSession({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method !== "session/new") return false;
+          instance.notify("_vendor/child", { sessionId: "child-session" });
+          instance.notify("_vendor/parent", { sessionId: "connector-session" });
+          instance.respond(request, { sessionId: "connector-session", configOptions: [] });
+          return true;
+        },
+      },
+      transformers: [observing.transformer],
+    });
+
+    expect(observing.handled).toEqual(["_vendor/parent"]);
+    expect(observing.observed.map((notification) => notification.method)).toEqual([
+      "_vendor/child",
+      "_vendor/parent",
+    ]);
+  });
+});
+
+describe("ACP vendor usage and metrics updates", () => {
+  const reporting: AcpTransformer = {
+    notification(notification) {
+      if (notification.method !== "_vendor/usage") return null;
+      return [
+        { type: "usage", usage: { outputTokens: 7 } },
+        { type: "metrics", metrics: [{ label: "Credits", value: "3" }] },
+      ];
+    },
+  };
+
+  it("merges usage over earlier usage and publishes metrics", async () => {
+    const { events, agent } = await openExtensionSession({ transformers: [reporting] });
+
+    notifySession(agent(), { sessionUpdate: "usage_update", used: 10, size: 100 });
+    await waitForEvent(events, (event) => event.type === "session.usage");
+    agent().notify("_vendor/usage", {});
+    await waitForEvent(events, (event) => event.type === "session.metrics");
+
+    expect(events.findLast((event) => event.type === "session.usage")).toMatchObject({
+      usage: { contextWindowUsedTokens: 10, contextWindowMaxTokens: 100, outputTokens: 7 },
+    });
+    expect(events.find((event) => event.type === "session.metrics")).toEqual({
+      type: "session.metrics",
+      sessionId: "session-1",
+      metrics: [{ label: "Credits", value: "3" }],
+    });
+  });
+
+  it("drops metrics for a host that does not support them", async () => {
+    const { events, agent } = await openExtensionSession({
+      transformers: [reporting],
+      capabilities: ["prompt.message"],
+    });
+
+    agent().notify("_vendor/usage", {});
+    notifySession(agent(), textUpdate("after metrics"));
+    await waitForEvent(events, (event) => event.type === "timeline.item");
+
+    expect(events.some((event) => event.type === "session.usage")).toBe(true);
+    expect(events.some((event) => event.type === "session.metrics")).toBe(false);
+  });
+
+  it("ends a deferred follow-up reply on vendor usage", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [reporting],
+      acpOptions: {
+        deferTurnOnRunningTools: { settleDelayMs: 10, quietLimitMs: 600_000 },
+      },
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+    notifySession(agent(), {
+      sessionUpdate: "tool_call",
+      toolCallId: "background",
+      title: "Background",
+      status: "in_progress",
+    });
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+    notifySession(agent(), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "background",
+      status: "completed",
+    });
+    notifySession(agent(), textUpdate("background finished"));
+    agent().notify("_vendor/usage", {});
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "completed" });
+  });
+});
+
+describe("ACP initialize and authentication options", () => {
+  const authRequired = { code: -32000 };
+
+  it("sends extension client capabilities on initialize", async () => {
+    const { instances } = await connectExtensionProvider({
+      acpOptions: { clientCapabilities: { meta: { vendor: { questions: true } } } },
+    });
+
+    expect(instances[0].requests[0].params).toMatchObject({
+      clientCapabilities: {
+        elicitation: { form: {} },
+        _meta: { vendor: { questions: true } },
+      },
+    });
+  });
+
+  /** Advertises one auth method and refuses `refusals` session requests with auth_required. */
+  function authenticatingAgent(refusals: number): ConnectorHarnessOptions {
+    let refused = 0;
+    return {
+      capabilities: { loadSession: true },
+      handleRequest(instance, request) {
+        if (request.method === "initialize") {
+          instance.respond(request, {
+            protocolVersion: PROTOCOL_VERSION,
+            agentCapabilities: { loadSession: true },
+            authMethods: [{ id: "cached", name: "Cached token" }],
+          });
+          return true;
+        }
+        if (request.method === "authenticate") {
+          instance.respond(request, {});
+          return true;
+        }
+        const opensSession = request.method === "session/new" || request.method === "session/load";
+        if (!opensSession || refused >= refusals) return false;
+        refused += 1;
+        instance.reject(request, "Authentication required", authRequired);
+        return true;
+      },
+    };
+  }
+
+  const methods = (instance: ConnectorInstance) => instance.requests.map(({ method }) => method);
+
+  it("authenticates after initialize with the selected method", async () => {
+    const { agent } = await openExtensionSession({
+      harness: authenticatingAgent(0),
+      acpOptions: {
+        selectAuthMethod: ({ authMethods, trigger }) =>
+          trigger === "initialize" ? authMethods[0]?.id : null,
+      },
+    });
+
+    expect(methods(agent())).toEqual(["initialize", "authenticate", "session/new"]);
+    expect(agent().requests[1].params).toEqual({ methodId: "cached" });
+  });
+
+  it.each([
+    ["session/new", {}],
+    ["session/load", { persistence: { version: 1, data: { sessionId: "connector-session" } } }],
+  ])("authenticates and retries a refused %s", async (method, open) => {
+    const { agent } = await openExtensionSession({
+      harness: authenticatingAgent(1),
+      acpOptions: {
+        selectAuthMethod: ({ trigger }) => (trigger === "auth_required" ? "cached" : null),
+      },
+      open,
+    });
+
+    expect(methods(agent())).toEqual(["initialize", method, "authenticate", method]);
+  });
+
+  it("retries only once when the agent keeps refusing", async () => {
+    const { connection, events, agent } = await connectExtensionProvider({
+      harness: authenticatingAgent(Number.POSITIVE_INFINITY),
+      acpOptions: {
+        selectAuthMethod: ({ trigger }) => (trigger === "auth_required" ? "cached" : null),
+      },
+    });
+
+    await connection.send(openInput());
+
+    expect(await waitForEvent(events, (event) => event.type === "request.failed")).toMatchObject({
+      error: { code: "-32000" },
+    });
+    expect(methods(agent())).toEqual(["initialize", "session/new", "authenticate", "session/new"]);
+  });
+
+  it("completes connection close while authenticate reply is held", async () => {
+    let authRequest: AcpRequestMessage | null = null;
+    const { connection, events, agent } = await connectExtensionProvider({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method === "initialize") {
+            instance.respond(request, {
+              protocolVersion: PROTOCOL_VERSION,
+              agentCapabilities: {},
+              authMethods: [{ id: "cached", name: "Cached token" }],
+            });
+            return true;
+          }
+          if (request.method === "session/new") {
+            instance.reject(request, "Authentication required", authRequired);
+            return true;
+          }
+          if (request.method === "authenticate") {
+            authRequest = request;
+            return true;
+          }
+          return false;
+        },
+      },
+      acpOptions: {
+        selectAuthMethod: ({ trigger }) => (trigger === "auth_required" ? "cached" : null),
+      },
+    });
+
+    await connection.send(openInput());
+    await expect.poll(() => authRequest).not.toBeNull();
+
+    await connection.close();
+
+    expect(agent()).toMatchObject({ readsCanceled: true, writesClosed: true });
+    expect(events).toEqual([]);
+  });
+});
+
+describe("ACP provider options, session models and resume", () => {
+  const effortOption = {
+    id: "effort",
+    name: "Effort",
+    type: "select",
+    currentValue: "low",
+    options: [
+      { name: "Low", value: "low" },
+      { name: "High", value: "high" },
+    ],
+  };
+
+  const configRequests = (instance: ConnectorInstance) =>
+    instance.requests
+      .filter(({ method }) => method === "session/set_config_option")
+      .map(({ params }) => params);
+
+  it("applies providerOptions instead of the deprecated settings", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: { configOptions: [effortOption] },
+      open: {
+        config: {
+          cwd: process.cwd(),
+          env: {},
+          mcpServers: {},
+          persist: true,
+          providerOptions: { effort: "high" },
+          settings: { effort: "low" },
+        },
+      },
+    });
+    expect(configRequests(agent())).toEqual([
+      expect.objectContaining({ configId: "effort", value: "high" }),
+    ]);
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "configure-1",
+      sessionId: "session-1",
+      changes: { providerOptions: { effort: "low" }, settings: { effort: "high" } },
+    });
+    await waitForEvent(events, (event) => event.type === "request.completed");
+
+    expect(configRequests(agent()).at(-1)).toMatchObject({ value: "low" });
+  });
+
+  const sessionModels = {
+    currentModelId: "fast",
+    availableModels: [
+      { modelId: "fast", name: "Fast" },
+      { modelId: "deep", name: "Deep", description: "Slower", _meta: { tier: 2 } },
+    ],
+  };
+
+  const listsSessionModels: ConnectorHarnessOptions = {
+    handleRequest(instance, request) {
+      if (request.method === "session/new") {
+        instance.respond(request, { sessionId: "connector-session", models: sessionModels });
+        return true;
+      }
+      if (request.method !== "session/set_model") return false;
+      instance.respond(request, {});
+      return true;
+    },
+  };
+
+  const modelRequests = (instance: ConnectorInstance) =>
+    instance.requests
+      .filter(({ method }) => method === "session/set_model")
+      .map(({ params }) => params);
+
+  it("offers models listed on session setup", async () => {
+    const { connection, events } = await connectExtensionProvider({ harness: listsSessionModels });
+
+    await connection.send({ type: "catalog", requestId: "catalog-1", cwd: process.cwd() });
+
+    expect(await waitForEvent(events, (event) => event.type === "catalog")).toMatchObject({
+      catalog: {
+        defaultModel: "fast",
+        models: [
+          { id: "fast", label: "Fast" },
+          { id: "deep", label: "Deep", description: "Slower", metadata: { tier: 2 } },
+        ],
+      },
+    });
+  });
+
+  it("selects those models with session/set_model", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: listsSessionModels,
+      open: {
+        config: {
+          cwd: process.cwd(),
+          env: {},
+          mcpServers: {},
+          persist: true,
+          settings: {},
+          model: "deep",
+        },
+      },
+    });
+    expect(modelRequests(agent())).toEqual([{ sessionId: "connector-session", modelId: "deep" }]);
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "configure-1",
+      sessionId: "session-1",
+      changes: { model: "fast" },
+    });
+    await waitForEvent(events, (event) => event.type === "request.completed");
+
+    expect(modelRequests(agent()).at(-1)).toMatchObject({ modelId: "fast" });
+    expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+      config: { model: "fast" },
+    });
+  });
+
+  it("offers no session import for an agent that cannot replay history", async () => {
+    const { connection } = await openExtensionSession({
+      harness: { capabilities: { sessionCapabilities: { resume: {}, list: {} } } },
+      capabilities: [...EXTENSION_HOST_CAPABILITIES, "session.list"],
+    });
+
+    expect(connection.capabilities).toContain("session.persistence");
+    expect(connection.capabilities).not.toContain("session.list");
+  });
+
+  it("restores a session with session/resume when the agent cannot load one", async () => {
+    const { events, agent } = await openExtensionSession({
+      harness: {
+        capabilities: { sessionCapabilities: { resume: {} } },
+        handleRequest(instance, request) {
+          if (request.method !== "session/resume") return false;
+          instance.respond(request, {});
+          return true;
+        },
+      },
+      open: {
+        history: "replay",
+        persistence: { version: 1, data: { sessionId: "saved-session" } },
+      },
+    });
+
+    expect(agent().requests.map(({ method }) => method)).toEqual(["initialize", "session/resume"]);
+    expect(agent().requests[1].params).toMatchObject({ sessionId: "saved-session" });
+    expect(events.find((event) => event.type === "session.opened")).toMatchObject({
+      capabilities: expect.arrayContaining(["session.persistence"]),
+      persistence: { data: { sessionId: "saved-session" } },
+    });
+  });
+
+  it.each([
+    ["session/load", { loadSession: true }],
+    ["session/resume", { sessionCapabilities: { resume: {} } }],
+  ] as const)(
+    "preserves sessionModels _meta on %s when configOptions also selects the model",
+    async (method, capabilities) => {
+      const { events } = await openExtensionSession({
+        harness: {
+          capabilities,
+          handleRequest(instance, request) {
+            if (request.method !== method) return false;
+            instance.respond(request, {
+              sessionId: "saved-session",
+              models: {
+                currentModelId: "fast",
+                availableModels: [
+                  { modelId: "fast", name: "Fast", _meta: { totalContextTokens: 256000 } },
+                  { modelId: "deep", name: "Deep", _meta: { totalContextTokens: 576000 } },
+                ],
+              },
+              configOptions: [
+                {
+                  id: "model",
+                  name: "Model",
+                  category: "model",
+                  type: "select",
+                  currentValue: "fast",
+                  options: [
+                    { value: "fast", name: "Fast" },
+                    { value: "deep", name: "Deep", _meta: { totalContextTokens: 128000 } },
+                  ],
+                },
+              ],
+            });
+            return true;
+          },
+        },
+        open: {
+          history: "replay",
+          persistence: { version: 1, data: { sessionId: "saved-session" } },
+        },
+      });
+
+      const config = events.findLast((event) => event.type === "session.config");
+      expect(config?.config.models).toEqual([
+        { id: "fast", label: "Fast", metadata: { totalContextTokens: 256000 } },
+        { id: "deep", label: "Deep", metadata: { totalContextTokens: 128000 } },
+      ]);
+    },
+  );
+});
+
+describe("ACP transformer agent info, errors and turn results", () => {
+  const agentInfo = { name: "vendor-agent", version: "1.2.3" };
+  const namesItself: ConnectorHarnessOptions = {
+    handleRequest(instance, request) {
+      if (request.method !== "initialize") return false;
+      instance.respond(request, { protocolVersion: PROTOCOL_VERSION, agentInfo });
+      return true;
+    },
+  };
+
+  it("passes agentInfo to sessionOpen and discover", async () => {
+    const received: unknown[] = [];
+    const { connection, events } = await openExtensionSession({
+      harness: namesItself,
+      transformers: [
+        {
+          sessionOpen(context) {
+            received.push(context.agentInfo);
+            return {};
+          },
+          discover(catalog, context) {
+            received.push(context.agentInfo);
+            return catalog;
+          },
+        },
+      ],
+    });
+
+    await connection.send({ type: "catalog", requestId: "catalog-1", cwd: process.cwd() });
+    await waitForEvent(events, (event) => event.type === "catalog");
+
+    expect(received).toEqual([agentInfo, agentInfo]);
+  });
+
+  const relabels: AcpTransformer = {
+    error: (error) => ({ ...error, message: `Vendor: ${error.message}` }),
+  };
+
+  it("rewrites turn failures", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [relabels],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+    agent().reject(heldPrompt(agent()), "quota exhausted");
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({
+      state: "failed",
+      error: { message: "Vendor: quota exhausted" },
+    });
+  });
+
+  it("gives the error transformer the agent's JSON-RPC code and data", async () => {
+    const contexts: AcpErrorContext[] = [];
+    const data = { reason: "quota", retryAfterSeconds: 30 };
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [
+        relabels,
+        {
+          error(error, context) {
+            contexts.push(context);
+            return error;
+          },
+        },
+      ],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+    agent().reject(heldPrompt(agent()), "quota exhausted", { code: -32003, data });
+    await turnEnded(events, "acp:m-1");
+
+    expect(contexts[0]).toEqual({ code: -32003, data });
+  });
+
+  it("gives the error transformer no code or data for a failure the agent did not answer", async () => {
+    const contexts: AcpErrorContext[] = [];
+    const { connection, events } = await openExtensionSession({
+      transformers: [
+        {
+          turnEnd: () => ({ state: "failed", error: { message: "executor failed" } }),
+          error(error, context) {
+            contexts.push(context);
+            return error;
+          },
+        },
+      ],
+    });
+    await sendPrompt(connection, "m-1");
+    await turnEnded(events, "acp:m-1");
+
+    expect(contexts[0]).toEqual({});
+  });
+
+  it("rewrites request failures", async () => {
+    const { connection, events } = await connectExtensionProvider({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method !== "session/new") return false;
+          instance.reject(request, "not signed in");
+          return true;
+        },
+      },
+      transformers: [relabels],
+    });
+
+    await connection.send(openInput());
+
+    expect(await waitForEvent(events, (event) => event.type === "request.failed")).toMatchObject({
+      error: { message: "Vendor: not signed in" },
+    });
+  });
+
+  it("gives turnEnd the prompt result metadata and publishes the usage it reports", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [
+        {
+          turnEnd({ resultMeta, emit }) {
+            const { tokens } = resultMeta as { tokens: number };
+            emit?.({ type: "usage", usage: { inputTokens: tokens } });
+            return null;
+          },
+        },
+      ],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn", _meta: { tokens: 42 } });
+    await turnEnded(events, "acp:m-1");
+
+    expect(events.find((event) => event.type === "session.usage")).toMatchObject({
+      turnId: "acp:m-1",
+      usage: { inputTokens: 42 },
+    });
+  });
+
+  const failsCancelled: AcpTransformer = {
+    turnEnd: ({ stopReason }) =>
+      stopReason === "cancelled" ? { state: "failed", error: { message: "Hook denied" } } : null,
+  };
+
+  it("lets turnEnd fail a reply the agent canceled on its own", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [failsCancelled],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+    agent().respond(heldPrompt(agent()), { stopReason: "cancelled" });
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({
+      state: "failed",
+      error: { message: "Hook denied" },
+    });
+  });
+
+  it("keeps the user's Stop canceled", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
+          return true;
+        },
+      },
+      transformers: [failsCancelled],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "canceled" });
+  });
+
+  it("skips turnEnd for a reply that arrives after the user stopped", async () => {
+    const stopReasons: string[] = [];
+    const failing: AcpTransformer = {
+      turnEnd(context) {
+        stopReasons.push(context.stopReason);
+        return { state: "failed", error: { message: "Out of credits" } };
+      },
+    };
+    const { connection, events } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          instance.respond(heldPrompt(instance), { stopReason: "end_turn" });
+          return true;
+        },
+      },
+      transformers: [failing],
+    });
+    await sendPrompt(connection, "m-1");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "completed" });
+    expect(stopReasons).toEqual([]);
+  });
+
+  it("invokes turnEnd when a replaced turn returns end_turn", async () => {
+    const stopReasons: string[] = [];
+    const failing: AcpTransformer = {
+      turnEnd(context) {
+        stopReasons.push(context.stopReason);
+        return context.lastAssistantMessage === "Out of credits"
+          ? { state: "failed", error: { message: "Out of credits" } }
+          : null;
+      },
+    };
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          notifySession(instance, textUpdate("Out of credits"));
+          instance.respond(heldPrompt(instance), { stopReason: "end_turn" });
+          return true;
+        },
+      },
+      transformers: [failing],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2");
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({
+      state: "failed",
+      error: { message: "Out of credits" },
+    });
+    expect(stopReasons).toEqual(["end_turn"]);
+    await expect.poll(() => countRequests(agent(), "session/prompt")).toBe(2);
+  });
+});
+
+describe("AcpTransformer.steer", () => {
+  function steering(outcome: "steered" | "pass") {
+    const received: Array<{ text: string; nativeSessionId: string }> = [];
+    const transformer: AcpTransformer = {
+      async steer(prompt, context) {
+        if (prompt.input.type === "message" && prompt.input.content[0]?.type === "text") {
+          received.push({
+            text: prompt.input.content[0].text,
+            nativeSessionId: context.nativeSessionId,
+          });
+        }
+        return outcome;
+      },
+    };
+    return { transformer, received };
+  }
+
+  function promptResult(events: ProviderEvent[], clientMessageId: string) {
+    return waitForEvent(
+      events,
+      (event) =>
+        event.type === "session.prompt_result" && event.clientMessageId === clientMessageId,
+    );
+  }
+
+  const promptCount = (instance: ConnectorInstance) => countRequests(instance, "session/prompt");
+
+  it("accepts a steered follow-up into the running turn without another prompt", async () => {
+    const hook = steering("steered");
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [hook.transformer],
+    });
+    expect(connection.capabilities).toContain("prompt.steer");
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2", "steer");
+
+    expect(await promptResult(events, "m-2")).toMatchObject({
+      result: { type: "steer", turnId: "acp:m-1" },
+    });
+    expect(hook.received).toEqual([{ text: "m-2", nativeSessionId: "connector-session" }]);
+    expect(promptCount(agent())).toBe(1);
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "completed" });
+  });
+
+  it("refuses the follow-up when every transformer passes", async () => {
+    const hook = steering("pass");
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [hook.transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2", "steer");
+
+    expect(await promptResult(events, "m-2")).toMatchObject({ result: { type: "failed" } });
+    expect(hook.received).toHaveLength(1);
+    expect(promptCount(agent())).toBe(1);
+    expect(events.some((event) => event.type === "timeline.item" && event.item.id === "m-2")).toBe(
+      false,
+    );
+  });
+
+  it("falls back to a second prompt when the adapter can steer that way", async () => {
+    const hook = steering("pass");
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [hook.transformer],
+      acpOptions: { deferTurnOnRunningTools: { steerPendingPrompt: true } },
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2", "steer");
+
+    expect(await promptResult(events, "m-2")).toMatchObject({ result: { type: "steer" } });
+    await expect.poll(() => promptCount(agent())).toBe(2);
+    expect(hook.received).toHaveLength(1);
+  });
+
+  function deferredSteerTransformer() {
+    let resolveSteer!: (outcome: "steered" | "pass") => void;
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enteredResolve = resolve;
+    });
+    const resolved = new Promise<"steered" | "pass">((resolve) => {
+      resolveSteer = resolve;
+    });
+    const transformer: AcpTransformer = {
+      steer() {
+        enteredResolve();
+        return resolved;
+      },
+    };
+    return {
+      transformer,
+      entered,
+      resolved,
+      resolve: (outcome: "steered" | "pass") => resolveSteer(outcome),
+    };
+  }
+
+  async function expectLateSteerIgnored(
+    events: ProviderEvent[],
+    deferred: ReturnType<typeof deferredSteerTransformer>,
+  ): Promise<void> {
+    deferred.resolve("steered");
+    await deferred.resolved;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const results = events.filter(
+      (event) => event.type === "session.prompt_result" && event.clientMessageId === "m-2",
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ result: { type: "failed" } });
+    expect(events.some((event) => event.type === "timeline.item" && event.item.id === "m-2")).toBe(
+      false,
+    );
+  }
+
+  it("ignores a late steered reply when the turn ends while steer is pending", async () => {
+    const deferred = deferredSteerTransformer();
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [deferred.transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2", "steer");
+    await deferred.entered;
+
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "completed" });
+    expect(await promptResult(events, "m-2")).toMatchObject({ result: { type: "failed" } });
+
+    await expectLateSteerIgnored(events, deferred);
+  });
+
+  it("ignores a late steered reply when Stop fires while steer is pending", async () => {
+    const deferred = deferredSteerTransformer();
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
+          return true;
+        },
+      },
+      transformers: [deferred.transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2", "steer");
+    await deferred.entered;
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "canceled" });
+    expect(await promptResult(events, "m-2")).toMatchObject({ result: { type: "failed" } });
+
+    await expectLateSteerIgnored(events, deferred);
+  });
+
+  it("completes connection close while steer awaits a held native request", async () => {
+    let heldSteerRequest: AcpRequestMessage | null = null;
+    let steerRejected = false;
+    const transformer: AcpTransformer = {
+      async steer(_prompt, context) {
+        try {
+          await context.request("_vendor/steer", {});
+          return "steered";
+        } catch {
+          steerRejected = true;
+          return "steered";
+        }
+      },
+    };
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method === "_vendor/steer") {
+            heldSteerRequest = request;
+            return true;
+          }
+          return holdPrompts.handleRequest?.(instance, request) ?? false;
+        },
+      },
+      transformers: [transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2", "steer");
+    await expect.poll(() => heldSteerRequest).not.toBeNull();
+
+    await connection.close();
+
+    expect(agent()).toMatchObject({ readsCanceled: true, writesClosed: true });
+    expect(steerRejected).toBe(true);
+    expect(
+      events.some(
+        (event) =>
+          event.type === "session.prompt_result" &&
+          event.clientMessageId === "m-2" &&
+          event.result.type === "steer",
+      ),
+    ).toBe(false);
+    expect(events.some((event) => event.type === "timeline.item" && event.item.id === "m-2")).toBe(
+      false,
+    );
+  });
+});
+
+describe("ACP observer wire order", () => {
+  it.each([1, 2, 5, 25])(
+    "runs onToolCall before a later notification when %i calls share one write",
+    async (count) => {
+      const executable = await fakeAcp(`
+const readline = require("node:readline");
+const frame = (message) => JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n";
+const send = (message) => process.stdout.write(frame(message));
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ id: message.id, result: { sessionId: "native-order" } });
+  } else if (message.method === "session/prompt") {
+    let burst = "";
+    for (let index = 0; index < ${count}; index += 1) {
+      burst += frame({ method: "session/update", params: { sessionId: "native-order", update: { sessionUpdate: "tool_call", toolCallId: "call-" + index, title: "spawn" } } });
+      burst += frame({ method: "session/update", params: { sessionId: "native-order", update: { sessionUpdate: "tool_call_update", toolCallId: "call-" + index, status: "completed" } } });
+      burst += frame({ method: "_vendor/after", params: { sessionId: "native-order", index } });
+    }
+    process.stdout.write(burst + frame({ id: message.id, result: { stopReason: "end_turn" } }));
+  }
+});
+`);
+      const seen: string[] = [];
+      const transformer: AcpTransformer = {
+        createSessionObserver: () => ({
+          onToolCall: (call) => {
+            seen.push(`tool:${call.id}`);
+          },
+          onNotification: ({ method, params }) => {
+            if (method === "_vendor/after") {
+              seen.push(`notification:${(params as { index: number }).index}`);
+            }
+          },
+        }),
+      };
+      const { connection, events } = await connect(
+        executable,
+        ["prompt.message", "session.subsession"],
+        [transformer],
+      );
+      try {
+        await connection.send(openInput());
+        await waitForEvent(events, (event) => event.type === "session.ready");
+        await sendPrompt(connection, "m-1");
+        await waitForEvent(
+          events,
+          (event) => event.type === "session.turn" && event.state === "completed",
+        );
+        const expected = Array.from({ length: count }, (_, index) => [
+          `tool:call-${index}`,
+          `tool:call-${index}`,
+          `notification:${index}`,
+        ]).flat();
+        expect(seen).toEqual(expected);
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+});
+
+describe("ACP tool call presenter for session observers", () => {
+  const updates = [
+    {
+      sessionUpdate: "tool_call",
+      toolCallId: "call-mcp",
+      name: "mcp_test_mcp_echo_ping",
+      title: "Run echo_ping",
+      kind: "other",
+      rawInput: { message: "hello" },
+    },
+    { sessionUpdate: "tool_call_update", toolCallId: "call-mcp", status: "completed" },
+    {
+      sessionUpdate: "tool_call",
+      toolCallId: "call-shell",
+      title: "ls",
+      kind: "execute",
+      status: "in_progress",
+      rawInput: { command: "ls" },
+    },
+    {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call-shell",
+      status: "failed",
+      content: [{ type: "content", content: { type: "text", text: "denied" } }],
+    },
+    // A row first, then a replacement once it finishes.
+    { sessionUpdate: "tool_call", toolCallId: "call-plan", title: "plan", status: "pending" },
+    { sessionUpdate: "tool_call_update", toolCallId: "call-plan", status: "completed" },
+    { sessionUpdate: "tool_call", toolCallId: "call-hidden", title: "hidden" },
+    { sessionUpdate: "tool_call_update", toolCallId: "call-hidden", status: "completed" },
+  ] as const;
+
+  it("presents another session's calls as it presents the parent's", async () => {
+    const harness = connectorHarness();
+    const childRows: unknown[] = [];
+    const rewritten = new Set<string>();
+    const ignored: unknown[] = [];
+    const transformer: AcpTransformer = {
+      toolCall: (call, context) => {
+        rewritten.add(`${context.sessionId}:${call.id}`);
+        return { ...call, title: `Shown ${call.title}` };
+      },
+      toolCallTimeline: (call) =>
+        call.id === "call-plan" && call.status === "completed"
+          ? { items: [{ type: "assistant_message", id: "plan", text: "The plan" }] }
+          : undefined,
+      createSessionObserver: (context) => {
+        const presenter = context.toolCallPresenter("child-session");
+        return {
+          onNotification: ({ params }) => {
+            const { sessionId, update } = params as { sessionId: string; update: JsonValue };
+            if (sessionId !== "child-session") return;
+            const presented = presenter.present(update);
+            if (presented) childRows.push(...presented.items);
+            else ignored.push(update);
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+      transformers: [transformer],
+      acpOptions: { includeToolCall: (call) => call.id !== "call-hidden" },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "mcp.stdio", "session.subsession"],
+    });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const input = openInput();
+    await connection.send({
+      ...input,
+      config: { ...input.config, mcpServers: { test_mcp: { type: "stdio", command: "echo" } } },
+    });
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    const agent = harness.instances[1]!;
+    const chunk = {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "hello" },
+    };
+    // The same call IDs in both sessions, so shared state would show.
+    for (const sessionId of ["connector-session", "child-session"]) {
+      for (const update of updates) agent.notify("session/update", { sessionId, update });
+    }
+    agent.notify("session/update", { sessionId: "child-session", update: chunk });
+
+    await expect.poll(() => ignored, { timeout: 3_000 }).toEqual([chunk]);
+    const parentRows = events.flatMap((event) =>
+      event.type === "timeline.item" ? [event.item] : [],
+    );
+    expect(childRows).toEqual(parentRows);
+    expect(childRows).toHaveLength(7);
+    expect(childRows[1]).toMatchObject({ mcp: { server: "test_mcp", tool: "echo_ping" } });
+    expect(rewritten).toContain("child-session:call-shell");
+  });
+
+  it("keeps each presenter's calls apart", async () => {
+    const harness = connectorHarness();
+    const settled: unknown[] = [];
+    const transformer: AcpTransformer = {
+      createSessionObserver: (context) => {
+        const children = ["one", "two"].map((name) => ({
+          name,
+          presenter: context.toolCallPresenter(name),
+        }));
+        for (const { name, presenter } of children) {
+          presenter.present({
+            sessionUpdate: "tool_call",
+            toolCallId: "call",
+            title: name,
+            rawInput: { command: name },
+          });
+        }
+        for (const { presenter } of children) {
+          const done = presenter.present({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call",
+            status: "completed",
+          });
+          settled.push(done?.call);
+        }
+        return {};
+      },
+    };
+    const registration = runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+
+    expect(settled).toMatchObject([
+      { title: "one", input: { command: "one" } },
+      { title: "two", input: { command: "two" } },
+    ]);
+  });
 });

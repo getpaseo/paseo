@@ -1,9 +1,12 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { resolveResourceBudgets } from "../../../src/constants/resource-budget-tables";
+import { expectChatLoaded } from "./agent-stream";
 import { openSettings } from "./app";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "./settings";
 import { runWorkspaceActionFromCommandCenter } from "./command-center-workspace-actions";
 import { seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { loadSessionMessageReaders } from "./new-workspace";
+import type { SeedDaemonClient } from "./seed-client";
 
 export async function withStreamingMarkdownOutline(
   run: (agent: MockAgentWorkspace) => Promise<void>,
@@ -52,6 +55,34 @@ function chatOutlinePrompt(page: Page, position: number): Locator {
 export async function expectChatOutlinePrompts(page: Page, count: number): Promise<void> {
   await expect(chatOutlineRail(page)).toBeVisible();
   await expect(chatOutlineRail(page).getByRole("tab")).toHaveCount(count);
+}
+
+export function chatOutlineList(page: Page): Locator {
+  return page.getByTestId("chat-outline-list");
+}
+
+export async function openChatOutlineListAtPosition(
+  page: Page,
+  position: number,
+  totalPrompts: number,
+): Promise<void> {
+  const tickIndex = Math.max(0, Math.min(23, Math.floor((position * 24 - 1) / totalPrompts)));
+  await chatOutlineRail(page).getByRole("tab").nth(tickIndex).hover();
+  await expect(chatOutlineList(page)).toBeVisible();
+}
+
+export async function clickChatOutlineListPrompt(
+  page: Page,
+  position: number,
+  totalPrompts: number,
+): Promise<void> {
+  await openChatOutlineListAtPosition(page, position, totalPrompts);
+  const list = chatOutlineList(page);
+  await list.hover();
+  const row = list.getByRole("option", { name: new RegExp(`^${position} of ${totalPrompts}:`) });
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(list).toBeHidden();
 }
 
 export async function expectNoChatOutline(page: Page): Promise<void> {
@@ -249,4 +280,31 @@ export async function observePromptIndexRequests(page: Page) {
     },
     requestedAgentIds: () => [...new Set(agentIds)],
   };
+}
+
+/**
+ * Visits enough other chats in the pane to unmount `agent`'s tab. Its transcript stays in
+ * memory, so reopening the tab draws it without asking the host.
+ */
+export async function unmountChatByVisitingOtherChats(
+  page: Page,
+  agent: { client: SeedDaemonClient; cwd: string; workspaceId: string },
+): Promise<void> {
+  const { mountedTabsPerPane } = resolveResourceBudgets({ isNative: false });
+  for (let index = 0; index < mountedTabsPerPane; index += 1) {
+    const other = await agent.client.createAgent({
+      provider: "mock",
+      cwd: agent.cwd,
+      workspaceId: agent.workspaceId,
+      title: `Other chat ${index + 1}`,
+      modeId: "load-test",
+      model: "ten-second-stream",
+    });
+    await openAgentTab(page, other.id);
+    await expectChatLoaded(page, other.id);
+  }
+}
+
+export async function openAgentTab(page: Page, agentId: string): Promise<void> {
+  await page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true }).click();
 }

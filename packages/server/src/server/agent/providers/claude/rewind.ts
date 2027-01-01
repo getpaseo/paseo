@@ -2,12 +2,7 @@ import { createReadStream } from "node:fs";
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import {
-  forkSession as claudeForkSession,
-  type Query,
-  type SessionStore,
-  type SessionStoreEntry,
-} from "@anthropic-ai/claude-agent-sdk";
+import type { Query, SessionStore, SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
 
 export interface ClaudeRewindSdk {
   forkSession(
@@ -20,11 +15,13 @@ export interface ClaudeRewindSdk {
 // provider can point Claude Code at another one. Forking through a store rooted at the
 // transcript's folder reads the session where Claude Code wrote it and writes the fork beside it.
 export const realClaudeRewindSdk: ClaudeRewindSdk = {
-  forkSession: (sessionId, options) =>
-    claudeForkSession(sessionId, {
+  forkSession: async (sessionId, options) => {
+    const { forkSession } = await import("@anthropic-ai/claude-agent-sdk");
+    return forkSession(sessionId, {
       upToMessageId: options.upToMessageId,
       sessionStore: projectFolderSessionStore(path.dirname(options.transcriptPath)),
-    }),
+    });
+  },
 };
 
 function projectFolderSessionStore(projectFolder: string): SessionStore {

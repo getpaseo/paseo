@@ -1,4 +1,8 @@
-import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
+import {
+  buildConnectionOffer,
+  RELAY_ROUTE_ID_PATTERN,
+  type ConnectionOffer,
+} from "@getpaseo/protocol/connection-offer";
 import {
   normalizeHostPort,
   normalizeLoopbackToLocalhost,
@@ -27,6 +31,11 @@ import { z } from "zod";
 export { DirectTcpHostConnectionSchema };
 export type DirectTcpHostConnection = Omit<WireDirectTcpHostConnection, "password">;
 
+/** A `local:` id stands in for a host until its daemon reports the real one. */
+export function isPlaceholderServerId(serverId: string): boolean {
+  return serverId.startsWith("local:");
+}
+
 export interface DirectSocketHostConnection {
   id: string;
   type: "directSocket";
@@ -53,6 +62,7 @@ export interface RelayHostConnection {
   relayEndpoint: string;
   useTls?: boolean;
   daemonPublicKeyB64: string;
+  routeId?: string;
   /**
    * Pinned once this daemon identity has negotiated protected endpoint
    * security, or when its pairing offer required it. Never cleared by a
@@ -99,9 +109,9 @@ export function normalizeHostLabel(value: string | null | undefined, serverId: s
 }
 
 export function orderHostsLocalFirst<T extends { serverId: string }>(
-  hosts: T[],
+  hosts: readonly T[],
   localServerId: string | null,
-): T[] {
+): readonly T[] {
   if (!localServerId) {
     return hosts;
   }
@@ -118,26 +128,18 @@ export function orderHostsLocalFirst<T extends { serverId: string }>(
 }
 
 /**
- * Resolves which host a settings host section should target: the picker
- * selection, else the local daemon, else the first connected host.
+ * The first preferred host that is saved, else the first saved host.
  *
- * Only a serverId that names a currently connected host is used. Both the
- * selection and the local daemon can name a host that isn't connected (a stale
- * selection, or a local daemon whose id persists in storage while it's stopped);
- * using one would resolve the section to an unknown id and render "host not found".
+ * A preference can name a host that isn't saved (a remembered host that was removed, or a local
+ * daemon whose id outlives it); using one would open Settings on an unknown host.
  */
 export function resolveActiveHostServerId(params: {
-  selectedServerId: string | null;
-  localServerId: string | null;
+  preferred: readonly (string | null)[];
   hosts: readonly { serverId: string }[];
-  orderedHosts: readonly { serverId: string }[];
 }): string | null {
-  const { selectedServerId, localServerId, hosts, orderedHosts } = params;
-  const connected = (serverId: string | null): string | null =>
-    serverId && hosts.some((host) => host.serverId === serverId) ? serverId : null;
-  return (
-    connected(selectedServerId) ?? connected(localServerId) ?? orderedHosts[0]?.serverId ?? null
-  );
+  const { preferred, hosts } = params;
+  const saved = preferred.find((serverId) => hosts.some((host) => host.serverId === serverId));
+  return saved ?? hosts[0]?.serverId ?? null;
 }
 
 function hostConnectionEquals(left: HostConnection, right: HostConnection): boolean {
@@ -160,14 +162,19 @@ function hostConnectionEquals(left: HostConnection, right: HostConnection): bool
     return remoteSshConnectionEquals(left, right);
   }
   if (left.type === "relay" && right.type === "relay") {
-    return (
-      left.relayEndpoint === right.relayEndpoint &&
-      left.useTls === right.useTls &&
-      left.daemonPublicKeyB64 === right.daemonPublicKeyB64
-    );
+    return relayHostConnectionEquals(left, right);
   }
 
   return false;
+}
+
+function relayHostConnectionEquals(left: RelayHostConnection, right: RelayHostConnection): boolean {
+  return (
+    left.relayEndpoint === right.relayEndpoint &&
+    left.useTls === right.useTls &&
+    left.daemonPublicKeyB64 === right.daemonPublicKeyB64 &&
+    left.routeId === right.routeId
+  );
 }
 
 function remoteSshConnectionEquals(
@@ -307,11 +314,20 @@ export interface UpsertHostConnectionResult {
   identityReplaced: boolean;
 }
 
+function resolveUpsertedHostPassword(input: {
+  password?: string;
+  savedPassword?: string;
+  identityReplaced: boolean;
+}): string | undefined {
+  return input.password || (input.identityReplaced ? undefined : input.savedPassword);
+}
+
 export function upsertHostConnectionInProfiles(input: {
   profiles: HostProfile[];
   serverId: string;
   label?: string;
   connection: HostConnection;
+  preferConnection?: boolean;
   password?: string;
   now?: string;
 }): UpsertHostConnectionResult {
@@ -364,19 +380,36 @@ export function upsertHostConnectionInProfiles(input: {
   const identityReplaced =
     normalizedConnection.type === "relay" &&
     findReplacedRelayKey(savedConnections, normalizedConnection.daemonPublicKeyB64) !== null;
-  const keptConnections = identityReplaced
-    ? savedConnections.filter((connection) => connection.type !== "relay")
-    : savedConnections;
+  const isRandomWindowsOwnerPipe =
+    normalizedConnection.type === "directPipe" &&
+    normalizedConnection.path.startsWith("\\\\.\\pipe\\paseo-owner-");
+  const keptConnections = (
+    identityReplaced
+      ? savedConnections.filter((connection) => connection.type !== "relay")
+      : savedConnections
+  ).filter(
+    (connection) =>
+      !isRandomWindowsOwnerPipe ||
+      connection.type !== "directPipe" ||
+      !connection.path.startsWith("\\\\.\\pipe\\paseo-owner-") ||
+      connection.id === normalizedConnection.id,
+  );
   const nextConnections = upsertHostConnectionById(keptConnections, normalizedConnection);
   const { password: savedPassword, ...prevWithoutPassword } = prev;
-  const nextPassword = password || (identityReplaced ? undefined : savedPassword);
+  const nextPassword = resolveUpsertedHostPassword({
+    password,
+    savedPassword,
+    identityReplaced,
+  });
   const nextLifecycle = prev.lifecycle;
   const nextLabel = prev.label === prev.serverId ? derivedLabel : prev.label;
-  const nextPreferredConnectionId =
-    prev.preferredConnectionId &&
-    nextConnections.some((connection) => connection.id === prev.preferredConnectionId)
-      ? prev.preferredConnectionId
-      : normalizedConnection.id;
+  const keepsPreviousPreference =
+    !input.preferConnection &&
+    Boolean(prev.preferredConnectionId) &&
+    nextConnections.some((connection) => connection.id === prev.preferredConnectionId);
+  const nextPreferredConnectionId = keepsPreviousPreference
+    ? prev.preferredConnectionId!
+    : normalizedConnection.id;
   const nextCreatedAt = matchedProfiles.reduce(
     (earliest, daemon) => (daemon.createdAt < earliest ? daemon.createdAt : earliest),
     prev.createdAt,
@@ -477,23 +510,19 @@ export function hostConnectionUri(connection: HostConnection, serverId: string):
       return `pipe://${connection.path}`;
     case "remoteSsh":
       return serializeSshTransportUri(connection);
-    case "relay":
+    case "relay": {
       if (!serverId || !connection.daemonPublicKeyB64) return null;
       return serializeRelayConnectionUri({
-        offer: {
-          v: 2,
+        offer: buildConnectionOffer({
           serverId,
           daemonPublicKeyB64: connection.daemonPublicKeyB64,
-          relay: {
-            endpoint: connection.relayEndpoint,
-            useTls:
-              connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
-          },
-          ...(connection.minimumSecurityMode
-            ? { minimumSecurityMode: connection.minimumSecurityMode }
-            : {}),
-        },
+          endpoint: connection.relayEndpoint,
+          useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+          routeId: connection.routeId,
+          minimumSecurityMode: connection.minimumSecurityMode,
+        }),
       });
+    }
     case "routed":
       return null;
   }
@@ -509,6 +538,7 @@ export function relayConnectionFromOffer(offer: ConnectionOffer): RelayHostConne
     relayEndpoint,
     useTls,
     daemonPublicKeyB64: offer.daemonPublicKeyB64.trim(),
+    ...(offer.v === 3 ? { routeId: offer.relay.routeId } : {}),
     ...(offer.minimumSecurityMode ? { minimumSecurityMode: offer.minimumSecurityMode } : {}),
   };
 }
@@ -574,6 +604,7 @@ const StoredHostConnectionSchema = z.discriminatedUnion("type", [
     relayEndpoint: z.string(),
     useTls: z.boolean().optional(),
     daemonPublicKeyB64: z.string(),
+    routeId: z.string().regex(RELAY_ROUTE_ID_PATTERN).optional(),
     minimumSecurityMode: z.literal("protected").optional(),
   }),
 ]);
@@ -638,6 +669,7 @@ function normalizeStoredConnection(connection: StoredHostConnection): HostConnec
         relayEndpoint,
         ...(useTls !== undefined ? { useTls } : {}),
         daemonPublicKeyB64,
+        ...(connection.routeId ? { routeId: connection.routeId } : {}),
         ...(connection.minimumSecurityMode
           ? { minimumSecurityMode: connection.minimumSecurityMode }
           : {}),

@@ -1,12 +1,12 @@
 ---
-title: Build a sidebar view
-description: Replace the content of Paseo's sidebar with your own React Native view.
+title: Sidebar views
+description: Replace Paseo's sidebar content with your own React Native view.
 nav: Sidebar views
-order: 47
-category: Plugins
+order: 52
+category: Extend
 ---
 
-# Build a sidebar view
+# Sidebar views
 
 A sidebar view replaces the content between Paseo's header and footer. You receive theme tokens,
 active entity refs and navigation methods, then render your own React Native UI. Install the
@@ -61,7 +61,7 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-Registration adds an option under **Settings > Sidebar > Sidebar view**. The user selects it;
+Registration adds an option under **Settings → Sidebar → Sidebar view**. The user selects it;
 installing the plugin leaves the current view selected. Header navigation, plugin header items,
 the callout and footer stay visible. A missing or disabled view falls back to Default view.
 A view that throws shows a placeholder with **Use default view**.
@@ -115,8 +115,9 @@ Existing workspace panels can continue passing a host-local string ID to `useWor
 `useAgent`. Prefer refs for a view spanning hosts. `useHosts()` retains its existing
 `serverId`, `label` and connection `status` fields.
 
-Workspace snapshots include `project`, `pinnedAt`, `labels`, `metadata`, `background`, `branch`,
-`lastPromptAt`, `parentAgent` and `createdAt` (null on older hosts). `parentWorkspace` is the ref
+Workspace snapshots include `project` (null for a workspace that belongs to no project), `pinnedAt`,
+`labels`, `metadata`, `background`, `branch`, `lastPromptAt`, `parentAgent` and `createdAt` (null on
+older hosts). `parentWorkspace` is the ref
 of the workspace whose agent created this one, on the same host. The app requires Paseo 0.18.
 It is null when the host records no parent, as for root workspaces. The parent may be archived, so `useWorkspace` can
 return null for it. Nest dispatched workspaces with
@@ -162,9 +163,111 @@ assigning an existing label keeps its color. The label-folder example adds the d
 before removing the source, so a failed assignment preserves the original folder. It owns the
 move gesture and error display.
 
+## Add row menus
+
+Use `ContextMenu` and `DropdownMenu` from `@getpaseo/plugin/client/ui` to attach right-click and
+button-triggered menus to sidebar rows. Share one lazy `getItems` function so closed rows allocate
+nothing and the same menu works on browsers, Electron, native GPUI desktop, iOS, and Android:
+
+```tsx
+import {
+  usePaseo,
+  useWorkspace,
+  type PluginSidebarViewProps,
+  type WorkspaceRef,
+} from "@getpaseo/plugin/client";
+import {
+  ContextMenu,
+  DropdownMenu,
+  Icon,
+  useToast,
+  type MenuEntry,
+} from "@getpaseo/plugin/client/ui";
+import { Pressable, Text, View } from "react-native";
+
+function WorkspaceRow({
+  reference,
+  navigation,
+  theme,
+}: {
+  reference: WorkspaceRef;
+  navigation: PluginSidebarViewProps["navigation"];
+  theme: PluginSidebarViewProps["theme"];
+}) {
+  const workspace = useWorkspace(reference);
+  const paseo = usePaseo();
+  const toast = useToast();
+  if (!workspace) return null;
+
+  const title = workspace.title ?? workspace.name;
+  const getItems = (): readonly MenuEntry[] => [
+    {
+      kind: "item",
+      id: "pin",
+      title: workspace.pinnedAt ? "Unpin" : "Pin",
+      icon: "Pin",
+      checked: Boolean(workspace.pinnedAt),
+      onPress: async () => {
+        await paseo.workspaces.ref(reference).setPinned(!workspace.pinnedAt);
+      },
+    },
+    {
+      kind: "menu",
+      id: "labels",
+      title: "Labels",
+      icon: "Tag",
+      items: ["Inbox", "Later"].map((label) => ({
+        kind: "item",
+        id: `label-${label}`,
+        title: label,
+        checked: workspace.labels.includes(label),
+        onPress: async () => {
+          const assigned = !workspace.labels.includes(label);
+          await paseo.workspaces.ref(reference).setLabel(label, { assigned });
+          toast.show(assigned ? `Added "${label}"` : `Removed "${label}"`, { variant: "success" });
+        },
+      })),
+    },
+    { kind: "separator", id: "sep-danger" },
+    {
+      kind: "item",
+      id: "archive",
+      title: "Archive",
+      icon: "Archive",
+      tone: "danger",
+      onPress: async () => {
+        const result = await paseo.workspaces.ref(reference).archive();
+        if (!result.archivedAt) {
+          toast.error(result.error ?? `Could not archive "${title}"`);
+        }
+      },
+    },
+  ];
+
+  return (
+    <ContextMenu title={title} items={getItems}>
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        <Pressable onPress={() => navigation.openWorkspace(reference)} style={{ flex: 1 }}>
+          <Text style={{ color: theme.colors.foreground }}>{title}</Text>
+        </Pressable>
+        <DropdownMenu title={title} items={getItems}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${title}`}>
+            <Icon name="Ellipsis" size={14} color={theme.colors.foregroundMuted} />
+          </Pressable>
+        </DropdownMenu>
+      </View>
+    </ContextMenu>
+  );
+}
+```
+
+See [ContextMenu and DropdownMenu](/docs/reference/plugins#contextmenu-and-dropdownmenu) for the
+full `MenuEntry` contract, and inspect `plugin-examples/sidebar-views/client/workspaces.tsx` for a
+runnable example.
+
 ## Keep layout choices on the device
 
-Define a [settings document](reference.md#settings-screens) with `scope: "device"` for collapsed
+Define a [settings document](/docs/reference/plugins#settings-screens) with `scope: "device"` for collapsed
 folders or manual order. `useSettings` reads and writes it through the same revision-based API
 as host settings. Device documents belong to the installation and settings ID, persist across
 app launches, and are shared across that installation's client surfaces. They are not synced

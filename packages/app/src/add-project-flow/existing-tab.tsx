@@ -1,11 +1,13 @@
 import { useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Folder, FolderOpen, Search } from "lucide-react-native";
+import Folder from "lucide-react-native/icons/folder";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import Search from "lucide-react-native/icons/search";
 import { buildProjectPickerOptions } from "@/components/project-picker-options";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
-import { isWeb } from "@/constants/platform";
+import { submitEditingOwnsEnter } from "./focused-control";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { shortenPath } from "@/utils/shorten-path";
 import type { AddProjectActions } from "./use-add-project-actions";
@@ -112,7 +114,9 @@ export function ExistingTab({
           <FormTextInput
             initialValue={query}
             onChangeText={onQueryChange}
-            onSubmitEditing={isWeb ? undefined : (view.primary.submit ?? undefined)}
+            onSubmitEditing={
+              submitEditingOwnsEnter ? (view.primary.submit ?? undefined) : undefined
+            }
             leading={searchIcon}
             placeholder="Search folders or enter a path"
             accessibilityLabel="Search folders"

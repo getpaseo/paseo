@@ -99,6 +99,17 @@ class AudioEngineTest {
         assertFalse(engine.isRecording)
     }
 
+    @Test fun stoppingAsyncWhileBackgroundedDoesNotRestartOnResume() {
+        startDictation()
+        main {
+            engine.pauseRecordingAndPlayer()
+            assertFalse(engine.stopRecordingAsync {})
+            engine.releaseAudioSession()
+            engine.resumeRecordingAndPlayer()
+        }
+        assertFalse(engine.isRecording)
+    }
+
     @Test fun dictationKeepsItsCaptureModeAfterBackgroundResume() {
         startDictation()
         main { engine.pauseRecordingAndPlayer(); engine.resumeRecordingAndPlayer() }
@@ -157,8 +168,10 @@ class AudioEngineTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 31)
-    fun stoppingDictationReleasesTheCommunicationRoute() {
-        startDictation()
+    fun stoppingConversationReleasesTheCommunicationRouteAndAudioMode() {
+        main { assertTrue(engine.toggleRecording(true)) }
+        await("conversation microphone data") { packets.get() > 3 }
+        await("communication audio mode") { audio.mode == AudioManager.MODE_IN_COMMUNICATION }
         await("selected communication route") { hasCommunicationRoute() }
         main { engine.toggleRecording(false); engine.releaseAudioSession() }
         await("normal audio mode") { audio.mode == AudioManager.MODE_NORMAL }
@@ -178,6 +191,23 @@ class AudioEngineTest {
         await("microphone data after focus release") { packets.get() > during + 3 }
         assertTrue(engine.isRecording)
         assertFalse(events.contains("blocked"))
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 31)
+    fun dictationUsesRecognitionCaptureAfterResume() {
+        startDictation()
+        assertRecognitionCapture()
+        main { engine.pauseRecordingAndPlayer(); engine.resumeRecordingAndPlayer() }
+        await("resumed recording configuration") { audio.activeRecordingConfigurations.isNotEmpty() }
+        assertRecognitionCapture()
+    }
+
+    private fun assertRecognitionCapture() {
+        val config = audio.activeRecordingConfigurations.single()
+        assertEquals(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION, config.clientAudioSource)
+        assertEquals(AudioManager.MODE_NORMAL, audio.mode)
+        assertFalse(hasCommunicationRoute())
+        assertTrue("Recognition must not attach processing effects", config.effects.isEmpty())
     }
 
     private fun startDictation() {

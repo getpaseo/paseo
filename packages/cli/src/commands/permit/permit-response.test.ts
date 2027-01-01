@@ -5,8 +5,11 @@ import type {
   AgentPermissionResponse,
 } from "@getpaseo/protocol/agent-types";
 import { describe, expect, it } from "vitest";
-import { createAllowCommand, type PermitClient } from "./allow.js";
+import { render } from "../../output/render.js";
+import { createAllowCommand } from "./allow.js";
 import { createDenyCommand } from "./deny.js";
+import { createPermitCommand } from "./index.js";
+import { resolvePermission, type PermitClient } from "./respond.js";
 
 const agentId = "2d85f428-fdaf-4d98-906f-c583de2b805f";
 const requests: AgentPermissionRequest[] = [
@@ -95,7 +98,132 @@ const actions = [
 ];
 for (const action of actions) {
   describe(`permit ${action.name}`, () => {
-    it("returns success and closes only after confirmation", async () => {
+    it("requires a request ID or --all before connecting", async () => {
+      const runCommand = action.create(async () => {
+        throw new Error("Unexpected daemon connection");
+      });
+
+      await expect(runCommand(agentId, undefined, options, new Command())).rejects.toEqual({
+        code: "MISSING_ARGUMENT",
+        message: "Request ID is required unless --all is specified",
+        details: `Usage: paseo permit ${action.name} <agent> <req_id> or paseo permit ${action.name} <agent> --all`,
+      });
+    });
+
+    it.each(["", "   "])(
+      "rejects blank request ID %j without --all before connecting",
+      async (blankId) => {
+        const runCommand = action.create(async () => {
+          throw new Error("Unexpected daemon connection");
+        });
+
+        await expect(runCommand(agentId, blankId, options, new Command())).rejects.toEqual({
+          code: "MISSING_ARGUMENT",
+          message: "Request ID is required unless --all is specified",
+          details: `Usage: paseo permit ${action.name} <agent> <req_id> or paseo permit ${action.name} <agent> --all`,
+        });
+      },
+    );
+
+    it("rejects passing both a request ID and --all before connecting", async () => {
+      const runCommand = action.create(async () => {
+        throw new Error("Unexpected daemon connection");
+      });
+
+      await expect(
+        runCommand(agentId, requests[0].id, { ...options, all: true }, new Command()),
+      ).rejects.toEqual({
+        code: "INVALID_OPTIONS",
+        message: "Specify either a request ID or --all, not both",
+        details: `Usage: paseo permit ${action.name} <agent> <req_id> or paseo permit ${action.name} <agent> --all`,
+      });
+    });
+
+    it("prefers an exact match over an earlier longer prefix match", async () => {
+      const client = new PermissionClient();
+      const longer: AgentPermissionRequest = {
+        id: "permission-edit-more",
+        provider: "codex",
+        name: "CodexBash",
+        kind: "tool",
+      };
+      const exact: AgentPermissionRequest = {
+        id: "permission-edit",
+        provider: "codex",
+        name: "CodexBash",
+        kind: "tool",
+      };
+      client.pending.splice(0, client.pending.length, longer, exact);
+
+      const command = action.create(async () => client)(agentId, exact.id, options, new Command());
+      await Promise.race([client.waitForResponses(1), command]);
+      expect([...client.responses.keys()]).toEqual([exact.id]);
+      client.confirm(exact.id);
+      const result = await command;
+      expect(result.data.map((item) => item.requestId)).toEqual([exact.id]);
+      expect(client.pending).toEqual([longer]);
+      expect(client.closed).toBe(true);
+    });
+
+    it("resolves a unique trimmed prefix match", async () => {
+      const client = new PermissionClient();
+      const command = action.create(async () => client)(
+        agentId,
+        "  permission-w  ",
+        options,
+        new Command(),
+      );
+      await Promise.race([client.waitForResponses(1), command]);
+      expect([...client.responses.keys()]).toEqual([requests[0].id]);
+      client.confirm(requests[0].id);
+      const result = await command;
+      expect(result.data.map((item) => item.requestId)).toEqual([requests[0].id]);
+      expect(client.closed).toBe(true);
+    });
+
+    it("rejects an ambiguous prefix without sending any response", async () => {
+      const client = new PermissionClient();
+      const unrelated: AgentPermissionRequest = {
+        id: "other-request",
+        provider: "codex",
+        name: "CodexBash",
+        kind: "tool",
+      };
+      client.pending.push(unrelated);
+
+      const runCommand = action.create(async () => client);
+      await expect(runCommand(agentId, "permission-", options, new Command())).rejects.toEqual({
+        code: "AMBIGUOUS_PERMISSION",
+        message: "Ambiguous permission request ID: permission-",
+        details: `Matching requests: ${requests[0].id}, ${requests[1].id}`,
+      });
+      expect(client.responses.size).toBe(0);
+      expect(client.pending).toEqual([...requests, unrelated]);
+      expect(client.closed).toBe(true);
+    });
+
+    it("lists full available request IDs when not found", async () => {
+      const client = new PermissionClient();
+      const runCommand = action.create(async () => client);
+
+      await expect(runCommand(agentId, "missing-id", options, new Command())).rejects.toEqual({
+        code: "PERMISSION_NOT_FOUND",
+        message: "Permission request not found: missing-id",
+        details: `Available requests: ${requests[0].id}, ${requests[1].id}`,
+      });
+      expect(client.responses.size).toBe(0);
+      expect(client.closed).toBe(true);
+    });
+
+    it("documents unique prefix support in --help", () => {
+      const permit = createPermitCommand();
+      const subcommand = permit.commands.find((cmd) => cmd.name() === action.name);
+      expect(subcommand?.helpInformation()).toContain(
+        "Permission request ID or unique prefix (optional if --all)",
+      );
+    });
+
+    it("waits for confirmation when given a request ID", async () => {
       const client = new PermissionClient();
       let completed = false;
       const command = action.create(async () => client)(
@@ -124,6 +252,8 @@ for (const action of actions) {
           result: action.result,
         },
       ]);
+      expect(client.responses.get(requests[0].id)).toEqual({ behavior: action.name });
+      expect(render(result, { format: "table", noColor: true })).toContain(requests[0].id);
       expect(client.closed).toBe(true);
       expect(client.pending).toEqual([requests[1]]);
     });
@@ -150,6 +280,8 @@ for (const action of actions) {
       client.confirm(requests[1].id);
       const result = await command;
       expect(result.data.map((item) => item.result)).toEqual([action.result, action.result]);
+      expect(client.responses.get(requests[0].id)).toEqual({ behavior: action.name });
+      expect(client.responses.get(requests[1].id)).toEqual({ behavior: action.name });
       expect(client.closed).toBe(true);
       expect(client.pending).toEqual([]);
     });
@@ -175,3 +307,11 @@ for (const action of actions) {
     });
   });
 }
+
+describe("resolvePermission", () => {
+  it.each(["", "   "])("rejects blank request ID %j even with one pending request", (blankId) => {
+    expect(() => resolvePermission([requests[0]], blankId)).toThrowError(
+      expect.objectContaining({ code: "MISSING_ARGUMENT" }),
+    );
+  });
+});

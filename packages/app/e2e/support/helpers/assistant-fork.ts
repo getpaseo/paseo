@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { scrollAgentChatToBottom } from "./agent-bottom-anchor";
 import { getE2EDaemonPort } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 
 type WebSocketMessage = string | Buffer;
 
@@ -14,13 +15,9 @@ interface ForkContextResponsePayload {
 }
 
 function readSessionMessage(message: WebSocketMessage): SessionMessage | null {
-  if (typeof message !== "string") return null;
-  try {
-    const envelope = JSON.parse(message) as { type?: unknown; message?: SessionMessage };
-    return envelope.type === "session" ? (envelope.message ?? null) : envelope;
-  } catch {
-    return null;
-  }
+  const envelope = parseWsJsonFrame<{ type?: unknown; message?: SessionMessage }>(message);
+  if (!envelope) return null;
+  return envelope.type === "session" ? (envelope.message ?? null) : envelope;
 }
 
 export function observeForkAttachment(page: Page): {

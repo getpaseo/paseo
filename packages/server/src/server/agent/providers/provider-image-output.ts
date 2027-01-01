@@ -3,7 +3,14 @@ import * as fs from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import path from "node:path";
 import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
+import { createProviderImageMessageId } from "@getpaseo/protocol/timeline-turn";
 
+import {
+  PROVIDER_IMAGE_FILE_NAME,
+  PROVIDER_IMAGES_DIRECTORY,
+  providerImageFileName,
+  providerImagesRoot,
+} from "../../attachment-files.js";
 import { resolvePaseoHome } from "../../paseo-home.js";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 
@@ -19,7 +26,6 @@ export interface MaterializedProviderImage {
   path: string;
 }
 
-const PROVIDER_IMAGE_ATTACHMENT_DIR = "paseo-attachments";
 const PRIVATE_ATTACHMENT_DIR_MODE = 0o700;
 const MATERIALIZED_IMAGE_FILE_MODE = 0o600;
 
@@ -35,7 +41,7 @@ function getMaterializedImageAttachmentDir(): Promise<string> {
 }
 
 async function createAttachmentDirectory(): Promise<string> {
-  const dir = path.join(resolvePaseoHome(), PROVIDER_IMAGE_ATTACHMENT_DIR);
+  const dir = providerImagesRoot(resolvePaseoHome());
   await fs.mkdir(dir, { recursive: true, mode: PRIVATE_ATTACHMENT_DIR_MODE });
   return dir;
 }
@@ -101,7 +107,7 @@ export async function materializeProviderImage(image: {
   }
   const hash = createHash("sha256");
   for await (const bytes of decodeImage(data)) hash.update(bytes);
-  const filename = `${hash.digest("hex")}.${getImageExtension(mimeType)}`;
+  const filename = providerImageFileName(hash.digest("hex"), getImageExtension(mimeType));
   const directory = getMaterializedImageAttachmentDir();
   const dir = await directory;
   try {
@@ -207,7 +213,7 @@ async function* decodeImage(data: string): AsyncGenerator<Buffer> {
 // keeps user-authored text from being mistaken for a provider image during history replay. The
 // separator still accepts old doubled-backslash Windows history; new Windows output uses file URIs.
 const PROVIDER_IMAGE_MARKDOWN = new RegExp(
-  `^!\\[[^\\]]*\\]\\([^)]*${PROVIDER_IMAGE_ATTACHMENT_DIR}(?:-[^/\\\\)]+)?[/\\\\]+(?:[^/\\\\)]+[/\\\\]+)?[0-9a-f]{64}\\.[a-z0-9]+\\)`,
+  `^!\\[[^\\]]*\\]\\([^)]*${PROVIDER_IMAGES_DIRECTORY}(?:-[^/\\\\)]+)?[/\\\\]+(?:[^/\\\\)]+[/\\\\]+)?${PROVIDER_IMAGE_FILE_NAME}\\)`,
 );
 
 export function isProviderImageMarkdown(text: string): boolean {
@@ -219,7 +225,12 @@ interface RenderProviderImageOutputOptions {
     data: string;
     mimeType: string | null;
   }) => Promise<MaterializedProviderImage>;
+  toolCallId?: string | null;
+  imageIndex?: number;
+  messageId?: string | null;
 }
+
+export { createProviderImageMessageId };
 
 function nonEmptyString(value: string | null | undefined): string | null {
   const trimmed = value?.trim();
@@ -280,27 +291,29 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
   image: ProviderImageOutput,
   options: RenderProviderImageOutputOptions = {},
 ): Promise<AgentTimelineItem | null> {
+  const messageId =
+    nonEmptyString(options.messageId) ??
+    createProviderImageMessageId(options.toolCallId, options.imageIndex);
+  const assistantMessage = (text: string): AgentTimelineItem => ({
+    type: "assistant_message",
+    text,
+    ...(messageId ? { messageId } : {}),
+  });
   const source = nonEmptyString(image.path) ?? nonEmptyString(image.url);
   if (source && !isDataImageSource(source)) {
     const resolvedSource = markdownImageSource(source);
     if (resolvedSource) {
       const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
-      return {
-        type: "assistant_message",
-        // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
-        text: `\n\n![${altText}](${escapeMarkdownImageSource(resolvedSource)})\n\n`,
-      };
+      // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
+      return assistantMessage(
+        `\n\n![${altText}](${escapeMarkdownImageSource(resolvedSource)})\n\n`,
+      );
     }
   }
 
   const data = nonEmptyString(image.data) ?? (source && isDataImageSource(source) ? source : null);
   if (!data) {
-    return source
-      ? {
-          type: "assistant_message",
-          text: OMITTED_PROVIDER_IMAGE_MESSAGE,
-        }
-      : null;
+    return source ? assistantMessage(OMITTED_PROVIDER_IMAGE_MESSAGE) : null;
   }
 
   let materialized: MaterializedProviderImage | null = null;
@@ -316,15 +329,11 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
   }
   const materializedSource = materialized?.path ? markdownImageSource(materialized.path) : null;
   if (!materializedSource || isDataImageSource(materialized!.path)) {
-    return {
-      type: "assistant_message",
-      text: OMITTED_PROVIDER_IMAGE_MESSAGE,
-    };
+    return assistantMessage(OMITTED_PROVIDER_IMAGE_MESSAGE);
   }
 
   const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
-  return {
-    type: "assistant_message",
-    text: `\n\n![${altText}](${escapeMarkdownImageSource(materializedSource)})\n\n`,
-  };
+  return assistantMessage(
+    `\n\n![${altText}](${escapeMarkdownImageSource(materializedSource)})\n\n`,
+  );
 }

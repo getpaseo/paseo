@@ -73,19 +73,27 @@ interface ListStyleInternal extends BaseBlockStyleInternal {
 
 export interface CodeBlockSyntaxColorsInternal {
   keyword: string;
-  operatorColor: string;
-  punctuation: string;
+  comment: string;
   string: string;
   number: string;
-  constant: string;
-  comment: string;
+  literal: string;
   function: string;
+  definition: string;
+  classColor: string;
   type: string;
-  variable: string;
-  property: string;
   tag: string;
   attribute: string;
-  embedded: string;
+  property: string;
+  variable: string;
+  operatorColor: string;
+  punctuation: string;
+  regexp: string;
+  escape: string;
+  meta: string;
+  heading: string;
+  link: string;
+  diffAddition: string;
+  diffDeletion: string;
 }
 
 interface CodeBlockStyleInternal extends BaseBlockStyleInternal {
@@ -254,6 +262,11 @@ interface HighlightStyleInternal {
   backgroundColor: string;
 }
 
+interface FindMatchStyleInternal {
+  color: string;
+  backgroundColor: string;
+}
+
 export interface MarkdownStyleInternal {
   paragraph: ParagraphStyleInternal;
   h1: HeadingStyleInternal;
@@ -284,4 +297,5 @@ export interface MarkdownStyleInternal {
   superscript: SuperscriptStyleInternal;
   subscript: SubscriptStyleInternal;
   highlight: HighlightStyleInternal;
+  findMatch: FindMatchStyleInternal;
 }

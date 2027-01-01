@@ -3,7 +3,6 @@ import { ProfileSelector } from "./profile-selector.electron";
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -24,21 +23,20 @@ import {
   EditingTextInput as TextInput,
   type EditingTextInputHandle,
 } from "@/components/ui/text-input";
-import {
-  ArrowLeft,
-  ArrowRight,
-  Camera,
-  ChevronDown,
-  Maximize,
-  Monitor,
-  MousePointer2,
-  RotateCw,
-  Smartphone,
-  Tablet,
-  Wrench,
-  X,
-  type LucideIcon,
-} from "lucide-react-native";
+import { FormTextInput } from "@/components/ui/form-field";
+import type { LucideIcon } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import ArrowRight from "lucide-react-native/icons/arrow-right";
+import Camera from "lucide-react-native/icons/camera";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Maximize from "lucide-react-native/icons/maximize";
+import Monitor from "lucide-react-native/icons/monitor";
+import MousePointer2 from "lucide-react-native/icons/mouse-pointer-2";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Smartphone from "lucide-react-native/icons/smartphone";
+import Tablet from "lucide-react-native/icons/tablet";
+import Wrench from "lucide-react-native/icons/wrench";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
@@ -65,6 +63,7 @@ import { WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
 import { defaultHostAppearance, resolveHostIcon } from "@/hosts/appearance";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { getOverlayRoot } from "@/lib/overlay-root";
+import { useElementBounds } from "@/lib/use-element-bounds";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
@@ -870,9 +869,8 @@ export function BrowserPane({
   // Screenshot is captured at selection time (overlay already torn down, no
   // scroll drift) and reused when the annotation card is submitted.
   const pendingScreenshotRef = useRef<AttachmentMetadata | undefined>(undefined);
-  const [draftUrl, setDraftUrl] = useState(
-    browser?.url === "about:blank" ? "" : (browser?.url ?? ""),
-  );
+  // The URL bar owns what is typed in it. The tab's URL replaces that text only when it changes.
+  const urlBarText = browser?.url === "about:blank" ? "" : (browser?.url ?? "");
   const workspaceAttachmentScopeKey = useMemo(
     () => buildBrowserAttachmentScopeKey({ cwd, serverId, workspaceId }),
     [cwd, serverId, workspaceId],
@@ -914,12 +912,6 @@ export function BrowserPane({
   );
   const browserErrorLabelsRef = useRef(browserErrorLabels);
   browserErrorLabelsRef.current = browserErrorLabels;
-
-  useEffect(() => {
-    const nextUrl = browser?.url === "about:blank" ? "" : (browser?.url ?? "");
-    urlInputRef.current?.replaceText(nextUrl);
-    setDraftUrl((current) => (current === nextUrl ? current : nextUrl));
-  }, [browser?.url]);
 
   const updateBrowserRef = useRef(updateBrowser);
   updateBrowserRef.current = updateBrowser;
@@ -1052,10 +1044,6 @@ export function BrowserPane({
         ...(normalized !== previousUrl ? { faviconUrl: null } : {}),
         lastError: null,
       });
-      setDraftUrl((current) => {
-        if (normalized === "about:blank") return "";
-        return current === normalized ? current : normalized;
-      });
       syncNavigationState();
     };
     const handleWillNavigate = (event: Event) => {
@@ -1073,7 +1061,6 @@ export function BrowserPane({
         ...(normalized !== browserRef.current?.url ? { faviconUrl: null } : {}),
         lastError: null,
       });
-      setDraftUrl((current) => (current === normalized ? current : normalized));
     };
     const handleTitleUpdated = (event: Event) => {
       const title =
@@ -1219,7 +1206,6 @@ export function BrowserPane({
       if (!webview?.isConnected || !webview.dataset.registeredPartition) {
         // Queue navigation submitted before did-attach finishes registering the guest.
         queuedNavigationUrlRef.current = normalizedUrl;
-        setDraftUrl((current) => (current === normalizedUrl ? current : normalizedUrl));
         updateBrowserRef.current(browserIdRef.current, {
           url: normalizedUrl,
           isLoading: true,
@@ -1235,7 +1221,6 @@ export function BrowserPane({
         ...(normalizedUrl !== previousUrl ? { faviconUrl: null } : {}),
         lastError: null,
       });
-      setDraftUrl((current) => (current === normalizedUrl ? current : normalizedUrl));
       if (webview?.loadURL) {
         void webview.loadURL(normalizedUrl).catch((error: unknown) => {
           const message = getLoadUrlRejectionMessage(error, browserErrorLabels.failedToLoad);
@@ -1352,9 +1337,9 @@ export function BrowserPane({
     };
   }, [focusUrlBar, isInteractive]);
 
-  const handleNavigateDraftUrl = useCallback(() => {
-    navigate(draftUrl);
-  }, [draftUrl, navigate]);
+  const handleSubmitUrlBar = useCallback(() => {
+    navigate(urlInputRef.current?.getText() ?? "");
+  }, [navigate]);
 
   const addElementAttachment = useCallback(
     (
@@ -1798,14 +1783,13 @@ export function BrowserPane({
             accessibilityLabel={t("workspace.browser.controls.browserUrl")}
             autoCapitalize="none"
             autoCorrect={false}
-            onChangeText={setDraftUrl}
             onFocus={handleUrlBarFocus}
-            onSubmitEditing={handleNavigateDraftUrl}
+            onSubmitEditing={handleSubmitUrlBar}
             placeholder={t("workspace.browser.controls.enterUrl")}
-            placeholderTextColor={theme.colors.foregroundMuted}
             ref={urlInputRef}
             style={urlInputStyle}
-            initialValue={draftUrl}
+            initialValue={urlBarText}
+            resetKey={urlBarText}
           />
         </View>
         <ProfileSelector
@@ -1971,14 +1955,13 @@ function BrowserElementAnnotationCard({
         <Text numberOfLines={1} style={styles.annotationElement}>
           {elementLabel}
         </Text>
-        <ThemedAnnotationInput
+        <FormTextInput
           accessibilityLabel={t("workspace.browser.annotate.placeholder")}
           autoFocus
           multiline
+          numberOfLines={3}
           onChangeText={setComment}
           placeholder={t("workspace.browser.annotate.placeholder")}
-          style={styles.annotationInput}
-          uniProps={annotationInputMapping}
           initialValue={comment}
         />
         <View style={styles.annotationActions}>
@@ -1995,38 +1978,9 @@ function BrowserElementAnnotationCard({
   );
 }
 
-function useElementBounds(element: HTMLElement | null): ViewStyle | null {
-  const [bounds, setBounds] = useState<ViewStyle | null>(null);
-
-  useLayoutEffect(() => {
-    if (!element) {
-      setBounds(null);
-      return;
-    }
-    const update = () => {
-      const rect = element.getBoundingClientRect();
-      setBounds({ left: rect.left, top: rect.top, width: rect.width, height: rect.height });
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
-    window.addEventListener("resize", update);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", update);
-    };
-  }, [element]);
-
-  return bounds;
-}
-
 const ThemedCloseIcon = withUnistyles(X);
-const ThemedAnnotationInput = withUnistyles(TextInput);
 const iconForegroundMutedMapping = (theme: { colors: { foregroundMuted: string } }) => ({
   color: theme.colors.foregroundMuted,
-});
-const annotationInputMapping = (theme: { colors: { foregroundMuted: string } }) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
 });
 
 const styles = StyleSheet.create((theme) => ({
@@ -2180,18 +2134,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
     marginBottom: theme.spacing[2],
-  },
-  annotationInput: {
-    minHeight: 64,
-    fontSize: theme.fontSize.base,
-    color: theme.colors.foreground,
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface1,
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[2],
-    textAlignVertical: "top",
   },
   annotationActions: {
     flexDirection: "row",

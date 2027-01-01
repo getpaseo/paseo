@@ -10,7 +10,8 @@ type WorkspaceHeaderRenderState =
   | {
       kind: "ready";
       title: string;
-      subtitle: string;
+      /** The project name, or null when the workspace belongs to no project. */
+      subtitle: string | null;
       /**
        * Whether the project name says anything the workspace name doesn't. It is the fact, not
        * the verdict: a header that stacks the two lines shows the project either way, and one
@@ -43,7 +44,7 @@ function areHeaderLabelsEquivalent(
 
 export function resolveWorkspaceHeader(input: { workspace: WorkspaceDescriptor }): {
   title: string;
-  subtitle: string;
+  subtitle: string | null;
 } {
   return {
     title: input.workspace.name,
@@ -70,7 +71,8 @@ export function resolveWorkspaceHeaderRenderState(input: {
     kind: "ready",
     title: header.title,
     subtitle: header.subtitle,
-    isSubtitleDistinct: !areHeaderLabelsEquivalent(header.title, header.subtitle),
+    isSubtitleDistinct:
+      header.subtitle !== null && !areHeaderLabelsEquivalent(header.title, header.subtitle),
     isGitCheckout: checkout?.isGit ?? false,
     currentBranchName,
   };

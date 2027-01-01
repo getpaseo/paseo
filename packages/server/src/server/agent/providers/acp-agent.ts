@@ -1,4 +1,7 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
+import { readFileStamp } from "../../../utils/file-stamp.js";
+import { isWebUrl } from "./tool-call-detail-primitives.js";
 import {
   createBoundedNdJsonStream,
   type ProviderStreamLimitError,
@@ -9,13 +12,14 @@ import { assertChangesAreLive } from "../provider-options.js";
 import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 
-import type { ProviderCatalogRefreshMode } from "@getpaseo/plugin/server/provider";
+import type { ProviderCatalogRefreshMode, ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { resolveDaemonVersion } from "../../daemon-version.js";
 import { terminateWithTreeKill } from "../../../utils/tree-kill.js";
 import type { ProcessTerminator } from "../../../utils/tree-kill.js";
@@ -84,6 +88,7 @@ import {
   type AgentMode,
   type AgentModelDefinition,
   type AgentPermissionRequest,
+  type McpToolIdentity,
   type AgentPermissionRequestKind,
   type AgentPermissionResponse,
   type AgentPersistenceHandle,
@@ -91,6 +96,7 @@ import {
   type AgentPromptInput,
   type AgentResumePurpose,
   type AgentCreateSessionOptions,
+  resolveResumeSessionConfig,
   type AgentResumeSessionOptions,
   type AgentRunOptions,
   type AgentRunResult,
@@ -126,11 +132,14 @@ import {
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import { StaleProviderSessionError } from "../stale-provider-session-error.js";
 import {
+  defaultProviderExecutableError,
   checkProviderLaunchAvailable,
   createProviderEnv,
   createProviderEnvSpec,
   resolveProviderLaunch,
+  type ProviderCommand,
   type ProviderRuntimeSettings,
+  type ResolvedProviderLaunch,
 } from "../provider-launch-config.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "./provider-runner.js";
@@ -270,6 +279,17 @@ function toACPRequestError(error: unknown): Error {
   return new ACPRequestError(error);
 }
 
+async function resolveACPLaunch(
+  commandConfig: ProviderCommand | undefined,
+  [defaultBinary, ...defaultArgs]: [string, ...string[]],
+): Promise<ResolvedProviderLaunch> {
+  const launch = await resolveProviderLaunch({ commandConfig, defaultBinary });
+  if (launch.source === "override") {
+    return launch;
+  }
+  return { ...launch, args: [...launch.args, ...defaultArgs] };
+}
+
 function resolveTerminalCommand(
   command: string,
   args?: string[],
@@ -307,6 +327,7 @@ export const DEFAULT_ACP_CAPABILITIES: AgentCapabilityFlags = {
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: true,
+  supportsAppendSystemPrompt: false,
   supportsReasoningStream: true,
   supportsToolInvocations: true,
   supportsRewindConversation: false,
@@ -472,6 +493,25 @@ export type ACPCatalogModelResolver = (
   context: ACPCatalogModelResolverContext,
 ) => Promise<AgentModelDefinition[]>;
 
+async function checkACPLaunch(
+  runtimeSettings: ProviderRuntimeSettings | undefined,
+  defaultCommand: [string, ...string[]],
+  launchEnv?: Record<string, string>,
+) {
+  const launch = await resolveACPLaunch(runtimeSettings?.command, defaultCommand);
+  const availability = await checkProviderLaunchAvailable({
+    ...launch,
+    env: createProviderEnv({ runtimeSettings, overlays: [launchEnv] }),
+  });
+  return {
+    launch,
+    availability,
+    command: availability.available ? (availability.resolvedPath ?? launch.command) : undefined,
+  };
+}
+
+export type ACPProcessSpawner = typeof spawnProcess;
+
 interface ACPAgentClientOptions {
   provider: string;
   // Provider id usage sources match a session against; ACP sessions without one report no usage.
@@ -488,10 +528,11 @@ interface ACPAgentClientOptions {
   clientCapabilities?: ACPClientCapabilities;
   clientCapabilityMeta?: ACPClientCapabilityMeta;
   modeIdTransformer?: (modeId: string) => string | null;
-  toolSnapshotTransformer?: (snapshot: ACPToolSnapshot) => ACPToolSnapshot;
+  toolSnapshotTransformer?: ACPToolSnapshotTransformer;
   providerModeWriter?: (
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPProviderModeWriteResult>;
+  selectInitialModelExplicitly?: boolean;
   beforeModeWriter?: (context: ACPProviderModeWriterContext) => Promise<ACPBeforeModeWriteResult>;
   thinkingOptionWriter?: (
     connection: ClientSideConnection,
@@ -505,6 +546,7 @@ interface ACPAgentClientOptions {
   interruptGraceMs?: number;
   interruptKillGraceMs?: number;
   terminateProcess?: ProcessTerminator;
+  spawnProcess?: ACPProcessSpawner;
   now?: () => number;
 }
 
@@ -522,10 +564,11 @@ interface ACPAgentSessionOptions {
   clientCapabilities?: ACPClientCapabilities;
   clientCapabilityMeta?: ACPClientCapabilityMeta;
   modeIdTransformer?: (modeId: string) => string | null;
-  toolSnapshotTransformer?: (snapshot: ACPToolSnapshot) => ACPToolSnapshot;
+  toolSnapshotTransformer?: ACPToolSnapshotTransformer;
   providerModeWriter?: (
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPProviderModeWriteResult>;
+  selectInitialModelExplicitly?: boolean;
   beforeModeWriter?: (context: ACPProviderModeWriterContext) => Promise<ACPBeforeModeWriteResult>;
   thinkingOptionWriter?: (
     connection: ClientSideConnection,
@@ -546,6 +589,7 @@ interface ACPAgentSessionOptions {
   interruptGraceMs?: number;
   interruptKillGraceMs?: number;
   terminateProcess?: ProcessTerminator;
+  spawnProcess?: ACPProcessSpawner;
 }
 
 export interface SpawnedACPProcess {
@@ -598,7 +642,10 @@ class ACPImportHistoryCollector {
     if (!state) return;
     const update = params.update;
     if (isACPConversationUpdate(update)) state.hasConversation = true;
-    if (update.sessionUpdate !== "user_message_chunk") {
+    if (
+      update.sessionUpdate !== "user_message_chunk" ||
+      update._meta?.hideFromScrollback === true
+    ) {
       this.flushCurrent(state);
       return;
     }
@@ -641,9 +688,17 @@ class ACPImportHistoryCollector {
   }
 }
 
+export type ACPToolSnapshotTransformer = (
+  snapshot: ACPToolSnapshot,
+  context: { mcpServerNames: readonly string[] },
+) => ACPToolSnapshot;
+
 export interface ACPToolSnapshot {
   toolCallId: string;
   title: string;
+  /** The agent's own tool name, when it sends one. */
+  name?: string;
+  mcp?: McpToolIdentity;
   kind?: ToolKind | null;
   status?: ToolCallStatus | null;
   content?: ToolCallContent[] | null;
@@ -692,6 +747,8 @@ export interface ConfigOptionSelector {
   description?: string;
   isDefault?: boolean;
   metadata?: AgentMetadata;
+  /** The agent's own `_meta` on this option, as sent on the wire. */
+  agentMeta?: Record<string, unknown>;
 }
 
 export interface ACPConfigFeatureOption {
@@ -711,6 +768,7 @@ interface SelectConfigChoice {
   name: string;
   description?: string | null;
   group?: string;
+  _meta?: Record<string, unknown> | null;
 }
 type AvailableACPModel = NonNullable<SessionModelState["availableModels"]>[number];
 
@@ -861,7 +919,7 @@ export function deriveModelDefinitionsFromACP(
   const modelOptions = deriveSelectorOptions(configOptions, "model");
   return modelOptions.map((option) => {
     const thinking = deriveACPModelThinking({
-      metadata: option.metadata,
+      metadata: option.agentMeta,
       isDefault: option.isDefault === true,
       sessionThinking,
     });
@@ -886,21 +944,45 @@ const NO_THINKING: ACPModelThinking = {
 };
 
 // Some ACP agents describe each model's reasoning levels in the model's `_meta`.
+const ACPReasoningEffortSchema = z.object({
+  id: z.string().min(1),
+  value: z.string().min(1).optional(),
+  label: z.string(),
+  description: z.string().nullish(),
+  default: z.boolean().optional(),
+});
+type ACPReasoningEffort = z.infer<typeof ACPReasoningEffortSchema>;
+
 const ACPModelReasoningSchema = z.object({
   supportsReasoningEffort: z.boolean().optional(),
   reasoningEffort: z.string().min(1).nullish(),
-  reasoningEfforts: z
-    .array(
-      z.object({
-        id: z.string().min(1),
-        value: z.string().min(1).optional(),
-        label: z.string(),
-        description: z.string().nullish(),
-        default: z.boolean().optional(),
-      }),
-    )
-    .optional(),
+  reasoningEfforts: z.array(ACPReasoningEffortSchema).optional(),
+  // Mistral Vibe lists a model's level ids as plain strings.
+  thinking_levels: z.array(z.string().min(1)).optional(),
 });
+
+const ACPEffortOptionsSchema = z.array(z.object({ value: z.string().min(1), name: z.string() }));
+
+function deriveEffortOptions(
+  input: unknown,
+  session: ACPModelThinking,
+): ACPReasoningEffort[] | undefined {
+  const { data: options } = ACPEffortOptionsSchema.safeParse(input);
+  if (!options?.length) return undefined;
+  const efforts: ACPReasoningEffort[] = options.map(({ value, name }) => ({
+    id: value,
+    label: name,
+  }));
+  const enabled = session.thinkingOptions?.find((option) => option.id === "enabled");
+  if (enabled && !efforts.some((effort) => effort.id === enabled.id)) {
+    efforts.push({ id: enabled.id, label: enabled.label, description: enabled.description });
+  }
+  return efforts;
+}
+
+function capitalize(value: string): string {
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
 
 function deriveSessionThinking(
   configOptions: SessionConfigOption[] | null | undefined,
@@ -927,7 +1009,11 @@ function deriveACPModelThinking(input: {
   if (!parsed.success) {
     return sessionThinking;
   }
-  const { supportsReasoningEffort, reasoningEffort, reasoningEfforts } = parsed.data;
+  const { supportsReasoningEffort, reasoningEffort, thinking_levels } = parsed.data;
+  const reasoningEfforts: ACPReasoningEffort[] | undefined =
+    parsed.data.reasoningEfforts ??
+    thinking_levels?.map((level) => ({ id: level, label: capitalize(level) })) ??
+    deriveEffortOptions(metadata?.effortOptions, sessionThinking);
   if (supportsReasoningEffort === false || reasoningEfforts?.length === 0) {
     return NO_THINKING;
   }
@@ -944,6 +1030,9 @@ function deriveACPModelThinking(input: {
     isDefault ? sessionThinking.defaultThinkingOptionId : undefined,
     reasoningEffort,
     markedDefault ? (markedDefault.value ?? markedDefault.id) : undefined,
+    // Vibe lists only level ids, so a model without a default keeps the level the agent is
+    // currently on, when it offers that level.
+    parsed.data.reasoningEfforts ? undefined : sessionThinking.defaultThinkingOptionId,
   ];
   const defaultThinkingOptionId =
     defaultCandidates.find((id) => id && ids.includes(id)) ?? undefined;
@@ -1077,10 +1166,11 @@ export class ACPAgentClient implements AgentClient {
   private readonly clientCapabilities?: ACPClientCapabilities;
   private readonly clientCapabilityMeta?: ACPClientCapabilityMeta;
   private readonly modeIdTransformer?: (modeId: string) => string | null;
-  private readonly toolSnapshotTransformer?: (snapshot: ACPToolSnapshot) => ACPToolSnapshot;
+  private readonly toolSnapshotTransformer?: ACPToolSnapshotTransformer;
   private readonly providerModeWriter?: (
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPProviderModeWriteResult>;
+  private readonly selectInitialModelExplicitly: boolean;
   private readonly beforeModeWriter?: (
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPBeforeModeWriteResult>;
@@ -1097,12 +1187,17 @@ export class ACPAgentClient implements AgentClient {
   private readonly importPromptCache = new Map<string, ACPImportPromptCacheEntry>();
   private readonly now: () => number;
   protected readonly terminateProcess: ProcessTerminator;
+  private readonly spawnChildProcess: ACPProcessSpawner;
 
   constructor(options: ACPAgentClientOptions) {
     this.provider = options.provider;
     this.usageProvider = options.usageProvider;
     this.terminateProcess = options.terminateProcess ?? terminateWithTreeKill;
-    this.capabilities = options.capabilities ?? DEFAULT_ACP_CAPABILITIES;
+    this.spawnChildProcess = options.spawnProcess ?? spawnProcess;
+    this.capabilities = {
+      supportsAppendSystemPrompt: false,
+      ...(options.capabilities ?? DEFAULT_ACP_CAPABILITIES),
+    };
     this.logger = options.logger.child({
       module: "agent",
       provider: options.provider,
@@ -1120,6 +1215,7 @@ export class ACPAgentClient implements AgentClient {
     this.modeIdTransformer = options.modeIdTransformer;
     this.toolSnapshotTransformer = options.toolSnapshotTransformer;
     this.providerModeWriter = options.providerModeWriter;
+    this.selectInitialModelExplicitly = options.selectInitialModelExplicitly ?? false;
     this.beforeModeWriter = options.beforeModeWriter;
     this.thinkingOptionWriter = options.thinkingOptionWriter;
     this.waitForInitialCommands = options.waitForInitialCommands ?? false;
@@ -1128,6 +1224,17 @@ export class ACPAgentClient implements AgentClient {
     this.interruptKillGraceMs = options.interruptKillGraceMs;
     this.extensionCommandsParser = options.extensionCommandsParser;
     this.now = options.now ?? Date.now;
+  }
+
+  resolveCapabilities(providerOptions?: ProviderOptions): AgentCapabilityFlags {
+    const parsed = ACPProviderOptionsSchema.safeParse(providerOptions ?? {});
+    if (!parsed.success || parsed.data.supportsMcpServers === undefined) {
+      return this.capabilities;
+    }
+    return {
+      ...this.capabilities,
+      supportsMcpServers: parsed.data.supportsMcpServers,
+    };
   }
 
   async createSession(
@@ -1155,13 +1262,10 @@ export class ACPAgentClient implements AgentClient {
         modeIdTransformer: this.modeIdTransformer,
         toolSnapshotTransformer: this.toolSnapshotTransformer,
         providerModeWriter: this.providerModeWriter,
+        selectInitialModelExplicitly: this.selectInitialModelExplicitly,
         beforeModeWriter: this.beforeModeWriter,
         thinkingOptionWriter: this.thinkingOptionWriter,
-        capabilities: {
-          ...this.capabilities,
-          supportsMcpServers:
-            providerOptions.supportsMcpServers ?? this.capabilities.supportsMcpServers,
-        },
+        capabilities: this.resolveCapabilities(providerOptions),
         configuredModelIds: options?.configuredModelIds,
         agentId: launchContext?.agentId,
         launchEnv: launchContext?.env,
@@ -1172,6 +1276,7 @@ export class ACPAgentClient implements AgentClient {
         interruptGraceMs: this.interruptGraceMs,
         interruptKillGraceMs: this.interruptKillGraceMs,
         terminateProcess: this.terminateProcess,
+        spawnProcess: this.spawnChildProcess,
       },
     );
     await session.initializeNewSession();
@@ -1183,23 +1288,18 @@ export class ACPAgentClient implements AgentClient {
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
-  ): Promise<AgentSession> {
+  ): Promise<ACPAgentSession> {
     if (handle.provider !== this.provider) {
       throw new Error(`Cannot resume ${handle.provider} handle with ${this.provider} provider`);
     }
 
     const storedConfig = coerceSessionConfigMetadata(handle.metadata);
-    const cwd = overrides?.cwd ?? storedConfig.cwd;
-    if (!cwd) {
-      throw new Error(`${this.provider} resume requires the original working directory`);
-    }
-
-    const mergedConfig: AgentSessionConfig = {
-      ...storedConfig,
-      ...overrides,
+    const mergedConfig = resolveResumeSessionConfig({
       provider: this.provider,
-      cwd,
-    };
+      metadata: storedConfig,
+      overrides,
+      authoritativeConfig: options?.authoritativeConfig,
+    });
     const providerOptions = ACPProviderOptionsSchema.parse(mergedConfig.providerOptions ?? {});
     const session = new ACPAgentSession(mergedConfig, {
       provider: this.provider,
@@ -1219,11 +1319,7 @@ export class ACPAgentClient implements AgentClient {
       providerModeWriter: this.providerModeWriter,
       beforeModeWriter: this.beforeModeWriter,
       thinkingOptionWriter: this.thinkingOptionWriter,
-      capabilities: {
-        ...this.capabilities,
-        supportsMcpServers:
-          providerOptions.supportsMcpServers ?? this.capabilities.supportsMcpServers,
-      },
+      capabilities: this.resolveCapabilities(providerOptions),
       handle,
       resumePurpose: options?.purpose,
       configuredModelIds: options?.configuredModelIds,
@@ -1236,6 +1332,7 @@ export class ACPAgentClient implements AgentClient {
       interruptGraceMs: this.interruptGraceMs,
       interruptKillGraceMs: this.interruptKillGraceMs,
       terminateProcess: this.terminateProcess,
+      spawnProcess: this.spawnChildProcess,
     });
     await session.initializeResumedSession();
     return session;
@@ -1551,12 +1648,21 @@ export class ACPAgentClient implements AgentClient {
   }
 
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
-    return importSessionFromPersistence({
+    let readNativeTitle = (): string | null => null;
+    const imported = await importSessionFromPersistence({
       provider: this.provider,
       request: input,
       context,
-      resumeSession: this.resumeSession.bind(this),
+      resumeSession: async (handle, overrides, launchContext, options) => {
+        const session = await this.resumeSession(handle, overrides, launchContext, options);
+        readNativeTitle = () => session.nativeTitle;
+        return session;
+      },
     });
+    const importedTitle = imported.config.title ?? readNativeTitle();
+    return importedTitle
+      ? { ...imported, config: { ...imported.config, title: importedTitle } }
+      : imported;
   }
 
   async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {
@@ -1565,17 +1671,10 @@ export class ACPAgentClient implements AgentClient {
     let command: string;
     let args: string[];
     try {
-      const prefix = await resolveProviderLaunch({
-        commandConfig: this.runtimeSettings?.command,
-        defaultBinary: this.defaultCommand[0],
-      });
-      const resolvedArgs =
-        prefix.source === "override"
-          ? prefix.args
-          : [...prefix.args, ...this.defaultCommand.slice(1)];
+      const launch = await resolveACPLaunch(this.runtimeSettings?.command, this.defaultCommand);
       const availability = await checkProviderLaunchAvailable(
         {
-          ...prefix,
+          ...launch,
           env,
         },
         undefined,
@@ -1583,8 +1682,8 @@ export class ACPAgentClient implements AgentClient {
       );
       command = availability.resolvedPath
         ? path.resolve(availability.resolvedPath)
-        : `unresolved:${prefix.command}`;
-      args = resolvedArgs;
+        : `unresolved:${launch.command}`;
+      args = launch.args;
     } catch {
       command = `unresolved:${this.defaultCommand[0]}`;
       args = this.defaultCommand.slice(1);
@@ -1610,8 +1709,7 @@ export class ACPAgentClient implements AgentClient {
         { probe: false },
       );
       if (!availability.resolvedPath) return undefined;
-      const info = await fs.stat(path.resolve(availability.resolvedPath));
-      return `${info.mtimeMs}:${info.size}`;
+      return await readFileStamp(path.resolve(availability.resolvedPath));
     } catch {
       return undefined;
     }
@@ -1712,9 +1810,9 @@ export class ACPAgentClient implements AgentClient {
     client: ACPClient = this.buildProbeClient(),
     ownsProcessGroup = false,
   ): Promise<ACPProcessTransport> {
-    const { command, args } = await this.resolveLaunchCommand();
+    const { command, args } = await this.resolveLaunchCommand(launchEnv);
     const detached = ownsProcessGroup && process.platform !== "win32";
-    const child = spawnProcess(command, args, {
+    const child = this.spawnChildProcess(command, args, {
       cwd: process.cwd(),
       detached,
       ...createProviderEnvSpec({
@@ -1821,6 +1919,8 @@ export class ACPAgentClient implements AgentClient {
       async requestPermission(): Promise<RequestPermissionResponse> {
         return { outcome: { outcome: "cancelled" } };
       },
+      // Catalog and diagnostic probes do not consume vendor extension notifications.
+      async extNotification() {},
       async sessionUpdate(params): Promise<void> {
         await onSessionUpdate?.(params);
       },
@@ -1985,18 +2085,34 @@ export class ACPAgentClient implements AgentClient {
     }
   }
 
-  protected async resolveLaunchCommand(): Promise<{ command: string; args: string[] }> {
-    const prefix = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
-      defaultBinary: this.defaultCommand[0],
-    });
-    const availability = await checkProviderLaunchAvailable(prefix);
-    if (!availability.available) {
-      throw new Error(`${this.provider} command '${this.defaultCommand[0]}' not found`);
+  protected checkLaunch(launchEnv?: Record<string, string>) {
+    return checkACPLaunch(this.runtimeSettings, this.defaultCommand, launchEnv);
+  }
+
+  private async resolveLaunchCommand(launchEnv?: Record<string, string>) {
+    const { launch, command } = await this.checkLaunch(launchEnv);
+    if (!command) {
+      throw await this.missingCommandError(launch);
     }
+    return { command, args: launch.args };
+  }
+
+  protected async missingCommandError(launch: ResolvedProviderLaunch): Promise<Error> {
+    const message = `${this.provider} command '${launch.command}' not found`;
+    return launch.source === "override"
+      ? new Error(message)
+      : defaultProviderExecutableError(launch.command, message);
+  }
+
+  async resolveUsageLaunch(): Promise<ProviderLaunch | undefined> {
+    const { command, args } = await resolveACPLaunch(
+      this.runtimeSettings?.command,
+      this.defaultCommand,
+    );
     return {
-      command: prefix.command,
-      args: [...prefix.args, ...this.defaultCommand.slice(1)],
+      command,
+      args,
+      env: createProviderEnv({ baseEnv: process.env, runtimeSettings: this.runtimeSettings }),
     };
   }
 
@@ -2040,10 +2156,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private readonly clientCapabilities?: ACPClientCapabilities;
   private readonly clientCapabilityMeta?: ACPClientCapabilityMeta;
   private readonly modeIdTransformer?: (modeId: string) => string | null;
-  private readonly toolSnapshotTransformer?: (snapshot: ACPToolSnapshot) => ACPToolSnapshot;
+  private readonly toolSnapshotTransformer?: ACPToolSnapshotTransformer;
   private readonly providerModeWriter?: (
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPProviderModeWriteResult>;
+  private readonly selectInitialModelExplicitly: boolean;
   private readonly beforeModeWriter?: (
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPBeforeModeWriteResult>;
@@ -2115,12 +2232,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private readonly interruptGraceMs: number;
   private readonly interruptKillGraceMs: number;
   private readonly terminateProcess: ProcessTerminator;
+  private readonly spawnChildProcess: ACPProcessSpawner;
 
   constructor(config: AgentSessionConfig, options: ACPAgentSessionOptions) {
     this.provider = options.provider;
     this.interruptGraceMs = options.interruptGraceMs ?? ACP_INTERRUPT_GRACE_MS;
     this.interruptKillGraceMs = options.interruptKillGraceMs ?? ACP_INTERRUPT_KILL_GRACE_MS;
     this.terminateProcess = options.terminateProcess ?? terminateWithTreeKill;
+    this.spawnChildProcess = options.spawnProcess ?? spawnProcess;
     this.baseCapabilities = { ...options.capabilities };
     this.logger = options.logger.child({ module: "agent", provider: options.provider });
     this.runtimeSettings = options.runtimeSettings;
@@ -2136,6 +2255,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.modeIdTransformer = options.modeIdTransformer;
     this.toolSnapshotTransformer = options.toolSnapshotTransformer;
     this.providerModeWriter = options.providerModeWriter;
+    this.selectInitialModelExplicitly = options.selectInitialModelExplicitly ?? false;
     this.beforeModeWriter = options.beforeModeWriter;
     this.thinkingOptionWriter = options.thinkingOptionWriter;
     this.availableModes = options.defaultModes;
@@ -2153,10 +2273,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.currentMode = config.modeId ?? null;
     this.currentModel = config.model ?? null;
     this.thinkingOptionId = config.thinkingOptionId ?? null;
-    this.currentTitle = config.title ?? null;
+    this.currentTitle = config.title?.trim() || null;
     this.waitForInitialCommands = options.waitForInitialCommands ?? false;
     this.initialCommandsWaitTimeoutMs = options.initialCommandsWaitTimeoutMs ?? 1500;
     this.extensionCommandsParser = options.extensionCommandsParser;
+  }
+
+  get nativeTitle(): string | null {
+    return this.currentTitle;
   }
 
   get capabilities(): AgentCapabilityFlags {
@@ -2529,7 +2653,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.currentMode = providerResult.currentModeId ?? modeId;
       if (providerResult.configOptions) {
         this.configOptions = this.transformConfigOptions(providerResult.configOptions);
-        this.syncThinkingAfterModeChange();
+        this.syncThinkingAfterConfigChange("mode");
       }
       this.availableModes = this.modesFromConfig().modes;
       this.pushEvent({
@@ -2611,7 +2735,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       requestedValue: modeId,
       label: "mode",
     });
-    this.syncThinkingAfterModeChange();
+    this.syncThinkingAfterConfigChange("mode");
     this.reportFeatureChanges(before);
     this.availableModes = this.modesFromConfig().modes;
     this.pushEvent({
@@ -2622,9 +2746,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     });
   }
 
-  private syncThinkingAfterModeChange(): void {
+  private syncThinkingAfterConfigChange(change: "mode" | "model"): void {
     const level = deriveCurrentConfigValue(this.configOptions, "thought_level");
-    if (level === null || level === this.thinkingOptionId) return;
+    if ((level === null && change === "mode") || level === this.thinkingOptionId) return;
     this.thinkingOptionId = level;
     this.pushEvent({
       type: "thinking_option_changed",
@@ -2689,25 +2813,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       throw new Error("ACP session not initialized");
     }
 
-    if (selection.hasAvailableModels && !selection.availableModel) {
-      this.warnInvalidSelection(
-        modelId,
-        `is not a valid ${this.provider} model. Available options: ${this.availableModels
-          ?.map((model) => model.modelId)
-          .join(", ")}`,
-      );
-      return;
-    }
-
-    if (
-      selection.availableModel &&
-      typeof this.connection.unstable_setSessionModel === "function"
-    ) {
-      try {
-        await this.connection.unstable_setSessionModel({
-          sessionId: this.sessionId,
-          modelId,
-        });
+    const { connection, sessionId } = this;
+    const modelOption = selection.configOption;
+    if (!selection.configChoice || !modelOption) {
+      if (selection.availableModel && typeof connection.unstable_setSessionModel === "function") {
+        await this.runACPRequest(() => connection.unstable_setSessionModel({ sessionId, modelId }));
         this.currentModel = modelId;
         this.pushEvent({
           type: "model_changed",
@@ -2715,16 +2825,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           runtimeInfo: this.runtimeInfo(),
         });
         return;
-      } catch {
-        // Fall through to config option path.
       }
-    }
-
-    const modelOption = selection.configOption;
-    if (!modelOption) {
-      throw new Error(this.modelSelectionUnavailableMessage());
-    }
-    if (!selection.configChoice) {
+      if (selection.hasAvailableModels && !selection.availableModel) {
+        this.warnInvalidSelection(
+          modelId,
+          `is not a valid ${this.provider} model. Available options: ${this.availableModels
+            ?.map((model) => model.modelId)
+            .join(", ")}`,
+        );
+        return;
+      }
+      if (!modelOption) {
+        throw new Error(this.modelSelectionUnavailableMessage());
+      }
       this.warnInvalidSelection(
         modelId,
         `is not a valid ${this.provider} model config option. Available options: ${flattenSelectOptions(
@@ -2736,7 +2849,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
-    const { connection, sessionId } = this;
     const before = this.featureValues();
     const response = await this.runACPRequest(() =>
       connection.setSessionConfigOption({
@@ -2752,6 +2864,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       requestedValue: modelId,
       label: "model",
     });
+    this.syncThinkingAfterConfigChange("model");
     this.reportFeatureChanges(before);
     this.pushEvent({
       type: "model_changed",
@@ -3255,12 +3368,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     // Match Zed acp.rs:3189-3220 when Paseo is not handling the request locally.
     const requestId = randomUUID();
-    let toolSnapshot =
+    const toolSnapshot = this.transformToolSnapshot(
       this.toolCalls.get(params.toolCall.toolCallId) ??
-      mergeToolSnapshot(params.toolCall.toolCallId, params.toolCall);
-    if (this.toolSnapshotTransformer) {
-      toolSnapshot = this.toolSnapshotTransformer(toolSnapshot);
-    }
+        mergeToolSnapshot({
+          toolCallId: params.toolCall.toolCallId,
+          update: params.toolCall,
+          mcpServerNames: this.mcpServerNames(),
+        }),
+    );
     const request = mapPermissionRequest(this.provider, requestId, params, toolSnapshot);
 
     const promise = new Promise<RequestPermissionResponse>((resolve, reject) => {
@@ -3382,14 +3497,37 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async readTextFile(params: ReadTextFileRequest): Promise<{ content: string }> {
-    const raw = await fs.readFile(params.path, "utf8");
-    if (!params.line && !params.limit) {
-      return { content: raw };
-    }
-    const lines = raw.split(/\r?\n/);
     const start = Math.max((params.line ?? 1) - 1, 0);
-    const end = params.limit ? start + params.limit : undefined;
-    return { content: lines.slice(start, end).join("\n") };
+    if (!params.limit || params.limit < 0) {
+      const raw = await fs.readFile(params.path, "utf8");
+      if (!params.line && !params.limit) return { content: raw };
+      const end = params.limit ? start + params.limit : undefined;
+      return { content: raw.split(/\r?\n/).slice(start, end).join("\n") };
+    }
+
+    const lines: string[] = [];
+    let index = 0;
+    let pending = "";
+    for await (const chunk of createReadStream(params.path, { encoding: "utf8" })) {
+      let cursor = 0;
+      for (
+        let newline = chunk.indexOf("\n");
+        newline !== -1;
+        newline = chunk.indexOf("\n", cursor)
+      ) {
+        if (index >= start) {
+          const line = pending + chunk.slice(cursor, newline);
+          lines.push(line.endsWith("\r") ? line.slice(0, -1) : line);
+          if (lines.length === params.limit) return { content: lines.join("\n") };
+        }
+        pending = "";
+        index++;
+        cursor = newline + 1;
+      }
+      if (index >= start) pending += chunk.slice(cursor);
+    }
+    if (index >= start) lines.push(pending);
+    return { content: lines.join("\n") };
   }
 
   async writeTextFile(params: WriteTextFileRequest): Promise<Record<string, never>> {
@@ -3506,18 +3644,16 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private async spawnProcess(): Promise<SpawnedACPProcess> {
-    const prefix = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
-      defaultBinary: this.defaultCommand[0],
-    });
-    const availability = await checkProviderLaunchAvailable(prefix);
-    if (!availability.available) {
-      throw new Error(`${this.provider} command '${this.defaultCommand[0]}' not found`);
+    const { launch, command } = await checkACPLaunch(
+      this.runtimeSettings,
+      this.defaultCommand,
+      this.launchEnv,
+    );
+    if (!command) {
+      throw new Error(`${this.provider} command '${launch.command}' not found`);
     }
 
-    const command = prefix.command;
-    const args = [...prefix.args, ...this.defaultCommand.slice(1)];
-    const child = spawnProcess(command, args, {
+    const child = this.spawnChildProcess(command, launch.args, {
       wrap: this.wrap,
       cwd: await this.resolveProcessCwd(),
       ...createProviderEnvSpec({
@@ -3626,6 +3762,17 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
   }
 
+  private mcpServerNames(): string[] {
+    return Object.keys(this.config.mcpServers ?? {});
+  }
+
+  private transformToolSnapshot(snapshot: ACPToolSnapshot): ACPToolSnapshot {
+    return (
+      this.toolSnapshotTransformer?.(snapshot, { mcpServerNames: this.mcpServerNames() }) ??
+      snapshot
+    );
+  }
+
   private acpMcpServers(): McpServer[] {
     if (!this.baseCapabilities.supportsMcpServers) {
       return [];
@@ -3678,13 +3825,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
     const configuredModelId = this.config.model;
     let switchedModel = false;
-    if (configuredModelId && configuredModelId !== this.currentModel) {
+    const previousModel = this.currentModel;
+    const differentModel = configuredModelId !== previousModel;
+    if (configuredModelId && (differentModel || this.selectInitialModelExplicitly)) {
       try {
         await this.setModelWithSelection({
           modelId: configuredModelId,
           selection: this.resolveModelSelection(configuredModelId),
         });
-        switchedModel = true;
+        switchedModel = differentModel;
       } catch (error) {
         if (!this.isModelSelectionUnavailableError(error)) {
           throw error;
@@ -3695,7 +3844,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         );
       }
     }
-    await this.applyConfiguredThinkingOption();
+    await this.applyConfiguredThinkingOption(this.currentModel !== previousModel);
     const configuredFeatureValues = this.config.providerOptions ?? {};
     for (const featureOption of this.configFeatureOptions) {
       if (!Object.prototype.hasOwnProperty.call(configuredFeatureValues, featureOption.id)) {
@@ -3718,16 +3867,20 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.openOptionsPatch = this.featureDifferences(configuredFeatureValues);
   }
 
-  private async applyConfiguredThinkingOption(): Promise<void> {
-    if (this.initialHandle) {
-      // Restoring the saved model or mode can also change the current thinking level.
-      this.thinkingOptionId =
-        deriveCurrentConfigValue(this.configOptions, "thought_level") ?? this.thinkingOptionId;
-    }
-
+  private async applyConfiguredThinkingOption(modelChanged: boolean): Promise<void> {
     const requested = this.config.thinkingOptionId;
     if (!requested || requested === this.thinkingOptionId) {
       return;
+    }
+    if (modelChanged && !this.initialHandle && !this.thinkingOptionWriter) {
+      const option = findSelectConfigOption({
+        configOptions: this.configOptions,
+        category: "thought_level",
+        value: requested,
+      });
+      if (!findSelectConfigChoice({ option, value: requested })) {
+        return;
+      }
     }
 
     try {
@@ -3869,6 +4022,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     update: Extract<SessionUpdate, { sessionUpdate: "user_message_chunk" }>,
   ): AgentStreamEvent[] {
     this.fallbackAssistantMessageId = null;
+    if (update._meta?.hideFromScrollback === true) {
+      return this.flushPendingUserMessage();
+    }
     if (
       this.activeForegroundTurnId &&
       this.submittedUserMessageTurnId === this.activeForegroundTurnId
@@ -3918,10 +4074,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     update: ToolCall | ToolCallUpdate,
     previous: ACPToolSnapshot | undefined,
   ): AgentStreamEvent[] {
-    let snapshot = mergeToolSnapshot(toolCallId, update, previous);
-    if (this.toolSnapshotTransformer) {
-      snapshot = this.toolSnapshotTransformer(snapshot);
-    }
+    const snapshot = this.transformToolSnapshot(
+      mergeToolSnapshot({
+        toolCallId,
+        update,
+        previous,
+        mcpServerNames: this.mcpServerNames(),
+      }),
+    );
     this.toolCalls.set(toolCallId, snapshot);
     if (update.status === "completed" || update.status === "failed") {
       this.cancelPendingPermissions((pending) => pending.toolCallId === toolCallId);
@@ -4036,7 +4196,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private handleSessionInfoUpdate(update: SessionInfoUpdate): void {
     if ("title" in update) {
-      this.currentTitle = update.title ?? null;
+      this.currentTitle =
+        typeof update.title === "string" && update.title.trim() ? update.title.trim() : null;
     }
     if ("updatedAt" in update) {
       this.lastActivityAt = update.updatedAt ?? null;
@@ -4384,6 +4545,7 @@ export function deriveSelectorOptions(
     description: value.description ?? undefined,
     isDefault: value.value === option.currentValue,
     metadata: value.group ? { group: value.group } : undefined,
+    agentMeta: value._meta ?? undefined,
   }));
 }
 
@@ -4517,13 +4679,43 @@ function coalesceDefined<T>(next: T | undefined, previous: T | undefined, fallba
   return fallback;
 }
 
-function mergeToolSnapshot(
-  toolCallId: string,
-  update: ToolCall | ToolCallUpdate,
-  previous?: ACPToolSnapshot,
-): ACPToolSnapshot {
+// The typed `name` arrived after this SDK version; the other key is Zed's earlier convention.
+const ACPToolNameSchema = z.union([
+  z.object({ name: z.string().min(1) }).transform((update) => update.name),
+  z
+    .object({ _meta: z.object({ tool_name: z.string().min(1) }) })
+    .transform((update) => update._meta.tool_name),
+]);
+
+/** Later updates often omit the name, so a call keeps the one it was first given. */
+function readToolIdentity({
+  update,
+  previous,
+  mcpServerNames,
+}: {
+  update: ToolCall | ToolCallUpdate;
+  previous?: ACPToolSnapshot;
+  mcpServerNames: readonly string[];
+}): Pick<ACPToolSnapshot, "name" | "mcp"> {
+  const name = ACPToolNameSchema.safeParse(update).data ?? previous?.name;
+  const mcp = (name ? parseMcpToolName(name, mcpServerNames) : undefined) ?? previous?.mcp;
+  return { ...(name ? { name } : {}), ...(mcp ? { mcp } : {}) };
+}
+
+function mergeToolSnapshot({
+  toolCallId,
+  update,
+  previous,
+  mcpServerNames,
+}: {
+  toolCallId: string;
+  update: ToolCall | ToolCallUpdate;
+  previous?: ACPToolSnapshot;
+  mcpServerNames: readonly string[];
+}): ACPToolSnapshot {
   return {
     toolCallId,
+    ...readToolIdentity({ update, previous, mcpServerNames }),
     title: update.title ?? previous?.title ?? toolCallId,
     kind: update.kind ?? previous?.kind ?? null,
     status: update.status ?? previous?.status ?? null,
@@ -4539,6 +4731,7 @@ function mapPlanToTimeline(plan: Plan): AgentTimelineItem {
     type: "todo",
     items: plan.entries.map((entry) => ({
       text: entry.content,
+      status: entry.status,
       completed: entry.status === "completed",
     })),
   };
@@ -4554,6 +4747,7 @@ function mapToolSnapshotToTimeline(
     type: "tool_call" as const,
     callId: snapshot.toolCallId,
     name: snapshot.kind ?? snapshot.title,
+    ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
     detail,
     metadata: {
       kind: snapshot.kind ?? undefined,
@@ -4676,13 +4870,65 @@ function buildEditToolDetail(context: MapToolDetailContext): ToolCallDetail {
 
 function buildSearchAcpToolDetail(context: MapToolDetailContext): ToolCallDetail {
   const { snapshot, textContent, rawInput, rawOutput } = context;
+  const webAction = readWebSearchAction(rawOutput);
+  const webResults = collectWebSearchResults(rawOutput, webAction, snapshot.content);
   return {
     type: "search",
-    query: readString(rawInput, ["query", "pattern"]) ?? snapshot.title,
-    toolName: "search",
+    query:
+      readString(rawInput, ["query", "pattern"]) ??
+      readString(webAction, ["query"]) ??
+      readString(webAction, ["url"]) ??
+      snapshot.title,
+    toolName: webAction || webResults.length > 0 ? "web_search" : "search",
     content: textContent ?? readString(rawOutput, ["content", "text"]),
     filePaths: snapshot.locations?.map((location) => location.path),
+    ...(webResults.length > 0 ? { webResults } : {}),
   };
+}
+
+const WEB_SEARCH_ACTION_TYPES = new Set(["search", "open_page", "find_in_page"]);
+
+/** The OpenAI Responses `web_search_call.action` some ACP agents (Grok) report as `rawOutput.action`. */
+function readWebSearchAction(
+  rawOutput: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  const action = readRecord(rawOutput?.action);
+  const type = readString(action, ["type"]);
+  return action && type && WEB_SEARCH_ACTION_TYPES.has(type) ? action : null;
+}
+
+function collectWebSearchResults(
+  rawOutput: Record<string, unknown> | null,
+  webAction: Record<string, unknown> | null,
+  content: ToolCallContent[] | null | undefined,
+): Array<{ title: string; url: string }> {
+  const results: Array<{ title: string; url: string }> = [];
+  const seen = new Set<string>();
+  const add = (url: unknown, title: unknown) => {
+    if (typeof url !== "string" || !isWebUrl(url) || seen.has(url)) {
+      return;
+    }
+    seen.add(url);
+    results.push({ title: typeof title === "string" && title.trim() ? title : url, url });
+  };
+  for (const list of [webAction?.sources, rawOutput?.sources, rawOutput?.results]) {
+    if (!Array.isArray(list)) {
+      continue;
+    }
+    for (const entry of list) {
+      const record = readRecord(entry);
+      add(record?.url, record?.title);
+    }
+  }
+  for (const item of content ?? []) {
+    if (item.type === "content" && item.content.type === "resource_link") {
+      add(item.content.uri, item.content.title ?? item.content.name);
+    }
+  }
+  if (readString(webAction, ["type"]) === "open_page") {
+    add(webAction?.url, undefined);
+  }
+  return results;
 }
 
 function buildShellToolDetail(context: MapToolDetailContext): ToolCallDetail {
@@ -4803,6 +5049,7 @@ function mapPermissionRequest(
     id: requestId,
     provider,
     name: snapshot.kind ?? snapshot.title,
+    ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
     kind,
     title: params.toolCall.title ?? snapshot.title,
     detail: chooserText

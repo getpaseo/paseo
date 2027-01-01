@@ -9,14 +9,24 @@ import {
   expectHostBadgeIconOnly,
   expectHostBadgeName,
   expectHostBadgeTinted,
+  expectHostGlyph,
   expectHostSelectorStatusIcon,
+  expectHostsSettingsOpen,
   expectNoHostBadge,
   leaveHostAppearanceSettings,
+  manageHostsButton,
   openHostAppearanceSettings,
   reloadPreservingHostRegistry,
   renameHostFromSettings,
   waitForConnectedHost,
 } from "../support/helpers/hosts";
+import {
+  clickSettingsBackToWorkspace,
+  openProviderDetail,
+  openSettingsHostSection,
+  settingsHost,
+} from "../support/helpers/settings";
+import { PHONE_WINDOW, SPLIT_WINDOW } from "../support/helpers/settings-list-and-item";
 import {
   type IsolatedHostDaemon,
   startIsolatedHostDaemon,
@@ -123,11 +133,9 @@ test("customizes a host badge and preserves its appearance after reload", async 
     await chooseHostIcon(page, "Laptop");
     await expectHostAppearancePreview(page, { serverId: badge.serverId, hostName, color: "teal" });
 
-    // The Settings sidebar host selector shows the host's resolved icon badged with its status dot.
-    const settingsHostPicker = page.getByTestId("settings-host-picker");
-    await settingsHostPicker.click();
-    await page.getByTestId(`settings-host-picker-item-${badge.serverId}`).click();
-    await expectHostSelectorStatusIcon(settingsHostPicker, { color: "teal" });
+    // The host's bar in Settings shows its resolved icon badged with its status dot.
+    const hostBar = settingsHost(page, badge.serverId).locator("..");
+    await expectHostSelectorStatusIcon(hostBar, { color: "teal" });
 
     await leaveHostAppearanceSettings(page);
     await expectHostBadgeTinted(page, { ...badge, hostName, color: "teal" });
@@ -147,6 +155,29 @@ test("customizes a host badge and preserves its appearance after reload", async 
     await expect(hostRow).toContainText(/\d+(?:\.\d+)?(?:µs|ms|s)/);
     await expect(hostRow).not.toContainText(/agents?/i);
     await page.keyboard.press("Escape");
+  });
+
+  await test.step("lead the host's name on its settings titles with that icon", async () => {
+    await openHostAppearanceSettings(page, badge.serverId);
+    await expectHostGlyph(page, "page title", "teal");
+    await chooseHostColor(page, "Pink");
+    await expectHostGlyph(page, "page title", "pink");
+
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openSettingsHostSection(page, badge.serverId, "providers");
+    await openProviderDetail(page, "Claude");
+    // Beside the open provider, the list's title is the strip.
+    await expectHostGlyph(page, "page title", "pink");
+
+    await page.setViewportSize(PHONE_WINDOW);
+    await expectHostGlyph(page, "phone subtitle", "pink");
+    await page.getByRole("button", { name: "Back", exact: true }).filter({ visible: true }).click();
+    await page.getByRole("button", { name: "Back", exact: true }).filter({ visible: true }).click();
+    await expect(page.getByTestId("settings-host-pages")).toBeVisible();
+    await expectHostGlyph(page, "phone title", "pink");
+
+    await page.setViewportSize(SPLIT_WINDOW);
+    await leaveHostAppearanceSettings(page);
   });
 
   await test.step("keep the icon-only preference through reload", async () => {
@@ -173,28 +204,64 @@ test("customizes a host badge and preserves its appearance after reload", async 
 });
 
 base(
-  "activates Add host from the sidebar host picker via focus+Enter and Arrow+Enter",
+  "the sidebar host picker adds a host or opens the Hosts settings, by keyboard and click",
   async ({ page }) => {
     await gotoAppShell(page);
     const trigger = page.getByTestId("sidebar-hosts-trigger");
     await expect(trigger).toBeVisible();
 
-    // Focus + Enter on Add host must open the Add connection dialog rather than selecting the active host.
+    // ArrowDown + Enter on Add host must open the Add connection dialog rather than selecting the active host.
     const addConnectionDialog = page.getByRole("dialog").filter({ hasText: "Add connection" });
     await trigger.click();
-    const addHostButton = page.getByRole("button", { name: "Add host", exact: true });
-    await expect(addHostButton).toBeVisible();
-    await addHostButton.focus();
+    const listbox = page.getByTestId("combobox-desktop-container");
+    const addHostOption = page.getByRole("option", { name: "Add host", exact: true });
+    await expect(addHostOption).toBeVisible();
+    await expect(addHostOption).toHaveAttribute("tabindex", "-1");
+    await page.keyboard.press("ArrowDown");
+    await expect(listbox).toHaveAttribute(
+      "aria-activedescendant",
+      (await addHostOption.getAttribute("id"))!,
+    );
     await page.keyboard.press("Enter");
     await expect(addConnectionDialog).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(addConnectionDialog).toBeHidden();
 
-    // ArrowDown + Enter must also reach Add host from the host list.
+    // Clicking the Add host option also opens Add connection.
     await trigger.click();
-    await expect(addHostButton).toBeVisible();
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("Enter");
+    await expect(addHostOption).toBeVisible();
+    await addHostOption.click();
     await expect(addConnectionDialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(addConnectionDialog).toBeHidden();
+
+    await base.step("the list keeps focus on open, and Tab moves to the cog and back", async () => {
+      await trigger.click();
+      await expect(manageHostsButton(page)).toBeVisible();
+      await expect(listbox).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(manageHostsButton(page)).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(listbox).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(manageHostsButton(page)).toBeFocused();
+    });
+
+    await base.step(
+      "Enter on the cog opens the host settings, not the highlighted option",
+      async () => {
+        await page.keyboard.press("Enter");
+        await expectHostsSettingsOpen(page, getServerId());
+        await expect(addConnectionDialog).toHaveCount(0);
+      },
+    );
+
+    await base.step("clicking the cog opens the host settings", async () => {
+      await clickSettingsBackToWorkspace(page);
+      await trigger.click();
+      await manageHostsButton(page).click();
+      await expectHostsSettingsOpen(page, getServerId());
+      await expect(addConnectionDialog).toHaveCount(0);
+    });
   },
 );

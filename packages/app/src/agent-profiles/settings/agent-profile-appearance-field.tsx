@@ -3,7 +3,8 @@ import { View, type PressableStateCallbackType } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check, ChevronDown } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import {
   bySizing,
@@ -135,7 +136,7 @@ function ColorCell({
 /**
  * Compact clickable icon+color tile that opens the appearance popover without
  * requiring a separate labeled field box. Used inline beside the Name input
- * and in the inspector drawer header.
+ * and in the profile page header.
  */
 export function AgentProfileIconButton({
   label,

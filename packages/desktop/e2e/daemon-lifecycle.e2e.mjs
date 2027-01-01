@@ -13,17 +13,17 @@ import {
   stopDaemonInstance,
   readDaemonInstance,
 } from "@getpaseo/server/daemon-control";
+import { createIsolatedTestDaemonEnv } from "../../server/src/test-utils/isolated-daemon-env.mjs";
 
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 const root = await mkdtemp(path.join(tmpdir(), "paseo desktop lifecycle "));
 const home = path.join(root, "daemon");
-const env = Object.fromEntries(
+const baseEnv = Object.fromEntries(
   Object.entries(process.env).filter(
     ([key]) => !key.startsWith("PASEO_") && key !== "ELECTRON_RUN_AS_NODE",
   ),
 );
-env.HOME = root;
-env.USERPROFILE = root;
+const env = createIsolatedTestDaemonEnv(baseEnv, root);
 env.PASEO_HOME = home;
 const server = net.createServer();
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -81,8 +81,26 @@ async function closeDesktop() {
 async function command(name, args) {
   console.log(`Desktop command: ${name}${args?.reason ? ` (${args.reason})` : ""}`);
   return desktop.evaluate(
-    async (_, input) => global.lifecycle.createDaemonCommandHandlers()[input.name](input.args),
+    async (_, input) => {
+      const handlers = global.lifecycle.createDaemonCommandHandlers({
+        outputMute: {
+          setWindowDesired: async () => {},
+          restoreAll: async () => {},
+        },
+      });
+      return handlers[input.name](input.args);
+    },
     { name, args },
+  );
+}
+// Playwright removes NODE_OPTIONS from electron.launch's environment.
+// Restore this runtime input inside the isolated fixture before it launches the daemon.
+async function preloadDaemon(file) {
+  await desktop.evaluate(
+    (_, value) => {
+      process.env.NODE_OPTIONS = value;
+    },
+    `--import=${pathToFileURL(file).href}`,
   );
 }
 try {
@@ -134,6 +152,8 @@ try {
   assert.equal(owned.pid, captured.pid);
   assert.equal(owned.ownedByDesktop, true);
   assert.equal(owned.listen, `127.0.0.1:${port}`);
+  assert.ok(captured.ownerEndpoint);
+  assert.equal(owned.ownerEndpoint, captured.ownerEndpoint);
   assert.equal(
     JSON.parse(await readFile(path.join(home, "config.json"), "utf8")).features.webUi.enabled,
     true,
@@ -167,6 +187,9 @@ try {
   const next = await command("start_desktop_daemon");
   captured = await readDaemonInstance(home);
   assert.equal(next.ownedByDesktop, true);
+  // This Desktop bundles the daemon it just started, so paseo.pid and its own version must say
+  // exactly what the running daemon reports.
+  assert.deepEqual(next, await command("desktop_daemon_status"));
   await closeDesktop();
   process.kill(captured.pid, 0);
   // A newer Desktop replaces the daemon an older Desktop launched and kept running.
@@ -180,6 +203,45 @@ try {
   await command("stop_desktop_daemon", { reason: "quit" });
   assert.equal(await readDaemonInstance(home), null);
   captured = null;
+  await closeDesktop();
+  // Quitting while the daemon boots ends the supervisor and its worker, and allows no new start.
+  // The worker is held before it can become ready, and exits only when asked to shut down.
+  const heldWorkerPid = path.join(root, "held-worker.pid");
+  const heldWorker = path.join(root, "held-worker.mjs");
+  await writeFile(
+    heldWorker,
+    `import { renameSync, writeFileSync } from "node:fs";
+if (process.argv[1]?.endsWith("daemon-worker.js")) {
+  const shutdown = new Promise((resolve) => {
+    process.on("message", (message) => {
+      if (message?.type === "paseo:graceful-shutdown") resolve();
+    });
+  });
+  const pidFile = ${JSON.stringify(heldWorkerPid)};
+  writeFileSync(pidFile + ".tmp", String(process.pid));
+  renameSync(pidFile + ".tmp", pidFile);
+  await shutdown;
+  process.exit(0);
+}`,
+  );
+  await openDesktop();
+  await preloadDaemon(heldWorker);
+  const interrupted = command("start_desktop_daemon").then(
+    () => "started",
+    (error) => error.message,
+  );
+  await expect
+    .poll(() => readFile(heldWorkerPid, "utf8").catch(() => null), { timeout: 30_000 })
+    .not.toBe(null);
+  const workerPid = Number(await readFile(heldWorkerPid, "utf8"));
+  captured = await readDaemonInstance(home);
+  await desktop.evaluate(() => global.lifecycle.endDesktopDaemonStarts());
+  assert.match(await interrupted, /cancelled because Paseo is quitting/);
+  assert.throws(() => process.kill(captured.pid, 0), "quit left a starting supervisor running");
+  assert.throws(() => process.kill(workerPid, 0), "quit left a starting worker running");
+  assert.equal(await readDaemonInstance(home), null);
+  captured = null;
+  await assert.rejects(command("start_desktop_daemon"), /quitting/);
   await closeDesktop();
   if (process.platform === "linux") {
     const rendererLaunch = await startDaemonInstance({
@@ -202,14 +264,7 @@ try {
       'if (process.argv[1]?.endsWith("daemon-worker.js")) await new Promise(resolve => setTimeout(resolve, 45000));',
     );
     await openDesktop();
-    // Playwright removes NODE_OPTIONS from electron.launch's environment.
-    // Restore this runtime input inside the isolated fixture before it launches the daemon.
-    await desktop.evaluate(
-      (_, value) => {
-        process.env.NODE_OPTIONS = value;
-      },
-      `--import=${pathToFileURL(preload).href}`,
-    );
+    await preloadDaemon(preload);
     const began = Date.now();
     const starting = await command("start_desktop_daemon");
     captured = await readDaemonInstance(home);

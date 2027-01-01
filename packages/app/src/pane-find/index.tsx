@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type KeyboardEvent,
 } from "react";
 import {
   Text,
@@ -16,7 +15,11 @@ import {
   type TextInputKeyPressEventData,
   type TextInputProps,
 } from "react-native";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, X } from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -31,21 +34,19 @@ import {
 } from "@/components/ui/icon-button-chrome";
 import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { getShortcutOs } from "@/utils/shortcut-platform";
+import { useEscapeKeyProps } from "./escape-key";
 import { isFindShortcut, type FindShortcutPlatform } from "./find-shortcut";
 
 export { isFindShortcut, type FindShortcutPlatform } from "./find-shortcut";
+export { usePaneFindShortcut, type PaneFindShortcutInput } from "./shortcut";
 
 /** The platform every Find surface judges the shortcut against. */
 export function findShortcutPlatform(): FindShortcutPlatform {
   return { isMac: getShortcutOs() === "mac" };
 }
 
-const TextInput = withUnistyles(EditingTextInput, (theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-}));
 const ArrowUpIcon = withUnistyles(ArrowUp, mutedIconColorMapping);
 const ArrowDownIcon = withUnistyles(ArrowDown, mutedIconColorMapping);
 const CloseIcon = withUnistyles(X, mutedIconColorMapping);
@@ -113,7 +114,7 @@ const FindField = forwardRef<
   );
   return (
     <View style={fieldStyle}>
-      <TextInput
+      <EditingTextInput
         ref={ref}
         autoFocus={autoFocus}
         initialValue={initialValue}
@@ -125,6 +126,9 @@ const FindField = forwardRef<
         placeholder={label}
         autoCapitalize="none"
         autoCorrect={false}
+        // Enter steps through matches, so the input keeps focus. GPUI reads
+        // `submitBehavior`; react-native-web reads `blurOnSubmit`.
+        submitBehavior="submit"
         blurOnSubmit={false}
         returnKeyType={returnKeyType}
         style={styles.input}
@@ -216,22 +220,10 @@ export const PaneFind = forwardRef<PaneFindHandle, PaneFindProps>(function PaneF
     [status, t],
   );
 
+  const escapeKeyProps = useEscapeKeyProps(onClose);
+
   return (
-    <View
-      style={styles.widget}
-      accessibilityLabel={t("paneFind.title")}
-      {...(isWeb
-        ? {
-            onKeyDown: (event: KeyboardEvent) => {
-              if (event.key === "Escape" && !isImeComposingKeyboardEvent(event.nativeEvent)) {
-                event.preventDefault();
-                event.stopPropagation();
-                onClose();
-              }
-            },
-          }
-        : {})}
-    >
+    <View style={styles.widget} accessibilityLabel={t("paneFind.title")} {...escapeKeyProps}>
       {replace ? (
         <View style={gutterStyle}>
           <ToolbarButton
@@ -332,7 +324,7 @@ const styles = StyleSheet.create((theme) => {
       gap: theme.spacing[1],
       backgroundColor: theme.colors.surface1,
       borderWidth: theme.borderWidth[1],
-      borderColor: theme.colors.border,
+      borderColor: theme.colors.borderAccent,
       borderRadius: theme.borderRadius.lg,
       ...theme.shadow.md,
     },

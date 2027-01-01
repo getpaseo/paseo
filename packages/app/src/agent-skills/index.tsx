@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { useFocusEffect } from "expo-router/react-navigation";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Settings2 } from "lucide-react-native";
+import Settings2 from "lucide-react-native/icons/settings-2";
 import type { AgentSkillOperation, AgentSkillsStatus } from "@getpaseo/protocol/messages";
 import type { TFunction } from "i18next";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
@@ -70,7 +70,7 @@ export function AgentSkillsSection({ serverId }: { serverId: string }) {
     [t],
   );
 
-  if (!connected || !supported) {
+  if ((!connected && skills.status === null) || (connected && !supported)) {
     return (
       <SettingsSection title={t("settings.host.skills.sectionTitle")} link={docsLink}>
         <View style={settingsStyles.card} testID="host-agent-skills-unavailable">
@@ -93,6 +93,7 @@ export function AgentSkillsSection({ serverId }: { serverId: string }) {
           skills={skills}
           value={areSkillsInstalled(skills.status)}
           onValueChange={handleValueChange}
+          disabled={!connected}
         />
       </SettingsCard>
     </SettingsSection>
@@ -183,6 +184,7 @@ export function AgentSkillsRow({
           available={status.available}
           selection={status.selection}
           isSaving={isWorking}
+          isOffline={!skills.connected}
           onSave={saveSelection}
           onClose={handleClose}
         />

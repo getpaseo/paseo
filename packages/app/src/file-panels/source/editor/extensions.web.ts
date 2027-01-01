@@ -12,20 +12,8 @@ import {
   keymap,
   lineNumbers,
 } from "@codemirror/view";
-import { createCodeMirrorHighlightStyle, type HighlightStyle } from "@getpaseo/highlight";
-
-export interface EditorVisualTheme {
-  colorScheme: "light" | "dark";
-  background: string;
-  foreground: string;
-  cursor: string;
-  foregroundMuted: string;
-  border: string;
-  selection: string;
-  monoFont: string;
-  codeFontSize: number;
-  syntax: Record<HighlightStyle, string>;
-}
+import { createCodeMirrorHighlightStyle } from "./highlight-style";
+import type { EditorVisualTheme } from "./contract";
 
 export function editorBaseExtensions(onSave: () => void) {
   return [

@@ -1,4 +1,4 @@
-import { getAssistantReply, type StreamItem } from "@/types/stream";
+import type { StreamItem } from "@/types/stream";
 import { startsNewTurn, isTurnTrigger } from "@/agent-stream/turn-membership";
 
 export interface TurnTiming {
@@ -14,7 +14,7 @@ export interface StreamTurnTiming {
 interface OpenTurn {
   userAt: Date | null;
   lastItemAt: Date | null;
-  assistantIds: readonly string[];
+  itemIds: readonly string[];
   previousItem: StreamItem | null;
 }
 
@@ -32,7 +32,7 @@ interface TailTurnTiming {
 const EMPTY_OPEN_TURN: OpenTurn = {
   userAt: null,
   lastItemAt: null,
-  assistantIds: [],
+  itemIds: [],
   previousItem: null,
 };
 
@@ -44,11 +44,7 @@ function closeTurn(turn: OpenTurn, into: Map<string, TurnTiming>): void {
     completedAt: turn.lastItemAt,
     durationMs: turn.userAt ? Math.max(0, turn.lastItemAt.getTime() - turn.userAt.getTime()) : null,
   };
-  let footerIds = turn.assistantIds;
-  if (footerIds.length === 0 && turn.previousItem?.kind === "tool_call") {
-    footerIds = [turn.previousItem.id];
-  }
-  for (const id of footerIds) {
+  for (const id of turn.itemIds) {
     into.set(id, timing);
   }
 }
@@ -60,22 +56,21 @@ function walkTurns(
 ): OpenTurn {
   let userAt = from.userAt;
   let lastItemAt = from.lastItemAt;
-  let assistantIds = [...from.assistantIds];
+  let itemIds = [...from.itemIds];
   let previousItem = from.previousItem;
   for (const item of items) {
+    const trigger = isTurnTrigger(item);
     if (startsNewTurn(item, previousItem)) {
-      closeTurn({ userAt, lastItemAt, assistantIds, previousItem }, into);
-      userAt = isTurnTrigger(item) ? item.timestamp : null;
+      closeTurn({ userAt, lastItemAt, itemIds, previousItem }, into);
+      userAt = trigger ? item.timestamp : null;
       lastItemAt = null;
-      assistantIds = [];
+      itemIds = [];
     }
     lastItemAt = item.timestamp;
-    if (getAssistantReply(item)) {
-      assistantIds.push(item.id);
-    }
+    if (!trigger) itemIds.push(item.id);
     previousItem = item;
   }
-  return { userAt, lastItemAt, assistantIds, previousItem };
+  return { userAt, lastItemAt, itemIds, previousItem };
 }
 
 function areTimingsEqual(a: Map<string, TurnTiming>, b: Map<string, TurnTiming>): boolean {

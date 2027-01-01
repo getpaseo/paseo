@@ -67,15 +67,19 @@ export function parseHexColor(hex: string): [number, number, number] | null {
   ];
 }
 
-/** Adds alpha to a theme-owned hex color in a format accepted by Canvas and Skia. */
+/**
+ * Adds or scales alpha on a theme-owned hex color (`#rgb`, `#rrggbb`, `#rgba`, `#rrggbbaa`)
+ * in a format accepted by Canvas, Skia, and GPUI gradients.
+ */
 export function hexColorWithAlpha(hex: string, alpha: number): string {
-  const rgb = parseHexColor(hex);
-  if (!rgb) throw new TypeError(`Expected a hex color, received ${hex}`);
+  const rgb = requireRgb(hex);
   if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
     throw new RangeError(`Color alpha must be between 0 and 1, received ${alpha}`);
   }
+  const baseAlpha = hexAlpha(hex);
+  const combinedAlpha = baseAlpha < 1 ? Number((baseAlpha * alpha).toFixed(3)) : alpha;
   const [r, g, b] = rgb.map((channel) => Math.round(channel * 255));
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  return `rgba(${r}, ${g}, ${b}, ${combinedAlpha})`;
 }
 
 function toHexChannel(channel: number): string {
@@ -109,6 +113,17 @@ function relativeLuminance([r, g, b]: [number, number, number]): number {
   return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
 }
 
+/** Relative luminance of 8-bit sRGB channels (0–255), per WCAG 2.x. */
+export function relativeLuminanceRgb(red: number, green: number, blue: number): number {
+  return relativeLuminance([red / 255, green / 255, blue / 255]);
+}
+
+/** WCAG contrast ratio between two relative luminance values, from 1 (identical) to 21. */
+export function luminanceContrastRatio(first: number, second: number): number {
+  const [lighter, darker] = first >= second ? [first, second] : [second, first];
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
 // Derivation compares opaque colors. `#rgba` and `#rrggbbaa` are valid theme input, so their alpha
 // channel is dropped here and the colour is read as the opaque one it sits on.
 function withoutAlpha(hex: string): string {
@@ -125,10 +140,7 @@ function requireRgb(hex: string): [number, number, number] {
 
 /** WCAG contrast ratio between two hex colours, from 1 (identical) to 21. */
 export function contrastRatio(a: string, b: string): number {
-  const first = relativeLuminance(requireRgb(a));
-  const second = relativeLuminance(requireRgb(b));
-  const [lighter, darker] = first >= second ? [first, second] : [second, first];
-  return (lighter + 0.05) / (darker + 0.05);
+  return luminanceContrastRatio(relativeLuminance(requireRgb(a)), relativeLuminance(requireRgb(b)));
 }
 
 /**
@@ -159,6 +171,68 @@ export function stepContrast(hex: string, toward: string, ratio: number): string
   return `#${channels.join("")}`;
 }
 
+function inLinearSrgbGamut([r, g, b]: readonly [number, number, number]): boolean {
+  const epsilon = 1e-6;
+  return (
+    r >= -epsilon &&
+    r <= 1 + epsilon &&
+    g >= -epsilon &&
+    g <= 1 + epsilon &&
+    b >= -epsilon &&
+    b <= 1 + epsilon
+  );
+}
+
+function oklabToGamutMappedHex({ L, a, b }: Oklab): string {
+  let linear = oklabToLinearRgb({ L, a, b });
+  if (!inLinearSrgbGamut(linear)) {
+    // Binary-search chroma inward along constant OKLab lightness and hue until sRGB-valid.
+    let low = 0;
+    let high = 1;
+    for (let step = 0; step < 12; step += 1) {
+      const mid = (low + high) / 2;
+      const candidate = oklabToLinearRgb({ L, a: a * mid, b: b * mid });
+      if (inLinearSrgbGamut(candidate)) {
+        low = mid;
+        linear = candidate;
+      } else {
+        high = mid;
+      }
+    }
+  }
+  return `#${toHexChannel(linearToSrgb(Math.max(0, linear[0])))}${toHexChannel(
+    linearToSrgb(Math.max(0, linear[1])),
+  )}${toHexChannel(linearToSrgb(Math.max(0, linear[2])))}`;
+}
+
+/**
+ * Moves `hex` lighter or darker in OKLab lightness until it sits at `ratio` WCAG contrast from
+ * where it started, preserving hue and chroma instead of washing saturated colors toward white.
+ */
+export function stepOklabContrast(
+  hex: string,
+  direction: "lighter" | "darker",
+  ratio: number,
+): string {
+  const [r, g, b] = requireRgb(hex);
+  const lab = linearRgbToOklab(srgbToLinear(r), srgbToLinear(g), srgbToLinear(b));
+  const maxDelta = direction === "lighter" ? 1 - lab.L : lab.L;
+  if (maxDelta <= 0) return `#${toHexChannel(r)}${toHexChannel(g)}${toHexChannel(b)}`;
+
+  let low = 0;
+  let high = maxDelta;
+  let best = `#${toHexChannel(r)}${toHexChannel(g)}${toHexChannel(b)}`;
+  for (let step = 0; step < 16; step += 1) {
+    const mid = (low + high) / 2;
+    const nextL = direction === "lighter" ? lab.L + mid : lab.L - mid;
+    const candidate = oklabToGamutMappedHex({ L: nextL, a: lab.a, b: lab.b });
+    best = candidate;
+    if (contrastRatio(hex, candidate) < ratio) low = mid;
+    else high = mid;
+  }
+  return best;
+}
+
 /**
  * `ink` made translucent enough to sit at `ratio` WCAG contrast from `surface` once painted on it.
  * Unlike `stepContrast`, the result follows whatever it is painted over, so it keeps its weight on
@@ -183,4 +257,26 @@ export function mixHexColors(hex: string, toward: string, amount: number): strin
     toHexChannel(channel + (goal[index] - channel) * amount),
   );
   return `#${channels.join("")}`;
+}
+
+function hexAlpha(hex: string): number {
+  if (/^#[0-9a-fA-F]{4}$/.test(hex)) {
+    return Number.parseInt(`${hex[4]}${hex[4]}`, 16) / 255;
+  }
+  if (/^#[0-9a-fA-F]{8}$/.test(hex)) {
+    return Number.parseInt(hex.slice(7, 9), 16) / 255;
+  }
+  return 1;
+}
+
+/** Whether a hex colour carries a non-opaque alpha channel (`< 1`). */
+export function isTranslucentHexColor(hex: string): boolean {
+  return hexAlpha(hex) < 1;
+}
+
+/** Paints a hex colour with optional alpha over an opaque `surface`. */
+export function paintHexOver(surface: string, hex: string): string {
+  const alpha = hexAlpha(hex);
+  if (alpha >= 1) return hex;
+  return mixHexColors(surface, hex, alpha);
 }

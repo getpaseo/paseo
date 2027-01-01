@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 
-import { resolveRepositoryDefaultBranch } from "../../../utils/checkout-git.js";
+import {
+  resolveRepositoryDefaultBaseRef,
+  resolveBaseRefInput,
+  refreshRemoteBaseRef,
+} from "../../../utils/worktree-base-ref.js";
 import { runWithRepositoryRoot } from "../../../utils/git-repository-discovery.js";
+import {
+  recreateManagedWorkspaceRoot,
+  resolveOwnedManagedWorkspaceRoot,
+} from "../../../utils/managed-workspace.js";
 import { createRealpathAwarePathMatcher } from "../../../utils/path.js";
 import { runGitCommand } from "../../../utils/run-git-command.js";
 import { setPaseoWorktreeUntrustedSource } from "../../../utils/worktree-metadata.js";
@@ -15,6 +23,7 @@ import {
   type WorktreeSource,
 } from "../../../utils/worktree.js";
 import type { PluginWorktreeManagerRuntime } from "../../plugins/runtime.js";
+import type { DaemonCaller } from "../../authorization/index.js";
 import type { PluginWorktreeRestoreTarget } from "@getpaseo/plugin/server";
 import { WorktreeRequestError, toWorktreeRequestError } from "../../worktree-errors.js";
 import {
@@ -23,7 +32,7 @@ import {
   type PersistedWorkspaceRecord,
 } from "../../workspace-registry.js";
 
-export type WorkspaceRecoveryAction = "unarchive" | "restore";
+export type WorkspaceRecoveryAction = "unarchive" | "restore" | "recreate_directory";
 
 export type WorkspaceRecoveryState =
   | {
@@ -48,12 +57,15 @@ export type WorkspaceRecoveryState =
 
 export interface WorkspaceRecoveryService {
   inspect(workspaceId: string): Promise<WorkspaceRecoveryState>;
-  restore(workspaceId: string): Promise<{ workspaceId: string; action: WorkspaceRecoveryAction }>;
+  restore(
+    workspaceId: string,
+    options?: { caller?: DaemonCaller },
+  ): Promise<{ workspaceId: string; action: WorkspaceRecoveryAction }>;
 }
 
 type RecoveryPlan =
   | {
-      kind: "unarchive";
+      kind: "unarchive" | "recreate_directory";
       state: Extract<WorkspaceRecoveryState, { kind: "recoverable" }>;
       workspace: PersistedWorkspaceRecord;
     }
@@ -106,8 +118,8 @@ export function createWorkspaceRecoveryService(deps: {
       };
     }
 
-    const project = await deps.getProject(workspace.projectId);
-    if (!project) {
+    const project = workspace.projectId ? await deps.getProject(workspace.projectId) : null;
+    if (workspace.projectId && !project) {
       return {
         kind: "unavailable",
         workspaceId,
@@ -120,6 +132,13 @@ export function createWorkspaceRecoveryService(deps: {
       return createRecoveryPlan({ action: "unarchive", workspace });
     }
 
+    if (
+      workspace.isPaseoOwnedDirectory &&
+      (await resolveOwnedManagedWorkspaceRoot(workspace.cwd, deps.paseoHome))
+    ) {
+      return createRecoveryPlan({ action: "recreate_directory", workspace });
+    }
+
     if (workspace.kind !== "worktree") {
       return {
         kind: "unavailable",
@@ -130,13 +149,13 @@ export function createWorkspaceRecoveryService(deps: {
     }
     // COMPAT(worktreeRestoreMissingMainRepoRoot): records created before v0.1.110
     // lack placement ownership; remove the project-root fallback after 2027-01-17.
-    const sourceRepoRoot = workspace.mainRepoRoot ?? project.rootPath;
-    if (!(await deps.isDirectory(sourceRepoRoot))) {
+    const sourceRepoRoot = workspace.mainRepoRoot ?? project?.rootPath ?? null;
+    if (!sourceRepoRoot || !(await deps.isDirectory(sourceRepoRoot))) {
       return {
         kind: "unavailable",
         workspaceId,
         reason: "project_directory_missing",
-        message: "The source repository needed to restore this worktree no longer exists.",
+        message: "The source repository needed to unarchive this workspace no longer exists.",
       };
     }
 
@@ -151,6 +170,7 @@ export function createWorkspaceRecoveryService(deps: {
 
   async function restore(
     workspaceId: string,
+    options?: { caller?: DaemonCaller },
   ): Promise<{ workspaceId: string; action: WorkspaceRecoveryAction }> {
     const waited = (await deps.waitForDeferredPublication?.(workspaceId)) ?? false;
     if (waited) {
@@ -165,11 +185,17 @@ export function createWorkspaceRecoveryService(deps: {
     }
 
     let workspaceToUnarchive = resolved.workspace;
+    if (resolved.kind === "recreate_directory") {
+      // Before the record is unarchived: the reconciler archives an active managed workspace whose
+      // directory is missing. Unarchiving then reads the empty directory, so a workspace that
+      // had become a git checkout returns as a plain directory.
+      await recreateManagedWorkspaceRoot(resolved.workspace.cwd, deps.paseoHome);
+    }
     let recreated: { worktreePath: string; pluginId: string | null } | null = null;
     if (resolved.kind === "restore") {
       const { workspace, sourceRepoRoot } = resolved;
       recreated = await runWithRepositoryRoot(sourceRepoRoot, () =>
-        recreateArchivedWorktree(workspace, sourceRepoRoot),
+        recreateArchivedWorktree(workspace, sourceRepoRoot, options?.caller),
       );
       if ((resolved.workspace.worktreeManagerPluginId ?? null) !== recreated.pluginId) {
         const { worktreeManagerPluginId: _previous, ...withoutManager } = resolved.workspace;
@@ -192,6 +218,7 @@ export function createWorkspaceRecoveryService(deps: {
   async function recreateArchivedWorktree(
     workspace: PersistedWorkspaceRecord,
     sourceRepoRoot: string,
+    caller?: DaemonCaller,
   ): Promise<{ worktreePath: string; pluginId: string | null }> {
     let source: WorktreeSource;
     const checkout = parseWorkspaceHead(workspace);
@@ -199,7 +226,7 @@ export function createWorkspaceRecoveryService(deps: {
       source = {
         kind: "restore",
         branchName: checkout.branch,
-        baseRef: workspace.baseBranch,
+        baseRef: await resolveRestoredBranchBase(sourceRepoRoot, workspace.baseBranch),
       };
     } else if (checkout.kind === "commit") {
       source = {
@@ -249,6 +276,7 @@ export function createWorkspaceRecoveryService(deps: {
         previousWorktreePath,
         hasRecordedWorktreePath,
         untrusted,
+        caller,
       });
       recreatedWorktreePath = restored.worktreePath;
       restoredByPluginId = restored.pluginId;
@@ -271,7 +299,7 @@ export function createWorkspaceRecoveryService(deps: {
       if (!(await deps.isDirectory(recreatedWorkspacePath))) {
         throw new WorktreeRequestError({
           code: "unknown",
-          message: `Selected project directory is missing from the restored worktree: ${recreatedWorkspacePath}`,
+          message: `Selected project directory is missing from the recreated worktree: ${recreatedWorkspacePath}`,
         });
       }
     } catch (error) {
@@ -303,6 +331,7 @@ export function createWorkspaceRecoveryService(deps: {
     previousWorktreePath: string;
     hasRecordedWorktreePath: boolean;
     untrusted: boolean;
+    caller?: DaemonCaller;
   }): Promise<{ worktreePath: string; pluginId: string | null }> {
     const {
       workspace,
@@ -311,6 +340,7 @@ export function createWorkspaceRecoveryService(deps: {
       previousWorktreePath,
       hasRecordedWorktreePath,
       untrusted,
+      caller,
     } = options;
     const managerPluginId = workspace.worktreeManagerPluginId;
     if (managerPluginId && hasRecordedWorktreePath && deps.worktreeManagers) {
@@ -323,17 +353,19 @@ export function createWorkspaceRecoveryService(deps: {
         paseoHome: deps.paseoHome,
         worktreesBaseRoot: deps.worktreesRoot,
         worktreeManagers: deps.worktreeManagers,
-        run: () =>
-          deps.worktreeManagers!.restoreWorktree(
+        run: async () => {
+          if (source.kind !== "restore") await refreshRemoteBaseRef(sourceRepoRoot, source.baseRef);
+          return deps.worktreeManagers!.restoreWorktree(
             {
               repoRoot: sourceRepoRoot,
               path: previousWorktreePath,
               target: restoreTargetFromWorktreeSource(source),
-              baseRef: workspace.baseBranch,
+              baseRef: source.baseRef ?? null,
               untrusted,
             },
-            { preferredPluginId: managerPluginId },
-          ),
+            { preferredPluginId: managerPluginId, caller },
+          );
+        },
         verifyValidatedPath: (validatedPath, pluginId) => {
           if (!createRealpathAwarePathMatcher(previousWorktreePath)(validatedPath)) {
             throw new WorktreeRequestError({
@@ -377,21 +409,28 @@ function restoreTargetFromWorktreeSource(
   return { type: "from-base", branch: source.branchName, baseRef: source.baseRef };
 }
 
+async function resolveRestoredBranchBase(
+  repoRoot: string,
+  recordedBase: string | null,
+): Promise<string | null> {
+  if (!recordedBase || recordedBase.startsWith("refs/")) return recordedBase;
+  return resolveBaseRefInput(repoRoot, recordedBase).catch(() => recordedBase);
+}
+
 async function resolveRecoveryBase(repoRoot: string, recordedBase: string | null): Promise<string> {
   if (recordedBase) {
     try {
-      await runGitCommand(["rev-parse", "--verify", `${recordedBase}^{commit}`], { cwd: repoRoot });
-      return recordedBase;
+      return await resolveBaseRefInput(repoRoot, recordedBase);
     } catch {
       // The saved base was removed; use the repository default for continued work.
     }
   }
-  const defaultBranch = await resolveRepositoryDefaultBranch(repoRoot);
+  const defaultBranch = await resolveRepositoryDefaultBaseRef(repoRoot);
   if (!defaultBranch) {
     throw new WorktreeRequestError({
       code: "unknown",
       message:
-        "The saved base is unavailable and the repository has no default branch to restore from.",
+        "The saved base is unavailable and the repository has no default branch to unarchive from.",
     });
   }
   return defaultBranch;
@@ -411,7 +450,7 @@ function parseWorkspaceHead(
 
 function createRecoveryPlan(
   input:
-    | { action: "unarchive"; workspace: PersistedWorkspaceRecord }
+    | { action: "unarchive" | "recreate_directory"; workspace: PersistedWorkspaceRecord }
     | { action: "restore"; workspace: PersistedWorkspaceRecord; sourceRepoRoot: string },
 ): RecoveryPlan {
   const checkout = parseWorkspaceHead(input.workspace);
@@ -419,7 +458,9 @@ function createRecoveryPlan(
     kind: "recoverable" as const,
     workspaceId: input.workspace.workspaceId,
     workspaceName: resolveWorkspaceDisplayName(input.workspace),
-    branch: checkout.kind === "branch" ? checkout.branch : null,
+    // The recreated directory is empty, so a recorded branch will not come back.
+    branch:
+      input.action !== "recreate_directory" && checkout.kind === "branch" ? checkout.branch : null,
   };
   if (input.action === "restore") {
     return {

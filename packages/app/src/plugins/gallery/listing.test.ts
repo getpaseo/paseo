@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
-import type { PluginListingIndex, PluginListing } from "@getpaseo/protocol/plugin-registry";
+import type {
+  PluginListingDetail,
+  PluginListingIndex,
+  PluginListing,
+} from "@getpaseo/protocol/plugin-registry";
 import {
   ALL_CATEGORIES,
   featuredListings,
   filterDirectory,
   formatInstallCount,
+  listingFirstImage,
   listingImages,
+  listingOverview,
   listingText,
 } from "./listing";
 
@@ -45,8 +51,14 @@ describe("filterDirectory", () => {
     listing("acme/zeta", { installs: 5, updatedAt: "2026-03-01T00:00:00Z", categories: ["git"] }),
     listing("acme/alpha", { installs: 50, updatedAt: "2026-01-01T00:00:00Z" }),
     listing("other/beta", {
+      name: "Beta Review",
+      author: { github: "other", name: "Jane" },
+      description: "Inspect large videos and diffs",
       updatedAt: "2026-02-01T00:00:00Z",
-      translations: { fr: { name: "Bêta", description: "Revue de code" } },
+      translations: {
+        fr: { name: "Bêta", description: "Revue de code" },
+        ko: { name: "베타 도구", description: "코드와 영상 확인" },
+      },
     }),
   ]);
 
@@ -75,11 +87,17 @@ describe("filterDirectory", () => {
     ).toEqual(["acme/zeta"]);
   });
 
-  it("matches the query against the author and the reader's translation", () => {
+  it("matches the query against the author, English listing, and active translation", () => {
     const search = (query: string, language: string) =>
       ids(filterDirectory(index, { query, category: ALL_CATEGORIES, sort: "name" }, language));
     expect(search("  ACME ", "en")).toEqual(["acme/alpha", "acme/zeta"]);
     expect(search("revue", "fr-CA")).toEqual(["other/beta"]);
+    expect(search("Jane", "ko")).toEqual(["other/beta"]);
+    expect(search("large videos", "ko-KR")).toEqual(["other/beta"]);
+    expect(search("beta review", "ko-KR")).toEqual(["other/beta"]);
+    expect(search("영상 확인", "ko-KR")).toEqual(["other/beta"]);
+    expect(search("large videos", "fr-CA")).toEqual(["other/beta"]);
+    expect(search("revue", "ko-KR")).toEqual([]);
     expect(search("revue", "en")).toEqual([]);
   });
 });
@@ -92,6 +110,27 @@ describe("listing presentation", () => {
       description: "other/beta description",
     });
     expect(listingText(entry, "ja").name).toBe("beta");
+  });
+
+  it("resolves overview translations from regional locale to base language, then trimmed English readme", () => {
+    const detail = {
+      ...listing("other/beta"),
+      readme: "  # Beta\n\nEnglish body\n  ",
+      overviewTranslations: {
+        fr: "  # Bêta\n\nTexte français\n  ",
+        "en-US": "# Stray override",
+      },
+    } as PluginListingDetail;
+    expect(listingOverview(detail, "fr-CA")).toBe("# Bêta\n\nTexte français");
+    expect(listingOverview(detail, "en-US")).toBe("# Beta\n\nEnglish body");
+    expect(listingOverview(detail, "ja-JP")).toBe("# Beta\n\nEnglish body");
+    expect(
+      listingOverview(
+        { ...detail, overviewTranslations: { fr: "# Bêta", "fr-CA": "  " } },
+        "fr-CA",
+      ),
+    ).toBe("# Bêta");
+    expect(listingOverview(detail, "toString")).toBe("# Beta\n\nEnglish body");
   });
 
   it("formats install counts compactly", () => {
@@ -108,7 +147,36 @@ describe("listing presentation", () => {
     const entry = listing("acme/alpha", {
       media: ["https://cdn.test/a.png", "https://cdn.test/demo.mp4", "https://cdn.test/b.webp"],
     });
-    expect(listingImages(entry)).toEqual(["https://cdn.test/a.png", "https://cdn.test/b.webp"]);
+    expect(listingImages(entry, "en")).toEqual([
+      "https://cdn.test/a.png",
+      "https://cdn.test/b.webp",
+    ]);
+  });
+
+  it("resolves localized images and card thumbnails for the active app locale", () => {
+    const entry = listing("acme/alpha", {
+      media: ["https://cdn.test/en.png", "https://cdn.test/en-demo.mp4"],
+      translations: {
+        en: { name: "Ignored", media: ["https://cdn.test/wrong-en.png"] },
+        "zh-CN": { media: ["https://cdn.test/zh-demo.mp4", "https://cdn.test/zh.png"] },
+        fr: { media: ["https://cdn.test/fr.png"] },
+        ja: { media: ["https://cdn.test/ja-demo.mp4"] },
+        ko: { media: [] },
+      },
+    });
+
+    expect(listingText(entry, "en").name).toBe("alpha");
+    expect(listingImages(entry, "en")).toEqual(["https://cdn.test/en.png"]);
+    expect(listingImages(entry, "en-US")).toEqual(["https://cdn.test/en.png"]);
+    expect(listingImages(entry, "zh-CN")).toEqual(["https://cdn.test/zh.png"]);
+    expect(listingImages(entry, "fr-CA")).toEqual(["https://cdn.test/fr.png"]);
+    expect(listingImages(entry, "ja")).toEqual(["https://cdn.test/en.png"]);
+    expect(listingImages(entry, "ko")).toEqual(["https://cdn.test/en.png"]);
+
+    expect(listingFirstImage(entry, "en")).toBe("https://cdn.test/en.png");
+    expect(listingFirstImage(entry, "zh-CN")).toBe("https://cdn.test/zh.png");
+    expect(listingFirstImage(entry, "ja")).toBe("https://cdn.test/en.png");
+    expect(listingFirstImage(entry, "fr-CA")).toBe("https://cdn.test/fr.png");
   });
 
   it("features listed plugins in the maintainer's order and skips unlisted ones", () => {

@@ -11,7 +11,6 @@ export const BUILTIN_PROVIDER_ICON_NAMES = [
 ];
 
 export const ACP_PROVIDER_ICON_NAMES = [
-  "agoragentic-acp",
   "amp-acp",
   "auggie",
   "autohand",
@@ -33,7 +32,6 @@ export const ACP_PROVIDER_ICON_NAMES = [
   "gjc",
   "glm-acp-agent",
   "goose",
-  "grok",
   "hermes",
   "hoplite",
   "junie",
@@ -41,7 +39,6 @@ export const ACP_PROVIDER_ICON_NAMES = [
   "kimi",
   "minimax-code",
   "minion-code",
-  "mistral-vibe",
   "nova",
   "poolside",
   "qoder",
@@ -52,7 +49,7 @@ export const ACP_PROVIDER_ICON_NAMES = [
   "vtcode",
 ];
 
-export const TERMINAL_PROFILE_ICON_NAMES = ["agy"];
+export const TERMINAL_PROFILE_ICON_NAMES = ["agy", "grok", "mistral-vibe"];
 
 export const KNOWN_PROVIDER_ICON_NAMES = [
   ...BUILTIN_PROVIDER_ICON_NAMES,

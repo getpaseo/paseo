@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { expectChatLoaded } from "./agent-stream";
 import { seedWorkspace, type SeedDaemonClient } from "./seed-client";
 import { getServerId } from "./server-id";
 import { buildHostAgentDetailRoute } from "../../../src/utils/host-routes";
@@ -61,16 +62,24 @@ export async function seedMockAgentWorkspace(
   }
 }
 
+/**
+ * Resolves once the daemon reports the turn running. After a submit from the UI, running chrome
+ * and Stop appear before that, and the daemon ignores a Stop that arrives too early.
+ */
+export async function waitForMockAgentRunning(agent: MockAgentWorkspace): Promise<void> {
+  await agent.client.waitForAgentUpsert(
+    agent.agentId,
+    (snapshot) => snapshot.status === "running",
+    15_000,
+  );
+}
+
 export async function seedRunningMockAgentWorkspace(
   options: MockAgentOptions,
 ): Promise<MockAgentWorkspace> {
   const agent = await seedMockAgentWorkspace(options);
   try {
-    await agent.client.waitForAgentUpsert(
-      agent.agentId,
-      (snapshot) => snapshot.status === "running",
-      15_000,
-    );
+    await waitForMockAgentRunning(agent);
     return agent;
   } catch (error) {
     await agent.cleanup();
@@ -86,14 +95,30 @@ export function buildAgentRoute(
   return buildHostAgentDetailRoute(serverId, agentId, workspaceId);
 }
 
-/** Boots the app directly at the agent's workspace route and waits for the open intent to settle. */
+/**
+ * Boots the app directly at the agent's workspace route and waits for the open intent to settle.
+ * The chat may still be loading; use {@link openAgentChat} to act on its contents.
+ */
 export async function openAgentRoute(
   page: Page,
   input: { workspaceId: string; agentId: string },
+  serverId?: string,
 ): Promise<void> {
-  await page.goto(buildAgentRoute(input.workspaceId, input.agentId), { waitUntil: "commit" });
+  await page.goto(buildAgentRoute(input.workspaceId, input.agentId, serverId), {
+    waitUntil: "commit",
+  });
   await page.waitForURL(
     (url) => url.pathname.includes("/workspace/") && !url.searchParams.has("open"),
     { timeout: 60_000, waitUntil: "commit" },
   );
+}
+
+/** Opens an agent and waits until its history, or its empty state, is on screen. */
+export async function openAgentChat(
+  page: Page,
+  input: { workspaceId: string; agentId: string },
+  serverId?: string,
+): Promise<void> {
+  await openAgentRoute(page, input, serverId);
+  await expectChatLoaded(page, input.agentId);
 }

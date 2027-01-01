@@ -8,6 +8,7 @@ import {
 } from "@getpaseo/server/configuration";
 import { connectToDaemon } from "../../utils/client.js";
 import { withOutput, type CommandOptions } from "../../output/index.js";
+import { editRelayConfig, readRunningLocks, type ConfigEdit } from "./relay-config.js";
 
 function redact(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redact);
@@ -71,6 +72,16 @@ async function applySaved(home: string, options: CommandOptions) {
   }
 }
 
+async function saveEdit(field: string, edit: ConfigEdit, options: CommandOptions) {
+  const home = homeOf(options);
+  const target = options.daemonTarget;
+  const readLocks = () => readRunningLocks(home, target);
+  if (!(await editRelayConfig({ field, edit, home, readLocks }))) {
+    editPersistedConfig(home, field, edit);
+  }
+  return applySaved(home, options);
+}
+
 export function daemonConfigCommand(): Command {
   const config = new Command("config").description(
     "Read or edit persistent local configuration (local operation)",
@@ -102,14 +113,12 @@ export function daemonConfigCommand(): Command {
             /* Unquoted input is a string. */
           }
         }
-        editPersistedConfig(homeOf(options), field, { value });
-        return applySaved(homeOf(options), options);
+        return saveEdit(field, { value }, options);
       }),
     );
   addLocalDaemonOptions(config.command("unset <path>")).action(
     withOutput(async (field: string, options: CommandOptions, _command: Command) => {
-      editPersistedConfig(homeOf(options), field, { unset: true });
-      return applySaved(homeOf(options), options);
+      return saveEdit(field, { unset: true }, options);
     }),
   );
   return config;

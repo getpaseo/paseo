@@ -1,5 +1,12 @@
-import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 import Animated from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
@@ -11,23 +18,28 @@ import {
   MenuTrigger,
   useMenuContext,
   useMenuDepth,
+  useMenuItemBinding,
   type MenuPageDefinition,
   type MenuTriggerState,
 } from "@/components/ui/menu";
 import { StatusRing } from "@/components/status-ring";
-import { bySizing } from "@/components/ui/control-geometry";
+import { StatusWaitingRing } from "@/components/status-ring/waiting";
+import { bySizing, resolveLayoutValue } from "@/components/ui/control-geometry";
 import {
   HorizontalScrollBoundaryShades,
   useHorizontalScrollBoundary,
 } from "@/components/ui/horizontal-scroll-boundary";
 import { STATUS_RING_HALO_INSET } from "@/components/status-ring/geometry";
-import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
+import { useChatColumnRailPadding } from "@/chat-rail";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import { usePanelAwareHorizontalScrollGesture } from "@/mobile-panels/gestures";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
-import { COMPOSER_PILL_CLEARANCE, composerPillStyles } from "./pill-styles";
+import { pillStyles } from "@/components/ui/pill";
+import { COMPOSER_PILL_CLEARANCE } from "./pill-styles";
 
 /**
  * The strip of pills where a pane's ambient trackers and plugin actions live.
@@ -42,12 +54,23 @@ import { COMPOSER_PILL_CLEARANCE, composerPillStyles } from "./pill-styles";
  * or without pills: that keeps the final footer clear, and pills that come and go every turn do not
  * move the transcript.
  */
-export function ComposerTrackBar({ children }: { children: ReactNode }): ReactElement {
+export function ComposerTrackBar({
+  children,
+  trackViewportRef,
+}: {
+  children: ReactNode;
+  trackViewportRef?: RefObject<View | null>;
+}): ReactElement {
+  const isCompact = useIsCompactFormFactor();
+  const railPadding = useChatColumnRailPadding();
   const scrollGesture = usePanelAwareHorizontalScrollGesture();
   const scrollBoundary = useHorizontalScrollBoundary();
   return (
-    <View style={styles.bar} dataSet={CHAT_COLUMN_RAIL_DATASET} pointerEvents="box-none">
-      <View style={styles.trackViewport} pointerEvents="box-none">
+    <View
+      style={[styles.bar, isCompact ? styles.barCompact : styles.barWide, railPadding]}
+      pointerEvents="box-none"
+    >
+      <View ref={trackViewportRef} style={styles.trackViewport} pointerEvents="box-none">
         <GestureDetector gesture={scrollGesture}>
           <Animated.ScrollView
             testID="composer-track-scroll"
@@ -87,6 +110,11 @@ export interface ComposerTrackPillSegment {
 
 export interface ComposerTrackPillProps {
   /**
+   * The agent or target the pill's panel belongs to. Changing it closes an open panel without
+   * unmounting the pill trigger.
+   */
+  targetKey?: string;
+  /**
    * The whole pill, left to right, at most one segment per state. One segment is the common case;
    * a tracker whose children are in several states at once gives each state its own mark so none
    * of them is hidden behind the others.
@@ -120,6 +148,7 @@ const PANEL_MAX_HEIGHT = 440;
 const PANEL_OFFSET = 12;
 
 export function ComposerTrackPill({
+  targetKey,
   segments,
   panelTitle,
   testID,
@@ -127,8 +156,13 @@ export function ComposerTrackPill({
   children,
   pages,
 }: ComposerTrackPillProps): ReactElement {
+  const [open, setOpen] = useKeyedState(targetKey ?? "", false);
   return (
-    <MenuRoot compactMode="sheet">
+    <MenuRoot
+      compactMode="sheet"
+      open={targetKey !== undefined ? open : undefined}
+      onOpenChange={targetKey !== undefined ? setOpen : undefined}
+    >
       <ComposerTrackPillTrigger
         segments={segments}
         testID={testID}
@@ -168,15 +202,12 @@ function ComposerTrackPillTrigger({
   const ariaExpandedProps = isWeb ? { "aria-expanded": open } : null;
   const pillStyle = useCallback(
     ({ hovered, pressed, open: isOpen }: MenuTriggerState) => [
-      composerPillStyles.body,
-      (hovered || pressed || isOpen) && composerPillStyles.bodyActive,
+      pillStyles.body,
+      (hovered || pressed || isOpen) && pillStyles.bodyActive,
     ],
     [],
   );
-  const labelStyle = useMemo(
-    () => [composerPillStyles.label, open && composerPillStyles.labelActive],
-    [open],
-  );
+  const labelStyle = useMemo(() => [pillStyles.label, open && pillStyles.labelActive], [open]);
 
   return (
     <MenuTrigger
@@ -263,7 +294,7 @@ export interface ComposerTrackRowProps {
  * and on iOS the wait for UIKit to finish tearing the sheet down before the action runs — belongs
  * to the engine that opened it. The row only decides whether choosing it ends the panel.
  */
-export function ComposerTrackRow({
+function InteractiveComposerTrackRow({
   children,
   onPress,
   closeOnSelect = true,
@@ -275,6 +306,7 @@ export function ComposerTrackRow({
   const { selectItem, openSub } = useMenuContext("ComposerTrackRow");
   const depth = useMenuDepth();
   const [hovered, setHovered] = useState(false);
+  const [focusWithin, setFocusWithin] = useState(false);
   const handlePointerEnter = useCallback(() => setHovered(true), []);
   const handlePointerLeave = useCallback(() => setHovered(false), []);
   const handleSelect = useCallback(() => {
@@ -285,9 +317,15 @@ export function ComposerTrackRow({
     selectItem(onPress, closeOnSelect);
   }, [closeOnSelect, depth, onPress, openSub, opensPage, selectItem]);
 
-  const itemDataSet = useMemo(
-    () => ({ menuItem: "true", menuDisabled: disabled ? "true" : "false" }),
-    [disabled],
+  const { isKeyboardActive, suppressHover, pressableProps } = useMenuItemBinding({
+    disabled,
+    onPress: handleSelect,
+  });
+  const handleFocusWithin = useCallback(() => setFocusWithin(true), []);
+  const handleBlurWithin = useCallback(() => setFocusWithin(false), []);
+  const focusWithinProps = useMemo(
+    () => ({ onFocus: handleFocusWithin, onBlur: handleBlurWithin }),
+    [handleBlurWithin, handleFocusWithin],
   );
 
   const renderRow = useCallback(
@@ -299,19 +337,22 @@ export function ComposerTrackRow({
     [children],
   );
   const renderPressed = useCallback(
-    ({ pressed }: { pressed: boolean }) => renderRow(hovered || pressed),
-    [hovered, renderRow],
+    ({ pressed, focused = false }: PressableStateCallbackType & { focused?: boolean }) =>
+      renderRow(
+        (hovered && !suppressHover) || pressed || focused || isKeyboardActive || focusWithin,
+      ),
+    [focusWithin, hovered, isKeyboardActive, renderRow, suppressHover],
   );
 
-  if (!onPress && !opensPage) {
-    return <View accessibilityLabel={accessibilityLabel}>{renderRow(false)}</View>;
-  }
-
   return (
-    <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
+    <View
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
+      {...focusWithinProps}
+    >
       <Pressable
+        {...pressableProps}
         accessibilityRole="menuitem"
-        dataSet={itemDataSet}
         accessibilityLabel={accessibilityLabel}
         testID={testID}
         disabled={disabled}
@@ -321,6 +362,21 @@ export function ComposerTrackRow({
       </Pressable>
     </View>
   );
+}
+
+export function ComposerTrackRow(props: ComposerTrackRowProps): ReactElement {
+  if (!props.onPress && !props.opensPage) {
+    return (
+      <View accessibilityLabel={props.accessibilityLabel}>
+        <View style={styles.row}>
+          {typeof props.children === "function"
+            ? props.children({ active: false })
+            : props.children}
+        </View>
+      </View>
+    );
+  }
+  return <InteractiveComposerTrackRow {...props} />;
 }
 
 /**
@@ -349,10 +405,17 @@ export function ComposerTrackMark({
       </View>
     );
   }
+  if (bucket === "waiting") {
+    return (
+      <View style={styles.ringMark}>
+        <StatusWaitingRing />
+      </View>
+    );
+  }
   return <View style={dotColorStyle(bucket)} />;
 }
 
-function dotColorStyle(bucket: Exclude<SidebarStateBucket, "running">) {
+function dotColorStyle(bucket: Exclude<SidebarStateBucket, "running" | "waiting">) {
   switch (bucket) {
     case "needs_input":
       return styles.dotNeedsInput;
@@ -368,7 +431,7 @@ function dotColorStyle(bucket: Exclude<SidebarStateBucket, "running">) {
 const styles = StyleSheet.create((theme) => {
   // Colours come from the one bucket-to-colour map so the pill cannot drift from the status dots
   // everywhere else, and are baked into each variant so the style prop stays a stable object.
-  const statusDot = (bucket: Exclude<SidebarStateBucket, "running">) => ({
+  const statusDot = (bucket: Exclude<SidebarStateBucket, "running" | "waiting">) => ({
     width: STATUS_INDICATOR_FILLED_DOT_SIZE,
     height: STATUS_INDICATOR_FILLED_DOT_SIZE,
     borderRadius: theme.borderRadius.full,
@@ -385,7 +448,10 @@ const styles = StyleSheet.create((theme) => {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    minHeight: bySizing({ touch: MENU_ITEM_HEIGHT.xs, pointer: 32 }),
+    minHeight: bySizing({
+      touch: resolveLayoutValue(MENU_ITEM_HEIGHT, { compactLayout: true }),
+      pointer: 32,
+    }),
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
     paddingVertical: bySizing({ touch: theme.spacing[2], pointer: theme.spacing[1] }),
@@ -400,10 +466,12 @@ const styles = StyleSheet.create((theme) => {
       bottom: 0,
       alignItems: "center",
       paddingHorizontal: theme.spacing[4],
-      paddingBottom: {
-        xs: COMPOSER_PILL_CLEARANCE.compact,
-        md: COMPOSER_PILL_CLEARANCE.wide,
-      },
+    },
+    barCompact: {
+      paddingBottom: COMPOSER_PILL_CLEARANCE.compact,
+    },
+    barWide: {
+      paddingBottom: COMPOSER_PILL_CLEARANCE.wide,
     },
     trackViewport: {
       width: "100%",

@@ -1,19 +1,12 @@
 import { createHash } from "node:crypto";
 import type { Logger } from "pino";
-import type { McpServerConfig } from "../../agent-sdk-types.js";
+import type { McpServerConfig, McpToolIdentity } from "../../agent-sdk-types.js";
 import { connectMcpServer, type McpClientConnection } from "../../mcp-client-connection.js";
 import type { PaseoToolResult } from "../../tools/types.js";
 import type { OmpRpcHostToolDefinition } from "./rpc-types.js";
 
-interface BridgedTool {
+interface BridgedTool extends McpToolIdentity {
   connection: McpClientConnection;
-  server: string;
-  tool: string;
-}
-
-export interface OmpBridgedToolIdentity {
-  server: string;
-  tool: string;
 }
 
 export class OmpMcpBridge {
@@ -72,12 +65,12 @@ export class OmpMcpBridge {
     return bridge;
   }
 
-  tool(name: string): OmpBridgedToolIdentity | undefined {
+  tool(name: string): McpToolIdentity | undefined {
     const entry = this.tools.get(name);
     return entry ? { server: entry.server, tool: entry.tool } : undefined;
   }
 
-  toolIdentities(): Map<string, OmpBridgedToolIdentity> {
+  toolIdentities(): Map<string, McpToolIdentity> {
     return new Map(
       [...this.tools].map(([name, entry]) => [name, { server: entry.server, tool: entry.tool }]),
     );

@@ -60,7 +60,7 @@ function findHiddenAnchorReplacement(input: {
 
 // Content coordinates survive user scrolling. Layout commits replace the geometry;
 // scroll events reuse it, without another DOM measurement pass.
-export function createReadingAnchor() {
+export function createReadingAnchor(getTopClearance: () => number = () => 0) {
   // The row being read keeps its top. A disclosure pins the edge of its row the trigger sits on,
   // with the offset at the toggle: a toggle that shrinks the content lets the browser clamp the
   // offset before the next reconcile reads it.
@@ -72,18 +72,29 @@ export function createReadingAnchor() {
   } | null = null;
   const anchorTop = (row: RowGeometry) => ({ id: row.id, edge: "top" as const, position: row.top });
   let geometry: readonly RowGeometry[] = [];
-  const readingRow = (scrollTop: number) =>
-    geometry.find((row) => row.top + row.height > scrollTop + READING_POSITION_OFFSET_PX);
+  // The reading line sits below whatever covers the top of the timeline.
+  const readingRow = (scrollTop: number) => {
+    const line = scrollTop + getTopClearance() + READING_POSITION_OFFSET_PX;
+    return geometry.find((row) => row.top + row.height > line);
+  };
   const getRowId = (replacements = NO_REPLACEMENTS) =>
     anchor ? (replacements.get(anchor.id) ?? anchor.id) : null;
   const project = (
     scrollTop: number,
     row: RowGeometry | undefined,
     replacements = NO_REPLACEMENTS,
-  ) =>
-    anchor && row && row.id === getRowId(replacements)
-      ? (anchor.pinnedScrollTop ?? scrollTop) + edgeOf(row, anchor.edge) - anchor.position
-      : scrollTop;
+  ) => {
+    if (!anchor || !row) return scrollTop;
+    const replacementId = getRowId(replacements);
+    if (row.id !== replacementId) return scrollTop;
+    const baseScrollTop = anchor.pinnedScrollTop ?? scrollTop;
+    if (replacementId !== anchor.id) {
+      // A collapsed or merged row maps to a different host row: anchor cleanly to the
+      // host's top edge instead of subtracting the hidden row's offset from the host's top.
+      return Math.max(0, row.top + Math.min(0, baseScrollTop - anchor.position));
+    }
+    return baseScrollTop + edgeOf(row, anchor.edge) - anchor.position;
+  };
   return {
     getRowId,
     getReadingRowId: (scrollTop: number) =>

@@ -8,6 +8,7 @@ import type {
 } from "../agent-sdk-types.js";
 import {
   checkProviderLaunchAvailable,
+  createProviderEnv,
   resolveProviderLaunch,
   type ProviderRuntimeSettings,
 } from "../provider-launch-config.js";
@@ -15,8 +16,11 @@ import {
   ACPAgentClient,
   type ACPConfigFeatureOption,
   type ACPBeforeModeWriteResult,
+  type ACPProcessSpawner,
   type ACPProviderModeWriteResult,
   type ACPProviderModeWriterContext,
+  type ACPToolSnapshot,
+  type ACPToolSnapshotTransformer,
   type SessionStateResponse,
 } from "./acp-agent.js";
 import {
@@ -40,6 +44,7 @@ const COPILOT_CAPABILITIES: AgentCapabilityFlags = {
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: true,
+  supportsAppendSystemPrompt: false,
   supportsReasoningStream: true,
   supportsToolInvocations: true,
   supportsRewindConversation: false,
@@ -88,6 +93,7 @@ export const COPILOT_MODES: AgentMode[] = [
 interface CopilotACPAgentClientOptions {
   logger: Logger;
   runtimeSettings?: ProviderRuntimeSettings;
+  spawnProcess?: ACPProcessSpawner;
 }
 
 /** `copilot --version` prints `GitHub Copilot CLI <version>.` and a hint; report the version. */
@@ -110,9 +116,13 @@ export class CopilotACPAgentClient extends ACPAgentClient {
       configOptionsTransformer: transformCopilotConfigOptions,
       configFeatureOptions: [COPILOT_AGENT_FEATURE_OPTION],
       modeIdTransformer: transformCopilotModeId,
+      toolSnapshotTransformer: transformCopilotToolSnapshot,
       providerModeWriter: writeCopilotProviderMode,
+      // Copilot can pick another model on the first prompt unless explicitly set.
+      selectInitialModelExplicitly: true,
       beforeModeWriter: beforeCopilotModeWriter,
       capabilities: COPILOT_CAPABILITIES,
+      spawnProcess: options.spawnProcess,
     });
     // Copilot's updater lives in its native binary, so there is no known release source to check.
     this.installation = createCliInstallation({
@@ -136,14 +146,19 @@ export class CopilotACPAgentClient extends ACPAgentClient {
         commandConfig: this.runtimeSettings?.command,
         defaultBinary: "copilot",
       });
-      const availability = await checkProviderLaunchAvailable(launch);
+      const availability = await checkProviderLaunchAvailable({
+        ...launch,
+        env: createProviderEnv({ runtimeSettings: this.runtimeSettings }),
+      });
 
       return {
         diagnostic: formatProviderDiagnostic("Copilot", [
           ...(await buildCommandResolutionDiagnosticRows(launch, {
             knownBinaryNames: ["copilot"],
           })),
-          ...(await buildBinaryDiagnosticRows(launch, availability)),
+          ...(await buildBinaryDiagnosticRows(launch, availability, {
+            versionEnv: this.runtimeSettings?.env,
+          })),
         ]),
       };
     } catch (error) {
@@ -153,6 +168,22 @@ export class CopilotACPAgentClient extends ACPAgentClient {
     }
   }
 }
+
+/**
+ * Copilot sends no tool name. It titles the first update of an MCP call `<server>-<tool>`, and
+ * later updates keep the identity read from that one.
+ */
+export const transformCopilotToolSnapshot: ACPToolSnapshotTransformer = (
+  snapshot,
+  { mcpServerNames },
+): ACPToolSnapshot => {
+  if (snapshot.mcp || snapshot.kind !== "other") return snapshot;
+  const matches = mcpServerNames.flatMap((server) => {
+    const tool = snapshot.title.slice(server.length + 1);
+    return snapshot.title.startsWith(`${server}-`) && tool ? [{ server, tool }] : [];
+  });
+  return matches.length === 1 ? { ...snapshot, mcp: matches[0] } : snapshot;
+};
 
 export function transformCopilotSessionResponse(
   response: SessionStateResponse,

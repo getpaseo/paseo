@@ -9,6 +9,24 @@ import {
 import { FakeCreateAgentPreferenceStorage } from "./test-utils/fake-preference-storage";
 
 describe("create agent preferences", () => {
+  it("forgets a cleared Codex option without losing other preferences", () => {
+    const next = mergeProviderPreferences({
+      preferences: {
+        providerPreferences: {
+          codex: { options: { sandbox_mode: "read-only", plan_mode: false } },
+          claude: { options: { fast_mode: true } },
+        },
+      },
+      provider: "codex",
+      updates: { options: { sandbox_mode: null } },
+    });
+
+    expect(next.providerPreferences).toEqual({
+      codex: { options: { plan_mode: false } },
+      claude: { options: { fast_mode: true } },
+    });
+  });
+
   it("keeps the selected mode after saving model and thinking", async () => {
     const storage = new FakeCreateAgentPreferenceStorage();
     const preferences = new CreateAgentPreferencesService(storage);
@@ -48,6 +66,22 @@ describe("create agent preferences", () => {
         },
       },
     });
+  });
+
+  it("keeps the selected provider in memory when browser storage is full", async () => {
+    const storage = new FakeCreateAgentPreferenceStorage();
+    const preferences = new CreateAgentPreferencesService(storage);
+    const selection = preferences.update({ provider: "claude" });
+    await storage.nextWrite();
+    storage.failOldestWrite(new DOMException("Storage full", "QuotaExceededError"));
+
+    await expect(selection).resolves.toMatchObject({ provider: "claude" });
+    expect(storage.savedPreferences()).toBeNull();
+    const retry = preferences.update({});
+    await storage.nextWrite();
+    storage.finishOldestWrite();
+    await retry;
+    expect(storage.savedPreferences()).toMatchObject({ provider: "claude" });
   });
 
   it("does not commit a failed write or leak it into the next update", async () => {
