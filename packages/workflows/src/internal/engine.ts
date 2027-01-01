@@ -509,6 +509,44 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     return decision.kind === "continue";
   };
 
+  /**
+   * Parks the retry of the step's last failure behind its backoff. `undefined` when the step has no
+   * retry left; `done` when the retry can run now.
+   */
+  const scheduleRetry = async (
+    run: WorkflowRunSnapshot,
+    step: StepIR,
+  ): Promise<{ readonly done: boolean } | undefined> => {
+    const retry = "retry" in step ? step.retry : undefined;
+    if (retry === undefined) {
+      return undefined;
+    }
+    const failures = trailingStepFailures(run.attempts, step.id);
+    if (failures > retry.max) {
+      return undefined;
+    }
+    const now = clock.now();
+    const delayMs = computeBackoffMs(retry, failures);
+    const wakeAt = new Date(now.getTime() + delayMs);
+    const parked = await store.beginStepAttempt({
+      runId: run.id,
+      stepId: step.id,
+      incrementLoop: false,
+      park: { kind: "pending", reason: STEP_RETRY_BACKOFF_REASON, wakeAt },
+      now,
+    });
+    if (parked.status !== "waiting") {
+      return { done: false };
+    }
+    if (delayMs === 0) {
+      return { done: true };
+    }
+    if (options.scheduleRunWakeup !== undefined) {
+      await options.scheduleRunWakeup(run.id, wakeAt);
+    }
+    return { done: false };
+  };
+
   const handleStepFailure = async (
     workflow: WorkflowIR,
     runId: string,
@@ -531,37 +569,18 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     // Free the step's concurrency slot immediately so waiting runs proceed while this run backs off.
     await wakeNextInLine(workflow.id, step.id, PLACE_FREED);
 
-    const retry = "retry" in step ? step.retry : undefined;
-    if (retry !== undefined && retryable) {
+    if (retryable) {
       const latest = await store.loadRun(runId);
       if (latest === undefined) {
         throw new Error(`run "${runId}" not found`);
       }
+      // A pause or cancel holds the run. `resume` schedules the retry that a pause interrupted.
       if (latest.status !== "running" && latest.status !== "waiting") {
         return { done: false };
       }
-      const failures = trailingStepFailures(latest.attempts, step.id);
-      if (failures <= retry.max) {
-        const now = clock.now();
-        const delayMs = computeBackoffMs(retry, failures);
-        const wakeAt = new Date(now.getTime() + delayMs);
-        const parked = await store.beginStepAttempt({
-          runId,
-          stepId: step.id,
-          incrementLoop: false,
-          park: { kind: "pending", reason: STEP_RETRY_BACKOFF_REASON, wakeAt },
-          now,
-        });
-        if (parked.status !== "waiting") {
-          return { done: false };
-        }
-        if (delayMs === 0) {
-          return { done: true };
-        }
-        if (options.scheduleRunWakeup !== undefined) {
-          await options.scheduleRunWakeup(runId, wakeAt);
-        }
-        return { done: false };
+      const retried = await scheduleRetry(latest, step);
+      if (retried !== undefined) {
+        return retried;
       }
     }
 
@@ -1183,15 +1202,13 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     if (attempt.status !== "failed") {
       return;
     }
-    const retry = "retry" in step ? step.retry : undefined;
-    const retriesLeft =
-      retry !== undefined &&
-      attempt.retryable !== false &&
-      trailingStepFailures(restored.attempts, attempt.stepId) <= retry.max;
-    if (pausedFromStatus !== "running" || !retriesLeft) {
-      const reason = attempt.error ?? `step "${attempt.stepId}" failed while paused`;
-      await settleErrorOutcome(workflow, restored.id, attempt.stepId, reason);
+    // A wait's failure is never retried, and neither is one marked permanent.
+    const retryable = pausedFromStatus === "running" && attempt.retryable !== false;
+    if (retryable && (await scheduleRetry(restored, step)) !== undefined) {
+      return;
     }
+    const reason = attempt.error ?? `step "${attempt.stepId}" failed while paused`;
+    await settleErrorOutcome(workflow, restored.id, attempt.stepId, reason);
   };
 
   /**

@@ -88,7 +88,7 @@ on_conflict:
 - `active: queue` cannot be combined with `success: keep`.
 - A trigger's `on_conflict` overrides the workflow's, rule by rule.
 - A `failed`, `skipped` or `cancelled` run does not hold its key. If the last finished run ended that way, `success: keep` starts a new run, even when an earlier one succeeded.
-- If anything `key` reads, directly or through `values`, is missing or blank, the start is refused.
+- Every `${{ }}` in `key`, including those in the `values` it reads, has to evaluate to a value that is not blank. Otherwise the start is refused. A fallback such as `inputs.pr ?? event.pull_request.number` is evaluated first.
 - `${{ run.key }}` is the run's key, or its id when the workflow has none.
 
 ## Calling another workflow

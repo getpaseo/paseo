@@ -565,6 +565,26 @@ states:
     expect(await host.runsOf("valued")).toHaveLength(0);
   });
 
+  const keyedBy = (expression: string): string => `
+id: fallback
+key: "x:\${{ ${expression} }}"
+on: [{ event: manual.run, next: work }]
+states:
+  work: { kind: agent, prompt: work, on: { ok: success } }
+`;
+
+  it.each([
+    ["inputs.pr ?? 0", {}, "x:0"],
+    ["inputs.pr || inputs.issue", { issue: 7 }, "x:7"],
+    ["inputs.pr ?? inputs.issue", { pr: 7 }, "x:7"],
+  ])("keys a start by what %s evaluates to", async (expression, inputs, key) => {
+    const host = createHost([keyedBy(expression)]);
+
+    const run = await host.engine.start({ workflowId: "fallback", inputs });
+
+    expect(run.key).toBe(key);
+  });
+
   it("uses the run id as run.key when the workflow has no key", async () => {
     const host = createHost([
       `
@@ -842,6 +862,54 @@ states:
 
     expect(resumed).toMatchObject({ status: "failed", terminalReason: "permission denied" });
     expect(host.runner.requests).toHaveLength(1);
+  });
+
+  it("keeps the backoff and the loop count of a retry that a pause interrupted", async () => {
+    const memory = createMemoryWorkflowStore();
+    let afterCompleting: (() => Promise<unknown>) | undefined;
+    const store: WorkflowStore = {
+      ...memory,
+      async completeStepAttempt(input) {
+        const run = await memory.completeStepAttempt(input);
+        await afterCompleting?.();
+        return run;
+      },
+    };
+    const host = createHost(
+      [
+        `
+id: flaky
+on: [{ event: manual.run, next: work }]
+states:
+  work:
+    kind: agent
+    prompt: work
+    retry: { max: 1, backoff: 10m }
+    max_loops: 1
+    on_max_loops_exceeded: { finish: failed, reason: looped }
+    on: { ok: success }
+`,
+      ],
+      { store },
+    );
+    const run = await host.engine.start({ workflowId: "flaky" });
+
+    afterCompleting = () => host.engine.pause(run.id);
+    await host.engine.completeAgentStep({
+      runId: run.id,
+      executionId: host.runner.requests[0]!.executionId,
+      error: "rate limited",
+    });
+    afterCompleting = undefined;
+
+    expect(await host.engine.resume(run.id)).toMatchObject({ status: "waiting" });
+    expect(host.runner.requests).toHaveLength(1);
+
+    host.clock.advance(10 * 60_000);
+    await host.engine.tick();
+    await host.report(run.id, "ok");
+
+    expect((await host.load(run.id)).status).toBe("succeeded");
   });
 
   it("stays paused instead of settling a call, and settles when resumed", async () => {
