@@ -8100,7 +8100,7 @@ describe("ACP tool call rows", () => {
     }
   });
 
-  it("returns enough sessions and closes the connection when another page stalls", async () => {
+  it("bounds a stalled page by raw rows and closes the connection even with fewer matches", async () => {
     const harness = connectorHarness({
       capabilities: { sessionCapabilities: { list: {} } },
       handleRequest(runtime, request) {
@@ -8108,7 +8108,10 @@ describe("ACP tool call rows", () => {
         const { cursor } = request.params as { cursor?: string };
         if (!cursor) {
           runtime.respond(request, {
-            sessions: [{ sessionId: "s1", cwd: "/repo", title: "First page" }],
+            sessions: [
+              { sessionId: "s0", cwd: "/repo", title: "Unrelated" },
+              { sessionId: "s1", cwd: "/repo", title: "First page" },
+            ],
             nextCursor: "stalled",
           });
         }
@@ -8125,7 +8128,7 @@ describe("ACP tool call rows", () => {
     const findListing = () =>
       harness.instances.find((instance) => countRequests(instance, "session/list") > 0);
     try {
-      await connection.send({ type: "sessions", requestId: "list", limit: 1 });
+      await connection.send({ type: "sessions", requestId: "list", query: "first", limit: 2 });
       const listed = await waitForEvent(events, (event) => event.type === "sessions");
       expect(listed).toMatchObject({ sessions: [{ title: "First page" }] });
       await expect.poll(findListing).toMatchObject({ readsCanceled: true, writesClosed: true });
@@ -8274,7 +8277,7 @@ describe("ACP tool call rows", () => {
 
 describe("ACP session search", () => {
   async function connectListing(
-    page: (cursor?: string) => { sessions: SessionInfo[]; nextCursor?: string } | Error | null,
+    page: (cursor?: string) => { sessions: SessionInfo[]; nextCursor?: string } | Error,
   ) {
     const requests: unknown[] = [];
     const { connection, events } = await connectExtensionProvider({
@@ -8285,7 +8288,6 @@ describe("ACP session search", () => {
           if (request.method !== "session/list") return false;
           requests.push(request.params);
           const result = page((request.params as { cursor?: string }).cursor);
-          if (result === null) return true;
           if (result instanceof Error) runtime.reject(request, result.message);
           else runtime.respond(request, result);
           return true;
@@ -8346,18 +8348,6 @@ describe("ACP session search", () => {
         { persistence: { data: { sessionId: "0" } } },
       ],
     });
-  });
-
-  it("bounds a stalled extra page even when fewer than the requested rows match", async () => {
-    const { list, requests } = await connectListing((cursor) => {
-      if (cursor) return null;
-      return {
-        sessions: [unrelated[0], { sessionId: "a", cwd: "/repo", title: "Found" }],
-        nextCursor: "stalled",
-      };
-    });
-    expect(await list("partial", "found", 2)).toMatchObject({ sessions: [{ title: "Found" }] });
-    expect(requests).toEqual([{}, { cursor: "stalled" }]);
   });
 
   it("checks directory names across the last page but stops paging at 500 raw rows", async () => {

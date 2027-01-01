@@ -1,6 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { matchesSessionQuery, normalizeImportSessionQuery } from "../session-search.js";
 import { spawnProcess, terminateProcess } from "../process.js";
 import { Readable, Writable } from "node:stream";
 import type {
@@ -566,7 +566,7 @@ async function listSessions(
     run: (runtime) =>
       runtime.listSessions({
         cwd: input.cwd,
-        query: input.query?.trim().toLowerCase(),
+        query: normalizeImportSessionQuery(input.query),
         limit: input.limit,
         extraScanDeadline,
         signal,
@@ -584,11 +584,6 @@ async function listSessions(
       });
     },
   });
-}
-
-function matchesSessionQuery(session: SessionInfo, query?: string): boolean {
-  if (!query || session.title?.toLowerCase().includes(query)) return true;
-  return basename(session.cwd.replaceAll("\\", "/")).toLowerCase().includes(query);
 }
 
 async function openSession(
