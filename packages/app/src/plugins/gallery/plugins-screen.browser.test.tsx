@@ -150,6 +150,11 @@ async function mountPluginsScreen(input: {
       mountClientHandlers: () => () => {},
     },
   });
+  // Register cleanup immediately so setup failures still stop host controllers and probes.
+  cleanup = () => {
+    store.syncHosts([]);
+    store.dispose();
+  };
 
   const profiles = [hostProfile(input.serverId, 1)];
   if (input.includeOfflineHost) profiles.push(hostProfile(offlineId, 2));
@@ -213,6 +218,7 @@ async function mountPluginsScreen(input: {
   cleanup = () => {
     act(() => root.unmount());
     container.remove();
+    store.syncHosts([]);
     store.dispose();
   };
 }
