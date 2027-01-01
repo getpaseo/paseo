@@ -38,9 +38,6 @@ const contentSchema = z.array(
     .object({
       type: z.string(),
       content: z.object({ type: z.string(), text }).optional().catch(undefined),
-      path: text,
-      oldText: z.string().nullish().catch(undefined),
-      newText: text,
     })
     .catch({ type: "unknown" }),
 );
@@ -102,13 +99,6 @@ function searchDetail({ call, input, output }: Parts): ProviderToolCallDetail {
   };
 }
 
-// A new file's diff has `oldText: null`, which the standard row would read as "unchanged side".
-function newFileDetail({ content }: Parts): ProviderToolCallDetail | undefined {
-  const diff = content.find((block) => block.type === "diff" && block.oldText === null);
-  if (!diff?.path) return undefined;
-  return { type: "edit", filePath: diff.path, oldString: "", newString: diff.newText };
-}
-
 // `rawOutput.type` names the tool once it answers; `rawInput.variant` names it while it runs.
 const DETAILS: Readonly<Record<string, (parts: Parts) => ProviderToolCallDetail>> = {
   Bash: shellDetail,
@@ -126,7 +116,7 @@ function detailFor(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefine
     content: contentSchema.safeParse(call.content).data ?? [],
   };
   const tool = parts.output.type ?? parts.input.variant ?? "";
-  return Object.hasOwn(DETAILS, tool) ? DETAILS[tool](parts) : newFileDetail(parts);
+  return Object.hasOwn(DETAILS, tool) ? DETAILS[tool](parts) : undefined;
 }
 
 export function mapGrokToolCall(

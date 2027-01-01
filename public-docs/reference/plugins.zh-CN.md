@@ -382,6 +382,7 @@ Paseo 刷新 Agent 的方式是关闭它当前的 Provider 会话，再用当前
 在 `discover`、`configure`、`request` 和 `steer` 中，调用 `context.request(method, params)` 发送 ACP 扩展请求。
 Promise 返回 JSON 值，或以 Agent 的 JSON-RPC 错误拒绝。
 `request`、`steer` 和 `error` 钩子参见[处理 Agent 扩展](/docs/plugins/providers#handle-agent-extensions)。
+`error(error, context)` 还会收到 Agent 的 JSON-RPC `context.code` 和 `context.data`。
 
 在 `toolCall` 中，通过 `context.mcpServerNames` 识别 Paseo 打开 ACP 会话时提供的服务器。
 兼容旧版 SDK 或处理直接在 agent 中配置的服务器时，可以回退到空列表。`toolCall.content` 包含调用的 ACP `content` 块，

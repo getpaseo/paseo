@@ -86,7 +86,11 @@ function editDetail({ call, input, text }: ToolCallParts): ProviderToolCallDetai
   return {
     type: "edit",
     filePath,
-    oldString: diff?.oldText ?? fileText(input, "oldString", "oldText"),
+    // A diff's `oldText: null` is a new file, whose old side is empty rather than unknown.
+    oldString:
+      diff?.oldText ??
+      fileText(input, "oldString", "oldText") ??
+      (diff?.createsFile ? "" : undefined),
     newString: diff?.newText ?? fileText(input, "newString", "newText"),
     unifiedDiff: string(input, "unifiedDiff") ?? text,
   };
@@ -169,13 +173,14 @@ function contentText(content: JsonValue | undefined): string | undefined {
 
 function contentDiff(
   content: JsonValue | undefined,
-): { path?: string; oldText?: string; newText?: string } | undefined {
+): { path?: string; oldText?: string; newText?: string; createsFile: boolean } | undefined {
   const diff = contentBlocks(content).find((block) => block.type === "diff");
   if (!diff) return undefined;
   return {
     path: string(diff, "path"),
     oldText: typeof diff.oldText === "string" ? diff.oldText : undefined,
     newText: typeof diff.newText === "string" ? diff.newText : undefined,
+    createsFile: diff.oldText === null,
   };
 }
 

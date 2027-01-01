@@ -3224,9 +3224,16 @@ test("normalizeConfig strips legacy 'default' model id", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
+  let catalogReads = 0;
+  const client = new (class extends TestAgentClient {
+    override async fetchCatalog() {
+      catalogReads += 1;
+      return super.fetchCatalog();
+    }
+  })();
   const manager = new AgentManager({
     clients: {
-      codex: new TestAgentClient(),
+      codex: client,
     },
     registry: storage,
     logger,
@@ -3245,6 +3252,7 @@ test("normalizeConfig strips legacy 'default' model id", async () => {
 
   expect(snapshot.config.model).toBe("gpt-5.4");
   expect(snapshot.config.modeId).toBeUndefined();
+  expect(catalogReads).toBe(1);
 });
 
 test("createAgent keeps an explicit default model the provider's catalog lists", async () => {

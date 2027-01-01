@@ -684,7 +684,8 @@ export const vendorExtensions: AcpTransformer = {
 - `steer` 把后续提示词送进正在运行的回合。Agent 接受后返回 `"steered"`。实现该钩子会声明
   `prompt.steer`。
 - 除了命令、配置、时间线条目和通知，`notification` 还可以返回 `usage` 和 `metrics` 更新。
-- `error` 在 Paseo 显示任何失败之前改写它。
+- `error` 在 Paseo 显示任何失败之前改写它。当 Agent 以 JSON-RPC 错误应答时，`context.code` 和
+  `context.data` 携带该错误的代码和数据；其他失败（例如 Agent 进程退出）中两者都不存在。
 - `sessionId` 指向另一个原生会话（例如子 Agent）的通知不会进入当前会话。请在会话观察者的
   `onNotification` 中读取。
 

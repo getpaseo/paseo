@@ -12,9 +12,11 @@ import { createGrokProvider } from "./provider.js";
 import { checkGrokStatus } from "./status.js";
 
 const directories: string[] = [];
+const connections: Array<{ close(): Promise<void> }> = [];
 const signal = new AbortController().signal;
 
 afterEach(async () => {
+  await Promise.all(connections.splice(0).map((connection) => connection.close()));
   await Promise.all(
     directories
       .splice(0)
@@ -173,6 +175,16 @@ async function readLog(directory: string): Promise<Array<Record<string, unknown>
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+/** Events after which whatever a test is waiting for may never arrive. */
+function isFailure(event: ProviderEvent): boolean {
+  if (event.type === "session.prompt_result") return event.result.type === "failed";
+  return (
+    event.type === "request.failed" ||
+    event.type === "session.runtime_failed" ||
+    event.type === "session.closed"
+  );
+}
+
 async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
   const { directory, launch } = await fakeGrok(grok, env);
   const connection = await createGrokProvider().connect({
@@ -180,6 +192,7 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
     versions: [1],
     capabilities: ["session.configure", "prompt.message"],
   });
+  connections.push(connection);
   const events: ProviderEvent[] = [];
   const waiting: Array<() => void> = [];
   connection.onEvent((event) => {
@@ -196,6 +209,8 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
           event.type === type && matches(event as Extract<ProviderEvent, { type: Type }>),
       );
       if (found) return found;
+      const failure = events.find(isFailure);
+      if (failure) throw new Error(`No ${type} after: ${JSON.stringify(failure)}`);
       await new Promise<void>((resolve) => waiting.push(resolve));
     }
   }
@@ -267,12 +282,10 @@ describe("Grok Build registration", () => {
   it("keeps the CLI from updating itself unless the user says otherwise", async () => {
     const byDefault = await connect({});
     await byDefault.discover();
-    await byDefault.connection.close();
     expect((await readLog(byDefault.directory))[0]).toMatchObject({ disabled: "1" });
 
     const overridden = await connect({}, { GROK_DISABLE_AUTOUPDATER: "0" });
     await overridden.discover();
-    await overridden.connection.close();
     expect((await readLog(overridden.directory))[0]).toMatchObject({ disabled: "0" });
   });
 });
@@ -281,8 +294,7 @@ describe("Grok Build sign-in", () => {
   async function authenticatedMethods(grok: FakeGrok, env: Record<string, string> = {}) {
     const session = await connect(grok, env);
     await session.connection.send({ type: "catalog", requestId: "catalog" });
-    await session.until("catalog").catch(() => undefined);
-    await session.connection.close();
+    await session.until("catalog");
     return (await readLog(session.directory))
       .filter((entry) => entry.method === "authenticate")
       .map((entry) => (entry.params as { methodId: string }).methodId);
@@ -310,7 +322,6 @@ describe("Grok Build sign-in", () => {
     const session = await connect({ authMethods: ["grok.com"], requireAuth: true });
     await session.connection.send({ type: "catalog", requestId: "catalog" });
     const failed = await session.until("request.failed");
-    await session.connection.close();
 
     expect(failed.error.message).toBe(
       "Grok Build is not signed in. Run `grok login` (or `grok login --device-code` on remote hosts).",
@@ -325,7 +336,6 @@ describe("Grok Build catalog", () => {
       models: { currentModelId: "grok-4.7", availableModels: [router, grok47, grok5] },
     });
     const catalog = await session.discover();
-    await session.connection.close();
 
     expect(catalog.models.map((model) => [model.id, model.contextWindowMaxTokens])).toEqual([
       ["default", undefined],
@@ -348,7 +358,6 @@ describe("Grok Build catalog", () => {
   it("keeps the session's model list when the extension is unavailable", async () => {
     const session = await connect({});
     const catalog = await session.discover();
-    await session.connection.close();
 
     expect(catalog.models.map((model) => model.id)).toEqual(["grok-4.7"]);
   });
@@ -356,7 +365,6 @@ describe("Grok Build catalog", () => {
   it("maps Grok's modes and offers full access by default", async () => {
     const session = await connect({});
     const catalog = await session.discover();
-    await session.connection.close();
 
     expect(catalog.defaultMode).toBe("full-access");
     expect(catalog.modes).toMatchObject([
@@ -374,7 +382,6 @@ describe("Grok Build catalog", () => {
     await session.open();
     const config = await session.until("session.config");
     const commands = await session.until("session.commands", (e) => e.commands.length > 0);
-    await session.connection.close();
 
     expect(config.config.models).toMatchObject([
       { id: "grok-4.7", contextWindowMaxTokens: 256000 },
@@ -391,7 +398,6 @@ describe("Grok Build errors", () => {
     const session = await connect({ promptError });
     await session.open();
     const turn = await session.prompt();
-    await session.connection.close();
     return turn.error?.message;
   }
 
@@ -442,7 +448,6 @@ describe("Grok Build tool calls", () => {
     const session = await connect({ toolUpdates });
     await session.open();
     await session.prompt();
-    await session.connection.close();
     const latest = new Map<string, unknown>();
     for (const event of session.events) {
       if (event.type === "timeline.item" && event.item.type === "tool_call") {

@@ -27,6 +27,7 @@ import {
   type AcpSessionObserverContext,
   type AcpStreamMessage,
   type AcpTransformer,
+  type AcpErrorContext,
   type AcpTurnEndContext,
 } from "./acp.js";
 
@@ -7882,6 +7883,12 @@ describe("ACP tool call rows", () => {
     },
     {
       kind: "edit",
+      start: { title: "Write b.ts" },
+      end: { content: [{ type: "diff", path: "/repo/b.ts", oldText: null, newText: "b" }] },
+      detail: { type: "edit", filePath: "/repo/b.ts", oldString: "", newString: "b" },
+    },
+    {
+      kind: "edit",
       start: { title: "Edit a.ts", locations: [{ path: "/repo/a.ts" }] },
       end: { content: text("Replaced 1 occurrence") },
       detail: { type: "edit", filePath: "/repo/a.ts", unifiedDiff: "Replaced 1 occurrence" },
@@ -13496,6 +13503,48 @@ describe("ACP transformer agent info, errors and turn results", () => {
       state: "failed",
       error: { message: "Vendor: quota exhausted" },
     });
+  });
+
+  it("gives the error transformer the agent's JSON-RPC code and data", async () => {
+    const contexts: AcpErrorContext[] = [];
+    const data = { reason: "quota", retryAfterSeconds: 30 };
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [
+        relabels,
+        {
+          error(error, context) {
+            contexts.push(context);
+            return error;
+          },
+        },
+      ],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+    agent().reject(heldPrompt(agent()), "quota exhausted", { code: -32003, data });
+    await turnEnded(events, "acp:m-1");
+
+    expect(contexts[0]).toEqual({ code: -32003, data });
+  });
+
+  it("gives the error transformer no code or data for a failure the agent did not answer", async () => {
+    const contexts: AcpErrorContext[] = [];
+    const { connection, events } = await openExtensionSession({
+      transformers: [
+        {
+          turnEnd: () => ({ state: "failed", error: { message: "executor failed" } }),
+          error(error, context) {
+            contexts.push(context);
+            return error;
+          },
+        },
+      ],
+    });
+    await sendPrompt(connection, "m-1");
+    await turnEnded(events, "acp:m-1");
+
+    expect(contexts[0]).toEqual({});
   });
 
   it("rewrites request failures", async () => {

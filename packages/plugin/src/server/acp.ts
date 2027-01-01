@@ -167,6 +167,12 @@ export interface AcpContext {
   sessionId: string;
 }
 
+/** The agent's JSON-RPC error behind a failure. Both fields are absent for any other failure. */
+export interface AcpErrorContext {
+  readonly code?: number;
+  readonly data?: JsonValue;
+}
+
 export interface AcpTurnEndContext extends AcpContext {
   /** The ACP `stopReason` of the reply. */
   stopReason: string;
@@ -372,7 +378,7 @@ export interface AcpTransformer {
    */
   steer?(prompt: ProviderPrompt, context: AcpSteerContext): Promise<"steered" | "pass">;
   /** Rewrites each turn, prompt, request and session failure before Paseo sees it. */
-  error?(error: ProviderError): ProviderError;
+  error?(error: ProviderError, context: AcpErrorContext): ProviderError;
 
   discover?(
     catalog: ProviderCatalog,

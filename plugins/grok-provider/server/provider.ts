@@ -12,7 +12,7 @@ import { z } from "zod";
 import { selectGrokAuthMethod } from "./auth.js";
 import { grokEnv } from "./cli.js";
 import { mapGrokError } from "./errors.js";
-import { createGrokInstallation, type GrokInstallationOptions } from "./installation.js";
+import { createGrokInstallation } from "./installation.js";
 import { decorateGrokModel, readGrokModelList } from "./models.js";
 import { checkGrokStatus } from "./status.js";
 import { mapGrokToolCall } from "./tool-calls.js";
@@ -100,11 +100,7 @@ function createGrokTransformer(): AcpTransformer {
   };
 }
 
-export interface GrokProviderOptions extends GrokInstallationOptions {
-  initialCommandsTimeoutMs?: number;
-}
-
-export function createGrokProvider(options: GrokProviderOptions = {}): ProviderRegistration {
+export function createGrokProvider(): ProviderRegistration {
   // Built per connection: sign-in depends on that launch's environment.
   function acpProvider(env: Readonly<Record<string, string | undefined>>): ProviderRegistration {
     return runAcpProvider({
@@ -116,7 +112,6 @@ export function createGrokProvider(options: GrokProviderOptions = {}): ProviderR
       acpOptions: {
         selectAuthMethod: (context) => selectGrokAuthMethod(env, context),
         waitForInitialCommands: true,
-        initialCommandsTimeoutMs: options.initialCommandsTimeoutMs,
         autoAcceptMode: { mode: fullAccessMode, nativeMode: "default", default: true },
         modeMetadata,
       },
@@ -127,7 +122,7 @@ export function createGrokProvider(options: GrokProviderOptions = {}): ProviderR
   return {
     ...acpProvider(process.env),
     docsUrl: GROK_DOCS_URL,
-    installation: createGrokInstallation(options),
+    installation: createGrokInstallation(),
     status: checkGrokStatus,
     connect(request: ProviderConnectRequest) {
       const launch = request.launch && {

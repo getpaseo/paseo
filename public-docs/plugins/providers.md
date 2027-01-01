@@ -835,7 +835,9 @@ export const vendorExtensions: AcpTransformer = {
   accepted it. Implementing the hook advertises `prompt.steer`.
 - `notification` can return `usage` and `metrics` updates as well as commands, config, timeline
   items, and notices.
-- `error` rewrites every failure before Paseo shows it.
+- `error` rewrites every failure before Paseo shows it. When the agent answered with a JSON-RPC
+  error, `context.code` and `context.data` carry its code and data. Both are absent for other
+  failures, such as the agent process exiting.
 - A notification whose `sessionId` names another native session, such as a subagent, never enters
   the session. Read it in a session observer's `onNotification`.
 
