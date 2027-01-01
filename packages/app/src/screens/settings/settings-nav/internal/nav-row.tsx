@@ -12,6 +12,7 @@ interface NavRowProps {
   /** Set this or `leading`, which draws its own state. */
   icon?: NavIcon;
   leading?: ReactNode;
+  trailingIcon?: NavIcon;
   onPress: () => void;
   selected?: boolean;
   /** Dimmed and inert, such as a page of a host that is offline. */
@@ -27,6 +28,7 @@ export function NavRow({
   label,
   icon,
   leading,
+  trailingIcon,
   onPress,
   selected = false,
   disabled = false,
@@ -39,6 +41,17 @@ export function NavRow({
   const onPointerLeave = useCallback(() => setHovered(false), []);
   const accessibilityState = useMemo(() => ({ selected, disabled }), [disabled, selected]);
   const isTile = frame === "tile";
+  const trailing = useMemo(
+    () =>
+      trailingIcon ? (
+        <DensityIcon
+          icon={trailingIcon}
+          size="sm"
+          color={selected ? "foreground" : "foregroundMuted"}
+        />
+      ) : null,
+    [selected, trailingIcon],
+  );
   return (
     <PressRow
       ref={ref}
@@ -60,6 +73,7 @@ export function NavRow({
       pressTargetStyle={isTile ? undefined : styles.railPressTarget}
       highlightStyle={styles.selected}
       contentStyle={[styles.content, isTile ? styles.tileContent : styles.railContent]}
+      trailing={trailing}
       pressTestID={testID}
     >
       {icon ? (

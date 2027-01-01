@@ -862,6 +862,8 @@ export async function expectRetiredSidebarSectionsAbsent(page: Page): Promise<vo
   await expect(sidebar.getByTestId("settings-host-section-connections")).toHaveCount(0);
   await expect(sidebar.getByTestId("settings-host-section-agents")).toHaveCount(0);
   await expect(sidebar.getByTestId("settings-host-section-metadata")).toHaveCount(0);
+  await expect(sidebar.getByTestId("settings-host-section-plugins")).toHaveCount(0);
+  await expect(sidebar.getByTestId("settings-plugins")).toBeVisible();
   await expect(sidebar.locator('[data-testid^="settings-host-entry-"]')).toHaveCount(0);
 }
 

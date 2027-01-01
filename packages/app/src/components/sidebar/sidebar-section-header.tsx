@@ -14,6 +14,7 @@ import { PressRow } from "@/components/ui/press-row";
 import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import {
   SidebarGroupChevron,
+  sidebarGroupStyles,
   SidebarInlineChevron,
 } from "@/components/sidebar/sidebar-group-header";
 import { controlSizingForLayout } from "@/components/ui/control-geometry";
@@ -208,16 +209,28 @@ function useBarHover() {
 export function SidebarSectionAction({
   title,
   icon,
+  trailingIcon,
   onPress,
   testID,
 }: {
   title: string;
   icon: SectionIcon;
+  trailingIcon?: SectionIcon;
   onPress: () => void;
   testID: string;
 }) {
   const surfaceStyles = useSidebarSurfaceStyles();
   const { highlighted, hoverHandlers } = useBarHover();
+  const tone = highlighted ? "foreground" : "foregroundMuted";
+  const trailing = useMemo(
+    () =>
+      trailingIcon ? (
+        <View style={sidebarGroupStyles.chevron} aria-hidden>
+          <DensityIcon icon={trailingIcon} size="sm" color={tone} />
+        </View>
+      ) : null,
+    [tone, trailingIcon],
+  );
   return (
     <PressRow
       style={styles.ruledHeader}
@@ -228,9 +241,10 @@ export function SidebarSectionAction({
       highlightStyle={surfaceStyles.selected}
       pressTestID={testID}
       contentStyle={styles.content}
+      trailing={trailing}
     >
       <View style={styles.iconSlot} aria-hidden>
-        <DensityIcon icon={icon} size="md" color={highlighted ? "foreground" : "foregroundMuted"} />
+        <DensityIcon icon={icon} size="md" color={tone} />
       </View>
       <Text
         style={[highlighted ? styles.titleLit : styles.title, styles.titleBase]}

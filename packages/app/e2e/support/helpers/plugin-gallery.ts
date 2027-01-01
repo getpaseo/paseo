@@ -32,9 +32,9 @@ export async function openPluginsWithHosts(
   await openPlugins(page);
 }
 
-/** Opens Plugins from the host shown in Settings. */
+/** Opens Plugins from the global entry at the bottom of Settings. */
 export async function openHostPlugins(page: Page): Promise<void> {
-  await page.getByTestId("settings-host-section-plugins").click();
+  await page.getByTestId("settings-plugins").click();
   await expectPluginsRoute(page);
 }
 
