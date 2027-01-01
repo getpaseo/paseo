@@ -193,12 +193,13 @@ export function ContextMenuTrigger({
     enabled && (finePointer ? enabledOnWeb : effectiveEnabledOnMobile);
 
   const openAtEvent = useCallback(
-    (event: unknown) => {
+    (event: unknown, beforeOpen?: () => void) => {
       if (!shouldEnableOnThisPlatform || disabled) return;
       const point = coerceEventPoint(event);
       if (!point) return;
       if (shouldOpen && !shouldOpen()) return;
 
+      beforeOpen?.();
       ctx.setAnchorRect({
         x: point.pageX,
         y: point.pageY,
@@ -237,26 +238,17 @@ export function ContextMenuTrigger({
       // A trigger with no menu of its own leaves the browser's menu alone, e.g. copy and paste
       // in a field rendered inside it. Touch-first native platforms never fire this event, so
       // it only arrives from a mouse: the browser, or a desktop renderer such as GPUI.
-      if (!shouldEnableOnThisPlatform || disabled) return;
-      const point = coerceEventPoint(event);
-      if (!point) return;
-      if (shouldOpen && !shouldOpen()) return;
-      if (typeof event === "object" && event !== null) {
-        const preventDefault = Reflect.get(event, "preventDefault");
-        const stopPropagation = Reflect.get(event, "stopPropagation");
-        if (isCallable(preventDefault)) preventDefault.call(event);
-        if (isCallable(stopPropagation)) stopPropagation.call(event);
-      }
-      onContextMenu?.(event);
-      ctx.setAnchorRect({
-        x: point.pageX,
-        y: point.pageY,
-        width: 0,
-        height: 0,
+      openAtEvent(event, () => {
+        if (typeof event === "object" && event !== null) {
+          const preventDefault = Reflect.get(event, "preventDefault");
+          const stopPropagation = Reflect.get(event, "stopPropagation");
+          if (isCallable(preventDefault)) preventDefault.call(event);
+          if (isCallable(stopPropagation)) stopPropagation.call(event);
+        }
+        onContextMenu?.(event);
       });
-      ctx.setOpen(true);
     },
-    [ctx, disabled, onContextMenu, shouldEnableOnThisPlatform, shouldOpen],
+    [onContextMenu, openAtEvent],
   );
 
   const resolveDynamicStyle = useCallback(
