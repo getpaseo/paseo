@@ -13,16 +13,15 @@ const modelListSchema = z.object({
   ),
 });
 
-const effortSchema = z.union([
-  z.string().min(1),
-  z.object({
-    id: z.string().min(1).optional(),
-    value: z.string().min(1).optional(),
-    label: z.string().optional(),
-    description: z.string().optional(),
-    default: z.boolean().optional(),
-  }),
-]);
+const effortObjectSchema = z.object({
+  id: z.string().min(1).optional(),
+  value: z.string().min(1).optional(),
+  label: z.string().optional(),
+  description: z.string().optional(),
+  default: z.boolean().optional(),
+});
+
+const effortSchema = z.union([z.string().min(1), effortObjectSchema]);
 
 const tokens = z.number().int().positive();
 
@@ -46,16 +45,13 @@ interface GrokEffort {
 }
 
 function readEffort(effort: Effort): GrokEffort | null {
-  const entry = typeof effort === "string" ? { id: effort } : effort;
-  const id = entry.id ?? ("value" in entry ? entry.value : undefined);
+  const entry: z.infer<typeof effortObjectSchema> =
+    typeof effort === "string" ? { id: effort } : effort;
+  const id = entry.id ?? entry.value;
   if (!id) return null;
-  const capitalized = id.charAt(0).toUpperCase() + id.slice(1);
-  return {
-    id,
-    label: ("label" in entry && entry.label) || capitalized,
-    description: "description" in entry ? entry.description : undefined,
-    markedDefault: "default" in entry && entry.default === true,
-  };
+  const label = entry.label || id.charAt(0).toUpperCase() + id.slice(1);
+  const markedDefault = entry.default === true;
+  return { id, label, description: entry.description, markedDefault };
 }
 
 function toThinkingOption(
@@ -77,11 +73,8 @@ function withThinking(
   const efforts = listed.flatMap((effort) => readEffort(effort) ?? []);
   const configured = efforts.find((effort) => effort.id === metadata.reasoningEffort);
   const defaultId = (configured ?? efforts.find((effort) => effort.markedDefault))?.id;
-  return {
-    ...model,
-    thinkingOptions: efforts.map((effort) => toThinkingOption(effort, defaultId)),
-    defaultThinkingOptionId: defaultId,
-  };
+  const thinkingOptions = efforts.map((effort) => toThinkingOption(effort, defaultId));
+  return { ...model, thinkingOptions, defaultThinkingOptionId: defaultId };
 }
 
 function largestContextWindow(metadata: z.infer<typeof metadataSchema>): number | undefined {
@@ -96,7 +89,8 @@ export function decorateGrokModel(model: ProviderModel): ProviderModel {
   if (!parsed.success) return model;
   const contextWindowMaxTokens = largestContextWindow(parsed.data);
   const decorated = withThinking(model, parsed.data);
-  return contextWindowMaxTokens ? { ...decorated, contextWindowMaxTokens } : decorated;
+  if (!contextWindowMaxTokens) return decorated;
+  return { ...decorated, contextWindowMaxTokens };
 }
 
 /** The models in a Grok model list, or null when `payload` is not one. */

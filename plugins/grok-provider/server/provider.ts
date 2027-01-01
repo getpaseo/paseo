@@ -69,7 +69,8 @@ function createGrokTransformer(): AcpTransformer {
     for (const model of models) metadata.set(model.id, model.metadata);
   }
   function decorate(model: ProviderModel): ProviderModel {
-    return decorateGrokModel({ ...model, metadata: model.metadata ?? metadata.get(model.id) });
+    const known = model.metadata ?? metadata.get(model.id);
+    return decorateGrokModel({ ...model, metadata: known });
   }
 
   return {

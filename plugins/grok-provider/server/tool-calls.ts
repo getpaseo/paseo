@@ -60,13 +60,11 @@ function shellDetail(parts: Parts): ProviderToolCallDetail {
   const failureText = call.status === "failed" ? contentText(parts) : undefined;
   // Grok sends 0 while a command runs, and -1 when it has no exit status.
   const hasExitStatus = finished && output.exit_code !== undefined && output.exit_code >= 0;
-  return {
-    type: "shell",
-    command: input.command ?? call.title,
-    cwd: output.current_dir || undefined,
-    output: output.output_for_prompt || failureText,
-    exitCode: hasExitStatus ? output.exit_code : undefined,
-  };
+  const command = input.command ?? call.title;
+  const cwd = output.current_dir || undefined;
+  const outputText = output.output_for_prompt || failureText;
+  const exitCode = hasExitStatus ? output.exit_code : undefined;
+  return { type: "shell", command, cwd, output: outputText, exitCode };
 }
 
 // The `content` blocks number each line; `raw_output` is the file as written.
@@ -92,10 +90,11 @@ function searchDetail(parts: Parts): ProviderToolCallDetail {
   // A failed search has no matches, only the text that explains why.
   const content = matchLines?.join("\n") ?? contentText(parts);
   const filePaths = files?.map((file) => file.path);
+  const query = input.pattern ?? call.title;
   return {
     type: "search",
     toolName: "grep",
-    query: input.pattern ?? call.title,
+    query,
     content,
     filePaths,
     numMatches: output.match_count,
@@ -128,5 +127,8 @@ export function mapGrokToolCall(
   const opening = /^[A-Za-z][\w.-]*$/.test(call.title) ? call.title : undefined;
   const name = context.previous ? context.previous.name : (call.name ?? opening);
   const detail = detailFor(call);
-  return { ...call, ...(name ? { name } : {}), ...(detail ? { detail } : {}) };
+  const mapped: AcpToolCallSnapshot = { ...call };
+  if (name) mapped.name = name;
+  if (detail) mapped.detail = detail;
+  return mapped;
 }

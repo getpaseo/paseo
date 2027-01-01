@@ -32,7 +32,8 @@ export interface GrokInstallationOptions {
 function compareReleases(installed: string, latest: string): ProviderUpdateCheck {
   // A prerelease of the listed release is still behind it.
   const behind = !isVersionAtLeast(installed, latest) || installed.startsWith(`${latest}-`);
-  return behind ? { status: "available", versions: [latest] } : { status: "current" };
+  if (!behind) return { status: "current" };
+  return { status: "available", versions: [latest] };
 }
 
 /**
@@ -50,7 +51,8 @@ async function checkWithCli(
     });
     const { updateAvailable, latestVersion } = updateCheckSchema.parse(JSON.parse(stdout));
     if (!updateAvailable) return { status: "current" };
-    return { status: "available", versions: latestVersion ? [latestVersion] : undefined };
+    const versions = latestVersion ? [latestVersion] : undefined;
+    return { status: "available", versions };
   } catch (error) {
     if (signal.aborted) throw signal.reason ?? error;
     const message = error instanceof Error ? error.message : String(error);
@@ -80,9 +82,10 @@ async function checkWithReleasePointer(options: {
       };
     }
     const latest = parseVersion(await response.text());
-    return latest
-      ? compareReleases(installed, latest)
-      : { status: "unknown", message: "Grok Build release check returned no version." };
+    if (!latest) {
+      return { status: "unknown", message: "Grok Build release check returned no version." };
+    }
+    return compareReleases(installed, latest);
   } catch (error) {
     if (signal.aborted) throw signal.reason ?? error;
     const message = error instanceof Error ? error.message : String(error);
@@ -99,7 +102,8 @@ export function createGrokInstallation(
     async inspect({ launch, signal }) {
       if (!launch?.resolved) return { status: "not_installed" };
       const version = await readGrokVersion(launch, signal);
-      return version ? { status: "installed", version } : { status: "installed" };
+      if (!version) return { status: "installed" };
+      return { status: "installed", version };
     },
     async checkForUpdates({ launch, installedVersion, signal }) {
       signal.throwIfAborted();

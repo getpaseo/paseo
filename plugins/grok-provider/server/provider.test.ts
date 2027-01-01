@@ -91,8 +91,8 @@ function fakeGrokSource(grok: FakeGrok): string {
         ],
       };
       require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
-        const { id, method, params } = JSON.parse(line);
-        log({ method, params });
+        const { id, method, params, result } = JSON.parse(line);
+        log({ method, params, result });
         const reply = (result) => send({ id, result });
         const fail = (error) => send({ id, error });
         if (method === undefined) {
@@ -405,6 +405,9 @@ describe("Grok Build catalog", () => {
 
     expect(await session.prompt()).toMatchObject({ state: "completed" });
     expect(session.events.filter((event) => event.type === "session.permission")).toEqual([]);
+    expect(await readLog(session.directory)).toContainEqual({
+      result: { outcome: { outcome: "selected", optionId: "allow-once" } },
+    });
   });
 
   it("asks before running commands in a resumed session that has no saved mode", async () => {

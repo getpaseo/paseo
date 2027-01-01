@@ -30,5 +30,6 @@ function friendlyMessage(error: ProviderError, context: AcpErrorContext): string
 
 export function mapGrokError(error: ProviderError, context: AcpErrorContext): ProviderError {
   const message = friendlyMessage(error, context);
-  return message ? { ...error, message } : error;
+  if (!message) return error;
+  return { ...error, message };
 }

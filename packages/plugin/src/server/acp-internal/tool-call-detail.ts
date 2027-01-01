@@ -170,17 +170,20 @@ function contentText(content: JsonValue | undefined): string | undefined {
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
-function contentDiff(
-  content: JsonValue | undefined,
-): { path?: string; oldText?: string; newText?: string; createsFile: boolean } | undefined {
+interface ContentDiff {
+  path?: string;
+  oldText?: string;
+  newText?: string;
+  createsFile: boolean;
+}
+
+function contentDiff(content: JsonValue | undefined): ContentDiff | undefined {
   const diff = contentBlocks(content).find((block) => block.type === "diff");
   if (!diff) return undefined;
-  return {
-    path: string(diff, "path"),
-    oldText: typeof diff.oldText === "string" ? diff.oldText : undefined,
-    newText: typeof diff.newText === "string" ? diff.newText : undefined,
-    createsFile: diff.oldText === null,
-  };
+  const path = string(diff, "path");
+  const oldText = typeof diff.oldText === "string" ? diff.oldText : undefined;
+  const newText = typeof diff.newText === "string" ? diff.newText : undefined;
+  return { path, oldText, newText, createsFile: diff.oldText === null };
 }
 
 function contentBlocks(content: JsonValue | undefined): JsonRecord[] {

@@ -45,9 +45,9 @@ export async function checkGrokStatus({ launch }: ProviderStatusRequest): Promis
     const stdout = await runGrok(launch, ["whoami", "--format", "json"], {
       timeoutMs: WHOAMI_TIMEOUT_MS,
     });
-    return whoamiSchema.parse(JSON.parse(stdout)).isAuthenticated
-      ? { available: true, diagnostic: "Signed in" }
-      : unavailable(`Grok Build is not signed in. ${GROK_SIGN_IN_HINT}`);
+    const { isAuthenticated } = whoamiSchema.parse(JSON.parse(stdout));
+    if (!isAuthenticated) return unavailable(`Grok Build is not signed in. ${GROK_SIGN_IN_HINT}`);
+    return { available: true, diagnostic: "Signed in" };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return unavailable(`Could not check the Grok Build sign-in: ${message}`);
