@@ -794,6 +794,57 @@ intermediate update without emitting anything, or `undefined` to keep the standa
 [Antigravity tool transformer](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/tool-calls.ts)
 maps `update_steps` calls into `todo` items this way.
 
+### Handle agent extensions
+
+An agent can ask questions, steer, and report usage through methods ACP does not define.
+Transformers handle them. `context.request(method, params)` sends an extension request to the agent.
+
+```ts
+import type { AcpTransformer } from "@getpaseo/plugin/server/acp";
+import { z } from "zod";
+
+const question = z.object({ text: z.string() });
+
+export const vendorExtensions: AcpTransformer = {
+  async request({ method, params }, context) {
+    if (method !== "_vendor/confirm") return { handled: false };
+    const { text } = question.parse(params);
+    const answer = await context.promptPermission({
+      name: "vendor_confirm",
+      kind: "question",
+      title: text,
+    });
+    return { handled: true, result: { approved: answer.behavior === "allow" } };
+  },
+  async steer(prompt, context) {
+    if (prompt.input.type !== "message") return "pass";
+    const text = prompt.input.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+    await context.request("_vendor/steer", {
+      sessionId: context.nativeSessionId,
+      text: text.join("\n"),
+    });
+    return "steered";
+  },
+};
+```
+
+- `request` answers a request from the agent. The first transformer that returns `handled: true`
+  wins, and the agent gets "method not found" when none does. `promptPermission` resolves
+  `{ behavior: "deny" }` when the turn stops, the session closes, or the agent disconnects.
+- `steer` delivers a follow-up into the running turn. Return `"steered"` once the agent has
+  accepted it. Implementing the hook advertises `prompt.steer`.
+- `notification` can return `usage` and `metrics` updates as well as commands, config, timeline
+  items, and notices.
+- `error` rewrites every failure before Paseo shows it.
+- A notification whose `sessionId` names another native session, such as a subagent, never enters
+  the session. Read it in a session observer's `onNotification`.
+
+Set `acpOptions.clientCapabilities.meta` to advertise extensions on `initialize`. For an agent that
+requires `authenticate`, set `acpOptions.selectAuthMethod`. Paseo asks it after `initialize` and
+again when the agent refuses a session with `auth_required`, then retries that request once.
+
+### Shape sessions and replies
+
 Use `sessionOpen` when an ACP agent needs extension metadata on `session/new` or `session/load`.
 The hook receives the system prompt and the agent capabilities' `_meta` from `initialize`.
 Return `metadata` to add fields to the session request's `_meta`.
@@ -801,8 +852,8 @@ If your plugin previously saved a different persistence format, return its nativ
 Paseo gives its own saved session ID precedence and writes the ACP persistence format after opening.
 
 Use `turnEnd` when an agent reports a failure as ordinary reply text and still returns a successful
-stop reason. It receives the ACP `stopReason` and `lastAssistantMessage`, the text of the assistant
-message that ended the reply. `lastAssistantMessage` is absent when a tool call, tool call update,
+stop reason. It receives the ACP `stopReason`, the prompt result's `_meta` as `resultMeta`, and
+`lastAssistantMessage`, the text of the assistant message that ended the reply. `lastAssistantMessage` is absent when a tool call, tool call update,
 thought, or plan came after the last message.
 
 ```ts
@@ -818,8 +869,8 @@ export const vendorFailures: AcpTransformer = {
 ```
 
 Return `{ state: "failed", error }` to fail the turn instead of completing it. `error` takes
-`message`, and optionally `code` and `diagnostic`. Paseo calls `turnEnd` for every reply that was not
-canceled, including replies to follow-up prompts, so it can run more than once in a turn. When a
+`message`, and optionally `code` and `diagnostic`. Paseo calls `turnEnd` for every reply except one the
+user stopped, including replies the agent cancels itself and replies to follow-up prompts, so it can run more than once in a turn. When a
 follow-up fails while later ones are still queued, Paseo shows the failure as a notice, sends the
 queued prompts, and lets the last reply decide the turn. The
 [Antigravity transformer](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/provider.ts)

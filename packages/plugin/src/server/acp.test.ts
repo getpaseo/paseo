@@ -22,6 +22,8 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import {
   runAcpProvider,
+  type AcpOptions,
+  type AcpRequestContext,
   type AcpSessionObserverContext,
   type AcpStreamMessage,
   type AcpTransformer,
@@ -9722,8 +9724,14 @@ describe("turnEnd transformer hook", () => {
           sessionId: "session-1",
           stopReason: "end_turn",
           lastAssistantMessage: "fatal: stream aborted",
+          emit: expect.any(Function),
         },
-        { sessionId: "session-1", stopReason: "end_turn", lastAssistantMessage: undefined },
+        {
+          sessionId: "session-1",
+          stopReason: "end_turn",
+          lastAssistantMessage: undefined,
+          emit: expect.any(Function),
+        },
       ]);
     } finally {
       await connection.close();
@@ -12542,5 +12550,902 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
     t.respond(0, "max_tokens");
     await t.expectEnd("failed");
     expect(t.ends()).toMatchObject([{ error: { message: "executor error" } }]);
+  });
+});
+
+const EXTENSION_HOST_CAPABILITIES = [
+  "prompt.message",
+  "prompt.steer",
+  "session.configure",
+  "session.persistence",
+  "session.subsession",
+  "session.metrics",
+  "permission",
+];
+
+interface ExtensionProviderOptions {
+  harness?: ConnectorHarnessOptions;
+  transformers?: readonly AcpTransformer[];
+  acpOptions?: AcpOptions;
+  capabilities?: readonly string[];
+}
+
+async function connectExtensionProvider(options: ExtensionProviderOptions = {}) {
+  const { connector, instances } = connectorHarness(options.harness);
+  const connection = await runAcpProvider({
+    id: "extensions",
+    label: "Extensions",
+    connector,
+    transformers: options.transformers,
+    acpOptions: options.acpOptions,
+  }).connect({
+    versions: [1],
+    capabilities: [...(options.capabilities ?? EXTENSION_HOST_CAPABILITIES)],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  onTestFinished(() => connection.close());
+  /** The agent instance serving the latest runtime. */
+  const agent = () => instances.at(-1)!;
+  return { connection, events, agent, instances };
+}
+
+async function openExtensionSession(
+  options: ExtensionProviderOptions & {
+    open?: Partial<Extract<ProviderInput, { type: "session.open" }>>;
+  } = {},
+) {
+  const provider = await connectExtensionProvider(options);
+  await provider.connection.send({ ...openInput(), ...options.open });
+  await waitForEvent(provider.events, (event) => event.type === "session.ready");
+  return provider;
+}
+
+function sendPrompt(
+  connection: ProviderConnection,
+  clientMessageId: string,
+  delivery: "auto" | "steer" = "auto",
+) {
+  return connection.send({
+    type: "session.prompt",
+    sessionId: "session-1",
+    prompt: {
+      clientMessageId,
+      delivery,
+      input: { type: "message", content: [{ type: "text", text: clientMessageId }] },
+    },
+  });
+}
+
+/** Keeps every `session/prompt` unanswered so a test can act while the turn runs. */
+const holdPrompts: ConnectorHarnessOptions = {
+  handleRequest: (_instance, request) => request.method === "session/prompt",
+};
+
+function heldPrompt(instance: ConnectorInstance): AcpRequestMessage {
+  return instance.requests.find((request) => request.method === "session/prompt")!;
+}
+
+function notifySession(
+  instance: ConnectorInstance,
+  update: unknown,
+  sessionId = "connector-session",
+) {
+  instance.notify("session/update", { sessionId, update });
+}
+
+function textUpdate(text: string) {
+  return { sessionUpdate: "agent_message_chunk", content: { type: "text", text } };
+}
+
+function turnEnded(events: ProviderEvent[], turnId: string) {
+  return waitForEvent(
+    events,
+    (event) =>
+      event.type === "session.turn" && event.turnId === turnId && event.state !== "started",
+  );
+}
+
+function permissionRequests(events: ProviderEvent[]) {
+  return events.flatMap((event) => (event.type === "session.permission" ? [event.request] : []));
+}
+
+/** Answers `_vendor/ask` with the user's decision, recording what it returned. */
+function askingTransformer() {
+  const answers: ProviderPermissionResponse[] = [];
+  const transformer: AcpTransformer = {
+    async request(request, context) {
+      if (request.method !== "_vendor/ask") return { handled: false };
+      const answer = await context.promptPermission({
+        name: "vendor_question",
+        kind: "question",
+        title: "Continue?",
+      });
+      answers.push(answer);
+      return { handled: true, result: { outcome: answer.behavior } };
+    },
+  };
+  return { transformer, answers };
+}
+
+describe("ACP agent extension requests", () => {
+  it("gives a request to the first transformer that handles it and rejects unknown ones", async () => {
+    const seen: string[] = [];
+    const passes: AcpTransformer = {
+      async request(request) {
+        seen.push(request.method);
+        return { handled: false };
+      },
+    };
+    const answers: AcpTransformer = {
+      async request(request) {
+        if (request.method !== "_vendor/echo") return { handled: false };
+        return { handled: true, result: { echoed: request.params } };
+      },
+    };
+    const { agent } = await openExtensionSession({ transformers: [passes, answers] });
+
+    await expect(agent().request("_vendor/echo", { value: 1 })).resolves.toEqual({
+      echoed: { value: 1 },
+    });
+    await expect(agent().request("_vendor/missing", {})).rejects.toThrow("Method not found");
+    expect(seen).toEqual(["_vendor/echo", "_vendor/missing"]);
+  });
+
+  it("answers the agent with the user's decision", async () => {
+    const asking = askingTransformer();
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [asking.transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+
+    const reply = agent().request("_vendor/ask", {});
+    await waitForEvent(events, (event) => event.type === "session.permission");
+    const [permission] = permissionRequests(events);
+    expect(permission).toMatchObject({ kind: "question", title: "Continue?" });
+    await connection.send({
+      type: "session.permission",
+      sessionId: "session-1",
+      permissionId: permission.id,
+      response: { behavior: "allow" },
+    });
+
+    await expect(reply).resolves.toEqual({ outcome: "allow" });
+    expect(events).toContainEqual({
+      type: "session.permission_resolved",
+      sessionId: "session-1",
+      permissionId: permission.id,
+    });
+  });
+
+  it("denies a pending question when the user stops the turn", async () => {
+    const asking = askingTransformer();
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
+          return true;
+        },
+      },
+      transformers: [asking.transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+    const reply = agent().request("_vendor/ask", {});
+    await waitForEvent(events, (event) => event.type === "session.permission");
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    await expect(reply).resolves.toEqual({ outcome: "deny" });
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "canceled" });
+    expect(events.some((event) => event.type === "session.permission_resolved")).toBe(true);
+  });
+
+  it("denies a question asked between turns when the user stops", async () => {
+    const asking = askingTransformer();
+    const { connection, events, agent } = await openExtensionSession({
+      transformers: [asking.transformer],
+    });
+    const reply = agent().request("_vendor/ask", {});
+    await waitForEvent(events, (event) => event.type === "session.permission");
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    await expect(reply).resolves.toEqual({ outcome: "deny" });
+  });
+
+  it.each(["agent disconnects", "session closes"])(
+    "denies a pending question when the %s",
+    async (ending) => {
+      const asking = askingTransformer();
+      const { connection, events, agent } = await openExtensionSession({
+        transformers: [asking.transformer],
+      });
+      void agent().request("_vendor/ask", {});
+      await waitForEvent(events, (event) => event.type === "session.permission");
+
+      if (ending === "agent disconnects") agent().closeFromAgent();
+      else {
+        await connection.send({
+          type: "session.close",
+          requestId: "close-1",
+          sessionId: "session-1",
+        });
+      }
+
+      await expect.poll(() => asking.answers).toEqual([{ behavior: "deny" }]);
+    },
+  );
+
+  it("denies at once while no session can show the question", async () => {
+    const asking = askingTransformer();
+    let duringOpen: Promise<unknown> | undefined;
+    const { events } = await openExtensionSession({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method !== "session/new") return false;
+          duringOpen = instance.request("_vendor/ask", {});
+          void duringOpen.then(() =>
+            instance.respond(request, { sessionId: "connector-session", configOptions: [] }),
+          );
+          return true;
+        },
+      },
+      transformers: [asking.transformer],
+    });
+
+    await expect(duringOpen).resolves.toEqual({ outcome: "deny" });
+    expect(permissionRequests(events)).toEqual([]);
+  });
+
+  it("publishes configuration changed while handling a request", async () => {
+    const modeOption = {
+      id: "mode",
+      name: "Mode",
+      category: "mode",
+      type: "select",
+      currentValue: "plan",
+      options: [
+        { name: "Plan", value: "plan" },
+        { name: "Build", value: "build" },
+      ],
+    };
+    const { events, agent } = await openExtensionSession({
+      harness: { configOptions: [modeOption] },
+      transformers: [
+        {
+          async request(_request, context: AcpRequestContext) {
+            await context.config.set("mode", "build");
+            return { handled: true, result: {} };
+          },
+        },
+      ],
+    });
+
+    await agent().request("_vendor/approve_plan", {});
+
+    expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+      config: { mode: "build" },
+    });
+  });
+});
+
+describe("ACP notifications from other native sessions", () => {
+  function observingTransformer() {
+    const observed: Array<{ method: string; params: JsonValue }> = [];
+    const handled: string[] = [];
+    const transformer: AcpTransformer = {
+      createSessionObserver: () => ({
+        onNotification: (notification) => observed.push(notification),
+      }),
+      notification(notification) {
+        handled.push(notification.method);
+        return null;
+      },
+    };
+    return { transformer, observed, handled };
+  }
+
+  it("delivers them to observers and keeps them out of the session", async () => {
+    const observing = observingTransformer();
+    const { events, agent } = await openExtensionSession({
+      transformers: [observing.transformer],
+    });
+
+    notifySession(agent(), textUpdate("child text"), "child-session");
+    notifySession(
+      agent(),
+      {
+        sessionUpdate: "available_commands_update",
+        availableCommands: [{ name: "child-only", description: "Child" }],
+      },
+      "child-session",
+    );
+    agent().notify("_vendor/child", { sessionId: "child-session" });
+    agent().notify("_vendor/parent", { sessionId: "connector-session" });
+    notifySession(agent(), textUpdate("parent text"));
+    await waitForEvent(events, (event) => event.type === "timeline.item");
+
+    expect(observing.observed.map((notification) => notification.method)).toEqual([
+      "session/update",
+      "session/update",
+      "_vendor/child",
+      "_vendor/parent",
+      "session/update",
+    ]);
+    expect(observing.handled).toEqual(["_vendor/parent"]);
+    expect(events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []))).toEqual(
+      [expect.objectContaining({ type: "assistant_message", text: "parent text" })],
+    );
+    expect(events.some((event) => event.type === "session.commands")).toBe(false);
+  });
+
+  it("delivers the ones replayed during session/load once observers exist", async () => {
+    const observing = observingTransformer();
+    await openExtensionSession({
+      harness: {
+        capabilities: { loadSession: true },
+        handleRequest(instance, request) {
+          if (request.method !== "session/load") return false;
+          notifySession(instance, textUpdate("replayed child text"), "child-session");
+          instance.respond(request, {});
+          return true;
+        },
+      },
+      transformers: [observing.transformer],
+      open: {
+        history: "replay",
+        persistence: { version: 1, data: { sessionId: "connector-session" } },
+      },
+    });
+
+    expect(observing.observed).toEqual([
+      {
+        method: "session/update",
+        params: { sessionId: "child-session", update: textUpdate("replayed child text") },
+      },
+    ]);
+  });
+});
+
+describe("ACP vendor usage and metrics updates", () => {
+  const reporting: AcpTransformer = {
+    notification(notification) {
+      if (notification.method !== "_vendor/usage") return null;
+      return [
+        { type: "usage", usage: { outputTokens: 7 } },
+        { type: "metrics", metrics: [{ label: "Credits", value: "3" }] },
+      ];
+    },
+  };
+
+  it("merges usage over earlier usage and publishes metrics", async () => {
+    const { events, agent } = await openExtensionSession({ transformers: [reporting] });
+
+    notifySession(agent(), { sessionUpdate: "usage_update", used: 10, size: 100 });
+    await waitForEvent(events, (event) => event.type === "session.usage");
+    agent().notify("_vendor/usage", {});
+    await waitForEvent(events, (event) => event.type === "session.metrics");
+
+    expect(events.findLast((event) => event.type === "session.usage")).toMatchObject({
+      usage: { contextWindowUsedTokens: 10, contextWindowMaxTokens: 100, outputTokens: 7 },
+    });
+    expect(events.find((event) => event.type === "session.metrics")).toEqual({
+      type: "session.metrics",
+      sessionId: "session-1",
+      metrics: [{ label: "Credits", value: "3" }],
+    });
+  });
+
+  it("drops metrics for a host that does not support them", async () => {
+    const { events, agent } = await openExtensionSession({
+      transformers: [reporting],
+      capabilities: ["prompt.message"],
+    });
+
+    agent().notify("_vendor/usage", {});
+    notifySession(agent(), textUpdate("after metrics"));
+    await waitForEvent(events, (event) => event.type === "timeline.item");
+
+    expect(events.some((event) => event.type === "session.usage")).toBe(true);
+    expect(events.some((event) => event.type === "session.metrics")).toBe(false);
+  });
+
+  it("ends a deferred follow-up reply on vendor usage", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [reporting],
+      acpOptions: {
+        deferTurnOnRunningTools: { settleDelayMs: 10, quietLimitMs: 600_000 },
+      },
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+    notifySession(agent(), {
+      sessionUpdate: "tool_call",
+      toolCallId: "background",
+      title: "Background",
+      status: "in_progress",
+    });
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+    notifySession(agent(), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "background",
+      status: "completed",
+    });
+    notifySession(agent(), textUpdate("background finished"));
+    agent().notify("_vendor/usage", {});
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "completed" });
+  });
+});
+
+describe("ACP initialize and authentication options", () => {
+  const authRequired = { code: -32000 };
+
+  it("sends extension client capabilities on initialize", async () => {
+    const { instances } = await connectExtensionProvider({
+      acpOptions: { clientCapabilities: { meta: { vendor: { questions: true } } } },
+    });
+
+    expect(instances[0].requests[0].params).toMatchObject({
+      clientCapabilities: {
+        elicitation: { form: {} },
+        _meta: { vendor: { questions: true } },
+      },
+    });
+  });
+
+  /** Advertises one auth method and refuses `refusals` session requests with auth_required. */
+  function authenticatingAgent(refusals: number): ConnectorHarnessOptions {
+    let refused = 0;
+    return {
+      capabilities: { loadSession: true },
+      handleRequest(instance, request) {
+        if (request.method === "initialize") {
+          instance.respond(request, {
+            protocolVersion: PROTOCOL_VERSION,
+            agentCapabilities: { loadSession: true },
+            authMethods: [{ id: "cached", name: "Cached token" }],
+          });
+          return true;
+        }
+        if (request.method === "authenticate") {
+          instance.respond(request, {});
+          return true;
+        }
+        const opensSession = request.method === "session/new" || request.method === "session/load";
+        if (!opensSession || refused >= refusals) return false;
+        refused += 1;
+        instance.reject(request, "Authentication required", authRequired);
+        return true;
+      },
+    };
+  }
+
+  const methods = (instance: ConnectorInstance) => instance.requests.map(({ method }) => method);
+
+  it("authenticates after initialize with the selected method", async () => {
+    const { agent } = await openExtensionSession({
+      harness: authenticatingAgent(0),
+      acpOptions: {
+        selectAuthMethod: ({ authMethods, trigger }) =>
+          trigger === "initialize" ? authMethods[0]?.id : null,
+      },
+    });
+
+    expect(methods(agent())).toEqual(["initialize", "authenticate", "session/new"]);
+    expect(agent().requests[1].params).toEqual({ methodId: "cached" });
+  });
+
+  it.each([
+    ["session/new", {}],
+    ["session/load", { persistence: { version: 1, data: { sessionId: "connector-session" } } }],
+  ])("authenticates and retries a refused %s", async (method, open) => {
+    const { agent } = await openExtensionSession({
+      harness: authenticatingAgent(1),
+      acpOptions: {
+        selectAuthMethod: ({ trigger }) => (trigger === "auth_required" ? "cached" : null),
+      },
+      open,
+    });
+
+    expect(methods(agent())).toEqual(["initialize", method, "authenticate", method]);
+  });
+
+  it("retries only once when the agent keeps refusing", async () => {
+    const { connection, events, agent } = await connectExtensionProvider({
+      harness: authenticatingAgent(Number.POSITIVE_INFINITY),
+      acpOptions: {
+        selectAuthMethod: ({ trigger }) => (trigger === "auth_required" ? "cached" : null),
+      },
+    });
+
+    await connection.send(openInput());
+
+    expect(await waitForEvent(events, (event) => event.type === "request.failed")).toMatchObject({
+      error: { code: "-32000" },
+    });
+    expect(methods(agent())).toEqual(["initialize", "session/new", "authenticate", "session/new"]);
+  });
+});
+
+describe("ACP provider options, session models and resume", () => {
+  const effortOption = {
+    id: "effort",
+    name: "Effort",
+    type: "select",
+    currentValue: "low",
+    options: [
+      { name: "Low", value: "low" },
+      { name: "High", value: "high" },
+    ],
+  };
+
+  const configRequests = (instance: ConnectorInstance) =>
+    instance.requests
+      .filter(({ method }) => method === "session/set_config_option")
+      .map(({ params }) => params);
+
+  it("applies providerOptions instead of the deprecated settings", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: { configOptions: [effortOption] },
+      open: {
+        config: {
+          cwd: process.cwd(),
+          env: {},
+          mcpServers: {},
+          persist: true,
+          providerOptions: { effort: "high" },
+          settings: { effort: "low" },
+        },
+      },
+    });
+    expect(configRequests(agent())).toEqual([
+      expect.objectContaining({ configId: "effort", value: "high" }),
+    ]);
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "configure-1",
+      sessionId: "session-1",
+      changes: { providerOptions: { effort: "low" }, settings: { effort: "high" } },
+    });
+    await waitForEvent(events, (event) => event.type === "request.completed");
+
+    expect(configRequests(agent()).at(-1)).toMatchObject({ value: "low" });
+  });
+
+  const sessionModels = {
+    currentModelId: "fast",
+    availableModels: [
+      { modelId: "fast", name: "Fast" },
+      { modelId: "deep", name: "Deep", description: "Slower", _meta: { tier: 2 } },
+    ],
+  };
+
+  const listsSessionModels: ConnectorHarnessOptions = {
+    handleRequest(instance, request) {
+      if (request.method === "session/new") {
+        instance.respond(request, { sessionId: "connector-session", models: sessionModels });
+        return true;
+      }
+      if (request.method !== "session/set_model") return false;
+      instance.respond(request, {});
+      return true;
+    },
+  };
+
+  const modelRequests = (instance: ConnectorInstance) =>
+    instance.requests
+      .filter(({ method }) => method === "session/set_model")
+      .map(({ params }) => params);
+
+  it("offers models listed on session setup", async () => {
+    const { connection, events } = await connectExtensionProvider({ harness: listsSessionModels });
+
+    await connection.send({ type: "catalog", requestId: "catalog-1", cwd: process.cwd() });
+
+    expect(await waitForEvent(events, (event) => event.type === "catalog")).toMatchObject({
+      catalog: {
+        defaultModel: "fast",
+        models: [
+          { id: "fast", label: "Fast" },
+          { id: "deep", label: "Deep", description: "Slower", metadata: { tier: 2 } },
+        ],
+      },
+    });
+  });
+
+  it("selects those models with session/set_model", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: listsSessionModels,
+      open: {
+        config: {
+          cwd: process.cwd(),
+          env: {},
+          mcpServers: {},
+          persist: true,
+          settings: {},
+          model: "deep",
+        },
+      },
+    });
+    expect(modelRequests(agent())).toEqual([{ sessionId: "connector-session", modelId: "deep" }]);
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "configure-1",
+      sessionId: "session-1",
+      changes: { model: "fast" },
+    });
+    await waitForEvent(events, (event) => event.type === "request.completed");
+
+    expect(modelRequests(agent()).at(-1)).toMatchObject({ modelId: "fast" });
+    expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+      config: { model: "fast" },
+    });
+  });
+
+  it("restores a session with session/resume when the agent cannot load one", async () => {
+    const { events, agent } = await openExtensionSession({
+      harness: {
+        capabilities: { sessionCapabilities: { resume: {} } },
+        handleRequest(instance, request) {
+          if (request.method !== "session/resume") return false;
+          instance.respond(request, {});
+          return true;
+        },
+      },
+      open: {
+        history: "replay",
+        persistence: { version: 1, data: { sessionId: "saved-session" } },
+      },
+    });
+
+    expect(agent().requests.map(({ method }) => method)).toEqual(["initialize", "session/resume"]);
+    expect(agent().requests[1].params).toMatchObject({ sessionId: "saved-session" });
+    expect(events.find((event) => event.type === "session.opened")).toMatchObject({
+      capabilities: expect.arrayContaining(["session.persistence"]),
+      persistence: { data: { sessionId: "saved-session" } },
+    });
+  });
+});
+
+describe("ACP transformer agent info, errors and turn results", () => {
+  const agentInfo = { name: "vendor-agent", version: "1.2.3" };
+  const namesItself: ConnectorHarnessOptions = {
+    handleRequest(instance, request) {
+      if (request.method !== "initialize") return false;
+      instance.respond(request, { protocolVersion: PROTOCOL_VERSION, agentInfo });
+      return true;
+    },
+  };
+
+  it("passes agentInfo to sessionOpen and discover", async () => {
+    const received: unknown[] = [];
+    const { connection, events } = await openExtensionSession({
+      harness: namesItself,
+      transformers: [
+        {
+          sessionOpen(context) {
+            received.push(context.agentInfo);
+            return {};
+          },
+          discover(catalog, context) {
+            received.push(context.agentInfo);
+            return catalog;
+          },
+        },
+      ],
+    });
+
+    await connection.send({ type: "catalog", requestId: "catalog-1", cwd: process.cwd() });
+    await waitForEvent(events, (event) => event.type === "catalog");
+
+    expect(received).toEqual([agentInfo, agentInfo]);
+  });
+
+  const relabels: AcpTransformer = {
+    error: (error) => ({ ...error, message: `Vendor: ${error.message}` }),
+  };
+
+  it("rewrites turn failures", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [relabels],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+    agent().reject(heldPrompt(agent()), "quota exhausted");
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({
+      state: "failed",
+      error: { message: "Vendor: quota exhausted" },
+    });
+  });
+
+  it("rewrites request failures", async () => {
+    const { connection, events } = await connectExtensionProvider({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method !== "session/new") return false;
+          instance.reject(request, "not signed in");
+          return true;
+        },
+      },
+      transformers: [relabels],
+    });
+
+    await connection.send(openInput());
+
+    expect(await waitForEvent(events, (event) => event.type === "request.failed")).toMatchObject({
+      error: { message: "Vendor: not signed in" },
+    });
+  });
+
+  it("gives turnEnd the prompt result metadata and publishes the usage it reports", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [
+        {
+          turnEnd({ resultMeta, emit }) {
+            const { tokens } = resultMeta as { tokens: number };
+            emit?.({ type: "usage", usage: { inputTokens: tokens } });
+            return null;
+          },
+        },
+      ],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn", _meta: { tokens: 42 } });
+    await turnEnded(events, "acp:m-1");
+
+    expect(events.find((event) => event.type === "session.usage")).toMatchObject({
+      turnId: "acp:m-1",
+      usage: { inputTokens: 42 },
+    });
+  });
+
+  const failsCancelled: AcpTransformer = {
+    turnEnd: ({ stopReason }) =>
+      stopReason === "cancelled" ? { state: "failed", error: { message: "Hook denied" } } : null,
+  };
+
+  it("lets turnEnd fail a reply the agent canceled on its own", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [failsCancelled],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+    agent().respond(heldPrompt(agent()), { stopReason: "cancelled" });
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({
+      state: "failed",
+      error: { message: "Hook denied" },
+    });
+  });
+
+  it("keeps the user's Stop canceled", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
+          return true;
+        },
+      },
+      transformers: [failsCancelled],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "canceled" });
+  });
+});
+
+describe("AcpTransformer.steer", () => {
+  function steering(outcome: "steered" | "pass") {
+    const received: Array<{ text: string; nativeSessionId: string }> = [];
+    const transformer: AcpTransformer = {
+      async steer(prompt, context) {
+        if (prompt.input.type === "message" && prompt.input.content[0]?.type === "text") {
+          received.push({
+            text: prompt.input.content[0].text,
+            nativeSessionId: context.nativeSessionId,
+          });
+        }
+        return outcome;
+      },
+    };
+    return { transformer, received };
+  }
+
+  function promptResult(events: ProviderEvent[], clientMessageId: string) {
+    return waitForEvent(
+      events,
+      (event) =>
+        event.type === "session.prompt_result" && event.clientMessageId === clientMessageId,
+    );
+  }
+
+  const promptCount = (instance: ConnectorInstance) => countRequests(instance, "session/prompt");
+
+  it("accepts a steered follow-up into the running turn without another prompt", async () => {
+    const hook = steering("steered");
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [hook.transformer],
+    });
+    expect(connection.capabilities).toContain("prompt.steer");
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2", "steer");
+
+    expect(await promptResult(events, "m-2")).toMatchObject({
+      result: { type: "steer", turnId: "acp:m-1" },
+    });
+    expect(hook.received).toEqual([{ text: "m-2", nativeSessionId: "connector-session" }]);
+    expect(promptCount(agent())).toBe(1);
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "completed" });
+  });
+
+  it("refuses the follow-up when every transformer passes", async () => {
+    const hook = steering("pass");
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [hook.transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2", "steer");
+
+    expect(await promptResult(events, "m-2")).toMatchObject({ result: { type: "failed" } });
+    expect(hook.received).toHaveLength(1);
+    expect(promptCount(agent())).toBe(1);
+    expect(events.some((event) => event.type === "timeline.item" && event.item.id === "m-2")).toBe(
+      false,
+    );
+  });
+
+  it("falls back to a second prompt when the adapter can steer that way", async () => {
+    const hook = steering("pass");
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [hook.transformer],
+      acpOptions: { deferTurnOnRunningTools: { steerPendingPrompt: true } },
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2", "steer");
+
+    expect(await promptResult(events, "m-2")).toMatchObject({ result: { type: "steer" } });
+    await expect.poll(() => promptCount(agent())).toBe(2);
+    expect(hook.received).toHaveLength(1);
   });
 });

@@ -644,9 +644,59 @@ Paseo 根据每个调用的 ACP `kind` 生成标准工具卡片：`execute` 显�
 
 当 Agent 把非工具的时间线概念（例如任务清单）表示为 ACP 工具调用时，使用 `toolCallTimeline`。它会在所有 `toolCall` 重写之后运行，第一个返回非 `undefined` 结果（包括 `{ items: [] }`）的转换器生效。返回包含标准 `ProviderTimelineItem` 的 `{ items }` 来替换工具行，返回 `{ items: [] }` 以抑制中间更新而不输出任何行，或返回 `undefined` 以保留标准工具卡片。[Antigravity 工具转换器](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/tool-calls.ts)就是这样将 `update_steps` 调用映射为 `todo` 项的。
 
+### 处理 Agent 扩展 {#handle-agent-extensions}
+
+Agent 可以通过 ACP 未定义的方法提问、接收引导和报告用量。由转换器处理它们。
+`context.request(method, params)` 向 Agent 发送扩展请求。
+
+```ts
+import type { AcpTransformer } from "@getpaseo/plugin/server/acp";
+import { z } from "zod";
+
+const question = z.object({ text: z.string() });
+
+export const vendorExtensions: AcpTransformer = {
+  async request({ method, params }, context) {
+    if (method !== "_vendor/confirm") return { handled: false };
+    const { text } = question.parse(params);
+    const answer = await context.promptPermission({
+      name: "vendor_confirm",
+      kind: "question",
+      title: text,
+    });
+    return { handled: true, result: { approved: answer.behavior === "allow" } };
+  },
+  async steer(prompt, context) {
+    if (prompt.input.type !== "message") return "pass";
+    const text = prompt.input.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+    await context.request("_vendor/steer", {
+      sessionId: context.nativeSessionId,
+      text: text.join("\n"),
+    });
+    return "steered";
+  },
+};
+```
+
+- `request` 回答 Agent 发来的请求。第一个返回 `handled: true` 的转换器生效；如果没有，Agent 会收到
+  “method not found”。回合停止、会话关闭或 Agent 断开连接时，`promptPermission` 会以
+  `{ behavior: "deny" }` 结束。
+- `steer` 把后续提示词送进正在运行的回合。Agent 接受后返回 `"steered"`。实现该钩子会声明
+  `prompt.steer`。
+- 除了命令、配置、时间线条目和通知，`notification` 还可以返回 `usage` 和 `metrics` 更新。
+- `error` 在 Paseo 显示任何失败之前改写它。
+- `sessionId` 指向另一个原生会话（例如子 Agent）的通知不会进入当前会话。请在会话观察者的
+  `onNotification` 中读取。
+
+设置 `acpOptions.clientCapabilities.meta` 可以在 `initialize` 时声明扩展。如果 Agent 要求
+`authenticate`，请设置 `acpOptions.selectAuthMethod`。Paseo 在 `initialize` 之后询问它，并在 Agent
+以 `auth_required` 拒绝会话时再次询问，然后把该请求重试一次。
+
+### 调整会话与回复 {#shape-sessions-and-replies}
+
 当 ACP Agent 需要在 `session/new` 或 `session/load` 上接收扩展元数据时，使用 `sessionOpen`。该钩子接收系统提示词以及来自 `initialize` 的 Agent 能力 `_meta`。返回 `metadata` 可向会话请求的 `_meta` 添加字段。如果你的插件此前保存了不同的持久化格式，请返回其原生的 `sessionId`。Paseo 会优先使用自己保存的会话 ID，并在打开后写入 ACP 持久化格式。
 
-当 Agent 把失败写成普通回复文本、却仍返回成功的停止原因时，使用 `turnEnd`。它接收 ACP 的 `stopReason` 和 `lastAssistantMessage`，后者是结束这次回复的那条助手消息的文本。如果最后一条消息之后还有工具调用、工具调用更新、思考或计划，`lastAssistantMessage` 不存在。
+当 Agent 把失败写成普通回复文本、却仍返回成功的停止原因时，使用 `turnEnd`。它接收 ACP 的 `stopReason`、作为 `resultMeta` 的提示词结果 `_meta`，以及 `lastAssistantMessage`，后者是结束这次回复的那条助手消息的文本。如果最后一条消息之后还有工具调用、工具调用更新、思考或计划，`lastAssistantMessage` 不存在。
 
 ```ts
 import type { AcpTransformer } from "@getpaseo/plugin/server/acp";
@@ -660,7 +710,7 @@ export const vendorFailures: AcpTransformer = {
 };
 ```
 
-返回 `{ state: "failed", error }` 会让这个回合失败而不是完成。`error` 包含 `message`，还可以包含 `code` 和 `diagnostic`。Paseo 会对每一个未被取消的回复调用 `turnEnd`，包括对后续提示词的回复，所以它在一个回合中可能运行多次。如果某条后续提示词失败时后面还有排队的提示词，Paseo 会用通知显示这次失败，继续发送排队的提示词，并由最后一个回复决定回合的结果。[Antigravity 转换器](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/provider.ts)用它处理执行器错误。
+返回 `{ state: "failed", error }` 会让这个回合失败而不是完成。`error` 包含 `message`，还可以包含 `code` 和 `diagnostic`。除用户主动停止的回复外，Paseo 会对每一个回复调用 `turnEnd`，包括 Agent 自行取消的回复和对后续提示词的回复，所以它在一个回合中可能运行多次。如果某条后续提示词失败时后面还有排队的提示词，Paseo 会用通知显示这次失败，继续发送排队的提示词，并由最后一个回复决定回合的结果。[Antigravity 转换器](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/provider.ts)用它处理执行器错误。
 
 `configure` 转换器可以用 `catalog()` 检查 Agent 当前的选项，并把转换后的改动传给 `apply(change)`。以这种方式应用改动会使用共享的 ACP 配置映射，并跳过本次改动的转换器。
 
