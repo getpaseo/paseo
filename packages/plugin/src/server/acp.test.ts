@@ -14185,4 +14185,54 @@ describe("ACP tool call presenter for session observers", () => {
     expect(childRows[1]).toMatchObject({ mcp: { server: "test_mcp", tool: "echo_ping" } });
     expect(rewritten).toContain("child-session:call-shell");
   });
+
+  it("keeps each presenter's calls apart", async () => {
+    const harness = connectorHarness();
+    const settled: unknown[] = [];
+    const transformer: AcpTransformer = {
+      createSessionObserver: (context) => {
+        const children = ["one", "two"].map((name) => ({
+          name,
+          presenter: context.toolCallPresenter(name),
+        }));
+        for (const { name, presenter } of children) {
+          presenter.present({
+            sessionUpdate: "tool_call",
+            toolCallId: "call",
+            title: name,
+            rawInput: { command: name },
+          });
+        }
+        for (const { presenter } of children) {
+          const done = presenter.present({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call",
+            status: "completed",
+          });
+          settled.push(done?.call);
+        }
+        return {};
+      },
+    };
+    const registration = runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+
+    expect(settled).toMatchObject([
+      { title: "one", input: { command: "one" } },
+      { title: "two", input: { command: "two" } },
+    ]);
+  });
 });
