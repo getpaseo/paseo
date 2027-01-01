@@ -16,7 +16,11 @@ import { mapGrokError } from "./errors.js";
 import { createGrokInstallation } from "./installation.js";
 import { decorateGrokModel, readGrokModelList } from "./models.js";
 import { checkGrokStatus } from "./status.js";
+import { createGrokRequestHandler } from "./requests.js";
+import { steerGrokPrompt } from "./steer.js";
+import { createGrokSubagentObserver } from "./subagents.js";
 import { mapGrokToolCall } from "./tool-calls.js";
+import { handleGrokTurnEnd, mapGrokSessionNotification } from "./usage.js";
 
 const GROK_DOCS_URL = "https://paseo.sh/docs/providers/grok";
 
@@ -66,15 +70,36 @@ const extensionResultSchema = z.object({ result: z.json() });
 /** One connection's view of Grok. It keeps the model `_meta` that config options leave out. */
 function createGrokTransformer(): AcpTransformer {
   const metadata = new Map<string, ProviderModel["metadata"]>();
+  const contextWindows = new Map<string, number>();
+  const retryCounter = { value: 0 };
+  let activeModelId: string | undefined;
+
   function remember(models: readonly ProviderModel[]): void {
-    for (const model of models) metadata.set(model.id, model.metadata);
+    for (const model of models) {
+      metadata.set(model.id, model.metadata);
+      const maxTokens = decorateGrokModel(model).contextWindowMaxTokens;
+      if (maxTokens) contextWindows.set(model.id, maxTokens);
+    }
   }
   function decorate(model: ProviderModel): ProviderModel {
     const known = model.metadata ?? metadata.get(model.id);
-    return decorateGrokModel({ ...model, metadata: known });
+    const decorated = decorateGrokModel({ ...model, metadata: known });
+    if (decorated.contextWindowMaxTokens) {
+      contextWindows.set(decorated.id, decorated.contextWindowMaxTokens);
+    }
+    return decorated;
+  }
+  function getActiveContextWindow(): number | undefined {
+    if (activeModelId && contextWindows.has(activeModelId)) {
+      return contextWindows.get(activeModelId);
+    }
+    return undefined;
   }
 
   return {
+    createSessionObserver: createGrokSubagentObserver,
+    request: createGrokRequestHandler(),
+    steer: steerGrokPrompt,
     async discover(catalog, { request }) {
       const listed = await request("_x.ai/models/list", {})
         .then((response) => readGrokModelList(extensionResultSchema.parse(response).result))
@@ -84,13 +109,18 @@ function createGrokTransformer(): AcpTransformer {
       for (const model of listed ?? []) model.isDefault = model.id === catalog.defaultModel;
       const available = listed?.length ? listed : catalog.models;
       const models = available.map(decorate);
+      activeModelId ??= catalog.defaultModel;
       return { ...catalog, models };
     },
     notification({ method, params }) {
-      if (method === "_x.ai/models/update") remember(readGrokModelList(params) ?? []);
-      return null;
+      if (method === "_x.ai/models/update") {
+        remember(readGrokModelList(params) ?? []);
+        return null;
+      }
+      return mapGrokSessionNotification(method, params, retryCounter);
     },
     config: (state) => {
+      if (state.model) activeModelId = state.model;
       const models = state.models.map(decorate);
       return { ...state, models };
     },
@@ -99,6 +129,7 @@ function createGrokTransformer(): AcpTransformer {
       return { ...command, kind };
     },
     toolCall: mapGrokToolCall,
+    turnEnd: (context) => handleGrokTurnEnd(context, getActiveContextWindow),
     error: mapGrokError,
   };
 }

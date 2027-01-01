@@ -5,6 +5,13 @@ import { z } from "zod";
 const text = z.string().optional().catch(undefined);
 const count = z.number().int().optional().catch(undefined);
 
+const SUBAGENT_MACHINE_BLOCKS = /<subagent_(?:meta|result)>[\s\S]*?<\/subagent_(?:meta|result)>/g;
+
+/** Removes `<subagent_meta>` and `<subagent_result>` wrapper blocks emitted by Grok. */
+export function stripSubagentMachineBlocks(value: string): string {
+  return value.replace(SUBAGENT_MACHINE_BLOCKS, "").trim();
+}
+
 const inputSchema = z.object({
   variant: text,
   command: text,
@@ -13,6 +20,9 @@ const inputSchema = z.object({
   pattern: text,
   offset: count,
   limit: count,
+  description: text,
+  prompt: text,
+  subagent_type: text,
 });
 
 const outputSchema = z.object({
@@ -20,6 +30,9 @@ const outputSchema = z.object({
   output_for_prompt: text,
   exit_code: count,
   current_dir: text,
+  output: text,
+  subagent_id: text,
+  subagent_type: text,
   FileContent: z.object({ raw_output: z.string() }).optional().catch(undefined),
   match_count: count,
   file_matches: z
@@ -105,6 +118,22 @@ function searchDetail(parts: Parts): ProviderToolCallDetail {
   };
 }
 
+function subAgentDetail(parts: Parts): ProviderToolCallDetail {
+  const { input, output } = parts;
+  const rawLog = output.output ?? contentText(parts) ?? input.prompt ?? "";
+  const log = stripSubagentMachineBlocks(rawLog);
+  const subAgentType = output.subagent_type ?? input.subagent_type;
+  const description = input.description;
+  const childSessionId = output.subagent_id;
+  return {
+    type: "sub_agent",
+    ...(subAgentType ? { subAgentType } : {}),
+    ...(description ? { description } : {}),
+    ...(childSessionId ? { childSessionId } : {}),
+    log,
+  };
+}
+
 // `rawOutput.type` names the tool once it answers; `rawInput.variant` names it while it runs.
 const DETAILS: Readonly<Record<string, (parts: Parts) => ProviderToolCallDetail>> = {
   Bash: shellDetail,
@@ -112,6 +141,8 @@ const DETAILS: Readonly<Record<string, (parts: Parts) => ProviderToolCallDetail>
   ListDir: readDetail,
   Grep: searchDetail,
   GrepSearch: searchDetail,
+  Task: subAgentDetail,
+  SubagentCompleted: subAgentDetail,
 };
 
 function detailFor(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefined {
