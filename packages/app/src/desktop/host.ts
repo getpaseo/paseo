@@ -142,7 +142,10 @@ export interface DesktopAgentNavigationBridge {
 }
 
 export type DesktopBrowserShortcutEvent =
-  | { browserId?: string; action: "focus-url" }
+  | {
+      browserId?: string;
+      action: "focus-url" | "find-in-page" | "find-next" | "find-previous";
+    }
   | { browserId: string; action: "new-tab" };
 
 export interface DesktopBrowserNewTabRequestEvent {
