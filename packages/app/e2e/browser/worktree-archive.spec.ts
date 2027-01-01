@@ -19,6 +19,7 @@ import {
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import { getServerId } from "../support/helpers/server-id";
 import {
+  openMobileAgentSidebar,
   clickArchiveWorkspaceMenuItem,
   expectWorkspaceAbsentFromSidebar,
   selectSidebarStatusGrouping,
@@ -351,6 +352,57 @@ test.describe("Worktree archive and risk warnings", () => {
     await expectWorkspaceAbsentFromSidebar(page, worktree.workspaceId);
     await expectDirectoryPresence(worktree.workspaceDirectory, false);
     createdWorktreeDirectories.delete(worktree.workspaceDirectory);
+  });
+
+  async function archiveFromCompactHeader(page: Page) {
+    await page.getByRole("button", { name: "Workspace actions", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Archive workspace", exact: true }).click();
+  }
+  test("the compact workspace header confirms risky worktree archive", async ({ page }) => {
+    const worktree = await createWorktree("archive-risk-header");
+    await seedUncommittedFile(client, worktree.workspaceDirectory);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const route = buildHostWorkspaceRoute(getServerId(), worktree.workspaceId);
+    await page.goto(route);
+    const openArchive = () => archiveFromCompactHeader(page);
+
+    const warning = await answerArchiveWarning(page, "dismiss", openArchive);
+    expect(warning.message()).toContain(UNCOMMITTED_FILE_WARNING);
+    await expectAppRoute(page, route);
+    expect(await hostListsWorkspace(client, worktree.workspaceId)).toBe(true);
+    expect(existsSync(worktree.workspaceDirectory)).toBe(true);
+
+    await answerArchiveWarning(page, "accept", openArchive);
+    await expect(page).toHaveURL(/\/new(?:\?|$)/);
+    await expect.poll(() => hostListsWorkspace(client, worktree.workspaceId)).toBe(false);
+    await expect.poll(() => existsSync(worktree.workspaceDirectory)).toBe(false);
+    createdWorktreeDirectories.delete(worktree.workspaceDirectory);
+  });
+
+  test("the compact workspace header archive keeps a subsequently opened workspace active", async ({
+    page,
+  }) => {
+    const serverId = getServerId();
+    const worktree = await createWorktree("archive-risk-header-switch");
+    const inspectRequest = await holdArchiveInspectRequest(page, worktree);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(buildHostWorkspaceRoute(serverId, worktree.workspaceId));
+
+    await page.getByRole("button", { name: "Workspace actions", exact: true }).click();
+    await expect(
+      page.getByRole("menuitem", { name: "Copy branch name", exact: true }),
+    ).toBeVisible();
+    inspectRequest.arm();
+    await page.getByRole("menuitem", { name: "Archive workspace", exact: true }).click();
+    await inspectRequest.waitForHeld();
+    await openMobileAgentSidebar(page);
+    await workspaceRow(page, worktree.project.workspaceId).click();
+    const openedRoute = buildHostWorkspaceRoute(serverId, worktree.project.workspaceId);
+    await expectAppRoute(page, openedRoute);
+
+    inspectRequest.release();
+    await expect.poll(() => hostListsWorkspace(client, worktree.workspaceId)).toBe(false);
+    await expectAppRoute(page, openedRoute);
   });
 
   test("archiving every workspace of a dirty worktree together asks once, and Cancel sends nothing", async ({

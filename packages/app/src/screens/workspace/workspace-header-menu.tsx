@@ -3,7 +3,6 @@ import React, { Fragment, useCallback, useMemo, useState, type ReactElement } fr
 import { View } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
-import Archive from "lucide-react-native/icons/archive";
 import Copy from "lucide-react-native/icons/copy";
 import Globe from "lucide-react-native/icons/globe";
 import ImportIcon from "lucide-react-native/icons/import";
@@ -36,7 +35,6 @@ import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useKeyedState } from "@/hooks/use-keyed-state";
 import { useShortcutKeys } from "@/keyboard";
-import { useWorkspaceArchiveAction } from "@/workspace/use-workspace-archive-action";
 import type { WorkspaceRef } from "@/workspace/ref";
 import {
   getTerminalProfileIcon,
@@ -51,7 +49,6 @@ import {
 } from "@/screens/workspace/scripts";
 import { usePluginWorkspaceMenu } from "@/plugins";
 
-const ThemedArchive = withUnistyles(Archive);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedGlobe = withUnistyles(Globe);
 const ThemedImport = withUnistyles(ImportIcon);
@@ -64,7 +61,6 @@ const MENU_NEW_BROWSER_ICON = <ThemedGlobe size={16} uniProps={mutedColorMapping
 const MENU_IMPORT_ICON = <ThemedImport size={16} uniProps={mutedColorMapping} />;
 const MENU_COPY_ICON = <ThemedCopy size={16} uniProps={mutedColorMapping} />;
 const MENU_REOPEN_CLOSED_ICON = <ThemedRotateCcw size={16} uniProps={mutedColorMapping} />;
-const MENU_ARCHIVE_ICON = <ThemedArchive size={16} uniProps={mutedColorMapping} />;
 const MENU_SETTINGS_ICON = <ThemedSettings size={16} uniProps={mutedColorMapping} />;
 
 function WorkspaceHeaderMenuTriggerIcon() {
@@ -93,6 +89,7 @@ const COMPACT_HEADER_BUTTON_HIT_SLOP = { top: 8, bottom: 8 } as const;
  * from the same callbacks, so the two surfaces can't drift.
  */
 export interface WorkspaceHeaderWorkspaceActions {
+  management: { pages: readonly MenuPageDefinition[]; items: React.ReactNode };
   currentBranchName: string | null;
   showWorkspaceSetup: boolean;
   importAgentDisabled: boolean;
@@ -111,6 +108,7 @@ interface WorkspaceHeaderWorkspaceActionItemsProps extends WorkspaceHeaderWorksp
 }
 
 function WorkspaceHeaderWorkspaceActionItems({
+  management,
   currentBranchName,
   showWorkspaceSetup,
   importAgentDisabled,
@@ -164,6 +162,7 @@ function WorkspaceHeaderWorkspaceActionItems({
           </DropdownMenuItem>
         </>
       ) : null}
+      {management.items}
     </>
   );
 }
@@ -215,9 +214,10 @@ function WorkspaceHeaderMenuDesktopFrame({
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
   const chromeHitSlop = useIconButtonChromeHitSlop("large");
   const archivedAgents = useArchivedAgentsMenu(workspace);
+  const managementPages = workspaceActions.management.pages;
   const pages = useMemo(
-    () => (extraPages ? [...extraPages, ...archivedAgents.pages] : archivedAgents.pages),
-    [archivedAgents.pages, extraPages],
+    () => [...(extraPages ?? []), ...archivedAgents.pages, ...managementPages],
+    [archivedAgents.pages, extraPages, managementPages],
   );
   return (
     <DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
@@ -464,21 +464,18 @@ export function WorkspaceHeaderMenuMobileContent({
   const handleEditProfiles = useCallback(() => {
     router.push(buildSettingsHostSectionRoute(serverId, "terminals") as Href);
   }, [serverId, router]);
-  const { canArchive, archive } = useWorkspaceArchiveAction(workspace);
-  const handleArchiveWorkspace = useCallback(() => {
-    archive();
-  }, [archive]);
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
   const pluginMenu = usePluginWorkspaceMenu(serverId, workspaceId);
   const archivedAgents = useArchivedAgentsMenu(workspace);
+  const managementPages = workspaceActions.management.pages;
   const reopenShortcutKeys = useShortcutKeys("paseo.workspace.tab.reopen-closed");
   const reopenShortcut = useMemo(
     () => (reopenShortcutKeys ? <Shortcut chord={reopenShortcutKeys} /> : undefined),
     [reopenShortcutKeys],
   );
   const pages = useMemo(
-    () => [...scriptsMenu.pages, ...pluginMenu.pages, ...archivedAgents.pages],
-    [scriptsMenu.pages, pluginMenu.pages, archivedAgents.pages],
+    () => [...scriptsMenu.pages, ...pluginMenu.pages, ...archivedAgents.pages, ...managementPages],
+    [scriptsMenu.pages, pluginMenu.pages, archivedAgents.pages, managementPages],
   );
   const reopenClosedTabItem = useMemo(
     () => (
@@ -546,15 +543,6 @@ export function WorkspaceHeaderMenuMobileContent({
         reopenClosedTabItem={reopenClosedTabItem}
         archivedAgentsTrigger={archivedAgents.trigger}
       />
-      <DropdownMenuSeparator />
-      <DropdownMenuItem
-        testID="workspace-header-archive-workspace"
-        leading={MENU_ARCHIVE_ICON}
-        disabled={!canArchive}
-        onSelect={handleArchiveWorkspace}
-      >
-        {t("sidebar.workspace.actions.archiveWorkspace")}
-      </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuLabel>{t("workspace.tabs.actions.terminalProfilesMenu")}</DropdownMenuLabel>
       {profiles.map((profile) => (

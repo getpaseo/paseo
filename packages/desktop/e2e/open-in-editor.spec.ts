@@ -109,6 +109,13 @@ async function openWorkspaceActions(page: Page, workspaceId: string) {
   await expect(page.getByRole("menuitem", { name: "Copy path", exact: true })).toBeVisible();
 }
 
+async function openWorkspaceHeaderActions(page: Page) {
+  await page
+    .getByRole("button", { name: "Workspace actions", exact: true })
+    .and(page.getByTestId("workspace-header-menu-trigger"))
+    .click();
+}
+
 async function createEditorPreferenceFixture(page: Page, withWorkspace: WithWorkspace) {
   const serverId = requireE2EEnv("E2E_SERVER_ID");
   await installDesktopRuntime(page, {
@@ -161,6 +168,10 @@ test.describe("Workspace open in editor", () => {
 
     await openWorkspaceActions(page, workspace.workspaceId);
     await expect(page.getByRole("menuitem", { name: "Open in file manager" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await openWorkspaceHeaderActions(page);
+    await expect(page.getByRole("menuitem", { name: "Labels", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Open in file manager" })).toHaveCount(0);
   });
 
   test("local workspaces open their folder in the file manager", async ({
@@ -182,6 +193,16 @@ test.describe("Workspace open in editor", () => {
       editorId: "file-manager",
       path: workspace.repoPath,
       afterCount: 0,
+    });
+
+    const sidebarOpenCount = (await readEditorOpenRecords(recordPath)).length;
+    await openWorkspaceHeaderActions(page);
+    await page.getByRole("menuitem", { name: "Open in file manager" }).click();
+    await expectEditorOpened({
+      recordPath,
+      editorId: "file-manager",
+      path: workspace.repoPath,
+      afterCount: sidebarOpenCount,
     });
   });
 

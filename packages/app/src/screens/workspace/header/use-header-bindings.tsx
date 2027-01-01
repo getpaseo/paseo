@@ -1,4 +1,5 @@
 // What the full and compact headers both bind from the enclosing workspace.
+import { useWorkspaceHeaderManagement } from "../workspace-header-management";
 import { useMemo, useSyncExternalStore } from "react";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { hasUnhealthyScripts, useWorkspaceScriptActions } from "@/screens/workspace/scripts";
@@ -36,10 +37,13 @@ export function useHeaderMenuActionsForWorkspace({
   const { commands, dialogs } = model;
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
-  const workspaceDirectory = getWorkspaceDirectory(useWorkspace(serverId, workspaceId));
+  const descriptor = useWorkspace(serverId, workspaceId);
+  const workspaceDirectory = getWorkspaceDirectory(descriptor);
+  const management = useWorkspaceHeaderManagement({ workspace, descriptor });
   const canImport = Boolean(client && isConnected && workspaceDirectory);
   return useMemo(
     () => ({
+      management,
       currentBranchName,
       showWorkspaceSetup,
       importAgentDisabled: !canImport,
@@ -50,6 +54,7 @@ export function useHeaderMenuActionsForWorkspace({
       onOpenSetupTab,
     }),
     [
+      management,
       currentBranchName,
       showWorkspaceSetup,
       canImport,
