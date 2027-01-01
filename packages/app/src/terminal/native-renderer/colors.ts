@@ -1,4 +1,5 @@
 import type { TerminalCell } from "@getpaseo/protocol/messages";
+import { luminanceContrastRatio, relativeLuminanceRgb } from "@/utils/color";
 import { PASEO_TERMINAL_STYLE_FLAGS } from "../../../modules/paseo-terminal/contract";
 import type { TerminalTheme } from "../../components/terminal-emulator-contract";
 import { resolveTerminalThemeColors } from "../terminal-colors";
@@ -62,32 +63,30 @@ function withDimAlpha(color: number): number {
   return (((Math.round(alpha * DIM_ALPHA) & 0xff) << 24) | (color & 0xffffff)) >>> 0;
 }
 
-function relativeLuminanceChannels(red: number, green: number, blue: number): number {
-  const linear = (channel: number) => {
-    const srgb = channel / 255;
-    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
+/** Composites an opaque foreground at `DIM_ALPHA` over an opaque background. */
+function compositeDimOver(bgArgb: number, fgArgb: number): number {
+  const alpha = Math.round(255 * DIM_ALPHA) / 255;
+  const blend = (bg: number, fg: number) => Math.round(bg + (fg - bg) * alpha);
+  const red = blend((bgArgb >>> 16) & 0xff, (fgArgb >>> 16) & 0xff);
+  const green = blend((bgArgb >>> 8) & 0xff, (fgArgb >>> 8) & 0xff);
+  const blue = blend(bgArgb & 0xff, fgArgb & 0xff);
+  return rgbColor((red << 16) | (green << 8) | blue);
 }
 
 function relativeLuminanceArgb(argb: number): number {
-  return relativeLuminanceChannels((argb >>> 16) & 0xff, (argb >>> 8) & 0xff, argb & 0xff);
-}
-
-function luminanceContrastRatio(l1: number, l2: number): number {
-  return l1 < l2 ? (l2 + 0.05) / (l1 + 0.05) : (l1 + 0.05) / (l2 + 0.05);
+  return relativeLuminanceRgb((argb >>> 16) & 0xff, (argb >>> 8) & 0xff, argb & 0xff);
 }
 
 function reduceLuminance(bgL: number, fgArgb: number, ratio: number): number {
   let red = (fgArgb >>> 16) & 0xff;
   let green = (fgArgb >>> 8) & 0xff;
   let blue = fgArgb & 0xff;
-  let cr = luminanceContrastRatio(relativeLuminanceChannels(red, green, blue), bgL);
+  let cr = luminanceContrastRatio(relativeLuminanceRgb(red, green, blue), bgL);
   while (cr < ratio && (red > 0 || green > 0 || blue > 0)) {
     red -= Math.max(0, Math.ceil(red * 0.1));
     green -= Math.max(0, Math.ceil(green * 0.1));
     blue -= Math.max(0, Math.ceil(blue * 0.1));
-    cr = luminanceContrastRatio(relativeLuminanceChannels(red, green, blue), bgL);
+    cr = luminanceContrastRatio(relativeLuminanceRgb(red, green, blue), bgL);
   }
   return rgbColor((red << 16) | (green << 8) | blue);
 }
@@ -96,12 +95,12 @@ function increaseLuminance(bgL: number, fgArgb: number, ratio: number): number {
   let red = (fgArgb >>> 16) & 0xff;
   let green = (fgArgb >>> 8) & 0xff;
   let blue = fgArgb & 0xff;
-  let cr = luminanceContrastRatio(relativeLuminanceChannels(red, green, blue), bgL);
+  let cr = luminanceContrastRatio(relativeLuminanceRgb(red, green, blue), bgL);
   while (cr < ratio && (red < 0xff || green < 0xff || blue < 0xff)) {
     red = Math.min(0xff, red + Math.ceil((255 - red) * 0.1));
     green = Math.min(0xff, green + Math.ceil((255 - green) * 0.1));
     blue = Math.min(0xff, blue + Math.ceil((255 - blue) * 0.1));
-    cr = luminanceContrastRatio(relativeLuminanceChannels(red, green, blue), bgL);
+    cr = luminanceContrastRatio(relativeLuminanceRgb(red, green, blue), bgL);
   }
   return rgbColor((red << 16) | (green << 8) | blue);
 }
@@ -118,17 +117,23 @@ function ensureContrastRatio(bgArgb: number, fgArgb: number, ratio: number): num
   }
 
   const preferDarker = fgL < bgL;
-  const primary = preferDarker
-    ? reduceLuminance(bgL, fgArgb, ratio)
-    : increaseLuminance(bgL, fgArgb, ratio);
+  let primary: number;
+  if (preferDarker) {
+    primary = reduceLuminance(bgL, fgArgb, ratio);
+  } else {
+    primary = increaseLuminance(bgL, fgArgb, ratio);
+  }
   const primaryRatio = luminanceContrastRatio(bgL, relativeLuminanceArgb(primary));
   if (primaryRatio >= ratio) {
     return primary;
   }
 
-  const fallback = preferDarker
-    ? increaseLuminance(bgL, fgArgb, ratio)
-    : reduceLuminance(bgL, fgArgb, ratio);
+  let fallback: number;
+  if (preferDarker) {
+    fallback = increaseLuminance(bgL, fgArgb, ratio);
+  } else {
+    fallback = reduceLuminance(bgL, fgArgb, ratio);
+  }
   const fallbackRatio = luminanceContrastRatio(bgL, relativeLuminanceArgb(fallback));
   return primaryRatio > fallbackRatio ? primary : fallback;
 }
@@ -190,8 +195,13 @@ export function createTerminalCellStyleResolver(theme: TerminalTheme): TerminalC
     if (cached !== undefined) {
       return cached;
     }
-    const ratio = dim ? TERMINAL_MINIMUM_CONTRAST_RATIO / 2 : TERMINAL_MINIMUM_CONTRAST_RATIO;
-    const adjusted = ensureContrastRatio(bg, fg, ratio);
+    let candidate = fg;
+    let ratio = TERMINAL_MINIMUM_CONTRAST_RATIO;
+    if (dim) {
+      candidate = compositeDimOver(bg, fg);
+      ratio = TERMINAL_MINIMUM_CONTRAST_RATIO / 2;
+    }
+    const adjusted = ensureContrastRatio(bg, candidate, ratio);
     if (cache.size >= MAX_CONTRAST_CACHE_ENTRIES) {
       cache.clear();
     }
@@ -218,11 +228,21 @@ export function createTerminalCellStyleResolver(theme: TerminalTheme): TerminalC
       const resolvedForeground = cell.inverse ? background : foreground;
       const resolvedBackground = cell.inverse ? foreground : background;
       const flags = cellFlags(cell);
-      const minimumContrastColor = isContrastExcludedGlyph(cell.char)
-        ? null
-        : adjustedForeground(resolvedBackground, resolvedForeground, Boolean(cell.dim));
-      const finalForeground =
-        minimumContrastColor ?? (cell.dim ? withDimAlpha(resolvedForeground) : resolvedForeground);
+      let finalForeground: number | null = null;
+      if (!isContrastExcludedGlyph(cell.char)) {
+        finalForeground = adjustedForeground(
+          resolvedBackground,
+          resolvedForeground,
+          Boolean(cell.dim),
+        );
+      }
+      if (finalForeground === null) {
+        if (cell.dim) {
+          finalForeground = withDimAlpha(resolvedForeground);
+        } else {
+          finalForeground = resolvedForeground;
+        }
+      }
       return {
         foreground: finalForeground,
         background: resolvedBackground === backgroundColor ? 0 : resolvedBackground,

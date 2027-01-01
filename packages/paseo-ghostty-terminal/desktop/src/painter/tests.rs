@@ -458,6 +458,12 @@ fn low_contrast_text_is_raised_to_wcag_aa_in_light_and_dark_themes(cx: &mut Test
     let row =
         fixture.first_row("\x1b[9;37mWHITE TEXT\x1b[0m \x1b[9;97mB\x1b[0m \x1b[9;33mY\x1b[0m");
     assert_eq!(runs(&row), [(0, "WHITE TEXT"), (11, "B"), (13, "Y")]);
+    let light_columns: Vec<_> = row
+        .decorations
+        .iter()
+        .map(|decoration| decoration.columns.clone())
+        .collect();
+    assert_eq!(light_columns, [0..10, 11..12, 13..14]);
     for decoration in &row.decorations {
         let ratio = wcag_contrast(decoration.color, light.background);
         assert!(

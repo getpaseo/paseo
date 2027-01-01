@@ -113,6 +113,17 @@ function relativeLuminance([r, g, b]: [number, number, number]): number {
   return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
 }
 
+/** Relative luminance of 8-bit sRGB channels (0–255), per WCAG 2.x. */
+export function relativeLuminanceRgb(red: number, green: number, blue: number): number {
+  return relativeLuminance([red / 255, green / 255, blue / 255]);
+}
+
+/** WCAG contrast ratio between two relative luminance values, from 1 (identical) to 21. */
+export function luminanceContrastRatio(first: number, second: number): number {
+  const [lighter, darker] = first >= second ? [first, second] : [second, first];
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
 // Derivation compares opaque colors. `#rgba` and `#rrggbbaa` are valid theme input, so their alpha
 // channel is dropped here and the colour is read as the opaque one it sits on.
 function withoutAlpha(hex: string): string {
@@ -129,10 +140,7 @@ function requireRgb(hex: string): [number, number, number] {
 
 /** WCAG contrast ratio between two hex colours, from 1 (identical) to 21. */
 export function contrastRatio(a: string, b: string): number {
-  const first = relativeLuminance(requireRgb(a));
-  const second = relativeLuminance(requireRgb(b));
-  const [lighter, darker] = first >= second ? [first, second] : [second, first];
-  return (lighter + 0.05) / (darker + 0.05);
+  return luminanceContrastRatio(relativeLuminance(requireRgb(a)), relativeLuminance(requireRgb(b)));
 }
 
 /**

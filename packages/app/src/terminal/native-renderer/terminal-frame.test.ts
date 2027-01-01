@@ -305,25 +305,36 @@ describe("native terminal frame", () => {
     }
   });
 
-  test("raises dim low-contrast text to half contrast so it stays readable and dimmer than normal text", async () => {
+  test("raises dim low-contrast text (including dim yellow after alpha blending) to at least 2.25:1", async () => {
     const lightResolver = createTerminalCellStyleResolver(lightTheme.colors.terminal);
-    const { frame } = await frameFor("\x1b[37mN\x1b[2mD\x1b[0m", {
-      cols: 6,
+    const { frame } = await frameFor("\x1b[37mW\x1b[2mw\x1b[0m\x1b[33mY\x1b[2my\x1b[0m", {
+      cols: 8,
       rows: 1,
       cellResolver: lightResolver,
     });
     const row = frame.rows[0];
-    const normal = styleAtColumn(row, 0, lightResolver.backgroundColor);
-    const dim = styleAtColumn(row, 1, lightResolver.backgroundColor);
-    const normalContrast = contrastRatio(
-      argbToHex(normal.foreground),
-      argbToHex(normal.background),
-    );
-    const dimContrast = contrastRatio(argbToHex(dim.foreground), argbToHex(dim.background));
+    const compositedContrast = (style: { foreground: number; background: number }) => {
+      const alpha = ((style.foreground >>> 24) & 0xff) / 255;
+      const blend = (bg: number, fg: number) => Math.round(bg + (fg - bg) * alpha);
+      const r = blend((style.background >>> 16) & 0xff, (style.foreground >>> 16) & 0xff);
+      const g = blend((style.background >>> 8) & 0xff, (style.foreground >>> 8) & 0xff);
+      const b = blend(style.background & 0xff, style.foreground & 0xff);
+      const rendered = ((r << 16) | (g << 8) | b) >>> 0;
+      return contrastRatio(argbToHex(rendered), argbToHex(style.background));
+    };
 
-    expect((dim.foreground >>> 24) & 0xff).toBe(0xff);
-    expect(dimContrast).toBeGreaterThanOrEqual(2.25);
-    expect(dimContrast).toBeLessThan(normalContrast);
+    for (const [normalCol, dimCol] of [
+      [0, 1],
+      [2, 3],
+    ] as const) {
+      const normal = styleAtColumn(row, normalCol, lightResolver.backgroundColor);
+      const dim = styleAtColumn(row, dimCol, lightResolver.backgroundColor);
+      const normalContrast = compositedContrast(normal);
+      const dimContrast = compositedContrast(dim);
+
+      expect(dimContrast).toBeGreaterThanOrEqual(2.25);
+      expect(dimContrast).toBeLessThan(normalContrast);
+    }
   });
 });
 
