@@ -60,6 +60,12 @@ function createInfoLogCapture() {
   return { logger, logs };
 }
 
+class TestPiAgentClient extends PiRpcAgentClient {
+  override async isAvailable(): Promise<boolean> {
+    return true;
+  }
+}
+
 describe("live daemon notice deduplication and retry status updates", () => {
   const cleanups: Array<() => Promise<void>> = [];
 
@@ -74,7 +80,10 @@ describe("live daemon notice deduplication and retry status updates", () => {
     const daemon = await createTestPaseoDaemon({
       agentClients: {
         ...createTestAgentClients(),
-        pi: new PiRpcAgentClient({ logger: pino({ level: "silent" }), runtime: fakePi }),
+        pi: new TestPiAgentClient({
+          logger: pino({ level: "silent" }),
+          runtime: fakePi,
+        }),
       },
     });
     cleanups.push(() => daemon.close());
