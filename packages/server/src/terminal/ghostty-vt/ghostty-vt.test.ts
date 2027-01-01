@@ -134,6 +134,19 @@ describe("terminal queries", () => {
     expect(ask(harness, "\x1b[?996n")).toEqual(["\x1b[?997;2n"]);
   });
 
+  it("stays silent on OSC 10/11/12 and DSR 996 when palette is unknown until setDefaultColors is called", () => {
+    const harness = open({ palette: undefined });
+    expect(ask(harness, "\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07\x1b[?996n\x1b[5n")).toEqual([
+      "\x1b[0n",
+    ]);
+    expect(ask(harness, "\x1b[?2031h\x1b[?2031$p")).toEqual(["\x1b[?2031;1$y"]);
+    expect(harness.terminal.isColorSchemeReportingEnabled()).toBe(true);
+
+    harness.terminal.setDefaultColors(LIGHT);
+    expect(ask(harness, "\x1b]11;?\x07")).toEqual(["\x1b]11;rgb:fafa/fafa/fafa\x07"]);
+    expect(ask(harness, "\x1b[?996n")).toEqual(["\x1b[?997;2n"]);
+  });
+
   it("answers OSC 10, 11 and 12 with the palette, ending the way the query ended", () => {
     const harness = open();
     expect(ask(harness, "\x1b]10;?\x07")).toEqual(["\x1b]10;rgb:e6e6/e6e6/e6e6\x07"]);

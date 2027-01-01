@@ -60,7 +60,8 @@ export interface HeadlessTerminalOptions {
   scrollbackMaxBytes?: number;
   /** Whether growing the screen reveals history. False on Windows ConPTY. */
   resizePullScrollback?: boolean;
-  palette: ResolvedTerminalPalette;
+  /** Known client palette; omit when no client has reported theme colors yet. */
+  palette?: ResolvedTerminalPalette;
   callbacks: HeadlessTerminalCallbacks;
 }
 
