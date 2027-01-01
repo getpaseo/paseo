@@ -650,11 +650,17 @@ test("only endpoint-backed Codex profiles reserve legacy import aliases", () => 
         env: { OPENAI_BASE_URL: "https://example.test" },
       },
       blank: { extends: "codex", label: "Blank", env: { OPENAI_BASE_URL: "  " } },
+      openai: {
+        extends: "codex",
+        label: "OpenAI",
+        env: { OPENAI_BASE_URL: "https://example.test" },
+      },
     },
   });
-  expect(registry.plain.reservesSessionAlias).toBe(false);
-  expect(registry.endpoint.reservesSessionAlias).toBe(true);
-  expect(registry.blank.reservesSessionAlias).toBe(false);
+  expect(registry.plain.sessionAlias).toBeUndefined();
+  expect(registry.endpoint.sessionAlias).toBe("endpoint");
+  expect(registry.blank.sessionAlias).toBeUndefined();
+  expect(registry.openai.sessionAlias).toBeUndefined();
 });
 
 test("launch-wrap support comes from the provider contract and follows extends", () => {

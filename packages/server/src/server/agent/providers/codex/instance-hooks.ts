@@ -9,6 +9,7 @@ import {
 
 import { writeFileAtomic } from "../../../atomic-file.js";
 import { linkStaticEntries } from "../../provider-instances/index.js";
+import { codexInstanceEndpoint } from "./custom-provider-config.js";
 import { codexInstanceHome, resolveCodexHomeDir } from "./home.js";
 import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./model-provider.js";
 
@@ -124,22 +125,20 @@ export function createCodexInstanceHooks(
     instanceSettings: { fields: FIELDS, schema: SettingsSchema },
 
     resolveInstance(context) {
-      const { id, settings, secrets, env: instanceEnv } = context;
+      const { id, settings, secrets } = context;
       const home = codexInstanceHome(context).forLaunch(context.id);
-      const { credentialSource, baseUrl } = settings;
+      const { baseUrl, usesAmbientLogin } = codexInstanceEndpoint(context, settings);
       const env: Record<string, string> = {};
       if (home) env.CODEX_HOME = home.path;
       let args: string[] = [];
       if (baseUrl) env.OPENAI_BASE_URL = baseUrl;
-      if (credentialSource === "api_key") {
+      if (settings.credentialSource === "api_key") {
         if (secrets.apiKey) env.OPENAI_API_KEY = secrets.apiKey;
-        const endpoint = instanceEnv.OPENAI_BASE_URL ?? baseUrl ?? "";
         args = apiKeyProviderArgs(
           id,
-          normalizeOpenAICompatibleBaseUrl(endpoint) ?? OPENAI_BASE_URL,
+          normalizeOpenAICompatibleBaseUrl(baseUrl ?? "") ?? OPENAI_BASE_URL,
         );
       }
-      const usesAmbientLogin = !home && credentialSource === "cli_login";
       return { env, unsetEnv: usesAmbientLogin ? [] : AMBIENT_AUTH_ENV, args };
     },
 

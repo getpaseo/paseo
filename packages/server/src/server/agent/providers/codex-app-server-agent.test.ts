@@ -5539,9 +5539,9 @@ describe("Codex app-server provider", () => {
         text: "remember first",
         turnId: "turn-first",
       });
+      const completion = waitForNextTurnCompletion(session);
       appServer.completeTurn();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await expect(completion).resolves.toMatchObject({ type: "turn_completed" });
       await session.revertConversation!({ messageId: "first" });
       expect(
         appServer.requests().find(({ method }) => method === "thread/fork")?.params,
@@ -11897,7 +11897,7 @@ describe("Codex importable sessions", () => {
 
   test.each([
     { peers: [], expected: ["stock-thread", "custom-thread"] },
-    { peers: ["my-codex", "openai"], expected: ["stock-thread"] },
+    { peers: ["my-codex"], expected: ["stock-thread"] },
   ])("respects legacy aliases in the same store with peers $peers", async ({ peers, expected }) => {
     const model_providers = { "my-codex": {}, openai: {}, b: {} };
     const appServer = createFakeCodexAppServer({

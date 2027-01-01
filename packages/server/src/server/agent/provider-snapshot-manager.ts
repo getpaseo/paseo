@@ -271,7 +271,7 @@ export interface AgentManagerProviderState {
       AgentProvider,
       Pick<
         ProviderDefinition,
-        "enabled" | "derivedFromProviderId" | "nativeSessionStoreKey" | "reservesSessionAlias"
+        "enabled" | "derivedFromProviderId" | "nativeSessionStoreKey" | "sessionAlias"
       >
     >
   >;
@@ -794,7 +794,7 @@ export class ProviderSnapshotManager {
         enabled: definition.enabled,
         derivedFromProviderId: definition.derivedFromProviderId,
         nativeSessionStoreKey: definition.nativeSessionStoreKey,
-        reservesSessionAlias: definition.reservesSessionAlias,
+        sessionAlias: definition.sessionAlias,
       };
       if (definition.enabled) {
         clients[provider] = this.ensureClient(provider, definition, providerClients);

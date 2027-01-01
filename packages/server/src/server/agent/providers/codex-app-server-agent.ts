@@ -79,7 +79,10 @@ import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-prompt.js";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 import { codexInstanceHome, resolveCodexHomeDir } from "./codex/home.js";
-import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./codex/model-provider.js";
+import {
+  buildCodexCustomProviderConfig,
+  type CodexCustomProviderConfig,
+} from "./codex/custom-provider-config.js";
 import { CodexAsyncQuestions, codexAsyncQuestionToTimeline } from "./codex/async-questions.js";
 import {
   commandExitMessage,
@@ -212,16 +215,6 @@ const ownedProcessGroupChildren = new WeakSet<ChildProcessWithoutNullStreams>();
 // Turns whose commands are remembered; older turns are forgotten first.
 const INTERRUPTED_TURN_TRACKED_TURNS = 16;
 const CODEX_PROVIDER = "codex" as const;
-// These native provider identities belong to Codex, not to an older custom
-// Paseo provider. Never include them in a custom provider's legacy import scan.
-const CODEX_BUILTIN_MODEL_PROVIDER_IDS = new Set([
-  "openai",
-  "ollama",
-  "lmstudio",
-  "amazon-bedrock",
-  "amazon-bedrock-runtime",
-  "gcp",
-]);
 // Codex treats most app-server client names as the model-request originator.
 // This reserved Codex name is non-originating, so requests keep Codex's default
 // CLI identity instead of showing up as Paseo in provider usage logs.
@@ -4026,44 +4019,6 @@ function buildCodexAppServerInitializeParams(): {
     capabilities: {
       experimentalApi: true,
       mcpServerOpenaiFormElicitation: true,
-    },
-  };
-}
-
-interface CodexCustomProviderConfig {
-  model_provider: string;
-  model_providers: Record<string, Record<string, unknown>>;
-}
-
-function buildCodexCustomProviderConfig(
-  runtimeSettings: ProviderRuntimeSettings | undefined,
-  providerInstance: CodexAppServerAgentDeps["providerInstance"],
-): CodexCustomProviderConfig | null {
-  if (providerInstance?.extends !== CODEX_PROVIDER) {
-    return null;
-  }
-  const baseUrl = runtimeSettings?.env?.OPENAI_BASE_URL;
-  if (typeof baseUrl !== "string") {
-    return null;
-  }
-  const normalizedBaseUrl = normalizeOpenAICompatibleBaseUrl(baseUrl);
-  if (!normalizedBaseUrl) {
-    return null;
-  }
-  const { key: providerKey, config: providerConfig } = codexModelProvider({
-    providerId: providerInstance.id,
-    name: providerInstance.label,
-    baseUrl: normalizedBaseUrl,
-    usesEnvironmentKey: Boolean(runtimeSettings?.env?.OPENAI_API_KEY?.trim()),
-  });
-  return {
-    model_provider: providerKey,
-    model_providers: {
-      [providerKey]: providerConfig,
-      // Codex resolves existing threads using the provider key saved on the thread.
-      ...(!CODEX_BUILTIN_MODEL_PROVIDER_IDS.has(providerInstance.id)
-        ? { [providerInstance.id]: providerConfig }
-        : {}),
     },
   };
 }
@@ -9489,7 +9444,7 @@ export class CodexAppServerAgentClient implements AgentClient {
           id !== current &&
           id.trim() &&
           !id.startsWith("paseo:") &&
-          (CODEX_BUILTIN_MODEL_PROVIDER_IDS.has(id) || !reservedSessionAliases.includes(id)) &&
+          !reservedSessionAliases.includes(id) &&
           isRecord(declared[id]) &&
           isRecord(effective[id]),
       );
