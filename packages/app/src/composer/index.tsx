@@ -1280,10 +1280,14 @@ function ComposerContentImpl({
     [recall, setRecallArrowsKey],
   );
   useEffect(() => {
-    const sync = () => syncRecallArrows(textSource.getSnapshot(), lastSelectionRef.current);
+    const sync = () => {
+      const currentText = textSource.getSnapshot();
+      recall.clearIfEdited(currentText);
+      syncRecallArrows(currentText, lastSelectionRef.current);
+    };
     sync();
     return textSource.subscribe(sync);
-  }, [syncRecallArrows, textSource]);
+  }, [recall, syncRecallArrows, textSource]);
   const reservedKeys = useMemo<readonly PromptReservedKey[]>(() => {
     if (autocompleteKeys.length > 0) return autocompleteKeys;
     return recallArrowsFromKey(recallArrowsKey);

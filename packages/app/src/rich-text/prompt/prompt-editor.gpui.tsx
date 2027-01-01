@@ -55,7 +55,7 @@ function GpuiPromptEditor({ pillTheme, ...props }: ThemedEditorProps): ReactElem
     [controller],
   );
 
-  const initialText = useMemo(() => normalizeLineBreaks(props.initialText), [props.initialText]);
+  const initialText = normalizeLineBreaks(props.initialText);
   const initialTokensJson = useMemo(
     () => encodePromptTokens(tokenizePromptSpecs(props.prompt, initialText, "editing")),
     [initialText, props.prompt],

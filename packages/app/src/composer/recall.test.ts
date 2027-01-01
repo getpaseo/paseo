@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ComposerKeyPressEvent } from "@/composer/input/input";
-import { ComposerRecall } from "@/composer/recall";
+import { ComposerRecall, recallArrowsFromKey } from "@/composer/recall";
 
 const SENT = ["add tests", "fix the auth bug"];
 
@@ -110,39 +110,34 @@ describe("ComposerRecall", () => {
   it("reports reserved arrow keys matching recall edge behavior without breaking multiline navigation", () => {
     const recall = new ComposerRecall();
     const sent = ["line 1\nline 2\nline 3", "single"];
+    const arrowsFor = (text: string, start: number, end = start) =>
+      recallArrowsFromKey(recall.reservedArrowsKey({ text, selection: { start, end } }));
 
     // Empty composer reserves ArrowUp only.
-    expect(recall.reservedArrows({ text: "", selection: { start: 0, end: 0 } })).toEqual([
-      "ArrowUp",
-    ]);
+    expect(arrowsFor("", 0)).toEqual(["ArrowUp"]);
     // Non-empty non-recalled composer reserves nothing.
-    expect(recall.reservedArrows({ text: "draft", selection: { start: 5, end: 5 } })).toEqual([]);
+    expect(arrowsFor("draft", 5)).toEqual([]);
 
     // Recall a 3-line message.
     const multi = recall.handleKeyPress(press("ArrowUp", ""), () => sent)!;
     expect(multi).toBe("line 1\nline 2\nline 3");
-    expect(recall.reservedArrows({ text: multi, selection: { start: 2, end: 2 } })).toEqual([
-      "ArrowUp",
-    ]);
-    expect(recall.reservedArrows({ text: multi, selection: { start: 9, end: 9 } })).toEqual([]);
-    expect(
-      recall.reservedArrows({ text: multi, selection: { start: multi.length, end: multi.length } }),
-    ).toEqual(["ArrowDown"]);
+    expect(arrowsFor(multi, 2)).toEqual(["ArrowUp"]);
+    expect(arrowsFor(multi, 9)).toEqual([]);
+    expect(arrowsFor(multi, multi.length)).toEqual(["ArrowDown"]);
     // Non-collapsed selection releases both arrows.
-    expect(recall.reservedArrows({ text: multi, selection: { start: 0, end: 4 } })).toEqual([]);
+    expect(arrowsFor(multi, 0, 4)).toEqual([]);
 
     // Single-line recalled message sits on both first and last line.
     const single = recall.handleKeyPress(press("ArrowUp", multi, { caret: 0 }), () => sent)!;
     expect(single).toBe("single");
-    expect(recall.reservedArrows({ text: single, selection: { start: 3, end: 3 } })).toEqual([
-      "ArrowUp",
-      "ArrowDown",
-    ]);
+    // A stale pre-write snapshot from selection change must not clear recall state.
+    expect(arrowsFor("", 0)).toEqual(["ArrowUp"]);
+    expect(recall.isShowing(single)).toBe(true);
+    expect(arrowsFor(single, 3)).toEqual(["ArrowUp", "ArrowDown"]);
 
-    // Editing the recalled text hands arrows back immediately and clears recall even if restored.
-    expect(recall.reservedArrows({ text: `${single}!`, selection: { start: 7, end: 7 } })).toEqual(
-      [],
-    );
+    // A committed edit clears recall so restoring the original text will not wipe the draft.
+    recall.clearIfEdited(`${single}!`);
+    expect(arrowsFor(`${single}!`, 7)).toEqual([]);
     expect(recall.isShowing(single)).toBe(false);
     expect(
       recall.handleKeyPress(press("ArrowDown", single, { caret: single.length }), () => sent),

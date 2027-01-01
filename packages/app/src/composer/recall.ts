@@ -57,24 +57,25 @@ export class ComposerRecall {
     return this.recalled !== null && this.recalled.text === text;
   }
 
+  /** Clears recall state once a committed draft update differs from the recalled message. */
+  clearIfEdited(text: string): void {
+    if (!this.isShowing(text)) {
+      this.recalled = null;
+    }
+  }
+
   /**
    * Compact mask of arrow keys that walk prompt history from `snapshot` instead of moving the
    * caret. Derived from `edgeDirection`, the exact same check used by `handleKeyPress`.
    */
   reservedArrowsKey(snapshot: ComposerKeyPressEvent["input"]): RecallArrowsKey {
     const isRecalling = this.isShowing(snapshot.text);
-    if (!isRecalling) this.recalled = null;
     const up = edgeDirection("ArrowUp", snapshot, isRecalling) !== null;
     const down = edgeDirection("ArrowDown", snapshot, isRecalling) !== null;
     if (up && down) return "both";
     if (up) return "up";
     if (down) return "down";
     return "none";
-  }
-
-  /** Arrow keys that walk prompt history from `snapshot` instead of moving the caret. */
-  reservedArrows(snapshot: ComposerKeyPressEvent["input"]): readonly RecallArrow[] {
-    return recallArrowsFromKey(this.reservedArrowsKey(snapshot));
   }
 
   /**
