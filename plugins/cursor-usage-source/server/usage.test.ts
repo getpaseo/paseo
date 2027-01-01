@@ -3,6 +3,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import contribute from "../index.server.js";
 import {
   discover,
   discoverSession,
@@ -11,7 +13,7 @@ import {
   type CursorKeychainReader,
   type SecurityCommandRunner,
 } from "./usage.js";
-import type { UsageReport } from "@getpaseo/plugin/server/usage";
+import type { UsageReport, UsageSourceRegistration } from "@getpaseo/plugin/server/usage";
 
 // Discovery reads the macOS Keychain on darwin; tests pass this fake unless testing Keychain.
 const noKeychain: CursorKeychainReader = async () => null;
@@ -556,7 +558,13 @@ describe("cross-platform credential discovery and encrypted token handling", () 
     originalEnv = { ...process.env };
     process.env["HOME"] = homeDir;
     process.env["USERPROFILE"] = homeDir;
-    for (const key of ["APPDATA", "XDG_CONFIG_HOME", "CURSOR_ACCESS_TOKEN", "CURSOR_TOKEN"]) {
+    for (const key of [
+      "APPDATA",
+      "XDG_CONFIG_HOME",
+      "CURSOR_CONFIG_DIR",
+      "CURSOR_ACCESS_TOKEN",
+      "CURSOR_TOKEN",
+    ]) {
       delete process.env[key];
     }
     authorizations = [];
@@ -893,6 +901,49 @@ describe("cross-platform credential discovery and encrypted token handling", () 
           noKeychain,
         ),
       ).toEqual([]);
+    });
+
+    it("honors a CURSOR_CONFIG_DIR set only on the provider during global discovery", async () => {
+      const configDir = join(homeDir, "provider-cursor");
+      writeCursorAuthJson(homeDir, "cursor_cli_jwt");
+      writeGrokSwitch(configDir, JSON.stringify({ schema: 1, state: "active" }));
+      let source: UsageSourceRegistration | undefined;
+      contribute({
+        registerUsageSource: (registration: UsageSourceRegistration) => {
+          source = registration;
+        },
+      } as unknown as PluginServerContext);
+      const env = { HOME: homeDir, USERPROFILE: homeDir, CURSOR_CONFIG_DIR: configDir };
+
+      const accounts = await source!.discover({
+        kind: "global",
+        launch: { command: "cursor-agent", args: ["acp"], env },
+      });
+
+      expect(accounts).toEqual([]);
+    });
+
+    it("reads CLI logins from the provider's environment and other logins from the daemon's", async () => {
+      const providerConfig = join(homeDir, "provider-config");
+      writeCursorAuthJsonAt(join(providerConfig, "cursor"), "cursor_cli_jwt");
+
+      const accounts = await discover({
+        platform: "linux",
+        readKeychain: noKeychain,
+        launchEnv: {
+          HOME: homeDir,
+          XDG_CONFIG_HOME: providerConfig,
+          // fetch() reads env logins from the daemon, so one only the provider has is not offered.
+          CURSOR_ACCESS_TOKEN: "cursor_provider_jwt",
+        },
+      });
+
+      expect(accounts).toEqual([
+        {
+          key: expect.any(String),
+          input: { store: "file", locator: join(providerConfig, "cursor", "auth.json") },
+        },
+      ]);
     });
 
     it("preserves normal Cursor discovery when grok-switch.json is missing", async () => {

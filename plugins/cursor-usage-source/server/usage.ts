@@ -59,6 +59,8 @@ export interface CursorCredentialLookup {
   platform?: NodeJS.Platform;
   home?: string;
   env?: NodeJS.ProcessEnv;
+  /** The cursor provider's launch environment, which places cursor-agent's own stores. */
+  launchEnv?: NodeJS.ProcessEnv;
   readKeychain?: CursorKeychainReader;
 }
 
@@ -413,15 +415,31 @@ function globalCandidates(lookup: CursorCredentialLookup): UsageInput[] {
   return candidates;
 }
 
+function isCliStore(input: UsageInput): boolean {
+  return input.store === "file" || input.store === "keychain";
+}
+
+function userHome(env: NodeJS.ProcessEnv): string {
+  return env.HOME || env.USERPROFILE || homedir();
+}
+
 export async function discover(lookup: CursorCredentialLookup = {}): Promise<UsageAccount[]> {
   const env = lookup.env ?? process.env;
-  const home = lookup.home ?? env.HOME ?? env.USERPROFILE ?? homedir();
-  const cliSwitched = await isGrokSwitchActive(env, home);
+  const daemon = { env, home: lookup.home ?? userHome(env) };
+  // Only cursor-agent follows its provider's launch environment. Desktop and env logins stay on
+  // the daemon's, which is where fetch() reads env logins back.
+  const cli = lookup.launchEnv
+    ? { env: lookup.launchEnv, home: userHome(lookup.launchEnv) }
+    : daemon;
+  // grok-switch.json migrates cursor-agent CLI stores only.
+  const cliSwitched = await isGrokSwitchActive(cli.env, cli.home);
+  const candidates = [
+    ...globalCandidates({ ...lookup, ...daemon }).filter((input) => !isCliStore(input)),
+    ...(cliSwitched ? [] : globalCandidates({ ...lookup, ...cli }).filter(isCliStore)),
+  ];
   const accounts: UsageAccount[] = [];
   const seenTokens = new Set<string>();
-  for (const input of globalCandidates(lookup)) {
-    // grok-switch.json migrates cursor-agent CLI stores only; keep desktop and env accounts.
-    if (cliSwitched && (input.store === "file" || input.store === "keychain")) continue;
+  for (const input of candidates) {
     const token = await readToken(input, lookup);
     if (!token || seenTokens.has(token)) continue;
     seenTokens.add(token);
@@ -438,8 +456,7 @@ export async function discoverSession(
 ): Promise<UsageAccount[]> {
   if (scope.provider !== "cursor") return [];
   const cursorEnv = scope.launch ? { ...scope.env, ...scope.launch.env } : scope.env;
-  const home = cursorEnv.HOME || cursorEnv.USERPROFILE || homedir();
-  if (await isGrokSwitchActive(cursorEnv, home)) return [];
+  if (await isGrokSwitchActive(cursorEnv, userHome(cursorEnv))) return [];
   const input = cursorAgentLogin(cursorEnv, platform);
   if (!input) return [];
   const token = await readToken(input, { platform, env: cursorEnv, readKeychain });
@@ -456,7 +473,7 @@ function cursorAgentLogin(
   if (env.CURSOR_API_KEY || env.CURSOR_AUTH_TOKEN) return null;
   const store = env.AGENT_CLI_CREDENTIAL_STORE;
   if (store === "memory") return null;
-  const home = env.HOME || env.USERPROFILE || homedir();
+  const home = userHome(env);
   if (platform === "darwin") {
     return store === "file"
       ? { store: "file", locator: join(home, ".cursor", "auth.json") }

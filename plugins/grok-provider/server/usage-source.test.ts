@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
@@ -18,6 +18,26 @@ async function makeTempDir(prefix: string): Promise<string> {
   tempDirs.push(dir);
   return dir;
 }
+
+async function signIn(grokHome: string): Promise<string> {
+  await mkdir(grokHome, { recursive: true });
+  await writeFile(path.join(grokHome, "auth.json"), "{}");
+  return grokHome;
+}
+
+async function makeSignedInHome(prefix: string): Promise<string> {
+  return signIn(await makeTempDir(prefix));
+}
+
+const FREE_USAGE = JSON.stringify({
+  status: "ok",
+  plan: "Free",
+  period: null,
+  usedPercent: 0,
+  resetsAt: null,
+  payAsYouGo: null,
+  partialFailure: null,
+});
 
 async function writeFakeGrok(options: {
   stdout?: string;
@@ -247,6 +267,22 @@ describe("grok-provider usage source", () => {
     });
   });
 
+  it("accepts null pay-as-you-go cents", () => {
+    const report = mapGrokCliUsageReport({
+      status: "ok",
+      plan: "Pro",
+      period: "weekly",
+      usedPercent: 10,
+      payAsYouGo: { mode: "unlimited", usedCents: null, limitCents: null },
+    });
+
+    expect(report).toMatchObject({
+      status: "available",
+      balances: [],
+      details: [{ id: "pay_as_you_go", label: "Pay as you go", value: "Unlimited" }],
+    });
+  });
+
   it("includes partialFailure as a warning detail without hiding valid quota data", () => {
     const report = mapGrokCliUsageReport({
       status: "ok",
@@ -315,7 +351,8 @@ describe("grok-provider usage source", () => {
   it("assigns distinct deterministic account keys per normalized GROK_HOME", async () => {
     const homeA = await makeTempDir("grok-home-a-");
     const homeB = await makeTempDir("grok-home-b-");
-    const profile1 = path.join(homeA, "profile-1");
+    const profile1 = await signIn(path.join(homeA, "profile-1"));
+    await signIn(path.join(homeB, "profile-2"));
     const source = new GrokUsageSource();
     const registration = source.registration();
 
@@ -342,21 +379,12 @@ describe("grok-provider usage source", () => {
   });
 
   it("replaces previous launch env in place and keeps global and instance launches separate on the same GROK_HOME", async () => {
-    const grokHome = await makeTempDir("grok-slots-");
+    const grokHome = await makeSignedInHome("grok-slots-");
     const seen: string[] = [];
     const registration = new GrokUsageSource({
-      hasLogin: () => false,
       runUsage: async (launch) => {
         seen.push(launch.env.TEST_ROLE ?? "missing");
-        return JSON.stringify({
-          status: "ok",
-          plan: "Free",
-          period: null,
-          usedPercent: 0,
-          resetsAt: null,
-          payAsYouGo: null,
-          partialFailure: null,
-        });
+        return FREE_USAGE;
       },
     }).registration();
 
@@ -374,81 +402,164 @@ describe("grok-provider usage source", () => {
       kind: "session",
       provider: "grok",
       env: { GROK_HOME: grokHome },
-      instance: { id: "grok-api", label: "Grok API" },
-      launch: makeLaunch("grok", { GROK_HOME: grokHome, TEST_ROLE: "instance-api" }),
+      instance: { id: "grok-work", label: "Grok Work" },
+      launch: makeLaunch("grok", { GROK_HOME: grokHome, TEST_ROLE: "instance" }),
     });
     expect(instanceAccount!.key).toBe(globalFirst!.key);
     expect(instanceAccount!.input).not.toEqual(globalFirst!.input);
 
     await registration.fetch(globalFirst!.input);
     await registration.fetch(instanceAccount!.input);
-    expect(seen).toEqual(["global-new", "instance-api"]);
+    expect(seen).toEqual(["global-new", "instance"]);
+  });
 
-    // Re-discovering the instance without a launch or login clears its stale credentials.
+  it("keeps live agent scopes without instance distinct when they share a GROK_HOME", async () => {
+    const grokHome = await makeSignedInHome("grok-two-agents-");
+    const seen: string[] = [];
+    const registration = new GrokUsageSource({
+      runUsage: async (launch) => {
+        seen.push(launch.env.TEST_ROLE ?? "missing");
+        return FREE_USAGE;
+      },
+    }).registration();
+    const discoverAgent = (role: string) =>
+      registration.discover({
+        kind: "session",
+        provider: "grok",
+        env: { GROK_HOME: grokHome },
+        launch: makeLaunch("grok", { GROK_HOME: grokHome, TEST_ROLE: role }),
+      });
+
+    const [first] = await discoverAgent("first");
+    const [second] = await discoverAgent("second");
+
+    expect(second!.key).toBe(first!.key);
+    await registration.fetch(first!.input);
+    await registration.fetch(second!.input);
+    expect(seen).toEqual(["first", "second"]);
+  });
+
+  it("offers nothing on a signed-out host, even when the Grok CLI resolves", async () => {
+    const home = await makeTempDir("grok-signed-out-");
+    const registration = new GrokUsageSource({ baseEnv: { HOME: home } }).registration();
+    const launch = makeLaunch("grok", { HOME: home });
+
+    expect(await registration.discover({ kind: "global", launch })).toEqual([]);
+    expect(await registration.discover({ kind: "global" })).toEqual([]);
     expect(
       await registration.discover({
         kind: "session",
         provider: "grok",
-        env: { GROK_HOME: grokHome },
-        instance: { id: "grok-api", label: "Grok API" },
+        env: { HOME: home },
+        launch,
       }),
     ).toEqual([]);
-    await expect(registration.fetch(instanceAccount!.input)).rejects.toThrow(
+    expect(
+      await registration.discover({
+        kind: "session",
+        provider: "opencode",
+        model: "xai/grok-4.7",
+        env: { HOME: home },
+      }),
+    ).toEqual([]);
+  });
+
+  it.each(["GROK_AUTH", "GROK_AUTH_PATH"])("counts a %s sign-in as a login", async (envKey) => {
+    const home = await makeTempDir("grok-env-login-");
+    const signInFile = path.join(home, "sign-in.json");
+    await writeFile(signInFile, "{}");
+    const registration = new GrokUsageSource().registration();
+
+    const accounts = await registration.discover({
+      kind: "global",
+      launch: makeLaunch("grok", { HOME: home, [envKey]: signInFile }),
+    });
+
+    expect(accounts).toHaveLength(1);
+  });
+
+  it("reports a sign-out on refresh, then drops the card and OpenCode's use of it", async () => {
+    const grokHome = await makeSignedInHome("grok-sign-out-");
+    const registration = new GrokUsageSource({
+      baseEnv: {},
+      runUsage: async () => {
+        throw Object.assign(new Error("Command failed"), { stderr: "Error: Not signed in." });
+      },
+    }).registration();
+    const launch = makeLaunch("grok", { GROK_HOME: grokHome });
+    const [account] = await registration.discover({ kind: "global", launch });
+
+    await rm(path.join(grokHome, "auth.json"));
+
+    expect(await registration.fetch(account!.input)).toMatchObject({
+      status: "error",
+      error: expect.stringContaining("not signed in"),
+    });
+    expect(
+      await registration.discover({
+        kind: "session",
+        provider: "opencode",
+        model: "xai/grok-4.7",
+        env: { GROK_HOME: grokHome },
+      }),
+    ).toEqual([]);
+    expect(await registration.discover({ kind: "global", launch })).toEqual([]);
+    await expect(registration.fetch(account!.input)).rejects.toThrow(
       "Grok Build launch no longer exists",
     );
   });
 
-  it("keeps live agent scopes without instance distinct when they share a GROK_HOME", async () => {
-    const grokHome = await makeTempDir("grok-two-agents-");
-    const registration = new GrokUsageSource({
-      hasLogin: () => false,
-      runUsage: async (launch) => {
-        if (launch.env.XAI_API_KEY) {
-          return JSON.stringify({
-            status: "apiKey",
-            plan: null,
-            period: null,
-            usedPercent: null,
-            resetsAt: null,
-            payAsYouGo: null,
-            partialFailure: null,
-          });
-        }
-        return JSON.stringify({
-          status: "ok",
-          plan: "Free",
-          period: null,
-          usedPercent: 10,
-          resetsAt: null,
-          payAsYouGo: null,
-          partialFailure: null,
-        });
-      },
-    }).registration();
+  it.each(["XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "GROK_AGENT_HOST_MODEL_ENDPOINT"])(
+    "leaves a signed-in GROK_HOME alone for a %s launch",
+    async (envKey) => {
+      const grokHome = await makeSignedInHome("grok-non-subscription-");
+      const env = { GROK_HOME: grokHome, [envKey]: "test-value" };
+      const launch = makeLaunch("grok", env);
+      const registration = new GrokUsageSource({ baseEnv: {} }).registration();
 
-    const [subscriptionAgent] = await registration.discover({
-      kind: "session",
-      provider: "grok",
-      env: { GROK_HOME: grokHome },
-      launch: makeLaunch("grok", { GROK_HOME: grokHome }),
-    });
-    const [apiKeyAgent] = await registration.discover({
-      kind: "session",
-      provider: "grok",
-      env: { GROK_HOME: grokHome },
-      launch: makeLaunch("grok", { GROK_HOME: grokHome, XAI_API_KEY: "test-key" }),
-    });
+      expect(await registration.discover({ kind: "global", launch })).toEqual([]);
+      expect(
+        await registration.discover({ kind: "session", provider: "grok", env, launch }),
+      ).toEqual([]);
+      expect(
+        await registration.discover({
+          kind: "session",
+          provider: "grok",
+          env,
+          instance: { id: "grok-api", label: "Grok API" },
+          launch,
+        }),
+      ).toEqual([]);
+      expect(
+        await registration.discover({
+          kind: "session",
+          provider: "opencode",
+          model: "xai/grok-4.7",
+          env,
+        }),
+      ).toEqual([]);
+    },
+  );
 
-    expect(apiKeyAgent!.key).toBe(subscriptionAgent!.key);
-    expect(apiKeyAgent!.input).not.toEqual(subscriptionAgent!.input);
-    expect(await registration.fetch(subscriptionAgent!.input)).toMatchObject({
-      status: "available",
-      planLabel: "Free",
-    });
-    expect(await registration.fetch(apiKeyAgent!.input)).toMatchObject({
-      status: "unavailable",
-      problem: { kind: "no_quota" },
-    });
+  it("refuses to fetch a report whose provider has since moved to another GROK_HOME", async () => {
+    const before = await makeSignedInHome("grok-before-");
+    const after = await makeSignedInHome("grok-after-");
+    const registration = new GrokUsageSource({ runUsage: async () => FREE_USAGE }).registration();
+    const discoverIn = (grokHome: string) =>
+      registration.discover({
+        kind: "session",
+        provider: "grok",
+        env: { GROK_HOME: grokHome },
+        instance: { id: "grok-work", label: "Grok Work" },
+        launch: makeLaunch("grok", { GROK_HOME: grokHome }),
+      });
+    const [stale] = await discoverIn(before);
+
+    await discoverIn(after);
+
+    await expect(registration.fetch(stale!.input)).rejects.toThrow(
+      "Grok Build launch no longer exists",
+    );
   });
 
   it("keeps 65+ distinct Grok homes live without evicting active reports", async () => {
@@ -469,7 +580,7 @@ describe("grok-provider usage source", () => {
       },
     }).registration();
 
-    const firstHome = path.join(baseDir, "home-0");
+    const firstHome = await signIn(path.join(baseDir, "home-0"));
     const [first] = await registration.discover({
       kind: "session",
       provider: "grok",
@@ -478,7 +589,7 @@ describe("grok-provider usage source", () => {
       launch: makeLaunch("grok", { GROK_HOME: firstHome }),
     });
     for (let index = 1; index <= 65; index += 1) {
-      const home = path.join(baseDir, `home-${index}`);
+      const home = await signIn(path.join(baseDir, `home-${index}`));
       await registration.discover({
         kind: "session",
         provider: "grok",
@@ -492,11 +603,10 @@ describe("grok-provider usage source", () => {
     expect(seenHomes).toEqual([firstHome]);
   });
 
-  it("matches OpenCode sessions only for xai/ and grok/ models on a known GROK_HOME", async () => {
+  it("matches OpenCode sessions only for xai/ and grok/ models on a signed-in GROK_HOME", async () => {
     const home = await makeTempDir("grok-opencode-");
-    const grokHome = path.join(home, ".grok");
-    const source = new GrokUsageSource({ hasLogin: () => false });
-    const registration = source.registration();
+    const grokHome = await signIn(path.join(home, ".grok"));
+    const registration = new GrokUsageSource({ baseEnv: { HOME: home } }).registration();
 
     const globalAccounts = await registration.discover({
       kind: "global",
@@ -553,8 +663,7 @@ describe("grok-provider usage source", () => {
   });
 
   it("discovers a cold OpenCode xai/ session before global discovery when auth.json exists", async () => {
-    const grokHome = await makeTempDir("grok-cold-opencode-");
-    await writeFile(path.join(grokHome, "auth.json"), "{}");
+    const grokHome = await makeSignedInHome("grok-cold-opencode-");
     const seenHomes: string[] = [];
     const registration = new GrokUsageSource({
       runUsage: async (launch) => {
@@ -593,39 +702,25 @@ describe("grok-provider usage source", () => {
     ).toEqual([]);
   });
 
-  it("surfaces the install hint for an existing login when launch is unresolved, and hides cards with no login", async () => {
-    const loginHome = await makeTempDir("grok-missing-bin-login-");
-    const emptyHome = await makeTempDir("grok-missing-bin-empty-");
-    const originalGrokHome = process.env.GROK_HOME;
+  it("surfaces the install hint for an existing login when launch is unresolved", async () => {
+    const grokHome = await makeSignedInHome("grok-missing-bin-login-");
+    const registration = new GrokUsageSource({
+      baseEnv: { GROK_HOME: grokHome },
+      runUsage: async () => {
+        throw Object.assign(new Error("spawn grok ENOENT"), { code: "ENOENT" });
+      },
+    }).registration();
 
-    try {
-      process.env.GROK_HOME = emptyHome;
-      const emptyRegistration = new GrokUsageSource().registration();
-      expect(await emptyRegistration.discover({ kind: "global" })).toEqual([]);
+    const [account] = await registration.discover({ kind: "global" });
 
-      process.env.GROK_HOME = loginHome;
-      await writeFile(path.join(loginHome, "auth.json"), "{}");
-      const registration = new GrokUsageSource({
-        runUsage: async () => {
-          const error = new Error("spawn grok ENOENT") as NodeJS.ErrnoException;
-          error.code = "ENOENT";
-          throw error;
-        },
-      }).registration();
-      const [account] = await registration.discover({ kind: "global" });
-      expect(account).toBeDefined();
-      expect(await registration.fetch(account!.input)).toMatchObject({
-        status: "error",
-        error: expect.stringContaining("not found"),
-      });
-    } finally {
-      if (originalGrokHome === undefined) delete process.env.GROK_HOME;
-      else process.env.GROK_HOME = originalGrokHome;
-    }
+    expect(await registration.fetch(account!.input)).toMatchObject({
+      status: "error",
+      error: expect.stringContaining("not found"),
+    });
   });
 
   it("executes grok with --no-auto-update usage --json and preserves GROK_HOME and GROK_DISABLE_AUTOUPDATER=1", async () => {
-    const grokHome = await makeTempDir("grok-run-home-");
+    const grokHome = await makeSignedInHome("grok-run-home-");
     const fake = await writeFakeGrok({
       stdout: JSON.stringify({
         status: "ok",
@@ -661,7 +756,7 @@ describe("grok-provider usage source", () => {
   });
 
   it("maps unauthenticated CLI exit to a clear error with grok login hint", async () => {
-    const grokHome = await makeTempDir("grok-unauth-");
+    const grokHome = await makeSignedInHome("grok-unauth-");
     const fake = await writeFakeGrok({
       exitCode: 1,
       stderr: "Error: Not signed in. Run `grok login`.\n",
@@ -680,8 +775,29 @@ describe("grok-provider usage source", () => {
     });
   });
 
-  it("maps missing binary (ENOENT) and pre-2.0 CLI errors cleanly", async () => {
-    const grokHome = await makeTempDir("grok-errors-");
+  it.each(["usage", "--no-auto-update"])(
+    "asks to upgrade a CLI that rejects %s",
+    async (argument) => {
+      const grokHome = await makeSignedInHome("grok-old-cli-");
+      const oldCli = await writeFakeGrok({
+        exitCode: 2,
+        stderr: `error: unexpected argument '${argument}' found\n`,
+      });
+      const registration = new GrokUsageSource().registration();
+      const [account] = await registration.discover({
+        kind: "global",
+        launch: makeLaunch(oldCli.command, { GROK_HOME: grokHome }, oldCli.args),
+      });
+
+      expect(await registration.fetch(account!.input)).toMatchObject({
+        status: "error",
+        error: expect.stringContaining("grok update --channel unified"),
+      });
+    },
+  );
+
+  it("maps a missing binary (ENOENT) cleanly", async () => {
+    const grokHome = await makeSignedInHome("grok-errors-");
     const missingRegistration = new GrokUsageSource().registration();
     const [missingAccount] = await missingRegistration.discover({
       kind: "global",
@@ -690,20 +806,6 @@ describe("grok-provider usage source", () => {
     expect(await missingRegistration.fetch(missingAccount!.input)).toMatchObject({
       status: "error",
       error: expect.stringContaining("not found"),
-    });
-
-    const oldCli = await writeFakeGrok({
-      exitCode: 2,
-      stderr: "error: unexpected argument 'usage' found\n",
-    });
-    const oldRegistration = new GrokUsageSource().registration();
-    const [oldAccount] = await oldRegistration.discover({
-      kind: "global",
-      launch: makeLaunch(oldCli.command, { GROK_HOME: grokHome }, oldCli.args),
-    });
-    expect(await oldRegistration.fetch(oldAccount!.input)).toMatchObject({
-      status: "error",
-      error: expect.stringContaining("grok update --channel unified"),
     });
   });
 });

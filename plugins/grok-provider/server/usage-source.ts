@@ -11,29 +11,31 @@ import {
   windowFromUsedPct,
   type UsageBalance,
   type UsageDetail,
+  type UsageAccount,
   type UsageReport,
   type UsageScope,
   type UsageSourceRegistration,
   type UsageWindow,
 } from "@getpaseo/plugin/server/usage";
+import { hasApiKey } from "./auth.js";
 import { GROK_INSTALL_URL, GROK_SIGN_IN_HINT, runGrok } from "./cli.js";
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 18_000;
 const USAGE_ARGS = ["usage", "--json"] as const;
-const OPENCODE_GROK_PROVIDERS = new Set(["xai", "grok"]);
+const OPENCODE_GROK_MODEL_PREFIXES = ["xai/", "grok/"];
 const GLOBAL_SLOT = "global";
 
 const NOT_SIGNED_IN_PATTERN =
   /not signed in|not logged in|unauthenticated|authentication required/i;
 const UNSUPPORTED_USAGE_PATTERN =
-  /(?:unexpected|unknown|unrecognized)\s+(?:argument|subcommand|command)\s+["'`]?usage["'`]?/i;
+  /(?:unexpected|unknown|unrecognized)\s+(?:argument|subcommand|command)\s+["'`]?(?:usage|--no-auto-update)["'`]?/i;
 
-const inputSchema = z.object({ slot: z.string().min(1) }).strict();
+const inputSchema = z.object({ slot: z.string().min(1), grokHome: z.string().min(1) }).strict();
 
 const payAsYouGoSchema = z.object({
   mode: z.string(),
-  usedCents: z.number().finite().nonnegative().optional(),
-  limitCents: z.number().finite().nonnegative().optional(),
+  usedCents: z.number().finite().nonnegative().nullish(),
+  limitCents: z.number().finite().nonnegative().nullish(),
 });
 
 const grokCliUsageSchema = z.object({
@@ -59,18 +61,25 @@ const NO_QUOTA_DETAILS: Readonly<Record<string, string>> = {
 const UPGRADE_USAGE_HINT =
   "Grok Build CLI does not support `grok usage --json`. Upgrade to unified Grok Build CLI 2.x with `grok update --channel unified`.";
 
-function resolveGrokHome(env: Readonly<Record<string, string | undefined>>): string {
+type Env = Readonly<Record<string, string | undefined>>;
+
+function resolveGrokHome(env: Env): string {
   const explicit = env.GROK_HOME?.trim();
   if (explicit) return path.resolve(explicit);
   return path.resolve(env.HOME ?? env.USERPROFILE ?? homedir(), ".grok");
 }
 
-function hasGrokLogin(grokHome: string): boolean {
-  return existsSync(path.join(grokHome, "auth.json"));
+// `grok login` writes `<GROK_HOME>/auth.json`; the other two move or replace that file.
+function hasGrokLogin(env: Env): boolean {
+  if (env.GROK_AUTH?.trim()) return true;
+  const signInFile = env.GROK_AUTH_PATH?.trim();
+  if (signInFile && existsSync(signInFile)) return true;
+  return existsSync(path.join(resolveGrokHome(env), "auth.json"));
 }
 
-export function grokAccountKey(env: Readonly<Record<string, string | undefined>>): string {
-  return hashAccountKey(resolveGrokHome(env));
+/** API keys and custom model endpoints bill outside the subscription this source reports. */
+function billsOutsideSubscription(env: Env): boolean {
+  return hasApiKey(env) || Boolean(env.GROK_AGENT_HOST_MODEL_ENDPOINT);
 }
 
 function normalizeResetTime(value: string | null | undefined): string | null {
@@ -134,8 +143,8 @@ function buildPayAsYouGo(payAsYouGo: GrokCliUsageJson["payAsYouGo"]): {
   const details: UsageDetail[] = [];
   if (!payAsYouGo) return { balances, details };
 
-  const usedCents = payAsYouGo.usedCents;
-  const limitCents = payAsYouGo.limitCents;
+  const usedCents = payAsYouGo.usedCents ?? undefined;
+  const limitCents = payAsYouGo.limitCents ?? undefined;
 
   switch (payAsYouGo.mode) {
     case "limited": {
@@ -322,7 +331,8 @@ export type RunGrokUsageFn = (
 export interface GrokUsageSourceOptions {
   commandTimeoutMs?: number;
   runUsage?: RunGrokUsageFn;
-  hasLogin?: (grokHome: string) => boolean;
+  /** The daemon's environment, used when no provider launch resolves. */
+  baseEnv?: NodeJS.ProcessEnv;
 }
 
 interface SlotEntry {
@@ -332,17 +342,7 @@ interface SlotEntry {
 
 function isMatchingOpenCodeSession(scope: Extract<UsageScope, { kind: "session" }>): boolean {
   if (scope.provider !== "opencode") return false;
-  const modelProvider = scope.model?.includes("/") ? scope.model.split("/", 1)[0] : undefined;
-  return OPENCODE_GROK_PROVIDERS.has(modelProvider ?? "");
-}
-
-function fallbackLaunch(grokHome: string): ProviderLaunch {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined) env[key] = value;
-  }
-  env.GROK_HOME = grokHome;
-  return { command: "grok", args: [], env };
+  return OPENCODE_GROK_MODEL_PREFIXES.some((prefix) => scope.model?.startsWith(prefix));
 }
 
 function launchDigest(launch: ProviderLaunch): string {
@@ -370,14 +370,14 @@ export class GrokUsageSource {
   private readonly slots = new Map<string, SlotEntry>();
   private readonly commandTimeoutMs: number;
   private readonly runUsage: RunGrokUsageFn;
-  private readonly hasLogin: (grokHome: string) => boolean;
+  private readonly baseEnv: NodeJS.ProcessEnv;
 
   constructor(options: GrokUsageSourceOptions = {}) {
     this.commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
     this.runUsage =
       options.runUsage ??
       ((launch, runOptions) => runGrok(launch, USAGE_ARGS, { timeoutMs: runOptions.timeoutMs }));
-    this.hasLogin = options.hasLogin ?? hasGrokLogin;
+    this.baseEnv = options.baseEnv ?? process.env;
   }
 
   registration(): UsageSourceRegistration {
@@ -389,47 +389,13 @@ export class GrokUsageSource {
       providers: ["grok", "opencode"],
       locatorEnvKeys: ["GROK_HOME"],
       input: inputSchema,
-      discover: async (scope) => {
-        if (scope.kind === "global") {
-          if (scope.launch) {
-            return [this.setSlot(GLOBAL_SLOT, resolveGrokHome(scope.launch.env), scope.launch)];
-          }
-          const grokHome = resolveGrokHome(process.env);
-          if (this.hasLogin(grokHome)) return [this.setSlot(GLOBAL_SLOT, grokHome)];
-          this.slots.delete(GLOBAL_SLOT);
-          return [];
-        }
-        if (scope.provider === "grok") {
-          if (scope.launch) {
-            const grokHome = resolveGrokHome(scope.launch.env);
-            const key = hashAccountKey(grokHome);
-            return [
-              this.setSlot(grokSessionSlot(scope, key, scope.launch), grokHome, scope.launch),
-            ];
-          }
-          const grokHome = resolveGrokHome(scope.env);
-          const key = hashAccountKey(grokHome);
-          const slot = grokSessionSlot(scope, key);
-          if (this.hasLogin(grokHome)) return [this.setSlot(slot, grokHome)];
-          this.slots.delete(slot);
-          return [];
-        }
-        if (isMatchingOpenCodeSession(scope)) {
-          const grokHome = resolveGrokHome(scope.env);
-          const key = hashAccountKey(grokHome);
-          const globalEntry = this.slots.get(GLOBAL_SLOT);
-          if (globalEntry?.grokHome === grokHome || this.hasLogin(grokHome)) {
-            return [this.setSlot(`home:${key}`, grokHome)];
-          }
-          this.slots.delete(`home:${key}`);
-          return [];
-        }
-        return [];
-      },
+      discover: async (scope) => this.discover(scope),
       fetch: async (value) => {
-        const { slot } = inputSchema.parse(value);
+        const { slot, grokHome } = inputSchema.parse(value);
         const entry = this.slots.get(slot);
-        if (!entry) throw new Error("Grok Build launch no longer exists");
+        if (!entry || entry.grokHome !== grokHome) {
+          throw new Error("Grok Build launch no longer exists");
+        }
         const launch = this.resolveFetchLaunch(slot, entry);
 
         let stdout: string;
@@ -452,6 +418,36 @@ export class GrokUsageSource {
     };
   }
 
+  private discover(scope: UsageScope): UsageAccount[] {
+    if (scope.kind === "global") {
+      return this.offer(GLOBAL_SLOT, scope.launch?.env ?? this.baseEnv, scope.launch);
+    }
+    if (scope.provider === "grok") {
+      const env = scope.launch?.env ?? scope.env;
+      const key = hashAccountKey(resolveGrokHome(env));
+      return this.offer(grokSessionSlot(scope, key, scope.launch), env, scope.launch);
+    }
+    if (isMatchingOpenCodeSession(scope)) {
+      const key = hashAccountKey(resolveGrokHome(scope.env));
+      return this.offer(`home:${key}`, scope.env);
+    }
+    return [];
+  }
+
+  // A login is offered only when the agent bills a subscription and the launch that
+  // fetch() would run is signed in.
+  private offer(slot: string, agentEnv: Env, launch?: ProviderLaunch): UsageAccount[] {
+    const grokHome = resolveGrokHome(agentEnv);
+    const entry = { grokHome, launch };
+    const fetchEnv = this.resolveFetchLaunch(slot, entry).env;
+    if (billsOutsideSubscription(agentEnv) || !hasGrokLogin(fetchEnv)) {
+      this.slots.delete(slot);
+      return [];
+    }
+    this.slots.set(slot, entry);
+    return [{ key: hashAccountKey(grokHome), input: { slot, grokHome } }];
+  }
+
   private resolveFetchLaunch(slot: string, entry: SlotEntry): ProviderLaunch {
     if (entry.launch) return entry.launch;
     if (slot.startsWith("home:")) {
@@ -460,16 +456,16 @@ export class GrokUsageSource {
         return globalEntry.launch;
       }
     }
-    return fallbackLaunch(entry.grokHome);
+    return this.fallbackLaunch(entry.grokHome);
   }
 
-  private setSlot(
-    slot: string,
-    grokHome: string,
-    launch?: ProviderLaunch,
-  ): { key: string; input: { slot: string } } {
-    this.slots.set(slot, launch ? { grokHome, launch } : { grokHome });
-    return { key: hashAccountKey(grokHome), input: { slot } };
+  private fallbackLaunch(grokHome: string): ProviderLaunch {
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(this.baseEnv)) {
+      if (value !== undefined) env[key] = value;
+    }
+    env.GROK_HOME = grokHome;
+    return { command: "grok", args: [], env };
   }
 }
 
