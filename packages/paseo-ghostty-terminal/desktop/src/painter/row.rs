@@ -54,11 +54,99 @@ pub struct RowLayout {
     pub decorations: Vec<Decoration>,
 }
 
+/// Minimum WCAG AA foreground-to-background contrast ratio for terminal text.
+const MINIMUM_CONTRAST_RATIO: f64 = 4.5;
+
 pub fn color(color: Rgb) -> Hsla {
     rgb(u32::from_be_bytes([0, color.r, color.g, color.b])).into()
 }
 
-/// The text color and fill of a cell, with inverse and faint applied.
+fn relative_luminance(color: Rgb) -> f64 {
+    let linear = |channel: u8| {
+        let srgb = f64::from(channel) / 255.0;
+        if srgb <= 0.04045 {
+            srgb / 12.92
+        } else {
+            ((srgb + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
+
+fn luminance_contrast_ratio(l1: f64, l2: f64) -> f64 {
+    if l1 < l2 {
+        (l2 + 0.05) / (l1 + 0.05)
+    } else {
+        (l1 + 0.05) / (l2 + 0.05)
+    }
+}
+
+fn reduce_luminance(bg_luminance: f64, mut fg: Rgb, ratio: f64) -> Rgb {
+    let mut cr = luminance_contrast_ratio(relative_luminance(fg), bg_luminance);
+    while cr < ratio && (fg.r > 0 || fg.g > 0 || fg.b > 0) {
+        fg.r = fg.r.saturating_sub((f64::from(fg.r) * 0.1).ceil() as u8);
+        fg.g = fg.g.saturating_sub((f64::from(fg.g) * 0.1).ceil() as u8);
+        fg.b = fg.b.saturating_sub((f64::from(fg.b) * 0.1).ceil() as u8);
+        cr = luminance_contrast_ratio(relative_luminance(fg), bg_luminance);
+    }
+    fg
+}
+
+fn increase_luminance(bg_luminance: f64, mut fg: Rgb, ratio: f64) -> Rgb {
+    let mut cr = luminance_contrast_ratio(relative_luminance(fg), bg_luminance);
+    while cr < ratio && (fg.r < u8::MAX || fg.g < u8::MAX || fg.b < u8::MAX) {
+        fg.r =
+            fg.r.saturating_add((f64::from(u8::MAX - fg.r) * 0.1).ceil() as u8);
+        fg.g =
+            fg.g.saturating_add((f64::from(u8::MAX - fg.g) * 0.1).ceil() as u8);
+        fg.b =
+            fg.b.saturating_add((f64::from(u8::MAX - fg.b) * 0.1).ceil() as u8);
+        cr = luminance_contrast_ratio(relative_luminance(fg), bg_luminance);
+    }
+    fg
+}
+
+/// Steps foreground luminance darker or lighter until it meets `ratio` against `bg`, matching
+/// xterm.js's `ensureContrastRatio`.
+fn ensure_contrast_ratio(bg: Rgb, fg: Rgb, ratio: f64) -> Rgb {
+    let bg_luminance = relative_luminance(bg);
+    let fg_luminance = relative_luminance(fg);
+    if luminance_contrast_ratio(bg_luminance, fg_luminance) >= ratio {
+        return fg;
+    }
+
+    let prefer_darker = fg_luminance < bg_luminance;
+    let primary = if prefer_darker {
+        reduce_luminance(bg_luminance, fg, ratio)
+    } else {
+        increase_luminance(bg_luminance, fg, ratio)
+    };
+    let primary_ratio = luminance_contrast_ratio(bg_luminance, relative_luminance(primary));
+    if primary_ratio >= ratio {
+        return primary;
+    }
+
+    let fallback = if prefer_darker {
+        increase_luminance(bg_luminance, fg, ratio)
+    } else {
+        reduce_luminance(bg_luminance, fg, ratio)
+    };
+    let fallback_ratio = luminance_contrast_ratio(bg_luminance, relative_luminance(fallback));
+    if primary_ratio > fallback_ratio {
+        primary
+    } else {
+        fallback
+    }
+}
+
+/// Powerline and box-drawing/block glyphs act like background shapes and keep exact palette colors,
+/// matching xterm.js's `treatGlyphAsBackgroundColor`.
+fn is_contrast_excluded_glyph(text: &str) -> bool {
+    only_character(text)
+        .is_some_and(|glyph| matches!(u32::from(glyph), 0x2500..=0x259F | 0xE0A4..=0xE0D6))
+}
+
+/// The text color and fill of a cell, with inverse, faint, and minimum contrast applied.
 pub fn cell_colors(cell: &ScreenCell<'_>, default_background: Rgb) -> (Rgb, Option<Rgb>) {
     let mut text = cell.foreground;
     let mut fill = cell.background;
@@ -66,14 +154,22 @@ pub fn cell_colors(cell: &ScreenCell<'_>, default_background: Rgb) -> (Rgb, Opti
         text = fill.unwrap_or(default_background);
         fill = Some(cell.foreground);
     }
+    let under = fill.unwrap_or(default_background);
     if cell.style.faint {
-        let under = fill.unwrap_or(default_background);
         let mix = |a: u8, b: u8| ((u16::from(a) + u16::from(b)) / 2) as u8;
         text = Rgb {
             r: mix(text.r, under.r),
             g: mix(text.g, under.g),
             b: mix(text.b, under.b),
         };
+    }
+    if !is_contrast_excluded_glyph(cell.text) {
+        let ratio = if cell.style.faint {
+            MINIMUM_CONTRAST_RATIO / 2.0
+        } else {
+            MINIMUM_CONTRAST_RATIO
+        };
+        text = ensure_contrast_ratio(under, text, ratio);
     }
     (text, fill)
 }
