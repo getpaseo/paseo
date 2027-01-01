@@ -3420,25 +3420,30 @@ export class DaemonClientCore {
     const includeBackground = this.supportsBackgroundWorkspaces();
     const requestId = options?.requestId;
     if (requestId !== undefined) {
-      return this.findWorkspaceAcrossPages(workspaceId, includeBackground, requestId);
+      return this.findWorkspaceAcrossPages({ workspaceId, includeBackground, requestId });
     }
 
     const key = JSON.stringify([workspaceId, includeBackground]);
     const existing = this.workspaceLookups.get(key);
     if (existing) return existing;
 
-    const lookup = this.findWorkspaceAcrossPages(workspaceId, includeBackground).finally(() => {
+    const lookup = this.findWorkspaceAcrossPages({ workspaceId, includeBackground }).finally(() => {
       this.workspaceLookups.delete(key);
     });
     this.workspaceLookups.set(key, lookup);
     return lookup;
   }
 
-  private async findWorkspaceAcrossPages(
-    workspaceId: string,
-    includeBackground: boolean,
-    requestId?: string,
-  ): Promise<FetchWorkspacesEntry | null> {
+  private async findWorkspaceAcrossPages({
+    workspaceId,
+    includeBackground,
+    requestId: firstRequestId,
+  }: {
+    workspaceId: string;
+    includeBackground: boolean;
+    requestId?: string;
+  }): Promise<FetchWorkspacesEntry | null> {
+    let requestId = firstRequestId;
     const filter = includeBackground
       ? { query: workspaceId, includeBackground: true }
       : { query: workspaceId };

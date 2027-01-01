@@ -564,6 +564,11 @@ const INFLIGHT_CONTROL_TYPES: ReadonlySet<SessionInboundMessage["type"]> = new S
   "dictation_stream_cancel",
 ]);
 
+// These settle work the daemon already started, and their handlers return synchronously.
+const INFLIGHT_EXEMPT_TYPES: ReadonlySet<SessionInboundMessage["type"]> = new Set([
+  "browser.automation.execute.response",
+]);
+
 export interface SessionOptions {
   maxInflightRequests?: number;
   sharedInflightBudget?: InflightBudget;
@@ -2723,6 +2728,10 @@ export class Session {
   }
 
   private async handleRequest(msg: SessionInboundMessage, source?: object): Promise<void> {
+    if (INFLIGHT_EXEMPT_TYPES.has(msg.type)) {
+      await this.runRequest(msg, source);
+      return;
+    }
     const requestId = sessionRequestId(msg);
     const isControl = INFLIGHT_CONTROL_TYPES.has(msg.type);
     const cap = this.maxInflightRequests * (isControl ? 2 : 1);
@@ -2740,65 +2749,70 @@ export class Session {
     }
     try {
       this.rearmInflightWarning(previousInflight, sharedAtCapacity);
-      // Stringifying a binary plugin input costs its size; test logger stubs lack isLevelEnabled.
-      if (this.sessionLogger.isLevelEnabled?.("trace"))
-        this.sessionLogger.trace(
-          {
-            messageType: msg.type,
-            payloadBytes: JSON.stringify(msg).length,
-          },
-          "agent.session.inbound",
-        );
-      if (!this.authorization.allowsInbound(msg)) {
-        if (requestId) {
-          this.emit({
-            type: "rpc_error",
-            payload: {
-              requestId,
-              requestType: msg.type,
-              error: `Session is not authorized for ${msg.type}`,
-              code: msg.type.startsWith("hosts.") ? "permission_denied" : "access_denied",
-            },
-          });
-        }
-        return;
-      }
-      try {
-        await this.dispatchInboundMessage(msg, source);
-      } catch (error) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.sessionLogger.error({ err }, "Error handling message");
+      await this.runRequest(msg, source);
+    } finally {
+      this.finishInflightRequest(sharedBudget);
+    }
+  }
 
-        const failedRequestId =
-          "requestId" in msg && typeof msg.requestId === "string" ? msg.requestId : undefined;
-        if (typeof failedRequestId === "string") {
-          try {
-            this.emit({
-              type: "rpc_error",
-              payload: {
-                requestId: failedRequestId,
-                requestType: msg.type,
-                error: `Request failed: ${err.message}`,
-                code: "handler_error",
-              },
-            });
-          } catch (emitError) {
-            this.sessionLogger.error({ err: emitError }, "Failed to emit rpc_error");
-          }
-        }
-
+  private async runRequest(msg: SessionInboundMessage, source?: object): Promise<void> {
+    // Stringifying a binary plugin input costs its size; test logger stubs lack isLevelEnabled.
+    if (this.sessionLogger.isLevelEnabled?.("trace"))
+      this.sessionLogger.trace(
+        {
+          messageType: msg.type,
+          payloadBytes: JSON.stringify(msg).length,
+        },
+        "agent.session.inbound",
+      );
+    if (!this.authorization.allowsInbound(msg)) {
+      const requestId = sessionRequestId(msg);
+      if (requestId) {
         this.emit({
-          type: "activity_log",
+          type: "rpc_error",
           payload: {
-            id: uuidv4(),
-            timestamp: new Date(),
-            type: "error",
-            content: `Error: ${err.message}`,
+            requestId,
+            requestType: msg.type,
+            error: `Session is not authorized for ${msg.type}`,
+            code: msg.type.startsWith("hosts.") ? "permission_denied" : "access_denied",
           },
         });
       }
-    } finally {
-      this.finishInflightRequest(sharedBudget);
+      return;
+    }
+    try {
+      await this.dispatchInboundMessage(msg, source);
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      this.sessionLogger.error({ err }, "Error handling message");
+
+      const failedRequestId =
+        "requestId" in msg && typeof msg.requestId === "string" ? msg.requestId : undefined;
+      if (typeof failedRequestId === "string") {
+        try {
+          this.emit({
+            type: "rpc_error",
+            payload: {
+              requestId: failedRequestId,
+              requestType: msg.type,
+              error: `Request failed: ${err.message}`,
+              code: "handler_error",
+            },
+          });
+        } catch (emitError) {
+          this.sessionLogger.error({ err: emitError }, "Failed to emit rpc_error");
+        }
+      }
+
+      this.emit({
+        type: "activity_log",
+        payload: {
+          id: uuidv4(),
+          timestamp: new Date(),
+          type: "error",
+          content: `Error: ${err.message}`,
+        },
+      });
     }
   }
 
