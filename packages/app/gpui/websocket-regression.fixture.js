@@ -47,22 +47,28 @@ function assertArrayBufferEquals(label, actual, expected) {
 }
 
 async function waitForClose(socket) {
-  let timeout;
-  try {
-    await Promise.race([
-      new Promise((resolve) => socket.addEventListener("close", () => resolve())),
-      new Promise((resolve) => {
-        timeout = setTimeout(resolve, 5000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timeout);
-  }
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      socket.removeEventListener("close", onClose);
+      reject(new Error("echo: close timed out"));
+    }, 5000);
+    const onClose = (event) => {
+      clearTimeout(timeout);
+      socket.removeEventListener("close", onClose);
+      resolve(event);
+    };
+    socket.addEventListener("close", onClose);
+  });
 }
 
 async function withEchoSocket(fn) {
   const socket = new WebSocket(`${base}/echo`);
   socket.binaryType = "arraybuffer";
+  let closeEvent = null;
+  const onTrackClose = (event) => {
+    closeEvent = event;
+  };
+  socket.addEventListener("close", onTrackClose);
   await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error("echo: open timed out")), 5000);
     socket.addEventListener("open", () => {
@@ -95,14 +101,29 @@ async function withEchoSocket(fn) {
       socket.send(payload);
     });
 
+  let failed = false;
+  let closeError = null;
   try {
     await fn(roundTrip);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    if (socket.readyState !== WebSocket.CLOSED) {
-      socket.close(1000, "echo done");
-      await waitForClose(socket);
+    try {
+      if (socket.readyState !== WebSocket.CLOSED) {
+        socket.close(1000, "echo done");
+      }
+      const event = closeEvent ?? (await waitForClose(socket));
+      if (event.code !== 1000) {
+        closeError = new Error(`echo: close code=${event.code}, reason=${event.reason}`);
+      }
+    } catch (error) {
+      closeError = error;
+    } finally {
+      socket.removeEventListener("close", onTrackClose);
     }
   }
+  if (!failed && closeError) throw closeError;
 }
 
 async function run() {
@@ -119,7 +140,7 @@ async function run() {
     console.log(`WEBSOCKET_REGRESSION_PASS ${path}`);
   }
 
-  // Verify direct jsi::ArrayBuffer delivery across 0-byte, small, and all 0x00..0xFF bytes.
+  // Verify WebSocket ArrayBuffer delivery and byte-for-byte parity across 0-byte, small, and 0x00..0xFF bytes.
   await withEchoSocket(async (roundTrip) => {
     const empty = new Uint8Array(0);
     for (let i = 0; i < 64; i++) {
@@ -136,10 +157,13 @@ async function run() {
     );
     console.log("WEBSOCKET_REGRESSION_PASS binary-arraybuffer-parity");
 
-    // Verify >16 MiB (17 MiB = 17,825,792 B) text frame round-trips without 1006.
+    // Verify >16 MiB (17 MiB = 17,825,792 B) non-repeating text frame round-trips without 1006.
     const seventeenMiB = 17 * 1024 * 1024;
-    const textChunk = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_".repeat(16);
-    const largeText = textChunk.repeat(seventeenMiB / textChunk.length);
+    const baseText = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_".repeat(16);
+    const largeText = Array.from(
+      { length: seventeenMiB / baseText.length },
+      (_, i) => `${i.toString(36).padStart(6, "0")}:${baseText.slice(7)}`,
+    ).join("");
     const echoedText = await roundTrip(largeText, "large-text-17mib");
     if (typeof echoedText !== "string" || echoedText !== largeText) {
       throw new Error(
@@ -148,10 +172,14 @@ async function run() {
     }
     console.log("WEBSOCKET_REGRESSION_PASS large-text-17mib");
 
-    // Verify >16 MiB (17 MiB = 17,825,792 B) binary frame round-trips byte-for-byte.
+    // Verify >16 MiB (17 MiB = 17,825,792 B) non-repeating binary frame round-trips byte-for-byte.
     const largeBinary = new Uint8Array(seventeenMiB);
+    let state = 0x12345678;
     for (let i = 0; i < seventeenMiB; i++) {
-      largeBinary[i] = (i * 31 + 17) & 0xff;
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      largeBinary[i] = state & 0xff;
     }
     const echoedBinary = await roundTrip(largeBinary.buffer, "large-binary-17mib");
     assertArrayBufferEquals("large-binary-17mib", echoedBinary, largeBinary);
