@@ -24,6 +24,8 @@ const DEFAULT_COMMAND_TIMEOUT_MS = 18_000;
 const USAGE_ARGS = ["usage", "--json"] as const;
 const OPENCODE_GROK_MODEL_PREFIXES = ["xai/", "grok/"];
 const GLOBAL_SLOT = "global";
+// Variables that name a sign-in of their own, wherever GROK_HOME points.
+const SIGN_IN_ENV_KEYS = ["GROK_AUTH", "GROK_AUTH_PATH"] as const;
 
 const NOT_SIGNED_IN_PATTERN =
   /not signed in|not logged in|unauthenticated|authentication required/i;
@@ -67,6 +69,20 @@ function resolveGrokHome(env: Env): string {
   const explicit = env.GROK_HOME?.trim();
   if (explicit) return path.resolve(explicit);
   return path.resolve(env.HOME ?? env.USERPROFILE ?? homedir(), ".grok");
+}
+
+function signInEnv(env: Env): Record<string, string> {
+  const signIn: Record<string, string> = {};
+  for (const key of SIGN_IN_ENV_KEYS) {
+    const value = env[key];
+    if (value) signIn[key] = value;
+  }
+  return signIn;
+}
+
+/** Names what a launchless session reads, so only agents on the same login share a slot. */
+function loginDigest(env: Env): string {
+  return hashAccountKey(JSON.stringify([resolveGrokHome(env), signInEnv(env)]));
 }
 
 // `grok login` writes `<GROK_HOME>/auth.json`; the other two move or replace that file.
@@ -337,6 +353,7 @@ export interface GrokUsageSourceOptions {
 
 interface SlotEntry {
   grokHome: string;
+  signIn: Record<string, string>;
   launch?: ProviderLaunch;
 }
 
@@ -354,19 +371,16 @@ function launchDigest(launch: ProviderLaunch): string {
   );
 }
 
-function grokSessionSlot(
-  scope: Extract<UsageScope, { kind: "session" }>,
-  key: string,
-  launch?: ProviderLaunch,
-): string {
+function grokSessionSlot(scope: Extract<UsageScope, { kind: "session" }>): string {
   if (scope.instance) return `instance:${scope.instance.id}`;
-  if (launch) return `session:${key}:${launchDigest(launch)}`;
-  return `session:${key}`;
+  const { launch } = scope;
+  if (launch) return `session:${loginDigest(launch.env)}:${launchDigest(launch)}`;
+  return `session:${loginDigest(scope.env)}`;
 }
 
 export class GrokUsageSource {
-  // One slot per discovery scope (global, configured instance id, or home fallback) so
-  // rotating credentials replaces that slot in place without overwriting other launches.
+  // One slot per global, configured instance, live launch, or launchless login, so a rotated
+  // credential replaces its own slot without overwriting another agent's.
   private readonly slots = new Map<string, SlotEntry>();
   private readonly commandTimeoutMs: number;
   private readonly runUsage: RunGrokUsageFn;
@@ -424,12 +438,10 @@ export class GrokUsageSource {
     }
     if (scope.provider === "grok") {
       const env = scope.launch?.env ?? scope.env;
-      const key = hashAccountKey(resolveGrokHome(env));
-      return this.offer(grokSessionSlot(scope, key, scope.launch), env, scope.launch);
+      return this.offer(grokSessionSlot(scope), env, scope.launch);
     }
     if (isMatchingOpenCodeSession(scope)) {
-      const key = hashAccountKey(resolveGrokHome(scope.env));
-      return this.offer(`home:${key}`, scope.env);
+      return this.offer(`home:${loginDigest(scope.env)}`, scope.env);
     }
     return [];
   }
@@ -437,10 +449,11 @@ export class GrokUsageSource {
   // A login is offered only when the agent bills a subscription and the launch that
   // fetch() would run is signed in.
   private offer(slot: string, agentEnv: Env, launch?: ProviderLaunch): UsageAccount[] {
+    // Billing is this agent's own. Others on the same slot may still use the subscription.
+    if (billsOutsideSubscription(agentEnv)) return [];
     const grokHome = resolveGrokHome(agentEnv);
-    const entry = { grokHome, launch };
-    const fetchEnv = this.resolveFetchLaunch(slot, entry).env;
-    if (billsOutsideSubscription(agentEnv) || !hasGrokLogin(fetchEnv)) {
+    const entry = { grokHome, signIn: signInEnv(agentEnv), launch };
+    if (!hasGrokLogin(this.resolveFetchLaunch(slot, entry).env)) {
       this.slots.delete(slot);
       return [];
     }
@@ -450,21 +463,19 @@ export class GrokUsageSource {
 
   private resolveFetchLaunch(slot: string, entry: SlotEntry): ProviderLaunch {
     if (entry.launch) return entry.launch;
-    if (slot.startsWith("home:")) {
-      const globalEntry = this.slots.get(GLOBAL_SLOT);
-      if (globalEntry?.launch && globalEntry.grokHome === entry.grokHome) {
-        return globalEntry.launch;
-      }
-    }
-    return this.fallbackLaunch(entry.grokHome);
+    const global = slot.startsWith("home:") ? this.slots.get(GLOBAL_SLOT) : undefined;
+    const base =
+      global?.launch && global.grokHome === entry.grokHome ? global.launch : this.daemonLaunch();
+    return { ...base, env: { ...base.env, ...entry.signIn, GROK_HOME: entry.grokHome } };
   }
 
-  private fallbackLaunch(grokHome: string): ProviderLaunch {
+  // The daemon's own sign-in variables are left out; the slot brings the agent's.
+  private daemonLaunch(): ProviderLaunch {
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(this.baseEnv)) {
       if (value !== undefined) env[key] = value;
     }
-    env.GROK_HOME = grokHome;
+    for (const key of SIGN_IN_ENV_KEYS) delete env[key];
     return { command: "grok", args: [], env };
   }
 }

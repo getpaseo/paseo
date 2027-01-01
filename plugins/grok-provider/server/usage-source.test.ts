@@ -541,6 +541,63 @@ describe("grok-provider usage source", () => {
     },
   );
 
+  it("keeps a subscription agent's report fetchable after an API-key agent shares its GROK_HOME", async () => {
+    const grokHome = await makeSignedInHome("grok-shared-opencode-");
+    const registration = new GrokUsageSource({
+      baseEnv: {},
+      runUsage: async () => FREE_USAGE,
+    }).registration();
+    const discoverAgent = (env: Record<string, string>) =>
+      registration.discover({ kind: "session", provider: "opencode", model: "xai/grok-4.7", env });
+    const [subscription] = await discoverAgent({ GROK_HOME: grokHome });
+
+    expect(await discoverAgent({ GROK_HOME: grokHome, XAI_API_KEY: "test-value" })).toEqual([]);
+
+    expect(await registration.fetch(subscription!.input)).toMatchObject({ status: "available" });
+  });
+
+  it("does not lend the daemon's GROK_AUTH to a session's signed-out GROK_HOME", async () => {
+    const grokHome = await makeTempDir("grok-other-home-");
+    const registration = new GrokUsageSource({
+      baseEnv: { GROK_AUTH: "daemon-login" },
+    }).registration();
+
+    expect(
+      await registration.discover({
+        kind: "session",
+        provider: "opencode",
+        model: "xai/grok-4.7",
+        env: { GROK_HOME: grokHome },
+      }),
+    ).toEqual([]);
+  });
+
+  it("fetches each launchless session with its own sign-in", async () => {
+    const grokHome = await makeTempDir("grok-session-sign-in-");
+    const seen: Array<string | undefined> = [];
+    const registration = new GrokUsageSource({
+      baseEnv: { GROK_AUTH: "daemon-login" },
+      runUsage: async (launch) => {
+        seen.push(launch.env.GROK_AUTH);
+        return FREE_USAGE;
+      },
+    }).registration();
+    const discoverAgent = (login: string) =>
+      registration.discover({
+        kind: "session",
+        provider: "opencode",
+        model: "xai/grok-4.7",
+        env: { GROK_HOME: grokHome, GROK_AUTH: login },
+      });
+
+    const [first] = await discoverAgent("first-login");
+    const [second] = await discoverAgent("second-login");
+
+    await registration.fetch(first!.input);
+    await registration.fetch(second!.input);
+    expect(seen).toEqual(["first-login", "second-login"]);
+  });
+
   it("refuses to fetch a report whose provider has since moved to another GROK_HOME", async () => {
     const before = await makeSignedInHome("grok-before-");
     const after = await makeSignedInHome("grok-after-");
@@ -666,17 +723,10 @@ describe("grok-provider usage source", () => {
     const grokHome = await makeSignedInHome("grok-cold-opencode-");
     const seenHomes: string[] = [];
     const registration = new GrokUsageSource({
+      baseEnv: {},
       runUsage: async (launch) => {
         seenHomes.push(launch.env.GROK_HOME ?? "");
-        return JSON.stringify({
-          status: "ok",
-          plan: "Free",
-          period: null,
-          usedPercent: 0,
-          resetsAt: null,
-          payAsYouGo: null,
-          partialFailure: null,
-        });
+        return FREE_USAGE;
       },
     }).registration();
 

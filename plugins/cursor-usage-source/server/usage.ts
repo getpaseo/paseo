@@ -351,91 +351,74 @@ function cursorAccount(token: string, input: UsageInput): UsageAccount {
   return { key: `store-${key}`, input };
 }
 
-function globalCandidates(lookup: CursorCredentialLookup): UsageInput[] {
-  const platform = lookup.platform ?? process.platform;
-  const env = lookup.env ?? process.env;
-  const home = lookup.home ?? homedir();
-  const appData =
-    env.APPDATA || (platform === "win32" ? join(home, "AppData", "Roaming") : undefined);
-
-  const candidates: UsageInput[] = [];
-  const seenLocators = new Set<string>();
-  const add = (input: UsageInput) => {
-    const id = `${input.store}:${input.locator}`;
-    if (seenLocators.has(id)) return;
-    seenLocators.add(id);
-    candidates.push(input);
-  };
-
-  for (const locator of ["CURSOR_ACCESS_TOKEN", "CURSOR_TOKEN"]) {
-    add({ store: "env", locator });
-  }
-
-  if (appData) {
-    add({
-      store: "sqlite",
-      locator: join(appData, "Cursor", "User", "globalStorage", "state.vscdb"),
-    });
-  }
-  add({
-    store: "sqlite",
-    locator: join(
-      home,
-      "Library",
-      "Application Support",
-      "Cursor",
-      "User",
-      "globalStorage",
-      "state.vscdb",
-    ),
-  });
-  if (env.XDG_CONFIG_HOME) {
-    add({
-      store: "sqlite",
-      locator: join(env.XDG_CONFIG_HOME, "Cursor", "User", "globalStorage", "state.vscdb"),
-    });
-  }
-  add({
-    store: "sqlite",
-    locator: join(home, ".config", "Cursor", "User", "globalStorage", "state.vscdb"),
-  });
-
-  if (appData) {
-    add({ store: "file", locator: join(appData, "Cursor", "auth.json") });
-  }
-  if (env.XDG_CONFIG_HOME) {
-    add({ store: "file", locator: join(env.XDG_CONFIG_HOME, "cursor", "auth.json") });
-  }
-  add({ store: "file", locator: join(home, ".config", "cursor", "auth.json") });
-  if (platform === "darwin") {
-    add({ store: "file", locator: join(home, ".cursor", "auth.json") });
-    add({ store: "keychain", locator: CURSOR_KEYCHAIN_SERVICE });
-  }
-
-  return candidates;
-}
-
-function isCliStore(input: UsageInput): boolean {
-  return input.store === "file" || input.store === "keychain";
-}
-
 function userHome(env: NodeJS.ProcessEnv): string {
   return env.HOME || env.USERPROFILE || homedir();
 }
 
+interface StoreLocation {
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+  home: string;
+}
+
+function appDataDir({ platform, env, home }: StoreLocation): string | undefined {
+  return env.APPDATA || (platform === "win32" ? join(home, "AppData", "Roaming") : undefined);
+}
+
+/** Env tokens and the Cursor desktop app's logins, which belong to the daemon's user. */
+function desktopAndEnvCandidates(location: StoreLocation): UsageInput[] {
+  const { env, home } = location;
+  const appData = appDataDir(location);
+  const stateDb = (configRoot: string): UsageInput => ({
+    store: "sqlite",
+    locator: join(configRoot, "Cursor", "User", "globalStorage", "state.vscdb"),
+  });
+
+  return [
+    { store: "env", locator: "CURSOR_ACCESS_TOKEN" },
+    { store: "env", locator: "CURSOR_TOKEN" },
+    ...(appData ? [stateDb(appData)] : []),
+    stateDb(join(home, "Library", "Application Support")),
+    ...(env.XDG_CONFIG_HOME ? [stateDb(env.XDG_CONFIG_HOME)] : []),
+    stateDb(join(home, ".config")),
+  ];
+}
+
+/** cursor-agent's own stores, which follow its environment and are what grok-switch.json migrates. */
+function cursorAgentCandidates(location: StoreLocation): UsageInput[] {
+  const { platform, env, home } = location;
+  const appData = appDataDir(location);
+  const authFile = (dir: string): UsageInput => ({
+    store: "file",
+    locator: join(dir, "auth.json"),
+  });
+  const candidates = [
+    ...(appData ? [authFile(join(appData, "Cursor"))] : []),
+    ...(env.XDG_CONFIG_HOME ? [authFile(join(env.XDG_CONFIG_HOME, "cursor"))] : []),
+    authFile(join(home, ".config", "cursor")),
+  ];
+  if (platform === "darwin") {
+    candidates.push(authFile(join(home, ".cursor")), {
+      store: "keychain",
+      locator: CURSOR_KEYCHAIN_SERVICE,
+    });
+  }
+  return candidates;
+}
+
 export async function discover(lookup: CursorCredentialLookup = {}): Promise<UsageAccount[]> {
+  const platform = lookup.platform ?? process.platform;
   const env = lookup.env ?? process.env;
-  const daemon = { env, home: lookup.home ?? userHome(env) };
+  const daemon = { platform, env, home: lookup.home ?? userHome(env) };
   // Only cursor-agent follows its provider's launch environment. Desktop and env logins stay on
   // the daemon's, which is where fetch() reads env logins back.
-  const cli = lookup.launchEnv
-    ? { env: lookup.launchEnv, home: userHome(lookup.launchEnv) }
+  const agent = lookup.launchEnv
+    ? { platform, env: lookup.launchEnv, home: userHome(lookup.launchEnv) }
     : daemon;
-  // grok-switch.json migrates cursor-agent CLI stores only.
-  const cliSwitched = await isGrokSwitchActive(cli.env, cli.home);
+  const switched = await isGrokSwitchActive(agent.env, agent.home);
   const candidates = [
-    ...globalCandidates({ ...lookup, ...daemon }).filter((input) => !isCliStore(input)),
-    ...(cliSwitched ? [] : globalCandidates({ ...lookup, ...cli }).filter(isCliStore)),
+    ...desktopAndEnvCandidates(daemon),
+    ...(switched ? [] : cursorAgentCandidates(agent)),
   ];
   const accounts: UsageAccount[] = [];
   const seenTokens = new Set<string>();
