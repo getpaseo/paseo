@@ -59,13 +59,15 @@ function runEndOf(workflow: WorkflowIR, run: WorkflowRunSnapshot, target: Finish
   if (target.finish === "failed") {
     return { status: "failed", terminalReason: target.reason };
   }
+  const status = target.finish === "success" ? "succeeded" : "skipped";
+  let terminalOutputs;
+  if (target.outputs !== undefined) {
+    terminalOutputs = evaluateExprMap(target.outputs, buildExpressionContext(workflow, run));
+  }
   return {
-    status: target.finish === "success" ? "succeeded" : "skipped",
+    status,
     finishOutcome: target.outcome ?? target.finish,
     terminalReason: target.reason,
-    terminalOutputs:
-      target.outputs === undefined
-        ? undefined
-        : evaluateExprMap(target.outputs, buildExpressionContext(workflow, run)),
+    terminalOutputs,
   };
 }

@@ -531,10 +531,7 @@ describe("step output paths", () => {
     expect(reading(schema, path)).not.toThrow();
   });
 
-  it.each([
-    ["", z.object({ head_sha: z.string() })],
-    [" with a field JSON Schema cannot express", z.object({ head_sha: z.string(), at: z.date() })],
-  ])("checks an integration output schema%s", (_name, outputSchema) => {
+  const validateReading = (outputSchema: z.ZodType, field: string) => () => {
     const acme: WorkflowIntegration = {
       id: "acme",
       steps: {
@@ -549,18 +546,33 @@ describe("step output paths", () => {
       },
     };
     const ir = defineWorkflow({
-      id: "integration-output-typo",
+      id: "integration-output-paths",
       on: [{ event: "manual.run", next: "inspect" }],
       steps: {
         inspect: step.integration("acme.inspect", { on: { ok: "decide" } }),
         decide: step.branch({
-          cases: [{ if: "steps.inspect.outputs.head_sah == 'abc'", finish: "success" }],
+          cases: [{ if: `steps.inspect.outputs.${field} == 'abc'`, finish: "success" }],
           else: "failed",
         }),
       },
     });
+    validateWorkflowIR(ir, { integrations: [acme] });
+  };
 
-    expect(() => validateWorkflowIR(ir, { integrations: [acme] })).toThrow("head_sah");
+  it.each([
+    ["", z.object({ head_sha: z.string() })],
+    [" with a field JSON Schema cannot express", z.object({ head_sha: z.string(), at: z.date() })],
+  ])("checks an integration output schema%s", (_name, outputSchema) => {
+    expect(validateReading(outputSchema, "head_sah")).toThrow("head_sah");
+  });
+
+  it("accepts a field that parsing an integration output drops, since the run keeps it", () => {
+    const outputSchema = z
+      .object({ head_sha: z.string(), tag: z.string() })
+      .transform(({ head_sha }) => ({ head_sha }))
+      .pipe(z.object({ head_sha: z.string() }));
+
+    expect(validateReading(outputSchema, "tag")).not.toThrow();
   });
 });
 

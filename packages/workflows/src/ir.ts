@@ -897,7 +897,11 @@ function declaredOutputSchema(
     return undefined;
   }
   const schema = integrations(step.integration)?.steps?.[step.step]?.outputSchema;
-  return isZodSchema(schema) ? zodToJsonSchema(schema, { unrepresentable: "any" }) : schema;
+  if (!isZodSchema(schema)) {
+    return schema;
+  }
+  // The engine validates an output and stores it as it was given, not as parsing returns it.
+  return zodToJsonSchema(schema, { io: "input", unrepresentable: "any" });
 }
 
 function validateExpressionReferences(
@@ -907,6 +911,23 @@ function validateExpressionReferences(
 ): WorkflowValidationIssue[] {
   const issues: WorkflowValidationIssue[] = [];
   const declaredValues = new Set(Object.keys(ir.values ?? {}));
+
+  const checkOutputPath = (stepId: string, path: readonly string[], location: string): void => {
+    const schema = declaredOutputSchema(ir.states[stepId], integrations);
+    if (schema === undefined) {
+      return;
+    }
+    const undeclared = findUndeclaredProperty(schema, path);
+    if (undeclared === undefined) {
+      return;
+    }
+    issues.push({
+      path: location,
+      message:
+        `expression references "steps.${stepId}.outputs.${path.join(".")}", ` +
+        `but "${undeclared}" is not declared in the output schema of "${stepId}"`,
+    });
+  };
 
   const checkExpr = (expr: ExprNode | undefined, location: string): void => {
     if (expr === undefined) {
@@ -920,17 +941,7 @@ function validateExpressionReferences(
         });
       }
       if (refPath.namespace === "steps" && refPath.field === "outputs") {
-        const schema = declaredOutputSchema(ir.states[refPath.stepId], integrations);
-        const undeclared =
-          schema === undefined ? undefined : findUndeclaredProperty(schema, refPath.path);
-        if (undeclared !== undefined) {
-          issues.push({
-            path: location,
-            message:
-              `expression references "steps.${refPath.stepId}.outputs.${refPath.path.join(".")}", ` +
-              `but "${undeclared}" is not declared in the output schema of "${refPath.stepId}"`,
-          });
-        }
+        checkOutputPath(refPath.stepId, refPath.path, location);
       }
       if (refPath.namespace === "values" && !declaredValues.has(refPath.name)) {
         issues.push({

@@ -41,12 +41,18 @@ export function normalizeJsonSchema(schema: JsonSchema): JsonSchema {
   return cloned;
 }
 
-/** `unrepresentable: "any"` leaves open what JSON Schema cannot express, instead of throwing. */
+/**
+ * `io: "input"` describes the values the schema accepts rather than the ones parsing returns.
+ * `unrepresentable: "any"` leaves open what JSON Schema cannot express, instead of throwing.
+ */
 export function zodToJsonSchema(
   schema: z.ZodType,
-  { unrepresentable = "throw" }: { readonly unrepresentable?: "throw" | "any" } = {},
+  {
+    io = "output",
+    unrepresentable = "throw",
+  }: { readonly io?: "input" | "output"; readonly unrepresentable?: "throw" | "any" } = {},
 ): JsonSchema {
-  const options = { target: "draft-7", unrepresentable } as const;
+  const options = { target: "draft-7", io, unrepresentable } as const;
   const raw = z.toJSONSchema(schema, options) as Record<string, unknown>;
   delete raw["$schema"];
   if (!isJsonObject(raw)) {
