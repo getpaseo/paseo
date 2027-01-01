@@ -31,6 +31,7 @@ import { ensureValidJson } from "../../json-utils.js";
 import { CompactUsageReportSchema, projectCompactUsageReport } from "./usage-projection.js";
 import type { TargetUsageReport } from "../../plugins/usage-sources/index.js";
 import { applyRecordPatch } from "../../record-patch.js";
+import { normalizeStringifiedObjectInput } from "./stringified-object-input.js";
 import type { Logger } from "pino";
 
 import type { AgentMode, AgentProvider, AgentSessionConfig } from "../agent-sdk-types.js";
@@ -790,7 +791,7 @@ function createToolCatalog(
       typeof (inputSchema as { safeParseAsync?: unknown }).safeParseAsync === "function"
         ? (inputSchema as z.ZodType)
         : z.object(inputSchema as z.ZodRawShape).passthrough();
-    const result = await schema.safeParseAsync(input);
+    const result = await schema.safeParseAsync(normalizeStringifiedObjectInput(schema, input));
     if (!result.success) {
       throw new PaseoToolInputError(result.error.message, result.error.issues);
     }
