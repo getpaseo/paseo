@@ -10,7 +10,6 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  readFileSync,
   readlinkSync,
   rmSync,
   symlinkSync,
@@ -19,6 +18,11 @@ import {
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import {
+  appManifestPathFrom,
+  buildMergedPatchTable,
+} from "../../app/gpui/desktop-test-patches.mjs";
 
 const bridge = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const app = path.join(bridge, "../app/gpui");
@@ -54,11 +58,13 @@ const autolinked = path.join(testApp, "desktop/autolink");
 
 // Autolinking adds to the throwaway app's manifest the patches that point
 // crates.io at the installed React Native GPUI and the GPUI Kit compat crates.
-const manifestText = readFileSync(path.join(testApp, "desktop/Cargo.toml"), "utf8");
+// Merge unmanaged desktop app patches (such as the pinned `gpui-base` fork).
 const config = path.join(testApp, "desktop/.cargo/config.toml");
 mkdirSync(path.dirname(config), { recursive: true });
-const [patchTable] = manifestText.match(/^\[patch\.crates-io\]$(\n(?!\[).*)*/mu);
-writeFileSync(config, `${patchTable.trimEnd()}\n`);
+writeFileSync(
+  config,
+  buildMergedPatchTable(path.join(testApp, "desktop/Cargo.toml"), appManifestPathFrom(app)),
+);
 
 const appLock = path.join(app, "desktop/Cargo.lock");
 if (existsSync(appLock)) {

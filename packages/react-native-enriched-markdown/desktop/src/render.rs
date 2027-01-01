@@ -2,7 +2,7 @@ use crate::interaction::{link_hover_payload, release_scroll, HoveredLink, Intera
 use crate::layout::{
     BulletKind, ImageAtom, InteractiveLinkRect, LaidOutDocument, LaidOutItem, LinkSpan,
 };
-use crate::model::hs_color;
+use crate::model::{hs_color, FindMatchStyle};
 use crate::selection::{BlockSource, Highlights};
 use gpui::{
     canvas, div, px, AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId,
@@ -20,7 +20,68 @@ use std::ops::Range;
 /// The highlight of a selection the app did not give a color for.
 const DEFAULT_SELECTION_COLOR: u32 = 0x663B_82F6;
 
-fn subtract_ranges(base: Range<usize>, excluded: &[Range<usize>]) -> Vec<Range<usize>> {
+/// `paragraph` with `style` applied to the text in `ranges`, which are ascending
+/// and do not overlap. Only how text is painted may change, never its metrics.
+fn restyled<'a>(
+    paragraph: Cow<'a, RichParagraph>,
+    ranges: &[Range<usize>],
+    style: impl Fn(&mut RichTextRun),
+) -> Cow<'a, RichParagraph> {
+    if ranges.is_empty() {
+        return paragraph;
+    }
+    let mut runs = Vec::with_capacity(paragraph.runs.len() + ranges.len() * 2);
+    let mut cursor = 0usize;
+    for run in &paragraph.runs {
+        let run_start = cursor;
+        let run_end = cursor + run.text.len();
+        cursor = run_end;
+
+        let slice = |from: usize, to: usize| {
+            let mut part = run.clone();
+            part.text = run.text[from - run_start..to - run_start].to_string();
+            part
+        };
+        let mut pos = run_start;
+        for range in ranges {
+            let (start, end) = (range.start.max(pos), range.end.min(run_end));
+            if start >= end {
+                continue;
+            }
+            if pos < start {
+                runs.push(slice(pos, start));
+            }
+            let mut hit = slice(start, end);
+            style(&mut hit);
+            runs.push(hit);
+            pos = end;
+        }
+        if pos < run_end {
+            runs.push(slice(pos, run_end));
+        }
+    }
+
+    Cow::Owned(RichParagraph {
+        runs,
+        text_align: paragraph.text_align,
+        max_lines: paragraph.max_lines,
+    })
+}
+
+/// Paints the active find match as part of the text itself, so it replaces an
+/// inline code chip's background and ends where each line's glyphs do.
+fn paint_match<'a>(
+    paragraph: Cow<'a, RichParagraph>,
+    ranges: &[Range<usize>],
+    style: FindMatchStyle,
+) -> Cow<'a, RichParagraph> {
+    restyled(paragraph, ranges, |run| {
+        run.background_color = style.background_color;
+        run.color = style.color;
+    })
+}
+
+pub(crate) fn subtract_ranges(base: Range<usize>, excluded: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut parts = vec![base];
     for ex in excluded {
         let mut next = Vec::with_capacity(parts.len());
@@ -60,53 +121,9 @@ pub fn apply_hover_underline<'a>(
             underline_ranges.extend(subtract_ranges(link.byte_range.clone(), &excluded));
         }
     }
-    if underline_ranges.is_empty() {
-        return Cow::Borrowed(paragraph);
-    }
     underline_ranges.sort_by_key(|range| range.start);
-
-    let mut runs = Vec::with_capacity(paragraph.runs.len() + underline_ranges.len());
-    let mut cursor = 0usize;
-    for run in &paragraph.runs {
-        let run_start = cursor;
-        let run_end = cursor + run.text.len();
-        cursor = run_end;
-
-        let mut pos = run_start;
-        for range in &underline_ranges {
-            if range.end <= run_start || range.start >= run_end {
-                continue;
-            }
-            let overlap_start = range.start.max(run_start);
-            let overlap_end = range.end.min(run_end);
-            if overlap_end <= pos {
-                continue;
-            }
-            if pos < overlap_start {
-                let mut before = run.clone();
-                before.text = run.text[pos - run_start..overlap_start - run_start].to_string();
-                runs.push(before);
-            }
-            let slice_start = overlap_start.max(pos);
-            if slice_start < overlap_end {
-                let mut hit = run.clone();
-                hit.text = run.text[slice_start - run_start..overlap_end - run_start].to_string();
-                hit.underline = true;
-                runs.push(hit);
-                pos = overlap_end;
-            }
-        }
-        if pos < run_end {
-            let mut after = run.clone();
-            after.text = run.text[pos - run_start..].to_string();
-            runs.push(after);
-        }
-    }
-
-    Cow::Owned(RichParagraph {
-        runs,
-        text_align: paragraph.text_align,
-        max_lines: paragraph.max_lines,
+    restyled(Cow::Borrowed(paragraph), &underline_ranges, |run| {
+        run.underline = true
     })
 }
 
@@ -158,11 +175,15 @@ pub fn render_document(
     for (idx, item) in doc.items.iter().enumerate() {
         let element = match item {
             LaidOutItem::Paragraph(para) => {
-                let paragraph = apply_hover_underline(
-                    &para.paragraph,
-                    &para.links,
-                    &para.image_atoms,
-                    hovered_link_id,
+                let paragraph = paint_match(
+                    apply_hover_underline(
+                        &para.paragraph,
+                        &para.links,
+                        &para.image_atoms,
+                        hovered_link_id,
+                    ),
+                    &highlights.match_ranges(BlockSource::Paragraph(idx)),
+                    doc.find_match,
                 );
                 div()
                     .absolute()
@@ -274,8 +295,13 @@ pub fn render_document(
                 }
 
                 let (code_w, code_h) = (view.text_width, view.text_height);
+                let code = paint_match(
+                    Cow::Borrowed(&cb.paragraph),
+                    &highlights.match_ranges(BlockSource::Code(idx)),
+                    doc.find_match,
+                );
                 let code_canvas = selectable_text(
-                    &cb.paragraph,
+                    &code,
                     code_w,
                     code_h,
                     highlights.rects(BlockSource::Code(idx)),
@@ -320,16 +346,20 @@ pub fn render_document(
                         .px(px(cell.pad_x))
                         .py(px(cell.pad_y));
                     let (text_w, text_h) = cell.text_size();
-                    let paragraph =
-                        apply_hover_underline(&cell.paragraph, &cell.links, &[], hovered_link_id);
+                    let source = BlockSource::TableCell {
+                        item: idx,
+                        cell: cell_idx,
+                    };
+                    let paragraph = paint_match(
+                        apply_hover_underline(&cell.paragraph, &cell.links, &[], hovered_link_id),
+                        &highlights.match_ranges(source),
+                        doc.find_match,
+                    );
                     cell_div = cell_div.child(selectable_text(
                         &paragraph,
                         text_w,
                         text_h,
-                        highlights.rects(BlockSource::TableCell {
-                            item: idx,
-                            cell: cell_idx,
-                        }),
+                        highlights.rects(source),
                         selection_color,
                     ));
                     content = content.child(cell_div);
@@ -901,5 +931,118 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("α", false), ("β", true), ("\u{a0}", false), ("γ", true)]
         );
+    }
+}
+
+#[cfg(test)]
+mod find_match_tests {
+    use super::*;
+    use crate::find::FindMatch;
+    use crate::layout::layout_document;
+    use crate::model::MarkdownSnapshot;
+    use crate::selection::tests::text;
+    use serde_json::{json, Value};
+
+    /// `say `, a chip reading `needle here`, and ` after`, with `range` found.
+    const FILL: u32 = 0xFFC0_9664;
+    const INK: u32 = 0xFF18_1B1A;
+
+    fn painted(range: Range<usize>) -> (RichParagraph, RichParagraph) {
+        painted_with(range, json!({ "backgroundColor": FILL, "color": INK }))
+    }
+
+    fn painted_with(range: Range<usize>, find_match: Value) -> (RichParagraph, RichParagraph) {
+        let snapshot: MarkdownSnapshot = serde_json::from_value(json!({
+            "ast": { "type": "Document", "children": [{ "type": "Paragraph", "children": [
+                text("say "),
+                { "type": "Code", "content": "needle here" },
+                text(" after"),
+            ] }] },
+            "style": {
+                "code": { "backgroundColor": 0xFF22_2222u32 },
+                "findMatch": find_match,
+            },
+        }))
+        .expect("snapshot");
+        let doc = layout_document(&snapshot, Some(600.0));
+        let LaidOutItem::Paragraph(laid_out) = &doc.items[0] else {
+            panic!("a paragraph");
+        };
+        let source = BlockSource::Paragraph(0);
+        let highlights = Highlights::default().with_match(FindMatch { source, range });
+        let painted = paint_match(
+            Cow::Borrowed(&laid_out.paragraph),
+            &highlights.match_ranges(source),
+            doc.find_match,
+        );
+        (laid_out.paragraph.clone(), painted.into_owned())
+    }
+
+    fn text_where(paragraph: &RichParagraph, color: u32) -> String {
+        let marked = paragraph.runs.iter();
+        let marked = marked.filter(|run| run.background_color == color);
+        marked.map(|run| run.text.as_str()).collect()
+    }
+
+    fn whole(paragraph: &RichParagraph) -> String {
+        paragraph.runs.iter().map(|run| run.text.as_str()).collect()
+    }
+
+    #[test]
+    fn the_match_replaces_the_inline_code_chip_behind_it() {
+        // From the prose into the middle of the chip.
+        let (plain, painted) = painted(0..10);
+        let chip = plain.runs.iter().find(|run| run.background_color != 0);
+        let chip = chip.expect("a chip").background_color;
+
+        assert_eq!(text_where(&painted, FILL), "say needle");
+        assert_eq!(text_where(&painted, chip), " here");
+        assert!(painted
+            .runs
+            .iter()
+            .filter(|run| run.background_color == FILL)
+            .all(|run| run.color == INK));
+    }
+
+    #[test]
+    fn the_app_can_choose_the_match_colors() {
+        let (background, color) = (0xFF7C_3AEDu32, 0xFFFF_FFFFu32);
+        let (_, painted) = painted_with(
+            0..10,
+            json!({ "backgroundColor": background, "color": color }),
+        );
+
+        assert_eq!(text_where(&painted, background), "say needle");
+        assert!(painted
+            .runs
+            .iter()
+            .filter(|run| run.background_color == background)
+            .all(|run| run.color == color));
+    }
+
+    #[test]
+    fn a_transparent_fill_stays_transparent() {
+        let color = 0xFFDC_2626u32;
+        let (_, painted) = painted_with(4..10, json!({ "backgroundColor": 0, "color": color }));
+
+        let found = painted.runs.iter().find(|run| run.text == "needle");
+        let found = found.expect("the match");
+        assert_eq!((found.background_color, found.color), (0, color));
+    }
+
+    #[test]
+    fn painting_the_match_leaves_the_text_as_it_was_shaped() {
+        let (plain, painted) = painted(2..13);
+        let metrics = |paragraph: &RichParagraph| {
+            let runs = paragraph.runs.iter();
+            runs.flat_map(|run| {
+                let shape = (run.family.clone(), run.size.to_bits(), run.weight);
+                run.text.chars().map(move |c| (c, shape.clone()))
+            })
+            .collect::<Vec<_>>()
+        };
+
+        assert_eq!(whole(&painted), whole(&plain));
+        assert_eq!(metrics(&painted), metrics(&plain));
     }
 }

@@ -45,6 +45,21 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
     double height;
     };
 
+  struct OnFindResultActiveRect {
+      double top;
+    double left;
+    double width;
+    double height;
+    bool inScroller;
+    };
+
+  struct OnFindResult {
+      int count;
+    std::string query;
+    int activeIndex;
+    OnFindResultActiveRect activeRect;
+    };
+
   struct OnImagePress {
       std::string url;
     std::string altText;
@@ -98,6 +113,8 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
   void onLinkContextMenu(OnLinkContextMenu value) const;
 
   void onLinkHover(OnLinkHover value) const;
+
+  void onFindResult(OnFindResult value) const;
 
   void onImagePress(OnImagePress value) const;
 
@@ -357,6 +374,21 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
     double height;
     };
 
+  struct OnFindResultActiveRect {
+      double top;
+    double left;
+    double width;
+    double height;
+    bool inScroller;
+    };
+
+  struct OnFindResult {
+      int count;
+    std::string query;
+    int activeIndex;
+    OnFindResultActiveRect activeRect;
+    };
+
   struct OnImagePress {
       std::string url;
     std::string altText;
@@ -410,6 +442,8 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
   void onLinkContextMenu(OnLinkContextMenu value) const;
 
   void onLinkHover(OnLinkHover value) const;
+
+  void onFindResult(OnFindResult value) const;
 
   void onImagePress(OnImagePress value) const;
 

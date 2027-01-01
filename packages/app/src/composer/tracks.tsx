@@ -30,7 +30,7 @@ import {
   useHorizontalScrollBoundary,
 } from "@/components/ui/horizontal-scroll-boundary";
 import { STATUS_RING_HALO_INSET } from "@/components/status-ring/geometry";
-import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
+import { useChatColumnRailPadding } from "@/chat-rail";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { useKeyedState } from "@/hooks/use-keyed-state";
@@ -62,12 +62,12 @@ export function ComposerTrackBar({
   trackViewportRef?: RefObject<View | null>;
 }): ReactElement {
   const isCompact = useIsCompactFormFactor();
+  const railPadding = useChatColumnRailPadding();
   const scrollGesture = usePanelAwareHorizontalScrollGesture();
   const scrollBoundary = useHorizontalScrollBoundary();
   return (
     <View
-      style={[styles.bar, isCompact ? styles.barCompact : styles.barWide]}
-      dataSet={CHAT_COLUMN_RAIL_DATASET}
+      style={[styles.bar, isCompact ? styles.barCompact : styles.barWide, railPadding]}
       pointerEvents="box-none"
     >
       <View ref={trackViewportRef} style={styles.trackViewport} pointerEvents="box-none">

@@ -92,6 +92,7 @@ import {
   HostDevicesPage,
   HostToolsPage,
   HostDaemonPage,
+  HostStatusBadges,
   HostWorkspacesPage,
   HostProvidersPage,
   HostUsagePage,
@@ -1003,6 +1004,23 @@ function useSettingsPageNames(view: SettingsView): { pageTitle?: string; host?: 
   };
 }
 
+/** What a page's title holds beside and under its name. */
+function useTitleSlots(view: SettingsView, host: PageHost | undefined) {
+  const devicesServerId = view.kind === "host" && view.section === "devices" ? view.serverId : null;
+  const daemonServerId = view.kind === "host" && view.section === "daemon" ? host?.serverId : null;
+  const showsShortcuts = view.kind === "section" && view.section === "shortcuts";
+  const actions = useMemo(() => {
+    if (devicesServerId) return <PairDeviceHeaderAction serverId={devicesServerId} />;
+    if (showsShortcuts) return <ResetAllShortcutsAction />;
+    return undefined;
+  }, [devicesServerId, showsShortcuts]);
+  const status = useMemo(
+    () => (daemonServerId ? <HostStatusBadges serverId={daemonServerId} /> : undefined),
+    [daemonServerId],
+  );
+  return { actions, status };
+}
+
 function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
   const router = useRouter();
   const { t } = useTranslation();
@@ -1211,13 +1229,7 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
     confirmLeave(() => returnFromSettings({ kind: "root" }, { canOpenSidebar }));
   }, [confirmLeave, isCompactLayout, hosts.length]);
 
-  const devicesServerId = view.kind === "host" && view.section === "devices" ? view.serverId : null;
-  const showsShortcuts = view.kind === "section" && view.section === "shortcuts";
-  const detailActions = useMemo(() => {
-    if (devicesServerId) return <PairDeviceHeaderAction serverId={devicesServerId} />;
-    if (showsShortcuts) return <ResetAllShortcutsAction />;
-    return undefined;
-  }, [devicesServerId, showsShortcuts]);
+  const titleSlots = useTitleSlots(view, host);
 
   const aboutDiagnostics = useMemo(
     () => ({
@@ -1365,7 +1377,8 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
                 title={pageTitle}
                 host={host}
                 onBack={isCompactLayout ? handleBackFromDetail : undefined}
-                actions={detailActions}
+                actions={titleSlots.actions}
+                status={titleSlots.status}
                 titleTestID={isCompactLayout ? undefined : "settings-detail-header-title"}
                 testID={isCompactLayout ? undefined : "settings-detail-scroll-body"}
               >

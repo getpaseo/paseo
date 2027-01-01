@@ -4,6 +4,7 @@ import type {
   ImageContextMenuEvent as NativeImageContextMenuEvent,
   LinkContextMenuEvent as NativeLinkContextMenuEvent,
   LinkHoverEvent as NativeLinkHoverEvent,
+  FindResultEvent as NativeFindResultEvent,
   MarkdownStyleInternal,
 } from '../EnrichedMarkdownTextNativeComponent';
 import EnrichedMarkdownNativeComponent from '../EnrichedMarkdownNativeComponent';
@@ -42,6 +43,7 @@ import type {
   LinkLongPressEvent,
   LinkContextMenuEvent,
   LinkHoverEvent,
+  FindResultEvent,
   ImagePressEvent,
   ImageContextMenuEvent,
   TaskListItemPressEvent,
@@ -65,6 +67,7 @@ export type {
   LinkLongPressEvent,
   LinkContextMenuEvent,
   LinkHoverEvent,
+  FindResultEvent,
   ImagePressEvent,
   ImageContextMenuEvent,
   TaskListItemPressEvent,
@@ -153,6 +156,7 @@ export const EnrichedMarkdownText = ({
   onLinkLongPress,
   onLinkContextMenu,
   onLinkHover,
+  onFindResult,
   onImagePress,
   onImageContextMenu,
   onTaskListItemPress,
@@ -363,6 +367,14 @@ export const EnrichedMarkdownText = ({
     [onLinkHover]
   );
 
+  const handleFindResult = useCallback(
+    (e: NativeSyntheticEvent<NativeFindResultEvent>) => {
+      const { count, query, activeIndex, activeRect } = e.nativeEvent;
+      onFindResult?.({ count, query, activeIndex, activeRect });
+    },
+    [onFindResult]
+  );
+
   const handleImagePress = useCallback(
     (e: NativeSyntheticEvent<ImagePressEvent>) => {
       const { url, altText } = e.nativeEvent;
@@ -477,6 +489,7 @@ export const EnrichedMarkdownText = ({
     onLinkLongPress: handleLinkLongPress,
     onLinkContextMenu: handleLinkContextMenu,
     onLinkHover: handleLinkHover,
+    onFindResult: handleFindResult,
     onImagePress: handleImagePress,
     enableImagePress: onImagePress != null,
     onImageContextMenu: handleImageContextMenu,

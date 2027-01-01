@@ -321,9 +321,9 @@ function OwnerDevicesBody({
   const { serverId, serverInfo } = data;
   return (
     <>
-      <View style={settingsStyles.section}>
+      <SettingsSection>
         <SignInStatusAlert status={model.hostAccess.signIn} />
-      </View>
+      </SettingsSection>
       <DevicesAccessSection
         serverId={serverId}
         disabled={controlsDisabled}
@@ -470,7 +470,7 @@ export function AccountsDevicesView({
   const connectionAlert = renderConnectionAlert(offlineFallback);
   const accessErrorBanner =
     isOnline && access.state.status === "error" ? (
-      <View style={settingsStyles.section}>
+      <SettingsSection>
         <Alert
           size="sm"
           variant="error"
@@ -478,7 +478,7 @@ export function AccountsDevicesView({
           description={access.state.message}
           testID="devices-access-error-banner"
         />
-      </View>
+      </SettingsSection>
     ) : null;
 
   let body: ReactNode;

@@ -1217,6 +1217,28 @@ describe("OMP agent client and session", () => {
     );
   });
 
+  test("steers an autonomous turn that OMP started itself", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    const session = omp.requireSession();
+    const runtime = omp.runtime();
+    runtime.beginTurn();
+    await waitForImmediate();
+
+    const [autonomousTurnId] = omp.turnStartIds();
+    expect(autonomousTurnId).toMatch(/^autonomous-/);
+
+    await expect(
+      session.steerActiveTurn?.("check this now", { expectedTurnId: autonomousTurnId! }),
+    ).resolves.toEqual({ status: "accepted" });
+    await expect(
+      session.steerActiveTurn?.("stale", { expectedTurnId: "wrong-turn-id" }),
+    ).resolves.toEqual({ status: "unavailable" });
+
+    runtime.finishTurn();
+    await waitForImmediate();
+  });
+
   test("follows the thinking level OMP switches to on its own", async () => {
     const omp = new OmpHarness();
     await omp.start({ thinkingOptionId: "low" });

@@ -29,6 +29,35 @@ export interface LinkHoverEvent {
     width: number;
     height: number;
 }
+export interface FindResultEvent {
+    /** Number of matches in the rendered Markdown. */
+    count: number;
+    /**
+     * The `findQuery` this result answers. Results arrive asynchronously, so
+     * compare it and `activeIndex` with what you last asked for.
+     */
+    query: string;
+    /**
+     * The `findActiveIndex` this result answers, even past the last match. Absent
+     * when the index was -1 or unset.
+     */
+    activeIndex?: number;
+    /**
+     * Bounds of the active match, in the view's own coordinates. Absent when no
+     * match is active.
+     */
+    activeRect?: {
+        top: number;
+        left: number;
+        width: number;
+        height: number;
+        /**
+         * The match is inside a sideways-scrolling code block or table, which the
+         * view scrolls itself. `left` ignores that sideways scroll.
+         */
+        inScroller: boolean;
+    };
+}
 export interface ImagePressEvent {
     url: string;
     altText: string;

@@ -2518,6 +2518,46 @@ static inline folly::dynamic toDynamic(const EnrichedMarkdownMarkdownStyleHighli
 }
 #endif
 
+struct EnrichedMarkdownMarkdownStyleFindMatchStruct {
+  SharedColor color{};
+  SharedColor backgroundColor{};
+
+
+#ifdef RN_SERIALIZABLE_STATE
+  bool operator==(const EnrichedMarkdownMarkdownStyleFindMatchStruct&) const = default;
+
+  folly::dynamic toDynamic() const {
+    folly::dynamic result = folly::dynamic::object();
+    result["color"] = ::facebook::react::toDynamic(color);
+    result["backgroundColor"] = ::facebook::react::toDynamic(backgroundColor);
+    return result;
+  }
+#endif
+};
+
+static inline void fromRawValue(const PropsParserContext& context, const RawValue &value, EnrichedMarkdownMarkdownStyleFindMatchStruct &result) {
+  auto map = (std::unordered_map<std::string, RawValue>)value;
+
+  auto tmp_color = map.find("color");
+  if (tmp_color != map.end()) {
+    fromRawValue(context, tmp_color->second, result.color);
+  }
+  auto tmp_backgroundColor = map.find("backgroundColor");
+  if (tmp_backgroundColor != map.end()) {
+    fromRawValue(context, tmp_backgroundColor->second, result.backgroundColor);
+  }
+}
+
+static inline std::string toString(const EnrichedMarkdownMarkdownStyleFindMatchStruct &value) {
+  return "[Object EnrichedMarkdownMarkdownStyleFindMatchStruct]";
+}
+
+#ifdef RN_SERIALIZABLE_STATE
+static inline folly::dynamic toDynamic(const EnrichedMarkdownMarkdownStyleFindMatchStruct &value) {
+  return value.toDynamic();
+}
+#endif
+
 struct EnrichedMarkdownMarkdownStyleStruct {
   EnrichedMarkdownMarkdownStyleParagraphStruct paragraph{};
   EnrichedMarkdownMarkdownStyleH1Struct h1{};
@@ -2548,6 +2588,7 @@ struct EnrichedMarkdownMarkdownStyleStruct {
   EnrichedMarkdownMarkdownStyleSuperscriptStruct superscript{};
   EnrichedMarkdownMarkdownStyleSubscriptStruct subscript{};
   EnrichedMarkdownMarkdownStyleHighlightStruct highlight{};
+  EnrichedMarkdownMarkdownStyleFindMatchStruct findMatch{};
 
 
 #ifdef RN_SERIALIZABLE_STATE
@@ -2584,6 +2625,7 @@ struct EnrichedMarkdownMarkdownStyleStruct {
     result["superscript"] = ::facebook::react::toDynamic(superscript);
     result["subscript"] = ::facebook::react::toDynamic(subscript);
     result["highlight"] = ::facebook::react::toDynamic(highlight);
+    result["findMatch"] = ::facebook::react::toDynamic(findMatch);
     return result;
   }
 #endif
@@ -2707,6 +2749,10 @@ static inline void fromRawValue(const PropsParserContext& context, const RawValu
   auto tmp_highlight = map.find("highlight");
   if (tmp_highlight != map.end()) {
     fromRawValue(context, tmp_highlight->second, result.highlight);
+  }
+  auto tmp_findMatch = map.find("findMatch");
+  if (tmp_findMatch != map.end()) {
+    fromRawValue(context, tmp_findMatch->second, result.findMatch);
   }
 }
 
@@ -3608,6 +3654,8 @@ class EnrichedMarkdownProps final : public ViewProps {
 
   std::string markdown{};
   EnrichedMarkdownMarkdownStyleStruct markdownStyle{};
+  std::string findQuery{};
+  int findActiveIndex{-1};
   bool enableImagePress{false};
   bool enableImageContextMenu{false};
   bool enableTaskListItemToggle{true};
@@ -7119,6 +7167,46 @@ static inline folly::dynamic toDynamic(const EnrichedMarkdownTextMarkdownStyleHi
 }
 #endif
 
+struct EnrichedMarkdownTextMarkdownStyleFindMatchStruct {
+  SharedColor color{};
+  SharedColor backgroundColor{};
+
+
+#ifdef RN_SERIALIZABLE_STATE
+  bool operator==(const EnrichedMarkdownTextMarkdownStyleFindMatchStruct&) const = default;
+
+  folly::dynamic toDynamic() const {
+    folly::dynamic result = folly::dynamic::object();
+    result["color"] = ::facebook::react::toDynamic(color);
+    result["backgroundColor"] = ::facebook::react::toDynamic(backgroundColor);
+    return result;
+  }
+#endif
+};
+
+static inline void fromRawValue(const PropsParserContext& context, const RawValue &value, EnrichedMarkdownTextMarkdownStyleFindMatchStruct &result) {
+  auto map = (std::unordered_map<std::string, RawValue>)value;
+
+  auto tmp_color = map.find("color");
+  if (tmp_color != map.end()) {
+    fromRawValue(context, tmp_color->second, result.color);
+  }
+  auto tmp_backgroundColor = map.find("backgroundColor");
+  if (tmp_backgroundColor != map.end()) {
+    fromRawValue(context, tmp_backgroundColor->second, result.backgroundColor);
+  }
+}
+
+static inline std::string toString(const EnrichedMarkdownTextMarkdownStyleFindMatchStruct &value) {
+  return "[Object EnrichedMarkdownTextMarkdownStyleFindMatchStruct]";
+}
+
+#ifdef RN_SERIALIZABLE_STATE
+static inline folly::dynamic toDynamic(const EnrichedMarkdownTextMarkdownStyleFindMatchStruct &value) {
+  return value.toDynamic();
+}
+#endif
+
 struct EnrichedMarkdownTextMarkdownStyleStruct {
   EnrichedMarkdownTextMarkdownStyleParagraphStruct paragraph{};
   EnrichedMarkdownTextMarkdownStyleH1Struct h1{};
@@ -7149,6 +7237,7 @@ struct EnrichedMarkdownTextMarkdownStyleStruct {
   EnrichedMarkdownTextMarkdownStyleSuperscriptStruct superscript{};
   EnrichedMarkdownTextMarkdownStyleSubscriptStruct subscript{};
   EnrichedMarkdownTextMarkdownStyleHighlightStruct highlight{};
+  EnrichedMarkdownTextMarkdownStyleFindMatchStruct findMatch{};
 
 
 #ifdef RN_SERIALIZABLE_STATE
@@ -7185,6 +7274,7 @@ struct EnrichedMarkdownTextMarkdownStyleStruct {
     result["superscript"] = ::facebook::react::toDynamic(superscript);
     result["subscript"] = ::facebook::react::toDynamic(subscript);
     result["highlight"] = ::facebook::react::toDynamic(highlight);
+    result["findMatch"] = ::facebook::react::toDynamic(findMatch);
     return result;
   }
 #endif
@@ -7308,6 +7398,10 @@ static inline void fromRawValue(const PropsParserContext& context, const RawValu
   auto tmp_highlight = map.find("highlight");
   if (tmp_highlight != map.end()) {
     fromRawValue(context, tmp_highlight->second, result.highlight);
+  }
+  auto tmp_findMatch = map.find("findMatch");
+  if (tmp_findMatch != map.end()) {
+    fromRawValue(context, tmp_findMatch->second, result.findMatch);
   }
 }
 
@@ -8209,6 +8303,8 @@ class EnrichedMarkdownTextProps final : public ViewProps {
 
   std::string markdown{};
   EnrichedMarkdownTextMarkdownStyleStruct markdownStyle{};
+  std::string findQuery{};
+  int findActiveIndex{-1};
   bool enableImagePress{false};
   bool enableImageContextMenu{false};
   bool enableTaskListItemToggle{true};

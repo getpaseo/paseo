@@ -1,7 +1,7 @@
 use crate::image_source::{resolve_image_source, ImageFit, ImageSource};
 use crate::model::{
     argb_or, normalize_font_family, parse_font_weight, text_align_of, AstNode, BlockStyle,
-    LinkVariantStyle, MarkdownSnapshot, MarkdownStyle,
+    FindMatchStyle, LinkVariantStyle, MarkdownSnapshot, MarkdownStyle,
 };
 use react_native_gpui::host_component::{
     measure_rich_text, measure_text, rich_text_range_rects, RichParagraph, RichTextAlign,
@@ -262,6 +262,7 @@ pub struct LaidOutDocument {
     pub selectable: bool,
     /// ARGB, `0` when the app did not choose one.
     pub selection_color: u32,
+    pub find_match: FindMatchStyle,
     pub width: f32,
     pub height: f32,
     pub items: Vec<LaidOutItem>,
@@ -1940,6 +1941,7 @@ impl<'a> LayoutEngine<'a> {
         self.doc.content_hash = self.snapshot.content_hash;
         self.doc.selectable = self.snapshot.selectable;
         self.doc.selection_color = self.snapshot.selection_color;
+        self.doc.find_match = self.snapshot.style.find_match;
         self.doc.image_press_enabled = self.snapshot.enable_image_press;
         self.doc.image_context_menu_enabled = self.snapshot.enable_image_context_menu;
         let children = self.snapshot.ast.children_slice();

@@ -19,6 +19,7 @@ import {
   type MarkdownStyle,
 } from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
+import { useFindSurface } from "@/agent-stream/chat-find/surface";
 import {
   useAssistantFileLinkActions,
   useAssistantFileLinkEnvironment,
@@ -330,7 +331,10 @@ function linkModeOf({ kind }: ReadMarkdownLink): LinkMode {
 function MarkdownText(props: ComponentProps<typeof ThemedMarkdown> & { markdown: string }) {
   const linkMenuGestures = useLinkMenuLongPress(props.markdown);
   const linkHoverHandlers = useLinkHover();
-  return <ThemedMarkdown {...props} {...linkMenuGestures} {...linkHoverHandlers} />;
+  const findSurface = useFindSurface();
+  return (
+    <ThemedMarkdown {...props} {...linkMenuGestures} {...linkHoverHandlers} {...findSurface} />
+  );
 }
 
 function resolveHostMarkdownWorkspaceRoot(

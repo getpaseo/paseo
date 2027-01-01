@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -398,5 +401,53 @@ describe("a closing fence still being typed", () => {
     const state = beginTextReveal(`${code}\``);
     expect(visibleRevealedText(state, { streaming: true })).toBe(code);
     expect(visibleRevealedText(state, { streaming: false })).toBe(`${code}\``);
+  });
+
+  it("does not depend on markdown-it or linkify-it directly or transitively", () => {
+    const appSrc = path.resolve(import.meta.dirname, "..");
+    const visited = new Set<string>();
+    const externalPackages = new Set<string>();
+    const pending = [path.resolve(import.meta.dirname, "text-reveal.ts")];
+
+    const resolveLocal = (fromFile: string, specifier: string): string | null => {
+      const base = specifier.startsWith("@/")
+        ? path.join(appSrc, specifier.slice(2))
+        : path.resolve(path.dirname(fromFile), specifier);
+      for (const candidate of [
+        base,
+        `${base}.ts`,
+        `${base}.tsx`,
+        path.join(base, "index.ts"),
+        path.join(base, "index.tsx"),
+      ]) {
+        if (existsSync(candidate) && /\.[jt]sx?$/.test(candidate)) return candidate;
+      }
+      return null;
+    };
+
+    while (pending.length > 0) {
+      const file = pending.pop()!;
+      if (visited.has(file)) continue;
+      visited.add(file);
+      const { importedFiles } = ts.preProcessFile(readFileSync(file, "utf8"), true, true);
+      for (const { fileName: specifier } of importedFiles) {
+        if (!specifier.startsWith(".") && !specifier.startsWith("@/")) {
+          externalPackages.add(specifier);
+          continue;
+        }
+        const resolved = resolveLocal(file, specifier);
+        if (resolved) pending.push(resolved);
+      }
+    }
+
+    expect(
+      [...externalPackages].filter(
+        (pkg) =>
+          pkg === "markdown-it" ||
+          pkg.startsWith("markdown-it/") ||
+          pkg === "linkify-it" ||
+          pkg.startsWith("linkify-it/"),
+      ),
+    ).toEqual([]);
   });
 });

@@ -68,6 +68,22 @@ describe("create agent preferences", () => {
     });
   });
 
+  it("keeps the selected provider in memory when browser storage is full", async () => {
+    const storage = new FakeCreateAgentPreferenceStorage();
+    const preferences = new CreateAgentPreferencesService(storage);
+    const selection = preferences.update({ provider: "claude" });
+    await storage.nextWrite();
+    storage.failOldestWrite(new DOMException("Storage full", "QuotaExceededError"));
+
+    await expect(selection).resolves.toMatchObject({ provider: "claude" });
+    expect(storage.savedPreferences()).toBeNull();
+    const retry = preferences.update({});
+    await storage.nextWrite();
+    storage.finishOldestWrite();
+    await retry;
+    expect(storage.savedPreferences()).toMatchObject({ provider: "claude" });
+  });
+
   it("does not commit a failed write or leak it into the next update", async () => {
     const storage = new FakeCreateAgentPreferenceStorage();
     const preferences = new CreateAgentPreferencesService(storage);

@@ -4,9 +4,9 @@ import { View } from "react-native";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
-import { createActivePromptPublisher, type ChatOutlinePrompt } from "./model";
-import { ChatOutlineRail } from "./rail.web";
+import { cdp, page, userEvent } from "vitest/browser";
+import { createActivePromptPublisher, type ChatOutlinePrompt } from "../model";
+import { ChatOutlineRail } from "./index";
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -114,6 +114,12 @@ function mountRailInPanel(count: number) {
   return { prompts, setPanelActive: render };
 }
 
+async function emulateReducedMotion(value: "reduce" | "no-preference" | ""): Promise<void> {
+  await cdp().send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value }],
+  });
+}
+
 afterEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   for (const entry of mounted.splice(0)) {
@@ -122,7 +128,7 @@ afterEach(() => {
   }
 });
 
-describe("ChatOutlineRail", () => {
+describe("shared ChatOutlineRail", () => {
   beforeEach(async () => {
     await page.viewport(1280, 800);
   });
@@ -270,53 +276,45 @@ describe("ChatOutlineRail", () => {
       .toBeVisible();
   });
 
-  it("does not open the outline list when crossing horizontally across the rail", async () => {
+  it("does not open the outline list during a crossing slower than the hover delay", async () => {
     mountRail({ count: 150, activePromptIndex: 122 });
     await page.getByTestId("outside-transcript").hover();
 
-    const railBox = page.getByTestId("chat-outline-rail").element().getBoundingClientRect();
     const railEl = page.getByTestId("chat-outline-rail").element();
+    const railBox = railEl.getBoundingClientRect();
     const tickEl = page.getByTestId("chat-outline-range-tick-10").element().parentElement!;
     const outsideEl = page.getByTestId("outside-transcript").element();
+    const clientY = railBox.top + railBox.height / 2;
+    const dispatch = (target: Element, type: string, init: PointerEventInit) =>
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, ...init }));
+    const isListOpen = () => page.getByTestId("chat-outline-list").query() !== null;
 
-    railEl.dispatchEvent(
-      new PointerEvent("pointerover", {
-        bubbles: true,
-        relatedTarget: outsideEl,
-        clientX: railBox.right - 1,
-        clientY: railBox.top + railBox.height / 2,
-      }),
-    );
-    tickEl.dispatchEvent(
-      new PointerEvent("pointerover", {
-        bubbles: true,
-        relatedTarget: railEl,
-      }),
-    );
-    for (let step = 1; step <= 4; step += 1) {
-      railEl.dispatchEvent(
-        new PointerEvent("pointermove", {
-          bubbles: true,
-          clientX: railBox.right - 1 - step * 8,
-          clientY: railBox.top + railBox.height / 2,
-        }),
-      );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const enteredAt = railBox.right - 1;
+      // React works out who was entered from the element the pointer left.
+      const enterRail = () =>
+        dispatch(outsideEl, "pointerout", { relatedTarget: tickEl, clientX: enteredAt, clientY });
+      enterRail();
+      // 240 ms on the rail, against a hover delay of 150. An open list would outlive the 60 ms
+      // between two looks, because it stays for 160 after the pointer leaves.
+      for (let step = 1; step <= 4; step += 1) {
+        await vi.advanceTimersByTimeAsync(60);
+        expect(isListOpen(), `${step * 60} ms into the crossing`).toBe(false);
+        dispatch(railEl, "pointermove", { clientX: enteredAt - step * 8, clientY });
+      }
+      dispatch(tickEl, "pointerout", { relatedTarget: outsideEl });
+      for (let elapsed = 60; elapsed <= 240; elapsed += 60) {
+        await vi.advanceTimersByTimeAsync(60);
+        expect(isListOpen(), `${elapsed} ms after the crossing`).toBe(false);
+      }
+
+      enterRail();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(isListOpen(), "resting where the crossing began").toBe(true);
+    } finally {
+      vi.useRealTimers();
     }
-    tickEl.dispatchEvent(
-      new PointerEvent("pointerout", {
-        bubbles: true,
-        relatedTarget: outsideEl,
-      }),
-    );
-    railEl.dispatchEvent(
-      new PointerEvent("pointerout", {
-        bubbles: true,
-        relatedTarget: outsideEl,
-      }),
-    );
-
-    await new Promise((resolve) => setTimeout(resolve, 220));
-    await expect.element(page.getByTestId("chat-outline-list")).not.toBeInTheDocument();
   });
 
   it("opens the outline list when tapped with touch and dismisses on outside tap", async () => {
@@ -379,12 +377,13 @@ describe("ChatOutlineRail", () => {
     railEl.dispatchEvent(
       new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 3, deltaMode: 1 }),
     );
-    expect(scroller.scrollTop).toBe(initialScrollTop + 3 * 28);
+    await expect.poll(() => scroller.scrollTop).toBe(initialScrollTop + 3 * 28);
 
     railEl.dispatchEvent(
       new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 1, deltaMode: 2 }),
     );
-    expect(scroller.scrollTop).toBe(initialScrollTop + 3 * 28 + scroller.clientHeight);
+    // A page is the list's own height, border included.
+    await expect.poll(() => scroller.scrollTop).toBe(initialScrollTop + 3 * 28 + 316);
   });
 
   it("keeps the last prompt visible when hovering the final tick in a short pane", async () => {
@@ -422,6 +421,38 @@ describe("ChatOutlineRail", () => {
     expect(focused?.getAttribute("role")).toBe("option");
   });
 
+  it("jumps to the prompt of the focused row on Enter", async () => {
+    const onJumpToPrompt = vi.fn();
+    const { prompts } = mountRail({ count: 150, onJumpToPrompt });
+
+    await page.getByTestId("chat-outline-range-tick-5").hover();
+    await expect.element(page.getByTestId("chat-outline-list")).toBeVisible();
+    await page.getByTestId("chat-outline-list").hover();
+    (
+      page.getByTestId(`chat-outline-list-row-${prompts[33]!.seq}`).element() as HTMLElement
+    ).focus();
+    await userEvent.keyboard("{Tab}{Enter}");
+
+    await expect.poll(() => onJumpToPrompt.mock.calls).toEqual([[prompts[34]!.seq]]);
+    await expect.element(page.getByTestId("chat-outline-list")).not.toBeInTheDocument();
+  });
+
+  it("keeps focus on a row while the rail scrubs the list elsewhere", async () => {
+    const { prompts } = mountRail({ count: 500 });
+
+    await page.getByTestId("chat-outline-range-tick-0").hover();
+    await expect.element(page.getByTestId("chat-outline-list")).toBeVisible();
+    const testId = `chat-outline-list-row-${prompts[2]!.seq}`;
+    await userEvent.keyboard("{Tab}");
+    (page.getByTestId(testId).element() as HTMLElement).focus();
+
+    await page.getByTestId("chat-outline-range-tick-20").hover();
+    await expect
+      .element(page.getByTestId(`chat-outline-list-row-${prompts[420]!.seq}`))
+      .toBeVisible();
+    expect(document.activeElement?.getAttribute("data-testid")).toBe(testId);
+  });
+
   it("drops the preview card when the pane becomes inactive", async () => {
     const { prompts, setPanelActive } = mountRailInPanel(8);
 
@@ -454,5 +485,183 @@ describe("ChatOutlineRail", () => {
       window.dispatchEvent(new PointerEvent("pointerout", { relatedTarget: null }));
     });
     await expect.element(page.getByTestId("chat-outline-preview")).not.toBeInTheDocument();
+  });
+
+  it("fits the rail to its ticks, 8 px apart and centred in the pane", async () => {
+    mountRail({ count: 24 });
+    const pane = page.getByTestId("chat-pane").element().getBoundingClientRect();
+    const rail = page.getByTestId("chat-outline-rail").element().getBoundingClientRect();
+    expect(rail.height).toBe(192);
+    expect(rail.width).toBe(36);
+    expect(rail.top - pane.top).toBe((pane.height - 192) / 2);
+    const tops = [
+      ...page.getByTestId("chat-outline-rail").element().querySelectorAll('[role="tab"]'),
+    ].map((tab) => tab.getBoundingClientRect().top - rail.top);
+    expect(tops).toEqual(Array.from({ length: 24 }, (_, index) => index * 8));
+  });
+
+  it("jumps from the preview card's tick and keeps the pointer's place", async () => {
+    const onJumpToPrompt = vi.fn();
+    const { prompts } = mountRail({ count: 8, onJumpToPrompt });
+    await page.getByTestId(`chat-outline-tick-${prompts[3]!.seq}`).click();
+    expect(onJumpToPrompt).toHaveBeenCalledExactlyOnceWith(prompts[3]!.seq);
+  });
+
+  it("previews the prompt with keyboard focus and jumps to it on Enter", async () => {
+    const onJumpToPrompt = vi.fn();
+    const { prompts } = mountRail({ count: 8, onJumpToPrompt });
+    await userEvent.keyboard("{Tab}{Tab}");
+    await expect
+      .element(page.getByTestId("chat-outline-preview"))
+      .toHaveTextContent(prompts[1]!.preview);
+
+    await userEvent.keyboard("{Enter}");
+    expect(onJumpToPrompt).toHaveBeenCalledExactlyOnceWith(prompts[1]!.seq);
+    await expect.element(page.getByTestId("chat-outline-preview")).not.toBeInTheDocument();
+  });
+
+  it("puts the preview card away on Escape, for the keyboard and for the pointer", async () => {
+    const { prompts } = mountRail({ count: 8 });
+    await page.getByTestId("outside-transcript").hover();
+    const preview = page.getByTestId("chat-outline-preview");
+    await userEvent.keyboard("{Tab}");
+    await expect.element(preview).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(preview).not.toBeInTheDocument();
+
+    await page.getByTestId(`chat-outline-tick-${prompts[3]!.seq}`).hover();
+    await expect.element(preview).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(preview).not.toBeInTheDocument();
+  });
+
+  it("opens the list from keyboard focus and closes it when focus leaves", async () => {
+    mountRail({ count: 150, activePromptIndex: 122 });
+    await page.getByTestId("outside-transcript").hover();
+    await userEvent.keyboard("{Tab}");
+    const list = page.getByTestId("chat-outline-list");
+    await expect.element(list).toBeVisible();
+
+    act(() => (document.activeElement as HTMLElement).blur());
+    await expect.element(list).not.toBeInTheDocument();
+  });
+
+  it("keeps the list open while the pointer rests between the rail and the list", async () => {
+    mountRail({ count: 150, activePromptIndex: 122 });
+    await page.getByTestId("chat-outline-range-tick-12").hover();
+    const list = page.getByTestId("chat-outline-list");
+    await expect.element(list).toBeVisible();
+
+    const railBox = page.getByTestId("chat-outline-rail").element().getBoundingClientRect();
+    await page.elementLocator(document.body).hover({
+      position: { x: railBox.right + 2, y: railBox.top + railBox.height / 2 },
+      force: true,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await expect.element(list).toBeVisible();
+  });
+
+  it("prevents the wheel's default action over the rail only while the list is open", async () => {
+    mountRail({ count: 150, activePromptIndex: 122 });
+    const rail = page.getByTestId("chat-outline-rail").element();
+    const wheel = () =>
+      new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 28, deltaMode: 0 });
+    expect(rail.dispatchEvent(wheel())).toBe(true);
+
+    await page.getByTestId("chat-outline-range-tick-5").hover();
+    await expect.element(page.getByTestId("chat-outline-list")).toBeVisible();
+    expect(rail.dispatchEvent(wheel())).toBe(false);
+  });
+
+  it("paints no frame with a gap in the list or the old tick's tint while scrubbing", async () => {
+    const { prompts } = mountRail({ count: 500, activePromptIndex: 410 });
+    const indexBySeq = new Map(prompts.map((prompt, index) => [String(prompt.seq), index]));
+    await page.getByTestId("chat-outline-range-tick-1").hover();
+    await expect.element(page.getByTestId("chat-outline-list")).toBeVisible();
+
+    const scroller = page.getByTestId("chat-outline-list-scroll").element() as HTMLElement;
+    const foreground = "rgb(17, 17, 17)";
+    // What the reader sees: the rows inside the viewport, and which of them stand out.
+    const readFrame = () => {
+      const viewport = scroller.getBoundingClientRect();
+      const visible = [...scroller.querySelectorAll<HTMLElement>('[role="option"]')].filter(
+        (row) => {
+          const box = row.getBoundingClientRect();
+          return box.bottom > viewport.top && box.top < viewport.bottom;
+        },
+      );
+      const position = (row: HTMLElement) =>
+        indexBySeq.get(row.dataset.testid!.replace("chat-outline-list-row-", ""))!;
+      return {
+        rows: visible.map(position),
+        pointed: visible
+          .filter((row) => getComputedStyle(row.children[1]!).color === foreground)
+          .map(position),
+      };
+    };
+
+    const frames: Array<{ tick: number; rows: number[]; pointed: number[] }> = [];
+    const slotOf = (tick: number) =>
+      page.getByTestId(`chat-outline-range-tick-${tick}`).element().parentElement!;
+    let from = slotOf(1);
+    for (const tick of [20, 3, 22, 9, 8, 7, 15, 2]) {
+      // React turns the pointer leaving one slot for another into `onPointerEnter`.
+      const to = slotOf(tick);
+      from.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: to }));
+      from = to;
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          frames.push({ tick, ...readFrame() });
+          resolve();
+        });
+      });
+    }
+
+    for (const frame of frames) {
+      const start = Math.floor((frame.tick * 500) / 24);
+      const end = Math.floor(((frame.tick + 1) * 500) / 24);
+      expect(frame.rows.length).toBeGreaterThanOrEqual(11);
+      expect(frame.rows).toEqual(frame.rows.map((_, offset) => frame.rows[0]! + offset));
+      expect(frame.pointed).toEqual(frame.rows.filter((row) => row >= start && row < end));
+      expect(frame.pointed.length).toBeGreaterThanOrEqual(11);
+    }
+  });
+
+  it("magnifies the ticks around the pointer over time, falling off at three ticks", async () => {
+    const { prompts } = mountRail({ count: 12 });
+    const pillWidth = (index: number) =>
+      page
+        .getByTestId(`chat-outline-tick-${prompts[index]!.seq}`)
+        .element()
+        .firstElementChild!.getBoundingClientRect().width;
+    expect(pillWidth(5)).toBe(10);
+
+    await page.getByTestId(`chat-outline-tick-${prompts[5]!.seq}`).hover();
+    await expect.poll(() => pillWidth(5)).toBe(26);
+    expect(pillWidth(4)).toBeCloseTo(22, 0);
+    expect(pillWidth(6)).toBeCloseTo(22, 0);
+    expect(pillWidth(7)).toBeCloseTo(14, 0);
+    expect(pillWidth(8)).toBe(10);
+  });
+
+  it("marks the pointed tick without growing it when the system asks for reduced motion", async () => {
+    await emulateReducedMotion("reduce");
+    try {
+      const { prompts } = mountRail({ count: 12 });
+      const tick = page.getByTestId(`chat-outline-tick-${prompts[5]!.seq}`);
+      const pill = tick.element().firstElementChild!;
+      const restingColor = getComputedStyle(pill.firstElementChild!).backgroundColor;
+
+      await tick.hover();
+      await expect.element(page.getByTestId("chat-outline-preview")).toBeVisible();
+      expect(getComputedStyle(pill.firstElementChild!).backgroundColor).not.toBe(restingColor);
+      expect(pill.getBoundingClientRect().width).toBe(10);
+
+      // The setting can change while the app runs.
+      await emulateReducedMotion("no-preference");
+      await expect.poll(() => pill.getBoundingClientRect().width).toBe(26);
+    } finally {
+      await emulateReducedMotion("");
+    }
   });
 });

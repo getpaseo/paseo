@@ -139,15 +139,6 @@ async function terminateProcessTree(processRef: ChildProcess, timeoutMs: number)
 }
 
 /**
- * Generate a random port for test daemon
- * Uses range 20000-30000 to avoid conflicts
- * NEVER uses 6767 (user's running daemon)
- */
-export function getRandomPort(): number {
-  return 20000 + Math.floor(Math.random() * 10000);
-}
-
-/**
  * Create isolated temp directories for testing
  */
 export async function createTempDirs(): Promise<{ paseoHome: string; workDir: string }> {

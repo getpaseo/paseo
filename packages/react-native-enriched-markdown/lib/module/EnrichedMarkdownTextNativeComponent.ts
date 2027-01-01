@@ -250,6 +250,11 @@ interface HighlightStyleInternal {
   backgroundColor: ColorValue;
 }
 
+interface FindMatchStyleInternal {
+  color: ColorValue;
+  backgroundColor: ColorValue;
+}
+
 export interface MarkdownStyleInternal {
   paragraph: ParagraphStyleInternal;
   h1: HeadingStyleInternal;
@@ -280,6 +285,7 @@ export interface MarkdownStyleInternal {
   superscript: SuperscriptStyleInternal;
   subscript: SubscriptStyleInternal;
   highlight: HighlightStyleInternal;
+  findMatch: FindMatchStyleInternal;
 }
 
 export interface LinkPressEvent {
@@ -308,6 +314,19 @@ export interface LinkHoverEvent {
   y: CodegenTypes.Double;
   width: CodegenTypes.Double;
   height: CodegenTypes.Double;
+}
+
+export interface FindResultEvent {
+  count: CodegenTypes.Int32;
+  query: string;
+  activeIndex?: CodegenTypes.Int32;
+  activeRect?: {
+    top: CodegenTypes.Double;
+    left: CodegenTypes.Double;
+    width: CodegenTypes.Double;
+    height: CodegenTypes.Double;
+    inScroller: boolean;
+  };
 }
 
 export interface ImagePressEvent {
@@ -524,6 +543,20 @@ export interface NativeProps extends ViewProps {
    * window-coordinate bounds. Only the GPUI desktop renderer emits it.
    */
   onLinkHover?: CodegenTypes.BubblingEventHandler<LinkHoverEvent>;
+  /**
+   * Text to find in the rendered Markdown. Only the GPUI desktop renderer
+   * searches.
+   */
+  findQuery?: string;
+  /**
+   * Zero-based index of the match to highlight; -1 highlights none.
+   */
+  findActiveIndex?: CodegenTypes.WithDefault<CodegenTypes.Int32, -1>;
+  /**
+   * Fired with the match count and the active match's bounds. Only the GPUI
+   * desktop renderer emits it.
+   */
+  onFindResult?: CodegenTypes.BubblingEventHandler<FindResultEvent>;
   /**
    * Callback fired when a rendered image is tapped.
    * Receives the image URL and its alt text (empty string when the image has
