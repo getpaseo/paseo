@@ -19,6 +19,7 @@ enum class AudioInputDeviceKind(val wireValue: String) {
 
 data class AudioInputDevice(
     val id: String,
+    /** Hardware display name when meaningful, or empty string for generic built-in/wired/unnamed devices. */
     val name: String,
     val kind: AudioInputDeviceKind,
     val isDefault: Boolean = false,
@@ -54,9 +55,10 @@ data class RawAudioDevice(
  * Pure, deterministic snapshot of user-facing Android audio inputs.
  *
  * Rules:
- * - Built-in capsules collapse to one "Phone microphone" (`android:builtin`).
+ * - Built-in capsules collapse to one built-in entry (`android:builtin`).
  * - Bluetooth headsets are listed from communication devices with a mic (API 31+); dual-mode
- *   headsets (BLE Audio + Classic SCO) merge into one entry preferring LE Audio.
+ *   headsets (BLE Audio + Classic SCO) merge into one entry preferring LE Audio for both
+ *   communication routing and input selection.
  * - Saved IDs derive only from stable intrinsic device attributes — never positional `:2`/`:3`
  *   suffixes that would shift when another device disconnects.
  * - System default matches `MODE_NORMAL` + `VOICE_RECOGNITION` (USB > wired > built-in, never BT).
@@ -98,12 +100,10 @@ class AudioInputDeviceCatalog private constructor(
     companion object {
         const val BUILTIN_ID = "android:builtin"
         const val WIRED_ID = "android:wired"
-
-        private const val PHONE_MIC_NAME = "Phone microphone"
-        private const val WIRED_HEADSET_NAME = "Wired headset"
-        private const val USB_MIC_NAME = "USB microphone"
-        private const val BLUETOOTH_HEADSET_NAME = "Bluetooth headset"
+        private const val BT_ID_PREFIX = "android:bt:"
         private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+
+        fun isBluetoothDeviceId(id: String?): Boolean = id?.startsWith(BT_ID_PREFIX) == true
 
         @SuppressLint("NewApi")
         fun fromAudioManager(audioManager: AudioManager): AudioInputDeviceCatalog {
@@ -135,14 +135,14 @@ class AudioInputDeviceCatalog private constructor(
                 }
             }
 
-            // Record clear matching BT input IDs if present in GET_DEVICES_INPUTS.
-            val btInputById = HashMap<String, Int>()
+            // Record the highest-priority matching BT input (preferring BLE Audio over SCO).
+            val btInputById = HashMap<String, ClassifiedDevice>()
             for (raw in inputs) {
                 if (!raw.isSource) continue
                 val classified = classifyBluetoothDevice(raw) ?: continue
                 val prev = btInputById[classified.id]
-                if (prev == null || classified.priority > 0) {
-                    btInputById[classified.id] = raw.systemId
+                if (prev == null || classified.priority > prev.priority) {
+                    btInputById[classified.id] = classified
                 }
             }
 
@@ -153,7 +153,7 @@ class AudioInputDeviceCatalog private constructor(
                     byId[classified.id] = classified
                     commIds[classified.id] = raw.systemId
                 }
-                btInputById[classified.id]?.let { inputIds[classified.id] = it }
+                btInputById[classified.id]?.let { inputIds[classified.id] = it.systemId }
             }
 
             val defaultId = byId.values.firstOrNull { it.kind == AudioInputDeviceKind.USB }?.id
@@ -191,14 +191,14 @@ class AudioInputDeviceCatalog private constructor(
         private fun classifyInputDevice(raw: RawAudioDevice): ClassifiedDevice? = when (raw.type) {
             AudioDeviceInfo.TYPE_BUILTIN_MIC -> ClassifiedDevice(
                 id = BUILTIN_ID,
-                name = PHONE_MIC_NAME,
+                name = "",
                 kind = AudioInputDeviceKind.BUILTIN,
                 priority = 1,
                 systemId = raw.systemId,
             )
             AudioDeviceInfo.TYPE_WIRED_HEADSET -> ClassifiedDevice(
                 id = WIRED_ID,
-                name = WIRED_HEADSET_NAME,
+                name = "",
                 kind = AudioInputDeviceKind.WIRED,
                 priority = 1,
                 systemId = raw.systemId,
@@ -206,7 +206,7 @@ class AudioInputDeviceCatalog private constructor(
             AudioDeviceInfo.TYPE_USB_HEADSET,
             AudioDeviceInfo.TYPE_USB_DEVICE,
             AudioDeviceInfo.TYPE_USB_ACCESSORY -> {
-                val cleanName = raw.productName.trim().ifEmpty { USB_MIC_NAME }
+                val cleanName = raw.productName.trim()
                 val key = stableSlug(raw.productName) ?: stableSlug(raw.address)
                 val id = if (key != null) "android:usb:$key" else "android:usb"
                 val priority = when (raw.type) {
@@ -231,10 +231,10 @@ class AudioInputDeviceCatalog private constructor(
                 AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> 1
                 else -> return null
             }
-            val cleanName = raw.productName.trim().ifEmpty { BLUETOOTH_HEADSET_NAME }
+            val cleanName = raw.productName.trim()
             val key = stableSlug(raw.productName) ?: stableAddressSlug(raw.address) ?: "headset"
             return ClassifiedDevice(
-                id = "android:bt:$key",
+                id = "$BT_ID_PREFIX$key",
                 name = cleanName,
                 kind = AudioInputDeviceKind.BLUETOOTH,
                 priority = priority,
@@ -313,5 +313,57 @@ class CommunicationRouteWaiter {
 
     fun cancelActive() {
         current.getAndSet(null)?.cancel()
+    }
+}
+
+/**
+ * Tracks dictation capture intent and switch/stop generations across recorder drain and pause.
+ * All methods must be called while holding the engine's recording lock.
+ */
+class DictationCaptureTracker {
+    var sessionActive: Boolean = false
+        private set
+    var stopGeneration: Long = 0L
+        private set
+    var switchGeneration: Long = 0L
+        private set
+
+    data class SwitchTicket(
+        val switchGen: Long,
+        val stopGen: Long,
+        val active: Boolean,
+    )
+
+    fun markDictationStarted(): SwitchTicket {
+        sessionActive = true
+        switchGeneration += 1
+        return SwitchTicket(switchGeneration, stopGeneration, active = true)
+    }
+
+    fun beginSwitch(isDictationMode: Boolean): SwitchTicket {
+        switchGeneration += 1
+        return SwitchTicket(switchGeneration, stopGeneration, active = sessionActive && isDictationMode)
+    }
+
+    fun isSwitchCurrent(expectedSwitchGen: Long, expectedStopGen: Long): Boolean =
+        sessionActive && switchGeneration == expectedSwitchGen && stopGeneration == expectedStopGen
+
+    fun shouldResumeOnActivityPause(isRecordingState: Boolean, isDictationMode: Boolean): Boolean =
+        isRecordingState || (sessionActive && isDictationMode)
+
+    fun markStopped() {
+        sessionActive = false
+        stopGeneration += 1
+        switchGeneration += 1
+    }
+
+    fun markConversationStarted() {
+        sessionActive = false
+    }
+
+    fun consumeFatalFailure(expectedSwitchGen: Long, expectedStopGen: Long): Boolean {
+        if (!isSwitchCurrent(expectedSwitchGen, expectedStopGen)) return false
+        sessionActive = false
+        return true
     }
 }

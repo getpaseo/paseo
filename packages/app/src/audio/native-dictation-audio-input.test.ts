@@ -13,7 +13,7 @@ import type { DictationAudioInputFallback } from "./dictation-audio-input.types"
 
 const PHONE: AudioInputDevice = {
   id: "android:builtin",
-  name: "Phone microphone",
+  name: "",
   kind: "builtin",
   isDefault: true,
 };
@@ -27,7 +27,7 @@ const BUDS: AudioInputDevice = {
 
 const WIRED: AudioInputDevice = {
   id: "android:wired",
-  name: "Wired headset",
+  name: "",
   kind: "wired",
   isDefault: false,
 };
@@ -78,6 +78,7 @@ function createFakeNativeInputModule(
         activeDevice: next,
         switching: false,
         fallbackReason: null,
+        targetDevice: next,
       };
       emitRoute(state);
       return state;
@@ -123,7 +124,7 @@ describe("createNativeDictationAudioInputController", () => {
     expect(fake.switchCalls).toEqual([]);
   });
 
-  it("tracks connected devices, remembers disconnected devices by ID, and cleans up listeners", () => {
+  it("tracks connected devices, resolves disconnected device metadata, and cleans up listeners", () => {
     const fake = createFakeNativeInputModule({ devices: [PHONE, BUDS], activeDevice: PHONE });
     const controller = createNativeDictationAudioInputController(fake.native);
     const changes = vi.fn();
@@ -134,17 +135,24 @@ describe("createNativeDictationAudioInputController", () => {
     expect(controller.getSnapshot().activeDevice).toEqual(PHONE);
     expect(fake.listenerCount()).toBe(2);
 
-    // Headset disconnects: removed from live list, still remembered by ID for "Disconnected" row.
+    // Headset disconnects: removed from live list, resolved from remembered metadata.
     fake.emitDevices([PHONE]);
     expect(controller.getSnapshot().devices).toEqual([PHONE]);
-    expect(controller.getKnownDevice(BUDS.id)).toEqual(BUDS);
+    expect(controller.resolveDisconnectedDevice(BUDS.id)).toEqual(BUDS);
+    // Unseen cold-start saved IDs still resolve their kind inside the audio boundary.
+    expect(controller.resolveDisconnectedDevice("android:usb:shure-mv7")).toEqual({
+      id: "android:usb:shure-mv7",
+      name: "",
+      kind: "usb",
+      isDefault: false,
+    });
     expect(changes).toHaveBeenCalled();
 
     unsub();
     expect(fake.listenerCount()).toBe(0);
   });
 
-  it("tracks pending Bluetooth switch state and ignores stale switch completions", async () => {
+  it("gives completion one owner so a delayed route event and promise from an earlier switch never clear a newer pending selection", async () => {
     const firstSwitch = createDeferred<AudioInputRouteState>();
     const secondSwitch = createDeferred<AudioInputRouteState>();
     let call = 0;
@@ -173,12 +181,33 @@ describe("createNativeDictationAudioInputController", () => {
       pendingDeviceId: WIRED.id,
     });
 
-    // Stale Buds switch settles late — must NOT clobber Wired selection.
-    firstSwitch.resolve({ activeDevice: PHONE, switching: false, fallbackReason: null });
+    // Stale Buds route event AND promise arrive late — neither may clear Wired's pending ID.
+    fake.emitRoute({
+      activeDevice: PHONE,
+      switching: false,
+      fallbackReason: null,
+      targetDevice: BUDS,
+    });
+    expect(controller.getSnapshot().pendingDeviceId).toBe(WIRED.id);
+
+    firstSwitch.resolve({
+      activeDevice: PHONE,
+      switching: false,
+      fallbackReason: null,
+      targetDevice: BUDS,
+    });
     await switchToBuds;
     expect(controller.getSnapshot().pendingDeviceId).toBe(WIRED.id);
 
-    secondSwitch.resolve({ activeDevice: WIRED, switching: false, fallbackReason: null });
+    // Second switch settles cleanly with both event and promise.
+    const wiredResult: AudioInputRouteState = {
+      activeDevice: WIRED,
+      switching: false,
+      fallbackReason: null,
+      targetDevice: WIRED,
+    };
+    fake.emitRoute(wiredResult);
+    secondSwitch.resolve(wiredResult);
     await switchToWired;
     expect(controller.getSnapshot()).toMatchObject({
       activeDevice: WIRED,
@@ -188,24 +217,100 @@ describe("createNativeDictationAudioInputController", () => {
     unsub();
   });
 
-  it("emits exactly one fallback notification on disconnect and connect failure with remembered device name", async () => {
+  it("tracks connecting row and reports named connect failure on cold relaunch without any selectDevice call", () => {
     const fake = createFakeNativeInputModule({ devices: [PHONE, BUDS], activeDevice: PHONE });
     const controller = createNativeDictationAudioInputController(fake.native);
     const fallbacks: DictationAudioInputFallback[] = [];
-    const unsub = controller.subscribeFallback((fallback) => fallbacks.push(fallback));
+    const unsub = controller.subscribe(() => {});
+    const unsubFallback = controller.subscribeFallback((fallback) => fallbacks.push(fallback));
 
-    // Seed known devices so BUDS name is remembered.
-    controller.refresh();
+    // Native starts connecting the saved headset directly on startDictation(BUDS.id).
+    fake.emitRoute({
+      activeDevice: PHONE,
+      switching: true,
+      fallbackReason: null,
+      targetDevice: BUDS,
+    });
+    expect(controller.getSnapshot()).toMatchObject({
+      activeDevice: PHONE,
+      switching: true,
+      pendingDeviceId: BUDS.id,
+    });
+
+    // Connection times out -> clears pending row and emits named connect_failed fallback.
+    fake.emitRoute({
+      activeDevice: PHONE,
+      switching: false,
+      fallbackReason: "connect_failed",
+      targetDevice: BUDS,
+    });
+    expect(controller.getSnapshot()).toMatchObject({
+      activeDevice: PHONE,
+      switching: false,
+      pendingDeviceId: null,
+    });
+    expect(fallbacks).toEqual([{ reason: "connect_failed", deviceName: "Pixel Buds Pro 2" }]);
+
+    unsub();
+    unsubFallback();
+  });
+
+  it("keeps a newer settled route confirmation instead of regressing when switchDictationInput resolves with an earlier provisional device", async () => {
+    const switchDeferred = createDeferred<AudioInputRouteState>();
+    const fake = createFakeNativeInputModule({
+      devices: [PHONE, BUDS],
+      activeDevice: PHONE,
+      onSwitch: () => switchDeferred.promise,
+    });
+    const controller = createNativeDictationAudioInputController(fake.native);
+    const unsub = controller.subscribe(() => {});
+
     const pending = controller.selectDevice(BUDS.id);
-    fake.emitRoute({ activeDevice: PHONE, switching: false, fallbackReason: "connect_failed" });
+
+    // Native first reports switching=true on PHONE, then OnRoutingChangedListener confirms BUDS
+    // before the promise continuation runs with the earlier provisional PHONE state.
+    fake.emitRoute({
+      activeDevice: PHONE,
+      switching: true,
+      fallbackReason: null,
+      targetDevice: BUDS,
+    });
+    fake.emitRoute({
+      activeDevice: BUDS,
+      switching: false,
+      fallbackReason: null,
+      targetDevice: null,
+    });
+    switchDeferred.resolve({
+      activeDevice: PHONE,
+      switching: false,
+      fallbackReason: null,
+      targetDevice: BUDS,
+    });
     await pending;
 
-    fake.emitRoute({ activeDevice: PHONE, switching: false, fallbackReason: "disconnected" });
-
-    expect(fallbacks).toEqual([
-      { reason: "connect_failed", deviceName: "Pixel Buds Pro 2" },
-      { reason: "disconnected", deviceName: "Pixel Buds Pro 2" },
-    ]);
+    expect(controller.getSnapshot()).toMatchObject({
+      activeDevice: BUDS,
+      switching: false,
+      pendingDeviceId: null,
+    });
     unsub();
+  });
+
+  it("emits disconnect fallback with remembered device name", () => {
+    const fake = createFakeNativeInputModule({ devices: [PHONE, BUDS], activeDevice: BUDS });
+    const controller = createNativeDictationAudioInputController(fake.native);
+    const fallbacks: DictationAudioInputFallback[] = [];
+    const unsubFallback = controller.subscribeFallback((fallback) => fallbacks.push(fallback));
+
+    fake.emitRoute({
+      activeDevice: PHONE,
+      switching: false,
+      fallbackReason: "disconnected",
+      targetDevice: BUDS,
+    });
+
+    expect(fallbacks).toEqual([{ reason: "disconnected", deviceName: "Pixel Buds Pro 2" }]);
+    unsubFallback();
   });
 });

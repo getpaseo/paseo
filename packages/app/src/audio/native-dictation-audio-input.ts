@@ -1,5 +1,6 @@
 import type {
   AudioInputDevice,
+  AudioInputDeviceKind,
   AudioInputDevicesChangeEvent,
   AudioInputRouteState,
 } from "@getpaseo/expo-two-way-audio";
@@ -36,6 +37,28 @@ const UNSUPPORTED_SNAPSHOT: DictationAudioInputSnapshot = {
   pendingDeviceId: null,
 };
 
+/**
+ * Fallback classification for persisted Android device IDs that have not been observed
+ * during the current process (e.g. cold app launch while the saved headset is off).
+ * Isolated inside the native audio boundary so UI code never parses platform ID formats.
+ */
+function inferFallbackDeviceFromAndroidId(deviceId: string): AudioInputDevice {
+  let kind: AudioInputDeviceKind = "builtin";
+  if (deviceId.startsWith("android:bt:")) {
+    kind = "bluetooth";
+  } else if (deviceId === "android:wired") {
+    kind = "wired";
+  } else if (deviceId.startsWith("android:usb")) {
+    kind = "usb";
+  }
+  return {
+    id: deviceId,
+    name: "",
+    kind,
+    isDefault: false,
+  };
+}
+
 export function createUnsupportedDictationAudioInputController(): DictationAudioInputController {
   return {
     isSupported: false,
@@ -44,7 +67,12 @@ export function createUnsupportedDictationAudioInputController(): DictationAudio
     subscribeFallback: () => () => {},
     refresh() {},
     async selectDevice() {},
-    getKnownDevice: () => null,
+    resolveDisconnectedDevice: (deviceId) => ({
+      id: deviceId,
+      name: "",
+      kind: "builtin",
+      isDefault: false,
+    }),
   };
 }
 
@@ -62,6 +90,11 @@ export function createNativeDictationAudioInputController(
   let devicesSub: Subscription | null = null;
   let routeSub: Subscription | null = null;
   let switchSequence = 0;
+  let inFlightSwitch: {
+    sequence: number;
+    deviceId: string | null;
+    sawSettledRouteEvent: boolean;
+  } | null = null;
   let lastRequestedDeviceId: string | null = null;
 
   let snapshot: DictationAudioInputSnapshot = {
@@ -78,7 +111,7 @@ export function createNativeDictationAudioInputController(
     }
   }
 
-  function rememberDevice(device: AudioInputDevice | null): void {
+  function rememberDevice(device: AudioInputDevice | null | undefined): void {
     if (device) {
       knownDevicesById.set(device.id, device);
     }
@@ -109,6 +142,63 @@ export function createNativeDictationAudioInputController(
     });
   }
 
+  function isSettledRouteForSwitch(
+    event: AudioInputRouteState,
+    targetDeviceId: string | null,
+  ): boolean {
+    if (event.switching) {
+      return false;
+    }
+    return (
+      event.targetDevice == null ||
+      event.targetDevice.id === targetDeviceId ||
+      event.activeDevice?.id === targetDeviceId
+    );
+  }
+
+  function resolveFallbackDeviceName(event: AudioInputRouteState): string | null {
+    const directName = event.targetDevice?.name.trim();
+    if (directName) {
+      return directName;
+    }
+    const targetId = event.targetDevice?.id ?? snapshot.pendingDeviceId ?? lastRequestedDeviceId;
+    return (targetId ? knownDevicesById.get(targetId)?.name.trim() : "") || null;
+  }
+
+  function handleRouteChange(event: AudioInputRouteState): void {
+    rememberDevice(event.activeDevice);
+    rememberDevice(event.targetDevice);
+
+    // While a user-initiated `selectDevice()` request is in flight, its promise completion is
+    // the single owner of `switching` and `pendingDeviceId` so a delayed event from an earlier
+    // superseded switch cannot prematurely clear a newer pending selection.
+    if (inFlightSwitch === null) {
+      publish({
+        ...snapshot,
+        activeDevice: event.activeDevice,
+        switching: event.switching,
+        pendingDeviceId: event.switching
+          ? (event.targetDevice?.id ?? snapshot.pendingDeviceId)
+          : null,
+      });
+    } else {
+      if (isSettledRouteForSwitch(event, inFlightSwitch.deviceId)) {
+        inFlightSwitch.sawSettledRouteEvent = true;
+      }
+      publish({
+        ...snapshot,
+        activeDevice: event.activeDevice,
+      });
+    }
+
+    if (event.fallbackReason === "disconnected" || event.fallbackReason === "connect_failed") {
+      emitFallback({
+        reason: event.fallbackReason,
+        deviceName: resolveFallbackDeviceName(event),
+      });
+    }
+  }
+
   function attachNativeListeners(): void {
     if (devicesSub || routeSub) {
       return;
@@ -121,20 +211,7 @@ export function createNativeDictationAudioInputController(
         devices: event.devices,
       });
     });
-    routeSub = native.addExpoTwoWayAudioEventListener("onAudioInputRouteChange", (event) => {
-      rememberDevice(event.activeDevice);
-      const targetId = snapshot.pendingDeviceId ?? lastRequestedDeviceId;
-      const targetName = targetId ? (knownDevicesById.get(targetId)?.name ?? null) : null;
-      publish({
-        ...snapshot,
-        activeDevice: event.activeDevice,
-        switching: event.switching,
-        pendingDeviceId: event.switching ? snapshot.pendingDeviceId : null,
-      });
-      if (event.fallbackReason === "disconnected" || event.fallbackReason === "connect_failed") {
-        emitFallback({ reason: event.fallbackReason, deviceName: targetName });
-      }
-    });
+    routeSub = native.addExpoTwoWayAudioEventListener("onAudioInputRouteChange", handleRouteChange);
   }
 
   function detachNativeListenersIfUnused(): void {
@@ -178,10 +255,13 @@ export function createNativeDictationAudioInputController(
       switchSequence += 1;
       const sequence = switchSequence;
       lastRequestedDeviceId = deviceId;
+      const currentSwitch = { sequence, deviceId, sawSettledRouteEvent: false };
+      inFlightSwitch = currentSwitch;
 
-      const targetDevice = deviceId ? snapshot.devices.find((d) => d.id === deviceId) : null;
-      const isBluetooth =
-        targetDevice?.kind === "bluetooth" || Boolean(deviceId?.startsWith("android:bt:"));
+      const targetDevice = deviceId
+        ? (snapshot.devices.find((d) => d.id === deviceId) ?? knownDevicesById.get(deviceId))
+        : null;
+      const isBluetooth = targetDevice?.kind === "bluetooth";
       publish({
         ...snapshot,
         switching: isBluetooth,
@@ -192,20 +272,28 @@ export function createNativeDictationAudioInputController(
       if (sequence !== switchSequence) {
         return;
       }
+      inFlightSwitch = null;
       rememberDevice(result.activeDevice);
+      rememberDevice(result.targetDevice);
+      // If a newer settled route event already confirmed the real routed device while the promise
+      // was resolving (e.g. Android's OnRoutingChangedListener firing before JS promise resumption),
+      // keep that newer activeDevice instead of regressing to the promise's earlier snapshot.
+      const resolvedActiveDevice = currentSwitch.sawSettledRouteEvent
+        ? snapshot.activeDevice
+        : result.activeDevice;
       publish({
         ...snapshot,
-        activeDevice: result.activeDevice,
+        activeDevice: resolvedActiveDevice,
         switching: result.switching,
-        pendingDeviceId: null,
+        pendingDeviceId: result.switching ? (result.targetDevice?.id ?? deviceId) : null,
       });
     },
 
-    getKnownDevice(deviceId) {
+    resolveDisconnectedDevice(deviceId) {
       return (
         snapshot.devices.find((device) => device.id === deviceId) ??
         knownDevicesById.get(deviceId) ??
-        null
+        inferFallbackDeviceFromAndroidId(deviceId)
       );
     },
   };

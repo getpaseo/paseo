@@ -42,6 +42,7 @@ describe("OTA-safe dictation input device bindings", () => {
       activeDevice: null,
       switching: false,
       fallbackReason: null,
+      targetDevice: null,
     });
 
     // Critical: older 0-arg native startDictation() must be called with 0 arguments.

@@ -19,6 +19,7 @@ export interface AudioInputRouteState {
   activeDevice: AudioInputDevice | null;
   switching: boolean;
   fallbackReason: AudioInputFallbackReason | null;
+  targetDevice?: AudioInputDevice | null;
 }
 
 export interface AudioInputNativeModule {
@@ -34,6 +35,7 @@ const UNSUPPORTED_ROUTE_STATE: AudioInputRouteState = {
   activeDevice: null,
   switching: false,
   fallbackReason: null,
+  targetDevice: null,
 };
 
 const NOOP_SUBSCRIPTION: EventSubscription = {

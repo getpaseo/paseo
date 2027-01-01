@@ -43,7 +43,7 @@ export function useDictationAudioInput({
     }
     const disconnectedPreferredDevice =
       preferredDeviceId !== null && !snapshot.devices.some((d) => d.id === preferredDeviceId)
-        ? controller.getKnownDevice(preferredDeviceId)
+        ? controller.resolveDisconnectedDevice(preferredDeviceId)
         : null;
     return {
       devices: snapshot.devices,

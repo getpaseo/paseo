@@ -22,5 +22,6 @@ export interface DictationAudioInputController {
   subscribeFallback(listener: (fallback: DictationAudioInputFallback) => void): () => void;
   refresh(): void;
   selectDevice(deviceId: string | null): Promise<void>;
-  getKnownDevice(deviceId: string): DictationAudioInputDevice | null;
+  /** Resolves display metadata for a saved device ID that is not in the live device list. */
+  resolveDisconnectedDevice(deviceId: string): DictationAudioInputDevice;
 }

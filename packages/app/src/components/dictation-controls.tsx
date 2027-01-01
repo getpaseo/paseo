@@ -51,45 +51,30 @@ interface DictationOverlayProps {
   inputChooser?: DictationInputChooserProps;
 }
 
-function inferKindFromDeviceId(deviceId: string): DictationAudioInputKind {
-  if (deviceId.startsWith("android:bt:")) return "bluetooth";
-  if (deviceId === "android:wired") return "wired";
-  if (deviceId.startsWith("android:usb")) return "usb";
-  return "builtin";
-}
+const DEVICE_KIND_FALLBACK_KEY = {
+  builtin: "message.dictation.input.phoneMicrophone",
+  wired: "message.dictation.input.wiredHeadset",
+  usb: "message.dictation.input.usbMicrophone",
+  bluetooth: "message.dictation.input.bluetoothHeadset",
+} as const satisfies Record<DictationAudioInputKind, string>;
 
 function formatDeviceLabel(t: TFunction, device: DictationAudioInputDevice): string {
-  switch (device.kind) {
-    case "builtin":
-      return t("message.dictation.input.phoneMicrophone");
-    case "wired":
-      return t("message.dictation.input.wiredHeadset");
-    case "usb":
-      return device.name.trim() && device.name !== "USB microphone"
-        ? device.name
-        : t("message.dictation.input.usbMicrophone");
-    case "bluetooth":
-      return device.name.trim() || t("message.dictation.input.bluetoothHeadset");
+  const customName = device.name.trim();
+  if ((device.kind === "usb" || device.kind === "bluetooth") && customName) {
+    return customName;
   }
+  return t(DEVICE_KIND_FALLBACK_KEY[device.kind]);
 }
 
-function formatDisconnectedLabel(
-  t: TFunction,
-  deviceId: string,
-  remembered: DictationAudioInputDevice | null,
-): string {
-  if (remembered) {
-    return formatDeviceLabel(t, remembered);
-  }
-  switch (inferKindFromDeviceId(deviceId)) {
+function getDeviceIcon(kind: DictationAudioInputKind, useMobileBuiltInIcon: boolean) {
+  switch (kind) {
     case "bluetooth":
-      return t("message.dictation.input.bluetoothHeadset");
     case "wired":
-      return t("message.dictation.input.wiredHeadset");
+      return ThemedHeadset;
     case "usb":
-      return t("message.dictation.input.usbMicrophone");
+      return ThemedUsb;
     case "builtin":
-      return t("message.dictation.input.phoneMicrophone");
+      return useMobileBuiltInIcon ? ThemedSmartphone : ThemedLaptop;
   }
 }
 
@@ -101,35 +86,13 @@ function renderActiveButtonGlyph(
   if (switching) {
     return <ThemedLoadingSpinner uniProps={onAccentColorMapping} size="small" />;
   }
-  switch (kind) {
-    case "bluetooth":
-    case "wired":
-      return <ThemedHeadset uniProps={onAccentIconMapping} strokeWidth={2} />;
-    case "usb":
-      return <ThemedUsb uniProps={onAccentIconMapping} strokeWidth={2} />;
-    case "builtin":
-      return useMobileBuiltInIcon ? (
-        <ThemedSmartphone uniProps={onAccentIconMapping} strokeWidth={2} />
-      ) : (
-        <ThemedLaptop uniProps={onAccentIconMapping} strokeWidth={2} />
-      );
-  }
+  const Icon = getDeviceIcon(kind, useMobileBuiltInIcon);
+  return <Icon uniProps={onAccentIconMapping} strokeWidth={2} />;
 }
 
 function renderMenuDeviceIcon(kind: DictationAudioInputKind, useMobileBuiltInIcon: boolean) {
-  switch (kind) {
-    case "bluetooth":
-    case "wired":
-      return <ThemedHeadset size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
-    case "usb":
-      return <ThemedUsb size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
-    case "builtin":
-      return useMobileBuiltInIcon ? (
-        <ThemedSmartphone size={ICON_SIZE.sm} uniProps={mutedIconMapping} />
-      ) : (
-        <ThemedLaptop size={ICON_SIZE.sm} uniProps={mutedIconMapping} />
-      );
-  }
+  const Icon = getDeviceIcon(kind, useMobileBuiltInIcon);
+  return <Icon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 }
 
 /**
@@ -273,14 +236,21 @@ function DictationInputChooserButton({
 
   const isPreferredDisconnected =
     preferredDeviceId !== null && !devices.some((device) => device.id === preferredDeviceId);
-  const disconnectedKind =
-    disconnectedPreferredDevice?.kind ??
-    (preferredDeviceId ? inferKindFromDeviceId(preferredDeviceId) : "bluetooth");
+  const disconnectedDevice =
+    isPreferredDisconnected && preferredDeviceId
+      ? (disconnectedPreferredDevice ?? {
+          id: preferredDeviceId,
+          name: "",
+          kind: "bluetooth" as const,
+          isDefault: false,
+        })
+      : null;
 
   const routeIcon = useMemo(
     () => <ThemedRoute size={ICON_SIZE.sm} uniProps={mutedIconMapping} />,
     [],
   );
+  const disconnectedKind = disconnectedDevice?.kind ?? "bluetooth";
   const disconnectedIcon = useMemo(
     () => renderMenuDeviceIcon(disconnectedKind, useMobileBuiltInIcon),
     [disconnectedKind, useMobileBuiltInIcon],
@@ -334,15 +304,15 @@ function DictationInputChooserButton({
             />
           ))}
 
-          {isPreferredDisconnected && preferredDeviceId ? (
+          {disconnectedDevice ? (
             <DropdownMenuItem
               leading={disconnectedIcon}
               description={t("message.dictation.input.disconnected")}
               disabled
               selected
-              testID={`dictation-input-option-${preferredDeviceId}`}
+              testID={`dictation-input-option-${disconnectedDevice.id}`}
             >
-              {formatDisconnectedLabel(t, preferredDeviceId, disconnectedPreferredDevice)}
+              {formatDeviceLabel(t, disconnectedDevice)}
             </DropdownMenuItem>
           ) : null}
         </DropdownMenuContent>

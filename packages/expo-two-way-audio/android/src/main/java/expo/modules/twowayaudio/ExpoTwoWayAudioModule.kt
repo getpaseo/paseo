@@ -74,6 +74,7 @@ class ExpoTwoWayAudioModule : Module() {
                          "activeDevice" to null,
                          "switching" to false,
                          "fallbackReason" to null,
+                         "targetDevice" to null,
                      )
                  )
                  return@AsyncFunction
