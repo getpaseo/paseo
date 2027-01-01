@@ -13494,6 +13494,57 @@ describe("ACP provider options, session models and resume", () => {
       persistence: { data: { sessionId: "saved-session" } },
     });
   });
+
+  it.each([
+    ["session/load", { loadSession: true }],
+    ["session/resume", { sessionCapabilities: { resume: {} } }],
+  ] as const)(
+    "preserves sessionModels _meta on %s when configOptions also selects the model",
+    async (method, capabilities) => {
+      const { events } = await openExtensionSession({
+        harness: {
+          capabilities,
+          handleRequest(instance, request) {
+            if (request.method !== method) return false;
+            instance.respond(request, {
+              sessionId: "saved-session",
+              models: {
+                currentModelId: "fast",
+                availableModels: [
+                  { modelId: "fast", name: "Fast", _meta: { totalContextTokens: 256000 } },
+                  { modelId: "deep", name: "Deep", _meta: { totalContextTokens: 576000 } },
+                ],
+              },
+              configOptions: [
+                {
+                  id: "model",
+                  name: "Model",
+                  category: "model",
+                  type: "select",
+                  currentValue: "fast",
+                  options: [
+                    { value: "fast", name: "Fast" },
+                    { value: "deep", name: "Deep", _meta: { totalContextTokens: 128000 } },
+                  ],
+                },
+              ],
+            });
+            return true;
+          },
+        },
+        open: {
+          history: "replay",
+          persistence: { version: 1, data: { sessionId: "saved-session" } },
+        },
+      });
+
+      const config = events.findLast((event) => event.type === "session.config");
+      expect(config?.config.models).toEqual([
+        { id: "fast", label: "Fast", metadata: { totalContextTokens: 256000 } },
+        { id: "deep", label: "Deep", metadata: { totalContextTokens: 128000 } },
+      ]);
+    },
+  );
 });
 
 describe("ACP transformer agent info, errors and turn results", () => {

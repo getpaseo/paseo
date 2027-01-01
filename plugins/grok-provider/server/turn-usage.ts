@@ -1,0 +1,121 @@
+import type { AcpContext, AcpTurnEndContext, AcpVendorUpdate } from "@getpaseo/plugin/server/acp";
+import type { ProviderError, ProviderUsage } from "@getpaseo/plugin/server/provider";
+import { z } from "zod";
+
+const SESSION_NOTIFICATION_METHODS = new Set([
+  "_x.ai/session_notification",
+  "_x.ai/session/update",
+]);
+
+const tokenCount = z.number().int().nonnegative().optional().catch(undefined);
+
+const usageSchema = z.object({
+  inputTokens: tokenCount,
+  outputTokens: tokenCount,
+  cachedReadTokens: tokenCount,
+  cacheCreationTokens: tokenCount,
+  reasoningTokens: tokenCount,
+  totalTokens: tokenCount,
+});
+
+const sessionNotificationSchema = z.object({
+  update: z.object({
+    sessionUpdate: z.string(),
+    type: z.string().optional().catch(undefined),
+    message: z.string().optional().catch(undefined),
+    usage: usageSchema.optional().catch(undefined),
+  }),
+});
+
+const resultMetaSchema = z.object({
+  modelId: z.string().min(1).optional().catch(undefined),
+  totalTokens: tokenCount,
+  usage: usageSchema.optional().catch(undefined),
+  cancellationCategory: z.string().optional().catch(undefined),
+  cancellationContext: z
+    .object({ reason: z.string().optional().catch(undefined) })
+    .optional()
+    .catch(undefined),
+});
+
+function toCumulativeUsage(raw: z.infer<typeof usageSchema>): ProviderUsage | null {
+  const hasMappedPositive =
+    (raw.inputTokens ?? 0) > 0 || (raw.outputTokens ?? 0) > 0 || (raw.cachedReadTokens ?? 0) > 0;
+  // Ignore all-zero payloads so they never overwrite real counts from the turn.
+  if (!hasMappedPositive) return null;
+  const usage: ProviderUsage = {};
+  if (raw.inputTokens !== undefined) usage.inputTokens = raw.inputTokens;
+  if (raw.outputTokens !== undefined) usage.outputTokens = raw.outputTokens;
+  if (raw.cachedReadTokens !== undefined) usage.cachedInputTokens = raw.cachedReadTokens;
+  return usage;
+}
+
+export interface GrokTurnUsage {
+  setSessionModel(sessionId: string, modelId: string | undefined): void;
+  notification(
+    notification: { method: string; params: unknown },
+    context: AcpContext,
+  ): AcpVendorUpdate | null;
+  turnEnd(context: AcpTurnEndContext): { state: "failed"; error: ProviderError } | undefined;
+}
+
+/** Tracks per-session model IDs and maps Grok notifications and prompt results to usage/errors. */
+export function createGrokTurnUsage(
+  contextWindowFor: (modelId: string | undefined) => number | undefined,
+): GrokTurnUsage {
+  const sessionModels = new Map<string, string>();
+
+  return {
+    setSessionModel(sessionId, modelId) {
+      if (modelId) sessionModels.set(sessionId, modelId);
+      else sessionModels.delete(sessionId);
+    },
+
+    notification({ method, params }, context) {
+      if (!SESSION_NOTIFICATION_METHODS.has(method)) return null;
+      const parsed = sessionNotificationSchema.safeParse(params);
+      if (!parsed.success) return null;
+      const { update } = parsed.data;
+      if (update.sessionUpdate === "turn_completed" && update.usage) {
+        const usage = toCumulativeUsage(update.usage);
+        return usage ? { type: "usage", usage } : null;
+      }
+      if (update.sessionUpdate === "retry_state" && update.type === "failed") {
+        const description = update.message?.trim();
+        return {
+          type: "notice",
+          notice: {
+            id: `grok:retry-failed:${context.sessionId}`,
+            severity: "error",
+            title: "Request failed after retries",
+            ...(description ? { description } : {}),
+          },
+        };
+      }
+      return null;
+    },
+
+    turnEnd(context) {
+      const parsed = resultMetaSchema.safeParse(context.resultMeta);
+      if (!parsed.success) return undefined;
+      const meta = parsed.data;
+      const usage: ProviderUsage = {
+        ...(meta.usage ? toCumulativeUsage(meta.usage) : undefined),
+      };
+      // On 2.0.31, `_meta.totalTokens` is last-call context size, not cumulative total tokens.
+      if ((meta.totalTokens ?? 0) > 0) {
+        usage.contextWindowUsedTokens = meta.totalTokens;
+        const modelId = meta.modelId ?? sessionModels.get(context.sessionId);
+        usage.contextWindowMaxTokens = contextWindowFor(modelId);
+      }
+      if (Object.keys(usage).length > 0) {
+        context.emit?.({ type: "usage", usage });
+      }
+      if (meta.cancellationCategory === "HookDenied") {
+        const reason = meta.cancellationContext?.reason?.trim();
+        return { state: "failed", error: { message: reason || "Blocked by hook" } };
+      }
+      return undefined;
+    },
+  };
+}

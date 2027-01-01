@@ -20,7 +20,9 @@ import { decorateGrokModel, readGrokModelList } from "./models.js";
 import { approveGrokPlan, grokPlanTimeline } from "./plan.js";
 import { askGrokQuestions } from "./questions.js";
 import { checkGrokStatus } from "./status.js";
+import { steerGrokPrompt } from "./steer.js";
 import { mapGrokToolCall } from "./tool-calls.js";
+import { createGrokTurnUsage } from "./turn-usage.js";
 
 const GROK_DOCS_URL = "https://paseo.sh/docs/providers/grok";
 
@@ -84,12 +86,22 @@ const extensionResultSchema = z.object({ result: z.json() });
 function createGrokTransformer(): AcpTransformer {
   const metadata = new Map<string, ProviderModel["metadata"]>();
   function remember(models: readonly ProviderModel[]): void {
-    for (const model of models) metadata.set(model.id, model.metadata);
+    for (const model of models) {
+      if (model.metadata !== undefined) metadata.set(model.id, model.metadata);
+    }
   }
   function decorate(model: ProviderModel): ProviderModel {
     const known = model.metadata ?? metadata.get(model.id);
     return decorateGrokModel({ ...model, metadata: known });
   }
+  function contextWindowFor(modelId: string | undefined): number | undefined {
+    if (!modelId) return undefined;
+    const known = metadata.get(modelId);
+    if (!known) return undefined;
+    return decorateGrokModel({ id: modelId, label: modelId, metadata: known })
+      .contextWindowMaxTokens;
+  }
+  const turnUsage = createGrokTurnUsage(contextWindowFor);
 
   return {
     async discover(catalog, { request }) {
@@ -108,11 +120,17 @@ function createGrokTransformer(): AcpTransformer {
       if (!answer) return { handled: false };
       return { handled: true, result: await answer(params, context) };
     },
-    notification({ method, params }) {
-      if (method === "_x.ai/models/update") remember(readGrokModelList(params) ?? []);
-      return null;
+    steer: steerGrokPrompt,
+    notification(notification, context) {
+      if (notification.method === "_x.ai/models/update") {
+        remember(readGrokModelList(notification.params) ?? []);
+        return null;
+      }
+      return turnUsage.notification(notification, context);
     },
-    config: (state) => {
+    config: (state, context) => {
+      remember(state.models);
+      turnUsage.setSessionModel(context.sessionId, state.model);
       const models = state.models.map(decorate);
       return { ...state, models };
     },
@@ -122,6 +140,7 @@ function createGrokTransformer(): AcpTransformer {
     },
     toolCall: mapGrokToolCall,
     toolCallTimeline: grokPlanTimeline,
+    turnEnd: turnUsage.turnEnd,
     error: mapGrokError,
   };
 }
