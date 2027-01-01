@@ -112,12 +112,17 @@ class E2EFakeSession implements AgentSession {
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {}
   async interrupt(): Promise<void> {}
   async getAvailableModes() {
-    return [];
+    return this.provider === "codex"
+      ? [{ id: "full-access", label: "Full access" }]
+      : [{ id: "default", label: "Default" }];
   }
   async getCurrentMode() {
     return null;
   }
-  async setMode() {}
+  readonly modes: string[] = [];
+  async setMode(modeId: string) {
+    this.modes.push(modeId);
+  }
   async setModel(modelId: string | null) {
     this.setModelCalls.push(modelId);
     return modelId ? { model: modelId } : undefined;
@@ -1078,6 +1083,37 @@ describe("Provider switching with the daemon message queue", () => {
     const timeline = await client.fetchAgentTimeline(agentId, { direction: "tail", limit: 50 });
     expect(timeline.entries.filter((e) => e.item.type === "provider_switch")).toHaveLength(0);
     expect(timeline.agent?.provider).toBe("claude");
+  });
+
+  it("dispatches a queued follow-up in the destination provider's mode", async () => {
+    const { client, agentId, codex, startLongClaudeTurn, promptsOn } = await startClaudeChat();
+    const turn = await startLongClaudeTurn();
+    await client.sendMessage(agentId, "Switch", {
+      activeTurnBehavior: "queue",
+      providerSwitch: { provider: "codex" },
+    });
+    await client.sendMessage(agentId, "Follow-up", {
+      activeTurnBehavior: "queue",
+      sessionMode: "full-access",
+    });
+    turn.resolve();
+    await vi.waitFor(() => expect(promptsOn(codex)).toContain("Follow-up"), { timeout: 10_000 });
+    expect(codex.sessions.flatMap((session) => session.modes)).toContain("full-access");
+  });
+
+  it("lets Codex apply read-only even when the picker omits it", async () => {
+    const { client, agentId, codex, promptsOn } = await startClaudeChat();
+    await client.sendMessage(agentId, "Switch", {
+      activeTurnBehavior: "queue",
+      providerSwitch: { provider: "codex" },
+    });
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(1), { timeout: 10_000 });
+    await client.sendMessage(agentId, "Inspect", {
+      activeTurnBehavior: "queue",
+      sessionMode: "read-only",
+    });
+    await vi.waitFor(() => expect(promptsOn(codex)).toContain("Inspect"), { timeout: 10_000 });
+    expect(codex.sessions.flatMap((session) => session.modes)).toContain("read-only");
   });
 
   it("runs queued messages in order around a switch, and a retried send only once", async () => {

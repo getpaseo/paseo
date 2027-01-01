@@ -11144,9 +11144,6 @@ export class Session {
       messageId,
       caller: identity?.caller,
     });
-    if (input.sessionMode && !input.providerSwitch) {
-      this.agentManager.assertModeAvailable(agentId, input.sessionMode);
-    }
     let source: AgentPromptSource | undefined;
     if (sender) {
       source = {

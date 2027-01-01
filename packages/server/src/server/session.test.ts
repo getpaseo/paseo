@@ -7772,7 +7772,6 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
       messageReceipts: createTestMessageReceipts(receiptDir),
       paseoHome: receiptDir,
       agentManager: {
-        assertModeAvailable: () => {},
         waitForAgentClose: async () => undefined,
         getAgent: (id: string) =>
           id === "agent-1"

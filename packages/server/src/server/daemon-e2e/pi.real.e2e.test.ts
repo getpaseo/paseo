@@ -933,15 +933,16 @@ test(
   PI_TEST_TIMEOUT_MS,
 );
 
+function remainingMs(deadline: number): number {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error("Pi queue test deadline expired");
+  return remaining;
+}
+
 test(
   "queued Pi messages continue after an unsupported session mode",
   async () => {
     const deadline = Date.now() + PI_TEST_TIMEOUT_MS;
-    function remainingMs() {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new Error("Pi queue test deadline expired");
-      return remaining;
-    }
     const cwd = tmpCwd();
     try {
       await withConnectedPiDaemon(async ({ client }) => {
@@ -954,9 +955,9 @@ test(
             client,
             agent.id,
             (item) => item.type === "assistant_message" && item.text.includes(word),
-            remainingMs(),
+            remainingMs(deadline),
           );
-          const finish = await client.waitForFinish(agent.id, remainingMs());
+          const finish = await client.waitForFinish(agent.id, remainingMs(deadline));
           expect(finish.status).toBe("idle");
         }
 

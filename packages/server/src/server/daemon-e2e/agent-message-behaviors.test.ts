@@ -267,11 +267,9 @@ async function createModeBoundaryRecipient(input: {
   const gateFor = (prompt: string) => [...gates].find(([needle]) => prompt.includes(needle))?.[1];
   const daemon = await createTestPaseoDaemon({
     agentClients: createTestAgentClients({
-      availableModes: [
-        { id: "default", label: "Default" },
-        { id: "plan", label: "Plan" },
-        { id: "bypassPermissions", label: "Bypass" },
-      ],
+      beforeSetMode: async (modeId) => {
+        if (modeId === "missing") throw new Error("Unknown mode");
+      },
       onStartTurn: (prompt, config) => {
         executedTurns.push({ prompt: String(prompt), modeId: config.modeId });
       },
@@ -323,24 +321,35 @@ async function createModeBoundaryRecipient(input: {
   }
 }
 
-test("a queued send rejects an unlisted mode before another sender can mask it", async () => {
-  const { agent, client, close } = await createModeBoundaryRecipient({
+test("the sender sees a rejected mode even when the next queued prompt runs", async () => {
+  const { agent, client, releaseTurn, waitForTurn, close } = await createModeBoundaryRecipient({
     initialModeId: "default",
     title: "Mode validation",
     initialPrompt: "Initial work",
     heldPrompts: [],
   });
+  const messages: unknown[] = [];
+  client.subscribeRawMessages((message) => messages.push(message));
   try {
+    await client.observeEvents(["activity_log"]).ready;
+    await client.sendAgentMessage(agent.id, "Invalid follow-up", {
+      activeTurnBehavior: "queue",
+      sessionMode: "missing",
+    });
     await client.sendAgentMessage(agent.id, "Valid follow-up", { activeTurnBehavior: "queue" });
-    await expect(
-      client.sendAgentMessage(agent.id, "Invalid follow-up", {
-        activeTurnBehavior: "queue",
-        sessionMode: "missing",
-      }),
-    ).rejects.toThrow(/Invalid mode/);
-    expect((await client.listAgentQueue(agent.id)).items).toMatchObject([
-      { text: "Valid follow-up" },
-    ]);
+    releaseTurn("Initial work");
+    expect(await waitForTurn(1)).toMatchObject({ prompt: "Valid follow-up" });
+    await expect
+      .poll(() => messages, { timeout: 10_000 })
+      .toContainEqual(
+        expect.objectContaining({
+          type: "activity_log",
+          payload: expect.objectContaining({
+            type: "error",
+            content: expect.stringContaining('Invalid mode "missing"'),
+          }),
+        }),
+      );
   } finally {
     await close();
   }
