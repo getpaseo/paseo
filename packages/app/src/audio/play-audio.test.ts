@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { createPlayAudio } from "./play-audio";
 import { playPcm16, parsePcmSampleRate, resampleToPcm16 } from "./pcm";
 import { playFile, type FilePlaybackStatus, type FilePlayer } from "./file-playback";
+import { createPlaybackQueue } from "./playback";
 
 const source = { base64: "UklGRg==", mimeType: "audio/wav" };
 test("passes RPC file bytes to the shared engine and awaits completion", async () => {
@@ -103,10 +104,16 @@ function filePlayer() {
   let listener: (status: FilePlaybackStatus) => void = () => {};
   let removed = false;
   let started = false;
+  let playing = false;
   const player: FilePlayer = {
     play() {
       started = true;
+      playing = true;
     },
+    pause() {
+      playing = false;
+    },
+    // Like expo-audio, releasing a player does not silence it.
     remove() {
       removed = true;
     },
@@ -131,6 +138,7 @@ function filePlayer() {
       }),
     removed: () => removed,
     started: () => started,
+    playing: () => playing,
   };
 }
 
@@ -151,13 +159,78 @@ test("native decoder errors reject and release the player", async () => {
   expect(h.removed()).toBe(true);
 });
 
-test("native cancellation releases playback and settles the caller", async () => {
+test("native cancellation silences and releases the player and settles the caller", async () => {
   const h = filePlayer();
   const owner = new AbortController();
   const promise = playFile(h.player, owner.signal);
   owner.abort(new Error("Plugin unloaded"));
   await expect(promise).rejects.toThrow("Playback stopped");
+  expect(h.playing()).toBe(false);
   expect(h.removed()).toBe(true);
+});
+
+/** The shared playback queue over native file playback, with a handle on every started clip. */
+function fileQueue() {
+  const clips: ReturnType<typeof filePlayer>[] = [];
+  const engine = createPlaybackQueue((_source, signal) => {
+    const clip = filePlayer();
+    clips.push(clip);
+    return playFile(clip.player, signal);
+  });
+  return { engine, clips };
+}
+
+test("a call's signal stops its playing clip and the next clip starts", async () => {
+  const { engine, clips } = fileQueue();
+  const play = createPlayAudio(engine, new AbortController().signal);
+  const pause = new AbortController();
+  const stopped = expect(play(source, { signal: pause.signal })).rejects.toThrow(
+    "Playback stopped",
+  );
+  const next = play(source);
+  expect(clips.map((clip) => clip.removed())).toEqual([false]);
+
+  pause.abort();
+  expect(clips[0].removed()).toBe(true);
+  await stopped;
+  await expect.poll(() => clips.map((clip) => clip.removed())).toEqual([true, false]);
+  clips[1].status({ didJustFinish: true });
+  await next;
+});
+
+test("a call's signal drops its queued clip and leaves the playing clip alone", async () => {
+  const { engine, clips } = fileQueue();
+  const play = createPlayAudio(engine, new AbortController().signal);
+  const skip = new AbortController();
+  const playing = play(source);
+  const dropped = expect(play(source, { signal: skip.signal })).rejects.toThrow("Playback stopped");
+
+  skip.abort();
+  await dropped;
+  expect(clips.map((clip) => clip.removed())).toEqual([false]);
+  clips[0].status({ didJustFinish: true });
+  await playing;
+  expect(clips).toHaveLength(1);
+});
+
+test("a call with an aborted signal rejects before it reaches the queue", async () => {
+  const { engine, clips } = fileQueue();
+  const play = createPlayAudio(engine, new AbortController().signal);
+  await expect(play(source, { signal: AbortSignal.abort() })).rejects.toThrow("Playback stopped");
+  expect(clips).toHaveLength(0);
+});
+
+test("unloading the plugin stops a clip that has its own signal", async () => {
+  const { engine, clips } = fileQueue();
+  const owner = new AbortController();
+  const play = createPlayAudio(engine, owner.signal);
+  const stopped = expect(play(source, { signal: new AbortController().signal })).rejects.toThrow(
+    "Playback stopped",
+  );
+
+  owner.abort(new Error("Plugin unloaded"));
+  expect(clips[0].removed()).toBe(true);
+  await stopped;
 });
 
 test.each(["audio/pcm;rate=16000;bits=16", "AUDIO/PCM; rate=16000"])(

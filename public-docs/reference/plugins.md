@@ -333,6 +333,18 @@ fails, or the plugin unloads. Calls share Paseo's voice playback queue and play 
 Unloading a plugin cancels its active and queued audio. Voice playback controls can also
 interrupt that shared queue. Playback does not request microphone permission.
 
+Pass a `signal` to stop a clip yourself, for example when the user presses Pause:
+
+```ts
+const clip = new AbortController();
+const playing = client.playAudio(audio, { signal: clip.signal });
+clip.abort(); // stops the clip, or drops it if it is still queued; `playing` rejects
+```
+
+Other clips in the queue still play. **`signal` is unreleased.** Paseo 0.23.2 and earlier ignore it
+and play the clip to the end. Before you publish a plugin that relies on it, set
+[`requirements.paseo`](#requirements) to the release that introduces it.
+
 Use PCM WAV or MP3 for portable files. Other codecs depend on the client's decoder.
 MIME parameters are accepted. Pass a complete audio file; raw PCM samples are not supported.
 Browsers require user interaction before allowing sound; handle rejection and offer a

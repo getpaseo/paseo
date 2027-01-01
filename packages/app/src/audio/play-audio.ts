@@ -1,10 +1,17 @@
 import { Buffer } from "buffer";
+import { linkSignals } from "@/utils/link-signals";
 import type { AudioEngine } from "./audio-engine-types";
 
-/** RPC-friendly file input. No browser Blob, URL, or platform knowledge is needed. */
-export function createPlayAudio(engine: Pick<AudioEngine, "play">, signal: AbortSignal) {
-  return async (source: { base64: string; mimeType: string }): Promise<void> => {
-    if (signal.aborted) throw new Error("Playback stopped");
+/**
+ * RPC-friendly file input. No browser Blob, URL, or platform knowledge is needed.
+ * Playback stops when the owner's `lifetime` or the call's own signal aborts.
+ */
+export function createPlayAudio(engine: Pick<AudioEngine, "play">, lifetime: AbortSignal) {
+  return async (
+    source: { base64: string; mimeType: string },
+    options?: { signal?: AbortSignal },
+  ): Promise<void> => {
+    if (lifetime.aborted || options?.signal?.aborted) throw new Error("Playback stopped");
     if (
       !source ||
       typeof source.base64 !== "string" ||
@@ -26,13 +33,18 @@ export function createPlayAudio(engine: Pick<AudioEngine, "play">, signal: Abort
     if (mediaType.trim().toLowerCase() === "audio/pcm") {
       throw new Error("Pass an audio file, such as WAV or MP3; raw PCM is not supported");
     }
-    await engine.play(
-      {
-        type,
-        size: bytes.byteLength,
-        arrayBuffer: async () => bytes.buffer,
-      },
-      signal,
-    );
+    const linked = linkSignals(lifetime, options?.signal);
+    try {
+      await engine.play(
+        {
+          type,
+          size: bytes.byteLength,
+          arrayBuffer: async () => bytes.buffer,
+        },
+        linked.signal,
+      );
+    } finally {
+      linked.cleanup();
+    }
   };
 }

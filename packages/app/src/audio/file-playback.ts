@@ -7,6 +7,7 @@ export interface FilePlaybackStatus {
 
 export interface FilePlayer {
   play(): void;
+  pause(): void;
   remove(): void;
   addListener(
     event: "playbackStatusUpdate",
@@ -31,7 +32,12 @@ export function playFile(player: FilePlayer, signal: AbortSignal): Promise<numbe
       if (error) reject(error);
       else resolve(duration);
     };
-    const abort = () => finish(new Error("Playback stopped"));
+    const abort = () => {
+      // expo-audio's remove() only drops its reference. The native player stays
+      // audible until it is garbage-collected, so silence it first.
+      player.pause();
+      finish(new Error("Playback stopped"));
+    };
     let loaded = false;
     const subscription = player.addListener("playbackStatusUpdate", (status) => {
       if (status.playbackState === "error" || status.playbackState === "failed") {
