@@ -297,6 +297,32 @@ class AudioInputDeviceCatalogTest {
     }
 
     @Test
+    fun pauseBeforePublicationRejectsStartAndLeavesResumeOffWhilePauseAfterPublicationKeepsSessionConsistent() {
+        val tracker = DictationCaptureTracker()
+        val startGen = tracker.stopGeneration
+
+        // Interleaving 1: Activity pauses BEFORE startRecording publishes RECORDING.
+        val shouldResumeBeforePublish =
+            tracker.shouldResumeOnActivityPause(isRecordingState = false, isDictationMode = true)
+        tracker.markStopped()
+        val rejectedTicket = tracker.tryPublishDictationStart(startGen)
+        assertFalse(shouldResumeBeforePublish)
+        assertNull(rejectedTicket)
+        assertFalse(tracker.sessionActive)
+
+        // Interleaving 2: startRecording atomically publishes RECORDING + sessionActive, then
+        // Activity pauses before startDictationForDevice returns true to JS.
+        val nextStartGen = tracker.stopGeneration
+        val publishedTicket = tracker.tryPublishDictationStart(nextStartGen)
+        assertTrue(publishedTicket != null)
+        val shouldResumeAfterPublish =
+            tracker.shouldResumeOnActivityPause(isRecordingState = true, isDictationMode = true)
+        tracker.markStopped()
+        assertTrue(shouldResumeAfterPublish)
+        assertFalse(tracker.isSwitchCurrent(publishedTicket!!.switchGen, publishedTicket.stopGen))
+    }
+
+    @Test
     fun fatalRestartFailureSignalsOnlyWhenCaptureWasNotIntentionallyStopped() {
         val tracker = DictationCaptureTracker()
         val ticket = tracker.markDictationStarted()

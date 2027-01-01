@@ -351,6 +351,15 @@ class DictationCaptureTracker {
         return SwitchTicket(switchGeneration, stopGeneration, active = true)
     }
 
+    /**
+     * Atomically verifies no pause/stop happened since [expectedStopGen] and marks dictation
+     * active in one lock acquisition. Returns null if a pause/stop already invalidated the start.
+     */
+    fun tryPublishDictationStart(expectedStopGen: Long): SwitchTicket? {
+        if (stopGeneration != expectedStopGen) return null
+        return markDictationStarted()
+    }
+
     fun beginSwitch(isDictationMode: Boolean): SwitchTicket {
         switchGeneration += 1
         return SwitchTicket(switchGeneration, stopGeneration, active = sessionActive && isDictationMode)

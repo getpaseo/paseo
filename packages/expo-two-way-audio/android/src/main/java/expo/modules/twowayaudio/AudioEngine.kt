@@ -546,6 +546,7 @@ class AudioEngine (context: Context) {
             MediaRecorder.AudioSource.VOICE_COMMUNICATION
         },
         preferredDevice: AudioDeviceInfo? = null,
+        onPublishedLocked: ((Long) -> Unit)? = null,
     ): Boolean {
         val startGeneration = expectedStopGeneration ?: synchronized(recordingLock) { captureTracker.stopGeneration }
         if (captureMode == CaptureMode.CONVERSATION) activateCommunicationRoute()
@@ -622,6 +623,7 @@ class AudioEngine (context: Context) {
                 noiseSuppressor = tapNoiseSuppressor
                 recordingState = RecordingState.RECORDING
                 captureSilenced = false
+                onPublishedLocked?.invoke(startGeneration)
                 false
             }
         }
@@ -983,7 +985,6 @@ class AudioEngine (context: Context) {
         requestFocus: Boolean,
         expectedStopGeneration: Long?,
     ): Boolean {
-        val startGen = expectedStopGeneration ?: synchronized(recordingLock) { captureTracker.stopGeneration }
         val catalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
         val requested = inputDeviceId?.let { catalog.findDevice(it) }
         activeDictationTargetDevice = requested
@@ -993,20 +994,12 @@ class AudioEngine (context: Context) {
             val preferred = requested?.let { findInputAudioDeviceInfo(catalog.findInputSystemId(it.id)) }
             val started = startRecording(
                 requestFocus = requestFocus,
-                expectedStopGeneration = startGen,
+                expectedStopGeneration = expectedStopGeneration,
                 audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 preferredDevice = preferred,
+                onPublishedLocked = { startGen -> captureTracker.tryPublishDictationStart(startGen) },
             )
             if (!started) return false
-            val stillCurrent = synchronized(recordingLock) {
-                if (captureTracker.stopGeneration != startGen || recordingState != RecordingState.RECORDING) {
-                    false
-                } else {
-                    captureTracker.markDictationStarted()
-                    true
-                }
-            }
-            if (!stillCurrent) return false
             val active = readActualRoutedDevice(activeRecorder) ?: requested ?: catalog.defaultDevice()
             emitRouteState(InputRouteState(active, switching = false))
             return true
@@ -1014,41 +1007,36 @@ class AudioEngine (context: Context) {
 
         // Start on the phone mic immediately so zero opening speech is lost while a connected
         // Bluetooth headset negotiates (or while a disconnected saved device stays away).
+        val willConnectBt = requested != null && requested.kind == AudioInputDeviceKind.BLUETOOTH
+        var btTicket: DictationCaptureTracker.SwitchTicket? = null
         val started = startRecording(
             requestFocus = requestFocus,
-            expectedStopGeneration = startGen,
+            expectedStopGeneration = expectedStopGeneration,
             audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
             preferredDevice = findBuiltInMicInfo(),
+            onPublishedLocked = { startGen ->
+                val ticket = captureTracker.tryPublishDictationStart(startGen)
+                if (willConnectBt && ticket != null) {
+                    bluetoothSwitchInFlight = true
+                    btTicket = ticket
+                }
+            },
         )
         if (!started) return false
 
         val phoneActive = readActualRoutedDevice(activeRecorder) ?: catalog.builtInDevice()
-        if (requested != null && requested.kind == AudioInputDeviceKind.BLUETOOTH) {
-            val ticket = synchronized(recordingLock) {
-                if (captureTracker.stopGeneration != startGen || recordingState != RecordingState.RECORDING) {
-                    null
-                } else {
-                    bluetoothSwitchInFlight = true
-                    captureTracker.markDictationStarted()
+        val ticket = btTicket
+        if (willConnectBt && ticket != null) {
+            if (isSwitchCurrent(ticket.switchGen, ticket.stopGen)) {
+                emitRouteState(
+                    InputRouteState(phoneActive, switching = true, targetDevice = requested),
+                    force = true,
+                )
+                executorServiceSwitch.execute {
+                    executeSwitchToBluetooth(requested!!.id, requested, ticket.switchGen, ticket.stopGen)
                 }
-            } ?: return false
-            emitRouteState(
-                InputRouteState(phoneActive, switching = true, targetDevice = requested),
-                force = true,
-            )
-            executorServiceSwitch.execute {
-                executeSwitchToBluetooth(requested.id, requested, ticket.switchGen, ticket.stopGen)
             }
         } else {
-            val stillCurrent = synchronized(recordingLock) {
-                if (captureTracker.stopGeneration != startGen || recordingState != RecordingState.RECORDING) {
-                    false
-                } else {
-                    captureTracker.markDictationStarted()
-                    true
-                }
-            }
-            if (!stillCurrent) return false
             emitRouteState(InputRouteState(phoneActive, switching = false), force = true)
         }
         return true
