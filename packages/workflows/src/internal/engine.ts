@@ -1290,9 +1290,13 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       } while (rewake.delete(runId));
     } finally {
       advancingRuns.delete(runId);
-      // Still set only when the advance failed. The wake is served before the error is reported.
+      // Still set only when the advance failed. Only a recorded call is looked at again, before the
+      // error is reported: elsewhere another pass could repeat a step that failed to route.
       if (rewake.delete(runId)) {
-        await advanceRun(runId);
+        const failed = await store.loadRun(runId);
+        if (failed !== undefined && isWaitingOnCall(failed)) {
+          await advanceRun(runId);
+        }
       }
     }
     // Nudge only now: an event for this run's wait can arrive while the next run starts, and it

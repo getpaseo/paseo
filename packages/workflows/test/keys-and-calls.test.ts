@@ -1150,6 +1150,43 @@ states:
     expect(launches).toBe(2);
   });
 
+  it("does not repeat a step when routing it fails while a wake is pending", async () => {
+    const memory = createMemoryWorkflowStore();
+    let host!: Host;
+    let overlapped = false;
+    const store: WorkflowStore = {
+      ...memory,
+      async transitionRun(input) {
+        if (!overlapped) {
+          overlapped = true;
+          await host.engine.advance(input.runId);
+        }
+        throw new Error("store unavailable");
+      },
+    };
+    let launches = 0;
+    const runner = createFakeAgentRunner(() => {
+      launches += 1;
+      return { status: "completed", outcome: "ok" };
+    });
+    host = createHost(
+      [
+        `
+id: once
+on: [{ event: manual.run, next: publish }]
+states:
+  publish: { kind: agent, prompt: publish, on: { ok: { next: confirm } } }
+  confirm: { kind: agent, prompt: confirm, on: { ok: success } }
+`,
+      ],
+      { store, engine: { runner } },
+    );
+
+    await expect(host.engine.start({ workflowId: "once" })).rejects.toThrow("store unavailable");
+
+    expect(launches).toBe(1);
+  });
+
   it("stays paused instead of settling a call, and settles when resumed", async () => {
     const hooked = interleave(createMemoryWorkflowStore(), "settleWorkflowCall");
     const host = createHost([review, caller], { store: hooked.store });
