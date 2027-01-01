@@ -124,6 +124,32 @@ const CursorAuthStatusSchema = z.object({
   accessToken: z.string().optional(),
 });
 
+const GrokSwitchSchema = z.object({
+  schema: z.number(),
+  state: z.string(),
+});
+
+// Mirrors the Grok Build installer's Cursor config directory lookup.
+function resolveCursorConfigDir(env: NodeJS.ProcessEnv, home: string): string {
+  const explicit = env.CURSOR_CONFIG_DIR?.trim();
+  if (explicit) return explicit;
+  const xdgConfigHome = env.XDG_CONFIG_HOME?.trim();
+  if (xdgConfigHome) return join(xdgConfigHome, "cursor");
+  return join(home, ".cursor");
+}
+
+async function isGrokSwitchActive(env: NodeJS.ProcessEnv, home: string): Promise<boolean> {
+  const switchPath = join(resolveCursorConfigDir(env, home), "grok-switch.json");
+  if (!existsSync(switchPath)) return false;
+  try {
+    const parsed = GrokSwitchSchema.safeParse(JSON.parse(await readFile(switchPath, "utf8")));
+    if (!parsed.success || parsed.data.schema !== 1) return false;
+    return parsed.data.state === "pending" || parsed.data.state === "active";
+  } catch {
+    return false;
+  }
+}
+
 type CursorUsageResponse = z.infer<typeof CursorUsageResponseSchema>;
 
 function parseCursorBillingCycleTimestamp(
@@ -388,6 +414,9 @@ function globalCandidates(lookup: CursorCredentialLookup): UsageInput[] {
 }
 
 export async function discover(lookup: CursorCredentialLookup = {}): Promise<UsageAccount[]> {
+  const env = lookup.env ?? process.env;
+  const home = lookup.home ?? env.HOME ?? env.USERPROFILE ?? homedir();
+  if (await isGrokSwitchActive(env, home)) return [];
   const accounts: UsageAccount[] = [];
   const seenTokens = new Set<string>();
   for (const input of globalCandidates(lookup)) {
@@ -407,6 +436,8 @@ export async function discoverSession(
 ): Promise<UsageAccount[]> {
   if (scope.provider !== "cursor") return [];
   const cursorEnv = scope.launch ? { ...scope.env, ...scope.launch.env } : scope.env;
+  const home = cursorEnv.HOME || cursorEnv.USERPROFILE || homedir();
+  if (await isGrokSwitchActive(cursorEnv, home)) return [];
   const input = cursorAgentLogin(cursorEnv, platform);
   if (!input) return [];
   const token = await readToken(input, { platform, env: cursorEnv, readKeychain });

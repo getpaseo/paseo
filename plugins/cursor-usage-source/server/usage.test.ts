@@ -801,4 +801,96 @@ describe("cross-platform credential discovery and encrypted token handling", () 
     ]);
     expect(accounts[0]!.key).toBe(accounts[1]!.key);
   });
+
+  describe("grok-switch.json deduplication", () => {
+    function writeGrokSwitch(dir: string, contents: string): void {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "grok-switch.json"), contents);
+    }
+
+    it.each(["active", "pending"])(
+      "skips global and session Cursor discovery when ~/.cursor/grok-switch.json is %s",
+      async (state) => {
+        writeCursorAuthJson(homeDir, "cursor_cli_jwt");
+        writeGrokSwitch(join(homeDir, ".cursor"), JSON.stringify({ schema: 1, state }));
+
+        expect(await discover({ platform: "linux", readKeychain: noKeychain })).toEqual([]);
+        expect(
+          await discoverSession(
+            { kind: "session", provider: "cursor", env: { HOME: homeDir } },
+            "linux",
+            noKeychain,
+          ),
+        ).toEqual([]);
+      },
+    );
+
+    it("honors CURSOR_CONFIG_DIR over XDG_CONFIG_HOME and ~/.cursor", async () => {
+      const explicitDir = join(homeDir, "custom-cursor");
+      const xdgDir = join(homeDir, "xdg-config");
+      writeCursorAuthJsonAt(join(xdgDir, "cursor"), "cursor_cli_jwt");
+      writeGrokSwitch(explicitDir, JSON.stringify({ schema: 1, state: "active" }));
+
+      expect(
+        await discover({
+          platform: "linux",
+          readKeychain: noKeychain,
+          env: { HOME: homeDir, XDG_CONFIG_HOME: xdgDir, CURSOR_CONFIG_DIR: explicitDir },
+        }),
+      ).toEqual([]);
+      expect(
+        await discoverSession(
+          {
+            kind: "session",
+            provider: "cursor",
+            env: { HOME: homeDir, XDG_CONFIG_HOME: xdgDir, CURSOR_CONFIG_DIR: explicitDir },
+          },
+          "linux",
+          noKeychain,
+        ),
+      ).toEqual([]);
+    });
+
+    it("honors XDG_CONFIG_HOME/cursor when CURSOR_CONFIG_DIR is unset", async () => {
+      const xdgDir = join(homeDir, "xdg-config");
+      writeCursorAuthJsonAt(join(xdgDir, "cursor"), "cursor_cli_jwt");
+      writeGrokSwitch(join(xdgDir, "cursor"), JSON.stringify({ schema: 1, state: "pending" }));
+
+      expect(
+        await discover({
+          platform: "linux",
+          readKeychain: noKeychain,
+          env: { HOME: homeDir, XDG_CONFIG_HOME: xdgDir },
+        }),
+      ).toEqual([]);
+      expect(
+        await discoverSession(
+          { kind: "session", provider: "cursor", env: { HOME: homeDir, XDG_CONFIG_HOME: xdgDir } },
+          "linux",
+          noKeychain,
+        ),
+      ).toEqual([]);
+    });
+
+    it.each([
+      ["missing file", null],
+      ["invalid JSON", "{not valid json"],
+      ["wrong schema version", JSON.stringify({ schema: 2, state: "active" })],
+      ["string schema", JSON.stringify({ schema: "1", state: "active" })],
+      ["other state", JSON.stringify({ schema: 1, state: "reverted" })],
+    ])("preserves normal Cursor discovery when grok-switch.json is %s", async (_label, content) => {
+      writeCursorAuthJson(homeDir, "cursor_cli_jwt");
+      if (content !== null) {
+        writeGrokSwitch(join(homeDir, ".cursor"), content);
+      }
+
+      const accounts = await discover({ platform: "linux", readKeychain: noKeychain });
+      expect(accounts).toEqual([
+        {
+          key: expect.stringMatching(/^store-[a-f0-9]{64}$/),
+          input: { store: "file", locator: join(homeDir, ".config", "cursor", "auth.json") },
+        },
+      ]);
+    });
+  });
 });

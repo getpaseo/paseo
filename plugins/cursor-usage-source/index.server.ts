@@ -9,7 +9,7 @@ export default function contribute(server: PluginServerContext) {
     icon: "icon.svg",
     provider: "cursor",
     providers: ["cursor"],
-    locatorEnvKeys: ["AGENT_CLI_CREDENTIAL_STORE"],
+    locatorEnvKeys: ["AGENT_CLI_CREDENTIAL_STORE", "CURSOR_CONFIG_DIR"],
     input: inputSchema,
     discover: (scope) => (scope.kind === "global" ? discover() : discoverSession(scope)),
     fetch: fetchUsage,
