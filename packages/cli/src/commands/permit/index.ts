@@ -17,7 +17,7 @@ export function createPermitCommand(): Command {
       .command("allow")
       .description("Allow a permission request")
       .argument("<agent>", "Agent ID (or prefix)")
-      .argument("[req_id]", "Permission request ID (optional if --all)")
+      .argument("[req_id]", "Permission request ID or unique prefix (optional if --all)")
       .option("--all", "Allow all pending permissions for this agent")
       .option("--input <json>", "Modified input parameters (JSON)"),
   ).action(withOutput(runAllowCommand));
@@ -27,7 +27,7 @@ export function createPermitCommand(): Command {
       .command("deny")
       .description("Deny a permission request")
       .argument("<agent>", "Agent ID (or prefix)")
-      .argument("[req_id]", "Permission request ID (optional if --all)")
+      .argument("[req_id]", "Permission request ID or unique prefix (optional if --all)")
       .option("--all", "Deny all pending permissions for this agent")
       .option("--message <msg>", "Denial reason message")
       .option("--interrupt", "Stop agent after denial"),
