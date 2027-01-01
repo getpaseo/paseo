@@ -100,10 +100,21 @@ class AudioInputDeviceCatalog private constructor(
     companion object {
         const val BUILTIN_ID = "android:builtin"
         const val WIRED_ID = "android:wired"
+        private const val USB_ID_PREFIX = "android:usb"
         private const val BT_ID_PREFIX = "android:bt:"
         private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
 
         fun isBluetoothDeviceId(id: String?): Boolean = id?.startsWith(BT_ID_PREFIX) == true
+
+        fun fallbackDeviceForId(deviceId: String): AudioInputDevice {
+            val kind = when {
+                deviceId.startsWith(BT_ID_PREFIX) -> AudioInputDeviceKind.BLUETOOTH
+                deviceId == WIRED_ID -> AudioInputDeviceKind.WIRED
+                deviceId == USB_ID_PREFIX || deviceId.startsWith("$USB_ID_PREFIX:") -> AudioInputDeviceKind.USB
+                else -> AudioInputDeviceKind.BUILTIN
+            }
+            return AudioInputDevice(id = deviceId, name = "", kind = kind, isDefault = false)
+        }
 
         @SuppressLint("NewApi")
         fun fromAudioManager(audioManager: AudioManager): AudioInputDeviceCatalog {
@@ -208,7 +219,7 @@ class AudioInputDeviceCatalog private constructor(
             AudioDeviceInfo.TYPE_USB_ACCESSORY -> {
                 val cleanName = raw.productName.trim()
                 val key = stableSlug(raw.productName) ?: stableSlug(raw.address)
-                val id = if (key != null) "android:usb:$key" else "android:usb"
+                val id = if (key != null) "$USB_ID_PREFIX:$key" else USB_ID_PREFIX
                 val priority = when (raw.type) {
                     AudioDeviceInfo.TYPE_USB_HEADSET -> 3
                     AudioDeviceInfo.TYPE_USB_DEVICE -> 2
@@ -350,6 +361,11 @@ class DictationCaptureTracker {
 
     fun shouldResumeOnActivityPause(isRecordingState: Boolean, isDictationMode: Boolean): Boolean =
         isRecordingState || (sessionActive && isDictationMode)
+
+    fun needsPhoneRecorderBeforeBluetoothNegotiation(
+        isOnBluetoothRoute: Boolean,
+        hasLiveRecorder: Boolean,
+    ): Boolean = isOnBluetoothRoute || !hasLiveRecorder
 
     fun markStopped() {
         sessionActive = false

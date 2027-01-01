@@ -8,6 +8,7 @@ import {
   getActiveInputDeviceOn,
   getInputDevicesOn,
   isInputDeviceSelectionSupportedOn,
+  resolveInputDeviceOn,
   startDictationOn,
   switchDictationInputOn,
 } from "./input-devices";
@@ -64,6 +65,10 @@ export function getInputDevices(): AudioInputDevice[] {
 
 export function getActiveInputDevice(): AudioInputDevice | null {
   return getActiveInputDeviceOn(ExpoTwoWayAudioModule);
+}
+
+export function resolveInputDevice(deviceId: string): AudioInputDevice {
+  return resolveInputDeviceOn(ExpoTwoWayAudioModule, deviceId);
 }
 
 export function switchDictationInput(inputDeviceId: string | null): Promise<AudioInputRouteState> {

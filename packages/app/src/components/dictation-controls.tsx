@@ -234,23 +234,11 @@ function DictationInputChooserButton({
     ? formatDeviceLabel(t, defaultDevice)
     : t("message.dictation.input.phoneMicrophone");
 
-  const isPreferredDisconnected =
-    preferredDeviceId !== null && !devices.some((device) => device.id === preferredDeviceId);
-  const disconnectedDevice =
-    isPreferredDisconnected && preferredDeviceId
-      ? (disconnectedPreferredDevice ?? {
-          id: preferredDeviceId,
-          name: "",
-          kind: "bluetooth" as const,
-          isDefault: false,
-        })
-      : null;
-
   const routeIcon = useMemo(
     () => <ThemedRoute size={ICON_SIZE.sm} uniProps={mutedIconMapping} />,
     [],
   );
-  const disconnectedKind = disconnectedDevice?.kind ?? "bluetooth";
+  const disconnectedKind = disconnectedPreferredDevice?.kind ?? "builtin";
   const disconnectedIcon = useMemo(
     () => renderMenuDeviceIcon(disconnectedKind, useMobileBuiltInIcon),
     [disconnectedKind, useMobileBuiltInIcon],
@@ -298,21 +286,21 @@ function DictationInputChooserButton({
               device={device}
               selected={preferredDeviceId === device.id}
               isPending={switching && pendingDeviceId === device.id}
-              showInUse={isPreferredDisconnected && effectiveActive?.id === device.id}
+              showInUse={disconnectedPreferredDevice !== null && effectiveActive?.id === device.id}
               useMobileBuiltInIcon={useMobileBuiltInIcon}
               onSelectDevice={onSelectDevice}
             />
           ))}
 
-          {disconnectedDevice ? (
+          {disconnectedPreferredDevice ? (
             <DropdownMenuItem
               leading={disconnectedIcon}
               description={t("message.dictation.input.disconnected")}
               disabled
               selected
-              testID={`dictation-input-option-${disconnectedDevice.id}`}
+              testID={`dictation-input-option-${disconnectedPreferredDevice.id}`}
             >
-              {formatDeviceLabel(t, disconnectedDevice)}
+              {formatDeviceLabel(t, disconnectedPreferredDevice)}
             </DropdownMenuItem>
           ) : null}
         </DropdownMenuContent>

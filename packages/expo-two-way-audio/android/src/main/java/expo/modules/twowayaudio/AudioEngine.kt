@@ -1047,8 +1047,11 @@ class AudioEngine (context: Context) {
             val resolvedTarget = catalog.findDevice(targetId) ?: targetHint
             val targetComm = findCommunicationAudioDeviceInfo(catalog.findCommunicationSystemId(targetId))
             val isOnBt = synchronized(routeLock) { routeOwner == CommunicationRouteOwner.DICTATION_BLUETOOTH }
+            val hasLiveRecorder = synchronized(recordingLock) {
+                recordingState == RecordingState.RECORDING && activeRecorder != null
+            }
             if (targetComm == null) {
-                if (isOnBt) {
+                if (captureTracker.needsPhoneRecorderBeforeBluetoothNegotiation(isOnBt, hasLiveRecorder)) {
                     return fallbackToPhoneMic(expectedSwitchGen, expectedStopGen, "connect_failed", resolvedTarget)
                 }
                 synchronized(recordingLock) {
@@ -1064,15 +1067,16 @@ class AudioEngine (context: Context) {
                 routeOwner == CommunicationRouteOwner.DICTATION_BLUETOOTH &&
                     targetCommunicationDeviceId == targetComm.id
             }
-            if (alreadyOnTarget) {
+            if (alreadyOnTarget && hasLiveRecorder) {
                 val active = readActualRoutedDevice(activeRecorder) ?: resolvedTarget
                 return InputRouteState(active, switching = false, targetDevice = resolvedTarget)
                     .also { emitRouteState(it, force = true) }
             }
 
-            if (isOnBt) {
-                // Move back to the phone mic before connecting a different BT headset so the old
-                // route is released cleanly even if the new headset fails.
+            if (captureTracker.needsPhoneRecorderBeforeBluetoothNegotiation(isOnBt, hasLiveRecorder)) {
+                // Ensure a live phone-mic recorder is running before BT negotiation — both when
+                // moving off another BT headset and when an earlier superseded switch already
+                // retired the previous AudioRecord during drain.
                 if (!drainCurrentRecorderForSwitch(expectedSwitchGen, expectedStopGen)) {
                     releaseCommunicationRoute()
                     return currentRouteState()
@@ -1081,6 +1085,11 @@ class AudioEngine (context: Context) {
                 val resumedPhone = tryStartDictationRecorder(
                     audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     preferredDevice = findBuiltInMicInfo(),
+                    requestFocus = false,
+                    expectedStopGeneration = expectedStopGen,
+                ) || tryStartDictationRecorder(
+                    audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    preferredDevice = null,
                     requestFocus = false,
                     expectedStopGeneration = expectedStopGen,
                 )
@@ -1123,6 +1132,13 @@ class AudioEngine (context: Context) {
             }
 
             val freshCatalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
+            val targetStillConnected =
+                findCommunicationAudioDeviceInfo(freshCatalog.findCommunicationSystemId(targetId)) != null &&
+                    audioManager.communicationDevice?.id == targetComm.id
+            if (!targetStillConnected) {
+                return fallbackToPhoneMic(expectedSwitchGen, expectedStopGen, "disconnected", resolvedTarget)
+            }
+
             val matchingBtInput = findInputAudioDeviceInfo(freshCatalog.findInputSystemId(targetId))
             val startedBt = tryStartDictationRecorder(
                 audioSource = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
@@ -1136,6 +1152,14 @@ class AudioEngine (context: Context) {
                     return currentRouteState()
                 }
                 return fallbackToPhoneMic(expectedSwitchGen, expectedStopGen, "connect_failed", resolvedTarget)
+            }
+
+            val postStartCatalog = AudioInputDeviceCatalog.fromAudioManager(audioManager)
+            val stillConnectedAfterStart =
+                findCommunicationAudioDeviceInfo(postStartCatalog.findCommunicationSystemId(targetId)) != null &&
+                    audioManager.communicationDevice?.id == targetComm.id
+            if (!stillConnectedAfterStart) {
+                return fallbackToPhoneMic(expectedSwitchGen, expectedStopGen, "disconnected", resolvedTarget)
             }
 
             // Report the actual routed device; if AudioFlinger has not populated routedDevice yet,

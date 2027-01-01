@@ -37,6 +37,7 @@ function createFakeNativeInputModule(
     supported?: boolean;
     devices?: AudioInputDevice[];
     activeDevice?: AudioInputDevice | null;
+    resolveInputDevice?: (deviceId: string) => AudioInputDevice;
     onSwitch?: (deviceId: string | null) => Promise<AudioInputRouteState>;
   } = {},
 ) {
@@ -65,6 +66,7 @@ function createFakeNativeInputModule(
     isInputDeviceSelectionSupported: () => supported,
     getInputDevices: () => devices,
     getActiveInputDevice: () => activeDevice,
+    resolveInputDevice: options.resolveInputDevice,
     async switchDictationInput(deviceId: string | null) {
       switchCalls.push(deviceId);
       if (options.onSwitch) {
@@ -124,8 +126,19 @@ describe("createNativeDictationAudioInputController", () => {
     expect(fake.switchCalls).toEqual([]);
   });
 
-  it("tracks connected devices, resolves disconnected device metadata, and cleans up listeners", () => {
-    const fake = createFakeNativeInputModule({ devices: [PHONE, BUDS], activeDevice: PHONE });
+  it("tracks connected devices, resolves disconnected device metadata via native audio package, and cleans up listeners", () => {
+    const nativeResolvedUsb: AudioInputDevice = {
+      id: "android:usb:shure-mv7",
+      name: "",
+      kind: "usb",
+      isDefault: false,
+    };
+    const resolveInputDevice = vi.fn(() => nativeResolvedUsb);
+    const fake = createFakeNativeInputModule({
+      devices: [PHONE, BUDS],
+      activeDevice: PHONE,
+      resolveInputDevice,
+    });
     const controller = createNativeDictationAudioInputController(fake.native);
     const changes = vi.fn();
     const unsub = controller.subscribe(changes);
@@ -139,13 +152,11 @@ describe("createNativeDictationAudioInputController", () => {
     fake.emitDevices([PHONE]);
     expect(controller.getSnapshot().devices).toEqual([PHONE]);
     expect(controller.resolveDisconnectedDevice(BUDS.id)).toEqual(BUDS);
-    // Unseen cold-start saved IDs still resolve their kind inside the audio boundary.
-    expect(controller.resolveDisconnectedDevice("android:usb:shure-mv7")).toEqual({
-      id: "android:usb:shure-mv7",
-      name: "",
-      kind: "usb",
-      isDefault: false,
-    });
+    // Unseen cold-start saved IDs delegate resolution to the audio package.
+    expect(controller.resolveDisconnectedDevice("android:usb:shure-mv7")).toEqual(
+      nativeResolvedUsb,
+    );
+    expect(resolveInputDevice).toHaveBeenCalledWith("android:usb:shure-mv7");
     expect(changes).toHaveBeenCalled();
 
     unsub();
@@ -297,20 +308,26 @@ describe("createNativeDictationAudioInputController", () => {
     unsub();
   });
 
-  it("emits disconnect fallback with remembered device name", () => {
-    const fake = createFakeNativeInputModule({ devices: [PHONE, BUDS], activeDevice: BUDS });
+  it("emits disconnect fallback with remembered device name when event targetDevice is absent", async () => {
+    const fake = createFakeNativeInputModule({ devices: [PHONE, BUDS], activeDevice: PHONE });
     const controller = createNativeDictationAudioInputController(fake.native);
     const fallbacks: DictationAudioInputFallback[] = [];
+    const unsub = controller.subscribe(() => {});
     const unsubFallback = controller.subscribeFallback((fallback) => fallbacks.push(fallback));
 
+    // User selects Buds, then Buds disappears from the live device list before the
+    // disconnect event fires without a targetDevice payload.
+    await controller.selectDevice(BUDS.id);
+    fake.emitDevices([PHONE]);
     fake.emitRoute({
       activeDevice: PHONE,
       switching: false,
       fallbackReason: "disconnected",
-      targetDevice: BUDS,
+      targetDevice: null,
     });
 
     expect(fallbacks).toEqual([{ reason: "disconnected", deviceName: "Pixel Buds Pro 2" }]);
+    unsub();
     unsubFallback();
   });
 });

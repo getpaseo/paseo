@@ -66,6 +66,13 @@ class ExpoTwoWayAudioModule : Module() {
              device?.toMap()
          }
 
+         Function("resolveInputDevice") { deviceId: String ->
+             val catalog = currentAudioManager()?.let { AudioInputDeviceCatalog.fromAudioManager(it) }
+             val resolved = catalog?.findDevice(deviceId)
+                 ?: AudioInputDeviceCatalog.fallbackDeviceForId(deviceId)
+             resolved.toMap()
+         }
+
          AsyncFunction("switchDictationInput") { inputDeviceId: String?, promise: Promise ->
              val engine = audioEngine
              if (engine == null) {

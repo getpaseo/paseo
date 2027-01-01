@@ -1,6 +1,5 @@
 import type {
   AudioInputDevice,
-  AudioInputDeviceKind,
   AudioInputDevicesChangeEvent,
   AudioInputRouteState,
 } from "@getpaseo/expo-two-way-audio";
@@ -18,6 +17,7 @@ export interface NativeDictationAudioInputModule {
   isInputDeviceSelectionSupported(): boolean;
   getInputDevices(): AudioInputDevice[];
   getActiveInputDevice(): AudioInputDevice | null;
+  resolveInputDevice?(deviceId: string): AudioInputDevice;
   switchDictationInput(inputDeviceId: string | null): Promise<AudioInputRouteState>;
   addExpoTwoWayAudioEventListener(
     eventName: "onAudioInputDevicesChange",
@@ -36,28 +36,6 @@ const UNSUPPORTED_SNAPSHOT: DictationAudioInputSnapshot = {
   switching: false,
   pendingDeviceId: null,
 };
-
-/**
- * Fallback classification for persisted Android device IDs that have not been observed
- * during the current process (e.g. cold app launch while the saved headset is off).
- * Isolated inside the native audio boundary so UI code never parses platform ID formats.
- */
-function inferFallbackDeviceFromAndroidId(deviceId: string): AudioInputDevice {
-  let kind: AudioInputDeviceKind = "builtin";
-  if (deviceId.startsWith("android:bt:")) {
-    kind = "bluetooth";
-  } else if (deviceId === "android:wired") {
-    kind = "wired";
-  } else if (deviceId.startsWith("android:usb")) {
-    kind = "usb";
-  }
-  return {
-    id: deviceId,
-    name: "",
-    kind,
-    isDefault: false,
-  };
-}
 
 export function createUnsupportedDictationAudioInputController(): DictationAudioInputController {
   return {
@@ -293,7 +271,12 @@ export function createNativeDictationAudioInputController(
       return (
         snapshot.devices.find((device) => device.id === deviceId) ??
         knownDevicesById.get(deviceId) ??
-        inferFallbackDeviceFromAndroidId(deviceId)
+        native.resolveInputDevice?.(deviceId) ?? {
+          id: deviceId,
+          name: "",
+          kind: "builtin",
+          isDefault: false,
+        }
       );
     },
   };

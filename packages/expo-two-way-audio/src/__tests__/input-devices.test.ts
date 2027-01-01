@@ -4,6 +4,7 @@ import {
   getActiveInputDeviceOn,
   getInputDevicesOn,
   isInputDeviceSelectionSupportedOn,
+  resolveInputDeviceOn,
   startDictationOn,
   switchDictationInputOn,
   type AudioInputDevice,
@@ -38,6 +39,12 @@ describe("OTA-safe dictation input device bindings", () => {
     expect(isInputDeviceSelectionSupportedOn(legacyModule)).toBe(false);
     expect(getInputDevicesOn(legacyModule)).toEqual([]);
     expect(getActiveInputDeviceOn(legacyModule)).toBeNull();
+    expect(resolveInputDeviceOn(legacyModule, BUDS.id)).toEqual({
+      id: BUDS.id,
+      name: "",
+      kind: "builtin",
+      isDefault: false,
+    });
     await expect(switchDictationInputOn(legacyModule, BUDS.id)).resolves.toEqual({
       activeDevice: null,
       switching: false,
@@ -83,6 +90,12 @@ describe("OTA-safe dictation input device bindings", () => {
       startDictation,
       getInputDevices: () => [PHONE, BUDS],
       getActiveInputDevice: () => PHONE,
+      resolveInputDevice: (deviceId: string) => ({
+        id: deviceId,
+        name: "",
+        kind: "bluetooth",
+        isDefault: false,
+      }),
       switchDictationInput,
       addListener: vi.fn((eventName: string, listener: (ev: unknown) => void) => {
         listeners.set(eventName, listener);
@@ -97,6 +110,12 @@ describe("OTA-safe dictation input device bindings", () => {
     expect(isInputDeviceSelectionSupportedOn(supportedModule)).toBe(true);
     expect(getInputDevicesOn(supportedModule)).toEqual([PHONE, BUDS]);
     expect(getActiveInputDeviceOn(supportedModule)).toEqual(PHONE);
+    expect(resolveInputDeviceOn(supportedModule, BUDS.id)).toEqual({
+      id: BUDS.id,
+      name: "",
+      kind: "bluetooth",
+      isDefault: false,
+    });
 
     expect(startDictationOn(supportedModule, BUDS.id)).toBe(true);
     expect(startDictation).toHaveBeenCalledWith(BUDS.id);

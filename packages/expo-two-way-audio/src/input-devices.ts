@@ -27,6 +27,7 @@ export interface AudioInputNativeModule {
   startDictation?(inputDeviceId?: string | null): boolean;
   getInputDevices?(): AudioInputDevice[];
   getActiveInputDevice?(): AudioInputDevice | null;
+  resolveInputDevice?(deviceId: string): AudioInputDevice;
   switchDictationInput?(inputDeviceId: string | null): Promise<AudioInputRouteState>;
   addListener(eventName: string, listener: (ev: never) => void): EventSubscription;
 }
@@ -70,6 +71,21 @@ export function getActiveInputDeviceOn(
     return null;
   }
   return nativeModule.getActiveInputDevice!();
+}
+
+export function resolveInputDeviceOn(
+  nativeModule: AudioInputNativeModule,
+  deviceId: string,
+): AudioInputDevice {
+  if (typeof nativeModule.resolveInputDevice === "function") {
+    return nativeModule.resolveInputDevice(deviceId);
+  }
+  return {
+    id: deviceId,
+    name: "",
+    kind: "builtin",
+    isDefault: false,
+  };
 }
 
 export function startDictationOn(

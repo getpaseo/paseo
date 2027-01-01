@@ -158,75 +158,100 @@ class AudioInputDeviceCatalogTest {
         assertNull(unknown)
     }
 
+    private fun awaitTimedWaiting(thread: Thread) {
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (thread.state != Thread.State.TIMED_WAITING && System.nanoTime() < deadlineNanos) {
+            Thread.yield()
+        }
+        assertEquals("Worker did not reach blocking wait", Thread.State.TIMED_WAITING, thread.state)
+    }
+
+    @Test
+    fun resolvesDisconnectedFallbackMetadataFromCatalogOwnedIds() {
+        assertEquals(
+            AudioInputDevice("android:bt:pixel-buds-pro-2", "", AudioInputDeviceKind.BLUETOOTH, false),
+            AudioInputDeviceCatalog.fallbackDeviceForId("android:bt:pixel-buds-pro-2"),
+        )
+        assertEquals(
+            AudioInputDevice("android:wired", "", AudioInputDeviceKind.WIRED, false),
+            AudioInputDeviceCatalog.fallbackDeviceForId("android:wired"),
+        )
+        assertEquals(
+            AudioInputDevice("android:usb:shure-mv7", "", AudioInputDeviceKind.USB, false),
+            AudioInputDeviceCatalog.fallbackDeviceForId("android:usb:shure-mv7"),
+        )
+        assertEquals(
+            AudioInputDevice("android:usb", "", AudioInputDeviceKind.USB, false),
+            AudioInputDeviceCatalog.fallbackDeviceForId("android:usb"),
+        )
+        assertEquals(
+            AudioInputDevice("android:builtin", "", AudioInputDeviceKind.BUILTIN, false),
+            AudioInputDeviceCatalog.fallbackDeviceForId("android:builtin"),
+        )
+    }
+
     @Test
     fun cancellingAnInFlightBluetoothWaitWakesBlockedWorkerImmediately() {
         val waiter = CommunicationRouteWaiter()
         val cancelled = waiter.beginAttempt()
-        val entered = CountDownLatch(1)
         val finished = CountDownLatch(1)
         val result = AtomicReference<Boolean?>(null)
 
         val worker = Thread {
-            entered.countDown()
-            result.set(waiter.await(cancelled, 5_000L))
+            result.set(waiter.await(cancelled, 10_000L))
             finished.countDown()
         }
         worker.start()
-        assertTrue(entered.await(1, TimeUnit.SECONDS))
+        // Wait until the JVM reports TIMED_WAITING so the worker is guaranteed past the
+        // early cancelled.get() check and parked inside latch.await().
+        awaitTimedWaiting(worker)
 
-        // Wait briefly so the worker thread is actively blocked inside latch.await().
-        val startNanos = System.nanoTime()
         waiter.cancelActive()
 
-        assertTrue("Waiter did not wake promptly on cancel", finished.await(500, TimeUnit.MILLISECONDS))
-        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
-        assertTrue("Expected prompt wakeup (< 500ms), took ${elapsedMs}ms", elapsedMs < 500)
+        assertTrue("Waiter did not wake from blocking wait on cancel", finished.await(2, TimeUnit.SECONDS))
         assertEquals(false, result.get())
         assertTrue(cancelled.get())
-        worker.join(500)
+        worker.join(2_000)
+        assertFalse(worker.isAlive)
     }
 
     @Test
     fun startingNewAttemptCancelsAndWakesEarlierBlockedWaiterWhileSignalReadySucceeds() {
         val waiter = CommunicationRouteWaiter()
         val firstCancelled = waiter.beginAttempt()
-        val firstEntered = CountDownLatch(1)
         val firstDone = CountDownLatch(1)
         val firstResult = AtomicReference<Boolean?>(null)
 
         val t1 = Thread {
-            firstEntered.countDown()
-            firstResult.set(waiter.await(firstCancelled, 5_000L))
+            firstResult.set(waiter.await(firstCancelled, 10_000L))
             firstDone.countDown()
         }
         t1.start()
-        assertTrue(firstEntered.await(1, TimeUnit.SECONDS))
+        awaitTimedWaiting(t1)
 
-        // Second attempt supersedes and wakes the first attempt.
+        // Second attempt supersedes and wakes the first blocked waiter.
         val secondCancelled = waiter.beginAttempt()
-        assertTrue(firstDone.await(500, TimeUnit.MILLISECONDS))
+        assertTrue("Earlier waiter did not wake on superseding attempt", firstDone.await(2, TimeUnit.SECONDS))
         assertEquals(false, firstResult.get())
         assertTrue(firstCancelled.get())
         assertFalse(secondCancelled.get())
 
         // Signaling readiness on the second attempt wakes it with true.
-        val secondEntered = CountDownLatch(1)
         val secondDone = CountDownLatch(1)
         val secondResult = AtomicReference<Boolean?>(null)
         val t2 = Thread {
-            secondEntered.countDown()
-            secondResult.set(waiter.await(secondCancelled, 5_000L))
+            secondResult.set(waiter.await(secondCancelled, 10_000L))
             secondDone.countDown()
         }
         t2.start()
-        assertTrue(secondEntered.await(1, TimeUnit.SECONDS))
+        awaitTimedWaiting(t2)
 
         waiter.signalReady(secondCancelled)
-        assertTrue(secondDone.await(500, TimeUnit.MILLISECONDS))
+        assertTrue("Second waiter did not wake on signalReady", secondDone.await(2, TimeUnit.SECONDS))
         assertEquals(true, secondResult.get())
         assertFalse(secondCancelled.get())
-        t1.join(500)
-        t2.join(500)
+        t1.join(2_000)
+        t2.join(2_000)
     }
 
     @Test
@@ -235,11 +260,33 @@ class AudioInputDeviceCatalogTest {
         val first = tracker.markDictationStarted()
         assertTrue(tracker.isSwitchCurrent(first.switchGen, first.stopGen))
 
-        // Second selection arrives while the first switch is draining (recorder is DRAINING, not RECORDING).
+        // Second selection (e.g. Bluetooth) arrives while an earlier wired switch is draining.
         val second = tracker.beginSwitch(isDictationMode = true)
         assertTrue(second.active)
         assertFalse(tracker.isSwitchCurrent(first.switchGen, first.stopGen))
         assertTrue(tracker.isSwitchCurrent(second.switchGen, second.stopGen))
+
+        // Because the drained wired switch retired the recorder without restarting, the superseding
+        // Bluetooth switch must start a live phone recorder before negotiating Bluetooth so speech
+        // continues during negotiation and survives a Bluetooth failure.
+        assertTrue(
+            tracker.needsPhoneRecorderBeforeBluetoothNegotiation(
+                isOnBluetoothRoute = false,
+                hasLiveRecorder = false,
+            ),
+        )
+        assertTrue(
+            tracker.needsPhoneRecorderBeforeBluetoothNegotiation(
+                isOnBluetoothRoute = true,
+                hasLiveRecorder = true,
+            ),
+        )
+        assertFalse(
+            tracker.needsPhoneRecorderBeforeBluetoothNegotiation(
+                isOnBluetoothRoute = false,
+                hasLiveRecorder = true,
+            ),
+        )
 
         // Activity pause while draining must still mark dictation for resume.
         assertTrue(tracker.shouldResumeOnActivityPause(isRecordingState = false, isDictationMode = true))
