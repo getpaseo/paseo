@@ -892,6 +892,60 @@ describe("createTerminal", () => {
   );
 });
 
+describe("buildTerminalEnvironment", () => {
+  it("defaults COLORTERM to truecolor and strips inherited NO_COLOR", () => {
+    const baseEnv = { PATH: "/usr/bin:/bin", NO_COLOR: "1" };
+    const env = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv,
+      paseoCliBinDir: null,
+    });
+    expect(env.COLORTERM).toBe("truecolor");
+    expect("NO_COLOR" in env).toBe(false);
+    expect(baseEnv.NO_COLOR).toBe("1");
+  });
+
+  it("strips inherited NO_COLOR case-insensitively and preserves explicit terminal NO_COLOR", () => {
+    const stripped = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", no_color: "1" },
+      paseoCliBinDir: null,
+    });
+    expect("no_color" in stripped).toBe(false);
+    expect("NO_COLOR" in stripped).toBe(false);
+
+    const explicit = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: { NO_COLOR: "1" },
+      baseEnv: { PATH: "/usr/bin:/bin", NO_COLOR: "1" },
+      paseoCliBinDir: null,
+    });
+    expect(explicit.NO_COLOR).toBe("1");
+  });
+
+  it("preserves an inherited COLORTERM", () => {
+    const env = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", COLORTERM: "24bit" },
+      paseoCliBinDir: null,
+    });
+    expect(env.COLORTERM).toBe("24bit");
+  });
+
+  it("prefers an explicit terminal COLORTERM over the inherited one", () => {
+    const env = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: { COLORTERM: "24bit" },
+      baseEnv: { PATH: "/usr/bin:/bin", COLORTERM: "truecolor" },
+      paseoCliBinDir: null,
+    });
+    expect(env.COLORTERM).toBe("24bit");
+  });
+});
+
 describe.skipIf(isPlatform("win32"))("terminal title", () => {
   it.skipIf(!hasZsh || !isPlatform("linux"))(
     "strips AppImage runtime vars and ARGV0 before spawning zsh terminals",
