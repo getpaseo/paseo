@@ -292,13 +292,10 @@ const CATALOG_DATA = [
     id: "minimax-code",
     title: "MiniMax Code",
     description: "MiniMax's coding agent for the terminal",
-    version: "0.6.13",
+    version: "0.8.8",
     iconId: "minimax-code",
     installLink: "https://agent.minimax.io",
-    // `-p <pkg>` names the package and `mcode` names its binary. Without the
-    // explicit binary, npx resolves the executable from the unscoped package
-    // name (`code`), which this package does not publish.
-    command: ["npx", "-y", "-p", "@minimax-ai/code@0.6.13", "mcode", "acp"],
+    command: ["npx", "-y", "@minimax-ai/code-acp@0.8.8", "acp"],
   },
   {
     id: "minion-code",
