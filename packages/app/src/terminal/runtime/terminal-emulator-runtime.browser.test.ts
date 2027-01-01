@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
 import { darkTheme, lightTheme } from "@/styles/theme";
 import { contrastRatio } from "@/utils/color";
-import { toXtermTheme } from "@/utils/to-xterm-theme";
 import type { TerminalFile } from "../file-paste";
 import {
   encodeTerminalOutput,
@@ -929,7 +928,7 @@ describe("terminal emulator runtime in a real browser", () => {
 
   it("keeps ANSI white, bright white, and yellow text readable in the light terminal", async () => {
     await page.viewport(900, 600);
-    const theme = toXtermTheme(lightTheme.colors.terminal);
+    const theme = lightTheme.colors.terminal;
     const mounted = createTerminalHost({ width: 720, height: 360, theme });
     await waitFor({ predicate: () => mounted.sizes.length > 0 });
     await writeLines(mounted, [
@@ -942,7 +941,7 @@ describe("terminal emulator runtime in a real browser", () => {
 
   it("keeps ANSI black text readable in the dark terminal", async () => {
     await page.viewport(900, 600);
-    const theme = toXtermTheme(darkTheme.colors.terminal);
+    const theme = darkTheme.colors.terminal;
     const mounted = createTerminalHost({ width: 720, height: 360, theme });
     await waitFor({ predicate: () => mounted.sizes.length > 0 });
     await writeLines(mounted, ["\x1b[30mBLACK_TEXT\x1b[0m \x1b[37mWHITE_TEXT\x1b[0m"]);
@@ -953,7 +952,7 @@ describe("terminal emulator runtime in a real browser", () => {
 
   it("keeps a white cell background white and its black text readable", async () => {
     await page.viewport(900, 600);
-    const theme = toXtermTheme(lightTheme.colors.terminal);
+    const theme = lightTheme.colors.terminal;
     const mounted = createTerminalHost({ width: 720, height: 360, theme });
     await waitFor({ predicate: () => mounted.sizes.length > 0 });
     await writeLines(mounted, ["\x1b[30;47mBLACK_ON_WHITE_CELL\x1b[0m"]);
@@ -969,7 +968,7 @@ describe("terminal emulator runtime in a real browser", () => {
 
   it("keeps the dark terminal's readable ANSI white colors unchanged", async () => {
     await page.viewport(900, 600);
-    const theme = toXtermTheme(darkTheme.colors.terminal);
+    const theme = darkTheme.colors.terminal;
     const mounted = createTerminalHost({ width: 720, height: 360, theme });
     await waitFor({ predicate: () => mounted.sizes.length > 0 });
     await writeLines(mounted, ["\x1b[37mWHITE_TEXT\x1b[0m \x1b[97mBRIGHT_WHITE_TEXT\x1b[0m"]);
