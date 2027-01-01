@@ -136,7 +136,6 @@ import {
 } from "./agent-storage.js";
 import {
   buildProviderSwitchHandoff,
-  HANDOFF_TAIL_LIMIT,
   prependHandoffAttachment,
   promptHasChatHistoryAttachment,
   renderProviderPromptText,
@@ -3788,11 +3787,6 @@ export class AgentManager {
     agentTitle: string | null,
     cwd: string,
   ) {
-    const beforePage = await this.timeline.fetch(scope, {
-      direction: "before",
-      cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq },
-      limit: HANDOFF_TAIL_LIMIT,
-    });
     const markerPage = await this.timeline.fetch(scope, {
       direction: "before",
       cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq + 1 },
@@ -3806,8 +3800,7 @@ export class AgentManager {
         ? markerRow.item.fromProvider
         : fallbackFromProvider;
     return buildProviderSwitchHandoff({
-      rows: beforePage.rows,
-      hasOlder: beforePage.hasOlder,
+      newestFirst: this.timeline.walkBack(scope, { beforeSeq: head.activeSegmentStartSeq }),
       fromProvider,
       toProvider,
       agentTitle,
@@ -3824,13 +3817,8 @@ export class AgentManager {
     if (existingLive) {
       await this.settleOpenRewind(existingLive, { judge: false });
     }
-    const tail = await this.timeline.fetch(scope, {
-      direction: "tail",
-      limit: HANDOFF_TAIL_LIMIT,
-    });
     return buildProviderSwitchHandoff({
-      rows: tail.rows,
-      hasOlder: tail.hasOlder,
+      newestFirst: this.timeline.walkBack(scope),
       fromProvider: source.fromProvider,
       toProvider,
       agentTitle: source.persistedTitle,

@@ -25,11 +25,14 @@ function row(
   };
 }
 
+async function* newestFirst(rows: ProjectedTimelineRow[]) {
+  yield* rows.toReversed();
+}
+
 describe("buildProviderSwitchHandoff", () => {
-  it("returns a null attachment and zero summary when there is no prior active history", () => {
-    const handoff = buildProviderSwitchHandoff({
-      rows: [],
-      hasOlder: false,
+  it("returns a null attachment and zero summary when there is no prior active history", async () => {
+    const handoff = await buildProviderSwitchHandoff({
+      newestFirst: newestFirst([]),
       fromProvider: "claude",
       toProvider: "codex",
       agentTitle: "Refactor auth",
@@ -45,17 +48,16 @@ describe("buildProviderSwitchHandoff", () => {
     });
   });
 
-  it("hands over nothing when the history only holds provider switches", () => {
-    const handoff = buildProviderSwitchHandoff({
-      rows: [
+  it("hands over nothing when the history only holds provider switches", async () => {
+    const handoff = await buildProviderSwitchHandoff({
+      newestFirst: newestFirst([
         row(1, {
           type: "provider_switch",
           fromProvider: "claude",
           toProvider: "opencode",
           context: { includedItems: 0, truncated: false, charCount: 0, budgetChars: 100_000 },
         }),
-      ],
-      hasOlder: false,
+      ]),
       fromProvider: "opencode",
       toProvider: "codex",
       agentTitle: null,
@@ -65,9 +67,9 @@ describe("buildProviderSwitchHandoff", () => {
     expect(handoff.attachment).toBeNull();
   });
 
-  it("curates user messages, assistant messages, tool calls, and prior provider switches while omitting reasoning and errors", () => {
-    const handoff = buildProviderSwitchHandoff({
-      rows: [
+  it("curates user messages, assistant messages, tool calls, and prior provider switches while omitting reasoning and errors", async () => {
+    const handoff = await buildProviderSwitchHandoff({
+      newestFirst: newestFirst([
         row(1, { type: "user_message", text: "Fix the bug", messageId: "m1" }),
         row(2, { type: "reasoning", text: "Internal chain of thought" }),
         row(3, {
@@ -90,8 +92,7 @@ describe("buildProviderSwitchHandoff", () => {
           toSessionId: "s2",
           context: { includedItems: 2, truncated: false, charCount: 100, budgetChars: 100_000 },
         }),
-      ],
-      hasOlder: false,
+      ]),
       fromProvider: "opencode",
       toProvider: "codex",
       agentTitle: "Bug fix",
@@ -114,15 +115,17 @@ describe("buildProviderSwitchHandoff", () => {
     expect(handoff.summary.charCount).toBe(handoff.attachment?.text.length);
   });
 
-  it("marks tail_window_limit when hasOlder is true and char_budget when history exceeds budgetChars", () => {
+  it("marks tail_window_limit for excess messages and char_budget when history exceeds budgetChars", async () => {
     const bigReply = "x".repeat(500);
-    const handoff = buildProviderSwitchHandoff({
-      rows: [
+    const handoff = await buildProviderSwitchHandoff({
+      newestFirst: newestFirst([
+        ...Array.from({ length: 78 }, (_, i) =>
+          row(i, { type: "assistant_message", text: "Earlier" }),
+        ),
         row(10, { type: "user_message", text: "First prompt in window", messageId: "m1" }),
         row(11, { type: "assistant_message", text: bigReply }),
         row(12, { type: "user_message", text: "Most recent prompt", messageId: "m2" }),
-      ],
-      hasOlder: true,
+      ]),
       fromProvider: "claude",
       toProvider: "codex",
       budgetChars: 350,
@@ -137,16 +140,15 @@ describe("buildProviderSwitchHandoff", () => {
     expect(handoff.summary.includedItems).toBe(1);
   });
 
-  it("caps included items to HANDOFF_TAIL_LIMIT when a single turn exceeds 80 rows", () => {
+  it("caps included items to HANDOFF_TAIL_LIMIT when a single turn exceeds 80 rows", async () => {
     const oversizedRows = Array.from({ length: 85 }, (_, index) =>
       row(index + 1, {
         type: "assistant_message",
         text: `Step ${index + 1}`,
       }),
     );
-    const handoff = buildProviderSwitchHandoff({
-      rows: oversizedRows,
-      hasOlder: false,
+    const handoff = await buildProviderSwitchHandoff({
+      newestFirst: newestFirst(oversizedRows),
       fromProvider: "claude",
       toProvider: "codex",
     });
@@ -158,6 +160,32 @@ describe("buildProviderSwitchHandoff", () => {
     expect(handoff.attachment!.text).toContain("[Earlier chat history omitted]");
     expect(handoff.attachment!.text).toContain("Step 85");
     expect(handoff.attachment!.text).not.toContain("Step 1\n");
+  });
+
+  it("does not count filtered-out rows against HANDOFF_TAIL_LIMIT", async () => {
+    const rows = [
+      row(1, { type: "user_message", text: "Original goal", messageId: "m1" }),
+      row(2, { type: "assistant_message", text: "Initial plan" }),
+      ...Array.from({ length: 85 }, (_, index) =>
+        row(index + 3, {
+          type: "reasoning",
+          text: `Thought ${index + 1}`,
+        }),
+      ),
+    ];
+
+    const handoff = await buildProviderSwitchHandoff({
+      newestFirst: newestFirst(rows),
+      fromProvider: "codex",
+      toProvider: "claude",
+    });
+
+    expect(handoff.attachment).not.toBeNull();
+    expect(handoff.summary.includedItems).toBe(2);
+    expect(handoff.summary.truncated).toBe(false);
+    expect(handoff.summary.omittedReasons).toBeUndefined();
+    expect(handoff.attachment!.text).toContain("[User] Original goal");
+    expect(handoff.attachment!.text).toContain("[Assistant] Initial plan");
   });
 
   it("prepends handoff attachment and renders providerPromptText including attachments", () => {

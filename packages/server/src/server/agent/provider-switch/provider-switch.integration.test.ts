@@ -806,7 +806,26 @@ describe("AgentManager provider switching", () => {
     expect(done.status).toBe("idle");
   });
 
-  it("preserves all 80 pre-switch rows without wholeTurns or full prompt scans", async () => {
+  it.each([80, 81])(
+    "reports omissions only for eligible history with %i messages",
+    async (count) => {
+      const { cwd, manager, timeline, codex } = createHarness();
+      const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+      await timeline.append({ agentId: created.id }, [
+        { item: { type: "notification", level: "info", message: "notice" } },
+        ...Array.from({ length: count }, (_, i) => ({
+          item: { type: "user_message" as const, text: "message " + i, messageId: String(i) },
+        })),
+      ]);
+      await manager.switchAgentProvider(created.id, { toProvider: "codex" });
+      await runAndWaitIdle(manager, created.id, "Continue", "next");
+      expect(deliveredPrompts(codex)[0]!.includes("[Earlier chat history omitted]")).toBe(
+        count > 80,
+      );
+    },
+  );
+
+  it("delivers the newest 80 pre-switch messages in order", async () => {
     const { cwd, manager, timeline, codex } = createHarness();
     const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
     const scope = { agentId: created.id };
@@ -830,39 +849,12 @@ describe("AgentManager provider switching", () => {
     }));
     await timeline.append(scope, preSwitchEntries);
 
-    const fetchResults: number[] = [];
-    const fetchWholeTurns: Array<boolean | undefined> = [];
-    const originalFetch = timeline.fetch.bind(timeline);
-    timeline.fetch = (async (fetchScope, options) => {
-      fetchWholeTurns.push(options?.wholeTurns);
-      const result = await originalFetch(fetchScope, options);
-      fetchResults.push(result.rows.length);
-      return result;
-    }) as typeof timeline.fetch;
-
-    let readPromptsCalls = 0;
-    const originalReadPrompts = timeline.readPrompts.bind(timeline);
-    timeline.readPrompts = (async (promptScope) => {
-      readPromptsCalls += 1;
-      return await originalReadPrompts(promptScope);
-    }) as typeof timeline.readPrompts;
-
     await manager.switchAgentProvider(created.id, { toProvider: "codex" });
-    expect(Math.max(...fetchResults)).toBe(80);
-    expect(fetchWholeTurns.every((flag) => flag === undefined)).toBe(true);
-
-    // The first prompt on the target carries all 80 entries, in order.
-    fetchResults.length = 0;
-    fetchWholeTurns.length = 0;
-    readPromptsCalls = 0;
     await runAndWaitIdle(manager, created.id, "Prompt without handoff attachment", "msg-sw3");
     const delivered = renderProviderPromptText(
       codex.createdSessions[0]!.receivedPrompts[0]!.prompt,
     );
     expect(extractPreSwitchEntries(delivered)).toEqual(expectedEntries);
-    expect(readPromptsCalls).toBeLessThanOrEqual(1);
-    expect(fetchResults.reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(81);
-    expect(fetchWholeTurns.every((flag) => flag === undefined)).toBe(true);
   });
 
   it("brings a chat that switched without a prompt back as it was, after eviction and a restart", async () => {
@@ -1040,5 +1032,44 @@ describe("AgentManager provider switching", () => {
 
     expect(deliveredPrompts(codex)).toEqual([]);
     expect(deliveredPrompts(pi)).toEqual(["Hello"]);
+  });
+
+  it("preserves prior messages when more than HANDOFF_TAIL_LIMIT non-handoff rows follow them", async () => {
+    const { cwd, manager, timeline, codex } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    await runAndWaitIdle(manager, created.id, "Keep this original requirement", "msg-1");
+
+    // Append >80 non-handoff rows (reasoning, plugin cards, notifications) after the exchange.
+    const noiseEntries = Array.from({ length: 85 }, (_, index) =>
+      index % 2 === 0
+        ? { item: { type: "reasoning" as const, text: `Thinking step ${index}` } }
+        : {
+            item: {
+              type: "notification" as const,
+              level: "info" as const,
+              message: `Info notice ${index}`,
+            },
+          },
+    );
+    await timeline.append({ agentId: created.id }, noiseEntries);
+
+    await manager.switchAgentProvider(created.id, { toProvider: "codex" });
+    await runAndWaitIdle(manager, created.id, "Continue on codex", "msg-2");
+
+    const delivered = deliveredPrompts(codex);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toContain("<chat-history-summary>");
+    expect(delivered[0]).toContain("Keep this original requirement");
+    expect(delivered[0]).not.toContain("[Earlier chat history omitted]");
+
+    const allRows = await readAllTimelineRows(timeline, { agentId: created.id });
+    const switchRow = allRows.find((entry) => entry.item.type === "provider_switch");
+    expect(switchRow?.item).toMatchObject({
+      type: "provider_switch",
+      context: {
+        includedItems: 2,
+        truncated: false,
+      },
+    });
   });
 });
