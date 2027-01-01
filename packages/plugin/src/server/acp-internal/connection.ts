@@ -1792,7 +1792,19 @@ class AcpRuntime {
   private toolPermissionId(acpSessionId: string, toolCallId: string): string {
     return acpSessionId === this.nativeSessionId
       ? `permission:${toolCallId}`
-      : `permission:${acpSessionId}:${toolCallId}`;
+      : `child-permission:${JSON.stringify([acpSessionId, toolCallId])}`;
+  }
+
+  private elicitationPermissionId(
+    isRoot: boolean,
+    acpSessionId: string,
+    toolCallId: string | undefined,
+  ): string {
+    const seq = ++this.elicitationSequence;
+    if (!isRoot) {
+      return `child-elicitation:${JSON.stringify([acpSessionId, toolCallId ?? null])}:${seq}`;
+    }
+    return toolCallId ? `elicitation:${toolCallId}:${seq}` : `elicitation:${seq}`;
   }
 
   private closePermission(permissionId: string, answer: () => void): void {
@@ -2374,10 +2386,7 @@ class AcpRuntime {
     if (!form) {
       return { action: "decline" };
     }
-    const prefix = isRoot ? "elicitation" : `elicitation:${acpSessionId}`;
-    const permissionId = toolCallId
-      ? `${prefix}:${toolCallId}:${++this.elicitationSequence}`
-      : `${prefix}:${++this.elicitationSequence}`;
+    const permissionId = this.elicitationPermissionId(isRoot, acpSessionId, toolCallId);
     const turnId = isRoot ? this.activePrompt?.turnId : undefined;
     return new Promise((resolve) => {
       this.openPermission(
@@ -2552,6 +2561,7 @@ class AcpRuntime {
     }
 
     if (result.statusChanged) {
+      childState.fallbackChunkIds.clear();
       if (record.status === "running") {
         const turnId = `acp-subagent:${record.id}:${++childState.turnSequence}`;
         childState.activeTurnId = turnId;
@@ -2714,7 +2724,7 @@ class AcpRuntime {
     childState.fallbackChunkIds.clear();
     if (update.sessionUpdate === "session_message") {
       const assembled = this.sessionMessages.applyMessage(childSessionId, update);
-      if (!assembled) return;
+      if (!assembled || !assembled.textChanged) return;
       this.emitNativeSubagentEvent({
         type: "timeline.item",
         sessionId: childSessionId,
@@ -2770,7 +2780,11 @@ class AcpRuntime {
       if (other !== update.sessionUpdate) childState.fallbackChunkIds.delete(other);
     }
     if (update.content.type !== "text") return;
-    const id = this.resolveChildChunkId(childState, update.sessionUpdate, update.messageId);
+    const id = this.resolveChunkIdIn(
+      childState.fallbackChunkIds,
+      update.sessionUpdate,
+      update.messageId,
+    );
     const text = `${childState.messages.get(id) ?? ""}${update.content.text}`;
     childState.messages.set(id, text);
     if (update.sessionUpdate === "user_message_chunk") {
@@ -2827,39 +2841,16 @@ class AcpRuntime {
     });
   }
 
-  private resolveChildChunkId(
-    childState: AcpChildState,
-    kind: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk",
-    messageId: string | null | undefined,
-  ): string {
-    if (messageId) {
-      childState.fallbackChunkIds.delete(kind);
-      return JSON.stringify([kind, messageId]);
-    }
-    let id = childState.fallbackChunkIds.get(kind);
-    if (!id) {
-      id = `${kind}:${++this.messageSequence}`;
-      childState.fallbackChunkIds.set(kind, id);
-    }
-    return id;
-  }
-
   private presentChildToolCall(
     childSessionId: string,
     update: ToolCall | ToolCallUpdate,
   ): AcpToolCallPresentation {
     const childState = this.ensureChildState(childSessionId);
-    const tool = childState.toolCalls.get(update.toolCallId);
-    const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
-    const context: AcpToolCallContext = {
-      sessionId: childSessionId,
-      mcpServerNames: this.mcpServerNames,
-      previous: tool?.presentation,
-      contentUpdated: update.content !== undefined,
-    };
-    let presentation: AcpToolCallSnapshot = source;
-    for (const transformer of this.transformers)
-      presentation = transformer.toolCall?.(presentation, context) ?? presentation;
+    const { source, presentation } = this.presentToolCallFor(
+      childSessionId,
+      childState.toolCalls,
+      update,
+    );
     return { source, presentation };
   }
 
@@ -2956,16 +2947,27 @@ class AcpRuntime {
     kind: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk",
     messageId: string | null | undefined,
   ): string {
+    return this.resolveChunkIdIn(this.fallbackChunkIds, kind, messageId);
+  }
+
+  private resolveChunkIdIn(
+    fallbackChunkIds: Map<
+      "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk",
+      string
+    >,
+    kind: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk",
+    messageId: string | null | undefined,
+  ): string {
     if (messageId) {
-      this.fallbackChunkIds.delete(kind);
+      fallbackChunkIds.delete(kind);
       // Native IDs identify a message within its chunk kind. Timeline IDs must
       // also distinguish reasoning from replies and from generated fallback IDs.
       return JSON.stringify([kind, messageId]);
     }
-    let id = this.fallbackChunkIds.get(kind);
+    let id = fallbackChunkIds.get(kind);
     if (!id) {
       id = `${kind}:${++this.messageSequence}`;
-      this.fallbackChunkIds.set(kind, id);
+      fallbackChunkIds.set(kind, id);
     }
     return id;
   }
@@ -3096,10 +3098,18 @@ class AcpRuntime {
   private presentToolCall(
     update: ToolCall | ToolCallUpdate,
   ): AcpToolCallPresentation & { context: AcpToolCallContext } {
-    const tool = this.toolCalls.get(update.toolCallId);
+    return this.presentToolCallFor(this.options.boundarySessionId, this.toolCalls, update);
+  }
+
+  private presentToolCallFor(
+    sessionId: string,
+    toolCalls: ReadonlyMap<string, AcpToolCallState>,
+    update: ToolCall | ToolCallUpdate,
+  ): AcpToolCallPresentation & { context: AcpToolCallContext } {
+    const tool = toolCalls.get(update.toolCallId);
     const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
     const context: AcpToolCallContext = {
-      sessionId: this.options.boundarySessionId,
+      sessionId,
       mcpServerNames: this.mcpServerNames,
       previous: tool?.presentation,
       contentUpdated: update.content !== undefined,

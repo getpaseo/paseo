@@ -262,6 +262,7 @@ describe("AcpSubagentRegistry", () => {
       messageId: "m-in-1",
       text: "Investigate flaky test",
       delta: "Investigate flaky test",
+      textChanged: true,
       isChunk: false,
     });
 
@@ -283,6 +284,7 @@ describe("AcpSubagentRegistry", () => {
       messageId: "m-in-2",
       text: "Part 1 ",
       delta: "Part 1 ",
+      textChanged: true,
       isChunk: true,
     });
     expect(
@@ -295,6 +297,7 @@ describe("AcpSubagentRegistry", () => {
       messageId: "m-in-2",
       text: "Part 1 Part 2",
       delta: "Part 2",
+      textChanged: true,
       isChunk: true,
     });
 
@@ -310,6 +313,35 @@ describe("AcpSubagentRegistry", () => {
       messageId: "m-out-1",
       text: "Found race condition",
       delta: "Found race condition",
+      textChanged: true,
+      isChunk: false,
+    });
+
+    // Metadata-only patch or repeated identical snapshot reports zero new delta.
+    expect(
+      assembler.applyMessage("child-1", {
+        messageId: "m-out-1",
+        recipientMessageId: "parent-msg-1",
+      }),
+    ).toEqual({
+      role: "assistant_message",
+      messageId: "m-out-1",
+      text: "Found race condition",
+      delta: "",
+      textChanged: false,
+      isChunk: false,
+    });
+    expect(
+      assembler.applyMessage("child-1", {
+        messageId: "m-out-1",
+        content: [{ type: "text", text: "Found race condition" }],
+      }),
+    ).toEqual({
+      role: "assistant_message",
+      messageId: "m-out-1",
+      text: "Found race condition",
+      delta: "",
+      textChanged: false,
       isChunk: false,
     });
   });

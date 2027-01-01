@@ -832,4 +832,189 @@ rl.on("line", async (line) => {
       await session.close();
     }
   });
+
+  test("does not duplicate assistant text on repeated session_message snapshots and separates ID-less replies across child turns", async () => {
+    const script = await createFakeAgentScript(
+      tempDir,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: msg.params.protocolVersion } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "root-1" } });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "root-1",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-1",
+          title: "Worker",
+          state: { state: "running" },
+        },
+      },
+    });
+    // Outgoing session_message streamed via chunk, followed by identical snapshot and metadata patch.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "sm-out-1",
+          senderSessionId: "child-1",
+          recipientSessionId: "root-1",
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "session_message_chunk",
+          messageId: "sm-out-1",
+          content: { type: "text", text: "Done" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "sm-out-1",
+          content: [{ type: "text", text: "Done" }],
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "sm-out-1",
+          recipientMessageId: "parent-msg-9",
+        },
+      },
+    });
+
+    // Two ID-less agent_message_chunk replies separated by idle -> running child turn boundary.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Turn 1 reply" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "root-1",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-1",
+          state: { state: "idle", stopReason: "end_turn" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "root-1",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-1",
+          state: { state: "running" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "child-1",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Turn 2 reply" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "root-1",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-1",
+          state: { state: "idle", stopReason: "end_turn" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+    );
+
+    const client = new ACPAgentClient({
+      provider: "generic-acp",
+      logger: createTestLogger(),
+      defaultCommand: [process.execPath, script],
+      capabilities: DEFAULT_ACP_CAPABILITIES,
+    });
+    const session = await client.createSession({ provider: "generic-acp", cwd: tempDir });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    try {
+      await session.run("Check dedup and turn boundaries");
+
+      const childAssistantItems = events
+        .filter(
+          (e): e is Extract<AgentStreamEvent, { type: "provider_subagent" }> =>
+            e.type === "provider_subagent" &&
+            e.event.type === "timeline" &&
+            e.event.id === "child-1" &&
+            e.event.item.type === "assistant_message",
+        )
+        .map(
+          (e) => (e.event as { type: "timeline"; item: { text: string; messageId?: string } }).item,
+        );
+
+      const doneItems = childAssistantItems.filter((item) => item.messageId === "sm-out-1");
+      expect(doneItems.map((item) => item.text).join("")).toBe("Done");
+
+      const turn1 = childAssistantItems.find((item) => item.text === "Turn 1 reply");
+      const turn2 = childAssistantItems.find((item) => item.text === "Turn 2 reply");
+      expect(turn1?.messageId).toBeTruthy();
+      expect(turn2?.messageId).toBeTruthy();
+      expect(turn1?.messageId).not.toBe(turn2?.messageId);
+    } finally {
+      await session.close();
+    }
+  });
 });

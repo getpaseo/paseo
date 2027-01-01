@@ -821,9 +821,23 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
           title: "Native child",
         },
       });
-      await waitForEvent(events, (e) => e.type === "session.opened" && e.sessionId === "child-dup");
-      // Give notification lane a tick to settle.
-      await new Promise((r) => setTimeout(r, 20));
+      agent.notify("session/update", {
+        sessionId: "child-dup",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Native child reply" },
+        },
+      });
+      // Waiting for the native child's timeline event proves native child routing ran after
+      // the observer notification and processed both updates in order.
+      await waitForEvent(
+        events,
+        (e) =>
+          e.type === "timeline.item" &&
+          e.sessionId === "child-dup" &&
+          e.item.type === "assistant_message" &&
+          e.item.text === "Native child reply",
+      );
 
       const opens = events.filter(
         (e) => e.type === "session.opened" && e.sessionId === "child-dup",
@@ -941,6 +955,194 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         response: { behavior: "allow", updatedInput: { answers: { answer: "yes" } } },
       });
       expect(await childElicitPromise).toEqual({ action: "accept", content: { answer: "yes" } });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("keeps concurrent root and child permissions disjoint even when session and tool IDs share colons", async () => {
+    let heldPrompt: RequestMessage | null = null;
+    const harness = createFakeAcpHarness({
+      onRequest(_instance, req) {
+        if (req.method === "session/prompt") {
+          heldPrompt = req;
+          return true;
+        }
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "acp-disjoint-perms",
+      label: "ACP Disjoint Perms",
+      connector: harness.connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send(openSessionInput());
+      await waitForEvent(events, (e) => e.type === "session.ready");
+      const agent = harness.instances[1]!;
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-root",
+        prompt: {
+          clientMessageId: "m-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect.poll(() => heldPrompt).not.toBeNull();
+
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "worker",
+          title: "Worker",
+          state: { state: "running" },
+        },
+      });
+
+      // Root toolCallId `worker:read` and child `worker` toolCallId `read` pending simultaneously.
+      const rootPerm = agent.request("session/request_permission", {
+        sessionId: "native-root",
+        toolCall: { toolCallId: "worker:read", title: "Root read" },
+        options: [{ optionId: "allow-root", name: "Allow root", kind: "allow_once" }],
+      });
+      const childPerm = agent.request("session/request_permission", {
+        sessionId: "worker",
+        toolCall: { toolCallId: "read", title: "Child read" },
+        options: [{ optionId: "allow-child", name: "Allow child", kind: "allow_once" }],
+      });
+
+      const countPermissions = () => events.filter((e) => e.type === "session.permission").length;
+      await expect.poll(countPermissions).toBe(2);
+
+      const permEvents = events.filter(
+        (e): e is Extract<ProviderEvent, { type: "session.permission" }> =>
+          e.type === "session.permission",
+      );
+      const rootEvent = permEvents.find((e) => e.request.title === "Root read")!;
+      const childEvent = permEvents.find((e) => e.request.title === "Child read")!;
+      expect(rootEvent.request.id).not.toBe(childEvent.request.id);
+
+      await connection.send({
+        type: "session.permission",
+        sessionId: "paseo-root",
+        permissionId: rootEvent.request.id,
+        response: { behavior: "allow", selectedActionId: "allow-root" },
+      });
+      await connection.send({
+        type: "session.permission",
+        sessionId: "paseo-root",
+        permissionId: childEvent.request.id,
+        response: { behavior: "allow", selectedActionId: "allow-child" },
+      });
+
+      expect(await rootPerm).toEqual({
+        outcome: { outcome: "selected", optionId: "allow-root" },
+      });
+      expect(await childPerm).toEqual({
+        outcome: { outcome: "selected", optionId: "allow-child" },
+      });
+      agent.respond(heldPrompt!, { stopReason: "end_turn" });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("assigns distinct assistant message IDs to ID-less child replies across separate turns", async () => {
+    const harness = createFakeAcpHarness();
+    const connection = await runAcpProvider({
+      id: "acp-child-turns",
+      label: "ACP Child Turns",
+      connector: harness.connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send(openSessionInput());
+      await waitForEvent(events, (e) => e.type === "session.ready");
+      const agent = harness.instances[1]!;
+
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-reuse",
+          title: "Reusable worker",
+          state: { state: "running" },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "child-reuse",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "First reply" },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-reuse",
+          state: { state: "idle", stopReason: "end_turn" },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-reuse",
+          state: { state: "running" },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "child-reuse",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Second reply" },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "native-root",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-reuse",
+          state: { state: "idle", stopReason: "end_turn" },
+        },
+      });
+
+      await waitForEvent(
+        events,
+        (e) =>
+          e.type === "timeline.item" &&
+          e.sessionId === "child-reuse" &&
+          e.item.type === "assistant_message" &&
+          e.item.text === "Second reply",
+      );
+
+      const replies = events
+        .filter(
+          (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
+            e.type === "timeline.item" &&
+            e.sessionId === "child-reuse" &&
+            e.item.type === "assistant_message",
+        )
+        .map((e) => e.item as Extract<typeof e.item, { type: "assistant_message" }>);
+
+      expect(replies).toHaveLength(2);
+      expect(replies[0]?.text).toBe("First reply");
+      expect(replies[1]?.text).toBe("Second reply");
+      expect(replies[0]?.id).not.toBe(replies[1]?.id);
     } finally {
       await connection.close();
     }

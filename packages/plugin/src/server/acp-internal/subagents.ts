@@ -365,6 +365,7 @@ export interface AssembledSessionMessage {
   readonly messageId: string;
   readonly text: string;
   readonly delta: string;
+  readonly textChanged: boolean;
   readonly isChunk: boolean;
 }
 
@@ -406,6 +407,7 @@ export class AcpSessionMessageAssembler {
     if (update.recipientSessionId !== undefined) {
       stored.recipientSessionId = update.recipientSessionId ?? null;
     }
+    const previousText = stored.text;
     let delta = "";
     if (update.content !== undefined) {
       if (update.content === null || update.content.length === 0) {
@@ -415,7 +417,7 @@ export class AcpSessionMessageAssembler {
           .map(acpContentBlockToText)
           .filter((part) => part.length > 0)
           .join("\n");
-        delta = nextText.startsWith(stored.text) ? nextText.slice(stored.text.length) : nextText;
+        delta = nextText.startsWith(previousText) ? nextText.slice(previousText.length) : nextText;
         stored.text = nextText;
       }
     }
@@ -425,7 +427,8 @@ export class AcpSessionMessageAssembler {
       role: sessionMessageRole(sessionId, stored),
       messageId: update.messageId,
       text: stored.text,
-      delta: delta || stored.text,
+      delta,
+      textChanged: stored.text !== previousText,
       isChunk: false,
     };
   }
@@ -446,6 +449,7 @@ export class AcpSessionMessageAssembler {
       messageId: update.messageId,
       text: stored.text,
       delta: chunkText,
+      textChanged: true,
       isChunk: true,
     };
   }
