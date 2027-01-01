@@ -1,9 +1,18 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   StyleSheet,
   type NativeSyntheticEvent,
   type TextInputKeyPressEventData,
 } from "react-native";
+import { subscribeHardwareTerminalKeys } from "@/keyboard";
 import {
   EditingTextInput as TextInput,
   type EditingTextInputHandle,
@@ -16,6 +25,7 @@ import {
   type TerminalInputProps,
 } from "./terminal-input.types";
 import {
+  createHardwareTerminalKeyHandler,
   createNativeTerminalKeyEvent,
   resolveNativeTerminalKey,
   type NativeTerminalKey,
@@ -179,6 +189,11 @@ export const TerminalInput = forwardRef<TerminalInputHandle, TerminalInputProps>
   function TerminalInput({ isKeyboardVisible, onFocus, onInput, onTerminalKey, style }, ref) {
     const inputRef = useRef<EditingTextInputHandle>(null);
     const isFocusedRef = useRef(false);
+    const [isFocused, setIsFocused] = useState(false);
+    const onTerminalKeyRef = useRef(onTerminalKey);
+    onTerminalKeyRef.current = onTerminalKey;
+    const onInputRef = useRef(onInput);
+    onInputRef.current = onInput;
     const pendingFocusFrameRef = useRef<number | null>(null);
     const inputState = useMemo(() => createTerminalTextInputState(), []);
     const inputStyle = useMemo(() => [styles.input, style], [style]);
@@ -243,6 +258,16 @@ export const TerminalInput = forwardRef<TerminalInputHandle, TerminalInputProps>
 
     useEffect(() => clearPendingFocus, [clearPendingFocus]);
 
+    useEffect(() => {
+      if (!isFocused) return;
+      return subscribeHardwareTerminalKeys(
+        createHardwareTerminalKeyHandler({
+          sendInput: (data) => onInputRef.current?.(data),
+          sendKey: (event) => onTerminalKeyRef.current?.(event),
+        }),
+      );
+    }, [isFocused]);
+
     useImperativeHandle(
       ref,
       () => ({
@@ -261,11 +286,13 @@ export const TerminalInput = forwardRef<TerminalInputHandle, TerminalInputProps>
 
     const handleFocus = useCallback(() => {
       isFocusedRef.current = true;
+      setIsFocused(true);
       onFocus?.();
     }, [onFocus]);
 
     const handleBlur = useCallback(() => {
       isFocusedRef.current = false;
+      setIsFocused(false);
       resetNativeInput();
     }, [resetNativeInput]);
 

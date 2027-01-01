@@ -1,4 +1,9 @@
-import type { ClaimedShortcut, HardwareKeyboardEvent, ShortcutClaimPolicy } from "./hardware";
+import type {
+  ClaimedShortcut,
+  HardwareKeyboardEvent,
+  HardwareTerminalKey,
+  ShortcutClaimPolicy,
+} from "./hardware";
 
 /**
  * The `nativeEvent` of a GPUI `onKeyDown`/`onKeyUp`: web key names, the
@@ -129,6 +134,11 @@ function notifyKeyActivationSuppressionIfChanged(): void {
   for (const listener of keyActivationSuppressionListeners) listener(next);
 }
 
+export function subscribeHardwareTerminalKeys(
+  _handler: (event: HardwareTerminalKey) => void,
+): () => void {
+  return () => {};
+}
 export function setHardwareKeyboardOverlayKeys(keys: readonly string[]): void {
   overlayKeys = keys;
   notifyTabSuppressionIfChanged();

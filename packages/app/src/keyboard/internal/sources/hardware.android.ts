@@ -1,5 +1,10 @@
 import { requireNativeModule } from "expo-modules-core";
-import type { ClaimedShortcut, HardwareKeyboardEvent, ShortcutClaimPolicy } from "./hardware";
+import type {
+  ClaimedShortcut,
+  HardwareKeyboardEvent,
+  HardwareTerminalKey,
+  ShortcutClaimPolicy,
+} from "./hardware";
 interface HardwareKeyboardModule {
   getHardwareKeyboardPresent(): boolean;
   addListener(event: "onHardwareKeyboardPresenceChanged", handler: () => void): { remove(): void };
@@ -21,6 +26,11 @@ export function subscribeHardwareKeyboard(
 ): () => void {
   const subscription = module.addListener("onHardwareKeyboardShortcut", handler);
   return () => subscription.remove();
+}
+export function subscribeHardwareTerminalKeys(
+  _handler: (event: HardwareTerminalKey) => void,
+): () => void {
+  return () => {};
 }
 export function setHardwareKeyboardOverlayKeys(keys: readonly string[]): void {
   module.setOverlayKeys(keys);

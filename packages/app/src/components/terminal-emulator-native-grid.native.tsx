@@ -20,6 +20,7 @@ import type {
   TerminalClipboardWriter,
   TerminalEmulatorHandle,
   TerminalEmulatorProps,
+  TerminalKeyEvent,
   TerminalOutputData,
 } from "./terminal-emulator-contract";
 import {
@@ -54,7 +55,6 @@ import {
   TERMINAL_SELECTION_GRIP_SIZE,
 } from "../terminal/native-renderer/terminal-selection-controller";
 import { resolveNativeTerminalMountAction } from "../terminal/native-renderer/terminal-mount-policy";
-import { type NativeTerminalKeyEvent } from "../terminal/native-renderer/terminal-key-events";
 import {
   TerminalInput,
   type TerminalInputHandle,
@@ -509,7 +509,7 @@ function NativeTerminalEmulator({
   );
 
   const handleNativeTerminalKey = useCallback(
-    (event: NativeTerminalKeyEvent) => {
+    (event: TerminalKeyEvent) => {
       claimActiveTerminalSizeForAction("key");
       callbacksRef.current.onTerminalKey?.(event);
     },

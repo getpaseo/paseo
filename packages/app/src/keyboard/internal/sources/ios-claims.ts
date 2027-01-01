@@ -1,4 +1,4 @@
-import type { ClaimedShortcut } from "./hardware";
+import type { ClaimedShortcut, HardwareTerminalKey } from "./hardware";
 
 export interface IosHardwareClaimTarget {
   setOverlayKeys(keys: readonly string[]): void;
@@ -6,7 +6,8 @@ export interface IosHardwareClaimTarget {
 }
 
 function isPlainEnterClaim(shortcut: ClaimedShortcut): boolean {
-  return shortcut.code === "Enter" && !shortcut.shift && !shortcut.alt;
+  const { code, shift, alt, ctrl, meta } = shortcut;
+  return code === "Enter" && !shift && !alt && !ctrl && !meta;
 }
 
 function serializeOverlayKeys(keys: readonly string[]): string {
@@ -14,7 +15,7 @@ function serializeOverlayKeys(keys: readonly string[]): string {
 }
 
 function serializeClaimedShortcuts(shortcuts: readonly ClaimedShortcut[]): string {
-  return shortcuts.map((s) => `${s.code}:${s.shift}:${s.alt}`).join("|");
+  return shortcuts.map((s) => `${s.code}:${s.shift}:${s.alt}:${s.ctrl}:${s.meta}`).join("|");
 }
 
 function mergeOverlayKeys(baseKeys: readonly string[], claimsPlainEnter: boolean): string[] {
@@ -75,5 +76,25 @@ export function createIosHardwareClaimBridge(target: IosHardwareClaimTarget) {
       lastClaimedKey = nextKey;
       target.setClaimedShortcuts(filtered);
     },
+  };
+}
+
+export interface IosTerminalKeySource {
+  setTerminalKeysClaimed(claimed: boolean): void;
+  addListener(
+    event: "onHardwareKeyboardTerminalKey",
+    handler: (event: HardwareTerminalKey) => void,
+  ): { remove(): void };
+}
+
+export function claimIosTerminalKeys(
+  source: IosTerminalKeySource,
+  handler: (event: HardwareTerminalKey) => void,
+): () => void {
+  const subscription = source.addListener("onHardwareKeyboardTerminalKey", handler);
+  source.setTerminalKeysClaimed(true);
+  return () => {
+    source.setTerminalKeysClaimed(false);
+    subscription.remove();
   };
 }

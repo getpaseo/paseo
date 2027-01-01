@@ -1,3 +1,4 @@
+import type { ClaimedShortcut, HardwareTerminalKey } from "./internal/sources/hardware";
 import { describe, expect, it } from "vitest";
 import { createRecordingCoreRegistries } from "@/core-actions/testing";
 import type { ShortcutOverrides } from "./shortcut-override-store";
@@ -42,6 +43,8 @@ function keyboardEvent(key: string, code: string, isMac = true) {
     stopPropagation() {},
   };
 }
+
+const ctrlL: HardwareTerminalKey = { key: "l", ctrl: true, alt: false, meta: false };
 
 describe("shared keyboard source pipeline", () => {
   it.each([true, false])("resolves hardware input and user rebinds with mac=%s", (isMac) => {
@@ -452,6 +455,99 @@ describe("hardware source adapter", () => {
     detach();
     releaseComposer();
   });
+
+  it("takes terminal keys on iOS only until the terminal releases them", async () => {
+    const { claimIosTerminalKeys } = await import("./internal/sources/ios-claims");
+    let claimed = false;
+    const listeners = new Set<(event: HardwareTerminalKey) => void>();
+    const pressCtrlL = () => {
+      if (!claimed) return;
+      for (const listener of listeners) listener(ctrlL);
+    };
+    const received: HardwareTerminalKey[] = [];
+
+    const release = claimIosTerminalKeys(
+      {
+        setTerminalKeysClaimed(next) {
+          claimed = next;
+        },
+        addListener(_event, handler) {
+          listeners.add(handler);
+          return { remove: () => listeners.delete(handler) };
+        },
+      },
+      (event) => received.push(event),
+    );
+    pressCtrlL();
+    expect(received).toEqual([ctrlL]);
+
+    release();
+    expect(claimed).toBe(false);
+    expect(listeners.size).toBe(0);
+  });
+
+  async function iosTerminalClaims(overrides: ShortcutOverrides = {}): Promise<ClaimedShortcut[]> {
+    const { createHardwareKeyboardSource } = await import("./internal/sources/native");
+    const { createIosHardwareClaimBridge } = await import("./internal/sources/ios-claims");
+    const { focusSurfaces } = await import("./internal/focus-surfaces");
+    let claimed: readonly ClaimedShortcut[] = [];
+    const bridge = createIosHardwareClaimBridge({
+      setOverlayKeys() {},
+      setClaimedShortcuts(shortcuts) {
+        claimed = shortcuts;
+      },
+    });
+    const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-and-terminal-keys",
+      subscribe: () => () => {},
+      setOverlayKeys: bridge.setOverlayKeys,
+      setClaimedShortcuts: bridge.setClaimedShortcuts,
+    });
+    const releaseTerminal = focusSurfaces.declare("terminal");
+    const detach = source.attach({
+      keyDown() {},
+      keyUp() {},
+      blur() {},
+      commandCenterOpen: () => false,
+      subscribeCommandCenter: () => () => {},
+      activeScopes: () => [],
+      subscribeScopes: () => () => {},
+    });
+    source.publishPolicy({
+      bindings: effectiveBindings(overrides),
+      chordState: { step: 0, candidateIds: [] },
+      isMac: true,
+      usesDesktopBindings: true,
+      enabled: true,
+    });
+    const terminalClaims = [...claimed];
+    detach();
+    releaseTerminal();
+    return terminalClaims;
+  }
+
+  it("leaves every key the iOS terminal needs unclaimed by default shortcuts", async () => {
+    const isTerminalKey = ({ code, shift, alt, ctrl, meta }: ClaimedShortcut) => {
+      if (shift) return false;
+      if (ctrl) return /^(Key[A-Z]|Bracket(Left|Right)|Backslash|Slash)$/.test(code);
+      return (alt || meta) && ["ArrowLeft", "ArrowRight", "Backspace"].includes(code);
+    };
+    const claims = await iosTerminalClaims();
+    expect(claims).not.toEqual([]);
+    expect(claims.filter(isTerminalKey)).toEqual([]);
+  });
+
+  it.each([
+    { combo: "Cmd+ArrowLeft", claim: { code: "ArrowLeft", shift: false, alt: false, meta: true } },
+    { combo: "Ctrl+]", claim: { code: "BracketRight", shift: false, alt: false, ctrl: true } },
+    { combo: "Ctrl+Enter", claim: { code: "Enter", shift: false, alt: false, ctrl: true } },
+  ])(
+    "takes a shortcut the user moved to $combo from the iOS terminal",
+    async ({ combo, claim }) => {
+      const claims = await iosTerminalClaims({ "sidebar-toggle-left-mac-cmd-b": combo });
+      expect(claims).toContainEqual(claim);
+    },
+  );
 
   it("routes a pending chord's plain Enter to iOS overlay keys and leaves the shared source unchanged", async () => {
     const { createHardwareKeyboardSource } = await import("./internal/sources/native");
