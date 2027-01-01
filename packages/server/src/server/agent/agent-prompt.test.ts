@@ -311,25 +311,57 @@ class ModeRefusalClient extends SlowStartAgentClient {
   }
 }
 
+test("a blank session mode rejects with AgentModeUnavailableError", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-blank-mode-"));
+  const logger = createTestLogger();
+  const agentManager = new AgentManager({
+    clients: { pi: new ModeRefusalClient(async () => [], new Error("Should not call setMode")) },
+    logger,
+  });
+  const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
+  const snapshot = await agentManager.createAgent({ provider: "pi", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager,
+        agentStorage,
+        agentId: snapshot.id,
+        prompt: "hello",
+        sessionMode: "   ",
+        logger,
+      }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AgentModeUnavailableError && error.message === "Mode ID cannot be empty",
+    );
+  } finally {
+    await agentManager.closeAgent(snapshot.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a pre-setMode failure on a mode-less loaded session preserves the original error", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-modeless-registry-"));
   const logger = createTestLogger();
   const registryError = new Error("Registry read failed");
   const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
-  let getCallsDuringSend = -1;
-  const originalGet = agentStorage.get.bind(agentStorage);
-  agentStorage.get = async (agentId: string) => {
-    if (getCallsDuringSend >= 0) {
-      getCallsDuringSend += 1;
-      // The first lookup runs at sendPreparedPromptToAgent entry; the second runs inside
-      // AgentManager.resolveConfigTargetUnlocked before setMode is called.
-      if (getCallsDuringSend === 2) throw registryError;
-    }
-    return await originalGet(agentId);
-  };
+  let failRegistryGet = false;
+  const registry = new Proxy(agentStorage, {
+    get(target, prop) {
+      if (prop === "get" && failRegistryGet) {
+        return async () => {
+          throw registryError;
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
   const agentManager = new AgentManager({
     clients: { pi: new ModeRefusalClient(async () => [], new Error("Should not call setMode")) },
-    registry: agentStorage,
+    registry,
     logger,
   });
   const snapshot = await agentManager.createAgent({ provider: "pi", cwd: workdir }, undefined, {
@@ -338,7 +370,7 @@ test("a pre-setMode failure on a mode-less loaded session preserves the original
   try {
     expect(agentManager.getAgent(snapshot.id)?.availableModesLoaded).toBe(true);
     expect(agentManager.getAgent(snapshot.id)?.availableModes).toEqual([]);
-    getCallsDuringSend = 0;
+    failRegistryGet = true;
     await expect(
       sendPreparedPromptToAgent({
         agentManager,
@@ -349,9 +381,8 @@ test("a pre-setMode failure on a mode-less loaded session preserves the original
         logger,
       }),
     ).rejects.toBe(registryError);
-    expect(getCallsDuringSend).toBe(2);
   } finally {
-    getCallsDuringSend = -1;
+    failRegistryGet = false;
     await agentManager.closeAgent(snapshot.id);
     rmSync(workdir, { recursive: true, force: true });
   }

@@ -4932,7 +4932,7 @@ export class AgentManager {
   ): Promise<AgentProviderNotice | null> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
     if (patch.modeId !== undefined && patch.modeId !== null && patch.modeId.trim().length === 0) {
-      throw new Error("Mode ID cannot be empty");
+      throw new AgentModeUnavailableError("Mode ID cannot be empty");
     }
     return this.runLifecycleMutation(agentId, async () => {
       const target = await this.resolveConfigTargetUnlocked(agentId, options);
