@@ -944,10 +944,12 @@ describe("terminal emulator runtime in a real browser", () => {
     const theme = darkTheme.colors.terminal;
     const mounted = createTerminalHost({ width: 720, height: 360, theme });
     await waitFor({ predicate: () => mounted.sizes.length > 0 });
-    await writeLines(mounted, ["\x1b[30mBLACK_TEXT\x1b[0m \x1b[37mWHITE_TEXT\x1b[0m"]);
-    for (const token of ["BLACK_TEXT", "WHITE_TEXT"]) {
-      await expectReadableText({ mounted, token, background: theme.background ?? "#181b1a" });
-    }
+    await writeLines(mounted, ["\x1b[30mBLACK_TEXT\x1b[0m"]);
+    await expectReadableText({
+      mounted,
+      token: "BLACK_TEXT",
+      background: theme.background ?? "#181b1a",
+    });
   });
 
   it("keeps a white cell background white and its black text readable", async () => {
@@ -982,8 +984,8 @@ describe("terminal emulator runtime in a real browser", () => {
       token: "BRIGHT_WHITE_TEXT",
       background: theme.background ?? "#181b1a",
     });
-    expect(white.color).toBe("rgb(212, 212, 216)");
-    expect(brightWhite.color).toBe("rgb(240, 240, 242)");
+    expect(cssColorToHex(white.color)).toBe(theme.white.toLowerCase());
+    expect(cssColorToHex(brightWhite.color)).toBe(theme.brightWhite.toLowerCase());
   });
 });
 
