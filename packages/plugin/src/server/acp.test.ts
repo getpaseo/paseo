@@ -12847,9 +12847,21 @@ describe("ACP agent extension requests", () => {
     });
   });
 
-  it.each(["during a turn", "between turns"])(
-    "denies a question asked after the user stopped a request made %s",
-    async (timing) => {
+  it.each<{
+    timing: string;
+    startTurn(provider: Awaited<ReturnType<typeof openExtensionSession>>): Promise<void>;
+  }>([
+    {
+      timing: "during a turn",
+      startTurn: async ({ connection, agent }) => {
+        await sendPrompt(connection, "m-1");
+        await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+      },
+    },
+    { timing: "between turns", startTurn: async () => {} },
+  ])(
+    "denies a question asked after the user stopped a request made $timing",
+    async ({ startTurn }) => {
       let resume = () => {};
       const resumed = new Promise<void>((resolve) => {
         resume = resolve;
@@ -12863,22 +12875,20 @@ describe("ACP agent extension requests", () => {
           return asking.transformer.request!(request, context);
         },
       };
-      const { connection, events, agent } = await openExtensionSession({
+      const provider = await openExtensionSession({
         harness: {
           ...holdPrompts,
           handleMessage(instance, message) {
             if (!("method" in message) || message.method !== "session/cancel") return false;
-            const prompt = heldPrompt(instance);
-            if (prompt) instance.respond(prompt, { stopReason: "cancelled" });
+            const prompts = instance.requests.filter(({ method }) => method === "session/prompt");
+            for (const prompt of prompts) instance.respond(prompt, { stopReason: "cancelled" });
             return true;
           },
         },
         transformers: [delayed],
       });
-      if (timing === "during a turn") {
-        await sendPrompt(connection, "m-1");
-        await expect.poll(() => heldPrompt(agent())).toBeTruthy();
-      }
+      const { connection, events, agent } = provider;
+      await startTurn(provider);
       const reply = agent().request("_vendor/ask", {});
       await expect.poll(() => received).toBe(true);
 

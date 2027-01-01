@@ -326,14 +326,12 @@ function rewriteError(
     if (event.result.type !== "failed") return event;
     return { ...event, result: { ...event.result, error: rewrite(event.result.error) } };
   }
-  if (
-    (event.type === "session.turn" ||
-      event.type === "session.runtime_failed" ||
-      event.type === "session.closed" ||
-      event.type === "request.failed") &&
-    "error" in event &&
-    event.error
-  ) {
+  const canFail =
+    event.type === "session.turn" ||
+    event.type === "session.runtime_failed" ||
+    event.type === "session.closed" ||
+    event.type === "request.failed";
+  if (canFail && "error" in event && event.error) {
     return { ...event, error: rewrite(event.error) };
   }
   return event;
