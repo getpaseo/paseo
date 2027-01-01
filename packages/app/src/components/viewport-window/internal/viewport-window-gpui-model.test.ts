@@ -275,9 +275,14 @@ describe("createGpuiViewportWindowModel", () => {
         return { top: 0, height: 40 };
       },
     });
+    const leadingRegion = {};
+    const rowsRegion = {};
+
     model.attachViewport(scrollNode);
     model.onViewportLayout(200);
     model.onContentSizeChange(2000);
+    model.notifyContentRegionLayout(leadingRegion, 0, 120);
+    model.notifyContentRegionLayout(rowsRegion, 120, 1880);
     cell.recordLayoutHeight(40);
     scheduler.flush();
 
@@ -285,10 +290,13 @@ describe("createGpuiViewportWindowModel", () => {
     innerRectCalls = 0;
     cellRectCalls = 0;
 
-    // Width-only drag emits identical vertical heights repeatedly.
+    // Width-only drag emits identical vertical heights repeatedly across viewport, content, cell,
+    // and both sidebar content regions (`leading` and `rows`).
     for (let step = 0; step < 5; step += 1) {
       model.onViewportLayout(200);
       model.onContentSizeChange(2000);
+      model.notifyContentRegionLayout(leadingRegion, 0, 120);
+      model.notifyContentRegionLayout(rowsRegion, 120, 1880);
       cell.recordLayoutHeight(40);
     }
 
@@ -296,6 +304,15 @@ describe("createGpuiViewportWindowModel", () => {
     expect(viewportRectCalls).toBe(0);
     expect(innerRectCalls).toBe(0);
     expect(cellRectCalls).toBe(0);
+
+    // Changing a region's vertical height or offset schedules a measurement pass.
+    model.notifyContentRegionLayout(leadingRegion, 0, 160);
+    expect(scheduler.pendingCount()).toBe(1);
+    scheduler.flush();
+
+    model.notifyContentRegionLayout(rowsRegion, 160, 1880);
+    expect(scheduler.pendingCount()).toBe(1);
+    scheduler.flush();
   });
 
   it("avoids viewportNode.getBoundingClientRect() in onContentSizeChange when viewportHeight is known", () => {

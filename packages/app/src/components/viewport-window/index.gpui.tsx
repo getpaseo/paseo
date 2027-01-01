@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from "react-native";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import {
@@ -54,6 +54,20 @@ export function ViewportWindow({
   const onContentSizeChange = scrollProps?.onContentSizeChange;
   const scrollEventThrottle = scrollProps?.scrollEventThrottle;
 
+  const onContentLayout = useCallback(
+    (event?: LayoutChangeEvent) => {
+      const layout = event?.nativeEvent?.layout;
+      const nativeTarget = (event?.nativeEvent as { target?: unknown } | undefined)?.target;
+      const regionKey = event?.currentTarget ?? event?.target ?? nativeTarget;
+      if (!layout || regionKey == null) {
+        model.notifyContentLayout();
+        return;
+      }
+      model.notifyContentRegionLayout(regionKey, layout.y, layout.height);
+    },
+    [model],
+  );
+
   const binding = useMemo<ViewportWindowBinding>(
     () => ({
       scrollProps: {
@@ -72,9 +86,9 @@ export function ViewportWindow({
           onContentSizeChange?.(width, height);
         },
       },
-      onContentLayout: model.notifyContentLayout,
+      onContentLayout,
     }),
-    [model, onContentSizeChange, onLayout, onScroll, scrollEventThrottle],
+    [model, onContentLayout, onContentSizeChange, onLayout, onScroll, scrollEventThrottle],
   );
 
   return (

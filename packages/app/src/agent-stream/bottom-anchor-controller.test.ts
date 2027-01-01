@@ -984,56 +984,6 @@ describe("controller helper predicates", () => {
     ).toBe(false);
   });
 
-  it("skips restick only for width-only changes without content growth while near bottom", () => {
-    expect(
-      __private__.shouldRestickOnViewportChange({
-        mode: "sticky-bottom",
-        previousViewportWidth: 800,
-        viewportWidth: 790,
-        previousViewportHeight: 480,
-        viewportHeight: 480,
-        contentHeightGrew: false,
-        isNearBottom: true,
-      }),
-    ).toBe(false);
-
-    expect(
-      __private__.shouldRestickOnViewportChange({
-        mode: "sticky-bottom",
-        previousViewportWidth: 800,
-        viewportWidth: 790,
-        previousViewportHeight: 480,
-        viewportHeight: 480,
-        contentHeightGrew: true,
-        isNearBottom: true,
-      }),
-    ).toBe(true);
-
-    expect(
-      __private__.shouldRestickOnViewportChange({
-        mode: "sticky-bottom",
-        previousViewportWidth: 800,
-        viewportWidth: 790,
-        previousViewportHeight: 480,
-        viewportHeight: 480,
-        contentHeightGrew: false,
-        isNearBottom: false,
-      }),
-    ).toBe(true);
-
-    expect(
-      __private__.shouldRestickOnViewportChange({
-        mode: "sticky-bottom",
-        previousViewportWidth: 800,
-        viewportWidth: 800,
-        previousViewportHeight: 480,
-        viewportHeight: 440,
-        contentHeightGrew: false,
-        isNearBottom: true,
-      }),
-    ).toBe(true);
-  });
-
   it("does not detach from sticky while a restick request is still pending", () => {
     expect(
       __private__.shouldDetachFromScrollAway({

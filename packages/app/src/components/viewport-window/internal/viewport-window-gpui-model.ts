@@ -31,6 +31,7 @@ export interface GpuiViewportWindowModel extends ViewportWindowCellRegistry<Meas
   onScroll: (offsetY: number, layoutHeight?: number) => void;
   onViewportLayout: (height: number) => void;
   onContentSizeChange: (contentHeight: number) => void;
+  notifyContentRegionLayout: (regionKey: unknown, y: number, height: number) => void;
   notifyContentLayout: () => void;
   cellEvents: ViewportWindowCellEvents<MeasurableNode>;
 }
@@ -57,6 +58,8 @@ export function createGpuiViewportWindowModel(
   let scrollY = 0;
   let scheduledFrame: number | null = null;
   const pendingBlurs = new Set<WindowCell<MeasurableNode>>();
+  const objectRegionLayouts = new WeakMap<object, { y: number; height: number }>();
+  const primitiveRegionLayouts = new Map<string | number, { y: number; height: number }>();
 
   function cancelScheduled(): void {
     if (scheduledFrame === null) return;
@@ -140,6 +143,7 @@ export function createGpuiViewportWindowModel(
     return () => {
       cancelScheduled();
       pendingBlurs.clear();
+      primitiveRegionLayouts.clear();
       if (scrollNode === node) {
         scrollNode = null;
       }
@@ -196,6 +200,29 @@ export function createGpuiViewportWindowModel(
     scheduleUpdate();
   }
 
+  function notifyContentRegionLayout(regionKey: unknown, y: number, height: number): void {
+    const nextHeight = Math.max(0, height);
+    if (typeof regionKey === "object" && regionKey !== null) {
+      const previous = objectRegionLayouts.get(regionKey);
+      if (previous && previous.y === y && previous.height === nextHeight) {
+        return;
+      }
+      objectRegionLayouts.set(regionKey, { y, height: nextHeight });
+      scheduleUpdate();
+      return;
+    }
+    if (typeof regionKey === "number" || typeof regionKey === "string") {
+      const previous = primitiveRegionLayouts.get(regionKey);
+      if (previous && previous.y === y && previous.height === nextHeight) {
+        return;
+      }
+      primitiveRegionLayouts.set(regionKey, { y, height: nextHeight });
+      scheduleUpdate();
+      return;
+    }
+    scheduleUpdate();
+  }
+
   const cellEvents: ViewportWindowCellEvents<MeasurableNode> = {
     onFocus(cell) {
       pendingBlurs.delete(cell);
@@ -215,6 +242,7 @@ export function createGpuiViewportWindowModel(
     onScroll,
     onViewportLayout,
     onContentSizeChange,
+    notifyContentRegionLayout,
     notifyContentLayout: scheduleUpdate,
     createCell: core.createCell,
     cellEvents,
