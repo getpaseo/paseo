@@ -436,12 +436,10 @@ states:
   });
 
   it("settles the caller when a replacement finishes during a failed cleanup", async () => {
-    let launches = 0;
+    const approve = () => ({ status: "completed", outcome: "approved" }) as const;
     const runner = createFakeAgentRunner((request) => {
-      launches += 1;
-      return launches === 1
-        ? { status: "running", executionId: request.executionId }
-        : { status: "completed", outcome: "approved" };
+      runner.setHandler(approve);
+      return { status: "running", executionId: request.executionId };
     });
     runner.cancel = () => Promise.reject(new Error("runner unreachable"));
     const replacing = review.replace(
@@ -1126,12 +1124,11 @@ states:
         return written;
       },
     };
-    let launches = 0;
-    const runner = createFakeAgentRunner((request) => {
-      launches += 1;
-      return launches === 1
-        ? { status: "failed", error: "rate limited" }
-        : { status: "running", executionId: request.executionId };
+    const keepRunning = (request: { readonly executionId: string }) =>
+      ({ status: "running", executionId: request.executionId }) as const;
+    const runner = createFakeAgentRunner(() => {
+      runner.setHandler(keepRunning);
+      return { status: "failed", error: "rate limited" };
     });
     host = createHost(
       [
@@ -1147,29 +1144,17 @@ states:
 
     await host.engine.start({ workflowId: "eager" });
 
-    expect(launches).toBe(2);
+    expect(runner.requests).toHaveLength(2);
   });
 
   it("does not repeat a step when routing it fails while a wake is pending", async () => {
-    const memory = createMemoryWorkflowStore();
-    let host!: Host;
-    let overlapped = false;
-    const store: WorkflowStore = {
-      ...memory,
-      async transitionRun(input) {
-        if (!overlapped) {
-          overlapped = true;
-          await host.engine.advance(input.runId);
-        }
-        throw new Error("store unavailable");
-      },
-    };
+    const hooked = interleave(createMemoryWorkflowStore(), "transitionRun");
     let launches = 0;
     const runner = createFakeAgentRunner(() => {
       launches += 1;
       return { status: "completed", outcome: "ok" };
     });
-    host = createHost(
+    const host = createHost(
       [
         `
 id: once
@@ -1179,8 +1164,13 @@ states:
   confirm: { kind: agent, prompt: confirm, on: { ok: success } }
 `,
       ],
-      { store, engine: { runner } },
+      { store: hooked.store, engine: { runner } },
     );
+    hooked.arm(async () => {
+      const [run] = await host.runsOf("once");
+      await host.engine.advance(run!.id);
+      throw new Error("store unavailable");
+    });
 
     await expect(host.engine.start({ workflowId: "once" })).rejects.toThrow("store unavailable");
 
