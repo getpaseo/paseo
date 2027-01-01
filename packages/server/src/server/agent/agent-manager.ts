@@ -67,6 +67,7 @@ import {
   type AgentLaunchContext,
   type AgentSlashCommand,
   type AgentMode,
+  type AgentModelDefinition,
   type AgentPermissionRequest,
   type AgentPermissionResponse,
   type AgentPermissionResult,
@@ -10237,17 +10238,10 @@ export class AgentManager {
       }
     }
 
-    if (typeof normalized.model === "string") {
-      const trimmed = normalized.model.trim();
-      normalized.model = trimmed.length > 0 && trimmed !== "default" ? trimmed : undefined;
-    }
-
-    const shouldResolveDefaultModel = options.resolveDefaultModel ?? true;
-    if (shouldResolveDefaultModel && !normalized.model) {
-      const defaultModelId = await this.resolveDefaultModelId(normalized);
-      if (defaultModelId) {
-        normalized.model = defaultModelId;
-      }
+    const resolveDefaultModel = options.resolveDefaultModel ?? true;
+    const model = await this.resolveModel(normalized, { resolveDefaultModel });
+    if (model || typeof normalized.model === "string") {
+      normalized.model = model;
     }
 
     this.validateToolPolicyServers(normalized);
@@ -10266,10 +10260,26 @@ export class AgentManager {
     }
   }
 
-  private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
+  /** The model a config runs on, reading the provider's catalog at most once. */
+  private async resolveModel(
+    config: AgentSessionConfig,
+    { resolveDefaultModel }: { resolveDefaultModel: boolean },
+  ): Promise<string | undefined> {
+    const requested = config.model?.trim() || undefined;
+    if (requested && requested !== "default") return requested;
+    if (!requested && !resolveDefaultModel) return undefined;
+
+    const models = await this.listProviderModels(config);
+    // "default" means "no choice" unless the provider lists a model by that ID, such as a router.
+    if (requested && models.some((model) => model.id === requested)) return requested;
+    if (!resolveDefaultModel) return undefined;
+    return (models.find((model) => model.isDefault) ?? models[0])?.id;
+  }
+
+  private async listProviderModels(config: AgentSessionConfig): Promise<AgentModelDefinition[]> {
     const client = this.clients.get(config.provider);
     if (!client) {
-      return undefined;
+      return [];
     }
     try {
       const catalog = await client.fetchCatalog({
@@ -10277,10 +10287,10 @@ export class AgentManager {
         cwd: config.cwd,
         force: false,
       });
-      return (catalog.models.find((model) => model.isDefault) ?? catalog.models[0])?.id;
+      return catalog.models;
     } catch {
-      // Provider may not support model listing — leave model undefined.
-      return undefined;
+      // Provider may not support model listing.
+      return [];
     }
   }
 

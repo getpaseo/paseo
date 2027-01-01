@@ -32,7 +32,6 @@ export const ACP_PROVIDER_ICON_NAMES = [
   "gjc",
   "glm-acp-agent",
   "goose",
-  "grok",
   "hermes",
   "hoplite",
   "junie",
@@ -50,7 +49,7 @@ export const ACP_PROVIDER_ICON_NAMES = [
   "vtcode",
 ];
 
-export const TERMINAL_PROFILE_ICON_NAMES = ["agy", "mistral-vibe"];
+export const TERMINAL_PROFILE_ICON_NAMES = ["agy", "grok", "mistral-vibe"];
 
 export const KNOWN_PROVIDER_ICON_NAMES = [
   ...BUILTIN_PROVIDER_ICON_NAMES,

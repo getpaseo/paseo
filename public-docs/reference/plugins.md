@@ -484,7 +484,8 @@ hooks for vendor behavior. See [Adapt an ACP agent](/docs/plugins/providers#adap
 In `discover`, `configure`, `request`, and `steer`, call `context.request(method, params)` to send an
 ACP extension request. The promise returns a JSON value or rejects with the agent's JSON-RPC error.
 See [Handle agent extensions](/docs/plugins/providers#handle-agent-extensions) for the `request`,
-`steer`, and `error` hooks.
+`steer`, and `error` hooks. `error(error, context)` also receives the agent's JSON-RPC
+`context.code` and `context.data`.
 
 In `toolCall`, use `context.mcpServerNames` to recognize servers that Paseo supplied when it opened
 the ACP session. Include an empty-list fallback for older SDK versions or servers configured

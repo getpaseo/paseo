@@ -54,6 +54,7 @@ import type {
   AcpToolCallSnapshot,
   AcpToolCallTimelineResult,
   AcpTransformer,
+  AcpErrorContext,
   AcpTurnEndContext,
   AcpVendorUpdate,
   RunAcpProviderOptions,
@@ -318,10 +319,11 @@ function rewriteError(
   transformers: readonly AcpTransformer[],
 ): ProviderEvent {
   const rewrite = (error: ProviderError): ProviderError => {
+    const context = errorContexts.get(error) ?? {};
     let rewritten = error;
     for (const transformer of transformers) {
       try {
-        rewritten = transformer.error?.(rewritten) ?? rewritten;
+        rewritten = transformer.error?.(rewritten, context) ?? rewritten;
       } catch (failure) {
         console.error("Error in ACP error transformer", failure);
       }
@@ -4060,17 +4062,26 @@ function isAcpJsonRpcError(value: unknown): value is AcpJsonRpcError {
   return typeof record.code === "number" && typeof record.message === "string";
 }
 
+// `ProviderError` crosses the wire, so the JSON-RPC error behind one is kept beside it.
+const errorContexts = new WeakMap<ProviderError, AcpErrorContext>();
+
 function toProviderError(error: unknown): ProviderError {
-  if (isAcpJsonRpcError(error)) {
-    const code = String(error.code);
-    const data = error.data === undefined ? "" : ` | data=${JSON.stringify(error.data)}`;
-    return {
-      message: error.message,
-      code,
-      diagnostic: `${error.message} | code=${code}${data}`,
-    };
-  }
-  return { message: describeError(error) };
+  if (!isAcpJsonRpcError(error)) return { message: describeError(error) };
+  const code = String(error.code);
+  const data = error.data === undefined ? "" : ` | data=${JSON.stringify(error.data)}`;
+  const failure = {
+    message: error.message,
+    code,
+    diagnostic: `${error.message} | code=${code}${data}`,
+  };
+  errorContexts.set(failure, toErrorContext(error.code, error.data));
+  return failure;
+}
+
+function toErrorContext(code: number, data: unknown): AcpErrorContext {
+  const json = z.json().safeParse(data);
+  if (!json.success) return { code };
+  return { code, data: json.data };
 }
 
 function describeError(error: unknown): string {
