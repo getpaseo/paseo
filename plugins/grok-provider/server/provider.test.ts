@@ -2,6 +2,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type {
+  ProviderConnection,
   ProviderContent,
   ProviderEvent,
   ProviderInstallationLaunch,
@@ -11,7 +12,7 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { createGrokInstallation } from "./installation.js";
-import { createGrokProvider } from "./provider.js";
+import { attachGrokSessionCleanup, createGrokProvider } from "./provider.js";
 import { checkGrokStatus } from "./status.js";
 import { createGrokTurnUsage } from "./turn-usage.js";
 
@@ -55,6 +56,8 @@ interface FakeGrok {
   notifications?: Array<{ method: string; params: unknown }>;
   /** Custom `session/prompt` result for the default session. */
   promptResult?: { stopReason: string; _meta?: unknown };
+  /** Sequential `session/prompt` results for multi-turn tests (falls back to `promptResult`). */
+  promptResults?: Array<{ stopReason: string; _meta?: unknown }>;
   /** Reply to `_x.ai/interject`; omitted means unknown method. */
   interject?: { result: unknown } | { error: { code: number; message: string } };
   /** Per-session setup and replies keyed by `sessionId` for `session/load`. */
@@ -99,7 +102,11 @@ function fakeGrokSource(grok: FakeGrok): string {
       let asked;
       let cancelled = false;
       const sessionFor = (id) => (grok.sessions && grok.sessions[id]) || undefined;
+      let promptCount = 0;
       const promptResult = () => {
+        if (grok.promptResults && promptCount < grok.promptResults.length) {
+          return grok.promptResults[promptCount++];
+        }
         const custom = sessionFor(activeSessionId)?.promptResult ?? grok.promptResult;
         return custom ?? { stopReason: "end_turn" };
       };
@@ -1398,84 +1405,120 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
     },
   );
 
-  it("clears stale cachedInputTokens when the next turn omits cachedReadTokens", () => {
-    const emitted: unknown[] = [];
-    const usage = createGrokTurnUsage(() => 256000);
-    usage.turnEnd({
-      sessionId: "session-a",
-      stopReason: "end_turn",
-      resultMeta: {
-        usage: { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 2560 },
-      },
-      emit: (update) => emitted.push(update),
+  it("clears stale cachedInputTokens on the next turn through ACP usage merging", async () => {
+    const session = await connect({
+      promptResults: [
+        {
+          stopReason: "end_turn",
+          _meta: { usage: { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 2560 } },
+        },
+        {
+          stopReason: "end_turn",
+          _meta: { usage: { inputTokens: 500, outputTokens: 20 } },
+        },
+      ],
     });
-    usage.turnEnd({
-      sessionId: "session-a",
-      stopReason: "end_turn",
-      resultMeta: {
-        usage: { inputTokens: 500, outputTokens: 20 },
+    await session.open();
+    await session.prompt();
+    await session.connection.send({
+      type: "session.prompt",
+      sessionId: "session",
+      prompt: {
+        clientMessageId: "message-2",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "second" }] },
       },
-      emit: (update) => emitted.push(update),
     });
+    await session.until(
+      "session.turn",
+      (event) => event.turnId === "acp:message-2" && event.state !== "started",
+    );
 
-    expect(emitted).toEqual([
-      {
-        type: "usage",
-        usage: { inputTokens: 1000, outputTokens: 50, cachedInputTokens: 2560 },
-      },
-      {
-        type: "usage",
-        usage: { inputTokens: 500, outputTokens: 20, cachedInputTokens: undefined },
-      },
-    ]);
+    const usages = session.events.filter((event) => event.type === "session.usage");
+    expect(usages[0]?.usage.cachedInputTokens).toBe(2560);
+    expect(usages.at(-1)?.usage.inputTokens).toBe(500);
+    expect(usages.at(-1)?.usage.outputTokens).toBe(20);
+    expect(usages.at(-1)?.usage.cachedInputTokens).toBeUndefined();
   });
 
-  it("drops per-session context limits when forgotten or cleared", () => {
-    const emitted: unknown[] = [];
+  it("releases session limits on retirement, failed open, send rejection, and close", async () => {
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: ProviderEvent) => {
+      for (const listener of listeners) listener(event);
+    };
+    const fakeConnection: ProviderConnection = {
+      version: 1,
+      capabilities: [],
+      async send(input) {
+        if (input.type === "session.open" && input.sessionId === "reject-open") {
+          throw new Error("boom");
+        }
+      },
+      onEvent(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      async close() {
+        listeners.clear();
+      },
+    };
     const usage = createGrokTurnUsage((modelId) =>
       modelId === "grok-5-beta" ? 256000 : undefined,
     );
-    usage.recordSessionConfig("session-a", "grok-5-beta", [
-      { id: "grok-5-beta", label: "Grok 5 Beta", contextWindowMaxTokens: 576000 },
-    ]);
-    usage.turnEnd({
-      sessionId: "session-a",
-      stopReason: "end_turn",
-      resultMeta: { totalTokens: 10000 },
-      emit: (update) => emitted.push(update),
-    });
-    usage.forgetSession("session-a");
-    usage.turnEnd({
-      sessionId: "session-a",
-      stopReason: "end_turn",
-      resultMeta: { modelId: "grok-5-beta", totalTokens: 12000 },
-      emit: (update) => emitted.push(update),
-    });
-    usage.recordSessionConfig("session-b", "grok-5-beta", [
-      { id: "grok-5-beta", label: "Grok 5 Beta", contextWindowMaxTokens: 576000 },
-    ]);
-    usage.clear();
-    usage.turnEnd({
-      sessionId: "session-b",
-      stopReason: "end_turn",
-      resultMeta: { totalTokens: 14000 },
-      emit: (update) => emitted.push(update),
+    const connection = attachGrokSessionCleanup(fakeConnection, usage);
+    const maxWindowFor = (sessionId: string) => {
+      let maxTokens: number | undefined;
+      usage.turnEnd({
+        sessionId,
+        stopReason: "end_turn",
+        resultMeta: { modelId: "grok-5-beta", totalTokens: 10000 },
+        emit: (update) => {
+          if (update.type === "usage") maxTokens = update.usage.contextWindowMaxTokens;
+        },
+      });
+      return maxTokens;
+    };
+    const configure = (sessionId: string) =>
+      usage.recordSessionConfig(sessionId, "grok-5-beta", [
+        { id: "grok-5-beta", label: "Grok 5 Beta", contextWindowMaxTokens: 576000 },
+      ]);
+    const openInput = (requestId: string, sessionId: string) => ({
+      type: "session.open" as const,
+      requestId,
+      sessionId,
+      config: { cwd: "/", env: {}, mcpServers: {}, settings: {}, persist: false },
+      history: "skip" as const,
     });
 
-    expect(emitted).toEqual([
-      {
-        type: "usage",
-        usage: { contextWindowUsedTokens: 10000, contextWindowMaxTokens: 576000 },
-      },
-      {
-        type: "usage",
-        usage: { contextWindowUsedTokens: 12000, contextWindowMaxTokens: 256000 },
-      },
-      {
-        type: "usage",
-        usage: { contextWindowUsedTokens: 14000, contextWindowMaxTokens: undefined },
-      },
-    ]);
+    // Live session stays at 576k while retired session drops back to catalog 256k.
+    await connection.send(openInput("r-live", "live"));
+    configure("live");
+    emit({ type: "session.ready", requestId: "r-live", sessionId: "live" });
+
+    await connection.send(openInput("r-closed", "closed"));
+    configure("closed");
+    emit({ type: "session.ready", requestId: "r-closed", sessionId: "closed" });
+    emit({ type: "session.closed", sessionId: "closed" });
+    expect(maxWindowFor("closed")).toBe(256000);
+    expect(maxWindowFor("live")).toBe(576000);
+
+    // Failed open after config releases that session without touching the live one.
+    await connection.send(openInput("r-fail", "failed-open"));
+    configure("failed-open");
+    emit({ type: "request.failed", requestId: "r-fail", error: { message: "load failed" } });
+    expect(maxWindowFor("failed-open")).toBe(256000);
+    expect(maxWindowFor("live")).toBe(576000);
+
+    // Rejected session.open send releases that session too.
+    configure("reject-open");
+    await expect(connection.send(openInput("r-reject", "reject-open"))).rejects.toThrow("boom");
+    expect(maxWindowFor("reject-open")).toBe(256000);
+    expect(maxWindowFor("live")).toBe(576000);
+
+    // Connection close clears all remaining sessions.
+    await connection.close();
+    expect(maxWindowFor("live")).toBe(256000);
+    expect(listeners.size).toBe(0);
   });
 
   it("closes retired sessions cleanly without advertising subsession support", async () => {

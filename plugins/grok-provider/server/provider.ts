@@ -7,6 +7,7 @@ import {
 } from "@getpaseo/plugin/server/acp";
 import type {
   ProviderConnectRequest,
+  ProviderConnection,
   ProviderLaunch,
   ProviderModel,
   ProviderRegistration,
@@ -156,6 +157,48 @@ function toGrokLaunch(launch: ProviderLaunch): ProviderLaunch {
   return { ...launch, env };
 }
 
+/** Releases per-session state when ACP retires a session, fails an open, or closes the connection. */
+export function attachGrokSessionCleanup(
+  connection: ProviderConnection,
+  cleanup: { forgetSession(sessionId: string): void; clear(): void },
+): ProviderConnection {
+  const openingSessions = new Map<string, string>();
+  const stopWatching = connection.onEvent((event) => {
+    if (event.type === "session.closed") {
+      cleanup.forgetSession(event.sessionId);
+    } else if (event.type === "session.ready") {
+      openingSessions.delete(event.requestId);
+    } else if (event.type === "request.failed") {
+      const sessionId = openingSessions.get(event.requestId);
+      if (sessionId !== undefined) {
+        openingSessions.delete(event.requestId);
+        cleanup.forgetSession(sessionId);
+      }
+    }
+  });
+  return {
+    ...connection,
+    async send(input) {
+      if (input.type === "session.open") openingSessions.set(input.requestId, input.sessionId);
+      try {
+        await connection.send(input);
+      } catch (error) {
+        if (input.type === "session.open") {
+          openingSessions.delete(input.requestId);
+          cleanup.forgetSession(input.sessionId);
+        }
+        throw error;
+      }
+    },
+    async close() {
+      stopWatching();
+      openingSessions.clear();
+      cleanup.clear();
+      await connection.close();
+    },
+  };
+}
+
 export function createGrokProvider(): ProviderRegistration {
   // Built per connection: sign-in depends on that launch's environment.
   function acpProvider(
@@ -190,42 +233,7 @@ export function createGrokProvider(): ProviderRegistration {
         ...request,
         launch,
       });
-      const openingSessions = new Map<string, string>();
-      // Release per-session state when ACP retires a session or fails an open after config().
-      const stopWatching = connection.onEvent((event) => {
-        if (event.type === "session.closed") {
-          grok.forgetSession(event.sessionId);
-        } else if (event.type === "session.ready") {
-          openingSessions.delete(event.requestId);
-        } else if (event.type === "request.failed") {
-          const sessionId = openingSessions.get(event.requestId);
-          if (sessionId !== undefined) {
-            openingSessions.delete(event.requestId);
-            grok.forgetSession(sessionId);
-          }
-        }
-      });
-      return {
-        ...connection,
-        async send(input) {
-          if (input.type === "session.open") openingSessions.set(input.requestId, input.sessionId);
-          try {
-            await connection.send(input);
-          } catch (error) {
-            if (input.type === "session.open") {
-              openingSessions.delete(input.requestId);
-              grok.forgetSession(input.sessionId);
-            }
-            throw error;
-          }
-        },
-        async close() {
-          stopWatching();
-          openingSessions.clear();
-          grok.clear();
-          await connection.close();
-        },
-      };
+      return attachGrokSessionCleanup(connection, grok);
     },
   };
 }
