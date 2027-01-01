@@ -4832,7 +4832,7 @@ console.error("Issue refresh failed", error);
 stderr 条目，包括在插件子进程启动之前发生的失败。Paseo 还会捕获初始化、RPC 处理函数、清理以及进程失败
 期间产生的输出。协议通信使用单独的通道，因此 `console.log()` 不会破坏插件 RPC。
 
-在 **插件** 中打开该插件，打开它的 **⋯** 菜单并选择 **日志**，或者通过 daemon CLI 查看同一份最近的日志尾部：
+在 **插件** 中打开该插件，打开它的 **⋯** 菜单（多主机时打开 **主机** 下目标主机行的 **⋯** 菜单）并选择 **日志**，或者通过 daemon CLI 查看同一份最近的日志尾部：
 
 ```bash
 paseo plugin logs my-plugin
@@ -5105,7 +5105,7 @@ daemon 级别的 **启用插件** 操作位于 **插件** 页面的 **⋯** 菜�
 
 ## 必需插件 {#required-plugins}
 
-如果 daemon 不能在缺少某个插件的情况下运行（例如提供启动包装沙盒的插件），可以将该已安装且正在运行的插件设为必需插件。在 **插件** 中打开该插件，打开它的 **⋯** 菜单并选择 **设为必需**，运行 `paseo plugin require <id>`，或在 `config.json` 的 `plugins` 条目中加入 `"required": true`。
+如果 daemon 不能在缺少某个插件的情况下运行（例如提供启动包装沙盒的插件），可以将该已安装且正在运行的插件设为必需插件。在 **插件** 中打开该插件，打开它的 **⋯** 菜单（多主机时打开 **主机** 下目标主机行的 **⋯** 菜单）并选择 **设为必需**，运行 `paseo plugin require <id>`，或在 `config.json` 的 `plugins` 条目中加入 `"required": true`。
 
 如需一步完成安装并设为必需，运行 `paseo plugin install <source> --require`。如果主机不支持必需插件，该命令会在安装任何内容之前就拒绝执行。如果插件已安装但无法设为必需（例如 `pluginsEnabled` 不为 `true`），命令会以代码 `1` 退出，插件保持已安装状态。解决报告的原因后，运行 `paseo plugin require <id>`。
 

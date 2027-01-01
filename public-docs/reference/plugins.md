@@ -5716,7 +5716,8 @@ before the plugin subprocess starts. Paseo also captures output emitted during i
 handlers, cleanup, and process failure. Protocol traffic uses a separate channel, so `console.log()`
 cannot corrupt plugin RPCs.
 
-Open the plugin in **Plugins** and select **Logs** from its **⋯** menu, or inspect the same recent tail from the daemon
+Open the plugin in **Plugins** and select **Logs** from its **⋯** menu (or from the target host
+row's **⋯** menu under **Hosts** when multiple hosts are configured), or inspect the same recent tail from the daemon
 CLI:
 
 ```bash
@@ -6018,7 +6019,8 @@ The switch is the root `pluginsEnabled` field in `config.json`. After changing i
 ## Required plugins
 
 Mark an installed, running plugin as required when the daemon must not run without it, such as a
-launch-wrap sandbox plugin. Open the plugin in **Plugins**, open its **⋯** menu, and select
+launch-wrap sandbox plugin. Open the plugin in **Plugins**, open its **⋯** menu (or the target
+host row's **⋯** menu under **Hosts** when multiple hosts are configured), and select
 **Mark required**, run `paseo plugin require <id>`, or add `"required": true` to its entry under
 `plugins` in `config.json`.
 
