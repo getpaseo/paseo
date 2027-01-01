@@ -445,8 +445,8 @@ interface StoredSessionMessage {
   senderSessionId: string | null;
   recipientSessionId: string | null;
   text: string;
+  emittedText: string;
   revision: number;
-  emitted: boolean;
 }
 
 interface PendingIncomingMessage {
@@ -526,7 +526,25 @@ export class AcpSessionMessageAssembler {
     this.pendingIncoming.delete(sessionId);
     if (pending.source === "session_message" && pending.messageId) {
       const stored = this.messages.get(`${sessionId}\0${pending.messageId}`);
-      if (stored) stored.emitted = true;
+      if (stored) {
+        if (pending.text === stored.emittedText) return [];
+        const previousEmitted = stored.emittedText;
+        const delta = pending.text.startsWith(previousEmitted)
+          ? pending.text.slice(previousEmitted.length)
+          : pending.text;
+        stored.emittedText = pending.text;
+        return [
+          {
+            type: "append",
+            source: "session_message",
+            role: "user_message",
+            messageId: pending.messageId,
+            effectiveMessageId: pending.effectiveMessageId,
+            text: pending.text,
+            delta,
+          },
+        ];
+      }
     }
     return [
       {
@@ -670,7 +688,7 @@ export class AcpSessionMessageAssembler {
       return ops;
     }
 
-    stored.emitted = true;
+    stored.emittedText = stored.text;
     ops.push({
       type: "append",
       source: "session_message",
@@ -691,8 +709,8 @@ export class AcpSessionMessageAssembler {
         senderSessionId: null,
         recipientSessionId: null,
         text: "",
+        emittedText: "",
         revision: 0,
-        emitted: false,
       };
       this.messages.set(key, stored);
     }
@@ -707,14 +725,13 @@ export class AcpSessionMessageAssembler {
     ops: AcpSessionMessageOp[],
   ): void {
     const previousEffectiveId = effectiveSessionMessageId(messageId, stored.revision);
-    const hadText = stored.text.length > 0;
-    const wasEmitted = stored.emitted;
+    const hadEmitted = stored.emittedText.length > 0;
     stored.text = "";
-    stored.emitted = false;
+    stored.emittedText = "";
     if (matchesPending) {
       this.pendingIncoming.delete(sessionId);
     }
-    if (!hadText || !wasEmitted) return;
+    if (!hadEmitted) return;
     stored.revision += 1;
     ops.push({
       type: "clear",
@@ -735,14 +752,16 @@ export class AcpSessionMessageAssembler {
     ops: AcpSessionMessageOp[];
   }): void {
     const { sessionId, messageId, stored, nextText, matchesPending, ops } = input;
-    const role = sessionMessageRole(sessionId, stored);
-    const previousText = stored.text;
-    const previousEffectiveId = effectiveSessionMessageId(messageId, stored.revision);
-
     if (matchesPending) {
       this.pendingIncoming.delete(sessionId);
+    }
+    const role = sessionMessageRole(sessionId, stored);
+    const emittedText = stored.emittedText;
+    const previousEffectiveId = effectiveSessionMessageId(messageId, stored.revision);
+
+    if (emittedText.length === 0) {
       stored.text = nextText;
-      stored.emitted = true;
+      stored.emittedText = nextText;
       ops.push({
         type: "append",
         source: "session_message",
@@ -755,12 +774,15 @@ export class AcpSessionMessageAssembler {
       return;
     }
 
-    if (nextText === previousText && stored.emitted) return;
-
-    if (!stored.emitted || previousText.length === 0 || nextText.startsWith(previousText)) {
-      const delta = stored.emitted ? nextText.slice(previousText.length) : nextText;
+    if (nextText === emittedText) {
       stored.text = nextText;
-      stored.emitted = true;
+      return;
+    }
+
+    if (nextText.startsWith(emittedText)) {
+      const delta = nextText.slice(emittedText.length);
+      stored.text = nextText;
+      stored.emittedText = nextText;
       ops.push({
         type: "append",
         source: "session_message",
@@ -774,8 +796,8 @@ export class AcpSessionMessageAssembler {
     }
 
     stored.text = nextText;
+    stored.emittedText = nextText;
     stored.revision += 1;
-    stored.emitted = true;
     ops.push({
       type: "replace",
       source: "session_message",

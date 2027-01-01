@@ -1291,6 +1291,45 @@ rl.on("line", (line) => {
         },
       },
     });
+    // Replayed incoming Draft -> pending chunk -> replacing Final snapshot
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-replay",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "m-in-repl",
+          senderSessionId: "root-corr",
+          recipientSessionId: "c-replay",
+          content: [{ type: "text", text: "Draft prompt" }],
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-replay",
+        update: {
+          sessionUpdate: "session_message_chunk",
+          messageId: "m-in-repl",
+          content: { type: "text", text: " extra" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "c-replay",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "m-in-repl",
+          content: [{ type: "text", text: "Final prompt" }],
+        },
+      },
+    });
     // Replayed clear: Temporary -> []
     send({
       jsonrpc: "2.0",
@@ -1429,9 +1468,21 @@ rl.on("line", (line) => {
             e.event.item.type === "assistant_message",
         )
         .map((e) => (e.event.type === "timeline" ? e.event.item : null));
-      // Replay drops replaced Draft and cleared Temporary completely.
+      // Replay drops replaced Draft and cleared Temporary completely (both assistant and incoming prompt).
       expect(replayedAssistant).toEqual([
         { type: "assistant_message", text: "Final", messageId: "m-repl#1" },
+      ]);
+      const replayedUser = replayed
+        .result()
+        .providerSubagentEvents.filter(
+          (e) =>
+            e.event.type === "timeline" &&
+            e.event.id === "c-replay" &&
+            e.event.item.type === "user_message",
+        )
+        .map((e) => (e.event.type === "timeline" ? e.event.item : null));
+      expect(replayedUser).toEqual([
+        { type: "user_message", text: "Final prompt", messageId: "m-in-repl#1" },
       ]);
 
       await session.run("Go");

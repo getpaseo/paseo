@@ -519,5 +519,49 @@ describe("AcpSubagentRegistry", () => {
       },
     ]);
     expect(assembler.flush("child-1")).toEqual([]);
+
+    // Emitted incoming Draft -> pending chunk -> replacing Final snapshot MUST emit replace
+    // so replay prunes the earlier Draft row instead of appending Final after it.
+    expect(
+      assembler.reduceMessage("child-1", {
+        messageId: "m-in-repl",
+        senderSessionId: "root-1",
+        recipientSessionId: "child-1",
+        content: [{ type: "text", text: "Draft" }],
+      }),
+    ).toEqual([
+      {
+        type: "append",
+        source: "session_message",
+        role: "user_message",
+        messageId: "m-in-repl",
+        effectiveMessageId: "m-in-repl",
+        text: "Draft",
+        delta: "Draft",
+      },
+    ]);
+    expect(
+      assembler.reduceChunk("child-1", {
+        messageId: "m-in-repl",
+        content: { type: "text", text: " extra" },
+      }),
+    ).toEqual([]);
+    expect(
+      assembler.reduceMessage("child-1", {
+        messageId: "m-in-repl",
+        content: [{ type: "text", text: "Final" }],
+      }),
+    ).toEqual([
+      {
+        type: "replace",
+        source: "session_message",
+        role: "user_message",
+        messageId: "m-in-repl",
+        effectiveMessageId: "m-in-repl#1",
+        previousEffectiveMessageId: "m-in-repl",
+        text: "Final",
+        delta: "Final",
+      },
+    ]);
   });
 });

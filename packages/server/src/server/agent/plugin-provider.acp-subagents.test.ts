@@ -69,11 +69,9 @@ rl.on("line", async (line) => {
   }
 
   if (msg.method === "session/new") {
-    const state = readState();
-    const sessionId = "acp-root-" + state.nextId++;
-    state.sessions[sessionId] = { label: null, turns: 0 };
-    writeState(state);
-    send({ id: msg.id, result: { sessionId } });
+    // Both concurrent ACP subprocesses intentionally return the exact same native sessionId
+    // to prove root-scoped child namespaces prevent cross-root leakage even on identical IDs.
+    send({ id: msg.id, result: { sessionId: "shared-native-root" } });
     return;
   }
 
@@ -403,15 +401,16 @@ describe("ACP v1 plugin subagents through PluginAgentClient + AgentManager", () 
       expect(resB.finalText).toBe("root-b-done");
       expect(approvedPermissions).toHaveLength(1);
 
-      // Both concurrent roots have distinct persistent native-root-scoped child IDs with zero cross-root leakage.
+      // Both concurrent roots have distinct persistent child IDs even though both ACP subprocesses
+      // returned the exact same native root sessionId ("shared-native-root") and childId ("worker").
       const subagentsA = await manager1.listProviderSubagents(agentA.id);
       const subagentsB = await manager1.listProviderSubagents(agentB.id);
       expect(subagentsA).toHaveLength(1);
       expect(subagentsB).toHaveLength(1);
       const workerAId = subagentsA[0]!.id;
       const workerBId = subagentsB[0]!.id;
-      expect(workerAId).toMatch(/^acp-root-\d+:worker$/);
-      expect(workerBId).toMatch(/^acp-root-\d+:worker$/);
+      expect(JSON.parse(workerAId)).toEqual([expect.any(String), "worker"]);
+      expect(JSON.parse(workerBId)).toEqual([expect.any(String), "worker"]);
       expect(workerAId).not.toBe(workerBId);
 
       // Early session tool call on root A carries the exact persisted child ID matching subagentsA[0].id.

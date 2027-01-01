@@ -1,4 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { spawnProcess, terminateProcess } from "../process.js";
 import { Readable, Writable } from "node:stream";
@@ -873,6 +874,7 @@ class AcpRuntime {
   private readonly subagents = new AcpSubagentRegistry();
   private readonly sessionMessages = new AcpSessionMessageAssembler();
   private readonly childStates = new Map<string, AcpChildState>();
+  private childNamespace: string | null = null;
   private subsessionTree: ObserverSessionTree | null = null;
   /** Native ACP child events produced during session/load before root session.opened is emitted. */
   private pendingNativeSubagentEvents: AcpSessionObserverEvent[] | null = [];
@@ -1142,6 +1144,10 @@ class AcpRuntime {
       Object.assign(metadata, prepared?.metadata);
     }
     const meta = Object.keys(metadata).length > 0 ? metadata : undefined;
+    const persistedChildNamespace = readChildNamespace(input.persistence);
+    this.childNamespace = nativeSessionId
+      ? (persistedChildNamespace ?? nativeSessionId)
+      : randomUUID();
     const resumeOnly = isResumeOnly(this.agentCapabilities);
     const replaysExisting = nativeSessionId !== null && input.history === "replay";
     const isLoadedReplay = replaysExisting && !resumeOnly;
@@ -1165,7 +1171,10 @@ class AcpRuntime {
       sessionId: input.sessionId,
       capabilities: sessionCapabilities,
       restoration: "core",
-      persistence: nativePersistence(this.nativeSessionId),
+      persistence: nativePersistence(
+        this.nativeSessionId,
+        this.options.supportsSubagents ? this.childNamespace : null,
+      ),
       title: input.config.title,
       cwd: input.config.cwd,
     });
@@ -2507,7 +2516,8 @@ class AcpRuntime {
   }
 
   private childRoutingId(nativeChildId: string): string {
-    return this.nativeSessionId ? `${this.nativeSessionId}:${nativeChildId}` : nativeChildId;
+    const scope = this.childNamespace ?? this.nativeSessionId ?? this.options.boundarySessionId;
+    return JSON.stringify([scope, nativeChildId]);
   }
 
   private readonly subagentDetailResolver: SubagentDetailResolver = {
@@ -4452,8 +4462,23 @@ function toAcpPrompt(prompt: ProviderPrompt): ContentBlock[] {
   });
 }
 
-function nativePersistence(sessionId: string): ProviderPersistence {
-  return { version: 1, data: { sessionId } };
+function nativePersistence(sessionId: string, childNamespace?: string | null): ProviderPersistence {
+  return {
+    version: 1,
+    data: childNamespace ? { sessionId, childNamespace } : { sessionId },
+  };
+}
+
+function readChildNamespace(persistence: ProviderPersistence | undefined): string | null {
+  if (
+    !persistence ||
+    typeof persistence.data !== "object" ||
+    persistence.data === null ||
+    Array.isArray(persistence.data)
+  )
+    return null;
+  const value = persistence.data.childNamespace;
+  return typeof value === "string" && value.length > 0 ? value : null;
 }
 
 function readNativeSessionId(persistence: ProviderPersistence | undefined): string | null {

@@ -92,6 +92,22 @@ function createFakeAcpHarness(options?: {
   return { instances, connector };
 }
 
+function childIdFor(
+  events: readonly ProviderEvent[],
+  rootSessionId: string,
+  nativeChildId: string,
+): string {
+  const opened = events.find(
+    (e): e is Extract<ProviderEvent, { type: "session.opened" }> =>
+      e.type === "session.opened" && e.sessionId === rootSessionId,
+  );
+  const data = opened?.persistence?.data as
+    | { sessionId?: string; childNamespace?: string }
+    | undefined;
+  const scope = data?.childNamespace ?? data?.sessionId ?? rootSessionId;
+  return JSON.stringify([scope, nativeChildId]);
+}
+
 async function waitForEvent(
   events: ProviderEvent[],
   predicate: (event: ProviderEvent) => boolean,
@@ -406,11 +422,14 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         (e) => e.type === "session.turn" && e.sessionId === "paseo-root" && e.state === "completed",
       );
 
-      // Verify child and nested grandchild opened under correct parents with scoped boundary IDs.
+      const child1Id = childIdFor(events, "paseo-root", "child-1");
+      const grand1Id = childIdFor(events, "paseo-root", "grand-1");
+
+      // Verify child and nested grandchild opened under correct parents with scoped IDs.
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "session.opened",
-          sessionId: "native-root:child-1",
+          sessionId: child1Id,
           parentSessionId: "paseo-root",
           restoration: "parent",
           title: "Test investigator",
@@ -422,8 +441,8 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "session.opened",
-          sessionId: "native-root:grand-1",
-          parentSessionId: "native-root:child-1",
+          sessionId: grand1Id,
+          parentSessionId: child1Id,
           restoration: "parent",
           title: "Log parser",
           cwd: "/repo/wt-child",
@@ -444,7 +463,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
           type: "sub_agent",
           subAgentType: "Test investigator",
           description: "Finds failing test",
-          childSessionId: "native-root:child-1",
+          childSessionId: child1Id,
           log: "",
         },
       });
@@ -453,7 +472,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       const childItems = events
         .filter(
           (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
-            e.type === "timeline.item" && e.sessionId === "native-root:child-1",
+            e.type === "timeline.item" && e.sessionId === child1Id,
         )
         .map((e) => e.item);
       expect(childItems).toContainEqual(
@@ -483,7 +502,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "session.turn",
-          sessionId: "native-root:grand-1",
+          sessionId: grand1Id,
           state: "failed",
           error: { message: "Log missing" },
         }),
@@ -491,7 +510,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "timeline.item",
-          sessionId: "native-root:grand-1",
+          sessionId: grand1Id,
           item: expect.objectContaining({ type: "error", message: "Log missing" }),
         }),
       );
@@ -682,14 +701,15 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       );
       await waitForEvent(events, (e) => e.type === "session.ready");
 
+      const childHistId = childIdFor(events, "paseo-root", "child-hist");
       const rootOpenedIdx = events.findIndex(
         (e) => e.type === "session.opened" && e.sessionId === "paseo-root",
       );
       const childOpenedIdx = events.findIndex(
-        (e) => e.type === "session.opened" && e.sessionId === "native-root:child-hist",
+        (e) => e.type === "session.opened" && e.sessionId === childHistId,
       );
       const childMsgIdx = events.findIndex(
-        (e) => e.type === "timeline.item" && e.sessionId === "native-root:child-hist",
+        (e) => e.type === "timeline.item" && e.sessionId === childHistId,
       );
       expect(rootOpenedIdx).toBeGreaterThanOrEqual(0);
       expect(childOpenedIdx).toBeGreaterThan(rootOpenedIdx);
@@ -698,7 +718,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       // Replayed running child must NOT remain running.
       const childTurns = events.filter(
         (e): e is Extract<ProviderEvent, { type: "session.turn" }> =>
-          e.type === "session.turn" && e.sessionId === "native-root:child-hist",
+          e.type === "session.turn" && e.sessionId === childHistId,
       );
       expect(childTurns.at(-1)?.state).toBe("completed");
     } finally {
@@ -747,12 +767,13 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       );
       await waitForEvent(events, (e) => e.type === "session.ready");
 
+      const childSkipId = childIdFor(events, "paseo-root", "child-skip");
       // Old message was suppressed during skip.
       expect(
         events.some(
           (e) =>
             e.type === "timeline.item" &&
-            e.sessionId === "native-root:child-skip" &&
+            e.sessionId === childSkipId &&
             e.item.type === "assistant_message" &&
             e.item.text.includes("Old message"),
         ),
@@ -771,7 +792,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         events,
         (e) =>
           e.type === "timeline.item" &&
-          e.sessionId === "native-root:child-skip" &&
+          e.sessionId === childSkipId &&
           e.item.type === "assistant_message" &&
           e.item.text === "Fresh live output",
       );
@@ -792,10 +813,10 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
               update?: { sessionUpdate?: string; sessionId?: string };
             } | null;
             if (params?.update?.sessionUpdate === "subagent_update" && params.update.sessionId) {
-              // Simulate an observer trying to open the same native-root-scoped child session id.
+              // Simulate an observer trying to open the same scoped child session id.
               context.emit({
                 type: "session.opened",
-                sessionId: `${params.sessionId}:${params.update.sessionId}`,
+                sessionId: childIdFor(events, context.sessionId, params.update.sessionId),
                 parentSessionId: context.sessionId,
                 capabilities: ["session.subsession"],
                 restoration: "parent",
@@ -841,20 +862,19 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
           content: { type: "text", text: "Native child reply" },
         },
       });
+      const childDupId = childIdFor(events, "paseo-root", "child-dup");
       // Waiting for the native child's timeline event proves native child routing ran after
       // the observer notification and processed both updates in order.
       await waitForEvent(
         events,
         (e) =>
           e.type === "timeline.item" &&
-          e.sessionId === "native-root:child-dup" &&
+          e.sessionId === childDupId &&
           e.item.type === "assistant_message" &&
           e.item.text === "Native child reply",
       );
 
-      const opens = events.filter(
-        (e) => e.type === "session.opened" && e.sessionId === "native-root:child-dup",
-      );
+      const opens = events.filter((e) => e.type === "session.opened" && e.sessionId === childDupId);
       expect(opens).toHaveLength(1);
       expect(observedNotifications).toContain("session/update");
     } finally {
@@ -923,11 +943,12 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         },
       });
 
+      const childEId = childIdFor(events, "paseo-root", "child-e");
       await waitForEvent(
         events,
         (e) =>
           e.type === "timeline.item" &&
-          e.sessionId === "native-root:child-e" &&
+          e.sessionId === childEId &&
           e.item.type === "user_message" &&
           e.item.text === "Hello child!",
       );
@@ -1131,11 +1152,12 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         },
       });
 
+      const childReuseId = childIdFor(events, "paseo-root", "child-reuse");
       await waitForEvent(
         events,
         (e) =>
           e.type === "timeline.item" &&
-          e.sessionId === "native-root:child-reuse" &&
+          e.sessionId === childReuseId &&
           e.item.type === "assistant_message" &&
           e.item.text === "Second reply",
       );
@@ -1144,7 +1166,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         .filter(
           (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
             e.type === "timeline.item" &&
-            e.sessionId === "native-root:child-reuse" &&
+            e.sessionId === childReuseId &&
             e.item.type === "assistant_message",
         )
         .map((e) => e.item as Extract<typeof e.item, { type: "assistant_message" }>);
@@ -1158,15 +1180,8 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
     }
   });
 
-  it("scopes child session IDs per native root session, buffers child user_message_chunk, and terminalizes open tools on child cancel", async () => {
-    let nextNativeSession = 1;
-    const harness = createFakeAcpHarness({
-      onRequest: (instance, req) => {
-        if (req.method !== "session/new") return false;
-        instance.respond(req, { sessionId: `native-root-${nextNativeSession++}` });
-        return true;
-      },
-    });
+  it("scopes child session IDs uniquely per root even when native sessionIds match, buffers child user_message_chunk, and terminalizes open tools on child cancel", async () => {
+    const harness = createFakeAcpHarness();
     const connection = await runAcpProvider({
       id: "acp-multi-root",
       label: "ACP Multi Root",
@@ -1186,10 +1201,13 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
 
       const agentA = harness.instances[1]!;
       const agentB = harness.instances[2]!;
+      const childAId = childIdFor(events, "root-a", "child-1");
+      const childBId = childIdFor(events, "root-b", "child-1");
+      expect(childAId).not.toBe(childBId);
 
-      // Both ACP processes announce "child-1"; native-root-scoped IDs stay disjoint.
+      // Both ACP processes return identical "native-root" and announce "child-1"; child namespaces stay disjoint.
       agentA.notify("session/update", {
-        sessionId: "native-root-1",
+        sessionId: "native-root",
         update: {
           sessionUpdate: "subagent_update",
           sessionId: "child-1",
@@ -1198,7 +1216,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         },
       });
       agentB.notify("session/update", {
-        sessionId: "native-root-2",
+        sessionId: "native-root",
         update: {
           sessionUpdate: "subagent_update",
           sessionId: "child-1",
@@ -1234,7 +1252,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         },
       });
       agentA.notify("session/update", {
-        sessionId: "native-root-1",
+        sessionId: "native-root",
         update: {
           sessionUpdate: "subagent_update",
           sessionId: "child-1",
@@ -1244,22 +1262,14 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
 
       await waitForEvent(
         events,
-        (e) =>
-          e.type === "session.turn" &&
-          e.sessionId === "native-root-1:child-1" &&
-          e.state === "canceled",
+        (e) => e.type === "session.turn" && e.sessionId === childAId && e.state === "canceled",
       );
-      await waitForEvent(
-        events,
-        (e) => e.type === "session.opened" && e.sessionId === "native-root-2:child-1",
-      );
+      await waitForEvent(events, (e) => e.type === "session.opened" && e.sessionId === childBId);
 
       // Buffered user_message_chunk emitted exactly once.
       const userMsgs = events.filter(
         (e) =>
-          e.type === "timeline.item" &&
-          e.sessionId === "native-root-1:child-1" &&
-          e.item.type === "user_message",
+          e.type === "timeline.item" && e.sessionId === childAId && e.item.type === "user_message",
       );
       expect(userMsgs).toHaveLength(1);
       expect(userMsgs[0]).toMatchObject({ item: { text: "Part 1 Part 2" } });
@@ -1268,7 +1278,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "timeline.item",
-          sessionId: "native-root-1:child-1",
+          sessionId: childAId,
           item: expect.objectContaining({
             type: "tool_call",
             callId: "t-open",
@@ -1307,12 +1317,14 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       );
       await waitForEvent(events, (e) => e.type === "session.ready");
 
+      const childRId = childIdFor(events, "paseo-root", "child-r");
+      const childLiveId = childIdFor(events, "paseo-root", "child-live");
       // Replayed child dropped Draft and cleared Temp before emitting.
       const replayedAssistant = events
         .filter(
           (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
             e.type === "timeline.item" &&
-            e.sessionId === "native-root:child-r" &&
+            e.sessionId === childRId &&
             e.item.type === "assistant_message",
         )
         .map((e) => (e.item.type === "assistant_message" ? e.item.text : ""));
@@ -1337,7 +1349,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         .filter(
           (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
             e.type === "timeline.item" &&
-            e.sessionId === "native-root:child-live" &&
+            e.sessionId === childLiveId &&
             e.item.type === "assistant_message",
         )
         .map((e) =>
@@ -1384,12 +1396,15 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       );
       await waitForEvent(events, (e) => e.type === "session.ready");
 
+      const childTurnsId = childIdFor(events, "paseo-root", "child-turns");
+      const childEarlyId = childIdFor(events, "paseo-root", "child-early");
+
       // Repeated running update keeps Reply A on one ID; idle->running starts a distinct ID for Reply B.
       const replayedReplies = events
         .filter(
           (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
             e.type === "timeline.item" &&
-            e.sessionId === "native-root:child-turns" &&
+            e.sessionId === childTurnsId &&
             e.item.type === "assistant_message",
         )
         .map((e) =>
@@ -1403,7 +1418,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       expect(finalById.size).toBe(2);
 
       const replayedChildTurns = events.filter(
-        (e) => e.type === "session.turn" && e.sessionId === "native-root:child-turns",
+        (e) => e.type === "session.turn" && e.sessionId === childTurnsId,
       );
       expect(replayedChildTurns.at(-1)).toMatchObject({ state: "completed" });
 
@@ -1421,7 +1436,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         (e) => e.type === "session.turn" && e.sessionId === "paseo-root" && e.state === "completed",
       );
 
-      // Early session tool call before subagent_update carries the exact native-root-scoped ID matching session.opened.
+      // Early session tool call before subagent_update carries the exact scoped ID matching session.opened.
       const earlyTool = events.find(
         (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
           e.type === "timeline.item" &&
@@ -1431,12 +1446,12 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
       );
       expect(earlyTool?.item).toMatchObject({
         type: "tool_call",
-        detail: { type: "sub_agent", childSessionId: "native-root:child-early" },
+        detail: { type: "sub_agent", childSessionId: childEarlyId },
       });
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "session.opened",
-          sessionId: "native-root:child-early",
+          sessionId: childEarlyId,
           toolCallId: "call-early",
         }),
       );
@@ -1446,7 +1461,7 @@ describe("ACP v1 native subagents (plugin adapter)", () => {
         .filter(
           (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
             e.type === "timeline.item" &&
-            e.sessionId === "native-root:child-early" &&
+            e.sessionId === childEarlyId &&
             (e.item.type === "user_message" || e.item.type === "assistant_message"),
         )
         .map((e) => ({
