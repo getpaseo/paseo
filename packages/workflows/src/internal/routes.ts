@@ -13,7 +13,10 @@ export function hasTriggerConditions(trigger: TriggerIR): boolean {
 }
 
 /** The route `on` gives an outcome: its own, else the catch-all. */
-export function outcomeRoute(on: StepIR["on"], outcome: string): TransitionTargetIR | undefined {
+export function outcomeRoute(
+  on: Readonly<Record<string, TransitionTargetIR>>,
+  outcome: string,
+): TransitionTargetIR | undefined {
   // Own keys only, so an outcome may be called `constructor`.
   if (Object.hasOwn(on, outcome)) {
     return on[outcome];
@@ -21,19 +24,24 @@ export function outcomeRoute(on: StepIR["on"], outcome: string): TransitionTarge
   return Object.hasOwn(on, "*") ? on["*"] : undefined;
 }
 
-/** Only a gate, integration or wait_workflow step can time out. */
+/** Only gate, integration, and workflow steps can time out. */
 export function timeoutRoute(step: StepIR): TransitionTargetIR | undefined {
   return "onTimeout" in step ? step.onTimeout : undefined;
 }
 
-/** Only agent and integration steps can route errors. */
+/** Only agent, integration, and workflow steps can route errors. */
 export function errorRoute(step: StepIR): TransitionTargetIR | undefined {
   return "onError" in step ? step.onError : undefined;
 }
 
-export function untimedStepRefusal(kind: "agent" | "sleep", field: string): string {
-  const step = kind === "agent" ? "an agent step" : "a sleep step";
-  return `${step} cannot time out; ${field} is for gate, integration and wait_workflow steps`;
+const UNTIMED_STEP_LABEL: Readonly<Record<"agent" | "sleep" | "branch", string>> = {
+  agent: "an agent step",
+  sleep: "a sleep step",
+  branch: "a branch step",
+};
+
+export function untimedStepRefusal(kind: "agent" | "sleep" | "branch", field: string): string {
+  return `${UNTIMED_STEP_LABEL[kind]} cannot time out; ${field} is for gate, integration and workflow steps`;
 }
 
 export interface StepRoute {
@@ -42,15 +50,21 @@ export interface StepRoute {
   readonly target: TransitionTargetIR;
 }
 
-/** Every place a run can go from a step: its outcomes' routes and its engine results' routes. */
+/** Every place a run can go from a step: its outcome/branch routes and its engine results' routes. */
 export function routesOf(step: StepIR): readonly StepRoute[] {
-  const routes: StepRoute[] = Object.entries(step.on).map(([outcome, target]) => ({
-    path: `on.${outcome}`,
-    target,
-  }));
+  const routes: StepRoute[] = [];
+  if (step.kind === "branch") {
+    step.cases.forEach((branchCase, index) => {
+      routes.push({ path: `cases.${index}`, target: branchCase.target });
+    });
+    routes.push({ path: "else", target: step.else });
+  } else {
+    for (const [outcome, target] of Object.entries(step.on)) {
+      routes.push({ path: `on.${outcome}`, target });
+    }
+  }
   const engineRoutes = [
     { path: "on_timeout", target: timeoutRoute(step) },
-    { path: "on_skipped", target: step.onSkipped },
     { path: "on_max_loops_exceeded", target: step.onMaxLoopsExceeded },
     { path: "on_error", target: errorRoute(step) },
   ];

@@ -5,9 +5,9 @@ import {
   defineTrigger,
   defineWorkflow,
   expr,
+  finish,
   ref,
   step,
-  terminal,
   tpl,
 } from "../src/dsl.js";
 import {
@@ -79,7 +79,7 @@ describe("multi-trigger compilation", () => {
     });
     const diagnose = step.agent("diagnose", {
       prompt: tpl`Diagnose #${ref("event.number")}: ${expr.coalesce(ref("steps.triage.outputs.summary"), "none")}`,
-      on: { ok: terminal.done() },
+      on: { ok: finish.success() },
     });
 
     const dslIR = defineWorkflow({
@@ -135,7 +135,7 @@ states:
     kind: agent
     prompt: "Diagnose #\${{ event.number }}: \${{ steps.triage.outputs.summary ?? 'none' }}"
     on:
-      ok: done
+      ok: success
 `);
 
     expect(JSON.stringify(dslIR)).toBe(JSON.stringify(yamlIR));
@@ -209,7 +209,7 @@ run:
       defineWorkflow({
         id: "old-map",
         on: { "manual.run": {} } as never,
-        steps: { work: step.agent({ prompt: "hi", on: { ok: terminal.done() } }) },
+        steps: { work: step.agent({ prompt: "hi", on: { ok: finish.success() } }) },
       }),
     ).toThrow(WorkflowValidationError);
   });
@@ -234,13 +234,13 @@ describe("multi-trigger static validation", () => {
       id: "a",
       kind: "agent",
       prompt: { kind: "literal", value: "a" },
-      on: { ok: { terminal: "done" } },
+      on: { ok: { finish: "success" } },
     },
     b: {
       id: "b",
       kind: "agent",
       prompt: { kind: "literal", value: "b" },
-      on: { ok: { terminal: "done" } },
+      on: { ok: { finish: "success" } },
     },
   };
 
@@ -292,7 +292,7 @@ describe("multi-trigger static validation", () => {
           { event: "acme.b", next: "ghost" },
         ],
         steps: {
-          a: step.agent({ prompt: "a", on: { ok: terminal.done() } }),
+          a: step.agent({ prompt: "a", on: { ok: finish.success() } }),
         },
       }),
     );
@@ -310,8 +310,8 @@ describe("multi-trigger static validation", () => {
           { event: "acme.issue", filters: { repo: "acme/widget" }, next: "b" },
         ],
         steps: {
-          a: step.agent({ prompt: "a", on: { ok: terminal.done() } }),
-          b: step.agent({ prompt: "b", on: { ok: terminal.done() } }),
+          a: step.agent({ prompt: "a", on: { ok: finish.success() } }),
+          b: step.agent({ prompt: "b", on: { ok: finish.success() } }),
         },
       }),
     );
@@ -330,8 +330,8 @@ describe("multi-trigger static validation", () => {
           { event: "acme.issue", connection: "acme-main", next: "b" },
         ],
         steps: {
-          a: step.agent({ prompt: "a", on: { ok: terminal.done() } }),
-          b: step.agent({ prompt: "b", on: { ok: terminal.done() } }),
+          a: step.agent({ prompt: "a", on: { ok: finish.success() } }),
+          b: step.agent({ prompt: "b", on: { ok: finish.success() } }),
         },
       }),
     );
@@ -345,8 +345,8 @@ describe("multi-trigger static validation", () => {
           { event: "manual.run", next: "b" },
         ],
         steps: {
-          a: step.agent({ prompt: "a", on: { ok: terminal.done() } }),
-          b: step.agent({ prompt: "b", on: { ok: terminal.done() } }),
+          a: step.agent({ prompt: "a", on: { ok: finish.success() } }),
+          b: step.agent({ prompt: "b", on: { ok: finish.success() } }),
         },
       }),
     );
@@ -367,8 +367,8 @@ describe("multi-trigger static validation", () => {
         { event: "acme.issue", next: "a" },
       ],
       steps: {
-        a: step.agent({ prompt: "a", on: { ok: terminal.done() } }),
-        b: step.agent({ prompt: "b", on: { ok: terminal.done() } }),
+        a: step.agent({ prompt: "a", on: { ok: finish.success() } }),
+        b: step.agent({ prompt: "b", on: { ok: finish.success() } }),
       },
     });
     expect(ir.on).toHaveLength(3);
@@ -383,7 +383,7 @@ describe("multi-trigger static validation", () => {
           { event: "acme.loop", next: "loop_a" },
         ],
         steps: {
-          safe: step.agent({ prompt: "safe", on: { ok: terminal.done() } }),
+          safe: step.agent({ prompt: "safe", on: { ok: finish.success() } }),
           loop_a: step.agent({ prompt: "a", on: { ok: "loop_b" } }),
           loop_b: step.agent({ prompt: "b", on: { ok: "loop_a" } }),
         },
@@ -411,11 +411,11 @@ describe("multi-trigger runtime routing", () => {
         }),
         diagnose: step.agent({
           prompt: tpl`diagnose:${expr.coalesce(ref("steps.triage.outputs.summary"), "fallback")}`,
-          on: { ok: terminal.done("diagnosed") },
+          on: { ok: finish.success({ reason: "diagnosed" }) },
         }),
         escalate: step.agent({
           prompt: "escalate",
-          on: { ok: terminal.done("escalated") },
+          on: { ok: finish.success({ reason: "escalated" }) },
         }),
       },
     }),
@@ -466,9 +466,15 @@ describe("multi-trigger runtime routing", () => {
           },
         ],
         steps: {
-          first: step.agent({ prompt: "first", on: { ok: terminal.done("first") } }),
-          second: step.agent({ prompt: "second", on: { ok: terminal.done("second") } }),
-          fallback: step.agent({ prompt: "fallback", on: { ok: terminal.done("fallback") } }),
+          first: step.agent({ prompt: "first", on: { ok: finish.success({ reason: "first" }) } }),
+          second: step.agent({
+            prompt: "second",
+            on: { ok: finish.success({ reason: "second" }) },
+          }),
+          fallback: step.agent({
+            prompt: "fallback",
+            on: { ok: finish.success({ reason: "fallback" }) },
+          }),
         },
       }),
     );
@@ -479,17 +485,17 @@ describe("multi-trigger runtime routing", () => {
       makeEvent("acme.issue", { repo: "acme/widget", label: "bug" }),
     );
     expect(both.matchedRuns).toHaveLength(1);
-    expect(both.matchedRuns[0]?.terminalReason).toBe("first");
+    expect(both.matchedRuns[0]?.finishReason).toBe("first");
 
     const repoOnly = await engine.ingest(
       makeEvent("acme.issue", { repo: "acme/widget", label: "docs" }),
     );
     expect(repoOnly.matchedRuns).toHaveLength(1);
-    expect(repoOnly.matchedRuns[0]?.terminalReason).toBe("second");
+    expect(repoOnly.matchedRuns[0]?.finishReason).toBe("second");
 
     const other = await engine.ingest(makeEvent("acme.issue", { repo: "other/repo" }));
     expect(other.matchedRuns).toHaveLength(1);
-    expect(other.matchedRuns[0]?.terminalReason).toBe("fallback");
+    expect(other.matchedRuns[0]?.finishReason).toBe("fallback");
   });
 
   it("throws when engine.start has no manual.run trigger or no matching event trigger", async () => {
@@ -498,7 +504,7 @@ describe("multi-trigger runtime routing", () => {
         id: "event-only",
         on: [{ event: "acme.ping", connection: "acme-main", next: "work" }],
         steps: {
-          work: step.agent({ prompt: "work", on: { ok: terminal.done() } }),
+          work: step.agent({ prompt: "work", on: { ok: finish.success() } }),
         },
       }),
     );
@@ -525,7 +531,7 @@ describe("multi-trigger runtime routing", () => {
       workflowId: "event-only",
       event: makeEvent("acme.ping", {}, { connection: "acme-main" }),
     });
-    expect(matched.status).toBe("done");
+    expect(matched.status).toBe("succeeded");
   });
 
   it("skips disabled workflows during ingest while allowing explicit engine.start", async () => {
@@ -538,7 +544,7 @@ describe("multi-trigger runtime routing", () => {
           { event: "manual.run", next: "work" },
         ],
         steps: {
-          work: step.agent({ prompt: "work", on: { ok: terminal.done("ok") } }),
+          work: step.agent({ prompt: "work", on: { ok: finish.success({ reason: "ok" }) } }),
         },
       }),
     );
@@ -549,42 +555,39 @@ describe("multi-trigger runtime routing", () => {
     expect(ingested.matchedRuns).toHaveLength(0);
 
     const started = await engine.start({ workflowId: "disabled-wf" });
-    expect(started.status).toBe("done");
+    expect(started.status).toBe("succeeded");
   });
 
-  it("fails the parent run cleanly when wait_workflow dispatchIfMissing targets an event-only child", async () => {
+  it("fails the parent cleanly without suspending when kind: workflow targets an event-only child", async () => {
     const child = compileWorkflow(
       defineWorkflow({
         id: "event-only-child",
         on: [{ event: "acme.ping", next: "work" }],
         steps: {
-          work: step.agent({ prompt: "work", on: { ok: terminal.done() } }),
+          work: step.agent({ prompt: "work", on: { ok: finish.success() } }),
         },
-        publish: { key: "child-key", payload: { verdict: "ok" } },
       }),
     );
     const parent = compileWorkflow(
       defineWorkflow({
         id: "parent-wf",
-        on: [{ event: "manual.run", next: "wait_child" }],
+        on: [{ event: "manual.run", next: "call_child" }],
         steps: {
-          wait_child: step.waitWorkflow({
+          call_child: step.workflow({
             workflow: "event-only-child",
-            outputKey: "child-key",
-            dispatchIfMissing: true,
-            on: { ok: terminal.done() },
+            on: { success: finish.success() },
           }),
         },
       }),
     );
 
     const baseStore = createMemoryWorkflowStore();
-    let suspendCalls = 0;
+    let callWorkflowInvocations = 0;
     const store = {
       ...baseStore,
-      async suspendStepAttempt(...args: Parameters<typeof baseStore.suspendStepAttempt>) {
-        suspendCalls += 1;
-        return baseStore.suspendStepAttempt(...args);
+      async callWorkflow(...args: Parameters<typeof baseStore.callWorkflow>) {
+        callWorkflowInvocations += 1;
+        return baseStore.callWorkflow(...args);
       },
     };
     const engine = createWorkflowEngine({
@@ -597,219 +600,16 @@ describe("multi-trigger runtime routing", () => {
     });
 
     const run = await engine.start({ workflowId: "parent-wf" });
-    expect(suspendCalls).toBe(0);
+    expect(callWorkflowInvocations).toBe(0);
     expect(run.status).toBe("failed");
-    expect(run.terminalReason).toBe('workflow "event-only-child" has no trigger for manual.run');
+    expect(run.finishReason).toBe('workflow "event-only-child" has no trigger for workflow.call');
 
     const stored = await store.loadRun(run.id);
     expect(stored?.status).toBe("failed");
     expect(stored?.attempts[0]?.status).toBe("failed");
     expect(stored?.attempts[0]?.error).toBe(
-      'workflow "event-only-child" has no trigger for manual.run',
+      'workflow "event-only-child" has no trigger for workflow.call',
     );
-    expect(await store.listSuspendedWaits()).toHaveLength(0);
-  });
-
-  it("preserves failed wait_workflow child dispatch when resume completes before the failure write", async () => {
-    const child = compileWorkflow(
-      defineWorkflow({
-        id: "manual-child",
-        on: [{ event: "manual.run", next: "work" }],
-        steps: {
-          work: step.agent({ prompt: "work", on: { ok: terminal.done() } }),
-        },
-        publish: { key: "child-key", payload: { verdict: "ok" } },
-      }),
-    );
-    const parent = compileWorkflow(
-      defineWorkflow({
-        id: "parent-wf",
-        on: [{ event: "manual.run", next: "wait_child" }],
-        steps: {
-          wait_child: step.waitWorkflow({
-            workflow: "manual-child",
-            outputKey: "child-key",
-            dispatchIfMissing: true,
-            on: { ok: terminal.done() },
-          }),
-        },
-      }),
-    );
-
-    const store = createMemoryWorkflowStore();
-    let paused = false;
-    let parentRunId = "";
-    let markFailureEntered!: () => void;
-    const failureEntered = new Promise<void>((resolve) => {
-      markFailureEntered = resolve;
-    });
-    let releaseFailure!: () => void;
-    const failureGate = new Promise<void>((resolve) => {
-      releaseFailure = resolve;
-    });
-
-    const engine = createWorkflowEngine({
-      store: {
-        ...store,
-        async acceptRun(input) {
-          if (input.workflowId === "manual-child") {
-            throw new Error("child accept failed");
-          }
-          return store.acceptRun(input);
-        },
-        async suspendStepAttempt(...args) {
-          const suspended = await store.suspendStepAttempt(...args);
-          if (suspended !== undefined && !paused) {
-            paused = true;
-            parentRunId = suspended.runId;
-            await engine.pause(suspended.runId);
-          }
-          return suspended;
-        },
-        async completeStepAttempt(input) {
-          if (input.status === "failed") {
-            markFailureEntered();
-            await failureGate;
-          }
-          return store.completeStepAttempt(input);
-        },
-      },
-      runner: createFakeAgentRunner(),
-      gates: createFakeGateSink(),
-      integrations: [],
-      clock: createFakeClock(),
-      workflows: [child, parent],
-    });
-
-    const startPromise = engine.start({ workflowId: "parent-wf" });
-    await failureEntered;
-
-    // Resume runs while the failure write is held, restoring `waiting` before failure lands.
-    const resumed = await engine.resume(parentRunId);
-    expect(resumed.status).toBe("waiting");
-
-    releaseFailure();
-    const finalRun = await startPromise;
-    expect(finalRun.status).toBe("failed");
-    expect(finalRun.terminalReason).toBe("child accept failed");
-    expect((await store.loadRun(parentRunId))?.status).toBe("failed");
-    expect(await store.listSuspendedWaits()).toHaveLength(0);
-  });
-
-  it("settles a failed wait_workflow child dispatch that lands during resume's output lookup", async () => {
-    const child = compileWorkflow(
-      defineWorkflow({
-        id: "manual-child",
-        on: [{ event: "manual.run", next: "work" }],
-        steps: {
-          work: step.agent({ prompt: "work", on: { ok: terminal.done() } }),
-        },
-        publish: { key: "child-key", payload: { verdict: "ok" } },
-      }),
-    );
-    const parent = compileWorkflow(
-      defineWorkflow({
-        id: "parent-wf",
-        on: [{ event: "manual.run", next: "wait_child" }],
-        steps: {
-          wait_child: step.waitWorkflow({
-            workflow: "manual-child",
-            outputKey: "child-key",
-            dispatchIfMissing: true,
-            on: { ok: terminal.done() },
-          }),
-        },
-      }),
-    );
-
-    const store = createMemoryWorkflowStore();
-    let paused = false;
-    let parentRunId = "";
-    let markPaused!: () => void;
-    const pausedSignal = new Promise<void>((resolve) => {
-      markPaused = resolve;
-    });
-    let holdNextLookup = false;
-    let markLookupEntered!: () => void;
-    const lookupEntered = new Promise<void>((resolve) => {
-      markLookupEntered = resolve;
-    });
-    let releaseLookup!: () => void;
-    const lookupGate = new Promise<void>((resolve) => {
-      releaseLookup = resolve;
-    });
-    let markDispatchFailed!: () => void;
-    const dispatchFailed = new Promise<void>((resolve) => {
-      markDispatchFailed = resolve;
-    });
-    let releaseFailureWrite!: () => void;
-    const failureWriteGate = new Promise<void>((resolve) => {
-      releaseFailureWrite = resolve;
-    });
-
-    const engine = createWorkflowEngine({
-      store: {
-        ...store,
-        async acceptRun(input) {
-          if (input.workflowId === "manual-child") {
-            throw new Error("child accept failed");
-          }
-          return store.acceptRun(input);
-        },
-        async suspendStepAttempt(...args) {
-          const suspended = await store.suspendStepAttempt(...args);
-          if (suspended !== undefined && !paused) {
-            paused = true;
-            parentRunId = suspended.runId;
-            await engine.pause(suspended.runId);
-            markPaused();
-          }
-          return suspended;
-        },
-        async findWorkflowOutput(...args) {
-          if (holdNextLookup) {
-            holdNextLookup = false;
-            markLookupEntered();
-            await lookupGate;
-          }
-          return store.findWorkflowOutput(...args);
-        },
-        async completeStepAttempt(input) {
-          if (input.status === "failed") {
-            await failureWriteGate;
-            const completed = await store.completeStepAttempt(input);
-            markDispatchFailed();
-            return completed;
-          }
-          return store.completeStepAttempt(input);
-        },
-      },
-      runner: createFakeAgentRunner(),
-      gates: createFakeGateSink(),
-      integrations: [],
-      clock: createFakeClock(),
-      workflows: [child, parent],
-    });
-
-    // Trigger start and let it pause during suspension; hold the failure write until resume is inside findWorkflowOutput.
-    const startPromise = engine.start({ workflowId: "parent-wf" });
-    await pausedSignal;
-    holdNextLookup = true;
-    const resumePromise = engine.resume(parentRunId);
-    await lookupEntered;
-
-    // Failure write lands while resume is parked inside findWorkflowOutput (seeing `paused`).
-    releaseFailureWrite();
-    await dispatchFailed;
-
-    // Release findWorkflowOutput; resume restores `waiting`, sees the failed attempt on `restored`, and settles it.
-    releaseLookup();
-    const resumed = await resumePromise;
-    await startPromise;
-
-    expect(resumed.status).toBe("failed");
-    expect(resumed.terminalReason).toBe("child accept failed");
-    expect((await store.loadRun(parentRunId))?.status).toBe("failed");
     expect(await store.listSuspendedWaits()).toHaveLength(0);
   });
 });

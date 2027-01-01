@@ -1,34 +1,42 @@
-import type {
-  AcceptWorkflowRunInput,
-  AcceptWorkflowRunResult,
-  ActiveAuthLease,
-  AgentRunner,
-  AgentStepRequest,
-  AgentStepStartResult,
-  BeginStepAttemptInput,
-  Clock,
-  CompleteStepAttemptInput,
-  GateResolution,
-  GateSink,
-  IntegrationConnectionRecord,
-  IntegrationConnections,
-  IntegrationStorage,
-  IntegrationStorageEntry,
-  JsonValue,
-  ListOpenGatesFilter,
-  ListRunsFilter,
-  OpenGateInput,
-  PublishedWorkflowOutput,
-  ResumeStepAttemptOptions,
-  StepAttemptRecord,
-  StepWaitSpec,
-  SuspendedWaitRecord,
-  TransitionRunInput,
-  WorkflowGateRecord,
-  WorkflowRunSnapshot,
-  WorkflowStore,
-  StepLimitsIR,
-  StepLimitWaitReason,
+import {
+  DEFAULT_CONFLICT_POLICY,
+  type AcceptWorkflowRunInput,
+  type AcceptWorkflowRunResult,
+  type ActiveAuthLease,
+  type AgentRunner,
+  type AgentStepRequest,
+  type AgentStepStartResult,
+  type BeginStepAttemptInput,
+  type CallWorkflowInput,
+  type CallWorkflowResult,
+  type Clock,
+  type CompleteStepAttemptInput,
+  type FinishRunInput,
+  type FinishRunResult,
+  type GateResolution,
+  type GateSink,
+  type IntegrationConnectionRecord,
+  type IntegrationConnections,
+  type IntegrationStorage,
+  type IntegrationStorageEntry,
+  type JsonObject,
+  type JsonValue,
+  type ListOpenGatesFilter,
+  type ListRunsFilter,
+  type OpenGateInput,
+  type ResumeStepAttemptOptions,
+  type SettleWorkflowCallInput,
+  type SettleWorkflowCallResult,
+  type StepAttemptRecord,
+  type StepLimitsIR,
+  type StepLimitWaitReason,
+  type StepWaitSpec,
+  type SuspendedWaitRecord,
+  type TerminalWorkflowRunStatus,
+  type TransitionRunInput,
+  type WorkflowGateRecord,
+  type WorkflowRunSnapshot,
+  type WorkflowStore,
 } from "./index.js";
 
 export interface FakeClock extends Clock {
@@ -210,19 +218,21 @@ interface MutableRun {
   workflowId: string;
   status: WorkflowRunSnapshot["status"];
   pausedFromStatus?: "running" | "waiting";
-  subjectKey?: string;
-  subjectData: WorkflowRunSnapshot["subjectData"];
+  key?: string;
   inputs: Record<string, JsonValue>;
   event?: WorkflowRunSnapshot["event"];
   currentState: string;
   loopCounts: Record<string, number>;
   attempts: MutableAttempt[];
   lastGate?: WorkflowRunSnapshot["lastGate"];
-  terminalReason?: string;
-  terminalOutputs?: WorkflowRunSnapshot["terminalOutputs"];
+  finishOutcome?: string;
+  finishReason?: string;
+  finishOutputs?: JsonObject;
   createdAt: Date;
   updatedAt: Date;
   completedAt?: Date;
+  /** Monotonic tie-breaker for `completedAt` when multiple runs finish in the same millisecond. */
+  finishedSeq?: number;
 }
 
 interface MutableAttempt {
@@ -263,10 +273,20 @@ interface MutableGate {
 }
 
 function isTerminalStatus(status: WorkflowRunSnapshot["status"]): boolean {
-  return status === "done" || status === "failed" || status === "cancelled";
+  return (
+    status === "succeeded" || status === "failed" || status === "skipped" || status === "cancelled"
+  );
 }
 
-function cloneRun({ attempts, ...run }: MutableRun): WorkflowRunSnapshot {
+function isActiveKeyHolder(status: WorkflowRunSnapshot["status"]): boolean {
+  return status === "running" || status === "waiting" || status === "paused";
+}
+
+function cloneRun({
+  attempts,
+  finishedSeq: _finishedSeq,
+  ...run
+}: MutableRun): WorkflowRunSnapshot {
   return { ...structuredClone(run), attempts: attempts.map(cloneAttempt) };
 }
 
@@ -287,30 +307,201 @@ export function createMemoryWorkflowStore(): WorkflowStore {
   let runSeq = 0;
   let attemptSeq = 0;
   let gateSeq = 0;
+  let finishSeq = 0;
 
   const runs = new Map<string, MutableRun>();
   const attemptsById = new Map<string, MutableAttempt>();
   const gates = new Map<string, MutableGate>();
-  const outputs = new Map<string, PublishedWorkflowOutput>();
 
-  const outputMapKey = (workflowId: string, outputKey: string): string =>
-    `${workflowId}\0${outputKey}`;
-
-  const findActiveRunForSubject = (
-    workflowId: string,
-    subjectKey: string,
-  ): MutableRun | undefined => {
+  const findActiveRunForKey = (workflowId: string, key: string): MutableRun | undefined => {
     for (const run of runs.values()) {
-      if (
-        run.workflowId === workflowId &&
-        run.subjectKey === subjectKey &&
-        !isTerminalStatus(run.status) &&
-        run.status !== "queued"
-      ) {
+      if (run.workflowId === workflowId && run.key === key && isActiveKeyHolder(run.status)) {
         return run;
       }
     }
     return undefined;
+  };
+
+  const findLatestFinishedRunForKey = (workflowId: string, key: string): MutableRun | undefined => {
+    let latest: MutableRun | undefined;
+    for (const run of runs.values()) {
+      if (run.workflowId !== workflowId || run.key !== key || !isTerminalStatus(run.status)) {
+        continue;
+      }
+      if (latest === undefined) {
+        latest = run;
+        continue;
+      }
+      const runTime = run.completedAt?.getTime() ?? 0;
+      const latestTime = latest.completedAt?.getTime() ?? 0;
+      if (
+        runTime > latestTime ||
+        (runTime === latestTime && (run.finishedSeq ?? 0) > (latest.finishedSeq ?? 0))
+      ) {
+        latest = run;
+      }
+    }
+    return latest;
+  };
+
+  const createRunRecord = (
+    input: AcceptWorkflowRunInput,
+    status: "running" | "queued",
+  ): MutableRun => {
+    const id = `run_${++runSeq}`;
+    const run: MutableRun = {
+      id,
+      workflowId: input.workflowId,
+      status,
+      key: input.key,
+      inputs: structuredClone(input.inputs) as Record<string, JsonValue>,
+      event: input.event === undefined ? undefined : structuredClone(input.event),
+      currentState: input.initialState,
+      loopCounts: {},
+      attempts: [],
+      createdAt: new Date(input.now.getTime()),
+      updatedAt: new Date(input.now.getTime()),
+    };
+    runs.set(id, run);
+    return run;
+  };
+
+  const moveWorkflowWaiters = (fromRunId: string, toRunId: string): void => {
+    for (const attempt of attemptsById.values()) {
+      if (
+        attempt.status === "waiting" &&
+        attempt.wait?.kind === "workflow" &&
+        attempt.wait.targetRunId === fromRunId
+      ) {
+        attempt.wait = { ...attempt.wait, targetRunId: toRunId };
+      }
+    }
+  };
+
+  const acceptRunInternal = (
+    input: AcceptWorkflowRunInput,
+  ):
+    | { readonly action: "started"; readonly run: MutableRun }
+    | { readonly action: "queued"; readonly run: MutableRun }
+    | { readonly action: "kept"; readonly existingRun: MutableRun }
+    | { readonly action: "reused"; readonly existingRun: MutableRun }
+    | {
+        readonly action: "replaced";
+        readonly run: MutableRun;
+        readonly cancelledRun: WorkflowRunSnapshot;
+      } => {
+    if (input.key !== undefined) {
+      const policy = input.onConflict ?? DEFAULT_CONFLICT_POLICY;
+      const existing = findActiveRunForKey(input.workflowId, input.key);
+      if (existing !== undefined) {
+        if (policy.active === "keep") {
+          return { action: "kept", existingRun: existing };
+        }
+        if (policy.active === "queue") {
+          return { action: "queued", run: createRunRecord(input, "queued") };
+        }
+        // `active: "replace"`: cancel old active run without waking its waiters or promoting
+        // queued runs, create the new run, and move waiting callers to the new run atomically.
+        const cancelledSnapshot = cloneRun(existing);
+        existing.status = "cancelled";
+        existing.pausedFromStatus = undefined;
+        existing.finishReason = "superseded_by_new_run";
+        existing.updatedAt = new Date(input.now.getTime());
+        existing.completedAt = new Date(input.now.getTime());
+        existing.finishedSeq = ++finishSeq;
+        for (const attempt of existing.attempts) {
+          if (attempt.status === "running" || attempt.status === "waiting") {
+            attempt.status = "cancelled";
+            attempt.wait = undefined;
+            attempt.finishedAt = new Date(input.now.getTime());
+          }
+        }
+        const nextRun = createRunRecord(input, "running");
+        moveWorkflowWaiters(existing.id, nextRun.id);
+        return { action: "replaced", run: nextRun, cancelledRun: cancelledSnapshot };
+      }
+
+      if (policy.success === "keep") {
+        const latestFinished = findLatestFinishedRunForKey(input.workflowId, input.key);
+        if (latestFinished !== undefined && latestFinished.status === "succeeded") {
+          return { action: "reused", existingRun: latestFinished };
+        }
+      }
+    }
+
+    return { action: "started", run: createRunRecord(input, "running") };
+  };
+
+  const finishRunInternal = (
+    run: MutableRun,
+    status: TerminalWorkflowRunStatus,
+    details: {
+      readonly finishOutcome?: string;
+      readonly finishReason?: string;
+      readonly finishOutputs?: JsonObject;
+    },
+    now: Date,
+  ): FinishRunResult => {
+    if (isTerminalStatus(run.status)) {
+      return { run: cloneRun(run), waitingCallers: [] };
+    }
+    run.status = status;
+    run.pausedFromStatus = undefined;
+    if (details.finishOutcome !== undefined) {
+      run.finishOutcome = details.finishOutcome;
+    }
+    if (details.finishReason !== undefined) {
+      run.finishReason = details.finishReason;
+    }
+    if (details.finishOutputs !== undefined) {
+      run.finishOutputs = structuredClone(details.finishOutputs);
+    }
+    run.updatedAt = new Date(now.getTime());
+    run.completedAt = new Date(now.getTime());
+    run.finishedSeq = ++finishSeq;
+
+    const waitingCallers: SuspendedWaitRecord[] = [];
+    for (const attempt of attemptsById.values()) {
+      if (
+        attempt.status !== "waiting" ||
+        attempt.wait?.kind !== "workflow" ||
+        attempt.wait.targetRunId !== run.id
+      ) {
+        continue;
+      }
+      const callerRun = runs.get(attempt.runId);
+      if (callerRun === undefined || callerRun.status !== "waiting") {
+        continue;
+      }
+      waitingCallers.push({
+        runId: attempt.runId,
+        attemptId: attempt.id,
+        stepId: attempt.stepId,
+        wait: structuredClone(attempt.wait),
+      });
+    }
+
+    let promotedRun: WorkflowRunSnapshot | undefined;
+    if (run.key !== undefined && findActiveRunForKey(run.workflowId, run.key) === undefined) {
+      for (const candidate of runs.values()) {
+        if (
+          candidate.workflowId === run.workflowId &&
+          candidate.key === run.key &&
+          candidate.status === "queued"
+        ) {
+          candidate.status = "running";
+          candidate.updatedAt = new Date(now.getTime());
+          promotedRun = cloneRun(candidate);
+          break;
+        }
+      }
+    }
+
+    return {
+      run: cloneRun(run),
+      waitingCallers,
+      promotedRun,
+    };
   };
 
   const attemptsOfStep = (workflowId: string, stepId: string): MutableAttempt[] =>
@@ -339,11 +530,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
     }
     const windowStart = now.getTime() - pace.windowMs;
     const starts = others
-      .flatMap((other) =>
-        other.status === "skipped" || other.admittedAt === undefined
-          ? []
-          : [other.admittedAt.getTime()],
-      )
+      .flatMap((other) => (other.admittedAt === undefined ? [] : [other.admittedAt.getTime()]))
       .filter((startedAt) => startedAt > windowStart && startedAt <= now.getTime())
       .sort((left, right) => left - right);
     if (starts.length < pace.max) {
@@ -366,7 +553,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
     const { limits, park } = options;
     if (run.status !== "running" && run.status !== "waiting") {
       attempt.status = "cancelled";
-      attempt.error = run.terminalReason ?? run.status;
+      attempt.error = run.finishReason ?? run.status;
       attempt.finishedAt = new Date(now.getTime());
       return;
     }
@@ -395,89 +582,112 @@ export function createMemoryWorkflowStore(): WorkflowStore {
     supportsStepRetry: true,
 
     async acceptRun(input: AcceptWorkflowRunInput): Promise<AcceptWorkflowRunResult> {
-      const existing =
-        input.subjectKey === undefined
-          ? undefined
-          : findActiveRunForSubject(input.workflowId, input.subjectKey);
+      const result = acceptRunInternal(input);
+      if (result.action === "kept" || result.action === "reused") {
+        return { action: result.action, existingRun: cloneRun(result.existingRun) };
+      }
+      if (result.action === "replaced") {
+        return {
+          action: "replaced",
+          run: cloneRun(result.run),
+          cancelledRun: result.cancelledRun,
+        };
+      }
+      return { action: result.action, run: cloneRun(result.run) };
+    },
 
-      if (existing !== undefined) {
-        const policy = input.onConflict ?? "ignore";
-        if (policy === "ignore") {
-          return { action: "ignored", existingRun: cloneRun(existing) };
-        }
-        if (policy === "signal") {
-          return { action: "signal", existingRun: cloneRun(existing) };
-        }
-        if (policy === "queue") {
-          const queuedId = `run_${++runSeq}`;
-          const queued: MutableRun = {
-            id: queuedId,
-            workflowId: input.workflowId,
-            status: "queued",
-            subjectKey: input.subjectKey,
-            subjectData: structuredClone(input.subjectData),
-            inputs: structuredClone(input.inputs) as Record<string, JsonValue>,
-            event: input.event === undefined ? undefined : structuredClone(input.event),
-            currentState: input.initialState,
-            loopCounts: {},
-            attempts: [],
-            createdAt: new Date(input.now.getTime()),
-            updatedAt: new Date(input.now.getTime()),
-          };
-          runs.set(queuedId, queued);
-          return { action: "queued", run: cloneRun(queued) };
-        }
-        if (policy === "cancel_previous") {
-          const cancelledSnapshot = cloneRun(existing);
-          existing.status = "cancelled";
-          existing.terminalReason = "superseded_by_new_run";
-          existing.updatedAt = new Date(input.now.getTime());
-          existing.completedAt = new Date(input.now.getTime());
-          for (const attempt of existing.attempts) {
-            if (attempt.status === "running" || attempt.status === "waiting") {
-              attempt.status = "cancelled";
-              attempt.wait = undefined;
-              attempt.finishedAt = new Date(input.now.getTime());
-            }
-          }
-
-          const nextId = `run_${++runSeq}`;
-          const nextRun: MutableRun = {
-            id: nextId,
-            workflowId: input.workflowId,
-            status: "running",
-            subjectKey: input.subjectKey,
-            subjectData: structuredClone(input.subjectData),
-            inputs: structuredClone(input.inputs) as Record<string, JsonValue>,
-            event: input.event === undefined ? undefined : structuredClone(input.event),
-            currentState: input.initialState,
-            loopCounts: {},
-            attempts: [],
-            createdAt: new Date(input.now.getTime()),
-            updatedAt: new Date(input.now.getTime()),
-          };
-          runs.set(nextId, nextRun);
-          return { action: "replaced", run: cloneRun(nextRun), cancelledRun: cancelledSnapshot };
-        }
+    async callWorkflow(input: CallWorkflowInput): Promise<CallWorkflowResult> {
+      const callerRun = runs.get(input.callerRunId);
+      const callerAttempt = attemptsById.get(input.callerAttemptId);
+      if (
+        callerAttempt?.status !== "running" ||
+        (callerRun?.status !== "running" && callerRun?.status !== "waiting")
+      ) {
+        return { action: "caller_taken" };
       }
 
-      const id = `run_${++runSeq}`;
-      const run: MutableRun = {
-        id,
-        workflowId: input.workflowId,
-        status: "running",
-        subjectKey: input.subjectKey,
-        subjectData: structuredClone(input.subjectData),
-        inputs: structuredClone(input.inputs) as Record<string, JsonValue>,
-        event: input.event === undefined ? undefined : structuredClone(input.event),
-        currentState: input.initialState,
-        loopCounts: {},
-        attempts: [],
-        createdAt: new Date(input.now.getTime()),
-        updatedAt: new Date(input.now.getTime()),
+      const accepted = acceptRunInternal(input.target);
+      if (accepted.action === "reused") {
+        return { action: "reused", targetRun: cloneRun(accepted.existingRun) };
+      }
+
+      const targetRun = accepted.action === "kept" ? accepted.existingRun : accepted.run;
+      const now = input.target.now;
+      callerRun.status = "waiting";
+      callerRun.currentState = callerAttempt.stepId;
+      callerRun.updatedAt = new Date(now.getTime());
+      callerAttempt.status = "waiting";
+      callerAttempt.wait = {
+        kind: "workflow",
+        workflowId: targetRun.workflowId,
+        targetRunId: targetRun.id,
+        wakeAt: input.wakeAt === undefined ? undefined : new Date(input.wakeAt.getTime()),
       };
-      runs.set(id, run);
-      return { action: "started", run: cloneRun(run) };
+
+      if (accepted.action === "kept") {
+        return {
+          action: "joined",
+          targetRun: cloneRun(targetRun),
+          callerAttempt: cloneAttempt(callerAttempt),
+        };
+      }
+      if (accepted.action === "replaced") {
+        return {
+          action: "replaced",
+          targetRun: cloneRun(targetRun),
+          cancelledRun: accepted.cancelledRun,
+          callerAttempt: cloneAttempt(callerAttempt),
+        };
+      }
+      return {
+        action: accepted.action,
+        targetRun: cloneRun(targetRun),
+        callerAttempt: cloneAttempt(callerAttempt),
+      };
+    },
+
+    async settleWorkflowCall(input: SettleWorkflowCallInput): Promise<SettleWorkflowCallResult> {
+      const run = runs.get(input.runId);
+      if (run === undefined) {
+        throw new Error(`run "${input.runId}" not found`);
+      }
+      const attempt = attemptsById.get(input.attemptId);
+      if (
+        attempt === undefined ||
+        (attempt.status !== "waiting" && attempt.status !== "running") ||
+        (run.status !== "waiting" && run.status !== "running")
+      ) {
+        return { settled: false, run: cloneRun(run), waitingCallers: [] };
+      }
+
+      attempt.status = input.attempt.status;
+      attempt.outcome = input.attempt.status === "completed" ? input.attempt.outcome : undefined;
+      attempt.output =
+        input.attempt.status === "completed" && input.attempt.output !== undefined
+          ? structuredClone(input.attempt.output)
+          : undefined;
+      attempt.error = input.attempt.status === "failed" ? input.attempt.error : undefined;
+      attempt.wait = undefined;
+      attempt.finishedAt = new Date(input.now.getTime());
+
+      if (input.transition.kind === "next") {
+        run.status = "running";
+        run.pausedFromStatus = undefined;
+        run.currentState = input.transition.currentState;
+        run.updatedAt = new Date(input.now.getTime());
+        return { settled: true, run: cloneRun(run), waitingCallers: [] };
+      }
+
+      const finished = finishRunInternal(run, input.transition.status, input.transition, input.now);
+      return { settled: true, ...finished };
+    },
+
+    async finishRun(input: FinishRunInput): Promise<FinishRunResult> {
+      const run = runs.get(input.runId);
+      if (run === undefined) {
+        throw new Error(`run "${input.runId}" not found`);
+      }
+      return finishRunInternal(run, input.status, input, input.now);
     },
 
     async loadRun(runId: string): Promise<WorkflowRunSnapshot | undefined> {
@@ -495,7 +705,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
         if (filter?.workflowId !== undefined && run.workflowId !== filter.workflowId) {
           continue;
         }
-        if (filter?.subjectKey !== undefined && run.subjectKey !== filter.subjectKey) {
+        if (filter?.key !== undefined && run.key !== filter.key) {
           continue;
         }
         if (statuses !== undefined && !statuses.has(run.status)) {
@@ -504,28 +714,6 @@ export function createMemoryWorkflowStore(): WorkflowStore {
         result.push(cloneRun(run));
       }
       return result;
-    },
-
-    async dequeueNextRun(
-      workflowId: string,
-      subjectKey: string,
-      now: Date,
-    ): Promise<WorkflowRunSnapshot | undefined> {
-      if (findActiveRunForSubject(workflowId, subjectKey) !== undefined) {
-        return undefined;
-      }
-      for (const run of runs.values()) {
-        if (
-          run.workflowId === workflowId &&
-          run.subjectKey === subjectKey &&
-          run.status === "queued"
-        ) {
-          run.status = "running";
-          run.updatedAt = new Date(now.getTime());
-          return cloneRun(run);
-        }
-      }
-      return undefined;
     },
 
     async beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord> {
@@ -653,16 +841,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       if (input.lastGate !== undefined) {
         run.lastGate = { ...input.lastGate };
       }
-      if (input.terminalReason !== undefined) {
-        run.terminalReason = input.terminalReason;
-      }
-      if (input.terminalOutputs !== undefined) {
-        run.terminalOutputs = structuredClone(input.terminalOutputs);
-      }
       run.updatedAt = new Date(input.now.getTime());
-      if (isTerminalStatus(input.status)) {
-        run.completedAt = new Date(input.now.getTime());
-      }
       return cloneRun(run);
     },
 
@@ -743,43 +922,6 @@ export function createMemoryWorkflowStore(): WorkflowStore {
         }
       }
       return undefined;
-    },
-
-    async publishWorkflowOutput(
-      input: PublishedWorkflowOutput,
-    ): Promise<readonly SuspendedWaitRecord[]> {
-      outputs.set(outputMapKey(input.workflowId, input.outputKey), structuredClone(input));
-      const matched: SuspendedWaitRecord[] = [];
-      for (const attempt of attemptsById.values()) {
-        if (attempt.status !== "waiting" || attempt.wait?.kind !== "wait_workflow") {
-          continue;
-        }
-        if (
-          attempt.wait.workflowId !== input.workflowId ||
-          attempt.wait.outputKey !== input.outputKey
-        ) {
-          continue;
-        }
-        const run = runs.get(attempt.runId);
-        if (run === undefined || run.status !== "waiting") {
-          continue;
-        }
-        matched.push({
-          runId: attempt.runId,
-          attemptId: attempt.id,
-          stepId: attempt.stepId,
-          wait: structuredClone(attempt.wait),
-        });
-      }
-      return matched;
-    },
-
-    async findWorkflowOutput(
-      workflowId: string,
-      outputKey: string,
-    ): Promise<PublishedWorkflowOutput | undefined> {
-      const found = outputs.get(outputMapKey(workflowId, outputKey));
-      return found === undefined ? undefined : structuredClone(found);
     },
 
     async openGate(input: OpenGateInput): Promise<WorkflowGateRecord> {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineTrigger, defineWorkflow, expr, ref, step, terminal, tpl } from "../src/dsl.js";
+import { defineTrigger, defineWorkflow, expr, finish, ref, step, tpl } from "../src/dsl.js";
 import { validateWorkflowIR, type WorkflowIR } from "../src/ir.js";
 import { compileWorkflowYaml } from "../src/yaml.js";
 
@@ -102,7 +102,7 @@ run:
     expect(yamlIR.states["run"]?.kind).toBe("agent");
   });
 
-  it("compiles a full multi-step workflow with Zod schemas, integration waits, wait.workflow, gates, and sleep identically", () => {
+  it("compiles a full multi-step workflow with Zod schemas, integration waits, kind: workflow, kind: branch, gates, and sleep identically", () => {
     const FixOutputSchema = z.object({
       pr_number: z.number(),
       head_sha: z.string(),
@@ -110,22 +110,28 @@ run:
 
     const dslIR = defineWorkflow({
       id: "acme-issue-to-pr",
+      inputs: {
+        repo: { type: "string", required: true },
+        issue_number: { type: "number", required: true },
+      },
+      key: tpl`${ref("inputs.repo")}#${ref("inputs.issue_number")}`,
+      onConflict: { active: "keep", success: "replace" },
       on: [
         {
           event: "acme.issue_created",
           connection: "acme-main",
           filters: { repo: "acme/widget" },
+          inputs: {
+            repo: ref("event.acme.repo"),
+            issue_number: ref("event.acme.issue_number"),
+          },
           next: "fix",
         },
       ],
-      subject: {
-        key: tpl`${ref("event.acme.repo")}#${ref("event.acme.issue_number")}`,
-        onConflict: "ignore",
-      },
       steps: {
         fix: step.agent({
           maxLoops: 3,
-          prompt: tpl`Fix #${ref("event.acme.issue_number")}.`,
+          prompt: tpl`Fix #${ref("inputs.issue_number")}.`,
           auth: { acme: { connection: "acme-main", scope: "write" } },
           outcomes: ["pr_ready", "needs_maintainer"],
           output: FixOutputSchema,
@@ -143,40 +149,40 @@ run:
           },
           timeout: "90m",
           on: {
-            green: "wait_review",
+            green: "review",
             red: "fix",
           },
           onTimeout: "maintainer_gate",
         }),
-        wait_review: step.waitWorkflow({
+        review: step.workflow({
           workflow: "acme-review",
-          outputKey: tpl`review:acme/widget#${ref("steps.fix.outputs.pr_number")}@${ref("steps.fix.outputs.head_sha")}`,
-          dispatchIfMissing: true,
           inputs: {
             pr_number: ref("steps.fix.outputs.pr_number"),
             head_sha: ref("steps.fix.outputs.head_sha"),
           },
+          onConflict: { success: "replace" },
           timeout: "1h",
           on: {
             approved: "cooldown",
             changes_requested: "fix",
           },
           onTimeout: "maintainer_gate",
+          onError: "maintainer_gate",
         }),
         cooldown: step.sleep({
           duration: "5m",
           on: { done: "merge" },
         }),
         maintainer_gate: step.gate({
-          title: tpl`Decision needed on #${ref("event.acme.issue_number")}`,
-          summary: expr.coalesce(ref("steps.wait_review.outputs.reason"), "manual review"),
+          title: tpl`Decision needed on #${ref("inputs.issue_number")}`,
+          summary: expr.coalesce(ref("steps.review.outputs.reason"), "manual review"),
           recommended: "rework",
           choices: [
             { id: "merge_anyway", label: "Merge anyway" },
             { id: "rework", label: "Rework", description: "Try fix again" },
           ],
           timeout: "14d",
-          onTimeout: terminal.cancelled("gate_expired"),
+          onTimeout: finish.skipped({ outcome: "gate_expired", reason: "Gate timed out" }),
           on: {
             merge_anyway: "merge",
             rework: "fix",
@@ -189,36 +195,42 @@ run:
             note: expr.coalesce(ref("gate.note"), "auto-merged"),
           },
           on: {
-            merged: terminal.done(),
+            merged: finish.success({
+              outcome: "merged",
+              outputs: {
+                pr_number: ref("steps.fix.outputs.pr_number"),
+                head_sha: ref("steps.fix.outputs.head_sha"),
+              },
+            }),
             conflict: "fix",
           },
         }),
-      },
-      publish: {
-        key: tpl`issue:acme/widget#${ref("event.acme.issue_number")}`,
-        payload: {
-          pr_number: ref("steps.fix.outputs.pr_number"),
-          head_sha: ref("steps.fix.outputs.head_sha"),
-        },
       },
     });
 
     const yamlSource = `
 id: acme-issue-to-pr
+inputs:
+  repo: { type: string, required: true }
+  issue_number: { type: number, required: true }
+key: "{{ inputs.repo }}#{{ inputs.issue_number }}"
+on_conflict:
+  active: keep
+  success: replace
 on:
   - event: acme.issue_created
     connection: acme-main
     filters:
       repo: acme/widget
+    inputs:
+      repo: "{{ event.acme.repo }}"
+      issue_number: "{{ event.acme.issue_number }}"
     next: fix
-subject:
-  key: "{{ event.acme.repo }}#{{ event.acme.issue_number }}"
-  on_conflict: ignore
 states:
   fix:
     kind: agent
     max_loops: 3
-    prompt: "Fix #{{ event.acme.issue_number }}."
+    prompt: "Fix #{{ inputs.issue_number }}."
     auth:
       acme:
         connection: acme-main
@@ -246,22 +258,23 @@ states:
       head_sha: "{{ steps.fix.outputs.head_sha }}"
     timeout: 90m
     on:
-      green: wait_review
+      green: review
       red: fix
     on_timeout: maintainer_gate
-  wait_review:
-    kind: wait.workflow
+  review:
+    kind: workflow
     workflow: acme-review
-    output_key: "review:acme/widget#{{ steps.fix.outputs.pr_number }}@{{ steps.fix.outputs.head_sha }}"
-    dispatch_if_missing: true
     inputs:
       pr_number: "{{ steps.fix.outputs.pr_number }}"
       head_sha: "{{ steps.fix.outputs.head_sha }}"
+    on_conflict:
+      success: replace
     timeout: 1h
     on:
       approved: cooldown
       changes_requested: fix
     on_timeout: maintainer_gate
+    on_error: maintainer_gate
   cooldown:
     kind: sleep
     duration: 5m
@@ -269,16 +282,17 @@ states:
       done: merge
   maintainer_gate:
     kind: gate
-    title: "Decision needed on #{{ event.acme.issue_number }}"
-    summary: "{{ steps.wait_review.outputs.reason ?? 'manual review' }}"
+    title: "Decision needed on #{{ inputs.issue_number }}"
+    summary: "{{ steps.review.outputs.reason ?? 'manual review' }}"
     recommended: rework
     choices:
       - { id: merge_anyway, label: Merge anyway }
       - { id: rework, label: Rework, description: Try fix again }
     timeout: 14d
     on_timeout:
-      terminal: cancelled
-      reason: gate_expired
+      finish: skipped
+      outcome: gate_expired
+      reason: Gate timed out
     on:
       merge_anyway: merge
       rework: fix
@@ -292,13 +306,13 @@ states:
       pr_number: "{{ steps.fix.outputs.pr_number }}"
       note: "{{ gate.note ?? 'auto-merged' }}"
     on:
-      merged: done
+      merged:
+        finish: success
+        outcome: merged
+        outputs:
+          pr_number: "{{ steps.fix.outputs.pr_number }}"
+          head_sha: "{{ steps.fix.outputs.head_sha }}"
       conflict: fix
-publish:
-  key: "issue:acme/widget#{{ event.acme.issue_number }}"
-  payload:
-    pr_number: "{{ steps.fix.outputs.pr_number }}"
-    head_sha: "{{ steps.fix.outputs.head_sha }}"
 `;
 
     const yamlIR = compileWorkflowYaml(yamlSource);

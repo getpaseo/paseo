@@ -8,12 +8,23 @@ export interface JsonObject {
 }
 export type JsonSchema = JsonObject;
 
+export type StepAttemptStatus =
+  | "running"
+  | "waiting"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "timed_out";
+
 export type ExprPath =
   | { readonly namespace: "event"; readonly path: readonly string[] }
   | { readonly namespace: "inputs"; readonly name: string }
-  | { readonly namespace: "subject"; readonly field: "key" }
-  | { readonly namespace: "subject"; readonly field: "data"; readonly path: readonly string[] }
-  | { readonly namespace: "steps"; readonly stepId: string; readonly field: "outcome" | "attempts" }
+  | { readonly namespace: "run"; readonly field: "key" }
+  | {
+      readonly namespace: "steps";
+      readonly stepId: string;
+      readonly field: "outcome" | "attempts" | "status" | "error";
+    }
   | {
       readonly namespace: "steps";
       readonly stepId: string;
@@ -43,6 +54,8 @@ export interface StepEvalState {
   readonly outcome: string | null;
   readonly outputs: JsonObject | null;
   readonly attempts: number;
+  readonly status: StepAttemptStatus | null;
+  readonly error: string | null;
 }
 
 export interface GateEvalState {
@@ -55,9 +68,8 @@ export interface ExpressionContext {
   readonly event: JsonValue;
   readonly prompt: string;
   readonly inputs: Readonly<Record<string, JsonValue>>;
-  readonly subject: {
+  readonly run: {
     readonly key: string | null;
-    readonly data: JsonObject;
   };
   readonly steps: Readonly<Record<string, StepEvalState>>;
   readonly gate: GateEvalState;
@@ -76,6 +88,13 @@ export class ExpressionEvaluationError extends Error {
   constructor(message: string) {
     super(`workflow expression could not be evaluated: ${message}`);
     this.name = "ExpressionEvaluationError";
+  }
+}
+
+export class WorkflowKeyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkflowKeyError";
   }
 }
 
@@ -117,6 +136,10 @@ export function isJsonValue(value: unknown): value is JsonValue {
 
 export function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value) && isJsonValue(value);
+}
+
+export function containsTemplateInterpolation(value: string): boolean {
+  return value.includes("${{") || value.includes("{{");
 }
 
 export function parseExprPath(dotted: string): ExprPath {
@@ -375,6 +398,48 @@ export function evaluateStringExpression(expression: ExprNode, context: Expressi
   return formatInterpolatedValue(value);
 }
 
+/**
+ * Strict evaluator for workflow `key:` expressions.
+ * Refuses the start when any template expression evaluates to `null`, `undefined`, an
+ * empty/whitespace-only string, or a non-scalar value, instead of silently shortening the key.
+ */
+export function evaluateWorkflowKey(keyExpr: ExprNode, context: ExpressionContext): string {
+  if (keyExpr.kind === "template") {
+    let output = "";
+    for (const part of keyExpr.parts) {
+      if (typeof part === "string") {
+        output += part;
+      } else {
+        output += formatStrictKeySegment(evaluateInternal(part, context, new Set()));
+      }
+    }
+    if (output.trim().length === 0) {
+      throw new WorkflowKeyError("workflow key evaluated to an empty string");
+    }
+    return output;
+  }
+  const value = evaluateInternal(keyExpr, context, new Set());
+  return formatStrictKeySegment(value);
+}
+
+function formatStrictKeySegment(value: JsonValue | undefined): string {
+  if (value === null || value === undefined) {
+    throw new WorkflowKeyError("workflow key expression evaluated to a missing or null value");
+  }
+  if (typeof value === "string") {
+    if (value.trim().length === 0) {
+      throw new WorkflowKeyError("workflow key expression evaluated to an empty string");
+    }
+    return value;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  throw new WorkflowKeyError(
+    "workflow key expression must evaluate to a string, number, or boolean",
+  );
+}
+
 function evaluateInternal(
   expression: ExprNode,
   context: ExpressionContext,
@@ -424,11 +489,8 @@ function readPath(path: ExprPath, context: ExpressionContext, seenValues: Set<st
       return readNestedValue(context.event, path.path);
     case "inputs":
       return context.inputs[path.name] ?? null;
-    case "subject":
-      if (path.field === "key") {
-        return context.subject.key;
-      }
-      return readNestedValue(context.subject.data, path.path);
+    case "run":
+      return context.run.key;
     case "steps": {
       const step = context.steps[path.stepId];
       if (step === undefined) {
@@ -442,6 +504,12 @@ function readPath(path: ExprPath, context: ExpressionContext, seenValues: Set<st
       }
       if (path.field === "outcome") {
         return step.outcome;
+      }
+      if (path.field === "status") {
+        return step.status;
+      }
+      if (path.field === "error") {
+        return step.error;
       }
       return step.attempts;
     }
@@ -489,12 +557,9 @@ function readNestedValue(root: JsonValue, segments: readonly string[]): JsonValu
   return current;
 }
 
-function parseSubjectPath(parts: readonly string[]): ExprPath {
+function parseRunPath(parts: readonly string[]): ExprPath {
   if (parts[1] === "key" && parts.length === 2) {
-    return { namespace: "subject", field: "key" };
-  }
-  if (parts[1] === "data" && parts.length >= 3) {
-    return { namespace: "subject", field: "data", path: parts.slice(2) };
+    return { namespace: "run", field: "key" };
   }
   throw new ExpressionSyntaxError(`unsupported path ${parts.join(".")}`);
 }
@@ -505,7 +570,10 @@ function parseStepsPath(parts: readonly string[]): ExprPath {
   }
   const stepId = parts[1]!;
   const field = parts[2];
-  if ((field === "outcome" || field === "attempts") && parts.length === 3) {
+  if (
+    (field === "outcome" || field === "attempts" || field === "status" || field === "error") &&
+    parts.length === 3
+  ) {
     return { namespace: "steps", stepId, field };
   }
   if (field === "outputs" && parts.length >= 4) {
@@ -537,8 +605,8 @@ function parsePathSegments(parts: readonly string[]): ExprPath {
     case "inputs":
       if (parts.length === 2) return { namespace: "inputs", name: parts[1]! };
       break;
-    case "subject":
-      return parseSubjectPath(parts);
+    case "run":
+      return parseRunPath(parts);
     case "steps":
       return parseStepsPath(parts);
     case "gate":

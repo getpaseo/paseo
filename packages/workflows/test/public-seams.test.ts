@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineWorkflow, expr, ref, step, terminal, tpl } from "../src/dsl.js";
+import { defineWorkflow, expr, finish, ref, step, tpl } from "../src/dsl.js";
 import {
   buildExpressionContext,
   createWorkflowEngine,
@@ -46,7 +46,7 @@ const quickWorkflow = defineWorkflow({
   steps: {
     check: step.integration("acme.check", {
       input: { ticket: "ACME-1" },
-      on: { ok: terminal.done() },
+      on: { ok: finish.success() },
     }),
   },
 });
@@ -54,13 +54,13 @@ const quickWorkflow = defineWorkflow({
 const sleepyWorkflow = defineWorkflow({
   id: "sleepy",
   on: [{ event: "acme.ping", next: "nap" }],
-  steps: { nap: step.sleep({ duration: "10m", on: { done: terminal.done() } }) },
+  steps: { nap: step.sleep({ duration: "10m", on: { done: finish.success() } }) },
 });
 
 const agentWorkflow = defineWorkflow({
   id: "agentic",
   on: [{ event: "acme.ping", next: "work" }],
-  steps: { work: step.agent({ prompt: "do the work", on: { ok: terminal.done() } }) },
+  steps: { work: step.agent({ prompt: "do the work", on: { ok: finish.success() } }) },
 });
 
 function createHarness(workflows: readonly WorkflowIR[]) {
@@ -83,7 +83,6 @@ function createHarness(workflows: readonly WorkflowIR[]) {
     const accepted = await store.acceptRun({
       workflowId,
       initialState,
-      subjectData: {},
       inputs: {},
       now: clock.now(),
     });
@@ -104,7 +103,7 @@ describe("engine.advance", () => {
 
     const advanced = await engine.advance(accepted.id);
 
-    expect(advanced?.status).toBe("done");
+    expect(advanced?.status).toBe("succeeded");
     expect(advanced?.attempts.map((a) => [a.stepId, a.outcome])).toEqual([["check", "ok"]]);
   });
 
@@ -168,14 +167,13 @@ const emptyWorkflow = (values?: Record<string, ExprNode>): WorkflowIR =>
     id: "empty",
     on: [{ event: "acme.ping", next: "nap" }],
     values,
-    steps: { nap: step.sleep({ duration: "1m", on: { done: terminal.done() } }) },
+    steps: { nap: step.sleep({ duration: "1m", on: { done: finish.success() } }) },
   });
 
 const baselineRun: WorkflowRunSnapshot = {
   id: "run_1",
   workflowId: "empty",
   status: "running",
-  subjectData: {},
   inputs: {},
   currentState: "nap",
   loopCounts: {},
@@ -188,21 +186,22 @@ describe("public expression evaluation", () => {
   it("evaluates every namespace the engine exposes, matching the engine's own results", async () => {
     const workflow = defineWorkflow({
       id: "parity",
+      key: tpl`${ref("event.repo")}#${ref("inputs.n")}`,
       on: [{ event: "acme.ping", next: "check" }],
       values: { shout: expr.coalesce(ref("steps.check.outputs.seen"), "none") },
       steps: {
         check: step.integration("acme.check", {
           input: { ticket: tpl`T-${ref("inputs.n")}` },
           on: {
-            ok: terminal.done({
+            ok: finish.success({
               outputs: {
                 seen: ref("steps.check.outputs.seen"),
                 outcome: ref("steps.check.outcome"),
                 attempts: ref("steps.check.attempts"),
+                status: ref("steps.check.status"),
                 event_repo: ref("event.repo"),
                 input_n: ref("inputs.n"),
-                subject_key: ref("subject.key"),
-                subject_tier: ref("subject.data.tier"),
+                run_key: ref("run.key"),
                 shout: ref("values.shout"),
                 prompt: ref("paseo.prompt"),
                 label: tpl`${ref("event.repo")}#${ref("inputs.n")}`,
@@ -217,22 +216,21 @@ describe("public expression evaluation", () => {
     const run = await engine.start({
       workflowId: "parity",
       inputs: { n: 7 },
-      subjectData: { tier: "gold" },
       event: {
         id: "evt_1",
         type: "acme.ping",
         payload: { repo: "acme/widget" },
         prompt: "look at this",
-        subject: { key: "acme/widget#7" },
         occurredAt: new Date("2026-01-01T00:00:00.000Z"),
       },
     });
-    expect(run.status).toBe("done");
+    expect(run.status).toBe("succeeded");
 
     const context = buildExpressionContext(workflow, run);
-    const target = workflow.states["check"]?.on["ok"];
-    if (target === undefined || !("terminal" in target)) {
-      throw new Error("expected check.ok to be a terminal target");
+    const checkStep = workflow.states["check"];
+    const target = checkStep?.kind === "integration" ? checkStep.on["ok"] : undefined;
+    if (target === undefined || !("finish" in target) || target.finish === "failed") {
+      throw new Error("expected check.ok to be a finish success target");
     }
     const evaluated = Object.fromEntries(
       Object.entries(target.outputs ?? {}).map(([key, node]) => [
@@ -241,15 +239,15 @@ describe("public expression evaluation", () => {
       ]),
     );
 
-    expect(evaluated).toEqual(run.terminalOutputs);
+    expect(evaluated).toEqual(run.finishOutputs);
     expect(evaluated).toMatchObject({
       seen: "T-7",
       outcome: "ok",
       attempts: 1,
+      status: "completed",
       event_repo: "acme/widget",
       input_n: 7,
-      subject_key: "acme/widget#7",
-      subject_tier: "gold",
+      run_key: "acme/widget#7",
       shout: "T-7",
       prompt: "look at this",
       label: "acme/widget#7",
@@ -257,17 +255,20 @@ describe("public expression evaluation", () => {
     });
   });
 
-  it("evaluates gate fields, missing paths as null, and string rendering", () => {
+  it("evaluates gate fields, run.key defaulting to run.id, missing paths as null, and string rendering", () => {
     const context = buildExpressionContext(emptyWorkflow(), {
       ...baselineRun,
       lastGate: { choice: "approve", note: null, actor: "alice" },
     });
 
+    expect(evaluateExpression(ref("run.key"), context)).toBe("run_1");
     expect(evaluateExpression(ref("gate.choice"), context)).toBe("approve");
     expect(evaluateExpression(ref("gate.actor"), context)).toBe("alice");
     expect(evaluateExpression(ref("gate.note"), context)).toBeNull();
     expect(evaluateExpression(ref("event.anything.deep"), context)).toBeNull();
     expect(evaluateExpression(ref("steps.ghost.outcome"), context)).toBeNull();
+    expect(evaluateExpression(ref("steps.ghost.status"), context)).toBeNull();
+    expect(evaluateExpression(ref("steps.ghost.error"), context)).toBeNull();
     expect(
       evaluateStringExpression(tpl`by ${ref("gate.actor")} (${ref("gate.choice")})`, context),
     ).toBe("by alice (approve)");
@@ -302,12 +303,13 @@ describe("public expression evaluation", () => {
     expect(() => evaluateExpression(ref("values.a"), context)).toThrow(/cyclic value reference/);
   });
 
-  it("exposes both evaluators from the browser-safe ./ir entrypoint", () => {
+  it("exposes evaluators and strict key evaluator from the browser-safe ./ir entrypoint", () => {
     const context = buildExpressionContext(emptyWorkflow(), {
       ...baselineRun,
       inputs: { n: 3 },
     });
     expect(irEntry.evaluateExpression(ref("inputs.n"), context)).toBe(3);
     expect(irEntry.evaluateStringExpression(tpl`n=${ref("inputs.n")}`, context)).toBe("n=3");
+    expect(irEntry.evaluateWorkflowKey(tpl`k-${ref("inputs.n")}`, context)).toBe("k-3");
   });
 });

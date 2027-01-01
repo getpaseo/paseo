@@ -8,8 +8,11 @@ import type { ExpressionContext, StepEvalState } from "./expression.js";
  * the engine sees.
  *
  * `execution.id` is the attempt's execution id when evaluating inside a step attempt (step
- * inputs, prompts, outcomes), and the run id otherwise (conditions between steps, terminal
- * outputs, published payloads).
+ * inputs, prompts, outcomes), and the run id otherwise (branches, finish outputs).
+ *
+ * `steps.<id>.status` and `steps.<id>.error` always reflect the latest attempt of that step.
+ * Prior `outcome` and `outputs` are preserved across failed or cancelled retry attempts so
+ * callers can still read earlier results while seeing why the latest attempt failed.
  */
 export function buildExpressionContext(
   workflow: WorkflowIR,
@@ -20,23 +23,31 @@ export function buildExpressionContext(
   for (const attempt of run.attempts) {
     const prev = stepMap[attempt.stepId];
     const attemptsCount = Math.max(prev?.attempts ?? 0, attempt.attempt);
-    // A timed out attempt has no outcome or output, and still replaces an earlier attempt's.
+    const status = attempt.status;
+    const error = attempt.error ?? null;
+    // A timed out attempt has no outcome or output, and replaces an earlier attempt's.
     if (attempt.status === "completed" || attempt.status === "timed_out") {
       stepMap[attempt.stepId] = {
         outcome: attempt.outcome ?? null,
         outputs: attempt.output ?? null,
         attempts: attemptsCount,
+        status,
+        error,
       };
     } else if (prev === undefined) {
       stepMap[attempt.stepId] = {
         outcome: null,
         outputs: null,
         attempts: attemptsCount,
+        status,
+        error,
       };
     } else {
       stepMap[attempt.stepId] = {
         ...prev,
         attempts: attemptsCount,
+        status,
+        error,
       };
     }
   }
@@ -45,9 +56,8 @@ export function buildExpressionContext(
     event: run.event?.payload ?? null,
     prompt: run.event?.prompt ?? "",
     inputs: run.inputs,
-    subject: {
-      key: run.subjectKey ?? null,
-      data: run.subjectData,
+    run: {
+      key: run.key ?? run.id,
     },
     steps: stepMap,
     gate: run.lastGate ?? { choice: null, note: null, actor: null },

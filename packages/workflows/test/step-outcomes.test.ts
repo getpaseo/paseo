@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineTrigger, defineWorkflow, step, terminal } from "../src/dsl.js";
+import { defineTrigger, defineWorkflow, finish, step } from "../src/dsl.js";
 import {
   createWorkflowEngine,
   validateWorkflowIR,
@@ -21,7 +21,7 @@ import {
 import { compileWorkflowYaml } from "../src/yaml.js";
 import { createLeaseRecorder } from "./lease-recorder.js";
 
-/** `check` reports whatever `ticket` says, so a test picks the outcome through the input. */
+/** `check` reports whatever `report` says, so a test picks the outcome through the input. */
 function createAcme(outcomes: readonly string[] = ["found", "missing"]): WorkflowIntegration {
   return {
     id: "acme",
@@ -83,14 +83,16 @@ function issuesOf(compile: () => unknown): string[] {
 const triage = defineWorkflow({
   id: "triage",
   on: [{ event: "manual.run", next: "triage" }],
-
   steps: {
     triage: step.agent({
       prompt: "triage it",
       auth: { vault: {} },
       outcomes: ["bug", "duplicate"],
       output: z.object({ summary: z.string(), outcome: z.string().optional() }),
-      on: { bug: terminal.done("bug"), duplicate: terminal.done("duplicate") },
+      on: {
+        bug: finish.success({ reason: "bug" }),
+        duplicate: finish.success({ reason: "duplicate" }),
+      },
     }),
   },
 });
@@ -125,7 +127,7 @@ describe("agent step outcomes", () => {
       output: { summary: "seen before", outcome: "bug" },
     });
 
-    expect(done.terminalReason).toBe("duplicate");
+    expect(done.finishReason).toBe("duplicate");
     expect(lastAttempt(done).outcome).toBe("duplicate");
   });
 
@@ -152,7 +154,7 @@ describe("agent step outcomes", () => {
       outcome: "bug",
       output,
     });
-    expect(done.terminalReason).toBe("bug");
+    expect(done.finishReason).toBe("bug");
     expect(leases.active.size).toBe(0);
   });
 
@@ -170,7 +172,7 @@ describe("agent step outcomes", () => {
       output: { outcome: "approved" },
     });
 
-    expect(done.status).toBe("done");
+    expect(done.status).toBe("succeeded");
     expect(lastAttempt(done).outcome).toBe("ok");
   });
 
@@ -184,7 +186,7 @@ describe("agent step outcomes", () => {
     const run = await engine.start({ workflowId: "triage" });
 
     expect(run.status).toBe("failed");
-    expect(run.terminalReason).toContain("outcome must be one of: bug, duplicate");
+    expect(run.finishReason).toContain("outcome must be one of: bug, duplicate");
     expect(leases.active.size).toBe(0);
   });
 
@@ -193,12 +195,14 @@ describe("agent step outcomes", () => {
       defineWorkflow({
         id: "star",
         on: [{ event: "manual.run", next: "work" }],
-
         steps: {
           work: step.agent({
             prompt: "work",
             outcomes: ["yes", "no"],
-            on: { yes: terminal.done("yes"), "*": terminal.done("other") },
+            on: {
+              yes: finish.success({ reason: "yes" }),
+              "*": finish.success({ reason: "other" }),
+            },
           }),
         },
       }),
@@ -211,7 +215,7 @@ describe("agent step outcomes", () => {
       outcome: "no",
     });
 
-    expect(done.terminalReason).toBe("other");
+    expect(done.finishReason).toBe("other");
   });
 
   it("leaves no room for a collision with engine result names", async () => {
@@ -219,18 +223,17 @@ describe("agent step outcomes", () => {
       defineWorkflow({
         id: "names",
         on: [{ event: "manual.run", next: "work" }],
-
         steps: {
           work: step.agent({
             prompt: "work",
             maxLoops: 2,
             outcomes: ["timeout", "skipped", "max_loops_exceeded"],
             on: {
-              timeout: terminal.done("reported timeout"),
-              skipped: terminal.done("reported skipped"),
-              max_loops_exceeded: terminal.done("reported limit"),
+              timeout: finish.success({ reason: "reported timeout" }),
+              skipped: finish.success({ reason: "reported skipped" }),
+              max_loops_exceeded: finish.success({ reason: "reported limit" }),
             },
-            onMaxLoopsExceeded: terminal.failed("real limit"),
+            onMaxLoopsExceeded: finish.failed("real limit"),
           }),
         },
       }),
@@ -243,7 +246,7 @@ describe("agent step outcomes", () => {
       outcome: "max_loops_exceeded",
     });
 
-    expect(done.terminalReason).toBe("reported limit");
+    expect(done.finishReason).toBe("reported limit");
   });
 });
 
@@ -267,7 +270,7 @@ states:
   });
 
   it("routes through * like any other outcome", async () => {
-    const { engine } = createHost([compile('{ "*": cancelled }')()]);
+    const { engine } = createHost([compile('{ "*": skipped }')()]);
     const run = await engine.start({ workflowId: "inherited" });
 
     const done = await engine.completeAgentStep({
@@ -276,7 +279,7 @@ states:
       outcome: "constructor",
     });
 
-    expect(done.status).toBe("cancelled");
+    expect(done.status).toBe("skipped");
   });
 });
 
@@ -285,11 +288,13 @@ describe("integration step outcomes", () => {
     defineWorkflow({
       id: "checking",
       on: [{ event: "manual.run", next: "check" }],
-
       steps: {
         check: step.integration("acme.check", {
           input: { report },
-          on: { found: terminal.done("found"), "*": terminal.done("other") },
+          on: {
+            found: finish.success({ reason: "found" }),
+            "*": finish.success({ reason: "other" }),
+          },
         }),
       },
     });
@@ -300,17 +305,16 @@ describe("integration step outcomes", () => {
     const run = await engine.start({ workflowId: "checking" });
 
     expect(run.status).toBe("failed");
-    expect(run.terminalReason).toContain("outcome must be one of: found, missing");
+    expect(run.finishReason).toContain("outcome must be one of: found, missing");
   });
 
   it("checks routes against the integration's list when it knows the integration", () => {
     const workflow = defineWorkflow({
       id: "checking",
       on: [{ event: "manual.run", next: "check" }],
-
       steps: {
         check: step.integration("acme.check", {
-          on: { found: terminal.done(), lost: terminal.done() },
+          on: { found: finish.success(), lost: finish.success() },
         }),
       },
     });
@@ -339,8 +343,7 @@ describe("a suspended integration that reports an outcome it does not list", () 
   const waiting = defineWorkflow({
     id: "waiting",
     on: [{ event: "manual.run", next: "ci" }],
-
-    steps: { ci: step.integration("acme.wait", { on: { green: terminal.done() } }) },
+    steps: { ci: step.integration("acme.wait", { on: { green: finish.success() } }) },
   });
   const event = {
     id: "evt-1",
@@ -359,7 +362,7 @@ describe("a suspended integration that reports an outcome it does not list", () 
 
     const failed = (await engine.getRun(run.id))!;
     expect(failed.status).toBe("failed");
-    expect(failed.terminalReason).toContain("outcome must be one of: green");
+    expect(failed.finishReason).toContain("outcome must be one of: green");
     expect(lastAttempt(failed).status).toBe("failed");
   });
 
@@ -375,7 +378,7 @@ describe("a suspended integration that reports an outcome it does not list", () 
     expect(held.status).toBe("paused");
     expect(lastAttempt(held).status).toBe("failed");
     expect(resumed.status).toBe("failed");
-    expect(resumed.terminalReason).toContain("outcome must be one of: green");
+    expect(resumed.finishReason).toContain("outcome must be one of: green");
   });
 });
 
@@ -383,39 +386,48 @@ describe("engine results", () => {
   const gate = defineWorkflow({
     id: "gate",
     on: [{ event: "manual.run", next: "ask" }],
-
     steps: {
       ask: step.gate({
         title: "Go?",
         choices: [{ id: "timeout", label: "A choice that happens to be called timeout" }],
         timeout: "1m",
-        onTimeout: "after",
-        on: { timeout: terminal.failed("chose timeout") },
+        onTimeout: "check_after",
+        on: { timeout: finish.failed("chose timeout") },
+      }),
+      check_after: step.branch({
+        cases: [{ if: "steps.ask.outcome == null", next: "after" }],
+        else: "failed",
       }),
       after: step.gate({
         title: "Again?",
         choices: [{ id: "go", label: "Go" }],
-        when: "steps.ask.outcome == null",
-        on: { go: terminal.done("after") },
+        on: { go: finish.success({ reason: "after" }) },
       }),
+    },
+  });
+
+  const slowChild = defineWorkflow({
+    id: "slow-child",
+    on: [{ event: "workflow.call", next: "nap" }],
+    steps: {
+      nap: step.sleep({ duration: "10m", on: { done: finish.success() } }),
     },
   });
 
   const waits = defineWorkflow({
     id: "waits",
     on: [{ event: "manual.run", next: "ci" }],
-
     steps: {
       ci: step.integration("acme.wait", {
         timeout: "1m",
         onTimeout: "review",
-        on: { green: terminal.done() },
+        on: { green: finish.success() },
       }),
-      review: step.waitWorkflow({
-        workflow: "missing",
-        outputKey: "key",
+      review: step.workflow({
+        workflow: "slow-child",
         timeout: "1m",
-        onTimeout: terminal.done("both timed out"),
+        on: { success: finish.success() },
+        onTimeout: finish.success({ reason: "both timed out" }),
       }),
     },
   });
@@ -434,7 +446,7 @@ describe("engine results", () => {
   });
 
   it("does the same for integration and workflow waits", async () => {
-    const { engine, clock } = createHost([waits]);
+    const { engine, clock } = createHost([slowChild, waits]);
     const run = await engine.start({ workflowId: "waits" });
 
     clock.advance(60_000);
@@ -443,7 +455,7 @@ describe("engine results", () => {
     await engine.tick();
 
     const done = (await engine.getRun(run.id))!;
-    expect(done.terminalReason).toBe("both timed out");
+    expect(done.finishReason).toBe("both timed out");
     expect(done.attempts.map((attempt) => [attempt.status, attempt.outcome])).toEqual([
       ["timed_out", undefined],
       ["timed_out", undefined],
@@ -472,30 +484,6 @@ describe("engine results", () => {
     expect(resumed.status).toBe("waiting");
   });
 
-  it("stores a skipped step with no outcome and follows onSkipped", async () => {
-    const { engine } = createHost([
-      defineWorkflow({
-        id: "skip",
-        on: [{ event: "manual.run", next: "maybe" }],
-
-        steps: {
-          maybe: step.agent({
-            prompt: "maybe",
-            when: "false",
-            onSkipped: terminal.done("skipped"),
-            on: { ok: terminal.failed("ran") },
-          }),
-        },
-      }),
-    ]);
-
-    const run = await engine.start({ workflowId: "skip" });
-
-    expect(run.terminalReason).toBe("skipped");
-    expect(lastAttempt(run).status).toBe("skipped");
-    expect(lastAttempt(run).outcome).toBeUndefined();
-  });
-
   it.each([
     ["the step routes back into itself", { again: "work" }],
     ["another step routes back to it", { again: "other" }],
@@ -504,13 +492,12 @@ describe("engine results", () => {
       defineWorkflow({
         id: "loop",
         on: [{ event: "manual.run", next: "work" }],
-
         steps: {
           work: step.agent({
             prompt: "work",
             maxLoops: 2,
             outcomes: ["again"],
-            onMaxLoopsExceeded: terminal.failed("limit"),
+            onMaxLoopsExceeded: finish.failed("limit"),
             on,
           }),
           other: step.sleep({ duration: "1m", on: { done: "work" } }),
@@ -520,38 +507,14 @@ describe("engine results", () => {
     runner.setHandler(() => ({ status: "completed", outcome: "again" }));
     const started = await engine.start({ workflowId: "loop" });
 
-    // At most two sleeps come before the limit, and ticking a finished run does nothing.
     for (let tick = 0; tick < 2; tick += 1) {
       clock.advance(60_000);
       await engine.tick();
     }
 
     const run = (await engine.getRun(started.id))!;
-    expect(run.terminalReason).toBe("limit");
+    expect(run.finishReason).toBe("limit");
     expect(runner.requests).toHaveLength(2);
-  });
-
-  // `*` is for outcomes. Each engine result has only its own field.
-  it("does not catch a skip with *", async () => {
-    const { engine } = createHost([
-      defineWorkflow({
-        id: "star-skip",
-        on: [{ event: "manual.run", next: "maybe" }],
-
-        steps: {
-          maybe: step.agent({
-            prompt: "maybe",
-            when: "false",
-            on: { "*": terminal.done("caught") },
-          }),
-        },
-      }),
-    ]);
-
-    const run = await engine.start({ workflowId: "star-skip" });
-
-    expect(run.status).toBe("failed");
-    expect(run.terminalReason).toBe('step "maybe" was skipped and has no on_skipped route');
   });
 
   it("does not catch a timeout with *", async () => {
@@ -559,13 +522,12 @@ describe("engine results", () => {
       defineWorkflow({
         id: "star-gate",
         on: [{ event: "manual.run", next: "ask" }],
-
         steps: {
           ask: step.gate({
             title: "Go?",
             choices: [{ id: "go", label: "Go" }],
             timeout: "1m",
-            on: { "*": terminal.done("caught") },
+            on: { "*": finish.success({ reason: "caught" }) },
           }),
         },
       }),
@@ -577,7 +539,7 @@ describe("engine results", () => {
 
     const failed = (await engine.getRun(run.id))!;
     expect(failed.status).toBe("failed");
-    expect(failed.terminalReason).toBe('step "ask" timed out and has no on_timeout route');
+    expect(failed.finishReason).toBe('step "ask" timed out and has no on_timeout route');
   });
 });
 
@@ -597,7 +559,7 @@ ${body.replace(/^/gm, "    ")}
       `kind: agent
 prompt: work
 outcomes: [bug]
-on: { bug: done, nope: done }`,
+on: { bug: success, nope: success }`,
       'states.work.on.nope: step "work": "nope" is not a declared outcome',
     ],
     [
@@ -605,7 +567,7 @@ on: { bug: done, nope: done }`,
       `kind: agent
 prompt: work
 outcomes: [bug, duplicate]
-on: { bug: done }`,
+on: { bug: success }`,
       'states.work.on: step "work": outcome "duplicate" has no route',
     ],
     [
@@ -613,7 +575,7 @@ on: { bug: done }`,
       `kind: agent
 prompt: work
 max_loops: 3
-on: { ok: done }`,
+on: { ok: success }`,
       'states.work: step "work": max_loops needs on_max_loops_exceeded',
     ],
     [
@@ -621,7 +583,7 @@ on: { ok: done }`,
       `kind: agent
 prompt: work
 max_loops: 3
-on: { ok: done, max_loops_exceeded: failed }`,
+on: { ok: success, max_loops_exceeded: failed }`,
       'states.work.on.max_loops_exceeded: step "work": "max_loops_exceeded" is not a declared outcome; route the loop limit with on_max_loops_exceeded',
     ],
     [
@@ -630,31 +592,22 @@ on: { ok: done, max_loops_exceeded: failed }`,
 title: Go?
 choices: [{ id: go, label: Go }]
 timeout: 1m
-on: { go: done, timeout: failed }`,
+on: { go: success, timeout: failed }`,
       'states.work.on.timeout: step "work": "timeout" is not a declared outcome; route a timeout with on_timeout',
     ],
     [
-      "skipped in on:",
-      `kind: agent
-prompt: work
-when: "false"
-on: { ok: done, skipped: failed }`,
-      'states.work.on.skipped: step "work": "skipped" is not a declared outcome; route a skipped step with on_skipped',
-    ],
-    [
-      "timeout in a workflow wait's on:",
-      `kind: wait.workflow
+      "timeout in a workflow call's on:",
+      `kind: workflow
 workflow: child
-output_key: key
 timeout: 1m
-on: { approved: done, timeout: failed }`,
+on: { approved: success, timeout: failed }`,
       'states.work.on.timeout: step "work": "on" routes outcomes; route a timeout with on_timeout',
     ],
     [
       "timeout in an integration wait's on:",
       `kind: acme.wait
 timeout: 1m
-on: { green: done, timeout: failed }`,
+on: { green: success, timeout: failed }`,
       'states.work.on.timeout: step "work": "on" routes outcomes; route a timeout with on_timeout',
     ],
     [
@@ -662,7 +615,7 @@ on: { green: done, timeout: failed }`,
       `kind: agent
 prompt: work
 outcomes: [bug, bug]
-on: { bug: done }`,
+on: { bug: success }`,
       'states.work.outcomes: step "work": duplicate outcome "bug"',
     ],
     [
@@ -670,7 +623,7 @@ on: { bug: done }`,
       `kind: agent
 prompt: work
 outcomes: ["*"]
-on: { "*": done }`,
+on: { "*": success }`,
       'states.work.outcomes: step "work": "*" is the catch-all route, not an outcome name',
     ],
   ])("refuses %s", (_name, body, issue) => {
@@ -683,7 +636,7 @@ on: { "*": done }`,
         compile(`kind: gate
 title: Go?
 choices: [{ id: go, label: Go }, { id: stop, label: Stop }]
-on: { go: done }`),
+on: { go: success }`),
       ),
     ).toEqual(['states.work.on: step "work": outcome "stop" has no route']);
     expect(issuesOf(compile(`kind: sleep\nduration: 1m`))).toEqual([
@@ -691,7 +644,7 @@ on: { go: done }`),
     ]);
   });
 
-  it("requires the loop guard and existing targets on the new route fields", () => {
+  it("requires the loop guard and existing targets on the route fields", () => {
     expect(
       issuesOf(
         compile(`kind: agent
@@ -703,14 +656,13 @@ on: { ok: work }`),
       issuesOf(
         compile(`kind: agent
 prompt: work
-when: "true"
 max_loops: 1
 on_max_loops_exceeded: work
-on_skipped: nowhere
-on: { ok: done }`),
+on_error: nowhere
+on: { ok: success }`),
       ),
     ).toEqual([
-      'states.work.on_skipped: transition target "nowhere" does not exist in states',
+      'states.work.on_error: transition target "nowhere" does not exist in states',
       'states.work.on_max_loops_exceeded: on_max_loops_exceeded on "work" cannot target itself',
     ]);
   });
@@ -723,26 +675,21 @@ states:
   rework:
     kind: agent
     prompt: rework
-    when: "true"
     max_loops: 3
     outcomes: [pr_ready, needs_maintainer]
-    on: { pr_ready: done, needs_maintainer: failed }
-    on_max_loops_exceeded: cancelled
-    on_skipped: done
+    on: { pr_ready: success, needs_maintainer: failed }
+    on_max_loops_exceeded: skipped
 `);
     const fromTypeScript = defineWorkflow({
       id: "same",
       on: [{ event: "manual.run", next: "rework" }],
-
       steps: {
         rework: step.agent({
           prompt: "rework",
-          when: "true",
           maxLoops: 3,
           outcomes: ["pr_ready", "needs_maintainer"],
-          on: { pr_ready: "done", needs_maintainer: "failed" },
-          onMaxLoopsExceeded: "cancelled",
-          onSkipped: "done",
+          on: { pr_ready: "success", needs_maintainer: "failed" },
+          onMaxLoopsExceeded: "skipped",
         }),
       },
     });
@@ -750,8 +697,7 @@ states:
     expect(fromTypeScript).toEqual(fromYaml);
     expect(fromYaml.states["rework"]).toMatchObject({
       outcomes: [{ id: "pr_ready" }, { id: "needs_maintainer" }],
-      onMaxLoopsExceeded: { terminal: "cancelled" },
-      onSkipped: { terminal: "done" },
+      onMaxLoopsExceeded: { finish: "skipped" },
     });
   });
 
@@ -761,27 +707,27 @@ states:
       prompt: "work",
       outcomes: ["pr_ready"],
       // @ts-expect-error -- "merged" is not a declared outcome
-      on: { pr_ready: "done", merged: "done" },
+      on: { pr_ready: "success", merged: "success" },
     });
     step.agent("work", {
       prompt: "work",
       outcomes: ["pr_ready"],
       // @ts-expect-error -- "ok" is only the outcome of a step that declares none
-      on: { ok: "done" },
+      on: { ok: "success" },
     });
     step.agent({
       prompt: "work",
       // @ts-expect-error -- a step that declares no outcomes has only "ok"
-      on: { pr_ready: "done" },
+      on: { pr_ready: "success" },
     });
     step.gate({
       title: "Go?",
       choices: [{ id: "go", label: "Go" }],
       // @ts-expect-error -- "timeout" is not a choice; it is routed with onTimeout
-      on: { go: "done", timeout: "failed" },
+      on: { go: "success", timeout: "failed" },
     });
     // @ts-expect-error -- a sleep reports only "done"
-    step.sleep({ duration: "1m", on: { ok: "done" } });
+    step.sleep({ duration: "1m", on: { ok: "success" } });
     expect(() =>
       defineTrigger({
         name: "typed",
@@ -790,7 +736,7 @@ states:
           prompt: "work",
           outcomes: ["pr_ready"],
           // @ts-expect-error -- "merged" is not a declared outcome
-          on: { pr_ready: "done", merged: "done" },
+          on: { pr_ready: "success", merged: "success" },
         },
       }),
     ).toThrow('"merged" is not a declared outcome');
@@ -810,11 +756,11 @@ ${body.replace(/^/gm, "    ")}
   it.each([
     ["agent", "on_timeout", "kind: agent\nprompt: work\non_timeout: failed"],
     ["agent", "on_timeout", "kind: agent\nprompt: work\nonTimeout: failed"],
-    ["sleep", "on_timeout", "kind: sleep\nduration: 1m\non: { done: done }\non_timeout: failed"],
-    ["sleep", "on_timeout", "kind: sleep\nduration: 1m\non: { done: done }\nonTimeout: failed"],
+    ["sleep", "on_timeout", "kind: sleep\nduration: 1m\non: { done: success }\non_timeout: failed"],
+    ["sleep", "on_timeout", "kind: sleep\nduration: 1m\non: { done: success }\nonTimeout: failed"],
   ])("refuses a workflow file that sets %s %s", (kind, _field, body) => {
     expect(file(body)).toThrow(
-      `cannot time out; on_timeout is for gate, integration and wait_workflow steps`,
+      `cannot time out; on_timeout is for gate, integration and workflow steps`,
     );
     expect(file(body)).toThrow(kind);
   });
@@ -837,7 +783,7 @@ run:
         name: "untimed",
         on: [{ event: "manual.run" }],
         // @ts-expect-error an agent step cannot time out
-        run: { prompt: "work", onTimeout: terminal.failed() },
+        run: { prompt: "work", onTimeout: finish.failed() },
       }),
     ).toThrow("an agent step cannot time out; onTimeout is for gate, integration");
   });
@@ -847,20 +793,19 @@ run:
       defineWorkflow({
         id: "untimed",
         on: [{ event: "manual.run", next: "nap" }],
-
         steps: {
           // @ts-expect-error a sleep step cannot time out
-          nap: step.sleep({ duration: "1m", on: { done: "done" }, onTimeout: "failed" }),
+          nap: step.sleep({ duration: "1m", on: { done: "success" }, onTimeout: "failed" }),
         },
       }),
     ).toThrow("a sleep step cannot time out; onTimeout is for gate, integration");
   });
 
   it("refuses a compiled agent step that carries onTimeout", () => {
-    const compiled = file("kind: agent\nprompt: work\non: { ok: done }")();
+    const compiled = file("kind: agent\nprompt: work\non: { ok: success }")();
     const withTimeout = {
       ...compiled,
-      states: { work: { ...compiled.states["work"], onTimeout: { terminal: "failed" } } },
+      states: { work: { ...compiled.states["work"], onTimeout: { finish: "failed" } } },
     };
 
     expect(() => validateWorkflowIR(withTimeout)).toThrow(WorkflowValidationError);
@@ -878,8 +823,8 @@ describe("the attempt the engine writes", () => {
       { ...ids, status: "completed" },
       // @ts-expect-error a timed out attempt has none
       { ...ids, status: "timed_out", outcome: "ok" },
-      // @ts-expect-error a skipped attempt has none
-      { ...ids, status: "skipped", outcome: "ok" },
+      // @ts-expect-error a failed attempt has none
+      { ...ids, status: "failed", outcome: "ok" },
     ];
 
     expect(writes).toHaveLength(5);

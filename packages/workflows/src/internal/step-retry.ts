@@ -8,8 +8,10 @@ import {
 import type { StepAttemptRecord } from "../index.js";
 import { parseNonNegativeDurationMs, type DurationInput } from "./duration.js";
 
-export const UNRETRYABLE_STEP_REFUSAL =
-  "retry and on_error are only supported on agent and integration steps";
+export const UNRETRYABLE_STEP_REFUSAL = "retry is only supported on agent and integration steps";
+
+export const UNERRORABLE_STEP_REFUSAL =
+  "on_error is only supported on agent, integration, and workflow steps";
 
 export const DEFAULT_RETRY_BACKOFF_MS = 30_000;
 export const DEFAULT_RETRY_STRATEGY: StepRetryBackoffStrategy = "exponential";

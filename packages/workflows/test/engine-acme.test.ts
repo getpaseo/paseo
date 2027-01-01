@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineTrigger, defineWorkflow, expr, ref, step, terminal, tpl } from "../src/dsl.js";
+import { defineTrigger, defineWorkflow, expr, finish, ref, step, tpl } from "../src/dsl.js";
 import {
   createWorkflowEngine,
   type AgentRunner,
@@ -241,14 +241,14 @@ describe("fake acme integration end-to-end engine contract", () => {
       ),
     );
     expect(matched.matchedRuns).toHaveLength(1);
-    expect(matched.matchedRuns[0]?.status).toBe("done");
+    expect(matched.matchedRuns[0]?.status).toBe("succeeded");
     expect(runner.requests[0]?.prompt).toBe("Handle comment on #7: @bot fix please");
     expect(acme.leases.issued).toHaveLength(1);
     expect(acme.leases.revoked).toEqual(acme.leases.issuedIds());
     expect(acme.leases.active.size).toBe(0);
   });
 
-  it("drives full issue -> fix -> acme.wait_ci suspend/resume -> wait.workflow (dispatchIfMissing) -> merge", async () => {
+  it("drives full issue -> fix -> acme.wait_ci suspend/resume -> kind: workflow -> merge", async () => {
     const acme = createAcmeIntegration();
     const clock = createFakeClock();
     const gates = createFakeGateSink();
@@ -256,11 +256,13 @@ describe("fake acme integration end-to-end engine contract", () => {
     const reviewIR = roundTripIR(
       defineWorkflow({
         id: "acme-review",
-        on: [{ event: "manual.run", next: "review" }],
+        key: tpl`review:${ref("inputs.repo")}#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
+        onConflict: { active: "keep", success: "keep" },
+        on: [{ event: "workflow.call", next: "review" }],
         inputs: {
           repo: { type: "string", default: "acme/widget" },
-          pr_number: { type: "number" },
-          head_sha: { type: "string" },
+          pr_number: { type: "number", required: true },
+          head_sha: { type: "string", required: true },
         },
         steps: {
           review: step.agent({
@@ -271,17 +273,16 @@ describe("fake acme integration end-to-end engine contract", () => {
               confidence: z.number().int(),
             }),
             on: {
-              approved: terminal.done(),
-              changes_requested: terminal.done(),
+              approved: finish.success({
+                outcome: "approved",
+                outputs: { confidence: ref("steps.review.outputs.confidence") },
+              }),
+              changes_requested: finish.success({
+                outcome: "changes_requested",
+                outputs: { confidence: ref("steps.review.outputs.confidence") },
+              }),
             },
           }),
-        },
-        publish: {
-          key: tpl`review:${ref("inputs.repo")}#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
-          payload: {
-            verdict: ref("steps.review.outcome"),
-            confidence: ref("steps.review.outputs.confidence"),
-          },
         },
       }),
     );
@@ -289,6 +290,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     const issueToPrIR = roundTripIR(
       defineWorkflow({
         id: "acme-issue-to-pr",
+        key: tpl`${ref("event.repo")}#${ref("event.issue_number")}`,
+        onConflict: { active: "keep", success: "replace" },
         on: [
           {
             event: "acme.issue_created",
@@ -297,11 +300,6 @@ describe("fake acme integration end-to-end engine contract", () => {
             next: "fix",
           },
         ],
-        subject: {
-          key: tpl`${ref("event.repo")}#${ref("event.issue_number")}`,
-          onConflict: "ignore",
-        },
-
         steps: {
           fix: step.agent({
             maxLoops: 3,
@@ -315,7 +313,7 @@ describe("fake acme integration end-to-end engine contract", () => {
             on: {
               pr_ready: "wait_ci",
             },
-            onMaxLoopsExceeded: terminal.failed("too_many_loops"),
+            onMaxLoopsExceeded: finish.failed("too_many_loops"),
           }),
           wait_ci: step.integration("acme.wait_ci", {
             input: {
@@ -325,15 +323,13 @@ describe("fake acme integration end-to-end engine contract", () => {
             },
             timeout: "60m",
             on: {
-              green: "wait_review",
+              green: "call_review",
               red: "fix",
             },
-            onTimeout: terminal.failed("ci_timeout"),
+            onTimeout: finish.failed("ci_timeout"),
           }),
-          wait_review: step.waitWorkflow({
+          call_review: step.workflow({
             workflow: "acme-review",
-            outputKey: tpl`review:${ref("event.repo")}#${ref("steps.fix.outputs.pr_number")}@${ref("steps.fix.outputs.head_sha")}`,
-            dispatchIfMissing: true,
             inputs: {
               repo: ref("event.repo"),
               pr_number: ref("steps.fix.outputs.pr_number"),
@@ -344,7 +340,7 @@ describe("fake acme integration end-to-end engine contract", () => {
               approved: "merge",
               changes_requested: "fix",
             },
-            onTimeout: terminal.failed("review_timeout"),
+            onTimeout: finish.failed("review_timeout"),
           }),
           merge: step.integration("acme.merge_pr", {
             auth: { acme: { connection: "acme-main" } },
@@ -352,7 +348,7 @@ describe("fake acme integration end-to-end engine contract", () => {
               repo: ref("event.repo"),
               pr_number: ref("steps.fix.outputs.pr_number"),
             },
-            on: { merged: terminal.done(), conflict: terminal.failed("merge_conflict") },
+            on: { merged: finish.success(), conflict: finish.failed("merge_conflict") },
           }),
         },
       }),
@@ -404,7 +400,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect(pendingCi.resumedRuns).toHaveLength(0);
     expect((await engine.getRun(parentRunId))?.currentState).toBe("wait_ci");
 
-    // 3. Green CI event resumes -> enters wait_review -> auto-dispatches acme-review!
+    // 3. Green CI event resumes -> enters call_review -> starts acme-review!
     const greenCi = await engine.ingest(
       makeEvent("acme.ci_status", {
         repo: "acme/widget",
@@ -414,29 +410,29 @@ describe("fake acme integration end-to-end engine contract", () => {
       }),
     );
     expect(greenCi.resumedRuns).toHaveLength(1);
-    expect((await engine.getRun(parentRunId))?.currentState).toBe("wait_review");
+    expect((await engine.getRun(parentRunId))?.currentState).toBe("call_review");
     expect((await engine.getRun(parentRunId))?.status).toBe("waiting");
     expect(pendingReviewExecs).toHaveLength(1);
     // Review agent is running, holding its own lease.
     expect(acme.leases.active.size).toBe(1);
 
-    // 4. Async review completes -> publishes verdict -> wakes parent -> merges PR -> done!
+    // 4. Async review completes -> wakes parent -> merges PR -> succeeded!
     const reviewRun = await engine.completeAgentStep({
       runId: pendingReviewExecs[0]!.runId,
       executionId: pendingReviewExecs[0]!.executionId,
       outcome: "approved",
       output: { confidence: 5 },
     });
-    expect(reviewRun.status).toBe("done");
+    expect(reviewRun.status).toBe("succeeded");
 
     const finalParent = await engine.getRun(parentRunId);
-    expect(finalParent?.status).toBe("done");
+    expect(finalParent?.status).toBe("succeeded");
     expect(acme.mergedPrs).toEqual([{ repo: "acme/widget", pr_number: 55 }]);
     expect(acme.leases.active.size).toBe(0);
     expect(acme.leases.revoked.length).toBe(acme.leases.issued.length);
   });
 
-  it("handles wait.workflow race-free cache-hit AND synchronous dispatchIfMissing completion", async () => {
+  it("handles kind: workflow success: keep cache-hit AND synchronous callee completion", async () => {
     const acme = createAcmeIntegration();
     const clock = createFakeClock();
     let reviewCalls = 0;
@@ -444,19 +440,22 @@ describe("fake acme integration end-to-end engine contract", () => {
     const reviewIR = roundTripIR(
       defineWorkflow({
         id: "acme-review",
-        on: [{ event: "manual.run", next: "review" }],
-        inputs: { pr_number: { type: "number" }, head_sha: { type: "string" } },
-
+        key: tpl`review:acme/widget#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
+        onConflict: { active: "keep", success: "keep" },
+        on: [
+          { event: "manual.run", next: "review" },
+          { event: "workflow.call", next: "review" },
+        ],
+        inputs: {
+          pr_number: { type: "number", required: true },
+          head_sha: { type: "string", required: true },
+        },
         steps: {
           review: step.agent({
             prompt: tpl`Review #${ref("inputs.pr_number")}`,
             outcomes: ["approved"],
-            on: { approved: terminal.done() },
+            on: { approved: finish.success({ outcome: "approved" }) },
           }),
-        },
-        publish: {
-          key: tpl`review:acme/widget#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
-          payload: { verdict: ref("steps.review.outcome") },
         },
       }),
     );
@@ -464,16 +463,13 @@ describe("fake acme integration end-to-end engine contract", () => {
     const consumerIR = roundTripIR(
       defineWorkflow({
         id: "acme-consumer",
-        on: [{ event: "manual.run", next: "wait_review" }],
+        on: [{ event: "manual.run", next: "call_review" }],
         inputs: { pr_number: { type: "number" }, head_sha: { type: "string" } },
-
         steps: {
-          wait_review: step.waitWorkflow({
+          call_review: step.workflow({
             workflow: "acme-review",
-            outputKey: tpl`review:acme/widget#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
-            dispatchIfMissing: true,
             inputs: { pr_number: ref("inputs.pr_number"), head_sha: ref("inputs.head_sha") },
-            on: { approved: terminal.done("got_review") },
+            on: { approved: finish.success({ reason: "got_review" }) },
           }),
         },
       }),
@@ -493,7 +489,7 @@ describe("fake acme integration end-to-end engine contract", () => {
       workflows: [reviewIR, consumerIR],
     });
 
-    // Case 1: Cache hit (published BEFORE wait_review runs -> zero extra review dispatch!)
+    // Case 1: Cache hit (succeeded BEFORE call_review runs -> zero extra review dispatch!)
     await engine.start({
       workflowId: "acme-review",
       inputs: { pr_number: 1, head_sha: "sha_cached" },
@@ -504,17 +500,17 @@ describe("fake acme integration end-to-end engine contract", () => {
       workflowId: "acme-consumer",
       inputs: { pr_number: 1, head_sha: "sha_cached" },
     });
-    expect(cachedConsumer.status).toBe("done");
-    expect(cachedConsumer.terminalReason).toBe("got_review");
+    expect(cachedConsumer.status).toBe("succeeded");
+    expect(cachedConsumer.finishReason).toBe("got_review");
     expect(reviewCalls).toBe(1);
 
-    // Case 2: Cache miss + synchronous child completion during dispatchIfMissing -> zero race!
+    // Case 2: Cache miss + synchronous callee completion -> zero race!
     const dispatchedConsumer = await engine.start({
       workflowId: "acme-consumer",
       inputs: { pr_number: 2, head_sha: "sha_sync" },
     });
-    expect(dispatchedConsumer.status).toBe("done");
-    expect(dispatchedConsumer.terminalReason).toBe("got_review");
+    expect(dispatchedConsumer.status).toBe("succeeded");
+    expect(dispatchedConsumer.finishReason).toBe("got_review");
     expect(reviewCalls).toBe(2);
   });
 
@@ -546,10 +542,10 @@ describe("fake acme integration end-to-end engine contract", () => {
               { id: "waive", label: "Waive and done" },
             ],
             timeout: "7d",
-            onTimeout: terminal.cancelled("gate_expired"),
+            onTimeout: finish.skipped({ outcome: "gate_expired", reason: "gate_expired" }),
             on: {
               close: "close_issue",
-              waive: terminal.done("waived"),
+              waive: finish.success({ reason: "waived" }),
             },
           }),
           close_issue: step.integration("acme.close_issue", {
@@ -558,7 +554,7 @@ describe("fake acme integration end-to-end engine contract", () => {
               issue_number: ref("event.issue_number"),
               comment: tpl`Closed by ${ref("gate.actor")}: ${ref("gate.note")}`,
             },
-            on: { closed: terminal.done("closed_by_gate") },
+            on: { closed: finish.success({ reason: "closed_by_gate" }) },
           }),
         },
       }),
@@ -599,8 +595,8 @@ describe("fake acme integration end-to-end engine contract", () => {
       note: "duplicate of #12",
       actor: "mo",
     });
-    expect(resolvedRun1.status).toBe("done");
-    expect(resolvedRun1.terminalReason).toBe("closed_by_gate");
+    expect(resolvedRun1.status).toBe("succeeded");
+    expect(resolvedRun1.finishReason).toBe("closed_by_gate");
     expect(gates.resolved).toHaveLength(1);
     expect(acme.closedIssues).toEqual([
       { repo: "acme/widget", issue_number: 77, comment: "Closed by mo: duplicate of #12" },
@@ -615,8 +611,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     clock.advance(7 * 86_400_000);
     const ticked = await engine.tick();
     expect(ticked.wokenRuns).toHaveLength(1);
-    expect(ticked.wokenRuns[0]?.status).toBe("cancelled");
-    expect(ticked.wokenRuns[0]?.terminalReason).toBe("gate_expired");
+    expect(ticked.wokenRuns[0]?.status).toBe("skipped");
+    expect(ticked.wokenRuns[0]?.finishReason).toBe("gate_expired");
     expect(gates.expired).toHaveLength(1);
     expect(await engine.listOpenGates()).toHaveLength(0);
   });
@@ -637,7 +633,7 @@ describe("fake acme integration end-to-end engine contract", () => {
             output: z.object({ required_num: z.number().int() }),
             on: { ok: "nap" },
           }),
-          nap: step.sleep({ duration: "10m", on: { done: terminal.done() } }),
+          nap: step.sleep({ duration: "10m", on: { done: finish.success() } }),
         },
       }),
     );
@@ -667,7 +663,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     }));
     const rBadOut = await engine.start({ workflowId: "acme-auth-test" });
     expect(rBadOut.status).toBe("failed");
-    expect(rBadOut.terminalReason).toMatch(/validation failed/i);
+    expect(rBadOut.finishReason).toMatch(/validation failed/i);
     expect(acme.leases.active.size).toBe(0);
 
     // 3. Async agent cancelled mid-flight -> agent cancelled & lease revoked
@@ -701,36 +697,35 @@ describe("fake acme integration end-to-end engine contract", () => {
     clock.advance(10 * 60_000);
     expect((await engine.tick()).wokenRuns).toHaveLength(0);
     const rFinished = await engine.resume(rPauseTarget.id);
-    expect(rFinished.status).toBe("done");
+    expect(rFinished.status).toBe("succeeded");
     expect(acme.leases.revoked.length).toBe(acme.leases.issued.length);
   });
 
-  it("enforces subject conflict policies (ignore, cancel_previous, queue) and when guards", async () => {
+  it("enforces conflict policies (keep, replace, queue) and branch steps", async () => {
     const acme = createAcmeIntegration();
     const clock = createFakeClock();
 
-    const makeConflictWorkflow = (
-      id: string,
-      onConflict: "ignore" | "cancel_previous" | "queue",
-    ): WorkflowIR =>
+    const makeConflictWorkflow = (id: string, active: "keep" | "replace" | "queue"): WorkflowIR =>
       roundTripIR(
         defineWorkflow({
           id,
-          on: [{ event: "manual.run", next: "optional_prep" }],
+          key: "acme/widget#1",
+          onConflict: { active, success: "replace" },
+          on: [{ event: "manual.run", next: "check_prep" }],
           inputs: { skip_first: { type: "boolean", default: false } },
-          subject: { key: "acme/widget#1", onConflict },
-
           steps: {
+            check_prep: step.branch({
+              cases: [{ if: expr.not(ref("inputs.skip_first")), next: "optional_prep" }],
+              else: "main",
+            }),
             optional_prep: step.agent({
-              when: expr.not(ref("inputs.skip_first")),
               prompt: "prep",
               on: { ok: "main" },
-              onSkipped: "main",
             }),
             main: step.agent({
               auth: { acme: { connection: "acme-main" } },
               prompt: "main",
-              on: { ok: terminal.done() },
+              on: { ok: finish.success() },
             }),
           },
         }),
@@ -750,24 +745,24 @@ describe("fake acme integration end-to-end engine contract", () => {
       integrations: [acme.integration],
       clock,
       workflows: [
-        makeConflictWorkflow("wf-ignore", "ignore"),
-        makeConflictWorkflow("wf-cancel", "cancel_previous"),
+        makeConflictWorkflow("wf-keep", "keep"),
+        makeConflictWorkflow("wf-replace", "replace"),
         makeConflictWorkflow("wf-queue", "queue"),
       ],
     });
 
-    // when guard skips optional_prep when skip_first=true
-    const r1 = await engine.start({ workflowId: "wf-ignore", inputs: { skip_first: true } });
+    // branch skips optional_prep when skip_first=true
+    const r1 = await engine.start({ workflowId: "wf-keep", inputs: { skip_first: true } });
     expect(r1.currentState).toBe("main");
-    expect(r1.attempts[0]?.status).toBe("skipped");
+    expect(r1.attempts[0]?.stepId).toBe("check_prep");
 
-    // ignore returns existing active run
-    const r1Dup = await engine.start({ workflowId: "wf-ignore" });
+    // keep returns existing active run
+    const r1Dup = await engine.start({ workflowId: "wf-keep" });
     expect(r1Dup.id).toBe(r1.id);
 
-    // cancel_previous supersedes and revokes previous run's lease
-    const rc1 = await engine.start({ workflowId: "wf-cancel", inputs: { skip_first: true } });
-    const rc2 = await engine.start({ workflowId: "wf-cancel", inputs: { skip_first: true } });
+    // replace supersedes and revokes previous run's lease
+    const rc1 = await engine.start({ workflowId: "wf-replace", inputs: { skip_first: true } });
+    const rc2 = await engine.start({ workflowId: "wf-replace", inputs: { skip_first: true } });
     expect(rc2.id).not.toBe(rc1.id);
     expect((await engine.getRun(rc1.id))?.status).toBe("cancelled");
     expect(acme.leases.active.size).toBe(2); // r1 + rc2
@@ -779,7 +774,7 @@ describe("fake acme integration end-to-end engine contract", () => {
 
     const rq1Exec = rq1.attempts.find((a) => a.stepId === "main")!.executionId;
     await engine.completeAgentStep({ runId: rq1.id, executionId: rq1Exec, outcome: "ok" });
-    expect((await engine.getRun(rq1.id))?.status).toBe("done");
+    expect((await engine.getRun(rq1.id))?.status).toBe("succeeded");
     expect((await engine.getRun(rq2.id))?.status).toBe("running");
 
     // listRuns filter works
@@ -787,7 +782,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect(runningRuns.map((r) => r.id).sort()).toEqual([r1.id, rc2.id, rq2.id].sort());
   });
 
-  it("supports signal conflict policy and integration tools slot over IntegrationContext", async () => {
+  it("delivers events to waiting runs under active: keep and supports integration tools slot over IntegrationContext", async () => {
     const acme = createAcmeIntegration();
     const clock = createFakeClock();
     const storage = createMemoryIntegrationStorage(clock);
@@ -795,15 +790,12 @@ describe("fake acme integration end-to-end engine contract", () => {
       { id: "c1", name: "acme-main", integration: "acme" },
     ]);
 
-    const signalWorkflow = roundTripIR(
+    const keepWorkflow = roundTripIR(
       defineWorkflow({
-        id: "acme-signal-wf",
+        id: "acme-keep-wf",
+        key: tpl`${ref("event.repo")}#${ref("event.pr_number")}`,
+        onConflict: { active: "keep", success: "replace" },
         on: [{ event: "acme.ci_status", connection: "acme-main", next: "wait_ci" }],
-        subject: {
-          key: tpl`${ref("event.repo")}#${ref("event.pr_number")}`,
-          onConflict: "signal",
-        },
-
         steps: {
           wait_ci: step.integration("acme.wait_ci", {
             input: {
@@ -811,7 +803,7 @@ describe("fake acme integration end-to-end engine contract", () => {
               pr_number: ref("event.pr_number"),
               head_sha: ref("event.head_sha"),
             },
-            on: { green: terminal.done("signalled_green"), red: terminal.failed("red") },
+            on: { green: finish.success({ reason: "waited_green" }), red: finish.failed("red") },
           }),
         },
       }),
@@ -825,34 +817,34 @@ describe("fake acme integration end-to-end engine contract", () => {
       clock,
       storage,
       connections,
-      workflows: [signalWorkflow],
+      workflows: [keepWorkflow],
     });
 
     // First pending event opens the run and suspends in wait_ci.
-    const first = await engine.start({
-      workflowId: "acme-signal-wf",
-      event: makeEvent("acme.ci_status", {
+    const first = await engine.ingest(
+      makeEvent("acme.ci_status", {
         repo: "acme/widget",
         pr_number: 99,
         head_sha: "sha_sig",
         state: "pending",
       }),
-    });
-    expect(first.status).toBe("waiting");
+    );
+    const runId = first.matchedRuns[0]!.id;
+    expect(first.matchedRuns[0]?.status).toBe("waiting");
 
-    // Second start on same subject with `signal` delivers the green event to the existing run!
-    const signalled = await engine.start({
-      workflowId: "acme-signal-wf",
-      event: makeEvent("acme.ci_status", {
+    // Second event delivers to the waiting run via wait matching and completes it!
+    const second = await engine.ingest(
+      makeEvent("acme.ci_status", {
         repo: "acme/widget",
         pr_number: 99,
         head_sha: "sha_sig",
         state: "green",
       }),
-    });
-    expect(signalled.id).toBe(first.id);
-    expect(signalled.status).toBe("done");
-    expect(signalled.terminalReason).toBe("signalled_green");
+    );
+    expect(second.resumedRuns).toHaveLength(1);
+    expect(second.resumedRuns[0]?.id).toBe(runId);
+    expect(second.resumedRuns[0]?.status).toBe("succeeded");
+    expect(second.resumedRuns[0]?.finishReason).toBe("waited_green");
 
     // Verify tools slot grant validation and execution using only IntegrationContext.
     const toolsSlot = acme.integration.tools!;
@@ -875,21 +867,33 @@ describe("fake acme integration end-to-end engine contract", () => {
     });
   });
 
-  it("honors pause across wait_workflow, integration waits, and gates, and replays wakes on resume", async () => {
+  it("honors pause across kind: workflow, integration waits, and gates, and replays wakes on resume", async () => {
     const acme = createAcmeIntegration();
     const clock = createFakeClock();
     const gates = createFakeGateSink();
 
+    const childIR = roundTripIR(
+      defineWorkflow({
+        id: "child-wf",
+        on: [{ event: "workflow.call", next: "work" }],
+        steps: {
+          work: step.agent({
+            prompt: "child",
+            outcomes: ["approved"],
+            on: { approved: finish.success({ outcome: "approved" }) },
+          }),
+        },
+      }),
+    );
+
     const waitWfIR = roundTripIR(
       defineWorkflow({
         id: "pause-wait-wf",
-        on: [{ event: "manual.run", next: "wait_child" }],
-
+        on: [{ event: "manual.run", next: "call_child" }],
         steps: {
-          wait_child: step.waitWorkflow({
+          call_child: step.workflow({
             workflow: "child-wf",
-            outputKey: "k1",
-            on: { approved: terminal.done("child_approved") },
+            on: { approved: finish.success({ reason: "child_approved" }) },
           }),
         },
       }),
@@ -899,11 +903,10 @@ describe("fake acme integration end-to-end engine contract", () => {
       defineWorkflow({
         id: "pause-wait-ci",
         on: [{ event: "manual.run", next: "wait_ci" }],
-
         steps: {
           wait_ci: step.integration("acme.wait_ci", {
             input: { repo: "acme/widget", pr_number: 5, head_sha: "sha_p" },
-            on: { green: terminal.done("ci_green"), red: terminal.failed("ci_red") },
+            on: { green: finish.success({ reason: "ci_green" }), red: finish.failed("ci_red") },
           }),
         },
       }),
@@ -913,7 +916,6 @@ describe("fake acme integration end-to-end engine contract", () => {
       defineWorkflow({
         id: "pause-gate",
         on: [{ event: "manual.run", next: "ask" }],
-
         steps: {
           ask: step.gate({
             title: "Approve while paused?",
@@ -926,34 +928,39 @@ describe("fake acme integration end-to-end engine contract", () => {
               issue_number: 5,
               comment: tpl`choice=${ref("gate.choice")} note=${ref("gate.note")}`,
             },
-            on: { closed: terminal.done("gate_done") },
+            on: { closed: finish.success({ reason: "gate_done" }) },
           }),
         },
       }),
     );
 
+    const childExecs: { runId: string; executionId: string }[] = [];
+    const runner = createFakeAgentRunner((req) => {
+      childExecs.push({ runId: req.runId, executionId: req.executionId });
+      return { status: "running", executionId: req.executionId };
+    });
+
     const engine = createWorkflowEngine({
       store: createMemoryWorkflowStore(),
-      runner: createFakeAgentRunner(),
+      runner,
       gates,
       integrations: [acme.integration],
       clock,
-      workflows: [waitWfIR, waitCiIR, gateIR],
+      workflows: [childIR, waitWfIR, waitCiIR, gateIR],
     });
 
-    // 1. wait_workflow output arrives while paused -> stays paused, then completes on resume
+    // 1. child finishes while caller is paused -> caller stays paused, then completes on resume
     const wfRun = await engine.start({ workflowId: "pause-wait-wf" });
     await engine.pause(wfRun.id);
-    const pub = await engine.publishOutput({
-      workflowId: "child-wf",
-      outputKey: "k1",
-      payload: { verdict: "approved" },
+    await engine.completeAgentStep({
+      runId: childExecs[0]!.runId,
+      executionId: childExecs[0]!.executionId,
+      outcome: "approved",
     });
-    expect(pub.resumedRuns).toHaveLength(0);
     expect((await engine.getRun(wfRun.id))?.status).toBe("paused");
     const wfResumed = await engine.resume(wfRun.id);
-    expect(wfResumed.status).toBe("done");
-    expect(wfResumed.terminalReason).toBe("child_approved");
+    expect(wfResumed.status).toBe("succeeded");
+    expect(wfResumed.finishReason).toBe("child_approved");
 
     // 2. Integration wait event arrives while paused -> stays paused, then completes on resume
     const ciRun = await engine.start({ workflowId: "pause-wait-ci" });
@@ -969,8 +976,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect(ciIngest.resumedRuns).toHaveLength(0);
     expect((await engine.getRun(ciRun.id))?.status).toBe("paused");
     const ciResumed = await engine.resume(ciRun.id);
-    expect(ciResumed.status).toBe("done");
-    expect(ciResumed.terminalReason).toBe("ci_green");
+    expect(ciResumed.status).toBe("succeeded");
+    expect(ciResumed.finishReason).toBe("ci_green");
 
     // 3. Gate resolved while paused -> does NOT advance until resume, then runs downstream with gate context
     const gateRun = await engine.start({ workflowId: "pause-gate" });
@@ -985,8 +992,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect(acme.closedIssues).toHaveLength(0);
 
     const gateResumed = await engine.resume(gateRun.id);
-    expect(gateResumed.status).toBe("done");
-    expect(gateResumed.terminalReason).toBe("gate_done");
+    expect(gateResumed.status).toBe("succeeded");
+    expect(gateResumed.finishReason).toBe("gate_done");
     expect(acme.closedIssues).toEqual([
       {
         repo: "acme/widget",
@@ -996,7 +1003,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     ]);
   });
 
-  it("delivers an ingested event at most once per run with onConflict: signal", async () => {
+  it("delivers an ingested event at most once per run with active: keep", async () => {
     const deliveries: string[] = [];
     const countingIntegration: WorkflowIntegration = {
       id: "acme",
@@ -1021,15 +1028,12 @@ describe("fake acme integration end-to-end engine contract", () => {
       },
     };
 
-    const twoStageSignalIR = roundTripIR(
+    const twoStageKeepIR = roundTripIR(
       defineWorkflow({
-        id: "acme-two-stage-signal",
+        id: "acme-two-stage-keep",
+        key: tpl`pr#${ref("event.pr")}`,
+        onConflict: { active: "keep", success: "replace" },
         on: [{ event: "acme.ci", connection: "acme-main", next: "first" }],
-        subject: {
-          key: tpl`pr#${ref("event.pr")}`,
-          onConflict: "signal",
-        },
-
         steps: {
           first: step.integration("acme.wait_stage", {
             input: { stage: "first", pr: ref("event.pr") },
@@ -1037,7 +1041,7 @@ describe("fake acme integration end-to-end engine contract", () => {
           }),
           second: step.integration("acme.wait_stage", {
             input: { stage: "second", pr: ref("event.pr") },
-            on: { green: terminal.done("both_stages") },
+            on: { green: finish.success({ reason: "both_stages" }) },
           }),
         },
       }),
@@ -1049,7 +1053,7 @@ describe("fake acme integration end-to-end engine contract", () => {
       gates: createFakeGateSink(),
       integrations: [countingIntegration],
       clock: createFakeClock(),
-      workflows: [twoStageSignalIR],
+      workflows: [twoStageKeepIR],
     });
 
     // Event 1 opens the run and suspends in `first`.
@@ -1071,8 +1075,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     await engine.ingest(makeEvent("acme.ci", { pr: 1, state: "green" }));
     expect(deliveries).toEqual(["first", "second"]);
     const doneRun = await engine.getRun(runId);
-    expect(doneRun?.status).toBe("done");
-    expect(doneRun?.terminalReason).toBe("both_stages");
+    expect(doneRun?.status).toBe("succeeded");
+    expect(doneRun?.finishReason).toBe("both_stages");
   });
 });
 
@@ -1091,8 +1095,8 @@ function makeAuthedAgentWorkflow(
           env: { REPO: "acme/widget" },
           auth: { acme: { connection: "acme-main" } },
           prompt: "work",
-          on: { ok: terminal.done() },
-          onMaxLoopsExceeded: terminal.failed("too_many_loops"),
+          on: { ok: finish.success() },
+          onMaxLoopsExceeded: finish.failed("too_many_loops"),
         }),
       },
     }),
@@ -1149,7 +1153,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
         id: "acme-no-auth",
         on: [{ event: "manual.run", next: "work" }],
 
-        steps: { work: step.agent({ prompt: "work", on: { ok: terminal.done() } }) },
+        steps: { work: step.agent({ prompt: "work", on: { ok: finish.success() } }) },
       }),
     );
     const { fake, start } = createUnreachableTargetHarness(workflow);
@@ -1260,7 +1264,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
     expect([...acme.leases.active]).toEqual([current.leaseId]);
 
     const done = await engine.completeAgentStep({ runId: parked.id, executionId });
-    expect(done.status).toBe("done");
+    expect(done.status).toBe("succeeded");
     expect(acme.leases.active.size).toBe(0);
   });
 
@@ -1276,7 +1280,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
           work: step.agent({
             auth: { acme: {}, beta: {} },
             prompt: "work",
-            on: { ok: terminal.done() },
+            on: { ok: finish.success() },
           }),
         },
       }),
@@ -1312,7 +1316,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
     fake.setHandler(() => ({ status: "completed" }));
     const advanced = await engine.advance(parked.id);
 
-    expect(advanced?.status).toBe("done");
+    expect(advanced?.status).toBe("succeeded");
     expect(acme.leases.issued).toHaveLength(2);
     expect(acme.leases.revoked).toEqual(acme.leases.issuedIds());
   });
@@ -1467,7 +1471,7 @@ describe("agent launch outcomes that arrive after cancel or pause", () => {
 
     const run = await start();
 
-    expect(run.status).toBe("done");
+    expect(run.status).toBe("succeeded");
     expect(fake.cancelled).toEqual([]);
   });
 });
@@ -1486,7 +1490,7 @@ describe("agent steps whose lease revocation fails", () => {
           work: step.agent({
             auth: { beta: {}, acme: {} },
             prompt: "work",
-            on: { ok: terminal.done() },
+            on: { ok: finish.success() },
           }),
         },
       }),
@@ -1604,7 +1608,7 @@ describe("integration auth grantSchema", () => {
           work: step.agent({
             auth: { acme: {}, beta: { repo: 7 } },
             prompt: "work",
-            on: { ok: terminal.done() },
+            on: { ok: finish.success() },
           }),
         },
       }),
@@ -1622,7 +1626,7 @@ describe("integration auth grantSchema", () => {
     const run = await engine.start({ workflowId: "bad-grant" });
 
     expect(run.status).toBe("failed");
-    expect(run.terminalReason).toMatch(/auth\.beta\.repo/);
+    expect(run.finishReason).toMatch(/auth\.beta\.repo/);
     expect(acme.leases.issued).toEqual([]);
     expect(beta.leases.issued).toEqual([]);
     expect(runner.requests).toHaveLength(0);
@@ -1641,7 +1645,7 @@ describe("integration auth grantSchema and mint", () => {
           work: step.agent({
             auth: { acme: { connection: "acme-main", duration: "1h" } },
             prompt: "work",
-            on: { ok: terminal.done() },
+            on: { ok: finish.success() },
           }),
         },
       }),
@@ -1677,18 +1681,18 @@ describe("cancelling a run that is already cancelled", () => {
   const authedAgent = step.agent({
     auth: { acme: {} },
     prompt: "work",
-    on: { ok: terminal.done() },
+    on: { ok: finish.success() },
   });
   const approval = step.gate({
     title: "Go?",
     choices: [{ id: "go", label: "Go" }],
-    on: { go: terminal.done() },
+    on: { go: finish.success() },
   });
 
-  /** One run per subject, so a later run supersedes or queues behind the first. */
+  /** One run per key, so a later run supersedes or queues behind the first. */
   function createSubjectHarness(
     work: typeof authedAgent | typeof approval = authedAgent,
-    onConflict: "cancel_previous" | "queue" = "cancel_previous",
+    active: "replace" | "queue" = "replace",
   ) {
     const leases = createLeaseRecorder();
     const clock = createFakeClock();
@@ -1707,13 +1711,13 @@ describe("cancelling a run that is already cancelled", () => {
         await fake.cancel(executionId, reason);
       },
     };
-    const subjectKey = "acme/widget#1";
+    const key = "acme/widget#1";
     const workflow = roundTripIR(
       defineWorkflow({
-        id: "one-per-subject",
+        id: "one-per-key",
+        key,
+        onConflict: { active, success: "replace" },
         on: [{ event: "manual.run", next: "work" }],
-        subject: { key: subjectKey, onConflict },
-
         steps: { work },
       }),
     );
@@ -1733,10 +1737,9 @@ describe("cancelling a run that is already cancelled", () => {
       store.acceptRun({
         workflowId: workflow.id,
         initialState: workflow.on[0]!.next,
-        subjectKey,
-        subjectData: {},
+        key,
         inputs: {},
-        onConflict: "cancel_previous",
+        onConflict: { active: "replace", success: "replace" },
         now: clock.now(),
       });
     return {
@@ -1768,7 +1771,7 @@ describe("cancelling a run that is already cancelled", () => {
     expect(leases.active.size).toBe(0);
     expect(cancelled.attempts[0]?.activeLeases).toEqual([]);
     expect(cancelled.completedAt).toEqual(superseded.completedAt);
-    expect(cancelled.terminalReason).toBe("superseded_by_new_run");
+    expect(cancelled.finishReason).toBe("superseded_by_new_run");
 
     const since = leases.checkpoint();
     expect(await redeployed.cancel(run.id, "cleanup")).toEqual(cancelled);
@@ -1793,13 +1796,24 @@ describe("cancelling a run that is already cancelled", () => {
     );
     const run = await start();
     const queued = await start();
-    // The status was written, and nothing else happened.
-    const stopped = await store.transitionRun({
+    // Simulate a run that was already cancelled in storage while its agent is still running.
+    const { run: stopped } = await store.finishRun({
       runId: run.id,
       status: "cancelled",
-      terminalReason: "host_stop",
+      finishReason: "host_stop",
       now: clock.now(),
     });
+    // Re-queue a fresh waiting run behind it to verify repeated cancel does not promote another.
+    const queued2 = await store.acceptRun({
+      workflowId: run.workflowId,
+      initialState: "work",
+      key: "acme/widget#1",
+      onConflict: { active: "queue", success: "replace" },
+      inputs: {},
+      now: clock.now(),
+    });
+    expect(queued2.action).toBe("queued");
+    const queued2Id = queued2.action === "queued" ? queued2.run.id : "";
     clock.advance(1_000);
 
     const cancelled = await engine.cancel(run.id, "cleanup");
@@ -1810,15 +1824,17 @@ describe("cancelling a run that is already cancelled", () => {
     expect(cancelled.attempts[0]?.status).toBe("cancelled");
     expect(leases.active.size).toBe(0);
     expect(cancelled.completedAt).toEqual(stopped.completedAt);
-    expect(cancelled.terminalReason).toBe("host_stop");
-    expect((await engine.getRun(queued.id))?.status).toBe("queued");
+    expect(cancelled.finishReason).toBe("host_stop");
+    // queued was promoted by finishRun; queued2 was NOT promoted by repeated cancel().
+    expect((await engine.getRun(queued.id))?.status).toBe("running");
+    expect((await engine.getRun(queued2Id))?.status).toBe("queued");
   });
 
   it("keeps the attempt running until the runner accepts the stop", async () => {
     const { leases, clock, store, faults, stopRequests, engine, start } = createSubjectHarness();
     const run = await start();
     const { executionId } = run.attempts[0]!;
-    await store.transitionRun({ runId: run.id, status: "cancelled", now: clock.now() });
+    await store.finishRun({ runId: run.id, status: "cancelled", now: clock.now() });
     faults.runnerUnreachable = true;
 
     const unstopped = await engine.cancel(run.id, "cleanup");
@@ -1837,11 +1853,10 @@ describe("cancelling a run that is already cancelled", () => {
   it("stays cancelled when an agent it could not stop then reports a failure", async () => {
     const { clock, store, faults, engine, start } = createSubjectHarness(authedAgent, "queue");
     const run = await start();
-    const queued = await start();
-    const cancelled = await store.transitionRun({
+    const { run: cancelled } = await store.finishRun({
       runId: run.id,
       status: "cancelled",
-      terminalReason: "host_stop",
+      finishReason: "host_stop",
       now: clock.now(),
     });
     faults.runnerUnreachable = true;
@@ -1855,9 +1870,8 @@ describe("cancelling a run that is already cancelled", () => {
     });
 
     expect(after.status).toBe("cancelled");
-    expect(after.terminalReason).toBe("host_stop");
+    expect(after.finishReason).toBe("host_stop");
     expect(after.completedAt).toEqual(cancelled.completedAt);
-    expect((await engine.getRun(queued.id))?.status).toBe("queued");
   });
 
   it("retries a revocation that failed during the first cancel", async () => {
@@ -1879,7 +1893,7 @@ describe("cancelling a run that is already cancelled", () => {
   });
 
   it.each([
-    ["done", { outcome: "ok" }],
+    ["succeeded", { outcome: "ok" }],
     ["failed", { error: "boom" }],
   ] as const)("leaves a %s run untouched", async (status, completion) => {
     const { leases, engine, start } = createSubjectHarness();

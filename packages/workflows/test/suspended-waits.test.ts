@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineWorkflow, step, terminal } from "../src/dsl.js";
+import { defineWorkflow, finish, step } from "../src/dsl.js";
 import {
   createWorkflowEngine,
   type WorkflowIntegration,
@@ -14,12 +14,17 @@ import {
   createMemoryWorkflowStore,
 } from "../src/testing.js";
 
-/** One workflow per wait kind. Each parks in `work` for a minute, then finishes as `woke`. */
+/** One workflow per wait kind. Each parks in `work` for a minute, then finishes with reason `woke`. */
 const WAITING_WORKFLOWS = {
   sleep: defineWorkflow({
     id: "wait-sleep",
-    on: [{ event: "manual.run", next: "work" }],
-    steps: { work: step.sleep({ duration: "1m", on: { done: terminal.done("woke") } }) },
+    on: [
+      { event: "manual.run", next: "work" },
+      { event: "workflow.call", next: "work" },
+    ],
+    steps: {
+      work: step.sleep({ duration: "1m", on: { done: finish.success({ reason: "woke" }) } }),
+    },
   }),
   gate: defineWorkflow({
     id: "wait-gate",
@@ -29,8 +34,8 @@ const WAITING_WORKFLOWS = {
         title: "Go?",
         choices: [{ id: "go", label: "Go" }],
         timeout: "1m",
-        on: { go: terminal.done() },
-        onTimeout: terminal.done("woke"),
+        on: { go: finish.success() },
+        onTimeout: finish.success({ reason: "woke" }),
       }),
     },
   }),
@@ -40,28 +45,27 @@ const WAITING_WORKFLOWS = {
     steps: {
       work: step.integration("host.wait", {
         timeout: "1m",
-        on: { ok: terminal.done() },
-        onTimeout: terminal.done("woke"),
+        on: { ok: finish.success() },
+        onTimeout: finish.success({ reason: "woke" }),
       }),
     },
   }),
-  wait_workflow: defineWorkflow({
+  workflow: defineWorkflow({
     id: "wait-workflow",
     on: [{ event: "manual.run", next: "work" }],
     steps: {
-      work: step.waitWorkflow({
+      work: step.workflow({
         workflow: "wait-sleep",
-        outputKey: "key",
-        dispatchIfMissing: true,
-        timeout: "1m",
-        onTimeout: terminal.done("woke"),
+        timeout: "30s",
+        on: { success: finish.success() },
+        onTimeout: finish.success({ reason: "woke" }),
       }),
     },
   }),
   pending: defineWorkflow({
     id: "wait-pending",
     on: [{ event: "manual.run", next: "work" }],
-    steps: { work: step.agent({ prompt: "work", on: { ok: terminal.done("woke") } }) },
+    steps: { work: step.agent({ prompt: "work", on: { ok: finish.success({ reason: "woke" }) } }) },
   }),
 } satisfies Record<string, WorkflowIR>;
 
@@ -118,6 +122,11 @@ describe("suspending a step", () => {
           written();
           return new Promise<never>(() => {});
         },
+        async callWorkflow(...args) {
+          await store.callWorkflow(...args);
+          written();
+          return new Promise<never>(() => {});
+        },
       };
 
       const started = createEngine(stopping).start({ workflowId: WAITING_WORKFLOWS[kind].id });
@@ -130,7 +139,11 @@ describe("suspending a step", () => {
       clock.advance(60_000);
       const { wokenRuns } = await createEngine().tick();
 
-      expect(wokenRuns.map((run) => [run.status, run.terminalReason])).toEqual([["done", "woke"]]);
+      expect(
+        wokenRuns
+          .filter((run) => run.workflowId === WAITING_WORKFLOWS[kind].id)
+          .map((run) => [run.status, run.finishReason]),
+      ).toEqual([["succeeded", "woke"]]);
     },
   );
 
@@ -151,6 +164,11 @@ describe("suspending a step", () => {
           const [run] = await store.listRuns();
           await engine[action](run!.id);
           return store.suspendStepAttempt(...args);
+        },
+        async callWorkflow(...args) {
+          const [run] = await store.listRuns();
+          await engine[action](run!.id);
+          return store.callWorkflow(...args);
         },
       };
       const engine = createEngine(interrupted);
@@ -182,7 +200,7 @@ describe("suspending a step", () => {
 
     const open = await store.listOpenGates();
     expect(open.map((gate) => gate.attemptId)).toEqual([run.attempts[1]!.id]);
-    expect((await other.resolveGate(open[0]!.id, { choice: "go" })).status).toBe("done");
+    expect((await other.resolveGate(open[0]!.id, { choice: "go" })).status).toBe("succeeded");
   });
 });
 
@@ -195,7 +213,6 @@ async function createRunningAttempt() {
   const accepted = await store.acceptRun({
     workflowId: "wf",
     initialState: "work",
-    subjectData: {},
     inputs: {},
     now: STARTED_AT,
   });
@@ -234,16 +251,29 @@ describe("memory store suspendStepAttempt", () => {
     ]);
   });
 
-  it.each(["paused", "cancelled"] as const)(
-    "changes nothing when the run is %s",
-    async (status) => {
-      const { store, runId, attempt } = await createRunningAttempt();
-      const before = await store.transitionRun({ runId, status, now: STARTED_AT });
+  it("changes nothing when the run is paused or cancelled", async () => {
+    const paused = await createRunningAttempt();
+    const beforePaused = await paused.store.transitionRun({
+      runId: paused.runId,
+      status: "paused",
+      now: STARTED_AT,
+    });
+    expect(
+      await paused.store.suspendStepAttempt(paused.attempt.id, WAIT, PARKED_AT),
+    ).toBeUndefined();
+    expect(await paused.store.loadRun(paused.runId)).toEqual(beforePaused);
 
-      expect(await store.suspendStepAttempt(attempt.id, WAIT, PARKED_AT)).toBeUndefined();
-      expect(await store.loadRun(runId)).toEqual(before);
-    },
-  );
+    const cancelled = await createRunningAttempt();
+    const { run: beforeCancelled } = await cancelled.store.finishRun({
+      runId: cancelled.runId,
+      status: "cancelled",
+      now: STARTED_AT,
+    });
+    expect(
+      await cancelled.store.suspendStepAttempt(cancelled.attempt.id, WAIT, PARKED_AT),
+    ).toBeUndefined();
+    expect(await cancelled.store.loadRun(cancelled.runId)).toEqual(beforeCancelled);
+  });
 
   it("refuses an attempt that is not running", async () => {
     const { store, runId, attempt } = await createRunningAttempt();
@@ -333,7 +363,7 @@ describe("memory store resumeStepAttempt", () => {
 
   it("changes nothing when the run is cancelled", async () => {
     const { store, runId, attempt } = await createParkedAttempt();
-    await store.transitionRun({ runId, status: "cancelled", now: PARKED_AT });
+    await store.finishRun({ runId, status: "cancelled", now: PARKED_AT });
 
     expect(await store.resumeStepAttempt(attempt.id)).toBeUndefined();
     const run = await store.loadRun(runId);

@@ -2,10 +2,13 @@ import { z } from "zod";
 import { parseDurationMs, type DurationInput } from "./internal/duration.js";
 import {
   collectExprPaths,
+  containsTemplateInterpolation,
   evaluateExpression,
   evaluateStringExpression,
+  evaluateWorkflowKey,
   isJsonObject,
   isJsonValue,
+  WorkflowKeyError,
   type BinaryOperator,
   type ExprNode,
   type ExprPath,
@@ -15,9 +18,14 @@ import {
   type JsonPrimitive,
   type JsonSchema,
   type JsonValue,
+  type StepAttemptStatus,
   type StepEvalState,
 } from "./internal/expression.js";
-import { compileJsonSchema } from "./internal/json-schema.js";
+import {
+  compileJsonSchema,
+  toJsonSchema,
+  validateSchemaPropertyPath,
+} from "./internal/json-schema.js";
 import { validateStateGraph } from "./internal/machine.js";
 import {
   toIntegrationLookup,
@@ -38,20 +46,187 @@ export type {
   JsonPrimitive,
   JsonSchema,
   JsonValue,
+  StepAttemptStatus,
   StepEvalState,
 };
-export { evaluateExpression, evaluateStringExpression, parseDurationMs };
+export {
+  evaluateExpression,
+  evaluateStringExpression,
+  evaluateWorkflowKey,
+  parseDurationMs,
+  WorkflowKeyError,
+};
 
-export type TerminalStatus = "done" | "failed" | "cancelled";
-export type SubjectConflictPolicy = "signal" | "queue" | "ignore" | "cancel_previous";
+export type FinishStatus = "success" | "failed" | "skipped";
+export type ActiveConflictPolicy = "keep" | "queue" | "replace";
+export type SuccessConflictPolicy = "keep" | "replace";
 
-export type TransitionTargetIR =
-  | { readonly next: string }
+export interface ConflictPolicyIR {
+  readonly active: ActiveConflictPolicy;
+  readonly success: SuccessConflictPolicy;
+}
+
+export interface WorkflowConflictPolicyOverrideIR {
+  readonly active?: ActiveConflictPolicy;
+  readonly success?: SuccessConflictPolicy;
+}
+
+/** Callers (`kind: workflow`) may override `success` only, never `active`. */
+export interface WorkflowCallConflictOverrideIR {
+  readonly success?: SuccessConflictPolicy;
+}
+
+export const DEFAULT_CONFLICT_POLICY: ConflictPolicyIR = {
+  active: "keep",
+  success: "replace",
+};
+
+export const RESERVED_STEP_IDS: ReadonlySet<string> = new Set(["success", "failed", "skipped"]);
+
+export type FinishTargetIR =
   | {
-      readonly terminal: TerminalStatus;
+      readonly finish: "success";
+      readonly outcome?: string;
       readonly reason?: string;
       readonly outputs?: Readonly<Record<string, ExprNode>>;
+    }
+  | {
+      readonly finish: "skipped";
+      readonly outcome?: string;
+      readonly reason?: string;
+      readonly outputs?: Readonly<Record<string, ExprNode>>;
+    }
+  | {
+      readonly finish: "failed";
+      readonly reason?: string;
     };
+
+export type TransitionTargetIR = { readonly next: string } | FinishTargetIR;
+
+/** Resolved literal outcome for a `finish` target (`undefined` for `failed`). */
+export function finishOutcomeOf(target: FinishTargetIR): string | undefined {
+  if (target.finish === "failed") {
+    return undefined;
+  }
+  return target.outcome ?? target.finish;
+}
+
+/** Effective conflict policy combining workflow defaults, optional trigger override, and optional caller override. */
+export function resolveConflictPolicy(
+  workflow: Pick<WorkflowIR, "onConflict">,
+  triggerOverride?: WorkflowConflictPolicyOverrideIR,
+  callerOverride?: WorkflowCallConflictOverrideIR,
+): ConflictPolicyIR {
+  const base = workflow.onConflict ?? DEFAULT_CONFLICT_POLICY;
+  const active = triggerOverride?.active ?? base.active;
+  const success = callerOverride?.success ?? triggerOverride?.success ?? base.success;
+  return { active, success };
+}
+
+export class WorkflowInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkflowInputError";
+  }
+}
+
+export interface ResolveWorkflowInputsOptions {
+  readonly trigger?: TriggerIR;
+  readonly event?: {
+    readonly payload: JsonObject;
+    readonly prompt?: string;
+  };
+}
+
+/**
+ * Resolves a workflow's inputs at start time across event triggers, `manual.run`, and
+ * `workflow.call`:
+ * 1. Evaluates `trigger.inputs` mappings (when the matched trigger declares them).
+ * 2. Merges explicitly provided inputs over trigger-mapped values.
+ * 3. Applies declared `default` values and enforces `required: true`, primitive `type`, and
+ *    `choices` uniformly for every entry point.
+ */
+function applyTriggerInputMappings(
+  workflow: Pick<WorkflowIR, "values">,
+  provided: Readonly<Record<string, JsonValue>> | undefined,
+  options: ResolveWorkflowInputsOptions,
+): Record<string, JsonValue> {
+  const resolved: Record<string, JsonValue> = {};
+  if (options.trigger?.inputs !== undefined) {
+    const mappingCtx: ExpressionContext = {
+      event: options.event?.payload ?? null,
+      prompt: options.event?.prompt ?? "",
+      inputs: provided ?? {},
+      run: { key: null },
+      steps: {},
+      gate: { choice: null, note: null, actor: null },
+      values: workflow.values ?? {},
+      executionId: null,
+    };
+    for (const [name, exprNode] of Object.entries(options.trigger.inputs)) {
+      const value = evaluateExpression(exprNode, mappingCtx);
+      if (value !== null) {
+        resolved[name] = value;
+      }
+    }
+  }
+  if (provided !== undefined) {
+    for (const [name, value] of Object.entries(provided)) {
+      if (value !== undefined) {
+        resolved[name] = value;
+      }
+    }
+  }
+  return resolved;
+}
+
+function applyInputSpec(
+  workflowId: string,
+  name: string,
+  spec: InputSpecIR,
+  resolved: Record<string, JsonValue>,
+): void {
+  const current = resolved[name];
+  if (current === undefined || current === null) {
+    if (spec.default !== undefined) {
+      resolved[name] = spec.default;
+    } else if (spec.required === true) {
+      throw new WorkflowInputError(`workflow "${workflowId}": missing required input "${name}"`);
+    }
+  }
+  const value = resolved[name];
+  if (value === undefined || value === null) {
+    return;
+  }
+  const typeOk =
+    spec.type === "number"
+      ? typeof value === "number" && Number.isFinite(value)
+      : typeof value === spec.type;
+  if (!typeOk) {
+    throw new WorkflowInputError(
+      `workflow "${workflowId}": input "${name}" must be of type "${spec.type}"`,
+    );
+  }
+  if (spec.choices !== undefined && !spec.choices.includes(value as JsonPrimitive)) {
+    throw new WorkflowInputError(
+      `workflow "${workflowId}": input "${name}" must be one of: ${spec.choices.map(String).join(", ")}`,
+    );
+  }
+}
+
+export function resolveWorkflowInputs(
+  workflow: Pick<WorkflowIR, "id" | "inputs" | "values">,
+  provided?: Readonly<Record<string, JsonValue>>,
+  options: ResolveWorkflowInputsOptions = {},
+): Record<string, JsonValue> {
+  const resolved = applyTriggerInputMappings(workflow, provided, options);
+  if (workflow.inputs !== undefined) {
+    for (const [name, spec] of Object.entries(workflow.inputs)) {
+      applyInputSpec(workflow.id, name, spec, resolved);
+    }
+  }
+  return resolved;
+}
 
 export interface TriggerRecurrenceIR {
   readonly start: string;
@@ -64,6 +239,8 @@ export interface TriggerIR {
   readonly connection?: string;
   readonly filters?: JsonObject;
   readonly recurrence?: TriggerRecurrenceIR;
+  readonly inputs?: Readonly<Record<string, ExprNode>>;
+  readonly onConflict?: WorkflowConflictPolicyOverrideIR;
   readonly next: string;
 }
 
@@ -121,13 +298,11 @@ export interface OutcomeIR {
 
 export interface StepBaseIR {
   readonly id: string;
-  readonly when?: ExprNode;
   readonly maxLoops?: number;
   /** Routes by reported outcome. `*` catches the outcomes with no route of their own. */
   readonly on: Readonly<Record<string, TransitionTargetIR>>;
   /** Engine results. Each has only its own route: `on` and `*` never apply to them. */
   readonly onMaxLoopsExceeded?: TransitionTargetIR;
-  readonly onSkipped?: TransitionTargetIR;
 }
 
 /** A step that waits on something outside the run, and so can time out. */
@@ -197,12 +372,26 @@ export interface IntegrationStepIR extends TimedStepBaseIR, StepLimitsIR {
   readonly auth?: Readonly<Record<string, AuthGrantIR>>;
 }
 
-export interface WaitWorkflowStepIR extends TimedStepBaseIR {
-  readonly kind: "wait_workflow";
+export interface WorkflowStepIR extends TimedStepBaseIR {
+  readonly kind: "workflow";
   readonly workflow: string;
-  readonly outputKey: ExprNode;
-  readonly dispatchIfMissing?: boolean;
   readonly inputs?: Readonly<Record<string, ExprNode>>;
+  readonly onConflict?: WorkflowCallConflictOverrideIR;
+  readonly onError?: TransitionTargetIR;
+}
+
+export interface BranchCaseIR {
+  readonly if: ExprNode;
+  readonly target: TransitionTargetIR;
+}
+
+export interface BranchStepIR {
+  readonly id: string;
+  readonly kind: "branch";
+  readonly maxLoops?: number;
+  readonly cases: readonly BranchCaseIR[];
+  readonly else: TransitionTargetIR;
+  readonly onMaxLoopsExceeded?: TransitionTargetIR;
 }
 
 export interface GateStepIR extends TimedStepBaseIR {
@@ -222,20 +411,10 @@ export interface SleepStepIR extends StepBaseIR {
 export type StepIR =
   | AgentStepIR
   | IntegrationStepIR
-  | WaitWorkflowStepIR
+  | WorkflowStepIR
+  | BranchStepIR
   | GateStepIR
   | SleepStepIR;
-
-export interface WorkflowSubjectIR {
-  readonly key: ExprNode;
-  readonly onConflict: SubjectConflictPolicy;
-}
-
-export interface WorkflowPublishIR {
-  readonly key: ExprNode;
-  readonly schema?: JsonSchema;
-  readonly payload: Readonly<Record<string, ExprNode>> | ExprNode;
-}
 
 export interface WorkflowIR {
   readonly version: 1;
@@ -245,10 +424,10 @@ export interface WorkflowIR {
   readonly intake?: JsonObject;
   readonly inputs?: Readonly<Record<string, InputSpecIR>>;
   readonly values?: Readonly<Record<string, ExprNode>>;
-  readonly subject?: WorkflowSubjectIR;
+  readonly key?: ExprNode;
+  readonly onConflict?: ConflictPolicyIR;
   readonly maxRuntimeMs?: number;
   readonly states: Readonly<Record<string, StepIR>>;
-  readonly publish?: WorkflowPublishIR;
 }
 
 export interface WorkflowValidationIssue {
@@ -276,19 +455,12 @@ const JsonObjectSchema: z.ZodType<JsonObject> = z.custom<JsonObject>(isJsonObjec
 const ExprPathSchema: z.ZodType<ExprPath> = z.union([
   z.object({ namespace: z.literal("event"), path: z.array(z.string().min(1)) }).strict(),
   z.object({ namespace: z.literal("inputs"), name: z.string().min(1) }).strict(),
-  z.object({ namespace: z.literal("subject"), field: z.literal("key") }).strict(),
-  z
-    .object({
-      namespace: z.literal("subject"),
-      field: z.literal("data"),
-      path: z.array(z.string().min(1)).min(1),
-    })
-    .strict(),
+  z.object({ namespace: z.literal("run"), field: z.literal("key") }).strict(),
   z
     .object({
       namespace: z.literal("steps"),
       stepId: z.string().min(1),
-      field: z.enum(["outcome", "attempts"]),
+      field: z.enum(["outcome", "attempts", "status", "error"]),
     })
     .strict(),
   z
@@ -332,16 +504,68 @@ export const ExprNodeSchema: z.ZodType<ExprNode> = z.lazy(() =>
   ]),
 );
 
-const TransitionTargetSchema: z.ZodType<TransitionTargetIR> = z.union([
-  z.object({ next: z.string().min(1) }).strict(),
+const LiteralOutcomeSchema = z
+  .string()
+  .min(1)
+  .refine((value) => !containsTemplateInterpolation(value), {
+    message: "finish outcome must be a literal string, not an expression",
+  })
+  .refine((value) => value !== "*", {
+    message: '"*" is reserved for catch-all routes and cannot be a finish outcome',
+  });
+
+const FinishTargetSchema: z.ZodType<FinishTargetIR> = z.discriminatedUnion("finish", [
   z
     .object({
-      terminal: z.enum(["done", "failed", "cancelled"]),
+      finish: z.literal("success"),
+      outcome: LiteralOutcomeSchema.optional(),
       reason: z.string().min(1).optional(),
       outputs: z.record(z.string().min(1), ExprNodeSchema).optional(),
     })
     .strict(),
+  z
+    .object({
+      finish: z.literal("skipped"),
+      outcome: LiteralOutcomeSchema.optional(),
+      reason: z.string().min(1).optional(),
+      outputs: z.record(z.string().min(1), ExprNodeSchema).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      finish: z.literal("failed"),
+      reason: z.string().min(1).optional(),
+    })
+    .strict(),
 ]);
+
+const TransitionTargetSchema: z.ZodType<TransitionTargetIR> = z.union([
+  z.object({ next: z.string().min(1) }).strict(),
+  FinishTargetSchema,
+]);
+
+const ActiveConflictSchema = z.enum(["keep", "queue", "replace"]);
+const SuccessConflictSchema = z.enum(["keep", "replace"]);
+
+const ConflictPolicySchema: z.ZodType<ConflictPolicyIR> = z
+  .object({
+    active: ActiveConflictSchema,
+    success: SuccessConflictSchema,
+  })
+  .strict();
+
+const WorkflowConflictPolicyOverrideSchema: z.ZodType<WorkflowConflictPolicyOverrideIR> = z
+  .object({
+    active: ActiveConflictSchema.optional(),
+    success: SuccessConflictSchema.optional(),
+  })
+  .strict();
+
+const WorkflowCallConflictOverrideSchema: z.ZodType<WorkflowCallConflictOverrideIR> = z
+  .object({
+    success: SuccessConflictSchema.optional(),
+  })
+  .strict();
 
 const TriggerRecurrenceSchema = z
   .object({
@@ -357,6 +581,8 @@ const TriggerIRSchema: z.ZodType<TriggerIR> = z
     connection: z.string().min(1).optional(),
     filters: JsonObjectSchema.optional(),
     recurrence: TriggerRecurrenceSchema.optional(),
+    inputs: z.record(z.string().min(1), ExprNodeSchema).optional(),
+    onConflict: WorkflowConflictPolicyOverrideSchema.optional(),
     next: z.string().min(1),
   })
   .strict();
@@ -429,11 +655,9 @@ const GateChoiceSchema: z.ZodType<GateChoiceIR> = z
 
 const StepBaseFields = {
   id: z.string().min(1),
-  when: ExprNodeSchema.optional(),
   maxLoops: z.number().int().positive().optional(),
   on: z.record(z.string().min(1), TransitionTargetSchema),
   onMaxLoopsExceeded: TransitionTargetSchema.optional(),
-  onSkipped: TransitionTargetSchema.optional(),
 };
 
 const TimedStepBaseFields = {
@@ -505,14 +729,32 @@ const IntegrationStepSchema = z
   })
   .strict();
 
-const WaitWorkflowStepSchema = z
+const WorkflowStepSchema = z
   .object({
     ...TimedStepBaseFields,
-    kind: z.literal("wait_workflow"),
+    kind: z.literal("workflow"),
     workflow: z.string().min(1),
-    outputKey: ExprNodeSchema,
-    dispatchIfMissing: z.boolean().optional(),
     inputs: z.record(z.string().min(1), ExprNodeSchema).optional(),
+    onConflict: WorkflowCallConflictOverrideSchema.optional(),
+    onError: TransitionTargetSchema.optional(),
+  })
+  .strict();
+
+const BranchCaseSchema: z.ZodType<BranchCaseIR> = z
+  .object({
+    if: ExprNodeSchema,
+    target: TransitionTargetSchema,
+  })
+  .strict();
+
+const BranchStepSchema = z
+  .object({
+    id: z.string().min(1),
+    kind: z.literal("branch"),
+    maxLoops: z.number().int().positive().optional(),
+    cases: z.array(BranchCaseSchema).min(1),
+    else: TransitionTargetSchema,
+    onMaxLoopsExceeded: TransitionTargetSchema.optional(),
   })
   .strict();
 
@@ -539,7 +781,8 @@ const SleepStepSchema = z
 const StepIRSchema: z.ZodType<StepIR> = z.discriminatedUnion("kind", [
   AgentStepSchema,
   IntegrationStepSchema,
-  WaitWorkflowStepSchema,
+  WorkflowStepSchema,
+  BranchStepSchema,
   GateStepSchema,
   SleepStepSchema,
 ]);
@@ -553,44 +796,61 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
     intake: JsonObjectSchema.optional(),
     inputs: z.record(z.string().min(1), InputSpecSchema).optional(),
     values: z.record(z.string().min(1), ExprNodeSchema).optional(),
-    subject: z
-      .object({
-        key: ExprNodeSchema,
-        onConflict: z.enum(["signal", "queue", "ignore", "cancel_previous"]),
-      })
-      .strict()
-      .optional(),
+    key: ExprNodeSchema.optional(),
+    onConflict: ConflictPolicySchema.optional(),
     maxRuntimeMs: z.number().int().positive().optional(),
     states: z.record(z.string().min(1), StepIRSchema),
-    publish: z
-      .object({
-        key: ExprNodeSchema,
-        schema: JsonObjectSchema.optional(),
-        payload: z.union([ExprNodeSchema, z.record(z.string().min(1), ExprNodeSchema)]),
-      })
-      .strict()
-      .optional(),
   })
   .strict();
 
-/**
- * Validate a `WorkflowIR` structurally and statically:
- * - Schema shape (pure JSON, zero closures)
- * - Non-empty `on` trigger list with existing `next` states and no shadowed triggers
- * - All transition targets exist (or valid terminals)
- * - `on` routes only outcomes the step can report, and every one of them has a route
- * - `maxLoops` comes with `onMaxLoopsExceeded`, and every cycle contains such a state
- * - All `steps.<id>.*` expression references point to existing states
- * - Gate choices are unique and `recommended` matches a declared choice
- * - Sleep steps declare either `durationMs` or `until` (not neither, not both)
- * - Output and publish JSON Schemas compile under strict AJV
- */
+function validateConflictPair(
+  policy: ConflictPolicyIR,
+  path: string,
+  issues: WorkflowValidationIssue[],
+): void {
+  if (policy.active === "queue" && policy.success === "keep") {
+    issues.push({
+      path,
+      message: 'on_conflict cannot combine active: "queue" with success: "keep"',
+    });
+  }
+}
+
+function validateGateStepChoices(
+  key: string,
+  step: GateStepIR,
+  issues: WorkflowValidationIssue[],
+): void {
+  const seenChoiceIds = new Set<string>();
+  for (const choice of step.choices) {
+    if (seenChoiceIds.has(choice.id)) {
+      issues.push({
+        path: `states.${key}.choices`,
+        message: `duplicate gate choice id "${choice.id}"`,
+      });
+    }
+    seenChoiceIds.add(choice.id);
+  }
+  if (step.recommended !== undefined && !seenChoiceIds.has(step.recommended)) {
+    issues.push({
+      path: `states.${key}.recommended`,
+      message: `recommended choice "${step.recommended}" is not in choices`,
+    });
+  }
+}
+
 function validateStepDefinition(
   key: string,
   step: StepIR,
   integrations: IntegrationLookup,
   issues: WorkflowValidationIssue[],
 ): void {
+  if (RESERVED_STEP_IDS.has(key)) {
+    issues.push({
+      path: `states.${key}`,
+      message: `step name "${key}" is reserved for finish targets`,
+    });
+  }
   if (step.id !== key) {
     issues.push({
       path: `states.${key}.id`,
@@ -599,22 +859,7 @@ function validateStepDefinition(
   }
 
   if (step.kind === "gate") {
-    const seenChoiceIds = new Set<string>();
-    for (const choice of step.choices) {
-      if (seenChoiceIds.has(choice.id)) {
-        issues.push({
-          path: `states.${key}.choices`,
-          message: `duplicate gate choice id "${choice.id}"`,
-        });
-      }
-      seenChoiceIds.add(choice.id);
-    }
-    if (step.recommended !== undefined && !seenChoiceIds.has(step.recommended)) {
-      issues.push({
-        path: `states.${key}.recommended`,
-        message: `recommended choice "${step.recommended}" is not in choices`,
-      });
-    }
+    validateGateStepChoices(key, step, issues);
   }
 
   if (step.kind === "sleep" && (step.durationMs !== undefined) === (step.until !== undefined)) {
@@ -658,7 +903,7 @@ function validateStepDefinition(
 }
 
 export interface ValidateWorkflowOptions {
-  /** When given, integration steps are checked against the outcomes their integration lists. */
+  /** When given, integration steps are checked against their declared outcomes and output schemas. */
   readonly integrations?: IntegrationRegistry | readonly WorkflowIntegration[];
 }
 
@@ -683,26 +928,18 @@ export function validateWorkflowIR(
   if (stateIds.size === 0) {
     issues.push({ path: "states", message: "workflow must declare at least one state" });
   }
-  validateTriggers(ir.on, stateIds, issues);
+  if (ir.onConflict !== undefined) {
+    validateConflictPair(ir.onConflict, "onConflict", issues);
+  }
+  validateTriggers(ir, stateIds, issues);
 
   const integrations = toIntegrationLookup(options.integrations);
   for (const [key, step] of Object.entries(ir.states)) {
     validateStepDefinition(key, step, integrations, issues);
   }
 
-  if (ir.publish?.schema !== undefined) {
-    try {
-      compileJsonSchema(ir.publish.schema);
-    } catch (error) {
-      issues.push({
-        path: "publish.schema",
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
   issues.push(...validateStateGraph(ir.states));
-  issues.push(...validateExpressionReferences(ir, stateIds));
+  issues.push(...validateExpressionReferences(ir, stateIds, integrations));
 
   if (issues.length > 0) {
     throw new WorkflowValidationError(issues);
@@ -712,18 +949,25 @@ export function validateWorkflowIR(
 }
 
 function validateTriggers(
-  triggers: readonly TriggerIR[],
+  ir: WorkflowIR,
   stateIds: ReadonlySet<string>,
   issues: WorkflowValidationIssue[],
 ): void {
   const unconditionedEvents = new Set<string>();
-  for (let i = 0; i < triggers.length; i += 1) {
-    const trigger = triggers[i]!;
+  for (let i = 0; i < ir.on.length; i += 1) {
+    const trigger = ir.on[i]!;
     if (!stateIds.has(trigger.next)) {
       issues.push({
         path: `on.${i}.next`,
         message: `step "${trigger.next}" does not exist in states`,
       });
+    }
+    if (trigger.onConflict !== undefined) {
+      validateConflictPair(
+        resolveConflictPolicy(ir, trigger.onConflict),
+        `on.${i}.onConflict`,
+        issues,
+      );
     }
     if (unconditionedEvents.has(trigger.event)) {
       issues.push({
@@ -736,14 +980,35 @@ function validateTriggers(
   }
 }
 
+function validateAgentExprRefs(
+  prefix: string,
+  step: AgentStepIR,
+  checkExpr: (expr: ExprNode | undefined, location: string) => void,
+): void {
+  checkExpr(step.title, `${prefix}.title`);
+  checkExpr(step.prompt, `${prefix}.prompt`);
+  const wt = step.target?.worktree;
+  if (wt !== undefined) {
+    if (wt.mode === "branch-off") {
+      checkExpr(wt.newBranch, `${prefix}.target.worktree.newBranch`);
+    } else if (wt.mode === "checkout-branch") {
+      checkExpr(wt.branch, `${prefix}.target.worktree.branch`);
+    } else {
+      checkExpr(wt.prNumber, `${prefix}.target.worktree.prNumber`);
+    }
+  }
+  for (const [envKey, envExpr] of Object.entries(step.env ?? {})) {
+    checkExpr(envExpr, `${prefix}.env.${envKey}`);
+  }
+}
+
 function validateStepExpressionReferences(
   prefix: string,
   step: StepIR,
   checkExpr: (expr: ExprNode | undefined, location: string) => void,
 ): void {
-  checkExpr(step.when, `${prefix}.when`);
   for (const { path, target } of routesOf(step)) {
-    if ("terminal" in target && target.outputs !== undefined) {
+    if ("finish" in target && target.finish !== "failed" && target.outputs !== undefined) {
       for (const [outKey, outExpr] of Object.entries(target.outputs)) {
         checkExpr(outExpr, `${prefix}.${path}.outputs.${outKey}`);
       }
@@ -751,36 +1016,22 @@ function validateStepExpressionReferences(
   }
   switch (step.kind) {
     case "agent":
-      checkExpr(step.title, `${prefix}.title`);
-      checkExpr(step.prompt, `${prefix}.prompt`);
-      if (step.target?.worktree !== undefined) {
-        const wt = step.target.worktree;
-        if (wt.mode === "branch-off") {
-          checkExpr(wt.newBranch, `${prefix}.target.worktree.newBranch`);
-        } else if (wt.mode === "checkout-branch") {
-          checkExpr(wt.branch, `${prefix}.target.worktree.branch`);
-        } else {
-          checkExpr(wt.prNumber, `${prefix}.target.worktree.prNumber`);
-        }
-      }
-      if (step.env !== undefined) {
-        for (const [envKey, envExpr] of Object.entries(step.env)) {
-          checkExpr(envExpr, `${prefix}.env.${envKey}`);
-        }
-      }
+      validateAgentExprRefs(prefix, step, checkExpr);
       break;
     case "integration":
       for (const [inputKey, inputExpr] of Object.entries(step.input)) {
         checkExpr(inputExpr, `${prefix}.input.${inputKey}`);
       }
       break;
-    case "wait_workflow":
-      checkExpr(step.outputKey, `${prefix}.outputKey`);
-      if (step.inputs !== undefined) {
-        for (const [inputKey, inputExpr] of Object.entries(step.inputs)) {
-          checkExpr(inputExpr, `${prefix}.inputs.${inputKey}`);
-        }
+    case "workflow":
+      for (const [inputKey, inputExpr] of Object.entries(step.inputs ?? {})) {
+        checkExpr(inputExpr, `${prefix}.inputs.${inputKey}`);
       }
+      break;
+    case "branch":
+      step.cases.forEach((branchCase, index) => {
+        checkExpr(branchCase.if, `${prefix}.cases.${index}.if`);
+      });
       break;
     case "gate":
       checkExpr(step.title, `${prefix}.title`);
@@ -792,23 +1043,87 @@ function validateStepExpressionReferences(
   }
 }
 
+function collectStepOutputSchemas(
+  ir: WorkflowIR,
+  integrations: IntegrationLookup,
+): Map<string, JsonSchema> {
+  const schemas = new Map<string, JsonSchema>();
+  for (const [stateId, step] of Object.entries(ir.states)) {
+    if (step.kind === "agent" && step.outputSchema !== undefined) {
+      schemas.set(stateId, step.outputSchema);
+    } else if (step.kind === "integration") {
+      const spec = integrations(step.integration)?.steps?.[step.step];
+      if (spec?.outputSchema !== undefined) {
+        schemas.set(stateId, toJsonSchema(spec.outputSchema));
+      }
+    }
+  }
+  return schemas;
+}
+
 function validateExpressionReferences(
   ir: WorkflowIR,
   stateIds: ReadonlySet<string>,
+  integrations: IntegrationLookup,
 ): WorkflowValidationIssue[] {
   const issues: WorkflowValidationIssue[] = [];
   const declaredValues = new Set(Object.keys(ir.values ?? {}));
+  const stepOutputSchemas = collectStepOutputSchemas(ir, integrations);
 
-  const checkExpr = (expr: ExprNode | undefined, location: string): void => {
+  const validateStepPath = (
+    refPath: Extract<ExprPath, { readonly namespace: "steps" }>,
+    location: string,
+  ): void => {
+    if (!stateIds.has(refPath.stepId)) {
+      issues.push({
+        path: location,
+        message: `expression references unknown step "${refPath.stepId}"`,
+      });
+      return;
+    }
+    if (refPath.field !== "outputs") {
+      return;
+    }
+    const schema = stepOutputSchemas.get(refPath.stepId);
+    if (schema === undefined) {
+      return;
+    }
+    const check = validateSchemaPropertyPath(schema, refPath.path);
+    if (!check.ok) {
+      issues.push({
+        path: location,
+        message: `step "${refPath.stepId}" outputs: ${check.message}`,
+      });
+    }
+  };
+
+  const checkExpr = (
+    expr: ExprNode | undefined,
+    location: string,
+    options?: { readonly disallowStepsAndRunKey?: boolean },
+  ): void => {
     if (expr === undefined) {
       return;
     }
     for (const refPath of collectExprPaths(expr)) {
-      if (refPath.namespace === "steps" && !stateIds.has(refPath.stepId)) {
-        issues.push({
-          path: location,
-          message: `expression references unknown step "${refPath.stepId}"`,
-        });
+      if (options?.disallowStepsAndRunKey === true) {
+        if (refPath.namespace === "steps") {
+          issues.push({
+            path: location,
+            message: `expression cannot reference step "${refPath.stepId}" before the run starts`,
+          });
+          continue;
+        }
+        if (refPath.namespace === "run") {
+          issues.push({
+            path: location,
+            message: "expression cannot reference run.key before the key is evaluated",
+          });
+          continue;
+        }
+      }
+      if (refPath.namespace === "steps") {
+        validateStepPath(refPath, location);
       }
       if (refPath.namespace === "values" && !declaredValues.has(refPath.name)) {
         issues.push({
@@ -819,19 +1134,16 @@ function validateExpressionReferences(
     }
   };
 
-  checkExpr(ir.subject?.key, "subject.key");
-  for (const [name, valueExpr] of Object.entries(ir.values ?? {})) {
-    checkExpr(valueExpr, `values.${name}`);
-  }
-  if (ir.publish !== undefined) {
-    checkExpr(ir.publish.key, "publish.key");
-    if ("kind" in ir.publish.payload) {
-      checkExpr(ir.publish.payload as ExprNode, "publish.payload");
-    } else {
-      for (const [field, fieldExpr] of Object.entries(ir.publish.payload)) {
-        checkExpr(fieldExpr, `publish.payload.${field}`);
+  checkExpr(ir.key, "key", { disallowStepsAndRunKey: true });
+  ir.on.forEach((trigger, index) => {
+    if (trigger.inputs !== undefined) {
+      for (const [inputName, inputExpr] of Object.entries(trigger.inputs)) {
+        checkExpr(inputExpr, `on.${index}.inputs.${inputName}`, { disallowStepsAndRunKey: true });
       }
     }
+  });
+  for (const [name, valueExpr] of Object.entries(ir.values ?? {})) {
+    checkExpr(valueExpr, `values.${name}`);
   }
 
   for (const [stateId, step] of Object.entries(ir.states)) {

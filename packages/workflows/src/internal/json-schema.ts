@@ -54,6 +54,10 @@ export function isZodSchema(value: unknown): value is z.ZodType {
   return value instanceof z.ZodType;
 }
 
+export function toJsonSchema(schema: JsonSchema | z.ZodType): JsonSchema {
+  return isZodSchema(schema) ? zodToJsonSchema(schema) : normalizeJsonSchema(schema);
+}
+
 export function compileJsonSchema(schema: JsonSchema): CompiledJsonSchema {
   const normalized = normalizeJsonSchema(schema);
   const ajv = new AjvCtor({ allErrors: true, strict: true });
@@ -110,6 +114,166 @@ export function finiteSchemaChoices(
     return undefined;
   }
   return finiteChoices(node, schema, new Set());
+}
+
+export type SchemaPathCheck =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * Validates that `path` (e.g. `["priority"]` or `["meta", "owner"]`) can exist on values
+ * conforming to `schema`. Catches typos in `steps.<id>.outputs.<prop>` references against
+ * declared `properties` while allowing open maps (`additionalProperties: true` or object schema,
+ * `patternProperties`, or object schemas with no `properties`).
+ */
+export function validateSchemaPropertyPath(
+  schema: JsonSchema,
+  path: readonly string[],
+): SchemaPathCheck {
+  return checkPathOnNode(schema, path, [], schema, new Set());
+}
+
+function checkBranchSchemas(
+  branches: readonly unknown[],
+  remaining: readonly string[],
+  traversed: readonly string[],
+  root: unknown,
+  seen: Set<unknown>,
+): SchemaPathCheck | undefined {
+  let lastError: SchemaPathCheck | undefined;
+  for (const branch of branches) {
+    const res = checkPathOnNode(branch, remaining, traversed, root, new Set(seen));
+    if (res.ok) {
+      return res;
+    }
+    lastError = res;
+  }
+  return lastError;
+}
+
+function checkAllOfSchema(
+  branches: readonly unknown[],
+  remaining: readonly string[],
+  traversed: readonly string[],
+  root: unknown,
+  seen: Set<unknown>,
+): SchemaPathCheck | undefined {
+  const mergedProps: Record<string, unknown> = {};
+  let hasOpenBranch = false;
+  for (const branch of branches) {
+    const r = resolveSchema(branch, root, new Set(seen));
+    if (!isRecord(r)) {
+      continue;
+    }
+    if (isRecord(r["properties"])) {
+      Object.assign(mergedProps, r["properties"]);
+    } else if (r["additionalProperties"] !== false) {
+      hasOpenBranch = true;
+    }
+  }
+  const seg = remaining[0]!;
+  if (Object.hasOwn(mergedProps, seg)) {
+    return checkPathOnNode(mergedProps[seg], remaining.slice(1), [...traversed, seg], root, seen);
+  }
+  return hasOpenBranch ? { ok: true } : undefined;
+}
+
+function checkObjectProperty(
+  resolved: Record<string, unknown>,
+  remaining: readonly string[],
+  traversed: readonly string[],
+  root: unknown,
+  seen: Set<unknown>,
+): SchemaPathCheck {
+  const seg = remaining[0]!;
+  const rest = remaining.slice(1);
+  const nextTraversed = [...traversed, seg];
+  const at = traversed.length === 0 ? "" : ` at "${traversed.join(".")}"`;
+
+  const properties = resolved["properties"];
+  if (isRecord(properties)) {
+    if (Object.hasOwn(properties, seg)) {
+      return checkPathOnNode(properties[seg], rest, nextTraversed, root, seen);
+    }
+    const patternProps = resolved["patternProperties"];
+    if (isRecord(patternProps)) {
+      for (const [pattern, subSchema] of Object.entries(patternProps)) {
+        if (new RegExp(pattern, "u").test(seg)) {
+          return checkPathOnNode(subSchema, rest, nextTraversed, root, seen);
+        }
+      }
+    }
+    const additional = resolved["additionalProperties"];
+    if (additional === true) {
+      return { ok: true };
+    }
+    if (isRecord(additional)) {
+      return checkPathOnNode(additional, rest, nextTraversed, root, seen);
+    }
+    const declared = Object.keys(properties).sort().join(", ");
+    return {
+      ok: false,
+      message: `property "${seg}" is not declared in output schema${at} (declared: ${declared || "none"})`,
+    };
+  }
+
+  const additional = resolved["additionalProperties"];
+  if (additional === false) {
+    return { ok: false, message: `property "${seg}" is not allowed by output schema${at}` };
+  }
+  if (isRecord(additional)) {
+    return checkPathOnNode(additional, rest, nextTraversed, root, seen);
+  }
+  return { ok: true };
+}
+
+function checkPathOnNode(
+  node: unknown,
+  remaining: readonly string[],
+  traversed: readonly string[],
+  root: unknown,
+  seen: Set<unknown>,
+): SchemaPathCheck {
+  if (remaining.length === 0) {
+    return { ok: true };
+  }
+  const resolved = resolveSchema(node, root, seen);
+  if (!isRecord(resolved)) {
+    return { ok: true };
+  }
+
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const branches = resolved[key];
+    if (Array.isArray(branches)) {
+      const result = checkBranchSchemas(branches, remaining, traversed, root, seen);
+      if (result !== undefined) {
+        return result;
+      }
+    }
+  }
+
+  if (Array.isArray(resolved["allOf"])) {
+    const result = checkAllOfSchema(resolved["allOf"], remaining, traversed, root, seen);
+    if (result !== undefined) {
+      return result;
+    }
+  }
+
+  const typeField = resolved["type"];
+  const acceptsObject =
+    typeField === undefined ||
+    typeField === "object" ||
+    (Array.isArray(typeField) && typeField.includes("object"));
+
+  if (!acceptsObject) {
+    const at = traversed.length === 0 ? "root" : `"${traversed.join(".")}"`;
+    return {
+      ok: false,
+      message: `cannot read property "${remaining[0]!}" on non-object field ${at}`,
+    };
+  }
+
+  return checkObjectProperty(resolved, remaining, traversed, root, seen);
 }
 
 function resolveSchemaAtPath(

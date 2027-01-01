@@ -2,6 +2,7 @@ import { load as parseYaml } from "js-yaml";
 import { assembleWorkflowIR, canonicalizeStep } from "./dsl.js";
 import { parseDurationMs } from "./internal/duration.js";
 import {
+  containsTemplateInterpolation,
   isJsonObject,
   isJsonValue,
   parseExpression,
@@ -15,14 +16,24 @@ import {
 import { normalizeJsonSchema } from "./internal/json-schema.js";
 import { untimedStepRefusal } from "./internal/routes.js";
 import { PACE_FORMAT_REFUSAL, parsePace, UNLIMITED_STEP_REFUSAL } from "./internal/step-limits.js";
-import { normalizeStepRetry, UNRETRYABLE_STEP_REFUSAL } from "./internal/step-retry.js";
 import {
+  normalizeStepRetry,
+  UNERRORABLE_STEP_REFUSAL,
+  UNRETRYABLE_STEP_REFUSAL,
+} from "./internal/step-retry.js";
+import {
+  DEFAULT_CONFLICT_POLICY,
   validateWorkflowIR,
+  type ActiveConflictPolicy,
   type AgentSpecIR,
   type AgentStepIR,
   type AgentTargetIR,
   type AllowOutputIR,
   type AuthGrantIR,
+  type BranchCaseIR,
+  type BranchStepIR,
+  type ConflictPolicyIR,
+  type FinishStatus,
   type GateChoiceIR,
   type GateStepIR,
   type InputSpecIR,
@@ -33,12 +44,13 @@ import {
   type StepLimitsIR,
   type StepPaceIR,
   type StepRetryIR,
-  type SubjectConflictPolicy,
-  type TerminalStatus,
+  type SuccessConflictPolicy,
   type TransitionTargetIR,
   type TriggerIR,
-  type WaitWorkflowStepIR,
+  type WorkflowCallConflictOverrideIR,
+  type WorkflowConflictPolicyOverrideIR,
   type WorkflowIR,
+  type WorkflowStepIR,
   type WorktreeTargetIR,
 } from "./ir.js";
 
@@ -55,8 +67,6 @@ export class WorkflowYamlError extends Error {
 
 const KNOWN_AGENT_STEP_KEYS = new Set([
   "kind",
-  "when",
-  "if",
   "max_loops",
   "maxLoops",
   "concurrency",
@@ -87,8 +97,34 @@ const KNOWN_AGENT_STEP_KEYS = new Set([
   "on",
   "on_max_loops_exceeded",
   "onMaxLoopsExceeded",
-  "on_skipped",
-  "onSkipped",
+  "on_error",
+  "onError",
+]);
+
+const KNOWN_BRANCH_STEP_KEYS = new Set([
+  "kind",
+  "max_loops",
+  "maxLoops",
+  "cases",
+  "else",
+  "on_max_loops_exceeded",
+  "onMaxLoopsExceeded",
+]);
+
+const KNOWN_WORKFLOW_STEP_KEYS = new Set([
+  "kind",
+  "workflow",
+  "inputs",
+  "on_conflict",
+  "onConflict",
+  "timeout",
+  "max_loops",
+  "maxLoops",
+  "on",
+  "on_timeout",
+  "onTimeout",
+  "on_max_loops_exceeded",
+  "onMaxLoopsExceeded",
   "on_error",
   "onError",
 ]);
@@ -110,10 +146,44 @@ export function compileWorkflowYaml(source: string): WorkflowIR {
   return compileWorkflowObject(raw);
 }
 
+function parseWorkflowStates(
+  raw: Record<string, unknown>,
+  hasRun: boolean,
+): Record<string, StepIR> {
+  if (hasRun) {
+    if (!isPlainObject(raw["run"])) {
+      throw new WorkflowYamlError("run", '"run" must be a mapping');
+    }
+    return { run: parseAgentStep("run", raw["run"], "run", true) };
+  }
+  const rawStates = raw["states"] ?? raw["steps"];
+  if (!isPlainObject(rawStates)) {
+    throw new WorkflowYamlError("$", 'workflow must declare "states" (or 1-state "run")');
+  }
+  const states: Record<string, StepIR> = {};
+  for (const [stateId, stateBody] of Object.entries(rawStates)) {
+    states[stateId] = parseStep(stateId, stateBody, `states.${stateId}`);
+  }
+  return states;
+}
+
 /** Compile an already-parsed plain YAML object into pure validated JSON `WorkflowIR`. */
 export function compileWorkflowObject(raw: unknown): WorkflowIR {
   if (!isPlainObject(raw)) {
     throw new WorkflowYamlError("$", "workflow document must be a YAML mapping");
+  }
+
+  if (raw["subject"] !== undefined) {
+    throw new WorkflowYamlError(
+      "subject",
+      '"subject" was removed; use top-level "key" and "on_conflict"',
+    );
+  }
+  if (raw["publish"] !== undefined) {
+    throw new WorkflowYamlError(
+      "publish",
+      '"publish" was removed; use finish outputs and kind: workflow',
+    );
   }
 
   const id = readOptionalString(raw, "id", "$") ?? readOptionalString(raw, "name", "$");
@@ -121,56 +191,31 @@ export function compileWorkflowObject(raw: unknown): WorkflowIR {
     throw new WorkflowYamlError("$", 'workflow requires a non-empty "id" or "name"');
   }
 
-  const enabled = readOptionalBoolean(raw, "enabled", "$") ?? true;
-  const intake = parseOptionalJsonObject(raw["intake"], "intake");
-  const inputs = parseOptionalInputs(raw["inputs"], "inputs");
-  const values = parseOptionalExprRecord(raw["values"], "values");
-  const maxRuntimeRaw = raw["max_runtime"] ?? raw["maxRuntime"];
-  const maxRuntimeMs =
-    maxRuntimeRaw === undefined ? undefined : parseYamlDuration(maxRuntimeRaw, "max_runtime");
-
   const hasRun = raw["run"] !== undefined;
   const hasStates = raw["states"] !== undefined || raw["steps"] !== undefined;
   if (hasRun && hasStates) {
     throw new WorkflowYamlError("$", 'workflow cannot declare both "run" and "states"/"steps"');
   }
 
-  const on = parseOnList(raw["on"], "on", hasRun ? "run" : undefined);
-
-  let states: Record<string, StepIR>;
-
-  if (hasRun) {
-    if (!isPlainObject(raw["run"])) {
-      throw new WorkflowYamlError("run", '"run" must be a mapping');
-    }
-    states = {
-      run: parseAgentStep("run", raw["run"], "run", true),
-    };
-  } else {
-    const rawStates = raw["states"] ?? raw["steps"];
-    if (!isPlainObject(rawStates)) {
-      throw new WorkflowYamlError("$", 'workflow must declare "states" (or 1-state "run")');
-    }
-    states = {};
-    for (const [stateId, stateBody] of Object.entries(rawStates)) {
-      states[stateId] = parseStep(stateId, stateBody, `states.${stateId}`);
-    }
-  }
-
-  const subject = parseOptionalSubject(raw["subject"], "subject");
-  const publish = parseOptionalPublish(raw["publish"], "publish");
+  const keyRaw = readOptionalString(raw, "key", "$");
+  const onConflictRaw = raw["on_conflict"] ?? raw["onConflict"];
+  const maxRuntimeRaw = raw["max_runtime"] ?? raw["maxRuntime"];
 
   const ir = assembleWorkflowIR({
     id,
-    enabled,
-    on,
-    intake,
-    inputs,
-    values,
-    subject,
-    maxRuntimeMs,
-    states,
-    publish,
+    enabled: readOptionalBoolean(raw, "enabled", "$") ?? true,
+    on: parseOnList(raw["on"], "on", hasRun ? "run" : undefined),
+    intake: parseOptionalJsonObject(raw["intake"], "intake"),
+    inputs: parseOptionalInputs(raw["inputs"], "inputs"),
+    values: parseOptionalExprRecord(raw["values"], "values"),
+    key: keyRaw === undefined ? undefined : parseTemplateExpression(keyRaw),
+    onConflict:
+      onConflictRaw === undefined
+        ? undefined
+        : parseTopLevelConflictPolicy(onConflictRaw, "on_conflict"),
+    maxRuntimeMs:
+      maxRuntimeRaw === undefined ? undefined : parseYamlDuration(maxRuntimeRaw, "max_runtime"),
+    states: parseWorkflowStates(raw, hasRun),
   });
 
   return validateWorkflowIR(ir);
@@ -198,6 +243,8 @@ function parseOnList(value: unknown, path: string, shorthandNext?: string): read
       connection?: string;
       filters?: JsonObject;
       recurrence?: TriggerIR["recurrence"];
+      inputs?: Readonly<Record<string, ExprNode>>;
+      onConflict?: WorkflowConflictPolicyOverrideIR;
       next: string;
     } = { event, next };
     const connection = readOptionalString(rawTrigger, "connection", itemPath);
@@ -218,21 +265,49 @@ function parseOnList(value: unknown, path: string, shorthandNext?: string): read
       const timezone = readOptionalString(rec, "timezone", `${itemPath}.recurrence`);
       trigger.recurrence = timezone === undefined ? { start, rule } : { start, rule, timezone };
     }
+    if (rawTrigger["inputs"] !== undefined) {
+      trigger.inputs = parseExprRecord(rawTrigger["inputs"], `${itemPath}.inputs`);
+    }
+    const onConflictRaw = rawTrigger["on_conflict"] ?? rawTrigger["onConflict"];
+    if (onConflictRaw !== undefined) {
+      trigger.onConflict = parseConflictOverride(onConflictRaw, `${itemPath}.on_conflict`);
+    }
     return trigger;
   });
+}
+
+function refuseRemovedStepFields(raw: Record<string, unknown>, path: string): void {
+  for (const field of ["when", "if", "on_skipped", "onSkipped"] as const) {
+    if (raw[field] !== undefined) {
+      throw new WorkflowYamlError(
+        `${path}.${field}`,
+        `"${field}" was removed; use a kind: branch step instead`,
+      );
+    }
+  }
 }
 
 function parseStep(stateId: string, raw: unknown, path: string): StepIR {
   if (!isPlainObject(raw)) {
     throw new WorkflowYamlError(path, "step definition must be a mapping");
   }
+  refuseRemovedStepFields(raw, path);
   const kind = readRequiredString(raw, "kind", path);
 
   if (kind === "agent") {
     return parseAgentStep(stateId, raw, path, false);
   }
+  if (kind === "workflow") {
+    return parseWorkflowStep(stateId, raw, path);
+  }
+  if (kind === "branch") {
+    return parseBranchStep(stateId, raw, path);
+  }
   if (kind === "wait.workflow" || kind === "wait_workflow") {
-    return parseWaitWorkflowStep(stateId, raw, path);
+    throw new WorkflowYamlError(
+      `${path}.kind`,
+      `"${kind}" was removed; use kind: workflow instead`,
+    );
   }
   if (kind === "gate") {
     return parseGateStep(stateId, raw, path);
@@ -266,7 +341,7 @@ function parseAgentTransitions(
   if (rawOn !== undefined) {
     return parseTransitions(rawOn, `${path}.on`);
   }
-  return isShorthand ? { ok: { terminal: "done" } } : {};
+  return isShorthand ? { ok: { finish: "success" } } : {};
 }
 
 function parseAgentStep(
@@ -275,6 +350,7 @@ function parseAgentStep(
   path: string,
   isShorthand: boolean,
 ): AgentStepIR {
+  refuseRemovedStepFields(raw, path);
   refuseTimeoutRoute("agent", raw, path);
   const titleRaw = readOptionalString(raw, "title", path);
   const autoArchiveKey = raw["auto_archive"] !== undefined ? "auto_archive" : "autoArchive";
@@ -284,7 +360,6 @@ function parseAgentStep(
   const step: AgentStepIR = {
     id: stateId,
     kind: "agent",
-    when: parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`),
     maxLoops: parseOptionalPositiveInt(raw["max_loops"] ?? raw["maxLoops"], `${path}.max_loops`),
     ...parseStepLimits(raw, path),
     ...parseStepRetry(stateId, raw, path),
@@ -327,7 +402,6 @@ function parseIntegrationStep(
   raw: Record<string, unknown>,
   path: string,
 ): IntegrationStepIR {
-  const when = parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`);
   const maxLoops = parseOptionalPositiveInt(
     raw["max_loops"] ?? raw["maxLoops"],
     `${path}.max_loops`,
@@ -343,7 +417,6 @@ function parseIntegrationStep(
   const step: {
     id: string;
     kind: "integration";
-    when?: ExprNode;
     maxLoops?: number;
     integration: string;
     step: string;
@@ -359,7 +432,6 @@ function parseIntegrationStep(
     input,
     on,
   };
-  if (when !== undefined) step.when = when;
   if (maxLoops !== undefined) step.maxLoops = maxLoops;
   if (auth !== undefined) step.auth = auth;
   if (timeoutMs !== undefined) step.timeoutMs = timeoutMs;
@@ -371,71 +443,150 @@ function parseIntegrationStep(
   }) as IntegrationStepIR;
 }
 
-function parseWaitWorkflowStep(
+function parseWorkflowStep(
   stateId: string,
   raw: Record<string, unknown>,
   path: string,
-): WaitWorkflowStepIR {
+): WorkflowStepIR {
   refuseStepLimits(raw, path);
-  refuseStepRetry(raw, path);
-  const when = parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`);
+  refuseStepRetryOnly(raw, path);
+  for (const removed of [
+    "output_key",
+    "outputKey",
+    "correlation_key",
+    "correlationKey",
+    "dispatch_if_missing",
+    "dispatchIfMissing",
+  ] as const) {
+    if (raw[removed] !== undefined) {
+      throw new WorkflowYamlError(
+        `${path}.${removed}`,
+        `"${removed}" was removed in kind: workflow`,
+      );
+    }
+  }
+  const unknownKey = Object.keys(raw).find((key) => !KNOWN_WORKFLOW_STEP_KEYS.has(key));
+  if (unknownKey !== undefined) {
+    throw new WorkflowYamlError(
+      `${path}.${unknownKey}`,
+      `unknown workflow step property "${unknownKey}"`,
+    );
+  }
   const maxLoops = parseOptionalPositiveInt(
     raw["max_loops"] ?? raw["maxLoops"],
     `${path}.max_loops`,
   );
   const workflow = readRequiredString(raw, "workflow", path);
-  const outputKeyRaw =
-    readOptionalString(raw, "output_key", path) ??
-    readOptionalString(raw, "outputKey", path) ??
-    readOptionalString(raw, "correlation_key", path) ??
-    readOptionalString(raw, "correlationKey", path);
-  if (outputKeyRaw === undefined) {
-    throw new WorkflowYamlError(
-      path,
-      'wait.workflow step requires "output_key" or "correlation_key"',
-    );
-  }
-  const dispatchRaw = raw["dispatch_if_missing"] ?? raw["dispatchIfMissing"];
-  if (dispatchRaw !== undefined && typeof dispatchRaw !== "boolean") {
-    throw new WorkflowYamlError(`${path}.dispatch_if_missing`, "must be a boolean");
-  }
   const inputs =
     raw["inputs"] === undefined ? undefined : parseExprRecord(raw["inputs"], `${path}.inputs`);
+  const onConflictRaw = raw["on_conflict"] ?? raw["onConflict"];
+  const onConflict =
+    onConflictRaw === undefined
+      ? undefined
+      : parseWorkflowCallConflictOverride(onConflictRaw, `${path}.on_conflict`);
   const timeoutRaw = raw["timeout"];
   const timeoutMs =
     timeoutRaw === undefined ? undefined : parseYamlDuration(timeoutRaw, `${path}.timeout`);
   const on = parseTransitions(raw["on"] ?? {}, `${path}.on`);
+  const onError = parseOptionalRoute(raw["on_error"] ?? raw["onError"], `${path}.on_error`);
 
   const step: {
     id: string;
-    kind: "wait_workflow";
-    when?: ExprNode;
+    kind: "workflow";
     maxLoops?: number;
     workflow: string;
-    outputKey: ExprNode;
-    dispatchIfMissing?: boolean;
     inputs?: Readonly<Record<string, ExprNode>>;
+    onConflict?: WorkflowCallConflictOverrideIR;
     timeoutMs?: number;
     on: Readonly<Record<string, TransitionTargetIR>>;
+    onError?: TransitionTargetIR;
   } = {
     id: stateId,
-    kind: "wait_workflow",
+    kind: "workflow",
     workflow,
-    outputKey: parseTemplateExpression(outputKeyRaw),
     on,
   };
-  if (when !== undefined) step.when = when;
   if (maxLoops !== undefined) step.maxLoops = maxLoops;
-  if (dispatchRaw !== undefined) step.dispatchIfMissing = dispatchRaw;
   if (inputs !== undefined) step.inputs = inputs;
+  if (onConflict !== undefined) step.onConflict = onConflict;
   if (timeoutMs !== undefined) step.timeoutMs = timeoutMs;
-  return canonicalizeStep({ ...step, ...parseTimedEngineRoutes(raw, path) }) as WaitWorkflowStepIR;
+  if (onError !== undefined) step.onError = onError;
+  return canonicalizeStep({ ...step, ...parseTimedEngineRoutes(raw, path) }) as WorkflowStepIR;
+}
+
+function parseBranchStep(
+  stateId: string,
+  raw: Record<string, unknown>,
+  path: string,
+): BranchStepIR {
+  refuseStepLimits(raw, path);
+  refuseStepRetryAndError(raw, path);
+  refuseTimeoutRoute("branch", raw, path);
+  if (raw["timeout"] !== undefined) {
+    throw new WorkflowYamlError(`${path}.timeout`, untimedStepRefusal("branch", "timeout"));
+  }
+  const unknownKey = Object.keys(raw).find((key) => !KNOWN_BRANCH_STEP_KEYS.has(key));
+  if (unknownKey !== undefined) {
+    throw new WorkflowYamlError(
+      `${path}.${unknownKey}`,
+      `unknown branch step property "${unknownKey}"`,
+    );
+  }
+  const maxLoops = parseOptionalPositiveInt(
+    raw["max_loops"] ?? raw["maxLoops"],
+    `${path}.max_loops`,
+  );
+  if (!Array.isArray(raw["cases"]) || raw["cases"].length === 0) {
+    throw new WorkflowYamlError(`${path}.cases`, "branch step requires a non-empty cases list");
+  }
+  const cases: BranchCaseIR[] = raw["cases"].map((entry, index) => {
+    const casePath = `${path}.cases[${index}]`;
+    if (!isPlainObject(entry)) {
+      throw new WorkflowYamlError(casePath, "branch case must be a mapping");
+    }
+    const ifRaw = entry["if"];
+    if (typeof ifRaw !== "string" || ifRaw.trim().length === 0) {
+      throw new WorkflowYamlError(
+        `${casePath}.if`,
+        'branch case requires a string "if" expression',
+      );
+    }
+    const { if: _cond, ...targetFields } = entry;
+    return {
+      if: parseExpression(ifRaw),
+      target: parseTransitionTarget(targetFields, casePath),
+    };
+  });
+  if (raw["else"] === undefined) {
+    throw new WorkflowYamlError(`${path}.else`, 'branch step requires an "else" target');
+  }
+  const elseTarget = parseTransitionTarget(raw["else"], `${path}.else`);
+
+  const step: {
+    id: string;
+    kind: "branch";
+    maxLoops?: number;
+    cases: readonly BranchCaseIR[];
+    else: TransitionTargetIR;
+    onMaxLoopsExceeded?: TransitionTargetIR;
+  } = {
+    id: stateId,
+    kind: "branch",
+    cases,
+    else: elseTarget,
+  };
+  if (maxLoops !== undefined) step.maxLoops = maxLoops;
+  const onMaxLoopsExceeded = parseOptionalRoute(
+    raw["on_max_loops_exceeded"] ?? raw["onMaxLoopsExceeded"],
+    `${path}.on_max_loops_exceeded`,
+  );
+  if (onMaxLoopsExceeded !== undefined) step.onMaxLoopsExceeded = onMaxLoopsExceeded;
+  return canonicalizeStep(step) as BranchStepIR;
 }
 
 function parseGateStep(stateId: string, raw: Record<string, unknown>, path: string): GateStepIR {
   refuseStepLimits(raw, path);
-  refuseStepRetry(raw, path);
-  const when = parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`);
+  refuseStepRetryAndError(raw, path);
   const maxLoops = parseOptionalPositiveInt(
     raw["max_loops"] ?? raw["maxLoops"],
     `${path}.max_loops`,
@@ -467,7 +618,6 @@ function parseGateStep(stateId: string, raw: Record<string, unknown>, path: stri
   const step: {
     id: string;
     kind: "gate";
-    when?: ExprNode;
     maxLoops?: number;
     title: ExprNode;
     summary?: ExprNode;
@@ -482,7 +632,6 @@ function parseGateStep(stateId: string, raw: Record<string, unknown>, path: stri
     choices,
     on,
   };
-  if (when !== undefined) step.when = when;
   if (maxLoops !== undefined) step.maxLoops = maxLoops;
   if (summary !== undefined) step.summary = parseTemplateExpression(summary);
   if (recommended !== undefined) step.recommended = recommended;
@@ -493,8 +642,7 @@ function parseGateStep(stateId: string, raw: Record<string, unknown>, path: stri
 function parseSleepStep(stateId: string, raw: Record<string, unknown>, path: string): SleepStepIR {
   refuseTimeoutRoute("sleep", raw, path);
   refuseStepLimits(raw, path);
-  refuseStepRetry(raw, path);
-  const when = parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`);
+  refuseStepRetryAndError(raw, path);
   const maxLoops = parseOptionalPositiveInt(
     raw["max_loops"] ?? raw["maxLoops"],
     `${path}.max_loops`,
@@ -508,7 +656,6 @@ function parseSleepStep(stateId: string, raw: Record<string, unknown>, path: str
   const step: {
     id: string;
     kind: "sleep";
-    when?: ExprNode;
     maxLoops?: number;
     durationMs?: number;
     until?: ExprNode;
@@ -518,7 +665,6 @@ function parseSleepStep(stateId: string, raw: Record<string, unknown>, path: str
     kind: "sleep",
     on,
   };
-  if (when !== undefined) step.when = when;
   if (maxLoops !== undefined) step.maxLoops = maxLoops;
   if (durationMs !== undefined) step.durationMs = durationMs;
   if (untilRaw !== undefined) step.until = parseTemplateExpression(untilRaw);
@@ -539,10 +685,17 @@ function parseStepLimits(raw: Record<string, unknown>, path: string): StepLimits
   };
 }
 
-function refuseStepRetry(raw: Record<string, unknown>, path: string): void {
-  const field = ["retry", "on_error", "onError"].find((key) => raw[key] !== undefined);
+function refuseStepRetryOnly(raw: Record<string, unknown>, path: string): void {
+  if (raw["retry"] !== undefined) {
+    throw new WorkflowYamlError(`${path}.retry`, UNRETRYABLE_STEP_REFUSAL);
+  }
+}
+
+function refuseStepRetryAndError(raw: Record<string, unknown>, path: string): void {
+  refuseStepRetryOnly(raw, path);
+  const field = ["on_error", "onError"].find((key) => raw[key] !== undefined);
   if (field !== undefined) {
-    throw new WorkflowYamlError(`${path}.${field}`, UNRETRYABLE_STEP_REFUSAL);
+    throw new WorkflowYamlError(`${path}.${field}`, UNERRORABLE_STEP_REFUSAL);
   }
 }
 
@@ -591,10 +744,10 @@ function parseOptionalPace(raw: unknown, path: string): StepPaceIR | undefined {
   return pace;
 }
 
-type EngineRoutes = Pick<GateStepIR, "onMaxLoopsExceeded" | "onTimeout" | "onSkipped">;
+type EngineRoutes = Pick<GateStepIR, "onMaxLoopsExceeded" | "onTimeout">;
 
 function refuseTimeoutRoute(
-  kind: "agent" | "sleep",
+  kind: "agent" | "sleep" | "branch",
   raw: Record<string, unknown>,
   path: string,
 ): void {
@@ -610,7 +763,6 @@ function parseEngineRoutes(raw: Record<string, unknown>, path: string): EngineRo
       raw["on_max_loops_exceeded"] ?? raw["onMaxLoopsExceeded"],
       `${path}.on_max_loops_exceeded`,
     ),
-    onSkipped: parseOptionalRoute(raw["on_skipped"] ?? raw["onSkipped"], `${path}.on_skipped`),
   };
 }
 
@@ -658,11 +810,6 @@ function parsePromptField(value: unknown, path: string): ExprNode {
   throw new WorkflowYamlError(path, 'agent step requires a string "prompt"');
 }
 
-/**
- * Normalize explicit `auth: { <integration>: ... }` as well as legacy 1-state shorthand
- * provider blocks (`<integration>: { connection: "...", ... }`) without hardcoding any
- * provider identifiers.
- */
 function parseStepAuth(
   raw: Record<string, unknown>,
   path: string,
@@ -880,71 +1027,88 @@ function parseOptionalAllowOutputs(
   throw new WorkflowYamlError(path, "outputs must be a mapping or array");
 }
 
-function parseOptionalSubject(
-  raw: unknown,
-  path: string,
-): { readonly key: ExprNode; readonly onConflict: SubjectConflictPolicy } | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (!isPlainObject(raw)) {
-    throw new WorkflowYamlError(path, "subject must be a mapping");
-  }
-  const key = readRequiredString(raw, "key", path);
-  const policyRaw = raw["on_conflict"] ?? raw["onConflict"] ?? "ignore";
-  if (
-    policyRaw !== "signal" &&
-    policyRaw !== "queue" &&
-    policyRaw !== "ignore" &&
-    policyRaw !== "cancel_previous"
-  ) {
-    throw new WorkflowYamlError(
-      `${path}.on_conflict`,
-      `invalid subject conflict policy ${JSON.stringify(policyRaw)}`,
-    );
-  }
+function parseTopLevelConflictPolicy(raw: unknown, path: string): ConflictPolicyIR {
+  const override = parseConflictOverride(raw, path);
   return {
-    key: parseTemplateExpression(key),
-    onConflict: policyRaw,
+    active: override.active ?? DEFAULT_CONFLICT_POLICY.active,
+    success: override.success ?? DEFAULT_CONFLICT_POLICY.success,
   };
 }
 
-function parseOptionalPublish(raw: unknown, path: string): WorkflowIR["publish"] {
-  if (raw === undefined) {
-    return undefined;
+function parseConflictOverride(raw: unknown, path: string): WorkflowConflictPolicyOverrideIR {
+  if (raw === "replace") {
+    return { active: "replace", success: "replace" };
+  }
+  if (typeof raw === "string") {
+    throw new WorkflowYamlError(
+      path,
+      `invalid on_conflict shorthand ${JSON.stringify(raw)}; use "replace" or { active, success }`,
+    );
   }
   if (!isPlainObject(raw)) {
-    throw new WorkflowYamlError(path, "publish must be a mapping");
+    throw new WorkflowYamlError(path, 'on_conflict must be a mapping or "replace"');
   }
-  const key = readRequiredString(raw, "key", path);
-  const schemaRaw = raw["schema"];
-  let schema: JsonSchema | undefined;
-  if (schemaRaw !== undefined) {
-    if (!isJsonObject(schemaRaw)) {
-      throw new WorkflowYamlError(`${path}.schema`, "publish.schema must be a JSON Schema object");
+  for (const key of Object.keys(raw)) {
+    if (key !== "active" && key !== "success") {
+      throw new WorkflowYamlError(`${path}.${key}`, `unknown on_conflict property "${key}"`);
     }
-    schema = normalizeJsonSchema(schemaRaw);
   }
-  const payloadRaw = raw["payload"];
-  if (payloadRaw === undefined) {
-    throw new WorkflowYamlError(`${path}.payload`, "publish requires a payload");
+  const out: { active?: ActiveConflictPolicy; success?: SuccessConflictPolicy } = {};
+  if (raw["active"] !== undefined) {
+    const active = raw["active"];
+    if (active !== "keep" && active !== "queue" && active !== "replace") {
+      throw new WorkflowYamlError(
+        `${path}.active`,
+        `invalid on_conflict.active ${JSON.stringify(active)}; expected "keep", "queue", or "replace"`,
+      );
+    }
+    out.active = active;
   }
-  const payload = isPlainObject(payloadRaw)
-    ? parseExprRecord(payloadRaw, `${path}.payload`)
-    : parseYamlExprValue(payloadRaw, `${path}.payload`);
+  if (raw["success"] !== undefined) {
+    const success = raw["success"];
+    if (success !== "keep" && success !== "replace") {
+      throw new WorkflowYamlError(
+        `${path}.success`,
+        `invalid on_conflict.success ${JSON.stringify(success)}; expected "keep" or "replace"`,
+      );
+    }
+    out.success = success;
+  }
+  return out;
+}
 
-  const result: {
-    key: ExprNode;
-    schema?: JsonSchema;
-    payload: ExprNode | Readonly<Record<string, ExprNode>>;
-  } = {
-    key: parseTemplateExpression(key),
-    payload,
-  };
-  if (schema !== undefined) {
-    result.schema = schema;
+function parseWorkflowCallConflictOverride(
+  raw: unknown,
+  path: string,
+): WorkflowCallConflictOverrideIR {
+  if (!isPlainObject(raw)) {
+    throw new WorkflowYamlError(
+      path,
+      'workflow step on_conflict must be a mapping containing only "success"',
+    );
   }
-  return result;
+  if (raw["active"] !== undefined) {
+    throw new WorkflowYamlError(
+      `${path}.active`,
+      "workflow step callers may override on_conflict.success only, never active",
+    );
+  }
+  for (const key of Object.keys(raw)) {
+    if (key !== "success") {
+      throw new WorkflowYamlError(
+        `${path}.${key}`,
+        `unknown workflow step on_conflict property "${key}"`,
+      );
+    }
+  }
+  const success = raw["success"];
+  if (success !== undefined && success !== "keep" && success !== "replace") {
+    throw new WorkflowYamlError(
+      `${path}.success`,
+      `invalid on_conflict.success ${JSON.stringify(success)}; expected "keep" or "replace"`,
+    );
+  }
+  return success === undefined ? {} : { success };
 }
 
 function parseOptionalInputs(
@@ -1012,66 +1176,109 @@ function parseTransitions(
   return out;
 }
 
+function assertAllowedKeys(
+  raw: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  path: string,
+  label: string,
+): void {
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) {
+      throw new WorkflowYamlError(`${path}.${key}`, `unknown ${label} property "${key}"`);
+    }
+  }
+}
+
+const NEXT_TARGET_KEYS = new Set(["next"]);
+const FINISH_FAILED_KEYS = new Set(["finish", "reason"]);
+const FINISH_OUTPUT_KEYS = new Set(["finish", "outcome", "reason", "outputs"]);
+
+function parseLiteralFinishOutcome(raw: Record<string, unknown>, path: string): string | undefined {
+  const outcome = readOptionalString(raw, "outcome", path);
+  if (outcome === undefined) {
+    return undefined;
+  }
+  if (outcome.length === 0) {
+    throw new WorkflowYamlError(`${path}.outcome`, "finish outcome must be non-empty");
+  }
+  if (containsTemplateInterpolation(outcome)) {
+    throw new WorkflowYamlError(
+      `${path}.outcome`,
+      "finish outcome must be a literal string, not an expression",
+    );
+  }
+  if (outcome === "*") {
+    throw new WorkflowYamlError(
+      `${path}.outcome`,
+      '"*" is reserved for catch-all routes and cannot be a finish outcome',
+    );
+  }
+  return outcome;
+}
+
+function parseFinishTarget(raw: Record<string, unknown>, path: string): TransitionTargetIR {
+  const status = parseFinishStatus(readRequiredString(raw, "finish", path), `${path}.finish`);
+  if (status === "failed") {
+    if (raw["outcome"] !== undefined) {
+      throw new WorkflowYamlError(`${path}.outcome`, 'finish: "failed" does not accept "outcome"');
+    }
+    if (raw["outputs"] !== undefined) {
+      throw new WorkflowYamlError(`${path}.outputs`, 'finish: "failed" does not accept "outputs"');
+    }
+    assertAllowedKeys(raw, FINISH_FAILED_KEYS, path, "finish target");
+    const reason = readOptionalString(raw, "reason", path);
+    return reason === undefined ? { finish: "failed" } : { finish: "failed", reason };
+  }
+  assertAllowedKeys(raw, FINISH_OUTPUT_KEYS, path, "finish target");
+  const outcome = parseLiteralFinishOutcome(raw, path);
+  const reason = readOptionalString(raw, "reason", path);
+  const outputs =
+    raw["outputs"] === undefined ? undefined : parseExprRecord(raw["outputs"], `${path}.outputs`);
+  return {
+    finish: status,
+    ...(outcome === undefined ? {} : { outcome }),
+    ...(reason === undefined ? {} : { reason }),
+    ...(outputs === undefined ? {} : { outputs }),
+  };
+}
+
 function parseTransitionTarget(raw: unknown, path: string): TransitionTargetIR {
   if (typeof raw === "string") {
-    if (raw === "done" || raw === "succeeded") {
-      return { terminal: "done" };
-    }
-    if (raw === "failed") {
-      return { terminal: "failed" };
-    }
-    if (raw === "cancelled") {
-      return { terminal: "cancelled" };
+    if (raw === "success" || raw === "failed" || raw === "skipped") {
+      return { finish: raw };
     }
     return { next: raw };
   }
   if (!isPlainObject(raw)) {
     throw new WorkflowYamlError(path, "transition target must be a state name or target mapping");
   }
+  if (raw["terminal"] !== undefined) {
+    throw new WorkflowYamlError(
+      `${path}.terminal`,
+      '"terminal" was removed; use "finish: success | failed | skipped"',
+    );
+  }
+  if (raw["next"] !== undefined && raw["finish"] !== undefined) {
+    throw new WorkflowYamlError(path, 'transition target cannot specify both "next" and "finish"');
+  }
   if (raw["next"] !== undefined) {
+    assertAllowedKeys(raw, NEXT_TARGET_KEYS, path, "transition target");
     return { next: readRequiredString(raw, "next", path) };
   }
-  if (raw["terminal"] !== undefined) {
-    const rawStatus = readRequiredString(raw, "terminal", path);
-    const status = parseTerminalStatus(rawStatus, `${path}.terminal`);
-    const result: {
-      terminal: TerminalStatus;
-      reason?: string;
-      outputs?: Readonly<Record<string, ExprNode>>;
-    } = { terminal: status };
-    const reason = readOptionalString(raw, "reason", path);
-    if (reason !== undefined) {
-      result.reason = reason;
-    }
-    if (raw["outputs"] !== undefined) {
-      result.outputs = parseExprRecord(raw["outputs"], `${path}.outputs`);
-    }
-    return result;
+  if (raw["finish"] !== undefined) {
+    return parseFinishTarget(raw, path);
   }
-  throw new WorkflowYamlError(path, 'transition target requires "next" or "terminal"');
+  throw new WorkflowYamlError(path, 'transition target requires "next" or "finish"');
 }
 
-function parseTerminalStatus(rawStatus: string, path: string): TerminalStatus {
-  if (rawStatus === "done" || rawStatus === "succeeded") {
-    return "done";
+function parseFinishStatus(rawStatus: string, path: string): FinishStatus {
+  if (rawStatus === "success" || rawStatus === "failed" || rawStatus === "skipped") {
+    return rawStatus;
   }
-  if (rawStatus === "failed") {
-    return "failed";
-  }
-  if (rawStatus === "cancelled") {
-    return "cancelled";
-  }
-  throw new WorkflowYamlError(path, `invalid terminal status "${rawStatus}"`);
-}
-
-function parseOptionalCondition(raw: unknown, path: string): ExprNode | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (typeof raw !== "string") {
-    throw new WorkflowYamlError(path, "condition must be a string expression");
-  }
-  return parseExpression(raw);
+  throw new WorkflowYamlError(
+    path,
+    `invalid finish status "${rawStatus}"; expected "success", "failed", or "skipped"`,
+  );
 }
 
 function parseOptionalExprRecord(
