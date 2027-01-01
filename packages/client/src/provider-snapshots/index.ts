@@ -30,7 +30,10 @@ export class ProviderSnapshotUpdates {
 
   receive(update: Update): void {
     if (!this.host.active(update)) return;
-    const key = JSON.stringify([update.payload.subscriptionId, update.payload.cwd]);
+    const { subscriptionId, cwd } = update.payload;
+    const subKey =
+      subscriptionId === undefined ? "\0" : `${subscriptionId.length}:${subscriptionId}`;
+    const key = cwd === undefined ? `${subKey}\0` : `${subKey}:${cwd}`;
     const pending = this.pending.get(key) ?? { latest: update, running: false };
     pending.latest = update;
     this.pending.set(key, pending);

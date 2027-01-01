@@ -9,7 +9,6 @@ const MAX_HOST_BYTES = 1024;
 const MAX_CLOSE_MESSAGE_BYTES = 1024;
 const MAX_PING_PAYLOAD_BYTES = 64;
 const MAX_UINT16 = 0xffff;
-const MAX_UINT32 = 0xffffffff;
 
 export enum NetworkTunnelFrameType {
   Open = 1,
@@ -159,6 +158,7 @@ export type DecodedNetworkTunnelFrame =
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
+const EMPTY_BYTES = new Uint8Array(0);
 
 function isValidCloseReason(value: number): value is NetworkTunnelCloseReason {
   return (
@@ -169,13 +169,13 @@ function isValidCloseReason(value: number): value is NetworkTunnelCloseReason {
 }
 
 function assertUint16(value: number, code: NetworkTunnelCodecErrorCode, name: string): void {
-  if (!Number.isInteger(value) || value < 0 || value > MAX_UINT16) {
+  if ((value & MAX_UINT16) !== value) {
     throw new NetworkTunnelCodecError(code, `Invalid ${name}: ${value}`);
   }
 }
 
 function assertUint32(value: number, code: NetworkTunnelCodecErrorCode, name: string): void {
-  if (!Number.isInteger(value) || value < 0 || value > MAX_UINT32) {
+  if (value >>> 0 !== value) {
     throw new NetworkTunnelCodecError(code, `Invalid ${name}: ${value}`);
   }
 }
@@ -187,24 +187,58 @@ function assertPositiveStreamId(streamId: number): void {
   }
 }
 
+function readUint16BE(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset]! << 8) | bytes[offset + 1]!;
+}
+
+function readUint32BE(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset]! << 24) |
+      (bytes[offset + 1]! << 16) |
+      (bytes[offset + 2]! << 8) |
+      bytes[offset + 3]!) >>>
+    0
+  );
+}
+
+function writeUint16BE(out: Uint8Array, offset: number, value: number): void {
+  out[offset] = (value >>> 8) & 0xff;
+  out[offset + 1] = value & 0xff;
+}
+
+function writeUint32BE(out: Uint8Array, offset: number, value: number): void {
+  out[offset] = (value >>> 24) & 0xff;
+  out[offset + 1] = (value >>> 16) & 0xff;
+  out[offset + 2] = (value >>> 8) & 0xff;
+  out[offset + 3] = value & 0xff;
+}
+
 function writeHeader(
   out: Uint8Array,
   frameType: NetworkTunnelFrameType,
   flags: number,
   streamId: number,
   payloadLength: number,
-): DataView {
+): void {
   assertUint16(flags, "invalid_flags", "flags");
   assertUint32(streamId, "invalid_stream_id", "streamId");
   assertUint32(payloadLength, "invalid_payload", "payloadLength");
-  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
-  view.setUint8(0, NETWORK_TUNNEL_PROTOCOL_VERSION);
-  view.setUint8(1, frameType);
-  view.setUint16(2, flags, false);
-  view.setUint32(4, streamId, false);
-  view.setUint32(8, payloadLength, false);
-  view.setUint32(12, 0, false);
-  return view;
+  out[0] = NETWORK_TUNNEL_PROTOCOL_VERSION;
+  out[1] = frameType;
+  out[2] = (flags >>> 8) & 0xff;
+  out[3] = flags & 0xff;
+  out[4] = (streamId >>> 24) & 0xff;
+  out[5] = (streamId >>> 16) & 0xff;
+  out[6] = (streamId >>> 8) & 0xff;
+  out[7] = streamId & 0xff;
+  out[8] = (payloadLength >>> 24) & 0xff;
+  out[9] = (payloadLength >>> 16) & 0xff;
+  out[10] = (payloadLength >>> 8) & 0xff;
+  out[11] = payloadLength & 0xff;
+  out[12] = 0;
+  out[13] = 0;
+  out[14] = 0;
+  out[15] = 0;
 }
 
 function decodeUtf8Strict(bytes: Uint8Array, label: string): string {
@@ -232,9 +266,9 @@ function encodeOpenFrame(
   }
   const payloadLength = 4 + hostBytes.byteLength;
   const out = new Uint8Array(NETWORK_TUNNEL_HEADER_BYTES + payloadLength);
-  const view = writeHeader(out, NetworkTunnelFrameType.Open, flags, frame.streamId, payloadLength);
-  view.setUint16(NETWORK_TUNNEL_HEADER_BYTES, frame.port, false);
-  view.setUint16(NETWORK_TUNNEL_HEADER_BYTES + 2, hostBytes.byteLength, false);
+  writeHeader(out, NetworkTunnelFrameType.Open, flags, frame.streamId, payloadLength);
+  writeUint16BE(out, NETWORK_TUNNEL_HEADER_BYTES, frame.port);
+  writeUint16BE(out, NETWORK_TUNNEL_HEADER_BYTES + 2, hostBytes.byteLength);
   out.set(hostBytes, NETWORK_TUNNEL_HEADER_BYTES + 4);
   return out;
 }
@@ -248,7 +282,9 @@ function encodeCloseFrame(
     throw new NetworkTunnelCodecError("invalid_payload", `Invalid close reason: ${frame.reason}`);
   }
   const messageBytes =
-    frame.message !== undefined ? textEncoder.encode(frame.message) : new Uint8Array(0);
+    frame.message !== undefined && frame.message.length > 0
+      ? textEncoder.encode(frame.message)
+      : EMPTY_BYTES;
   if (messageBytes.byteLength > MAX_CLOSE_MESSAGE_BYTES) {
     throw new NetworkTunnelCodecError(
       "payload_too_large",
@@ -257,8 +293,8 @@ function encodeCloseFrame(
   }
   const payloadLength = 2 + messageBytes.byteLength;
   const out = new Uint8Array(NETWORK_TUNNEL_HEADER_BYTES + payloadLength);
-  const view = writeHeader(out, NetworkTunnelFrameType.Close, flags, frame.streamId, payloadLength);
-  view.setUint16(NETWORK_TUNNEL_HEADER_BYTES, frame.reason, false);
+  writeHeader(out, NetworkTunnelFrameType.Close, flags, frame.streamId, payloadLength);
+  writeUint16BE(out, NETWORK_TUNNEL_HEADER_BYTES, frame.reason);
   if (messageBytes.byteLength > 0) {
     out.set(messageBytes, NETWORK_TUNNEL_HEADER_BYTES + 2);
   }
@@ -269,7 +305,7 @@ function encodePingPongFrame(
   frame: Extract<NetworkTunnelFrame, { type: "ping" | "pong" }>,
   flags: number,
 ): Uint8Array {
-  const payload = frame.payload ?? new Uint8Array(0);
+  const payload = frame.payload ?? EMPTY_BYTES;
   if (payload.byteLength > MAX_PING_PAYLOAD_BYTES) {
     throw new NetworkTunnelCodecError(
       "payload_too_large",
@@ -301,22 +337,25 @@ export function encodeNetworkTunnelFrame(frame: NetworkTunnelFrame): Uint8Array 
       assertPositiveStreamId(frame.streamId);
       assertUint32(frame.initialWindowBytes, "invalid_payload", "initialWindowBytes");
       const out = new Uint8Array(NETWORK_TUNNEL_HEADER_BYTES + 4);
-      const view = writeHeader(out, NetworkTunnelFrameType.Opened, flags, frame.streamId, 4);
-      view.setUint32(NETWORK_TUNNEL_HEADER_BYTES, frame.initialWindowBytes, false);
+      writeHeader(out, NetworkTunnelFrameType.Opened, flags, frame.streamId, 4);
+      writeUint32BE(out, NETWORK_TUNNEL_HEADER_BYTES, frame.initialWindowBytes);
       return out;
     }
 
     case "data": {
       assertPositiveStreamId(frame.streamId);
-      if (frame.data.byteLength > NETWORK_TUNNEL_MAX_DATA_PAYLOAD_BYTES) {
+      const dataLength = frame.data.byteLength;
+      if (dataLength > NETWORK_TUNNEL_MAX_DATA_PAYLOAD_BYTES) {
         throw new NetworkTunnelCodecError(
           "payload_too_large",
-          `Data payload ${frame.data.byteLength} exceeds max ${NETWORK_TUNNEL_MAX_DATA_PAYLOAD_BYTES}`,
+          `Data payload ${dataLength} exceeds max ${NETWORK_TUNNEL_MAX_DATA_PAYLOAD_BYTES}`,
         );
       }
-      const out = new Uint8Array(NETWORK_TUNNEL_HEADER_BYTES + frame.data.byteLength);
-      writeHeader(out, NetworkTunnelFrameType.Data, flags, frame.streamId, frame.data.byteLength);
-      out.set(frame.data, NETWORK_TUNNEL_HEADER_BYTES);
+      const out = new Uint8Array(NETWORK_TUNNEL_HEADER_BYTES + dataLength);
+      writeHeader(out, NetworkTunnelFrameType.Data, flags, frame.streamId, dataLength);
+      if (dataLength > 0) {
+        out.set(frame.data, NETWORK_TUNNEL_HEADER_BYTES);
+      }
       return out;
     }
 
@@ -330,8 +369,8 @@ export function encodeNetworkTunnelFrame(frame: NetworkTunnelFrame): Uint8Array 
         );
       }
       const out = new Uint8Array(NETWORK_TUNNEL_HEADER_BYTES + 4);
-      const view = writeHeader(out, NetworkTunnelFrameType.WindowUpdate, flags, frame.streamId, 4);
-      view.setUint32(NETWORK_TUNNEL_HEADER_BYTES, frame.creditBytes, false);
+      writeHeader(out, NetworkTunnelFrameType.WindowUpdate, flags, frame.streamId, 4);
+      writeUint32BE(out, NETWORK_TUNNEL_HEADER_BYTES, frame.creditBytes);
       return out;
     }
 
@@ -351,16 +390,174 @@ export function encodeNetworkTunnelFrame(frame: NetworkTunnelFrame): Uint8Array 
   }
 }
 
-interface DecodedHeader {
-  frameType: number;
-  flags: number;
-  streamId: number;
-  payloadLength: number;
-  view: DataView;
-  payload: Uint8Array;
+function decodeOpenFrame(
+  bytes: Uint8Array,
+  flags: number,
+  streamId: number,
+  payloadLength: number,
+): DecodedNetworkTunnelFrame {
+  if (streamId === 0) {
+    throw new NetworkTunnelCodecError("invalid_stream_id", "Open requires streamId >= 1");
+  }
+  if (payloadLength < 4) {
+    throw new NetworkTunnelCodecError("invalid_payload", "Open payload too short");
+  }
+  const port = readUint16BE(bytes, NETWORK_TUNNEL_HEADER_BYTES);
+  const hostLength = readUint16BE(bytes, NETWORK_TUNNEL_HEADER_BYTES + 2);
+  if (port < 1) {
+    throw new NetworkTunnelCodecError("invalid_payload", `Invalid Open port: ${port}`);
+  }
+  if (hostLength === 0 || hostLength > MAX_HOST_BYTES) {
+    throw new NetworkTunnelCodecError("invalid_payload", `Invalid Open host length: ${hostLength}`);
+  }
+  if (payloadLength !== 4 + hostLength) {
+    throw new NetworkTunnelCodecError(
+      "invalid_payload",
+      `Open payload length ${payloadLength} does not match host length ${hostLength}`,
+    );
+  }
+  const host = decodeUtf8Strict(
+    bytes.subarray(NETWORK_TUNNEL_HEADER_BYTES + 4, NETWORK_TUNNEL_HEADER_BYTES + 4 + hostLength),
+    "Open host",
+  );
+  return { type: "open", streamId, host, port, flags };
 }
 
-function parseHeader(bytes: Uint8Array): DecodedHeader {
+function decodeCloseFrame(
+  bytes: Uint8Array,
+  flags: number,
+  streamId: number,
+  payloadLength: number,
+): DecodedNetworkTunnelFrame {
+  if (streamId === 0) {
+    throw new NetworkTunnelCodecError("invalid_stream_id", "Close requires streamId >= 1");
+  }
+  if (payloadLength < 2) {
+    throw new NetworkTunnelCodecError("invalid_payload", "Close payload too short");
+  }
+  if (payloadLength - 2 > MAX_CLOSE_MESSAGE_BYTES) {
+    throw new NetworkTunnelCodecError(
+      "payload_too_large",
+      `Close message exceeds max ${MAX_CLOSE_MESSAGE_BYTES} bytes`,
+    );
+  }
+  const reason = readUint16BE(bytes, NETWORK_TUNNEL_HEADER_BYTES);
+  if (!isValidCloseReason(reason)) {
+    throw new NetworkTunnelCodecError("invalid_payload", `Unknown close reason: ${reason}`);
+  }
+  if (payloadLength === 2) {
+    return { type: "close", streamId, reason, flags };
+  }
+  const message = decodeUtf8Strict(
+    bytes.subarray(NETWORK_TUNNEL_HEADER_BYTES + 2),
+    "Close message",
+  );
+  return { type: "close", streamId, reason, message, flags };
+}
+
+function decodePingPongFrame(
+  type: "ping" | "pong",
+  bytes: Uint8Array,
+  flags: number,
+  streamId: number,
+  payloadLength: number,
+): DecodedNetworkTunnelFrame {
+  if (streamId !== 0) {
+    throw new NetworkTunnelCodecError("invalid_stream_id", `${type} requires streamId === 0`);
+  }
+  if (payloadLength > MAX_PING_PAYLOAD_BYTES) {
+    throw new NetworkTunnelCodecError(
+      "payload_too_large",
+      `${type} payload exceeds max ${MAX_PING_PAYLOAD_BYTES} bytes`,
+    );
+  }
+  return {
+    type,
+    payload: payloadLength === 0 ? EMPTY_BYTES : bytes.slice(NETWORK_TUNNEL_HEADER_BYTES),
+    flags,
+  };
+}
+
+function decodeOpenedFrame(
+  bytes: Uint8Array,
+  flags: number,
+  streamId: number,
+  payloadLength: number,
+): DecodedNetworkTunnelFrame {
+  if (streamId === 0) {
+    throw new NetworkTunnelCodecError("invalid_stream_id", "Opened requires streamId >= 1");
+  }
+  if (payloadLength !== 4) {
+    throw new NetworkTunnelCodecError("invalid_payload", "Opened payload must be 4 bytes");
+  }
+  const initialWindowBytes = readUint32BE(bytes, NETWORK_TUNNEL_HEADER_BYTES);
+  return {
+    type: "opened",
+    streamId,
+    initialWindowBytes,
+    flags,
+  };
+}
+
+function decodeDataFrame(
+  bytes: Uint8Array,
+  flags: number,
+  streamId: number,
+  payloadLength: number,
+): DecodedNetworkTunnelFrame {
+  if (streamId === 0) {
+    throw new NetworkTunnelCodecError("invalid_stream_id", "Data requires streamId >= 1");
+  }
+  if (payloadLength > NETWORK_TUNNEL_MAX_DATA_PAYLOAD_BYTES) {
+    throw new NetworkTunnelCodecError(
+      "payload_too_large",
+      `Data payload ${payloadLength} exceeds max ${NETWORK_TUNNEL_MAX_DATA_PAYLOAD_BYTES}`,
+    );
+  }
+  return {
+    type: "data",
+    streamId,
+    data: payloadLength === 0 ? EMPTY_BYTES : bytes.slice(NETWORK_TUNNEL_HEADER_BYTES),
+    flags,
+  };
+}
+
+function decodeWindowUpdateFrame(
+  bytes: Uint8Array,
+  flags: number,
+  streamId: number,
+  payloadLength: number,
+): DecodedNetworkTunnelFrame {
+  if (payloadLength !== 4) {
+    throw new NetworkTunnelCodecError("invalid_payload", "WindowUpdate payload must be 4 bytes");
+  }
+  const creditBytes = readUint32BE(bytes, NETWORK_TUNNEL_HEADER_BYTES);
+  if (creditBytes === 0) {
+    throw new NetworkTunnelCodecError("invalid_payload", "WindowUpdate creditBytes must be > 0");
+  }
+  return {
+    type: "window_update",
+    streamId,
+    creditBytes,
+    flags,
+  };
+}
+
+function decodeHalfCloseFrame(
+  flags: number,
+  streamId: number,
+  payloadLength: number,
+): DecodedNetworkTunnelFrame {
+  if (streamId === 0) {
+    throw new NetworkTunnelCodecError("invalid_stream_id", "HalfClose requires streamId >= 1");
+  }
+  if (payloadLength !== 0) {
+    throw new NetworkTunnelCodecError("invalid_payload", "HalfClose payload must be empty");
+  }
+  return { type: "half_close", streamId, flags };
+}
+
+export function decodeNetworkTunnelFrame(bytes: Uint8Array): DecodedNetworkTunnelFrame {
   if (bytes.byteLength < NETWORK_TUNNEL_HEADER_BYTES) {
     throw new NetworkTunnelCodecError(
       "truncated_header",
@@ -368,8 +565,7 @@ function parseHeader(bytes: Uint8Array): DecodedHeader {
     );
   }
 
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const version = view.getUint8(0);
+  const version = bytes[0]!;
   if (version !== NETWORK_TUNNEL_PROTOCOL_VERSION) {
     throw new NetworkTunnelCodecError(
       "unsupported_version",
@@ -377,13 +573,12 @@ function parseHeader(bytes: Uint8Array): DecodedHeader {
     );
   }
 
-  const frameType = view.getUint8(1);
-  const flags = view.getUint16(2, false);
-  const streamId = view.getUint32(4, false);
-  const payloadLength = view.getUint32(8, false);
-  const reserved = view.getUint32(12, false);
+  const frameType = bytes[1]!;
+  const flags = readUint16BE(bytes, 2);
+  const streamId = readUint32BE(bytes, 4);
+  const payloadLength = readUint32BE(bytes, 8);
 
-  if (reserved !== 0) {
+  if ((bytes[12]! | bytes[13]! | bytes[14]! | bytes[15]!) !== 0) {
     throw new NetworkTunnelCodecError("invalid_reserved", "Reserved header bits must be 0");
   }
 
@@ -395,165 +590,27 @@ function parseHeader(bytes: Uint8Array): DecodedHeader {
     );
   }
 
-  return {
-    frameType,
-    flags,
-    streamId,
-    payloadLength,
-    view,
-    payload: bytes.subarray(NETWORK_TUNNEL_HEADER_BYTES),
-  };
-}
-
-function decodeOpenFrame(header: DecodedHeader): DecodedNetworkTunnelFrame {
-  if (header.streamId === 0) {
-    throw new NetworkTunnelCodecError("invalid_stream_id", "Open requires streamId >= 1");
-  }
-  if (header.payloadLength < 4) {
-    throw new NetworkTunnelCodecError("invalid_payload", "Open payload too short");
-  }
-  const port = header.view.getUint16(NETWORK_TUNNEL_HEADER_BYTES, false);
-  const hostLength = header.view.getUint16(NETWORK_TUNNEL_HEADER_BYTES + 2, false);
-  if (port < 1) {
-    throw new NetworkTunnelCodecError("invalid_payload", `Invalid Open port: ${port}`);
-  }
-  if (hostLength === 0 || hostLength > MAX_HOST_BYTES) {
-    throw new NetworkTunnelCodecError("invalid_payload", `Invalid Open host length: ${hostLength}`);
-  }
-  if (header.payloadLength !== 4 + hostLength) {
-    throw new NetworkTunnelCodecError(
-      "invalid_payload",
-      `Open payload length ${header.payloadLength} does not match host length ${hostLength}`,
-    );
-  }
-  const host = decodeUtf8Strict(header.payload.subarray(4, 4 + hostLength), "Open host");
-  return { type: "open", streamId: header.streamId, host, port, flags: header.flags };
-}
-
-function decodeCloseFrame(header: DecodedHeader): DecodedNetworkTunnelFrame {
-  if (header.streamId === 0) {
-    throw new NetworkTunnelCodecError("invalid_stream_id", "Close requires streamId >= 1");
-  }
-  if (header.payloadLength < 2) {
-    throw new NetworkTunnelCodecError("invalid_payload", "Close payload too short");
-  }
-  if (header.payloadLength - 2 > MAX_CLOSE_MESSAGE_BYTES) {
-    throw new NetworkTunnelCodecError(
-      "payload_too_large",
-      `Close message exceeds max ${MAX_CLOSE_MESSAGE_BYTES} bytes`,
-    );
-  }
-  const reason = header.view.getUint16(NETWORK_TUNNEL_HEADER_BYTES, false);
-  if (!isValidCloseReason(reason)) {
-    throw new NetworkTunnelCodecError("invalid_payload", `Unknown close reason: ${reason}`);
-  }
-  if (header.payloadLength === 2) {
-    return { type: "close", streamId: header.streamId, reason, flags: header.flags };
-  }
-  const message = decodeUtf8Strict(header.payload.subarray(2), "Close message");
-  return { type: "close", streamId: header.streamId, reason, message, flags: header.flags };
-}
-
-function decodePingPongFrame(
-  type: "ping" | "pong",
-  header: DecodedHeader,
-): DecodedNetworkTunnelFrame {
-  if (header.streamId !== 0) {
-    throw new NetworkTunnelCodecError("invalid_stream_id", `${type} requires streamId === 0`);
-  }
-  if (header.payloadLength > MAX_PING_PAYLOAD_BYTES) {
-    throw new NetworkTunnelCodecError(
-      "payload_too_large",
-      `${type} payload exceeds max ${MAX_PING_PAYLOAD_BYTES} bytes`,
-    );
-  }
-  return { type, payload: header.payload.slice(), flags: header.flags };
-}
-
-function decodeOpenedFrame(header: DecodedHeader): DecodedNetworkTunnelFrame {
-  if (header.streamId === 0) {
-    throw new NetworkTunnelCodecError("invalid_stream_id", "Opened requires streamId >= 1");
-  }
-  if (header.payloadLength !== 4) {
-    throw new NetworkTunnelCodecError("invalid_payload", "Opened payload must be 4 bytes");
-  }
-  const initialWindowBytes = header.view.getUint32(NETWORK_TUNNEL_HEADER_BYTES, false);
-  return {
-    type: "opened",
-    streamId: header.streamId,
-    initialWindowBytes,
-    flags: header.flags,
-  };
-}
-
-function decodeDataFrame(header: DecodedHeader): DecodedNetworkTunnelFrame {
-  if (header.streamId === 0) {
-    throw new NetworkTunnelCodecError("invalid_stream_id", "Data requires streamId >= 1");
-  }
-  if (header.payloadLength > NETWORK_TUNNEL_MAX_DATA_PAYLOAD_BYTES) {
-    throw new NetworkTunnelCodecError(
-      "payload_too_large",
-      `Data payload ${header.payloadLength} exceeds max ${NETWORK_TUNNEL_MAX_DATA_PAYLOAD_BYTES}`,
-    );
-  }
-  return {
-    type: "data",
-    streamId: header.streamId,
-    data: header.payload.slice(),
-    flags: header.flags,
-  };
-}
-
-function decodeWindowUpdateFrame(header: DecodedHeader): DecodedNetworkTunnelFrame {
-  if (header.payloadLength !== 4) {
-    throw new NetworkTunnelCodecError("invalid_payload", "WindowUpdate payload must be 4 bytes");
-  }
-  const creditBytes = header.view.getUint32(NETWORK_TUNNEL_HEADER_BYTES, false);
-  if (creditBytes === 0) {
-    throw new NetworkTunnelCodecError("invalid_payload", "WindowUpdate creditBytes must be > 0");
-  }
-  return {
-    type: "window_update",
-    streamId: header.streamId,
-    creditBytes,
-    flags: header.flags,
-  };
-}
-
-function decodeHalfCloseFrame(header: DecodedHeader): DecodedNetworkTunnelFrame {
-  if (header.streamId === 0) {
-    throw new NetworkTunnelCodecError("invalid_stream_id", "HalfClose requires streamId >= 1");
-  }
-  if (header.payloadLength !== 0) {
-    throw new NetworkTunnelCodecError("invalid_payload", "HalfClose payload must be empty");
-  }
-  return { type: "half_close", streamId: header.streamId, flags: header.flags };
-}
-
-export function decodeNetworkTunnelFrame(bytes: Uint8Array): DecodedNetworkTunnelFrame {
-  const header = parseHeader(bytes);
-
-  switch (header.frameType) {
+  switch (frameType) {
     case NetworkTunnelFrameType.Open:
-      return decodeOpenFrame(header);
+      return decodeOpenFrame(bytes, flags, streamId, payloadLength);
     case NetworkTunnelFrameType.Opened:
-      return decodeOpenedFrame(header);
+      return decodeOpenedFrame(bytes, flags, streamId, payloadLength);
     case NetworkTunnelFrameType.Data:
-      return decodeDataFrame(header);
+      return decodeDataFrame(bytes, flags, streamId, payloadLength);
     case NetworkTunnelFrameType.WindowUpdate:
-      return decodeWindowUpdateFrame(header);
+      return decodeWindowUpdateFrame(bytes, flags, streamId, payloadLength);
     case NetworkTunnelFrameType.HalfClose:
-      return decodeHalfCloseFrame(header);
+      return decodeHalfCloseFrame(flags, streamId, payloadLength);
     case NetworkTunnelFrameType.Close:
-      return decodeCloseFrame(header);
+      return decodeCloseFrame(bytes, flags, streamId, payloadLength);
     case NetworkTunnelFrameType.Ping:
-      return decodePingPongFrame("ping", header);
+      return decodePingPongFrame("ping", bytes, flags, streamId, payloadLength);
     case NetworkTunnelFrameType.Pong:
-      return decodePingPongFrame("pong", header);
+      return decodePingPongFrame("pong", bytes, flags, streamId, payloadLength);
     default:
       throw new NetworkTunnelCodecError(
         "unknown_frame_type",
-        `Unknown network tunnel frame type: ${header.frameType}`,
+        `Unknown network tunnel frame type: ${frameType}`,
       );
   }
 }

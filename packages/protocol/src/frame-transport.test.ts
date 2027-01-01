@@ -767,3 +767,323 @@ describe("createNodeDeflateRawCodec sync/async threshold", () => {
     expect(maxSingleWriteBytes).toBeLessThanOrEqual(1024);
   });
 });
+
+describe("FrameTransport chunking, routing, and protocol error equivalence", () => {
+  it("chunks and reassembles uncompressed multi-byte UTF-8 text and binary payloads with exact wire headers", async () => {
+    const delivered: (string | Uint8Array)[] = [];
+    const wireFrames: (string | Uint8Array)[] = [];
+    const receiver = new FrameTransport({
+      frameBytes: 64,
+      send: () => {},
+      deliver: (frame) => delivered.push(frame),
+    });
+    const sender = new FrameTransport({
+      frameBytes: 64,
+      send: (frame) => {
+        wireFrames.push(frame);
+        receiver.receive(frame);
+      },
+      deliver: () => {},
+    });
+    sender.enabled = receiver.enabled = true;
+
+    // Multi-byte UTF-8 (emoji + CJK + ASCII) split across 60-byte chunk boundaries
+    const text = "🌍日本語-chunk-boundary-test-🚀-".repeat(25);
+    await sender.send(text);
+
+    expect(wireFrames.length).toBeGreaterThan(4);
+    for (let i = 0; i < wireFrames.length; i++) {
+      const wire = wireFrames[i] as Uint8Array;
+      expect(wire[0]).toBe(0x31);
+      expect(wire[1]).toBe(1);
+      expect(wire[2]).toBe(0); // text
+      const expectedFlags = (i === 0 ? 0x01 : 0) | (i === wireFrames.length - 1 ? 0x02 : 0);
+      expect(wire[3]).toBe(expectedFlags);
+      expect(wire.byteLength).toBeLessThanOrEqual(64);
+    }
+    expect(delivered).toEqual([text]);
+
+    // Multi-chunk uncompressed binary payload (> 4 chunks) returns detached owned buffer
+    const binaryWire: Uint8Array[] = [];
+    const binaryDelivered: Uint8Array[] = [];
+    const binReceiver = new FrameTransport({
+      frameBytes: 1024,
+      send: () => {},
+      deliver: (frame) => binaryDelivered.push(frame as Uint8Array),
+    });
+    const binSender = new FrameTransport({
+      frameBytes: 1024,
+      send: (frame) => {
+        binaryWire.push(frame as Uint8Array);
+        binReceiver.receive(frame);
+      },
+      deliver: () => {},
+    });
+    binSender.enabled = binReceiver.enabled = true;
+
+    const binary = new Uint8Array(4096);
+    for (let i = 0; i < binary.length; i++) binary[i] = (i * 31) & 0xff;
+    await binSender.send(binary);
+
+    expect(binaryWire.length).toBe(5);
+    expect(binaryDelivered).toHaveLength(1);
+    expect(binaryDelivered[0]).toEqual(binary);
+    // Mutating delivered buffer must not affect wire chunk buffers
+    binaryDelivered[0]![0] ^= 0xff;
+    expect(binaryWire[0]![4]).toBe(binary[0]);
+  });
+
+  it("handles single-chunk uncompressed envelopes for both text and binary with detached binary output", () => {
+    const delivered: (string | Uint8Array)[] = [];
+    const receiver = new FrameTransport({
+      frameBytes: 64,
+      send: () => {},
+      deliver: (frame) => delivered.push(frame),
+    });
+    receiver.enabled = true;
+
+    const textPayload = new TextEncoder().encode("single-chunk-utf8-✓");
+    const textWire = new Uint8Array(4 + textPayload.byteLength);
+    textWire.set([0x31, 1, 0, 0x03]); // START | END
+    textWire.set(textPayload, 4);
+    receiver.receive(textWire);
+
+    const binWire = new Uint8Array([0x31, 1, 1, 0x03, 10, 20, 30, 40]);
+    receiver.receive(binWire);
+
+    expect(delivered[0]).toBe("single-chunk-utf8-✓");
+    expect(delivered[1]).toEqual(new Uint8Array([10, 20, 30, 40]));
+    // Mutating wire buffer after delivery must not mutate delivered binary frame
+    binWire[4] = 99;
+    expect((delivered[1] as Uint8Array)[0]).toBe(10);
+  });
+
+  it("keeps reused fatal TextDecoder stateless after invalid UTF-8 errors", () => {
+    const codec = createNodeDeflateRawCodec();
+    const invalidUtf8 = new Uint8Array([0xff, 0xfe, 0x80, 0x81]);
+    const invalidWire = new Uint8Array(4 + invalidUtf8.byteLength);
+    invalidWire.set([0x31, 1, 0, 0x03]);
+    invalidWire.set(invalidUtf8, 4);
+
+    const badReceiver = new FrameTransport({
+      frameBytes: 64,
+      send: () => {},
+      deliver: () => {
+        throw new Error("Should not deliver invalid UTF-8");
+      },
+    });
+    badReceiver.enabled = true;
+    expect(() => badReceiver.receive(invalidWire)).toThrow(FrameTransportProtocolError);
+
+    // Also test fatal UTF-8 error on compressed decode path
+    const deflatedBad = deflateRawSync(invalidUtf8);
+    const badEncodedWire = new Uint8Array(4 + deflatedBad.byteLength);
+    badEncodedWire.set([0x31, 1, 0, 0x07]);
+    badEncodedWire.set(deflatedBad, 4);
+
+    const badEncodedReceiver = new FrameTransport({
+      frameBytes: 64,
+      send: () => {},
+      deliver: () => {
+        throw new Error("Should not deliver invalid UTF-8");
+      },
+    });
+    badEncodedReceiver.enabled = true;
+    badEncodedReceiver.codec = codec;
+    expect(() => badEncodedReceiver.receive(badEncodedWire)).toThrow(FrameTransportProtocolError);
+
+    // Subsequent valid UTF-8 decode on a fresh transport must succeed cleanly
+    const delivered: (string | Uint8Array)[] = [];
+    const goodReceiver = new FrameTransport({
+      frameBytes: 64 * 1024,
+      send: () => {},
+      deliver: (frame) => delivered.push(frame),
+    });
+    goodReceiver.enabled = true;
+    goodReceiver.codec = codec;
+    goodReceiver.receive(encodedTextFrame("valid-utf8-after-error-🌍"));
+    expect(delivered).toEqual(["valid-utf8-after-error-🌍"]);
+  });
+
+  it("inspects host-routed frame headers accurately across valid, edge, and malformed routes", async () => {
+    const base = createNodeDeflateRawCodec();
+    const encodedInputs: Uint8Array[] = [];
+    const spyCodec: FrameCodec = {
+      id: base.id,
+      encode(input) {
+        encodedInputs.push(input);
+        return base.encode(input);
+      },
+      decode: (input, max) => base.decode(input, max),
+    };
+    const wireFrames: (string | Uint8Array)[] = [];
+    const sender = new FrameTransport({
+      frameBytes: 64 * 1024,
+      minCompressBytes: 16,
+      send: (frame) => {
+        wireFrames.push(frame);
+      },
+      deliver: () => {},
+    });
+    sender.enabled = true;
+    sender.codec = spyCodec;
+
+    const payloadText = "compressible-routed-payload-".repeat(80);
+    const innerEncoded = encodedTextFrame(payloadText);
+
+    // 1. Max-length (256-byte) routeId carrying an encoded frame -> skip re-compression
+    const maxRouteId = "r".repeat(256);
+    const maxRouteEncoded = encodeHostRouteFrame(maxRouteId, innerEncoded);
+    await sender.send(maxRouteEncoded);
+    expect(encodedInputs).toHaveLength(0);
+    expect(wireFrames[0]).toEqual(maxRouteEncoded);
+
+    // 2. Multi-byte UTF-8 routeId carrying an encoded frame -> skip re-compression
+    const utf8RouteEncoded = encodeHostRouteFrame("host-🌍-route", innerEncoded);
+    await sender.send(utf8RouteEncoded);
+    expect(encodedInputs).toHaveLength(0);
+    expect(wireFrames[1]).toEqual(utf8RouteEncoded);
+
+    // 3. Routed frame carrying an UNENCODED 0x31 chunk (missing FLAG_ENCODED) -> MUST compress
+    const innerUnencoded = new Uint8Array(4 + 128);
+    innerUnencoded.set([0x31, 1, 0, 0x03]); // START | END without ENCODED
+    innerUnencoded.fill(0x61, 4);
+    const routedUnencoded = encodeHostRouteFrame("route-raw-chunk", innerUnencoded);
+    await sender.send(routedUnencoded);
+    expect(encodedInputs).toHaveLength(1);
+    expect((wireFrames[2] as Uint8Array)[0]).toBe(0x31);
+
+    // 4. Routed frame carrying wrong version (0x31, version=2, encoded) -> MUST compress
+    const innerWrongVersion = new Uint8Array(4 + 128);
+    innerWrongVersion.set([0x31, 2, 0, 0x07]);
+    innerWrongVersion.fill(0x62, 4);
+    const routedWrongVersion = encodeHostRouteFrame("route-v2", innerWrongVersion);
+    await sender.send(routedWrongVersion);
+    expect(encodedInputs).toHaveLength(2);
+
+    // 5. Malformed host-route headers (routeIdLength=0, routeIdLength=257, truncated) -> MUST compress safely
+    const zeroLenRoute = new Uint8Array(64);
+    zeroLenRoute[0] = 0x30;
+    zeroLenRoute[1] = 0;
+    zeroLenRoute[2] = 0;
+    zeroLenRoute.fill(0x63, 3);
+    await sender.send(zeroLenRoute);
+    expect(encodedInputs).toHaveLength(3);
+
+    const overMaxLenRoute = new Uint8Array(300);
+    overMaxLenRoute[0] = 0x30;
+    overMaxLenRoute[1] = 1; // 257 > 256
+    overMaxLenRoute[2] = 1;
+    overMaxLenRoute.fill(0x64, 3);
+    await sender.send(overMaxLenRoute);
+    expect(encodedInputs).toHaveLength(4);
+  });
+
+  it("rejects malformed chunk headers, sequences, kind changes, interruptions, and oversized messages", async () => {
+    const makeReceiver = (maxMessageBytes = 1024) => {
+      let activityCount = 0;
+      const receiver = new FrameTransport({
+        frameBytes: 64,
+        maxMessageBytes,
+        send: () => {},
+        deliver: () => {
+          throw new Error("Unexpected delivery");
+        },
+        onActivity: () => {
+          activityCount++;
+        },
+      });
+      receiver.enabled = true;
+      return { receiver, getActivity: () => activityCount };
+    };
+
+    // Too short (<= 4 bytes)
+    expect(() => makeReceiver().receiver.receive(new Uint8Array([0x31, 1, 0, 0x03]))).toThrow(
+      FrameTransportProtocolError,
+    );
+    // Wrong version
+    expect(() => makeReceiver().receiver.receive(new Uint8Array([0x31, 2, 0, 0x03, 65]))).toThrow(
+      FrameTransportProtocolError,
+    );
+    // Invalid kind (> 1)
+    expect(() => makeReceiver().receiver.receive(new Uint8Array([0x31, 1, 2, 0x03, 65]))).toThrow(
+      FrameTransportProtocolError,
+    );
+    // Unknown flag bit
+    expect(() => makeReceiver().receiver.receive(new Uint8Array([0x31, 1, 0, 0x0b, 65]))).toThrow(
+      FrameTransportProtocolError,
+    );
+    // Continuation without START
+    expect(() => makeReceiver().receiver.receive(new Uint8Array([0x31, 1, 0, 0x02, 65]))).toThrow(
+      FrameTransportProtocolError,
+    );
+
+    // Duplicate START mid-assembly
+    {
+      const { receiver } = makeReceiver();
+      receiver.receive(new Uint8Array([0x31, 1, 0, 0x01, 65]));
+      expect(() => receiver.receive(new Uint8Array([0x31, 1, 0, 0x01, 66]))).toThrow(
+        FrameTransportProtocolError,
+      );
+    }
+
+    // Chunk kind changed mid-assembly
+    {
+      const { receiver } = makeReceiver();
+      receiver.receive(new Uint8Array([0x31, 1, 0, 0x01, 65]));
+      expect(() => receiver.receive(new Uint8Array([0x31, 1, 1, 0x02, 66]))).toThrow(
+        FrameTransportProtocolError,
+      );
+    }
+
+    // Interrupted chunked message by raw text or non-0x31 binary does not invoke onActivity
+    {
+      const { receiver, getActivity } = makeReceiver();
+      receiver.receive(new Uint8Array([0x31, 1, 0, 0x01, 65]));
+      expect(getActivity()).toBe(1);
+      expect(() => receiver.receive("interrupting-text")).toThrow(FrameTransportProtocolError);
+      expect(getActivity()).toBe(1);
+    }
+
+    // Oversized multi-chunk assembly exceeding maxMessageBytes
+    {
+      const { receiver } = makeReceiver(10);
+      receiver.receive(new Uint8Array([0x31, 1, 1, 0x01, 1, 2, 3, 4, 5, 6]));
+      expect(() => receiver.receive(new Uint8Array([0x31, 1, 1, 0x02, 7, 8, 9, 10, 11]))).toThrow(
+        FrameTransportProtocolError,
+      );
+    }
+
+    // Outbound send rejects oversized multi-byte UTF-8 string based on UTF-8 byte length
+    {
+      const sender = new FrameTransport({
+        frameBytes: 64,
+        maxMessageBytes: 10,
+        send: () => {},
+        deliver: () => {},
+      });
+      // 3 emojis = 6 UTF-16 code units, but 12 UTF-8 bytes (> 10)
+      expect(() => sender.send("🌍🌍🌍")).toThrow("Logical message too large");
+    }
+
+    // Inbound decode queue byte limit enforced for queued multi-byte text behind async decode
+    {
+      const delayed = createDelayedCodec(createNodeDeflateRawCodec(), 0, 20);
+      const receiver = new FrameTransport({
+        frameBytes: 64 * 1024,
+        maxMessageBytes: 256,
+        send: () => {},
+        deliver: () => {},
+      });
+      receiver.enabled = true;
+      receiver.codec = delayed;
+
+      const wire = encodedTextFrame("queued-async-".repeat(15));
+      expect(wire.byteLength).toBeLessThan(256);
+      receiver.receive(wire);
+      // 80 emojis = 320 UTF-8 bytes (> 256) queued behind in-flight async decode -> must reject
+      expect(() => receiver.receive("🌍".repeat(80))).toThrow(FrameTransportProtocolError);
+      await receiver.flushInbound();
+    }
+  });
+});
