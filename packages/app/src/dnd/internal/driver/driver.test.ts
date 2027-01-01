@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createTouchHolds } from "@/components/ui/touch-hold";
 import type { DragAxis, DragPayload } from "../../types";
-import { createDragSession } from "../session";
+import { createDragSession, type DragSession } from "../session";
 import {
   createWebPointerController,
   decideNativePanMove,
@@ -64,13 +64,19 @@ function fakeScroll() {
 }
 
 describe("WebPointerController", () => {
-  function setup(
+  function setup({
     session = createDragSession(),
-    payload: DragPayload = ITEM_1,
+    payload = ITEM_1,
     handleOnly = false,
-    onDragEnd?: (r: { dropped: boolean }) => void,
-    axis: DragAxis = "both",
-  ) {
+    onDragEnd,
+    axis = "both",
+  }: {
+    session?: DragSession;
+    payload?: DragPayload;
+    handleOnly?: boolean;
+    onDragEnd?: (r: { dropped: boolean }) => void;
+    axis?: DragAxis;
+  } = {}) {
     const timers = fakeClockTimers();
     let captures = 0;
     let suspensions = 0;
@@ -115,8 +121,8 @@ describe("WebPointerController", () => {
       match: (p) =>
         p.kind === "sortable-item" ? { onDrop: () => void dropped.push(p.itemId) } : null,
     });
-    const env1 = setup(session, ITEM_1, false, ({ dropped: d }) => ends.push(d));
-    const env2 = setup(session, ITEM_2, false);
+    const env1 = setup({ session, onDragEnd: ({ dropped: d }) => ends.push(d) });
+    const env2 = setup({ session, payload: ITEM_2 });
     const pt = (x: number, y = 10, id = 1) => ({
       pointerId: id,
       pointerType: "mouse",
@@ -161,7 +167,7 @@ describe("WebPointerController", () => {
   });
 
   it("enforces exact 180ms touch hold (not 179ms) with 6px slop, handleOnly gating, and unmount cleanup", () => {
-    const env = setup(createDragSession(), ITEM_1, true);
+    const env = setup({ handleOnly: true });
     const t = (id: number, y: number) => ({
       pointerId: id,
       pointerType: "touch",
@@ -260,7 +266,7 @@ describe("WebPointerController", () => {
         measure: (cb) => cb({ x: 0, y: 0, width: 400, height: 36 }),
         match: () => ({ onDrop: ({ pointer }) => void drops.push({ x: pointer.x, y: pointer.y }) }),
       });
-      const env = setup(session, ITEM_1, false, undefined, "horizontal");
+      const env = setup({ session, axis: "horizontal" });
       env.ctrl.onPointerDown(touch(100, 18), false);
       env.timers.advance(180);
       env.ctrl.onPointerMove(touch(140, 60));

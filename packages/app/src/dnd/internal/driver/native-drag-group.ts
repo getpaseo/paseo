@@ -224,6 +224,13 @@ interface HeldTouch {
   unlockScroll: () => void;
 }
 
+/** The touch a held item lifts from. */
+interface ArmedTouch {
+  sid: number;
+  origin: { x: number; y: number };
+  driverOwnsOverlay: boolean;
+}
+
 type GroupPhase =
   | { status: "idle" }
   | {
@@ -242,15 +249,12 @@ type GroupPhase =
       touchId: string | number | null;
       claimedFromUnclaimed: boolean;
     }
-  | {
+  | ({
       // The item is held and its menu may open. It lifts once the finger moves far enough.
       status: "ready";
       rowToken: number;
-      sid: number;
-      origin: { x: number; y: number };
-      driverOwnsOverlay: boolean;
       held: HeldTouch;
-    }
+    } & ArmedTouch)
   | {
       status: "activating";
       rowToken: number;
@@ -303,16 +307,16 @@ export function createNativeDragGroupController(
     }
   };
 
-  const armPan = (
-    sid: number,
-    origin: { x: number; y: number },
-    source: DragSourceConfig,
-    driverOwnsOverlay: boolean,
-    activationDistance: number,
-  ) => {
+  const armPan = ({
+    sid,
+    origin,
+    driverOwnsOverlay,
+    axis,
+    activationDistance,
+  }: ArmedTouch & { axis: DragAxis; activationDistance: number }) => {
     host.triggerHaptic();
     host.setActivationDistanceOnUI(activationDistance);
-    host.markArmedOnUI(sid, origin.x, origin.y, source.axis, driverOwnsOverlay);
+    host.markArmedOnUI(sid, origin.x, origin.y, axis, driverOwnsOverlay);
   };
 
   const releaseHeld = (held: HeldTouch) => {
@@ -328,14 +332,18 @@ export function createNativeDragGroupController(
     releaseHeld(held);
   };
 
-  const lift = (
-    rowToken: number,
-    sid: number,
-    { source, session }: NativeGroupRowEntry,
-    origin: { x: number; y: number },
-    driverOwnsOverlay: boolean,
-    held: HeldTouch,
-  ): boolean => {
+  const lift = ({
+    rowToken,
+    sid,
+    entry: { source, session },
+    origin,
+    driverOwnsOverlay,
+    held,
+  }: ArmedTouch & {
+    rowToken: number;
+    entry: NativeGroupRowEntry;
+    held: HeldTouch;
+  }): boolean => {
     phase = { status: "activating", rowToken, sid };
     const dragId = session.activate({
       ...source,
@@ -368,7 +376,7 @@ export function createNativeDragGroupController(
       return;
     }
     held.hold?.startDrag();
-    if (!lift(rowToken, sid, entry, origin, driverOwnsOverlay, held)) releaseHeld(held);
+    if (!lift({ rowToken, sid, entry, origin, driverOwnsOverlay, held })) releaseHeld(held);
   };
 
   const startPending = (
@@ -396,14 +404,14 @@ export function createNativeDragGroupController(
         return;
       }
       const { source, overlay } = entry;
-      const panOrigin = { x: panX, y: panY };
       const driverOwnsOverlay = host.canDriveOverlayOnUI(overlay);
+      const touch: ArmedTouch = { sid, origin: { x: panX, y: panY }, driverOwnsOverlay };
       const unlockScroll = host.lockScroll();
       if (source.handleOnly) {
         const held = { hold: null, unlockScroll };
         if (driverOwnsOverlay) host.seedOverlayOnUI(panX, panY);
-        if (lift(rowToken, sid, entry, panOrigin, driverOwnsOverlay, held)) {
-          armPan(sid, panOrigin, source, driverOwnsOverlay, 0);
+        if (lift({ ...touch, rowToken, entry, held })) {
+          armPan({ ...touch, axis: source.axis, activationDistance: 0 });
         } else {
           unlockScroll();
         }
@@ -417,12 +425,10 @@ export function createNativeDragGroupController(
       phase = {
         status: "ready",
         rowToken,
-        sid,
-        origin: panOrigin,
-        driverOwnsOverlay,
+        ...touch,
         held: { hold, unlockScroll },
       };
-      armPan(sid, panOrigin, source, driverOwnsOverlay, HELD_ITEM_DRAG_PX);
+      armPan({ ...touch, axis: source.axis, activationDistance: HELD_ITEM_DRAG_PX });
     }, NATIVE_HOLD_MS);
   };
 
