@@ -1,4 +1,4 @@
-import React, { act } from "react";
+import React, { act, Profiler } from "react";
 import type { Root } from "react-dom/client";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import { within } from "@testing-library/dom";
@@ -233,6 +233,62 @@ describe("pull request pane layout", () => {
     dragSeparator(pane, 120);
 
     await expect.poll(() => Math.round(checksRegionBottom(pane) - before)).toBe(120);
+  });
+
+  it("follows a vertical separator drag with zero React commits during moves", async () => {
+    const onCommit = vi.fn();
+    container = document.createElement("div");
+    container.style.height = `${PANE_HEIGHT}px`;
+    container.style.width = "600px";
+    container.style.display = "flex";
+    container.style.flexDirection = "column";
+    document.body.appendChild(container);
+    root = createRegistriesRoot(container);
+    act(() =>
+      root?.render(
+        <Profiler id="pr-pane-split" onRender={onCommit}>
+          <SafeAreaInsetsContext.Provider value={NO_INSETS}>
+            <ToastApiProvider api={silentToasts}>
+              <PullRequestPane
+                serverId="server-1"
+                cwd="/repo"
+                data={pullRequest(successfulChecks(30))}
+                activityLoading={false}
+              />
+            </ToastApiProvider>
+          </SafeAreaInsetsContext.Provider>
+        </Profiler>,
+      ),
+    );
+    const pane = container.querySelector<HTMLElement>('[data-testid="pr-pane"]');
+    if (!pane) throw new Error("The pull request pane did not render");
+    await settleLayout();
+    const before = checksRegionBottom(pane);
+    const separator = within(pane).getByRole("separator");
+    const rect = separator.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const startY = rect.top + rect.height / 2;
+    const pointer = { pointerId: 1, bubbles: true, cancelable: true, clientX: x, button: 0 };
+
+    act(() => {
+      separator.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, clientY: startY }));
+    });
+    onCommit.mockClear();
+
+    for (const deltaY of [20, 40, 60, 80, 100]) {
+      act(() => {
+        window.dispatchEvent(
+          new PointerEvent("pointermove", { ...pointer, clientY: startY + deltaY }),
+        );
+      });
+      await expect.poll(() => Math.round(checksRegionBottom(pane) - before)).toBe(deltaY);
+    }
+    expect(onCommit).not.toHaveBeenCalled();
+
+    act(() => {
+      window.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientY: startY + 100 }));
+    });
+    await expect.poll(() => Math.round(checksRegionBottom(pane) - before)).toBe(100);
   });
 });
 

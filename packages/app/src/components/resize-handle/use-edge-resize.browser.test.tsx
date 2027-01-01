@@ -1,11 +1,15 @@
-import React, { act } from "react";
+import React, { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import {
+  createNativePointerCapabilitiesSource,
+  PointerCapabilitiesProvider,
+} from "@/hooks/pointer-capabilities";
 import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
 import { mouse } from "@/test/resize";
-import { useEdgeResize } from "./use-edge-resize";
+import { useEdgeResize, type EdgeResize } from "./use-edge-resize";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -163,4 +167,72 @@ it("gives the page its cursor back when the panel unmounts while the handle is h
 
   expect(document.body.style.cursor).toBe("");
   await mouse("mouseReleased", 300, POINTER_Y);
+});
+
+it("drives native/touch edge drags via UI-thread Gesture.Pan with zero React commits during move", async () => {
+  const onCommit = vi.fn();
+  const onResize = vi.fn();
+  let capturedResize: EdgeResize | null = null;
+
+  function NativeEdgeHarness() {
+    const resize = useEdgeResize({
+      edge: "right",
+      width: 200,
+      enabled: true,
+      clampWidth: (requested) => {
+        "worklet";
+        return Math.max(120, Math.min(400, requested));
+      },
+      onResize,
+    });
+    capturedResize = resize;
+    return (
+      <ResizableDockFrame docked resize={resize} resizeHandleTestID="handle">
+        <View testID="content" style={FILL} />
+      </ResizableDockFrame>
+    );
+  }
+
+  await act(async () => {
+    root.render(
+      <PointerCapabilitiesProvider value={createNativePointerCapabilitiesSource()}>
+        <Profiler id="edge-native" onRender={onCommit}>
+          <NativeEdgeHarness />
+        </Profiler>
+      </PointerCapabilitiesProvider>,
+    );
+  });
+
+  const gesture = capturedResize!.drag.gesture as unknown as {
+    config: { runOnJS?: boolean };
+    handlers: {
+      onBegin?: (event: { absoluteX: number; absoluteY: number }) => void;
+      onStart?: (event: { absoluteX: number; absoluteY: number }) => void;
+      onUpdate?: (event: { absoluteX: number; absoluteY: number }) => void;
+      onEnd?: (event: { absoluteX: number; absoluteY: number }, success: boolean) => void;
+      onFinalize?: (event: { absoluteX: number; absoluteY: number }, success: boolean) => void;
+    };
+  };
+  expect(gesture).toBeTruthy();
+  expect(gesture.config.runOnJS).not.toBe(true);
+
+  await act(async () => {
+    gesture.handlers.onBegin?.({ absoluteX: 200, absoluteY: 100 });
+    gesture.handlers.onStart?.({ absoluteX: 210, absoluteY: 100 });
+  });
+  onCommit.mockClear();
+
+  for (const absoluteX of [240, 280, 320]) {
+    gesture.handlers.onUpdate?.({ absoluteX, absoluteY: 100 });
+  }
+  expect(capturedResize!.dragWidth.value).toBe(320);
+  expect(onCommit).not.toHaveBeenCalled();
+  expect(onResize).not.toHaveBeenCalled();
+
+  await act(async () => {
+    gesture.handlers.onEnd?.({ absoluteX: 320, absoluteY: 100 }, true);
+    gesture.handlers.onFinalize?.({ absoluteX: 320, absoluteY: 100 }, true);
+  });
+  expect(onResize).toHaveBeenCalledTimes(1);
+  expect(onResize).toHaveBeenCalledWith(320);
 });

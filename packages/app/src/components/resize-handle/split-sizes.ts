@@ -13,6 +13,7 @@ export function computeResizeHandleSizes({
   deltaRatio,
   minSize = MIN_SPLIT_SIZE,
 }: ComputeResizeHandleSizesInput): number[] {
+  "worklet";
   const nextSizes = sizes.slice();
   const leftSize = sizes[index];
   const rightSize = sizes[index + 1];

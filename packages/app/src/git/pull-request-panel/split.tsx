@@ -1,13 +1,13 @@
 import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
-import { Children, useCallback, useMemo, useState, type ReactNode } from "react";
+import { Children, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { ScrollView, View, type LayoutChangeEvent } from "react-native";
+import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SplitResizeHandle } from "@/components/resize-handle";
 
 /** Most of the pane the overview may take before it scrolls, until the user drags the separator. */
 const DEFAULT_OVERVIEW_SHARE = 0.5;
-const SPLIT_GROUP_ID = "pr-pane";
 
 interface PullRequestPaneSplitProps {
   /**
@@ -33,82 +33,124 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
   const [overview, activityHeader, activityTimeline] = Children.toArray(children);
   const insets = useSafeAreaInsets();
   const [overviewShare, setOverviewShare] = useState(DEFAULT_OVERVIEW_SHARE);
-  // The pointer's share while a drag is in progress. The saved share is decided once, when the
-  // drag ends, so moves along the way cannot overwrite the share the overview had before it.
-  const [dragShare, setDragShare] = useState<number | null>(null);
-  const [splitHeight, setSplitHeight] = useState(0);
-  const [overviewHeight, setOverviewHeight] = useState(0);
-  const [overviewContentHeight, setOverviewContentHeight] = useState(0);
-
-  const handleSplitLayout = useCallback((event: LayoutChangeEvent) => {
-    setSplitHeight(event.nativeEvent.layout.height);
-  }, []);
-  const handleOverviewLayout = useCallback((event: LayoutChangeEvent) => {
-    setOverviewHeight(event.nativeEvent.layout.height);
-  }, []);
-  const handleOverviewContentSizeChange = useCallback((_width: number, height: number) => {
-    setOverviewContentHeight(height);
-  }, []);
-  const handlePreviewResize = useCallback((_groupId: string, sizes: number[]) => {
-    const [share] = sizes;
-    if (share !== undefined) setDragShare(share);
-  }, []);
-  const handleResize = useCallback(
-    (_groupId: string, sizes: number[]) => {
-      setDragShare(null);
-      const [share] = sizes;
-      if (share === undefined || splitHeight <= 0) return;
-      const contentShare = overviewContentHeight / splitHeight;
-      setOverviewShare((current) => resolveDraggedShare(share, current, contentShare));
-    },
-    [overviewContentHeight, splitHeight],
-  );
-
+  const overviewShareRef = useRef(DEFAULT_OVERVIEW_SHARE);
+  // Live heights and dragged share stay in SharedValues so moves animate numeric pixel maxHeight
+  // directly on the UI thread with zero React commits during drag or container resize.
+  const splitHeight = useSharedValue(0);
+  const overviewHeight = useSharedValue(0);
+  const drawnShare = useSharedValue(DEFAULT_OVERVIEW_SHARE);
   // The overview stops at its content height, so a drag starts from where the separator is
   // drawn rather than from the share the overview may grow to.
-  const readSplitHeight = useCallback(() => splitHeight, [splitHeight]);
-  const separatorSizes = useMemo(() => {
-    const share = splitHeight > 0 ? overviewHeight / splitHeight : DEFAULT_OVERVIEW_SHARE;
-    return [share, 1 - share];
-  }, [overviewHeight, splitHeight]);
+  const separatorSizes = useSharedValue([DEFAULT_OVERVIEW_SHARE, 1 - DEFAULT_OVERVIEW_SHARE]);
+  const overviewContentHeightRef = useRef(0);
+
+  const syncSeparatorSizes = useCallback(() => {
+    const total = splitHeight.value;
+    const share =
+      total > 0 && overviewHeight.value > 0
+        ? overviewHeight.value / total
+        : overviewShareRef.current;
+    separatorSizes.value = [share, 1 - share];
+  }, [overviewHeight, separatorSizes, splitHeight]);
+
+  const handleSplitLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      splitHeight.value = event.nativeEvent.layout.height;
+      syncSeparatorSizes();
+    },
+    [splitHeight, syncSeparatorSizes],
+  );
+  const handleOverviewLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      overviewHeight.value = event.nativeEvent.layout.height;
+      syncSeparatorSizes();
+    },
+    [overviewHeight, syncSeparatorSizes],
+  );
+  const handleOverviewContentSizeChange = useCallback((_width: number, height: number) => {
+    overviewContentHeightRef.current = height;
+  }, []);
+  const handlePreviewResize = useCallback(
+    (nextSizes: number[]) => {
+      "worklet";
+      const share = nextSizes[0];
+      if (share !== undefined) {
+        drawnShare.value = share;
+      }
+    },
+    [drawnShare],
+  );
+  const handleResize = useCallback(
+    (nextSizes: number[]) => {
+      const share = nextSizes[0];
+      const totalHeight = splitHeight.value;
+      if (share === undefined || totalHeight <= 0) {
+        drawnShare.value = overviewShareRef.current;
+        return;
+      }
+      const contentShare = overviewContentHeightRef.current / totalHeight;
+      const resolved = resolveDraggedShare(share, overviewShareRef.current, contentShare);
+      overviewShareRef.current = resolved;
+      drawnShare.value = resolved;
+      setOverviewShare(resolved);
+    },
+    [drawnShare, splitHeight],
+  );
+  const handleCancelResize = useCallback(() => {
+    drawnShare.value = overviewShareRef.current;
+  }, [drawnShare]);
+
   // The Activity header docks to the bottom edge, so it clears the home indicator the way the
   // Changes pane's docked Commits section does. The split is measured inside that padding: the
-  // overview's percentage height resolves against this box, so the drag must use the same one.
+  // overview's height resolves against this box, so the drag must use the same one.
   const rootStyle = useMemo(
     () => [styles.root, surfaceStyles.base, { paddingBottom: insets.bottom }],
     [insets.bottom, surfaceStyles.base],
   );
-  const drawnShare = dragShare ?? overviewShare;
+  // Before the first `onLayout`, fall back to percentage maxHeight so Frame 0 matches the initial
+  // share. Once measured, animate numeric pixel `maxHeight` so GPUI/native never interpolate strings
+  // and container resizes update immediately on the UI thread.
   const overviewStyle = useMemo(
     () =>
       activityOpen
-        ? [styles.overviewShared, { maxHeight: `${drawnShare * 100}%` as const }]
+        ? [styles.overviewShared, { maxHeight: `${overviewShare * 100}%` as const }]
         : styles.overviewFill,
-    [activityOpen, drawnShare],
+    [activityOpen, overviewShare],
   );
+  // The dependency list lets browser tests, which run without the Babel plugin, follow the values.
+  const animatedOverviewStyle = useAnimatedStyle(() => {
+    const totalHeight = splitHeight.value;
+    if (totalHeight <= 0) {
+      return {};
+    }
+    if (!activityOpen) {
+      return { maxHeight: totalHeight };
+    }
+    return { maxHeight: drawnShare.value * totalHeight };
+  }, [activityOpen, drawnShare, splitHeight]);
 
   return (
     <View style={rootStyle} testID="pr-pane">
       <View style={styles.split} onLayout={handleSplitLayout}>
-        <ScrollView
-          style={overviewStyle}
+        <Animated.ScrollView
+          style={[overviewStyle, animatedOverviewStyle]}
           onLayout={handleOverviewLayout}
           onContentSizeChange={handleOverviewContentSizeChange}
           showsVerticalScrollIndicator={false}
           testID="pr-pane-overview"
         >
           {overview}
-        </ScrollView>
+        </Animated.ScrollView>
         {activityOpen ? (
           <SplitResizeHandle
             testID="pr-pane-split-handle"
-            direction="vertical"
-            groupId={SPLIT_GROUP_ID}
+            axis="vertical"
             index={0}
             sizes={separatorSizes}
-            readContainerSize={readSplitHeight}
-            onPreviewResizeSplit={handlePreviewResize}
-            onResizeSplit={handleResize}
+            containerSize={splitHeight}
+            onPreview={handlePreviewResize}
+            onResize={handleResize}
+            onCancel={handleCancelResize}
           />
         ) : (
           <View style={styles.divider} />

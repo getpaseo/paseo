@@ -1,12 +1,3 @@
-import { computeResizeHandleSizes } from "./split-sizes";
-
-interface StartResizeHandleDragInput {
-  sizes: number[];
-  index: number;
-  preview: (sizes: number[]) => void;
-  commit: (sizes: number[]) => void;
-}
-
 export type ResizeHandleInteraction = "web-pointer" | "native-pointer" | "touch";
 
 /**
@@ -28,31 +19,4 @@ export function resolveResizeHandleInteraction({
 /** The cursor over a divider: the axis the divider resizes along. */
 export function resolveResizeHandleCursor(direction: "horizontal" | "vertical") {
   return direction === "horizontal" ? "col-resize" : "row-resize";
-}
-
-export interface ResizeHandleDrag {
-  move: (deltaRatio: number) => void;
-  finish: () => void;
-}
-
-export function startResizeHandleDrag({
-  sizes,
-  index,
-  preview,
-  commit,
-}: StartResizeHandleDragInput): ResizeHandleDrag {
-  let pendingSizes: number[] | null = null;
-
-  return {
-    move(deltaRatio) {
-      pendingSizes = computeResizeHandleSizes({ sizes, index, deltaRatio });
-      preview(pendingSizes);
-    },
-    finish() {
-      if (pendingSizes) {
-        commit(pendingSizes);
-        pendingSizes = null;
-      }
-    },
-  };
 }
