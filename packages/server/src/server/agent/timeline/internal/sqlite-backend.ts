@@ -16,7 +16,11 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
-import { continuesAssistantMessage, readLastAssistantMessage } from "../../assistant-message.js";
+import {
+  continuesAssistantMessage,
+  readLastAssistantMessage,
+  type AssistantReply,
+} from "../../assistant-message.js";
 import {
   TimelineProjection,
   foldTimelineRow,
@@ -651,15 +655,22 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
-  lastAssistantMessage(scope: TimelineScope, turnId?: string): string | null {
+  readAssistantReply(
+    scope: TimelineScope,
+    turnId?: string,
+    seqStart?: number,
+  ): AssistantReply | null {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
       const last = sql.get<{ seq_start: number }>(
         `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} ` +
           "AND item_type = 'assistant_message' " +
           (turnId === undefined ? "" : "AND turn_id = ? ") +
+          (seqStart === undefined ? "" : "AND seq_start = ? ") +
           "ORDER BY seq_start DESC LIMIT 1",
-        ...(turnId === undefined ? [id] : [id, turnId]),
+        id,
+        ...(turnId === undefined ? [] : [turnId]),
+        ...(seqStart === undefined ? [] : [seqStart]),
       );
       if (!last) return null;
       const records = sql.iterate<Pick<RowRecord, "item_type" | "row">>(
@@ -675,9 +686,10 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
           yield parseRow(record);
         }
       }
-      return readLastAssistantMessage(newestFirst(), (row) =>
+      const reply = readLastAssistantMessage(newestFirst(), (row) =>
         extractStreamedText(withText(sql, id, row).item),
       );
+      return reply ? { seqStart: last.seq_start, text: reply.text } : null;
     });
   }
 

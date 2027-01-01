@@ -736,6 +736,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   update_agent_request: loc,
   validate_branch_request: loc,
   voice_audio_chunk: "unrestricted",
+  "agent.message.wait.request": loc,
   wait_for_finish_request: loc,
   "workspace.clear_attention.request": (msg, ctx) =>
     checkAllIds(
@@ -1296,6 +1297,7 @@ const OUTBOUND_FILTERS: {
   "usage.list_reports.update": "unrestricted",
   validate_branch_response: "unrestricted",
   voice_input_state: "unrestricted",
+  "agent.message.wait.response": "unrestricted",
   wait_for_finish_response: "unrestricted",
   "workspace.archive.inspect.response": "unrestricted",
   "workspace.archive.list.response": (msg, ctx) => ({

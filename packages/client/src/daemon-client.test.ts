@@ -11110,7 +11110,7 @@ test("sending a message waits for slow run startup and sends once", async () => 
       },
     }),
   );
-  await expect(send).resolves.toEqual({});
+  await expect(send).resolves.toEqual({ messageId: "slow-start" });
   expect(client.isConnected).toBe(true);
   const requests = transport.sent.filter(
     (frame) => JSON.parse(assertStr(frame)).type === "session",
@@ -11274,6 +11274,7 @@ describe("agent sender active-turn behaviors", () => {
     });
     expect(request.activeTurnBehavior).toBe("steer");
     await expect(send).resolves.toEqual({
+      messageId: expect.any(String),
       disposition: "steered",
       activeTurnBehavior: "steer",
       guidance:
@@ -11289,7 +11290,10 @@ describe("agent sender active-turn behaviors", () => {
     });
     const request = respond(transport, { deliveryStatus: "queued" });
     expect("activeTurnBehavior" in request).toBe(false);
-    await expect(queued).resolves.toEqual({ deliveryStatus: "queued" });
+    await expect(queued).resolves.toEqual({
+      deliveryStatus: "queued",
+      messageId: request.messageId,
+    });
 
     const interrupt = client.sendAgentMessage("recipient", "stop", {
       sourceAgentId: "sender",

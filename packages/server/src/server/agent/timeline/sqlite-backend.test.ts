@@ -259,7 +259,7 @@ function expectSameHistory(
   expect(sqlite.retiredRows(target)).toEqual(memory.retiredRows(target));
   expect(sqlite.promptRows(target)).toEqual(memory.promptRows(target));
   expect(sqlite.lastItem(target)).toEqual(memory.lastItem(target));
-  expect(sqlite.lastAssistantMessage(target)).toEqual(memory.lastAssistantMessage(target));
+  expect(sqlite.readAssistantReply(target)).toEqual(memory.readAssistantReply(target));
   const maxSeq = memory.head(target)!.seq;
   for (const cursorSeq of [undefined, Math.floor(maxSeq / 2)]) {
     expect(sqlite.rowsBefore(target, { beforeSeq: cursorSeq, limit: 5 })).toEqual(
@@ -553,7 +553,7 @@ describe("SQLite timeline reads", () => {
     for (const read of [
       () => backend.head(scope),
       () => backend.lastItem(scope),
-      () => backend.lastAssistantMessage(scope),
+      () => backend.readAssistantReply(scope),
       () => backend.isRetired(scope, entry(tool("t3-call", "completed"))),
       () => backend.findSubmittedPrompt(scope, "absent"),
       () => backend.stampTurnMetrics(scope, [], { turnId: "t499" }),
@@ -614,7 +614,7 @@ describe("SQLite timeline reads", () => {
     }
     // The row holds only its metadata; the 100,000 characters of text are chunks beside it.
     expect(storedRowSize()).toBeLessThan(300);
-    expect(backend.lastAssistantMessage(scope)).toHaveLength(100_000);
+    expect(backend.readAssistantReply(scope)?.text).toHaveLength(100_000);
     database.close();
   });
 

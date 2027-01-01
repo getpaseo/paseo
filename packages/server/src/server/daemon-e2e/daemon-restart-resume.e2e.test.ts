@@ -1,7 +1,7 @@
 import { withHomeAgentStorage } from "../test-utils/agent-storage.js";
 import { createTempDir, createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vitest";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
@@ -69,11 +69,13 @@ describe("daemon restart resume", () => {
 // These run in separate OS processes so SIGKILL cannot invoke daemon shutdown hooks.
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { WebSocket, WebSocketServer } from "ws";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { writeUploadedImage } from "../file-upload/index.js";
 
 async function restartFixture(
   root: string,
@@ -88,6 +90,7 @@ async function restartFixture(
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     },
   );
+  onTestFinished(() => stopFixture(child, true));
   let output = "";
   child.stdout?.on("data", (data) => {
     output += data;
@@ -417,7 +420,10 @@ async function createBusyAgent(client: DaemonClient, paseoHome: string, cwd: str
 async function withDaemons(
   run: (daemons: {
     root: string;
-    start(): ReturnType<typeof restartFixture>;
+    start(
+      settings?: Parameters<typeof restartFixture>[1],
+      fixture?: Parameters<typeof restartFixture>[2],
+    ): ReturnType<typeof restartFixture>;
     connect(port: number): Promise<DaemonClient>;
   }) => Promise<void>,
 ): Promise<void> {
@@ -427,8 +433,8 @@ async function withDaemons(
   try {
     await run({
       root,
-      async start() {
-        const fixture = await restartFixture(root);
+      async start(settings, options) {
+        const fixture = await restartFixture(root, settings, options);
         processes.push(fixture.child);
         return fixture;
       },
@@ -707,3 +713,274 @@ test("a message the saved timeline holds is not sent again after a crash mid-dis
     expect((await restarted.fetchAgent(agent.id))?.agent.status).toBe("closed");
   });
 }, 60000);
+
+test("message wait collects A after B and again from the same saved home", async () => {
+  await withDaemons(async ({ start, connect }) => {
+    const first = await start();
+    const sender = await connect(first.port);
+    const { id } = await sender.createAgent({ provider: "claude", cwd: first.cwd });
+    await sender.sendMessage(id, "Respond with exactly: Reply A in full.", { messageId: "A" });
+    expect((await sender.waitForFinish(id, SETTLE.timeout)).lastMessage).toBe("Reply A in full.");
+    await sender.sendMessage(id, "Respond with exactly: Reply B in full.", { messageId: "B" });
+    expect((await sender.waitForFinish(id, SETTLE.timeout)).lastMessage).toBe("Reply B in full.");
+
+    const collector = await connect(first.port);
+    const a = await collector.waitForAgentMessage(id, "A", { timeoutMs: SETTLE.timeout });
+    const b = await collector.waitForAgentMessage(id, "B", { timeoutMs: SETTLE.timeout });
+    expect(a).toEqual({
+      agentId: id,
+      messageId: "A",
+      status: "completed",
+      reply: "Reply A in full.",
+      turnId: expect.any(String),
+      sharedTurn: false,
+      permission: null,
+      error: null,
+    });
+    expect(b).toMatchObject({ status: "completed", reply: "Reply B in full." });
+    expect(a.turnId).not.toBe(b.turnId);
+    expect(await collector.waitForAgentMessage(id, "unsent")).toMatchObject({
+      status: "not_found",
+    });
+    await stopFixture(first.child, true);
+
+    const second = await start();
+    const later = await connect(second.port);
+    expect(await later.waitForAgentMessage(id, "A")).toEqual(a);
+  });
+}, 120_000);
+
+function dropSendAcknowledgements(port: number) {
+  const proxy = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  const dropped = Promise.withResolvers<void>();
+  proxy.on("connection", (peer) => {
+    const upstream = new WebSocket("ws://127.0.0.1:" + port + "/ws");
+    peer.on("close", () => upstream.close());
+    upstream.on("error", () => peer.terminate());
+    peer.on("message", (data, binary) => {
+      const send = () => upstream.send(data, { binary });
+      if (upstream.readyState === WebSocket.OPEN) send();
+      else upstream.once("open", send);
+    });
+    upstream.on("message", (data, binary) => {
+      if (!binary && JSON.parse(data.toString()).message?.type === "send_agent_message_response") {
+        dropped.resolve();
+        peer.terminate();
+        return;
+      }
+      if (peer.readyState === WebSocket.OPEN) peer.send(data, { binary });
+    });
+  });
+  return { proxy, dropped };
+}
+
+test("message wait recovers a dropped send response and the same ID only runs once", async () => {
+  await withDaemons(async ({ root, start, connect }) => {
+    const first = await start();
+    const collector = await connect(first.port);
+    const { id } = await collector.createAgent({ provider: "claude", cwd: first.cwd });
+    const { proxy, dropped } = dropSendAcknowledgements(first.port);
+    const senderOptions = { messageId: "lost-ack" };
+    const text = "Respond with exactly: Lost acknowledgement recovered.";
+    try {
+      await once(proxy, "listening");
+      const address = proxy.address();
+      if (!address || typeof address === "string")
+        throw new Error("Expected a loopback proxy port");
+      const sender = await connect(address.port);
+      const send = sender.sendMessage(id, text, senderOptions);
+      await expect(send).rejects.toMatchObject({ code: "DAEMON_CONNECTION_LOST" });
+      await dropped.promise;
+      await sender.close();
+
+      expect(await collector.waitForAgentMessage(id, "lost-ack")).toMatchObject({
+        status: "completed",
+        reply: "Lost acknowledgement recovered.",
+      });
+      await collector.sendMessage(id, text, senderOptions);
+      expect(await promptsContaining(root, text)).toHaveLength(1);
+    } finally {
+      for (const peer of proxy.clients) peer.terminate();
+      proxy.close();
+    }
+  });
+}, 120_000);
+
+async function savedAgentStatus(home: string, id: string) {
+  return (await withHomeAgentStorage(home, (storage) => storage.get(id)))?.lastStatus;
+}
+
+test("message wait reports unknown after SIGKILL and after the automatic resume finishes", async () => {
+  await withDaemons(async ({ root, start, connect }) => {
+    const first = await start({ resumeOnStartup: true });
+    const sender = await connect(first.port);
+    const { id } = await sender.createAgent({ provider: "claude", cwd: first.cwd });
+    await sender.sendMessage(id, "HOLD_CHILD", { messageId: "interrupted-by-crash" });
+    const active = await sender.waitForAgentMessage(id, "interrupted-by-crash", { timeoutMs: 25 });
+    expect(active).toMatchObject({ status: "running", turnId: expect.any(String), reply: null });
+    await expect.poll(() => savedAgentStatus(first.paseoHome, id), SETTLE).toBe("running");
+    await stopFixture(first.child, true);
+
+    const second = await start({ resumeOnStartup: true }, { holdResume: true });
+    const later = await connect(second.port);
+    const unknown = { ...active, status: "unknown" };
+    expect(await later.waitForAgentMessage(id, "interrupted-by-crash")).toEqual(unknown);
+    second.child.send("release-resume");
+    await expect.poll(() => promptsContaining(root, "Resume working."), SETTLE).toHaveLength(1);
+    expect((await later.waitForFinish(id, SETTLE.timeout)).status).toBe("idle");
+    expect(await later.waitForAgentMessage(id, "interrupted-by-crash")).toEqual(unknown);
+  });
+}, 120_000);
+
+test("message wait follows a saved queued message through a restart", async () => {
+  await withDaemons(async ({ start, connect }) => {
+    const first = await start();
+    const sender = await connect(first.port);
+    const id = await createBusyAgent(sender, first.paseoHome, first.cwd);
+    await sender.sendMessage(id, "Respond with exactly: Queued and delivered.", {
+      messageId: "queued-A",
+      activeTurnBehavior: "queue",
+    });
+    await stopFixture(first.child, true);
+    const second = await start({ resumeOnStartup: true }, { holdResume: true });
+    const collector = await connect(second.port);
+    expect(await collector.waitForAgentMessage(id, "queued-A", { timeoutMs: 25 })).toMatchObject({
+      status: "queued",
+      turnId: null,
+      error: null,
+    });
+    second.child.send("release-resume");
+    expect(
+      await collector.waitForAgentMessage(id, "queued-A", { timeoutMs: SETTLE.timeout }),
+    ).toMatchObject({
+      status: "completed",
+      reply: "Queued and delivered.",
+    });
+  });
+}, 120_000);
+
+test("message wait keeps the reply after pruning the send receipt and records the latest delivery", async () => {
+  await withDaemons(async ({ start, connect }) => {
+    const first = await start();
+    const sender = await connect(first.port);
+    const { id } = await sender.createAgent({ provider: "claude", cwd: first.cwd });
+    await sender.sendMessage(id, "Respond with exactly: Original delivery.", {
+      messageId: "pruned",
+    });
+    const original = await sender.waitForAgentMessage(id, "pruned");
+    await stopFixture(first.child, false);
+    const database = openDaemonDatabase({
+      path: path.join(first.paseoHome, "paseo.db"),
+      modules: [],
+      logger: createTestLogger(),
+    });
+    try {
+      expect(
+        database.write((sql) =>
+          sql.run(
+            "UPDATE message_receipts SET updated_at_ms = 0 WHERE agent_id = ? AND state = 'completed'",
+            id,
+          ),
+        ).changes,
+      ).toBe(1);
+
+      const second = await start();
+      expect(
+        database.read((sql) =>
+          sql.get("SELECT COUNT(*) AS count FROM message_receipts WHERE agent_id = ?", id),
+        ),
+      ).toEqual({ count: 0 });
+      const collector = await connect(second.port);
+      expect(await collector.waitForAgentMessage(id, "pruned")).toEqual(original);
+      await collector.sendMessage(id, "Respond with exactly: Latest delivery.", {
+        messageId: "pruned",
+      });
+      expect((await collector.waitForFinish(id, SETTLE.timeout)).lastMessage).toBe(
+        "Latest delivery.",
+      );
+      const latest = await collector.waitForAgentMessage(id, "pruned");
+      expect(latest).toMatchObject({ status: "completed", reply: "Latest delivery." });
+      expect(latest.turnId).not.toBe(original.turnId);
+    } finally {
+      database.close();
+    }
+  });
+}, 120_000);
+
+test("message wait records withdrawal and discard, preserves archive, and removes deleted records", async () => {
+  await withDaemons(async ({ start, connect }) => {
+    const first = await start();
+    const client = await connect(first.port);
+    const { id } = await client.createAgent({ provider: "claude", cwd: first.cwd });
+    await client.sendMessage(id, "Respond with exactly: Archived reply.", {
+      messageId: "archived",
+    });
+    const original = await client.waitForAgentMessage(id, "archived");
+    expect(original).toMatchObject({ status: "completed", reply: "Archived reply." });
+
+    await client.sendMessage(id, "HOLD_CHILD", { messageId: "blocker" });
+    await client.sendMessage(id, "Withdraw before delivery", {
+      messageId: "withdrawn",
+      activeTurnBehavior: "queue",
+    });
+    const image = await writeUploadedImage({
+      paseoHome: first.paseoHome,
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQL0AAAAASUVORK5CYII=",
+      mimeType: "image/png",
+    });
+    await client.sendMessage(id, "Discard if the saved attachment is missing", {
+      messageId: "discarded",
+      activeTurnBehavior: "queue",
+      attachments: [image],
+    });
+    await unlink(image.path);
+    expect(await client.withdrawAgentQueueItem(id, "withdrawn")).toMatchObject({ withdrawn: true });
+    expect(await client.waitForAgentMessage(id, "withdrawn")).toMatchObject({
+      turnId: null,
+      status: "canceled",
+      reply: null,
+    });
+    first.child.send("finish");
+    expect(
+      await client.waitForAgentMessage(id, "discarded", { timeoutMs: SETTLE.timeout }),
+    ).toMatchObject({
+      turnId: null,
+      status: "failed",
+      reply: null,
+      error: expect.stringMatching(/^(?:Uploaded image not found:|ENOENT:)/),
+    });
+    await client.sendMessage(id, "Wait until interrupted", { messageId: "before-stop" });
+    await client.sendMessage(id, "Still queued when stopped", {
+      messageId: "held",
+      activeTurnBehavior: "queue",
+    });
+    await client.cancelAgent(id);
+    expect(await client.waitForAgentMessage(id, "held", { timeoutMs: 10_000 })).toMatchObject({
+      status: "queued",
+      error: expect.stringContaining("held"),
+      turnId: null,
+    });
+    await client.archiveAgent(id);
+    expect(await client.waitForAgentMessage(id, "held")).toMatchObject({ status: "canceled" });
+    expect(await client.waitForAgentMessage(id, "archived")).toEqual(original);
+
+    await client.deleteAgent(id);
+    await expect(client.waitForAgentMessage(id, "archived")).rejects.toThrow(
+      `Agent not found: ${id}`,
+    );
+    const database = openDaemonDatabase({
+      path: path.join(first.paseoHome, "paseo.db"),
+      modules: [],
+      logger: createTestLogger(),
+    });
+    try {
+      expect(
+        database.read((sql) =>
+          sql.get("SELECT COUNT(*) AS count FROM agent_message_turns WHERE agent_id = ?", id),
+        ),
+      ).toEqual({ count: 0 });
+    } finally {
+      database.close();
+    }
+  });
+}, 120_000);

@@ -19,7 +19,11 @@ import {
   jsonStringContentBytes,
   limitAgentTimelineItemContent,
 } from "./agent-timeline-content.js";
-import { continuesAssistantMessage, lastAssistantMessageText } from "./assistant-message.js";
+import {
+  continuesAssistantMessage,
+  findAssistantReply,
+  type AssistantReply,
+} from "./assistant-message.js";
 
 export type TimelineProjectionMode = "canonical" | "projected";
 
@@ -743,8 +747,14 @@ export class TimelineProjection {
     return last?.endSeq === seq && last.rowIndex >= 0 ? this.rows[last.rowIndex].item : null;
   }
 
-  getLastAssistantMessage(turnId?: string): string | null {
-    return lastAssistantMessageText(this.rows, turnId);
+  readAssistantReply(turnId?: string, seqStart?: number): AssistantReply | null {
+    const reply = findAssistantReply(
+      this.rows,
+      (row) =>
+        (turnId === undefined || row.turnId === turnId) &&
+        (seqStart === undefined || row.seqStart === seqStart),
+    );
+    return reply ? { seqStart: reply.row.seqStart, text: reply.text } : null;
   }
 
   enrichSubmittedUserMessage(

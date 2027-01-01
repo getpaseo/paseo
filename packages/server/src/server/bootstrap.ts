@@ -124,6 +124,7 @@ import type { RequestedSpeechProviders } from "./speech/speech-types.js";
 import { createSpeechService, type SpeechService } from "./speech/speech-runtime.js";
 import { createSpeechSettingsOwner } from "./speech/speech-settings.js";
 import { AgentManager } from "./agent/agent-manager.js";
+import { agentMessageTurnsSchema, MessageTurns } from "./agent/message-turns/index.js";
 import { AgentProjector } from "./agent/agent-projections.js";
 import {
   createStoredAgentTimeline,
@@ -644,6 +645,7 @@ export async function createPaseoDaemon(
         workspaceRegistrySchema,
         creationStoreSchema,
         messageReceiptsSchema,
+        agentMessageTurnsSchema,
         agentStorageSchema,
         providerInstancesSchema,
       ],
@@ -1274,6 +1276,7 @@ async function assemblePaseoDaemon({
     providerDefinitions: initialAgentManagerState.providerDefinitions,
     registry: agentStorage,
     timeline,
+    messageTurns: new MessageTurns(database, logger.child({ module: "message-turns" })),
     appendSystemPrompt: config.appendSystemPrompt,
     defaultSystemPromptEnabled: config.defaultSystemPrompt,
     resolvePaseoToolsConfig: () => resolveDaemonToolsFromMutableConfig(daemonConfigStore.get()),

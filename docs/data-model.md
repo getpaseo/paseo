@@ -12,7 +12,7 @@ Un-encodable persistence, downgrade, caching, and priority-lane invariants acros
 
 ## Daemon database
 
-`$PASEO_HOME/paseo.db` uses `node:sqlite` (requires Node 22.16 or newer) and stores agents, workspaces, timelines, message queues, receipts, subscriptions, access control, and MCP tokens.
+`$PASEO_HOME/paseo.db` uses `node:sqlite` (requires Node 22.16 or newer) and stores agents, workspaces, timelines, message queues, receipts, turn outcomes, subscriptions, access control, and MCP tokens.
 
 - **Migrations and downgrades:** Pending migrations run in one startup transaction. Mark destructive changes `breaking` so `schema_versions.min_reader_version` stops older daemons with `DatabaseSchemaTooNewError`. Additive migrations keep older daemons working.
 - **Open failures:** `DatabaseOpenError` stops the daemon. Never delete or recreate `paseo.db`.
@@ -27,6 +27,10 @@ Un-encodable persistence, downgrade, caching, and priority-lane invariants acros
 ### Agent message queues
 
 Undelivered per-recipient messages persist in `paseo.db` as JSON strings so NUL bytes and lone surrogates survive restarts. See [agent-lifecycle.md](agent-lifecycle.md).
+
+### Agent message turns
+
+`agent_message_turns` keys outcomes by agent ID and JSON-encoded message ID. A completed turn records the timeline position of its last assistant reply. If rewind removes that reply, its position still distinguishes it from a silent turn. Completion survives receipt pruning and agent archival. Deletion removes the outcomes. Startup marks surviving running rows unknown before agents resume.
 
 ### Agent subscriptions
 

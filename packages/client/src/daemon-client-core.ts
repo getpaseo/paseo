@@ -77,7 +77,7 @@ import {
   SyncRpcError,
   type SyncStore,
 } from "./sync/index.js";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { DEFAULT_AGENT_MESSAGE_WAIT_MS, type JsonValue } from "@getpaseo/protocol/agent-types";
 import type { z } from "zod";
 import type { SessionEventSubscription, WSOutboundMessage } from "@getpaseo/protocol/messages";
 import type { WirePath } from "@getpaseo/protocol/validation/unknown-variants";
@@ -96,6 +96,7 @@ import type {
   ActiveTurnBehavior,
   AgentActiveTurnBehavior,
   AgentMessageDisposition,
+  AgentMessageWaitResult,
   ServerInfoStatusPayload,
   TerminalDefaultColors,
 } from "@getpaseo/protocol/messages";
@@ -890,7 +891,7 @@ export interface AgentMessageReceipt {
   deliveryStatus?: "queued";
   activeTurnBehavior?: AgentActiveTurnBehavior;
   guidance?: string;
-  messageId?: string;
+  messageId: string;
 }
 
 /** The provider and settings a chat moves to. */
@@ -5575,15 +5576,17 @@ export class DaemonClientCore {
     options: SendMessageOptions = {},
   ): Promise<AgentMessageReceipt> {
     this.assertAgentSenderSupported(options);
+    const messageId = options.messageId ?? crypto.randomUUID();
+    if (!messageId.trim()) throw new Error("Message ID must not be blank");
     if (options.providerSwitch && this.hostFeatures()?.imperativeProviderSwitch !== true) {
       return this.sendWithLegacyProviderSwitch(agentId, text, {
         ...options,
+        messageId,
         providerSwitch: options.providerSwitch,
       });
     }
     const activeTurnBehavior = this.activeTurnBehaviorForHost(options);
     const requestId = this.createRequestId();
-    const messageId = options.messageId ?? crypto.randomUUID();
     const message = this.codec.parseInbound({
       type: "send_agent_message_request",
       requestId,
@@ -5592,7 +5595,7 @@ export class DaemonClientCore {
       sourceAgentId: options.sourceAgentId,
       sourceAgentServerId: options.sourceAgentServerId,
       sessionMode: options.sessionMode,
-      ...(messageId ? { messageId } : {}),
+      messageId,
       activeTurnBehavior,
       ...(options.providerSwitch ? { providerSwitch: options.providerSwitch } : {}),
       images: options.images,
@@ -5621,7 +5624,8 @@ export class DaemonClientCore {
       ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
       ...(payload.activeTurnBehavior ? { activeTurnBehavior: payload.activeTurnBehavior } : {}),
       ...(payload.guidance ? { guidance: payload.guidance } : {}),
-      ...(payload.messageId ? { messageId: payload.messageId } : {}),
+      // The daemon may omit the echo on a direct send.
+      messageId: payload.messageId ?? messageId,
     };
   }
 
@@ -5696,7 +5700,7 @@ export class DaemonClientCore {
   private async sendWithLegacyProviderSwitch(
     agentId: string,
     text: string,
-    options: SendMessageOptions & { providerSwitch: AgentProviderSwitchTarget },
+    options: SendMessageOptions & { messageId: string; providerSwitch: AgentProviderSwitchTarget },
   ): Promise<AgentMessageReceipt> {
     const isExpressible =
       options.activeTurnBehavior === "queue" &&
@@ -5709,7 +5713,7 @@ export class DaemonClientCore {
         "Update the Paseo host to send a message that switches providers.",
       );
     }
-    const messageId = options.messageId ?? crypto.randomUUID();
+    const { messageId } = options;
     const { deliveryStatus } = await this.switchAgentProviderAndSendLegacy(agentId, {
       ...options.providerSwitch,
       text,
@@ -9322,6 +9326,36 @@ export class DaemonClientCore {
       }, 250);
       void poll();
     });
+  }
+
+  async waitForAgentMessage(
+    agentId: string,
+    messageId: string,
+    { timeoutMs = DEFAULT_AGENT_MESSAGE_WAIT_MS }: { timeoutMs?: number } = {},
+  ): Promise<AgentMessageWaitResult> {
+    // COMPAT(agentMessageWait): added in v0.23.3, remove after 2027-07-01 once daemon floor >= v0.23.3.
+    if (this.hostFeatures()?.agentMessageWait !== true) {
+      throw new HostFeatureUnsupportedError(
+        "agentMessageWait",
+        "Update the Paseo host to wait for a specific message.",
+      );
+    }
+    const requestId = this.createRequestId();
+    const message = this.codec.parseInbound({
+      type: "agent.message.wait.request",
+      requestId,
+      agentId,
+      messageId,
+      timeoutMs,
+    });
+    const { requestId: _requestId, ...result } = await this.sendCorrelatedRequest({
+      requestId,
+      message,
+      responseType: "agent.message.wait.response",
+      timeout: timeoutMs + 5000,
+      options: { skipQueue: true },
+    });
+    return result;
   }
 
   async waitForFinish(agentId: string, timeout = 60000): Promise<WaitForFinishResult> {

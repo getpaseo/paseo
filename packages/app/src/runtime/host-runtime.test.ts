@@ -140,7 +140,7 @@ class FakeDaemonClient {
     this.sentAgentMessages.push(args);
     const failure = this.sendAgentMessageFailures.shift();
     if (failure) throw failure;
-    return {};
+    return { messageId: args[2]?.messageId ?? `sent-message-${this.sentAgentMessages.length}` };
   }
 
   ensureConnected(options?: { verify?: boolean }): void {

@@ -132,6 +132,7 @@ interface FakeAgentSessionOptions {
   beforePermissionResolve?: (requestId: string, response: AgentPermissionResponse) => Promise<void>;
   onPermissionResolvedDelivered?: (requestId: string) => void;
   steerActiveTurn?: AgentSession["steerActiveTurn"];
+  tryHandleOutOfBand?: AgentSession["tryHandleOutOfBand"];
   onInterrupt?: () => void;
   beforeSetMode?: (modeId: string) => Promise<void>;
   historyEvents?: readonly AgentStreamEvent[];
@@ -153,6 +154,7 @@ export interface TestAgentClientOptions {
   beforePermissionResolve?: (requestId: string, response: AgentPermissionResponse) => Promise<void>;
   onPermissionResolvedDelivered?: (requestId: string) => void;
   steerActiveTurn?: AgentSession["steerActiveTurn"];
+  tryHandleOutOfBand?: AgentSession["tryHandleOutOfBand"];
   onInterrupt?: () => void;
   beforeSetMode?: (modeId: string) => Promise<void>;
   supportsMcpServers?: boolean;
@@ -430,10 +432,11 @@ class FakeAgentSession implements AgentSession {
   private permissionGate: Deferred<AgentPermissionResponse> | null = null;
   private readonly historyPath: string;
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
-  private nextTurnOrdinal = 0;
+
   private activeForegroundTurnId: string | null = null;
 
   readonly steerActiveTurn: AgentSession["steerActiveTurn"];
+  readonly tryHandleOutOfBand: AgentSession["tryHandleOutOfBand"];
   private readonly onInterrupt: (() => void) | undefined;
   private readonly beforeSetMode: ((modeId: string) => Promise<void>) | undefined;
   private readonly closeSession: (() => Promise<void>) | undefined;
@@ -466,6 +469,7 @@ class FakeAgentSession implements AgentSession {
     this.id = options.sessionId ?? randomUUID();
     this.memoryMarker = options.memoryMarker ?? null;
     this.steerActiveTurn = options.steerActiveTurn;
+    this.tryHandleOutOfBand = options.tryHandleOutOfBand;
     this.onInterrupt = options.onInterrupt;
     this.beforeSetMode = options.beforeSetMode;
     this.closeSession = options.closeSession;
@@ -561,7 +565,7 @@ class FakeAgentSession implements AgentSession {
       throw new Error("A foreground turn is already active");
     }
 
-    const turnId = `fake-turn-${this.nextTurnOrdinal++}`;
+    const turnId = randomUUID();
     // A hook that throws stands for a provider refusing the turn, which leaves none active.
     this.onStartTurn?.(prompt, this.config);
     this.activeForegroundTurnId = turnId;
@@ -579,7 +583,7 @@ class FakeAgentSession implements AgentSession {
   }
 
   private notifySubscribers(event: AgentStreamEvent): void {
-    const turnId = this.activeForegroundTurnId;
+    const turnId = ("turnId" in event ? event.turnId : undefined) ?? this.activeForegroundTurnId;
     const tagged = turnId ? { ...event, turnId } : event;
     for (const callback of this.subscribers) {
       try {
@@ -1446,6 +1450,7 @@ class FakeAgentClient implements AgentClient {
       beforePermissionResolve: this.options.beforePermissionResolve,
       onPermissionResolvedDelivered: this.options.onPermissionResolvedDelivered,
       steerActiveTurn: this.options.steerActiveTurn,
+      tryHandleOutOfBand: this.options.tryHandleOutOfBand,
       onInterrupt: this.options.onInterrupt,
       beforeSetMode: this.options.beforeSetMode,
       historyEvents: this.options.historyEvents,

@@ -202,6 +202,29 @@ test("a retry of a delivered queued message is not delivered again", async () =>
   }
 });
 
+test("deleting an agent fails an open wait for its queued message", async () => {
+  const { client, recipient, close } = await createWorkingRecipient();
+  const messageId = "wait-while-deleting";
+  try {
+    expect(
+      await client.sendAgentMessage(recipient.id, "Report when done", {
+        activeTurnBehavior: "queue",
+        messageId,
+      }),
+    ).toMatchObject({ deliveryStatus: "queued" });
+
+    const waiting = client.waitForAgentMessage(recipient.id, messageId, { timeoutMs: 5_000 });
+    // This round trip on the same connection lets the wait request start before deletion.
+    expect((await client.listAgentQueue(recipient.id)).items).toMatchObject([{ id: messageId }]);
+    await Promise.all([
+      expect(waiting).rejects.toThrow(`Agent not found: ${recipient.id}`),
+      client.deleteAgent(recipient.id),
+    ]);
+  } finally {
+    await close();
+  }
+});
+
 test("paseo.agents.ref().send with activeTurnBehavior queue works while running and starts immediately when idle", async () => {
   const { client, runtime, recipient, close } = await createWorkingRecipient();
   try {
@@ -373,7 +396,7 @@ test("a direct broader-mode send while a plan-mode message is queued runs as two
       activeTurnBehavior: "interrupt",
       sessionMode: "bypassPermissions",
     });
-    expect(directReceipt).toEqual({});
+    expect(directReceipt).toEqual({ messageId: expect.any(String) });
 
     expect(await waitForTurn(1)).toEqual({
       prompt: "Edit production files",
@@ -411,7 +434,7 @@ test("a direct bypassPermissions send while an implicit-mode message is queued o
       activeTurnBehavior: "interrupt",
       sessionMode: "bypassPermissions",
     });
-    expect(directReceipt).toEqual({});
+    expect(directReceipt).toEqual({ messageId: expect.any(String) });
 
     expect(await waitForTurn(1)).toEqual({
       prompt: "Apply edits in bypass mode",
@@ -448,7 +471,7 @@ test.each(["steer", "interrupt"] as const)(
       const directReceipt = await client.sendAgentMessage(recipient.id, "Human direct prompt", {
         activeTurnBehavior: behavior,
       });
-      expect(directReceipt).toEqual({});
+      expect(directReceipt).toEqual({ messageId: expect.any(String) });
 
       await expect.poll(() => runtime.prompts.length, { timeout: 5_000 }).toBe(2);
       expect(runtime.prompts[1]).toBe("Human direct prompt");

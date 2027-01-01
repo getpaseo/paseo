@@ -1,6 +1,7 @@
 import { TimelineDeliveryHistory, type TimelineDelivery } from "../../timeline-delivery.js";
 import { randomUUID } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
+import type { AssistantReply } from "../../assistant-message.js";
 import type {
   AgentMetric,
   HistoryReply,
@@ -651,8 +652,18 @@ export class AgentTimeline {
    * The newest assistant reply, with its streamed chunks joined in order. Notifications within
    * an identified reply can sit between its chunks. Null when there is no assistant message.
    */
-  lastAssistantMessage(scope: TimelineScope, turnId?: string): Promise<string | null> {
-    return this.run(scope, () => this.backendFor(scope).lastAssistantMessage(scope, turnId));
+  async lastAssistantMessage(scope: TimelineScope, turnId?: string): Promise<string | null> {
+    return (await this.readAssistantReply(scope, turnId))?.text ?? null;
+  }
+
+  readAssistantReply(
+    scope: TimelineScope,
+    turnId?: string,
+    seqStart?: number,
+  ): Promise<AssistantReply | null> {
+    return this.run(scope, () =>
+      this.backendFor(scope).readAssistantReply(scope, turnId, seqStart),
+    );
   }
 
   /**

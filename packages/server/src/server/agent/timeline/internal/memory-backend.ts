@@ -6,6 +6,7 @@ import type {
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
 import { TimelineProjection, type ProjectedTimelineRow } from "../../timeline-projection.js";
+import type { AssistantReply } from "../../assistant-message.js";
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 import type {
   AgentTimelineBackend,
@@ -313,8 +314,12 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     return state.projection.getLastItem(state.nextSeq - 1);
   }
 
-  lastAssistantMessage(scope: TimelineScope, turnId?: string): string | null {
-    return this.requireState(scope).projection.getLastAssistantMessage(turnId);
+  readAssistantReply(
+    scope: TimelineScope,
+    turnId?: string,
+    seqStart?: number,
+  ): AssistantReply | null {
+    return this.requireState(scope).projection.readAssistantReply(turnId, seqStart);
   }
 
   private describe(state: MemoryTimelineState): TimelineHead {

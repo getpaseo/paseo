@@ -12,6 +12,8 @@ import type { z } from "zod";
 
 export type AgentProvider = string;
 
+export const DEFAULT_AGENT_MESSAGE_WAIT_MS = 10 * 60_000;
+
 export interface AgentMetadata {
   [key: string]: unknown;
 }

@@ -5,6 +5,11 @@ import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 type MessageRow = Pick<AgentTimelineRow, "item" | "turnId">;
 type AssistantMessage = Extract<AgentTimelineItem, { type: "assistant_message" }>;
 
+export interface AssistantReply {
+  seqStart: number;
+  text: string;
+}
+
 /** Applies to replayed history as well. */
 export function continuesAssistantMessage(previous: MessageRow, next: MessageRow): boolean {
   return (
@@ -21,13 +26,19 @@ export function lastAssistantMessageText(
   rows: readonly MessageRow[],
   turnId?: string,
 ): string | null {
+  return (
+    findAssistantReply(rows, (row) => turnId === undefined || row.turnId === turnId)?.text ?? null
+  );
+}
+
+export function findAssistantReply<Row extends MessageRow>(
+  rows: readonly Row[],
+  matches: (row: Row) => boolean,
+): { row: Row; text: string } | null {
   function* newestFirst() {
-    const start =
-      turnId === undefined
-        ? rows.length - 1
-        : rows.findLastIndex(
-            (row) => row.turnId === turnId && row.item.type === "assistant_message",
-          );
+    const start = rows.findLastIndex(
+      (row) => row.item.type === "assistant_message" && matches(row),
+    );
     for (let index = start; index >= 0; index--) yield rows[index];
   }
   return readLastAssistantMessage(newestFirst());
@@ -37,8 +48,9 @@ export function lastAssistantMessageText(
 export function readLastAssistantMessage<Row extends MessageRow>(
   newestFirst: Iterable<Row>,
   readText: (row: Row, item: AssistantMessage) => string = (_row, item) => item.text,
-): string | null {
+): { row: Row; text: string } | null {
   const chunks: string[] = [];
+  let last: Row | undefined;
   let next: { item: AssistantMessage; turnId: string | undefined } | undefined;
 
   for (const row of newestFirst) {
@@ -55,9 +67,10 @@ export function readLastAssistantMessage<Row extends MessageRow>(
       break;
     }
     if (item.type === "assistant_message") {
+      last ??= row;
       chunks.push(readText(row, item));
       next = { item, turnId };
     }
   }
-  return chunks.length ? chunks.toReversed().join("") : null;
+  return last ? { row: last, text: chunks.toReversed().join("") } : null;
 }

@@ -1202,6 +1202,13 @@ export class VoiceAssistantWebSocketServer {
             fingerprint,
           });
       },
+      onDiscarded: (agentId, ids, error) => {
+        agentManager.messageTurns?.bind(agentId, ids, {
+          turnId: null,
+          status: "failed",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
       tryRunOutOfBand: (request, onAccepted) =>
         agentManager.tryRunOutOfBand(
           request.recipientId,
@@ -1283,6 +1290,15 @@ export class VoiceAssistantWebSocketServer {
           { err, agentId: batch.recipientId, messageIds: batch.messageIds },
           "Agent message delivery failed",
         ),
+    });
+    this.agentMessages.onWithdrawn(({ recipientId, id, reason }) => {
+      // A deleted recipient must not acquire new rows while its queue is cleared.
+      if (reason === "deleted") return;
+      agentManager.messageTurns?.bind(recipientId, [id], {
+        turnId: null,
+        status: "canceled",
+        error: null,
+      });
     });
     agentManager.setQueuedFollowUpHook({
       hasReadyFollowUp: (agentId) => this.agentMessages.hasReadyFollowUp(agentId),
@@ -3909,6 +3925,8 @@ export class VoiceAssistantWebSocketServer {
         nonAgentMessageQueue: true,
         // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
         agentMessageQueue: true,
+        // COMPAT(agentMessageWait): added in v0.23.3, remove after 2027-07-01 once daemon floor >= v0.23.3.
+        ...(this.agentManager.messageTurns && { agentMessageWait: true }),
         // COMPAT(stableProjectIdentity): added in v0.1.109, remove gate after 2027-01-15.
         stableProjectIdentity: true,
         // COMPAT(workspaceScriptManagement): added in v0.1.105, remove gate after 2027-01-10.

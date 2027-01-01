@@ -621,9 +621,11 @@ describe("a pane host that takes the next workspace in place", () => {
     const slow = createDeferred<Awaited<ReturnType<DaemonClient["sendAgentMessage"]>>>();
     const sent: string[] = [];
     await connect({
-      sendAgentMessage: async (agentId, text) => {
+      sendAgentMessage: async (agentId, text, options) => {
         sent.push(`${agentId}: ${text}`);
-        return agentId === A.agentId ? slow.promise : {};
+        return agentId === A.agentId
+          ? slow.promise
+          : { messageId: options?.messageId ?? "message-for-b" };
       },
     });
     await switchTo(A);

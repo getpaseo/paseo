@@ -94,6 +94,7 @@ describe("buildNoWaitResult", () => {
   it("reports the behavior the host applied to an agent's message", () => {
     expect(
       buildNoWaitResult(agentId, {
+        messageId: "implementation-result",
         deliveryStatus: "queued",
         activeTurnBehavior: "steer",
         guidance: "The agent is idle, so your message starts a turn now.",
@@ -109,6 +110,7 @@ describe("buildNoWaitResult", () => {
   it("reports dispatched disposition and post-attempt guidance when not queued", () => {
     expect(
       buildNoWaitResult(agentId, {
+        messageId: "implementation-result",
         disposition: "steered",
         activeTurnBehavior: "steer",
         guidance:
@@ -125,7 +127,7 @@ describe("buildNoWaitResult", () => {
   });
 
   it("leaves the behavior out when the host does not report one", () => {
-    expect(buildNoWaitResult(agentId, {})).toEqual({
+    expect(buildNoWaitResult(agentId, { messageId: "implementation-result" })).toEqual({
       agentId,
       status: "sent",
       message: "Message sent, not waiting for completion",
