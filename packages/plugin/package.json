@@ -79,6 +79,11 @@
       "source": "./src/server/process-internal/process-backend.ts",
       "default": "./dist/server/process-internal/process-backend.js"
     },
+    "./internal/acp-subagents": {
+      "types": "./dist/server/acp-internal/subagents.d.ts",
+      "source": "./src/server/acp-internal/subagents.ts",
+      "default": "./dist/server/acp-internal/subagents.js"
+    },
     "./server/authentication": {
       "types": "./dist/server/authentication.d.ts",
       "source": "./src/server/authentication.ts",

@@ -18,6 +18,7 @@ const entries = {
   "./internal/lifecycle": "server",
   "./internal/process-backend": "server",
   "./internal/windows-command": "server",
+  "./internal/acp-subagents": "server",
   "./client": "client",
   "./client/host": "client",
   "./client/ui": "client",
