@@ -1617,6 +1617,26 @@ describe("socket release error handling", () => {
     vi.useRealTimers();
   });
 
+  function createTrackingLogger() {
+    const errorEntries: Array<{ bindings: Record<string, unknown>; fields: unknown }> = [];
+    const build = (bindings: Record<string, unknown>) => {
+      const logger = {
+        child: vi.fn((childBindings: Record<string, unknown> = {}) =>
+          build({ ...bindings, ...childBindings }),
+        ),
+        trace: vi.fn(),
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn((fields: unknown) => {
+          errorEntries.push({ bindings, fields });
+        }),
+      };
+      return logger;
+    };
+    return { logger: build({}), errorEntries };
+  }
+
   function trackUnhandledRejections(): {
     flushAndStop: () => Promise<unknown[]>;
     stop: () => void;
@@ -1645,41 +1665,54 @@ describe("socket release error handling", () => {
     };
   }
 
-  test.each(["close", "error"] as const)(
-    "handles session.cleanup rejection on plugin socket %s without unhandledRejection and finishes plugin cleanup",
-    async (event) => {
-      const logger = createLogger();
+  const disconnectEvents = [
+    {
+      name: "close" as const,
+      emitDisconnect: (socket: MockSocket) => {
+        socket.emit("close", 1000, "disconnect");
+      },
+      expectedErrors: (cleanupError: Error) => [cleanupError],
+    },
+    {
+      name: "error" as const,
+      emitDisconnect: (socket: MockSocket, socketError: Error) => {
+        socket.emit("error", socketError);
+      },
+      expectedErrors: (cleanupError: Error, socketError: Error) => [socketError, cleanupError],
+    },
+  ];
+
+  test.each(disconnectEvents)(
+    "handles session.cleanup rejection on plugin socket $name without unhandledRejection and finishes plugin cleanup",
+    async ({ name, emitDisconnect, expectedErrors }) => {
+      const { logger, errorEntries } = createTrackingLogger();
       const server = createServer({ logger });
       const socket = new MockSocket();
       const socketError = new Error("ECONNRESET");
-      const cleanupError = new Error(`session cleanup failed on ${event}`);
+      const cleanupError = new Error(`session cleanup failed on ${name}`);
+      const clientId = `plugin:cleanup-${name}`;
       const rejections = trackUnhandledRejections();
 
       try {
-        const attachment = await server.attachPluginSocket(`cleanup-${event}`, socket);
-        socket.emit("message", JSON.stringify(createHelloMessage(`plugin:cleanup-${event}`)));
+        const attachment = await server.attachPluginSocket(`cleanup-${name}`, socket);
+        socket.emit("message", JSON.stringify(createHelloMessage(clientId)));
         await vi.waitFor(() => expect(sessionMock.instances).toHaveLength(1));
 
         const session = sessionMock.instances[0];
         session.cleanup.mockRejectedValueOnce(cleanupError);
 
-        if (event === "close") {
-          socket.emit("close", 1000, "plugin stopped");
-        } else {
-          socket.emit("error", socketError);
-        }
+        emitDisconnect(socket, socketError);
         await vi.waitFor(() => expect(session.cleanup).toHaveBeenCalledOnce());
         const unhandled = await rejections.flushAndStop();
 
         expect(unhandled).toEqual([]);
         await attachment.closed;
         expect(server.listSessions()).toEqual([]);
-        if (event === "error") {
-          expect(logger.error).toHaveBeenCalledWith({ err: socketError }, "Client error");
-        }
-        expect(logger.error).toHaveBeenCalledWith(
-          expect.objectContaining({ err: cleanupError }),
-          "Failed to release socket",
+        expect(errorEntries).toEqual(
+          expectedErrors(cleanupError, socketError).map((err) => ({
+            bindings: expect.objectContaining({ clientId }),
+            fields: expect.objectContaining({ err }),
+          })),
         );
       } finally {
         rejections.stop();
@@ -1688,21 +1721,22 @@ describe("socket release error handling", () => {
     },
   );
 
-  test.each(["close", "error"] as const)(
-    "handles session.cleanup rejection on routed socket %s without unhandledRejection",
-    async (event) => {
-      const logger = createLogger();
+  test.each(disconnectEvents)(
+    "handles session.cleanup rejection on routed socket $name without unhandledRejection",
+    async ({ name, emitDisconnect, expectedErrors }) => {
+      const { logger, errorEntries } = createTrackingLogger();
       const server = createServer({ logger });
       const socket = new MockSocket();
       const socketError = new Error("socket reset");
-      const cleanupError = new Error(`routed session cleanup failed on ${event}`);
+      const cleanupError = new Error(`routed session cleanup failed on ${name}`);
+      const clientId = `cid-routed-cleanup-${name}`;
       const rejections = trackUnhandledRejections();
 
       try {
         await attachRelayAndHello({
           server,
           socket,
-          clientId: `cid-routed-cleanup-${event}`,
+          clientId,
         });
         await vi.waitFor(() => expect(sessionMock.instances).toHaveLength(1));
 
@@ -1710,22 +1744,17 @@ describe("socket release error handling", () => {
         session.setRouted(true);
         session.cleanup.mockRejectedValueOnce(cleanupError);
 
-        if (event === "close") {
-          socket.emit("close", 1006, "");
-        } else {
-          socket.emit("error", socketError);
-        }
+        emitDisconnect(socket, socketError);
         await vi.waitFor(() => expect(session.cleanup).toHaveBeenCalledOnce());
         const unhandled = await rejections.flushAndStop();
 
         expect(unhandled).toEqual([]);
         expect(server.listSessions()).toEqual([]);
-        if (event === "error") {
-          expect(logger.error).toHaveBeenCalledWith({ err: socketError }, "Client error");
-        }
-        expect(logger.error).toHaveBeenCalledWith(
-          expect.objectContaining({ err: cleanupError }),
-          "Failed to release socket",
+        expect(errorEntries).toEqual(
+          expectedErrors(cleanupError, socketError).map((err) => ({
+            bindings: expect.objectContaining({ clientId }),
+            fields: expect.objectContaining({ err }),
+          })),
         );
       } finally {
         rejections.stop();
@@ -1736,17 +1765,18 @@ describe("socket release error handling", () => {
 
   test("handles session.cleanup rejection when reconnect grace timeout expires", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const logger = createLogger();
+    const { logger, errorEntries } = createTrackingLogger();
     const server = createServer({ logger });
     const socket = new MockSocket();
     const cleanupError = new Error("session cleanup failed after grace timeout");
+    const clientId = "cid-grace-cleanup-error";
     const rejections = trackUnhandledRejections();
 
     try {
       await attachRelayAndHello({
         server,
         socket,
-        clientId: "cid-grace-cleanup-error",
+        clientId,
       });
       await vi.waitFor(() => expect(sessionMock.instances).toHaveLength(1));
 
@@ -1760,10 +1790,12 @@ describe("socket release error handling", () => {
 
       expect(unhandled).toEqual([]);
       expect(server.listSessions()).toEqual([]);
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.objectContaining({ err: cleanupError }),
-        expect.any(String),
-      );
+      expect(errorEntries).toEqual([
+        {
+          bindings: expect.objectContaining({ clientId }),
+          fields: expect.objectContaining({ err: cleanupError }),
+        },
+      ]);
     } finally {
       rejections.stop();
       await server.close();
