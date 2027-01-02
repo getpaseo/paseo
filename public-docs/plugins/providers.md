@@ -933,19 +933,22 @@ export const vendorWakes: AcpTransformer = {
   notification({ method, params }) {
     if (method !== "_vendor/work") return null;
     const { phase, backgroundProcesses } = work.parse(params);
+    const backgroundActive = backgroundProcesses > 0;
+    if (phase === "started") return { type: "session_state", state: "running", backgroundActive };
     return {
       type: "session_state",
-      state: phase === "started" ? "running" : "idle",
-      ...(phase === "cancelled" ? { stopReason: "cancelled" } : {}),
-      backgroundActive: backgroundProcesses > 0,
+      state: "idle",
+      stopReason: phase === "cancelled" ? "cancelled" : "end_turn",
+      backgroundActive,
     };
   },
 };
 ```
 
 - `state: "running"` opens a turn, and `state: "idle"` ends it. Repeating a state changes nothing.
-- `stopReason` is `"end_turn"`, `"cancelled"`, or `"error"`, and says how the turn ended. Add `error`
-  to give the reason for a failure. `turnEnd` does not run for these turns.
+- On `idle`, `stopReason` says how the turn ended: `"end_turn"` (the default), `"cancelled"`, or
+  `"error"`. With `"error"` you can add `error` to give the reason. `turnEnd` does not run for these
+  turns.
 - A turn the user's prompt opened ends only with the response to that prompt, so you can report every
   state the agent sends.
 - `backgroundActive: true` tells Paseo not to stop an idle agent process, because work is still

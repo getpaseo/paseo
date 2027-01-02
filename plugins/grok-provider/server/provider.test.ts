@@ -2983,15 +2983,29 @@ describe("Grok Build wake turns", () => {
     await expect(session.canStop()).resolves.toBe(true);
   });
 
-  it("fails a wake that Grok ends with an error", async () => {
-    const session = await openSession({
-      notifications: launchTurn,
-      wake: { frames: [...wakeStart, turnCompleted(wakePrompt, "rate_limit"), queueEmpty] },
-    });
-    await session.promptThenWake();
+  it.each(["_x.ai/session_notification", "_x.ai/session/update"])(
+    "fails a wake that Grok ends with an error through %s",
+    async (method) => {
+      const session = await openSession({
+        notifications: launchTurn,
+        wake: {
+          frames: [
+            ...wakeStart,
+            { ...turnCompleted(wakePrompt, "rate_limit", 29992), method },
+            queueEmpty,
+          ],
+        },
+      });
+      await session.promptThenWake();
 
-    expect(await session.turn(1, "ended")).toMatchObject({ state: "failed" });
-  });
+      const ended = await session.turn(1, "ended");
+      expect(ended).toMatchObject({ state: "failed" });
+      const before = session.events.slice(0, session.events.indexOf(ended));
+      expect(before.findLast((event) => event.type === "session.usage")).toMatchObject({
+        usage: { inputTokens: 29992 },
+      });
+    },
+  );
 
   it("steers a follow-up into a wake", async () => {
     const session = await openSession({

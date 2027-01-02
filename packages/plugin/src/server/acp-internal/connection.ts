@@ -1683,10 +1683,11 @@ class AcpRuntime {
 
   private finishAutonomousTurn(
     turn: AutonomousTurn,
-    { stopReason, error }: Pick<SessionStateUpdate, "stopReason" | "error">,
+    update: Extract<SessionStateUpdate, { state: "idle" }>,
   ): void {
-    if (stopReason === "error" || (error && stopReason === undefined)) {
-      this.finishTurn(turn.turnId, "failed", error);
+    const { stopReason } = update;
+    if (update.stopReason === "error") {
+      this.finishTurn(turn.turnId, "failed", update.error);
     } else if (stopReason === "cancelled" || (stopReason === undefined && turn.cancelling)) {
       this.finishTurn(turn.turnId, "canceled", undefined, { suppressTrailingToolEcho: true });
     } else {
@@ -2175,6 +2176,18 @@ class AcpRuntime {
     };
   }
 
+  /**
+   * Waits until everything the agent sent before a request has been applied. That includes its own
+   * turn, which opens only once the answered prompt's turn has settled: a question asked in that
+   * turn must not be cancelled with the previous one.
+   */
+  private async precedingUpdates(): Promise<void> {
+    await this.notificationLane;
+    // A prompt's turn held open by its tools can itself be waiting for this request's answer.
+    if (this.options.options.acpOptions?.deferTurnOnRunningTools) return;
+    if (this.autonomousTurnPending) await this.activeTurn?.settled;
+  }
+
   private async incomingRequest(
     method: string,
     params: unknown,
@@ -2182,12 +2195,9 @@ class AcpRuntime {
   ): Promise<Record<string, unknown>> {
     const stops = this.stopCount;
     let arrival = this.captureArrival(stops);
-    await this.notificationLane;
-    // The update that opens the agent's own turn can precede this request on the wire and still
-    // have been queued when the request arrived.
-    if (arrival.turnId === undefined && this.activeTurn?.kind === "autonomous") {
-      arrival = this.captureArrival(stops);
-    }
+    await this.precedingUpdates();
+    // An agent's own turn that is open by now was announced before this request.
+    if (this.activeTurn?.kind === "autonomous") arrival = this.captureArrival(stops);
     const request = { method, params: jsonValue(params ?? null) };
     const context: AcpRequestContext = {
       sessionId: this.options.boundarySessionId,
@@ -2644,7 +2654,7 @@ class AcpRuntime {
     request: RequestPermissionRequest,
     signal?: AbortSignal,
   ): Promise<RequestPermissionResponse> {
-    await this.notificationLane;
+    await this.precedingUpdates();
     const isRootSession = request.sessionId === this.nativeSessionId;
     const child =
       this.acpSubagentsEnabled && !isRootSession
@@ -2779,7 +2789,7 @@ class AcpRuntime {
     request: CreateElicitationRequest,
     signal?: AbortSignal,
   ): Promise<CreateElicitationResponse> {
-    await this.notificationLane;
+    await this.precedingUpdates();
     const ownerSessionId =
       "sessionId" in request && typeof request.sessionId === "string" ? request.sessionId : null;
     if (request.mode !== "form" || !ownerSessionId || !this.nativeSessionId || !this.isOpen) {

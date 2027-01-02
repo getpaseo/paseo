@@ -335,15 +335,22 @@ export type AcpVendorUpdate =
   | { type: "metrics"; metrics: readonly ProviderMetric[] }
   /**
    * Reports work the agent does without a prompt, such as waking up when a background process
-   * finishes. `running` opens a turn and `idle` ends it with `stopReason` (default `"end_turn"`)
-   * and `error`. Ignored while a prompt's turn runs, which its response ends, and while history
-   * replays. `backgroundActive` keeps the agent process alive between turns until an update sets
-   * it to `false`; omit it to leave it unchanged.
+   * finishes. `running` opens a turn and `idle` ends it, by default as `"end_turn"`. Ignored while
+   * a prompt's turn runs, which its response ends, and while history replays. `backgroundActive`
+   * keeps the agent process alive between turns until an update sets it to `false`; omit it to
+   * leave it unchanged.
    */
+  | { type: "session_state"; state: "running"; backgroundActive?: boolean }
   | {
       type: "session_state";
-      state: "running" | "idle";
-      stopReason?: "end_turn" | "cancelled" | "error";
+      state: "idle";
+      stopReason?: "end_turn" | "cancelled";
+      backgroundActive?: boolean;
+    }
+  | {
+      type: "session_state";
+      state: "idle";
+      stopReason: "error";
       error?: ProviderError;
       backgroundActive?: boolean;
     };

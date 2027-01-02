@@ -16544,7 +16544,9 @@ describe("ACP session.can_stop_runtime", () => {
 });
 
 describe("ACP vendor session_state", () => {
-  type SessionState = Omit<Extract<AcpVendorUpdate, { type: "session_state" }>, "type">;
+  type SessionStateUpdate = Extract<AcpVendorUpdate, { type: "session_state" }>;
+  type WithoutType<Update> = Update extends unknown ? Omit<Update, "type"> : never;
+  type SessionState = WithoutType<SessionStateUpdate>;
 
   const reportsState: AcpTransformer = {
     notification({ method, params }) {
@@ -16871,6 +16873,64 @@ describe("ACP vendor session_state", () => {
     await form;
     expect(forms).toEqual([{ action: "cancel" }]);
   });
+
+  it.each([
+    {
+      route: "session/request_permission",
+      params: {
+        sessionId: "connector-session",
+        toolCall: { toolCallId: "deploy", title: "Deploy", kind: "execute" },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      },
+      response: { behavior: "allow" as const },
+      answered: { outcome: { outcome: "selected", optionId: "allow" } },
+    },
+    {
+      route: "elicitation/create",
+      params: {
+        sessionId: "connector-session",
+        mode: "form",
+        message: "Which branch?",
+        requestedSchema: {
+          type: "object",
+          properties: { branch: { type: "string", title: "Branch" } },
+        },
+      },
+      response: { behavior: "deny" as const },
+      answered: { action: "decline" },
+    },
+    {
+      route: "_vendor/ask",
+      params: {},
+      response: { behavior: "allow" as const },
+      answered: { outcome: "allow" },
+    },
+  ])(
+    "keeps a $route question that arrives while the answered prompt settles",
+    async ({ route, params, response, answered }) => {
+      const { connection, events, agent } = await openReportingSession({
+        harness: holdPrompts,
+        transformers: [askingTransformer().transformer],
+      });
+      await sendPrompt(connection, "m-1");
+      await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+      agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+      reportState(agent(), { state: "running" });
+      const answer = agent().request(route, params);
+
+      const turnId = await wakeStarted(events);
+      const asked = await waitForEvent(events, (event) => event.type === "session.permission");
+      expect(asked).toMatchObject({ turnId });
+      await connection.send({
+        type: "session.permission",
+        sessionId: "session-1",
+        permissionId: permissionRequests(events)[0]!.id,
+        response,
+      });
+      await expect(answer).resolves.toMatchObject(answered);
+    },
+  );
 
   it("keeps the runtime while background work is reported, and only until it clears", async () => {
     const provider = await openReportingSession();

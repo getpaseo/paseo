@@ -759,18 +759,20 @@ export const vendorWakes: AcpTransformer = {
   notification({ method, params }) {
     if (method !== "_vendor/work") return null;
     const { phase, backgroundProcesses } = work.parse(params);
+    const backgroundActive = backgroundProcesses > 0;
+    if (phase === "started") return { type: "session_state", state: "running", backgroundActive };
     return {
       type: "session_state",
-      state: phase === "started" ? "running" : "idle",
-      ...(phase === "cancelled" ? { stopReason: "cancelled" } : {}),
-      backgroundActive: backgroundProcesses > 0,
+      state: "idle",
+      stopReason: phase === "cancelled" ? "cancelled" : "end_turn",
+      backgroundActive,
     };
   },
 };
 ```
 
 - `state: "running"` 打开一个回合，`state: "idle"` 结束它。重复同一状态不会产生任何变化。
-- `stopReason` 可以是 `"end_turn"`、`"cancelled"` 或 `"error"`，表示回合如何结束。失败时可以用 `error` 说明原因。这些回合不会调用 `turnEnd`。
+- 在 `idle` 更新中，`stopReason` 表示回合如何结束：`"end_turn"`（默认）、`"cancelled"` 或 `"error"`。使用 `"error"` 时可以添加 `error` 说明原因。这些回合不会调用 `turnEnd`。
 - 由用户提示词打开的回合只会随该提示词的响应结束，所以你可以报告 Agent 发送的每一个状态。
 - `backgroundActive: true` 告诉 Paseo 不要停止空闲的 Agent 进程，因为其中仍有工作在运行。它会一直有效，直到你发送 `false`。省略它会保留上一次的值。
 - Paseo 按照 Agent 发送的顺序应用这些更新，与消息和工具调用的顺序一致。加载的会话重放历史时，这些更新会被忽略。

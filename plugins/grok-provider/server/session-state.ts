@@ -1,5 +1,6 @@
 import type { AcpContext, AcpVendorUpdate } from "@getpaseo/plugin/server/acp";
 import { z } from "zod";
+import { readGrokSessionUpdate, type GrokSessionUpdate } from "./session-notification.js";
 
 type SessionStateUpdate = Extract<AcpVendorUpdate, { type: "session_state" }>;
 
@@ -18,15 +19,7 @@ const taskCompletedSchema = z.object({
 
 const queueSchema = z.object({ runningPromptId: z.string().nullish() });
 
-const turnCompletedSchema = z.object({
-  update: z.object({
-    sessionUpdate: z.literal("turn_completed"),
-    stop_reason: z.string().optional().catch(undefined),
-    agent_result: z.string().optional().catch(undefined),
-  }),
-});
-
-const stopReasons = new Map<string | undefined, SessionStateUpdate["stopReason"]>([
+const stopReasons = new Map<string | undefined, "cancelled" | "error">([
   ["cancelled", "cancelled"],
   ["interrupted", "cancelled"],
   ["error", "error"],
@@ -65,12 +58,15 @@ export function createGrokSessionState(): GrokSessionState {
     return work;
   }
 
+  function hasBackgroundWork(work: SessionWork): boolean {
+    return work.backgroundTasks.size > 0 || work.wakePending;
+  }
+
   function report(work: SessionWork): SessionStateUpdate {
-    return {
-      type: "session_state",
-      state: work.running ? "running" : "idle",
-      backgroundActive: work.backgroundTasks.size > 0 || work.wakePending,
-    };
+    const backgroundActive = hasBackgroundWork(work);
+    return work.running
+      ? { type: "session_state", state: "running", backgroundActive }
+      : { type: "session_state", state: "idle", backgroundActive };
   }
 
   function taskBackgrounded(work: SessionWork, params: unknown): SessionStateUpdate | null {
@@ -98,17 +94,17 @@ export function createGrokSessionState(): GrokSessionState {
     return report(work);
   }
 
-  function turnCompleted(work: SessionWork, params: unknown): SessionStateUpdate | null {
-    const parsed = turnCompletedSchema.safeParse(params);
-    if (!parsed.success) return null;
-    const { stop_reason: reason, agent_result: result } = parsed.data.update;
-    const stopReason = stopReasons.get(reason) ?? "end_turn";
+  function turnCompleted(work: SessionWork, update: GrokSessionUpdate): SessionStateUpdate {
     work.running = false;
-    return {
-      ...report(work),
-      stopReason,
-      ...(stopReason === "error" && result ? { error: { message: result } } : {}),
-    };
+    const ended = {
+      type: "session_state",
+      state: "idle",
+      backgroundActive: hasBackgroundWork(work),
+    } as const;
+    const stopReason = stopReasons.get(update.stop_reason) ?? "end_turn";
+    if (stopReason !== "error") return { ...ended, stopReason };
+    const message = update.agent_result;
+    return { ...ended, stopReason, ...(message ? { error: { message } } : {}) };
   }
 
   const readers = new Map<
@@ -118,17 +114,19 @@ export function createGrokSessionState(): GrokSessionState {
     ["_x.ai/task_backgrounded", taskBackgrounded],
     ["_x.ai/task_completed", taskCompleted],
     ["_x.ai/queue/changed", queueChanged],
-    ["_x.ai/session_notification", turnCompleted],
   ]);
 
   return {
-    notification({ method, params }, { sessionId }) {
-      const read = readers.get(method);
-      if (!read) return null;
+    notification(notification, { sessionId }) {
+      const { method, params } = notification;
       // `session/load` repeats the background work of an earlier process.
       const frame = frameSchema.safeParse(params);
       if (!frame.success || frame.data._meta?.isReplay) return null;
-      return read(workIn(sessionId), params);
+      const update = readGrokSessionUpdate(notification);
+      if (update?.sessionUpdate === "turn_completed") {
+        return turnCompleted(workIn(sessionId), update);
+      }
+      return readers.get(method)?.(workIn(sessionId), params) ?? null;
     },
     forgetSession(sessionId) {
       sessions.delete(sessionId);
