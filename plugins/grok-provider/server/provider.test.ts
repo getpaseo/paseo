@@ -2855,6 +2855,14 @@ describe("Grok Build wake turns", () => {
       session.events.flatMap((event) =>
         event.type === "session.turn" && event.sessionId === "session" ? [event] : [],
       );
+    /** Turn states, usage and assistant text in the order the host received them. */
+    const story = () =>
+      session.events.flatMap((event) => {
+        if (event.type === "session.turn") return [event.state];
+        if (event.type === "session.usage") return [`usage ${event.usage.inputTokens}`];
+        if (event.type !== "timeline.item" || event.item.type !== "assistant_message") return [];
+        return [event.item.text];
+      });
     /** Waits for the `index`th turn, counting the user's own first one, to reach `phase`. */
     async function turn(index: number, phase: "started" | "ended") {
       const id = () => turns().filter((event) => event.state === "started")[index]?.turnId;
@@ -2871,7 +2879,7 @@ describe("Grok Build wake turns", () => {
       await writeFile(path.join(session.directory, "release"), "");
       return { stoppableBeforeWake };
     }
-    return { ...session, canStop, turns, turn, promptThenWake };
+    return { ...session, canStop, turns, story, turn, promptThenWake };
   }
 
   it("shows a background shell's wake as a turn of its own, twice when Grok wakes twice", async () => {
@@ -2904,12 +2912,7 @@ describe("Grok Build wake turns", () => {
       "started",
       "completed",
     ]);
-    const story = session.events.flatMap((event) => {
-      if (event.type === "session.turn") return [event.state];
-      if (event.type === "session.usage") return [`usage ${event.usage.inputTokens}`];
-      if (event.type !== "timeline.item" || event.item.type !== "assistant_message") return [];
-      return [event.item.text];
-    });
+    const story = session.story();
     expect(story.slice(story.lastIndexOf("WOKE_UP ") - 1)).toEqual([
       "started",
       "WOKE_UP ",

@@ -16597,6 +16597,15 @@ describe("ACP vendor session_state", () => {
         : [],
     );
 
+  /** Turn states, usage and assistant text in the order the host received them. */
+  const turnStory = (events: ProviderEvent[]) =>
+    events.flatMap((event) => {
+      if (event.type === "session.turn") return [event.state];
+      if (event.type === "session.usage") return ["usage"];
+      if (event.type !== "timeline.item" || event.item.type !== "assistant_message") return [];
+      return [event.item.text];
+    });
+
   function interrupt(connection: ProviderConnection) {
     return connection.send({
       type: "session.interrupt",
@@ -16664,13 +16673,14 @@ describe("ACP vendor session_state", () => {
 
     const turnId = await wakeStarted(events);
     await turnEnded(events, turnId);
-    const order = events.flatMap((event) => {
-      if (event.type === "session.turn") return [event.state];
-      if (event.type === "session.usage") return ["usage"];
-      if (event.type !== "timeline.item" || event.item.type !== "assistant_message") return [];
-      return [event.item.text];
-    });
-    expect(order).toEqual(["started", "one ", "one two", "vendor row", "usage", "completed"]);
+    expect(turnStory(events)).toEqual([
+      "started",
+      "one ",
+      "one two",
+      "vendor row",
+      "usage",
+      "completed",
+    ]);
   });
 
   it("ignores repeated running and idle states", async () => {
