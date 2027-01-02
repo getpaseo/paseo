@@ -4061,6 +4061,16 @@ export const es: TranslationResources = {
           hint: "Libera memoria tras una hora de inactividad.",
           info: "Detiene el proceso del agente y conserva la conversación. Envía un mensaje para reanudarla.\n\nEl trabajo activo, las notificaciones pendientes y las comprobaciones de seguridad del proveedor impiden la limpieza.",
         },
+        shell: {
+          title: "Shell de agentes",
+          hint: "Shell usado al iniciar agentes. Las terminales mantienen tu shell predeterminado.",
+          hintExplicit:
+            "Los agentes se inician con {{shell}}. Las terminales mantienen tu shell predeterminado.",
+          systemDefault: "Predeterminado del sistema",
+          systemDefaultWithPath: "Predeterminado del sistema ({{shell}})",
+          searchPlaceholder: "Buscar shells o escribir una ruta...",
+          customPrefix: "Usar ruta",
+        },
       },
       workspaces: {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,

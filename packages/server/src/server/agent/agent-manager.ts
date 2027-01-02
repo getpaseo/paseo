@@ -203,6 +203,7 @@ import {
   offersBuiltinTool,
 } from "./paseo-tool-policy.js";
 import { buildDefaultPaseoSystemPrompt, composeDaemonSystemPrompt } from "./system-prompt.js";
+import { hasEnvKey, normalizeAgentShell } from "./agent-shell.js";
 import {
   resolveDaemonToolsFromConfigOptions,
   type ResolvedDaemonToolsConfig,
@@ -848,6 +849,10 @@ export interface AgentManagerOptions {
   appendSystemPrompt?: string;
   /** Whether interactive agents also get Paseo's built-in system prompt. */
   defaultSystemPromptEnabled?: boolean;
+  /** Configured shell path (`SHELL`) for launched agents, or null/undefined to inherit daemon shell. */
+  agentShell?: string | null;
+  /** Returns whether a provider explicitly configures `SHELL` in its own overrides. */
+  hasExplicitProviderShell?: (provider: AgentProvider) => boolean;
   /** The host's built-in tool switches, read at each launch. */
   resolvePaseoToolsConfig?: () => ResolvedDaemonToolsConfig;
   agentStreamCoalesceWindowMs?: number;
@@ -1720,6 +1725,8 @@ export class AgentManager {
   ) => ProviderPaseoToolsPolicy | undefined;
   private appendSystemPrompt: string;
   private defaultSystemPromptEnabled: boolean;
+  private agentShell: string | null;
+  private readonly hasExplicitProviderShell?: (provider: AgentProvider) => boolean;
   private readonly resolvePaseoToolsConfig: () => ResolvedDaemonToolsConfig;
   private onAgentAttention?: AgentAttentionCallback;
   private onAgentArchived?: AgentArchivedCallback;
@@ -1751,6 +1758,8 @@ export class AgentManager {
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.defaultSystemPromptEnabled = options.defaultSystemPromptEnabled === true;
+    this.agentShell = normalizeAgentShell(options.agentShell);
+    this.hasExplicitProviderShell = options.hasExplicitProviderShell;
     this.resolvePaseoToolsConfig =
       options.resolvePaseoToolsConfig ?? (() => resolveDaemonToolsFromConfigOptions({}));
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
@@ -2137,6 +2146,11 @@ export class AgentManager {
   /** Applies from the next launch; running agents keep their prompt. */
   setDefaultSystemPromptEnabled(enabled: boolean): void {
     this.defaultSystemPromptEnabled = enabled;
+  }
+
+  /** Applies from the next launch; running agents keep their environment. */
+  setAgentShell(shell: string | null | undefined): void {
+    this.agentShell = normalizeAgentShell(shell);
   }
 
   public getMetricsSnapshot(): AgentMetricsSnapshot {
@@ -2586,7 +2600,11 @@ export class AgentManager {
         return await client.listCommands(normalizedConfig);
       }
 
-      const session = await client.createSession(normalizedConfig);
+      const draftEnv = this.withConfiguredAgentShell(client.provider, undefined);
+      const session = await client.createSession(
+        normalizedConfig,
+        draftEnv ? { env: draftEnv } : undefined,
+      );
       try {
         if (!session.listCommands) {
           throw new Error(
@@ -2637,7 +2655,11 @@ export class AgentManager {
         return await client.listControls(normalizedConfig);
       }
 
-      const session = await client.createSession(normalizedConfig);
+      const draftEnv = this.withConfiguredAgentShell(client.provider, undefined);
+      const session = await client.createSession(
+        normalizedConfig,
+        draftEnv ? { env: draftEnv } : undefined,
+      );
       try {
         // The options a session opens with, as create would report them, so the controls'
         // selection matches what the first turn runs with.
@@ -10426,6 +10448,17 @@ export class AgentManager {
     });
   }
 
+  private withConfiguredAgentShell(
+    provider: AgentProvider,
+    env: Record<string, string> | undefined,
+  ): Record<string, string> | undefined {
+    const shell = this.agentShell;
+    if (!shell) return env;
+    if (hasEnvKey(env, "SHELL")) return env;
+    if (this.hasExplicitProviderShell?.(provider)) return env;
+    return { SHELL: shell, ...env };
+  }
+
   private async buildLaunchContext(
     agentId: string,
     client: AgentClient,
@@ -10446,6 +10479,7 @@ export class AgentManager {
     },
   ): Promise<{ launchContext: AgentLaunchContext; toolSupport: SessionToolSupport }> {
     const { cwd } = storedConfig;
+    let effectiveEnv = this.withConfiguredAgentShell(client.provider, env);
     let appendSystemPrompt: string[] | undefined;
     let mcpServers: AgentSessionConfig["mcpServers"];
     let mcpServerOwners: Record<string, string> | undefined;
@@ -10472,7 +10506,7 @@ export class AgentManager {
         workspaceId: opening?.workspaceId ?? null,
         reason: opening?.reason ?? "resume",
         purpose,
-        env: { ...env },
+        env: { ...effectiveEnv },
         title: opening?.title ?? null,
         background: opening?.background === true,
         ...agentEntityData(opening),
@@ -10481,7 +10515,7 @@ export class AgentManager {
         mcpServers: {},
       };
       const transformed = await this.pluginSessions.openSession(request, opening?.caller);
-      env = transformed.env;
+      effectiveEnv = transformed.env;
       wrap = transformed.wrap;
       if (toolSupport.isInteractive) {
         appendSystemPrompt = transformed.appendSystemPrompt;
@@ -10498,7 +10532,7 @@ export class AgentManager {
       mcpServers,
       mcpServerOwners,
       env: {
-        ...env,
+        ...effectiveEnv,
         ...agentIdentityEnv({ agentId, cwd, opening }),
       },
     };

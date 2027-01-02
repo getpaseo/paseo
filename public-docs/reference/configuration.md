@@ -79,6 +79,7 @@ Stored at `$PASEO_HOME/config.json` (`~/.paseo/config.json` by default). The dae
 | `agents.idleRuntimeCleanup`              | `boolean`                                                                | `true`              | Release resumable idle agent runtimes after one hour of inactivity.                                                                       |
 | `agents.resumeOnStartup`                 | `boolean`                                                                | `false`             | Automatically resume interrupted agents when the daemon starts.                                                                           |
 | `agents.resumePrompt`                    | `string`                                                                 | `"Resume working."` | Prompt sent to agents resumed by `agents.resumeOnStartup`.                                                                                |
+| `agents.shell`                           | `string`                                                                 | Inherited `SHELL`   | Shell executable path (`SHELL`) used when starting agents. Does not affect interactive terminals.                                         |
 | `agents.catalogRefreshTimeoutMs`         | `number`                                                                 | Provider default    | Positive integer timeout (ms, max `2147483647`) for refreshing provider model catalogs.                                                   |
 | `agents.metadataGeneration.providers`    | `Array<{ provider: string, model?: string, thinkingOptionId?: string }>` | `[]` (Automatic)    | Ordered list of models for generating workspace titles, branch names, commit messages, and PR text. Empty or omitted uses Automatic mode. |
 | `agents.metadataGeneration.instructions` | `string`                                                                 | —                   | Host-wide instructions applied to all generated metadata. Per-project `paseo.json` instructions take precedence when they conflict.       |
@@ -136,6 +137,7 @@ Running `paseo reload` (or `paseo daemon config set`) validates the entire `conf
 - `agents.providers`
 - `agents.idleRuntimeCleanup`
 - `agents.resumeOnStartup` and `agents.resumePrompt`
+- `agents.shell`
 - `agents.catalogRefreshTimeoutMs`
 - `agents.metadataGeneration`
 - `agents.skills.selection`

@@ -3930,6 +3930,8 @@ export class VoiceAssistantWebSocketServer {
         agentConfigApply: true,
         // COMPAT(defaultSystemPrompt): added in v0.23.0, remove gate after 2027-06-28.
         defaultSystemPrompt: true,
+        // COMPAT(agentShellSetting): gate UI while older daemons do not support agents.shell.
+        agentShellSetting: true,
         // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
         networkTunnel: true,
         // COMPAT(routedNetworkTunnel): added in v0.18.3, remove gate after 2027-06-01.

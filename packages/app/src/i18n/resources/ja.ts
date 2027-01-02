@@ -4038,6 +4038,16 @@ export const ja: TranslationResources = {
           hint: "1 時間のアイドル状態の後にメモリを解放します。",
           info: "会話を保持したままエージェントのプロセスを停止します。メッセージを送信すると再開します。\n\n実行中の作業、保留中の通知、プロバイダーの安全性チェックがある場合は解放しません。",
         },
+        shell: {
+          title: "エージェントシェル",
+          hint: "エージェント起動時に使用するシェル。ターミナルはデフォルトのシェルを維持します。",
+          hintExplicit:
+            "エージェントは {{shell}} で起動します。ターミナルはデフォルトのシェルを維持します。",
+          systemDefault: "システムデフォルト",
+          systemDefaultWithPath: "システムデフォルト ({{shell}})",
+          searchPlaceholder: "シェルを検索またはパスを入力...",
+          customPrefix: "パスを使用",
+        },
       },
       workspaces: {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,

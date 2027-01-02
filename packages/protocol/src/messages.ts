@@ -423,6 +423,10 @@ export const MutableDaemonConfigSchema = z
     appendSystemPrompt: z.string().default(""),
     // COMPAT(defaultSystemPrompt): added in v0.23.0, optional while older daemons omit it.
     defaultSystemPrompt: z.boolean().optional(),
+    // COMPAT(agentShellSetting): optional while older daemons omit it.
+    agentShell: z.string().nullable().optional(),
+    defaultAgentShell: z.string().nullable().optional(),
+    availableAgentShells: z.array(z.string()).optional(),
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).optional(),
@@ -455,6 +459,7 @@ export const MutableDaemonConfigPatchSchema = z
     resumePrompt: z.string().optional(),
     appendSystemPrompt: z.string().optional(),
     defaultSystemPrompt: z.boolean().optional(),
+    agentShell: z.string().nullable().optional(),
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     pluginsEnabled: z.boolean().optional(),
@@ -5127,6 +5132,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentConfigApply: z.boolean().optional(),
         // COMPAT(defaultSystemPrompt): added in v0.23.0, remove gate after 2027-06-28.
         defaultSystemPrompt: z.boolean().optional(),
+        // COMPAT(agentShellSetting): gate UI while older daemons do not support agents.shell.
+        agentShellSetting: z.boolean().optional(),
         // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
         networkTunnel: z.boolean().optional(),
         // COMPAT(routedNetworkTunnel): added in v0.18.3, remove gate after 2027-06-01.

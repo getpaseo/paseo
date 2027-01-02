@@ -65,6 +65,7 @@ import { HostAgentToolsRow } from "./agent-tools-row";
 import { HostDefaultSystemPromptRow } from "./default-system-prompt-row";
 import { RestartRecoveryRow } from "./restart-recovery-card";
 import { IdleRuntimeCleanupRow } from "./idle-runtime-cleanup-card";
+import { AgentShellRow } from "./agent-shell-row";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
 
 const ThemedRestart = withUnistyles(RotateCw);
@@ -479,15 +480,25 @@ function HostAgentRuntimeSection({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const supportsResume = useHostFeature(serverId, "resumeOnStartupSetting");
   const supportsIdleCleanup = useHostFeature(serverId, "idleRuntimeCleanupSetting");
+  const supportsAgentShell = useHostFeature(serverId, "agentShellSetting");
   const { config } = useDaemonConfig(serverId);
 
-  if (!config || (!supportsResume && !supportsIdleCleanup)) {
+  if (
+    !config ||
+    (!supportsResume &&
+      !supportsIdleCleanup &&
+      !supportsAgentShell &&
+      config.agentShell === undefined)
+  ) {
     return null;
   }
 
   return (
     <SettingsSection title={t("settings.host.daemon.runtimeTitle")}>
       <SettingsCard>
+        {supportsAgentShell || config.agentShell !== undefined ? (
+          <AgentShellRow serverId={serverId} />
+        ) : null}
         {supportsResume ? <RestartRecoveryRow serverId={serverId} /> : null}
         {supportsIdleCleanup ? <IdleRuntimeCleanupRow serverId={serverId} /> : null}
       </SettingsCard>

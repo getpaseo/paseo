@@ -4155,6 +4155,15 @@ export const en = {
           hint: "Free up memory after an hour of inactivity.",
           info: "Stops the agent's process while keeping its conversation. Send a message to resume.\n\nActive work, pending notifications, and provider safety checks prevent cleanup.",
         },
+        shell: {
+          title: "Agent shell",
+          hint: "Shell used when starting agents. Terminals keep your default shell.",
+          hintExplicit: "Agents start with {{shell}}. Terminals keep your default shell.",
+          systemDefault: "System default",
+          systemDefaultWithPath: "System default ({{shell}})",
+          searchPlaceholder: "Search shells or enter a path...",
+          customPrefix: "Use path",
+        },
       },
       workspaces: {
         archiveAfterMerge: {

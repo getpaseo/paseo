@@ -4011,6 +4011,15 @@ export const zhCN: TranslationResources = {
           hint: "空闲一小时后释放内存。",
           info: "停止智能体进程，但保留对话。发送消息即可继续。\n\n进行中的工作、待处理的通知和提供商安全检查会阻止清理。",
         },
+        shell: {
+          title: "智能体 Shell",
+          hint: "启动智能体时使用的 Shell。终端保持默认 Shell。",
+          hintExplicit: "智能体将使用 {{shell}} 启动。终端保持默认 Shell。",
+          systemDefault: "系统默认",
+          systemDefaultWithPath: "系统默认（{{shell}}）",
+          searchPlaceholder: "搜索 Shell 或输入路径...",
+          customPrefix: "使用路径",
+        },
       },
       workspaces: {
         archiveAfterMerge: {

@@ -653,6 +653,10 @@
         "resumePrompt": {
           "type": "string"
         },
+        "shell": {
+          "description": "Shell path (SHELL) used when starting agents. Omit to inherit the daemon shell.",
+          "type": "string"
+        },
         "catalogRefreshTimeoutMs": {
           "type": "integer",
           "exclusiveMinimum": 0,

@@ -4141,6 +4141,16 @@ export const fr: TranslationResources = {
           hint: "Libère de la mémoire après une heure d’inactivité.",
           info: "Arrête le processus de l’agent tout en conservant sa conversation. Envoyez un message pour la reprendre.\n\nLe travail en cours, les notifications en attente et les vérifications de sécurité du fournisseur empêchent le nettoyage.",
         },
+        shell: {
+          title: "Shell des agents",
+          hint: "Shell utilisé au démarrage des agents. Les terminaux gardent votre shell par défaut.",
+          hintExplicit:
+            "Les agents démarrent avec {{shell}}. Les terminaux gardent votre shell par défaut.",
+          systemDefault: "Par défaut du système",
+          systemDefaultWithPath: "Par défaut du système ({{shell}})",
+          searchPlaceholder: "Rechercher un shell ou saisir un chemin...",
+          customPrefix: "Utiliser le chemin",
+        },
       },
       workspaces: {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
