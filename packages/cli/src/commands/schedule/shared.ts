@@ -5,6 +5,7 @@ import type { CommandError, CommandOptions } from "../../output/index.js";
 import type {
   CreateScheduleInput,
   ScheduleCadence,
+  ScheduleCreateTarget,
   ScheduleDaemonClient,
   ScheduleListItem,
   ScheduleRecord,
@@ -104,8 +105,8 @@ export function formatDurationMs(durationMs: number): string {
 function resolveScheduleTarget(args: {
   targetValue: string | undefined;
   hasExplicitNewAgentOption: boolean;
-  createNewAgentTarget: () => ScheduleTarget;
-}): ScheduleTarget {
+  createNewAgentTarget: () => ScheduleCreateTarget;
+}): ScheduleCreateTarget {
   const { targetValue, hasExplicitNewAgentOption, createNewAgentTarget } = args;
   if (!targetValue) {
     return createNewAgentTarget();
@@ -119,7 +120,7 @@ function resolveScheduleTarget(args: {
     throw {
       code: "INVALID_TARGET",
       message:
-        "--provider/--mode/--thinking/--archive-on-finish can only be used with a new-agent target",
+        "--provider/--mode/--thinking/--archive-on-finish/--workspace can only be used with a new-agent target",
       details: "Use --target new-agent or omit --target to create a new agent schedule",
     } satisfies CommandError;
   }
@@ -151,6 +152,7 @@ export function parseScheduleCreateInput(options: {
   mode?: string;
   thinking?: string;
   cwd?: string;
+  workspace?: string;
   archiveOnFinish?: boolean;
   host?: string;
   daemonTarget: import("../../utils/daemon-target.js").DaemonTarget;
@@ -175,7 +177,9 @@ export function parseScheduleCreateInput(options: {
   }
 
   const cwdInput = options.cwd?.trim();
-  if (options.daemonTarget.kind === "endpoint" && !cwdInput) {
+  const workspaceId =
+    options.workspace === undefined ? undefined : parseWorkspaceId(options.workspace);
+  if (options.daemonTarget.kind === "endpoint" && !cwdInput && workspaceId === undefined) {
     throw {
       code: "MISSING_CWD",
       message:
@@ -194,21 +198,25 @@ export function parseScheduleCreateInput(options: {
       message: "--thinking cannot be empty",
     } satisfies CommandError;
   }
-  const hasExplicitNewAgentOption =
-    options.provider !== undefined ||
-    options.mode !== undefined ||
-    options.thinking !== undefined ||
-    options.archiveOnFinish !== undefined;
-  const createNewAgentTarget = (): ScheduleTarget => {
+  const hasExplicitNewAgentOption = [
+    options.provider,
+    options.mode,
+    options.thinking,
+    workspaceId,
+    options.archiveOnFinish,
+  ].some((option) => option !== undefined);
+  const createNewAgentTarget = (): ScheduleCreateTarget => {
     const resolvedProviderModel = resolveProviderAndModel({
       provider: options.provider,
     });
-    const cwd = cwdInput && resolveCallerPath(cwdInput, options.daemonTarget);
+    const requestedCwd = cwdInput ? resolveCallerPath(cwdInput, options.daemonTarget) : undefined;
+    const cwd = requestedCwd ?? (workspaceId === undefined ? process.cwd() : undefined);
     return {
       type: "new-agent",
       config: {
         provider: resolvedProviderModel.provider,
-        cwd: cwd ?? process.cwd(),
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...(workspaceId !== undefined ? { workspaceId } : {}),
         ...(resolvedProviderModel.model ? { model: resolvedProviderModel.model } : {}),
         ...(modeId ? { modeId } : {}),
         ...(thinkingOptionId ? { thinkingOptionId } : {}),
@@ -261,6 +269,7 @@ export interface ScheduleUpdateOptionsInput {
   model?: string;
   mode?: string;
   cwd?: string;
+  workspace?: string | false;
   archiveOnFinish?: boolean;
   maxRuns?: string;
   expiresIn?: string;
@@ -452,10 +461,32 @@ function buildNewAgentConfigPatch(
     }
     patch.cwd = resolveCallerPath(trimmed, options.daemonTarget);
   }
+  if (options.workspace === false) {
+    if (!patch.cwd) {
+      throw {
+        code: "MISSING_CWD",
+        message: "--no-workspace requires --cwd",
+      } satisfies CommandError;
+    }
+    patch.workspaceId = null;
+  } else if (options.workspace !== undefined) {
+    patch.workspaceId = parseWorkspaceId(options.workspace);
+  }
   if (options.archiveOnFinish !== undefined) {
     patch.archiveOnFinish = options.archiveOnFinish;
   }
   return Object.keys(patch).length > 0 ? patch : undefined;
+}
+
+function parseWorkspaceId(value: string): string {
+  const id = value.trim();
+  if (!id) {
+    throw {
+      code: "INVALID_WORKSPACE",
+      message: "--workspace cannot be empty",
+    } satisfies CommandError;
+  }
+  return id;
 }
 
 function parsePositiveInt(value: string, flag: string): number {

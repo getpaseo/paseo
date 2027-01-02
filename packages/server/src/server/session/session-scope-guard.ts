@@ -20,16 +20,19 @@ import { compareWorkspaceAge } from "../workspace-registry.js";
 
 export type ScheduleScopeTarget =
   | { readonly type: "agent"; readonly agentId: string }
-  | { readonly type: "new-agent"; readonly cwd: string };
+  | { readonly type: "new-agent"; readonly cwd?: string; readonly workspaceId?: string };
 
 /** Converts a protocol/service schedule target into the scope target checked across all RPCs. */
 export function toScheduleScopeTarget(
   target:
     | { readonly type: "agent" | "self"; readonly agentId: string }
-    | { readonly type: "new-agent"; readonly config: { readonly cwd: string } },
+    | {
+        readonly type: "new-agent";
+        readonly config: { readonly cwd?: string; readonly workspaceId?: string };
+      },
 ): ScheduleScopeTarget {
   return target.type === "new-agent"
-    ? { type: "new-agent", cwd: target.config.cwd }
+    ? { type: "new-agent", cwd: target.config.cwd, workspaceId: target.config.workspaceId }
     : { type: "agent", agentId: target.agentId };
 }
 
@@ -235,10 +238,18 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     const terminal = deps.getTerminal(terminalId);
     return terminal !== undefined && allowsLocationSync(terminal);
   };
+  const allowsNewAgentScheduleTarget = (
+    target: Extract<ScheduleScopeTarget, { type: "new-agent" }>,
+  ): boolean =>
+    target.workspaceId !== undefined
+      ? !deps.authorization.hasScope() || allowsWorkspaceId(target.workspaceId)
+      : target.cwd !== undefined && allowsRawPath(target.cwd);
   const allowsScheduleTarget = async (target: ScheduleScopeTarget): Promise<boolean> =>
-    target.type === "agent" ? allowsAgentId(target.agentId) : allowsRawPath(target.cwd);
+    target.type === "agent" ? allowsAgentId(target.agentId) : allowsNewAgentScheduleTarget(target);
   const allowsScheduleTargetSync = (target: ScheduleScopeTarget): boolean =>
-    target.type === "agent" ? allowsAgentIdSync(target.agentId) : allowsRawPath(target.cwd);
+    target.type === "agent"
+      ? allowsAgentIdSync(target.agentId)
+      : allowsNewAgentScheduleTarget(target);
   return {
     authorization: deps.authorization,
     refresh,
@@ -371,10 +382,16 @@ async function checkScheduleMessage(
   if (!existing || !(await ctx.allowsScheduleTarget(existing))) {
     return deny(`Schedule ${msg.scheduleId} is outside session scope`);
   }
-  if (msg.type === "schedule/update" && msg.newAgentConfig?.cwd) {
-    return ctx.allowsRawPath(msg.newAgentConfig.cwd)
-      ? ALLOW
-      : deny(`Path ${msg.newAgentConfig.cwd} is outside session scope`);
+  if (msg.type === "schedule/update" && msg.newAgentConfig) {
+    const { workspaceId, cwd } = msg.newAgentConfig;
+    if (typeof workspaceId === "string") {
+      return (await ctx.allowsScheduleTarget({ type: "new-agent", workspaceId }))
+        ? ALLOW
+        : deny("Schedule target is outside session scope");
+    }
+    if (cwd && (workspaceId === null || existing.type !== "new-agent" || !existing.workspaceId)) {
+      return ctx.allowsRawPath(cwd) ? ALLOW : deny(`Path ${cwd} is outside session scope`);
+    }
   }
   return ALLOW;
 }

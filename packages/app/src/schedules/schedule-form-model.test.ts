@@ -12,7 +12,12 @@ import {
   buildProjectOptionId,
   type ScheduleProjectTarget,
 } from "./schedule-project-targets";
-import { openScheduleForm, type ScheduleFormSnapshot } from "./schedule-form-model";
+import {
+  openScheduleForm,
+  scheduleCreateWorkspaceFields,
+  scheduleUpdateWorkspaceFields,
+  type ScheduleFormSnapshot,
+} from "./schedule-form-model";
 
 type TestSchedule = ScheduleSummary & { serverId: string; serverName: string };
 
@@ -75,6 +80,7 @@ function target(input: {
     serverId: input.serverId,
     serverName: input.serverId === "host-a" ? "Host A" : "Host B",
     projectViewKey: input.projectKey,
+    projectId: input.projectKey,
     projectName: input.projectName,
     cwd: input.cwd,
     isGit: input.isGit ?? true,
@@ -192,6 +198,155 @@ function applyPreferences(form: ReturnType<typeof open>, preferences: FormPrefer
 }
 
 describe("schedule form model", () => {
+  const reportWorkspace = {
+    id: "wks_reports",
+    projectId: "project-a",
+    label: "Reports",
+    cwd: "/worktrees/reports",
+  };
+  const otherWorkspace = { ...reportWorkspace, id: "wks_other", cwd: "/worktrees/other" };
+  const workspaceHost = {
+    ...HOSTS[0],
+    supportsScheduleWorkspaceTarget: true,
+    workspaceDirectoryReady: true,
+    workspaces: [
+      reportWorkspace,
+      otherWorkspace,
+      { ...reportWorkspace, id: "wks_background", background: true },
+      { ...reportWorkspace, id: "wks_other_project", projectId: "different" },
+    ],
+  };
+  const workspaceDefaults = { serverId: "host-a", projectTargets: PROJECT_TARGETS };
+  const editSchedule: TestSchedule = {
+    ...scheduleOnHost({
+      serverId: "host-a",
+      serverName: "Host A",
+      cwd: reportWorkspace.cwd,
+      model: "model-a",
+    }),
+    target: {
+      type: "new-agent",
+      config: {
+        provider: "mock",
+        model: "model-a",
+        cwd: reportWorkspace.cwd,
+        workspaceId: reportWorkspace.id,
+      },
+    },
+  };
+
+  it("creates with the selected workspace only, and switches provider lookup to its directory", () => {
+    const form = openWithHosts({
+      mode: "create",
+      hosts: [workspaceHost],
+      defaults: workspaceDefaults,
+    });
+    form.setProject(PROJECT_TARGETS[0].optionId, { label: "Project A" });
+    expect(form.getState().workspaceOptions.map((option) => option.id)).toEqual([
+      reportWorkspace.id,
+      otherWorkspace.id,
+    ]);
+    expect(scheduleCreateWorkspaceFields(form.getState())).toEqual({
+      cwd: "/repo/a",
+      isolation: "local",
+    });
+    form.setWorkspace(reportWorkspace.id);
+    expect(form.getState()).toMatchObject({
+      archiveOnFinish: false,
+      disclosure: { showWorkspaceField: true, showIsolationField: false },
+      providerSnapshotRequest: { serverId: "host-a", cwd: reportWorkspace.cwd },
+    });
+    expect(scheduleCreateWorkspaceFields(form.getState())).toEqual({
+      workspaceId: reportWorkspace.id,
+    });
+    expect(scheduleUpdateWorkspaceFields(form.getState(), undefined)).toEqual({
+      workspaceId: reportWorkspace.id,
+    });
+    form.setWorkspace(null);
+    expect(form.getState()).toMatchObject({ archiveOnFinish: true, workingDir: "/repo/a" });
+    expect(scheduleUpdateWorkspaceFields(form.getState(), undefined)).toEqual({
+      cwd: "/repo/a",
+      isolation: "local",
+    });
+  });
+
+  it("uses the workspace project on edit and sends only changed bindings or an explicit clear", () => {
+    const form = openWithHosts({
+      mode: "edit",
+      schedule: editSchedule,
+      hosts: [workspaceHost],
+      defaults: workspaceDefaults,
+    });
+    expect(form.getState()).toMatchObject({
+      selectedProjectOptionId: PROJECT_TARGETS[0].optionId,
+      workspaceDisplay: { label: "Reports" },
+      archiveOnFinish: false,
+    });
+    expect(scheduleUpdateWorkspaceFields(form.getState(), reportWorkspace.id)).toEqual({});
+    form.setWorkspace(otherWorkspace.id);
+    expect(scheduleUpdateWorkspaceFields(form.getState(), reportWorkspace.id)).toEqual({
+      workspaceId: otherWorkspace.id,
+    });
+    form.setArchiveOnFinish(false);
+    form.setWorkspace(null);
+    form.setIsolation("worktree");
+    expect(form.getState().archiveOnFinish).toBe(false);
+    expect(scheduleUpdateWorkspaceFields(form.getState(), reportWorkspace.id)).toEqual({
+      workspaceId: null,
+      cwd: "/repo/a",
+      isolation: "worktree",
+    });
+  });
+
+  it("waits for the connected workspace directory before marking a saved workspace unavailable", () => {
+    const pending = { ...workspaceHost, workspaceDirectoryReady: false, workspaces: [] };
+    const form = openWithHosts({
+      mode: "edit",
+      schedule: editSchedule,
+      hosts: [pending],
+      defaults: workspaceDefaults,
+    });
+    expect(form.getState().workspaceUnavailable).toBe(false);
+    form.applyHosts([{ ...pending, workspaceDirectoryReady: true }]);
+    expect(form.getState()).toMatchObject({
+      workspaceId: reportWorkspace.id,
+      workspaceUnavailable: true,
+      canSubmit: true,
+    });
+    expect(scheduleUpdateWorkspaceFields(form.getState(), reportWorkspace.id)).toEqual({});
+    form.setProject(PROJECT_TARGETS[0].optionId, { label: "Project A" });
+    expect(form.getState()).toMatchObject({
+      workspaceId: null,
+      archiveOnFinish: true,
+      workingDir: "/repo/a",
+    });
+  });
+
+  it("resets the workspace on a project or host change and respects the host feature", () => {
+    const anotherProject = {
+      ...PROJECT_TARGETS[1],
+      serverId: "host-a",
+      optionId: buildProjectOptionId("host-a", "project-b"),
+    };
+    const form = openWithHosts({
+      mode: "create",
+      hosts: [workspaceHost, HOSTS[1]],
+      defaults: { ...workspaceDefaults, projectTargets: [...PROJECT_TARGETS, anotherProject] },
+    });
+    form.setProject(PROJECT_TARGETS[0].optionId, { label: "Project A" });
+    form.setWorkspace(reportWorkspace.id);
+    form.setProject(anotherProject.optionId, { label: "Project B" });
+    expect(form.getState()).toMatchObject({ workspaceId: null, archiveOnFinish: true });
+    form.setProject(PROJECT_TARGETS[0].optionId, { label: "Project A" });
+    form.setWorkspace(reportWorkspace.id);
+    form.setHost("host-b");
+    expect(form.getState()).toMatchObject({
+      workspaceId: null,
+      archiveOnFinish: true,
+      disclosure: { showWorkspaceField: false },
+    });
+  });
+
   it("keeps Ultra Code available in the schedule effort picker", () => {
     const model = "claude-opus-4-8";
     const form = open({
@@ -407,6 +562,7 @@ describe("schedule form model", () => {
 
     expect(form.getState().disclosure).toEqual({
       showProjectField: true,
+      showWorkspaceField: false,
       showModelField: false,
       showThinkingField: false,
       showModeField: false,
@@ -418,6 +574,7 @@ describe("schedule form model", () => {
 
     expect(form.getState().disclosure).toEqual({
       showProjectField: true,
+      showWorkspaceField: false,
       showModelField: true,
       showThinkingField: false,
       showModeField: false,
@@ -430,6 +587,7 @@ describe("schedule form model", () => {
 
     expect(form.getState().disclosure).toEqual({
       showProjectField: true,
+      showWorkspaceField: false,
       showModelField: true,
       showThinkingField: true,
       showModeField: true,

@@ -352,7 +352,7 @@ paseo terminal kill term_1
 ## 定时任务与 Heartbeat {#schedules-and-heartbeats}
 
 :::entry[`paseo schedule <create|ls|inspect|logs|pause|resume|run-once|update|delete>` — 管理定时任务 {#paseo-schedule}]
-管理每次运行都启动新 Agent 的周期性 cron 定时任务。默认在每次运行结束后归档其运行工作区；向 `create` 或 `update` 传入 `--no-archive-on-finish` 可[保留后续运行工作区](/docs/schedules#keep-run-workspaces)处于活跃状态（对应应用中的 **Archive on finish** 选项）。
+管理每次运行都启动新 Agent 的 cron 定时任务。可以选择已有工作区。归档或删除该工作区会让定时任务在下一次运行时结束。请参阅[默认归档设置](/docs/schedules#keep-run-workspaces)。
 
 | 子命令                           | 说明                                                                    |
 | -------------------------------- | ----------------------------------------------------------------------- |
@@ -368,25 +368,27 @@ paseo terminal kill term_1
 
 **`schedule create` 与 `schedule update` 参数**：
 
-| 参数                      | 适用子命令         | 说明                                                                     |
-| ------------------------- | ------------------ | ------------------------------------------------------------------------ |
-| `--every <duration>`      | `create`、`update` | 兼容 cron 的周期预设（例如 `5m`、`1h`），会编译为五字段 cron。           |
-| `--cron <expr>`           | `create`、`update` | 五字段 cron 表达式。                                                     |
-| `--timezone <iana>`       | `create`、`update` | cron 周期使用的 IANA 时区（默认 `UTC`）。在 `update` 中需搭配 `--cron`。 |
-| `--name <name>`           | `create`、`update` | 定时任务名称；在 `update` 中传入空字符串可清除名称。                     |
-| `--prompt <text>`         | `update`           | 替换定时任务提示词。                                                     |
-| `--provider <provider>`   | `create`、`update` | Provider，或 `provider/model`（例如 `codex/gpt-5.4`）。                  |
-| `--model <model>`         | `update`           | 新 Agent 目标的模型 ID。                                                 |
-| `--mode <mode>`           | `create`、`update` | Provider 专属运行模式。                                                  |
-| `--thinking <id>`         | `create`           | 新 Agent 运行的思考选项 ID。                                             |
-| `--cwd <path>`            | `create`、`update` | 工作目录（默认当前目录；配合 `--host` 时必填）。                         |
-| `--run-now`               | `create`           | 创建时立即启动一次运行。                                                 |
-| `--archive-on-finish`     | `create`、`update` | 每次运行结束后归档其工作区（默认）。                                     |
-| `--no-archive-on-finish`  | `create`、`update` | 保持每次运行的工作区与 Agent 活跃（关闭 **Archive on finish**）。        |
-| `--max-runs <n>`          | `create`、`update` | 最大运行次数。                                                           |
-| `--no-max-runs`           | `update`           | 清除最大运行次数限制。                                                   |
-| `--expires-in <duration>` | `create`、`update` | 相对过期时长（例如 `10h`）。                                             |
-| `--no-expires-in`         | `update`           | 清除过期时间。                                                           |
+| 参数                      | 适用子命令         | 说明                                                                                 |
+| ------------------------- | ------------------ | ------------------------------------------------------------------------------------ |
+| `--every <duration>`      | `create`、`update` | 兼容 cron 的周期预设（例如 `5m`、`1h`），会编译为五字段 cron。                       |
+| `--cron <expr>`           | `create`、`update` | 五字段 cron 表达式。                                                                 |
+| `--timezone <iana>`       | `create`、`update` | cron 周期使用的 IANA 时区（默认 `UTC`）。在 `update` 中需搭配 `--cron`。             |
+| `--name <name>`           | `create`、`update` | 定时任务名称；在 `update` 中传入空字符串可清除名称。                                 |
+| `--prompt <text>`         | `update`           | 替换定时任务提示词。                                                                 |
+| `--provider <provider>`   | `create`、`update` | Provider，或 `provider/model`（例如 `codex/gpt-5.4`）。                              |
+| `--model <model>`         | `update`           | 新 Agent 目标的模型 ID。                                                             |
+| `--mode <mode>`           | `create`、`update` | Provider 专属运行模式。                                                              |
+| `--thinking <id>`         | `create`           | 新 Agent 运行的思考选项 ID。                                                         |
+| `--cwd <path>`            | `create`、`update` | 远程创建时若未指定 `--workspace`，必须提供工作目录。使用 `--no-workspace` 时也必填。 |
+| `--workspace <id>`        | `create`、`update` | 在指定的已有工作区中启动每次运行的新 Agent。                                         |
+| `--no-workspace`          | `update`           | 每次运行创建工作区。使用 `--cwd` 指定替代目录。                                      |
+| `--run-now`               | `create`           | 创建时立即启动一次运行。                                                             |
+| `--archive-on-finish`     | `create`、`update` | 归档本次运行创建的工作区，或只归档已有工作区中的本次 Agent。                         |
+| `--no-archive-on-finish`  | `create`、`update` | 保持每次运行的工作区与 Agent 活跃（关闭 **Archive on finish**）。                    |
+| `--max-runs <n>`          | `create`、`update` | 最大运行次数。                                                                       |
+| `--no-max-runs`           | `update`           | 清除最大运行次数限制。                                                               |
+| `--expires-in <duration>` | `create`、`update` | 相对过期时长（例如 `10h`）。                                                         |
+| `--no-expires-in`         | `update`           | 清除过期时间。                                                                       |
 
 ```bash
 paseo schedule create --every 30m --name overnight-refactor --provider codex/gpt-5.4 --cwd ~/dev/my-app --max-runs 16 --expires-in 10h "Continue the refactor."

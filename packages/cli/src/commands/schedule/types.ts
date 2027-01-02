@@ -25,6 +25,7 @@ export type ScheduleTarget =
       config: {
         provider: string;
         cwd: string;
+        workspaceId?: string;
         modeId?: string;
         model?: string;
         thinkingOptionId?: string;
@@ -33,6 +34,11 @@ export type ScheduleTarget =
         providerOptions?: Record<string, unknown>;
       };
     };
+
+type NewAgentScheduleTarget = Extract<ScheduleTarget, { type: "new-agent" }>;
+export type ScheduleCreateTarget =
+  | Exclude<ScheduleTarget, NewAgentScheduleTarget>
+  | { type: "new-agent"; config: Omit<NewAgentScheduleTarget["config"], "cwd"> & { cwd?: string } };
 
 export interface ScheduleRunRecord {
   id: string;
@@ -81,7 +87,7 @@ export interface CreateScheduleInput {
   prompt: string;
   name?: string;
   cadence: ScheduleCadence;
-  target: ScheduleTarget;
+  target: ScheduleCreateTarget;
   maxRuns?: number;
   expiresAt?: string;
   runOnCreate?: boolean;
@@ -140,6 +146,7 @@ export interface UpdateScheduleNewAgentConfig {
   model?: string | null;
   modeId?: string | null;
   cwd?: string;
+  workspaceId?: string | null;
   archiveOnFinish?: boolean;
 }
 

@@ -6,6 +6,7 @@ export const PROJECT_OPTION_PREFIX = "project:";
 export interface ScheduleProjectTarget {
   optionId: string;
   serverId: string;
+  projectId: string;
   serverName: string;
   projectViewKey: string;
   projectName: string;
@@ -35,6 +36,7 @@ export function buildScheduleProjectTargets(
       targets.push({
         optionId: buildProjectOptionId(host.serverId, project.viewKey),
         serverId: host.serverId,
+        projectId: host.projectId,
         serverName: host.serverName,
         projectViewKey: project.viewKey,
         projectName: host.projectName,

@@ -7,7 +7,9 @@ import {
   ScheduleTargetSchema,
 } from "./types.js";
 
-const ScheduleCreateNewAgentConfigSchema = ScheduleTargetSchema.options[1].shape.config;
+const ScheduleCreateNewAgentConfigSchema = ScheduleTargetSchema.options[1].shape.config.partial({
+  cwd: true,
+});
 
 const ScheduleCreateTargetSchema = z.discriminatedUnion("type", [
   z.object({
@@ -85,6 +87,7 @@ const ScheduleUpdateNewAgentConfigSchema = z.object({
   archiveOnFinish: z.boolean().optional(),
   isolation: z.enum(["local", "worktree"]).optional(),
   cwd: z.string().trim().min(1).optional(),
+  workspaceId: z.string().trim().min(1).nullable().optional(),
 });
 
 export const ScheduleUpdateRequestSchema = z.object({

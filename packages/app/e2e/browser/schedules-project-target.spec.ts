@@ -21,6 +21,7 @@ interface ScheduleListItem {
     type: string;
     config?: {
       cwd?: string;
+      workspaceId?: string;
       archiveOnFinish?: boolean;
       isolation?: "local" | "worktree";
     };
@@ -212,6 +213,103 @@ test.describe("Schedules project target", () => {
       await cleanup();
     }
     cleanupTasks.length = 0;
+  });
+
+  test("creates, reopens, rebinds and clears a schedule's workspace", async ({
+    page,
+  }, testInfo) => {
+    const name = "Scheduled project report";
+    const subject = await seedWorkspace({
+      repoPrefix: "schedule-workspace-",
+      title: "Reports home",
+    });
+    cleanupTasks.push(
+      () => subject.cleanup(),
+      () => deleteScheduleByName(subject, name),
+    );
+    const created = await subject.client.createWorkspace({
+      source: {
+        kind: "worktree",
+        cwd: subject.repoPath,
+        projectId: subject.projectId,
+        baseBranch: "main",
+        worktreeSlug: "schedule-reports",
+      },
+      title: "Reports worktree",
+    });
+    if (!created.workspace) throw new Error(created.error ?? "Failed to seed report worktree");
+    const worktree = created.workspace;
+    const client = subject.client as unknown as ScheduleSeedClient;
+    const config = async () =>
+      (await client.scheduleList()).schedules.find((schedule) => schedule.name === name)?.target
+        .config;
+
+    await page.goto(buildSchedulesRoute());
+    await openNewScheduleSheet(page);
+    const form = page.getByTestId("schedule-form-sheet");
+    const project = page.getByTestId("schedule-project-trigger");
+    const workspace = page.getByTestId("schedule-workspace-trigger");
+    const submit = page.getByTestId("schedule-form-submit");
+    const archive = page.getByTestId("schedule-archive-on-finish-switch");
+    const chooseWorkspace = async (id: string) => {
+      await workspace.click();
+      await page.getByTestId(`schedule-workspace-option-${id}`).click();
+    };
+    await project.click();
+    await page
+      .getByTestId(`schedule-project-option-${projectEquivalenceViewKey(subject.projectKey)}`)
+      .click();
+    await chooseWorkspace(worktree.id);
+    await expect(archive).not.toBeChecked();
+    await expect(page.getByTestId("schedule-isolation-trigger")).toHaveCount(0);
+    await selectModelByLabel(page, "Ten second stream");
+    await page.getByLabel("Schedule name").fill(name);
+    await page.getByLabel("Prompt").fill("Summarize the project status.");
+    await expect(submit).toBeEnabled();
+    await page.screenshot({ path: testInfo.outputPath("create-in-existing-workspace.png") });
+    await submit.click();
+    await expect(form).toHaveCount(0);
+    expect(await config()).toMatchObject({
+      workspaceId: worktree.id,
+      cwd: worktree.workspaceDirectory,
+      archiveOnFinish: false,
+    });
+
+    const row = page.getByTestId(`schedule-row-${await findScheduleIdByName(subject, name)}`);
+    await row.click();
+    await expect(project).toContainText(subject.projectDisplayName);
+    await expect(workspace).toContainText("Reports worktree");
+    await page.getByLabel("Prompt").fill("Summarize the project status and open work.");
+    await submit.click();
+    await expect(form).toHaveCount(0);
+    expect(await config()).toMatchObject({ workspaceId: worktree.id });
+
+    await row.click();
+    await chooseWorkspace(subject.workspaceId);
+    await expect(workspace).toContainText("Reports home");
+    await page.screenshot({ path: testInfo.outputPath("rebind-existing-workspace.png") });
+    await submit.click();
+    await expect(form).toHaveCount(0);
+    expect(await config()).toMatchObject({
+      workspaceId: subject.workspaceId,
+      cwd: subject.repoPath,
+    });
+
+    await row.click();
+    await chooseWorkspace("new");
+    await expect(workspace).toContainText("New workspace each run");
+    await expect(archive).toBeChecked();
+    await expect(page.getByTestId("schedule-isolation-trigger")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("clear-existing-workspace.png") });
+    await submit.click();
+    await expect(form).toHaveCount(0);
+    const cleared = await config();
+    expect(cleared).toMatchObject({
+      cwd: subject.repoPath,
+      isolation: "local",
+      archiveOnFinish: true,
+    });
+    expect(cleared).not.toHaveProperty("workspaceId");
   });
 
   test("shows empty schedules while another host is still connecting", async ({ page }) => {

@@ -560,9 +560,11 @@ All methods accept `requestId` and `timeoutMs`; `create` and `update` take them 
 | `expiresAt`   | Complete the schedule at this ISO 8601 time.                                                                   |
 | `runOnCreate` | Also run once right away.                                                                                      |
 
-A `new-agent` `config` takes `provider` (`provider/model`), `cwd`, `modeId`, `thinkingOptionId`, `options`, `systemPrompt`, `mcpServers`, `title`, `isolation` (`local` or `worktree`), and `archiveOnFinish` (defaults to `true`). It does not accept `toolPolicy` or `featureValues`.
+A `new-agent` `config` takes `provider` (`provider/model`), `cwd`, `workspaceId`, `modeId`, `thinkingOptionId`, `options`, `systemPrompt`, `mcpServers`, `title`, `isolation` (`local` or `worktree`), and `archiveOnFinish`. It does not accept `toolPolicy` or `featureValues`.
 
-`update` takes `name`, `prompt`, `cadence`, `maxRuns`, `expiresAt`, and `newAgentConfig`. `null` clears `name`, `maxRuns`, or `expiresAt`. A cron cadence without `timezone` keeps the current one. `newAgentConfig` changes `provider`, `modeId`, `thinkingOptionId`, `cwd`, `isolation`, or `archiveOnFinish` on a `new-agent` schedule.
+Supply `cwd` to create a workspace each run, or set `workspaceId` and let the existing workspace supply its directory. New run workspaces are archived by default. For an existing workspace, agents stay open by default and opting into archiving affects only the run's agent. If the workspace is archived or deleted, the next run fails and the schedule ends.
+
+`update` takes `name`, `prompt`, `cadence`, `maxRuns`, `expiresAt`, and `newAgentConfig`. `null` clears `name`, `maxRuns`, or `expiresAt`. A cron cadence without `timezone` keeps the current one. `newAgentConfig` can change `provider`, `modeId`, `thinkingOptionId`, `cwd`, `workspaceId`, `isolation`, or `archiveOnFinish`. Pass `workspaceId: null` and a replacement `cwd` to switch back to creating a workspace each run. The SDK rejects changes to `workspaceId` before sending them to a host without `scheduleWorkspaceTarget`.
 
 Schedules stored by older clients can report a `{ type: "every", everyMs }` cadence. You can read it, but new writes take `cron`.
 

@@ -1,3 +1,4 @@
+import { effectiveScheduleArchiveOnFinish } from "@getpaseo/protocol/schedule/types";
 import { inspectId, type InspectRow, type OutputSchema } from "../../output/index.js";
 import { formatCadence, formatTarget, type ScheduleRow } from "./shared.js";
 import type { ScheduleRecord, ScheduleRunRecord } from "./types.js";
@@ -74,8 +75,11 @@ export function createScheduleInspectRows(schedule: ScheduleRecord): InspectRow[
       ? [
           {
             key: "ArchiveOnFinish",
-            value: `${schedule.target.config.archiveOnFinish ?? true}`,
+            value: `${effectiveScheduleArchiveOnFinish(schedule.target.config)}`,
           },
+          ...(schedule.target.config.workspaceId
+            ? [{ key: "WorkspaceId", value: schedule.target.config.workspaceId }]
+            : []),
         ]
       : []),
     { key: "Status", value: schedule.status },

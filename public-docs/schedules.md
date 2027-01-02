@@ -28,7 +28,7 @@ Both share the same cron engine, with different scopes and controls:
 
 ## Create and manage from the app or chat
 
-In the app, open the **Schedules** view to create and manage schedules with a project, isolation choice, agent settings, cron cadence, and prompt. Heartbeats for a running agent session appear in the heartbeats pill above its composer.
+In the app, open **Schedules** to choose a project, agent settings, cadence, and prompt. Under **Workspace**, select **New workspace each run** or choose an existing workspace from that project and host. The isolation setting applies when each run creates a workspace. Heartbeats for a running agent session appear above its composer.
 
 You can also ask any agent with Paseo tools enabled to manage schedules and heartbeats in chat through [`create_schedule`](/docs/reference/mcp#create_schedule) and [`create_heartbeat`](/docs/reference/mcp#create_heartbeat):
 
@@ -91,7 +91,19 @@ paseo heartbeat delete <id>
 
 Heartbeat CLI commands require `PASEO_AGENT_ID`, which Paseo sets automatically inside agent sessions, and require a raw `--cron` expression.
 
-When targeting a remote daemon, prefix commands with `paseo --host <target> schedule ...` and pass `--cwd` explicitly so the daemon does not assume your local working directory exists remotely.
+When targeting a remote daemon, use `paseo --host <target> schedule ...` with `--cwd` or `--workspace`. An existing workspace supplies its working directory.
+
+## Run in an existing workspace
+
+Every run starts a fresh agent. Choose an existing workspace to group those agents together, such as daily reports in one project workspace.
+
+```bash
+paseo schedule create --cron "0 9 * * 1-5" --workspace <workspace-id> "Write the daily report."
+paseo schedule update <id> --workspace <other-workspace-id>
+paseo schedule update <id> --no-workspace --cwd ~/dev/my-app
+```
+
+If the workspace is archived or deleted, the next run fails and the schedule ends. Restoring the workspace before that run lets the schedule continue.
 
 ## Cadence and time zones
 
@@ -103,7 +115,9 @@ Schedules wait for the next matching cron tick by default. Pass `--run-now` on c
 
 ## Keep run workspaces {#keep-run-workspaces}
 
-Each schedule run creates a workspace. **Archive on finish** is on by default: when the run ends, Paseo archives that workspace and its agent session, and removes a Paseo-managed worktree once its last active workspace is archived.
+When runs create workspaces, **Archive on finish** is on by default. Paseo archives each run's workspace and agent, and removes a Paseo-managed worktree once its last active workspace is archived.
+
+In an existing workspace, **Archive agent on finish** is off by default. Turning it on archives just the agent from that run. The schedule keeps the workspace active in either case.
 
 To keep run workspaces active until you archive them yourself, turn off **Archive on finish**:
 
@@ -113,4 +127,4 @@ To keep run workspaces active until you archive them yourself, turn off **Archiv
 
 Runs that fail before creating an agent session are still cleaned up. With **Project directory** isolation, archiving the workspace leaves the project directory untouched.
 
-The persisted field is `target.config.archiveOnFinish` (boolean, defaults to `true`). Heartbeats reuse an existing session and do not have this option.
+Changes to `target.config.archiveOnFinish` apply to future runs. Heartbeats reuse an existing session and have no archive setting.

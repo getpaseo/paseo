@@ -461,20 +461,21 @@ Sends text or a special key token (`Enter`, `Tab`, `Escape`, `Space`, `BSpace`, 
 :::entry[`create_schedule` — Create a recurring new-agent schedule {#create_schedule}]
 **Scope**: `both` · **Group**: `schedules` · **Permission**: `automation.manage`
 
-Creates a cron schedule that starts a fresh agent on every run. Run workspaces are archived when each run ends by default; pass `archiveOnFinish: false` to [keep subsequent run workspaces](/docs/schedules#keep-run-workspaces) active (the **Archive on finish** option in the app).
+Creates a cron schedule that starts a fresh agent every run. With an existing workspace, the next run fails and the schedule ends if the workspace is archived or deleted.
 
-| Parameter         | Type                    | Required  | Description                                                                                                                                           |
-| ----------------- | ----------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prompt`          | `string`                | Yes       | Prompt sent to each scheduled run.                                                                                                                    |
-| `cron`            | `string`                | Yes       | Five-field cron expression.                                                                                                                           |
-| `timezone`        | `string`                | No        | IANA time zone for the cron cadence (for example `America/New_York`). Default: `UTC`.                                                                 |
-| `name`            | `string`                | No        | Optional schedule name.                                                                                                                               |
-| `provider`        | `string`                | Top-level | Provider or `provider/model` (for example `codex` or `codex/gpt-5.4`). Defaults to the caller's provider in agent scope.                              |
-| `cwd`             | `string`                | No        | Working directory. Defaults to the caller's `cwd` in agent scope, or the daemon `cwd` in top-level scope.                                             |
-| `isolation`       | `"local" \| "worktree"` | No        | Workspace isolation for scheduled runs.                                                                                                               |
-| `archiveOnFinish` | `boolean`               | No        | Archive each run's workspace and agent when the run ends (**Archive on finish**). Default: `true`; pass `archiveOnFinish: false` to keep them active. |
-| `maxRuns`         | `integer`               | No        | Maximum number of runs (positive integer).                                                                                                            |
-| `expiresIn`       | `string`                | No        | Relative expiry duration: integer seconds (for example `"3600"`) or `s`/`m`/`h` units (for example `"30s"`, `"5m"`, `"2h30m"`).                       |
+| Parameter         | Type                  | Required  | Description                                                                                                                                                                                |
+| ----------------- | --------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `prompt`          | `string`              | Yes       | Prompt sent to each scheduled run.                                                                                                                                                         |
+| `cron`            | `string`              | Yes       | Five-field cron expression.                                                                                                                                                                |
+| `timezone`        | `string`              | No        | IANA time zone for the cron cadence (for example `America/New_York`). Default: `UTC`.                                                                                                      |
+| `name`            | `string`              | No        | Optional schedule name.                                                                                                                                                                    |
+| `provider`        | `string`              | Top-level | Provider or `provider/model` (for example `codex` or `codex/gpt-5.4`). Defaults to the caller's provider in agent scope.                                                                   |
+| `workspaceId`     | `string`              | No        | Existing workspace where each run starts its agent.                                                                                                                                        |
+| `cwd`             | `string`              | No        | Defaults to the selected workspace's directory, the caller's directory in agent scope, or the daemon's directory. When supplied with `workspaceId`, it must match the workspace directory. |
+| `isolation`       | `local` or `worktree` | No        | New workspace isolation. Existing workspaces supply their own checkout.                                                                                                                    |
+| `archiveOnFinish` | `boolean`             | No        | Defaults to `true` for a new workspace per run and `false` for an existing workspace. For an existing workspace, `true` archives only the run's agent.                                     |
+| `maxRuns`         | `integer`             | No        | Maximum number of runs (positive integer).                                                                                                                                                 |
+| `expiresIn`       | `string`              | No        | Relative expiry duration: integer seconds (for example `"3600"`) or `s`/`m`/`h` units (for example `"30s"`, `"5m"`, `"2h30m"`).                                                            |
 
 :::
 
@@ -531,7 +532,7 @@ Permanently deletes a new-agent schedule.
 :::entry[`update_schedule` — Update a schedule in place {#update_schedule}]
 **Scope**: `both` · **Group**: `schedules` · **Permission**: `automation.manage`
 
-Updates fields on an existing new-agent schedule; omitted fields stay unchanged. Pass `archiveOnFinish: false` to keep later run workspaces active.
+Updates the provided fields on a new-agent schedule. Change `workspaceId` to move future runs to a different workspace.
 
 | Parameter         | Type              | Required | Description                                                                                                  |
 | ----------------- | ----------------- | -------- | ------------------------------------------------------------------------------------------------------------ |
@@ -544,8 +545,9 @@ Updates fields on an existing new-agent schedule; omitted fields stay unchanged.
 | `provider`        | `string`          | No       | New provider or `provider/model`.                                                                            |
 | `model`           | `string \| null`  | No       | New model ID, or `null` to clear.                                                                            |
 | `mode`            | `string \| null`  | No       | New mode ID, or `null` to clear.                                                                             |
-| `cwd`             | `string`          | No       | New working directory.                                                                                       |
-| `archiveOnFinish` | `boolean`         | No       | Whether to archive later runs' workspaces when each run ends (**Archive on finish**).                        |
+| `workspaceId`     | `string \| null`  | No       | New existing workspace ID. Pass `null` with `cwd` to create a workspace each run.                            |
+| `cwd`             | `string`          | No       | Replacement working directory. Required when clearing `workspaceId`.                                         |
+| `archiveOnFinish` | `boolean`         | No       | Archive each new run workspace, or just the run's agent in an existing workspace.                            |
 | `expiresIn`       | `string`          | No       | New relative expiry duration (integer seconds or `s`/`m`/`h` units). Mutually exclusive with `clearExpires`. |
 | `clearExpires`    | `boolean`         | No       | Pass `true` to clear any schedule expiry.                                                                    |
 
