@@ -1,6 +1,7 @@
 import { appendTranscript } from "@/utils/append-transcript";
 import type { SendShortcut } from "@/hooks/use-settings";
-import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { PromptReservedKey } from "@/rich-text";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
@@ -306,7 +307,7 @@ export async function stopRealtimeVoice(ctx: StopRealtimeVoiceContext): Promise<
     try {
       await ctx.client.cancelAgent(ctx.voiceAgentId);
     } catch (error) {
-      if (!(error instanceof DaemonConnectionError) || error.code !== "DAEMON_CONNECTION_LOST") {
+      if (!isDaemonConnectionLostError(error)) {
         throw error;
       }
     }
