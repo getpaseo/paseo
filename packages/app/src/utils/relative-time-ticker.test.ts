@@ -88,6 +88,28 @@ describe("subscribeToRelativeTimeTick", () => {
     expect(activeRelativeTimeTickerCount()).toBe(0);
   });
 
+  it("does not leak a second timer when the last listener is replaced during the first tick", () => {
+    const replacement = vi.fn();
+    let unsubReplacement = () => {};
+    let unsubFirst = () => {};
+    unsubFirst = subscribeToRelativeTimeTick("minute", () => {
+      unsubFirst();
+      unsubReplacement = subscribeToRelativeTimeTick("minute", replacement);
+    });
+
+    try {
+      vi.advanceTimersByTime(MINUTE);
+      expect(activeRelativeTimeTickerCount()).toBe(1);
+
+      replacement.mockClear();
+      vi.advanceTimersByTime(MINUTE);
+      expect(replacement).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubReplacement();
+    }
+    expect(activeRelativeTimeTickerCount()).toBe(0);
+  });
+
   it("still schedules the interval when a listener throws on the first tick", () => {
     let shouldThrow = true;
     const thrower = vi.fn(() => {

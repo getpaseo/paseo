@@ -139,7 +139,7 @@ export function deliverAgentAttentionOsNotification(input: {
 
   const timestampMs = new Date(input.params.timestamp).getTime();
   const lastNotified = input.attentionNotified.get(input.params.agentId);
-  if (lastNotified && lastNotified >= timestampMs) {
+  if (lastNotified !== undefined && lastNotified >= timestampMs) {
     return false;
   }
 
@@ -167,8 +167,13 @@ export function deliverAgentAttentionOsNotification(input: {
   // fails or reports failure, so a later attempt can still deliver.
   input.attentionNotified.set(input.params.agentId, timestampMs);
   const rollbackDedupe = () => {
-    if (input.attentionNotified.get(input.params.agentId) === timestampMs) {
+    if (!Object.is(input.attentionNotified.get(input.params.agentId), timestampMs)) {
+      return;
+    }
+    if (lastNotified === undefined) {
       input.attentionNotified.delete(input.params.agentId);
+    } else {
+      input.attentionNotified.set(input.params.agentId, lastNotified);
     }
   };
   let sendResult: Promise<boolean>;
