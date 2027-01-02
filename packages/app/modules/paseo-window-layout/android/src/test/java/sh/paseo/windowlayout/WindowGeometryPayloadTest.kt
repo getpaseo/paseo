@@ -120,4 +120,99 @@ class WindowGeometryPayloadTest {
 
     assertEquals(emptyList<RectDp>(), payload.divisions)
   }
+
+  @Test
+  fun clampsBoundsAndSafeAreaWhenRightNavBarMarginInsetsContentInLandscape() {
+    // Android landscape with camera cutout on the left (130px) and 3-button nav bar on the
+    // right (126px) where KeyboardProvider already sets rightMargin = 126px on android.R.id.content.
+    val payload = buildWindowGeometryPayload(
+      windowBoundsPx = RectPx(0, 0, 2400, 1080),
+      insetsPx = InsetsPx(top = 64, right = 126, bottom = 0, left = 130),
+      separatingFoldBoundsPx = emptyList(),
+      density = 2.0f,
+      fontScale = 1.0f,
+      viewFrameInWindowPx = RectPx(0, 0, 2274, 1080),
+    )!!
+
+    assertEquals(RectDp(0.0, 0.0, 1137.0, 540.0), payload.bounds)
+    assertEquals(InsetsDp(top = 32.0, right = 0.0, bottom = 0.0, left = 65.0), payload.safeAreaInsets)
+  }
+
+  @Test
+  fun clampsBoundsAndSafeAreaInReverseLandscapeWithLeftNavBarAndRightCutout() {
+    // Reverse landscape: 3-button nav bar on the left (126px, already applied as content leftMargin)
+    // and camera cutout on the right (130px, still overlapping the view).
+    val payload = buildWindowGeometryPayload(
+      windowBoundsPx = RectPx(0, 0, 2400, 1080),
+      insetsPx = InsetsPx(top = 64, right = 130, bottom = 0, left = 126),
+      separatingFoldBoundsPx = emptyList(),
+      density = 2.0f,
+      fontScale = 1.0f,
+      viewFrameInWindowPx = RectPx(126, 0, 2400, 1080),
+    )!!
+
+    assertEquals(RectDp(0.0, 0.0, 1137.0, 540.0), payload.bounds)
+    assertEquals(InsetsDp(top = 32.0, right = 65.0, bottom = 0.0, left = 0.0), payload.safeAreaInsets)
+  }
+
+  @Test
+  fun zeroesCutoutInsetWhenAncestorShiftsViewPastCameraCutout() {
+    // OEM cutout letterboxing shifts the content view right by the cutout width (130px).
+    val payload = buildWindowGeometryPayload(
+      windowBoundsPx = RectPx(0, 0, 2400, 1080),
+      insetsPx = InsetsPx(top = 64, right = 0, bottom = 48, left = 130),
+      separatingFoldBoundsPx = emptyList(),
+      density = 2.0f,
+      fontScale = 1.0f,
+      viewFrameInWindowPx = RectPx(130, 0, 2400, 1080),
+    )!!
+
+    assertEquals(RectDp(0.0, 0.0, 1135.0, 540.0), payload.bounds)
+    assertEquals(InsetsDp(top = 32.0, right = 0.0, bottom = 24.0, left = 0.0), payload.safeAreaInsets)
+  }
+
+  @Test
+  fun preservesRemainingInsetOverlapWhenViewIsOnlyPartiallyCleared() {
+    val payload = buildWindowGeometryPayload(
+      windowBoundsPx = RectPx(0, 0, 2400, 1080),
+      insetsPx = InsetsPx(top = 0, right = 100, bottom = 0, left = 100),
+      separatingFoldBoundsPx = emptyList(),
+      density = 2.0f,
+      fontScale = 1.0f,
+      viewFrameInWindowPx = RectPx(40, 0, 2360, 1080),
+    )!!
+
+    assertEquals(RectDp(0.0, 0.0, 1160.0, 540.0), payload.bounds)
+    assertEquals(InsetsDp(top = 0.0, right = 30.0, bottom = 0.0, left = 30.0), payload.safeAreaInsets)
+  }
+
+  @Test
+  fun translatesFoldDivisionIntoOffsetViewFrameAndClipsToView() {
+    val payload = buildWindowGeometryPayload(
+      windowBoundsPx = RectPx(0, 0, 2560, 1600),
+      insetsPx = InsetsPx(top = 64, right = 0, bottom = 48, left = 120),
+      separatingFoldBoundsPx = listOf(RectPx(1264, 0, 1296, 1600)),
+      density = 2.0f,
+      fontScale = 1.0f,
+      viewFrameInWindowPx = RectPx(120, 0, 2560, 1552),
+    )!!
+
+    assertEquals(RectDp(0.0, 0.0, 1220.0, 776.0), payload.bounds)
+    assertEquals(InsetsDp(top = 32.0, right = 0.0, bottom = 0.0, left = 0.0), payload.safeAreaInsets)
+    assertEquals(listOf(RectDp(572.0, 0.0, 16.0, 776.0)), payload.divisions)
+  }
+
+  @Test
+  fun returnsNullWhenViewFrameIsNonPositive() {
+    assertNull(
+      buildWindowGeometryPayload(
+        windowBoundsPx = RectPx(0, 0, 2400, 1080),
+        insetsPx = InsetsPx(0, 0, 0, 0),
+        separatingFoldBoundsPx = emptyList(),
+        density = 2.0f,
+        fontScale = 1.0f,
+        viewFrameInWindowPx = RectPx(0, 0, 0, 1080),
+      ),
+    )
+  }
 }

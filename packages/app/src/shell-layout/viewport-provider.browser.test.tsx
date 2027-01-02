@@ -1,4 +1,4 @@
-import React, { act, Profiler, useLayoutEffect, useState, type ReactNode } from "react";
+import React, { act, Profiler, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Dimensions, Text, View } from "react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
@@ -22,7 +22,7 @@ import { WindowLayoutSurface } from "@/window-layout";
 import { resolveWorkspaceLayoutMode } from "./layout-mode";
 import { NativeViewportProviderView, type GeometryProbeProps } from "./native-viewport-provider";
 import { ShellLayoutProvider, useShellLayout } from "./provider";
-import { RegionSlot } from "./region-slot";
+import { CenterSlot, RegionSlot, resolveCenterSlotPinnedWidth } from "./region-slot";
 import type { NativeWindowGeometryEvent, ShellIntent } from "./types";
 import { ViewportProvider } from "./viewport-provider";
 import { useViewportSnapshot } from "./viewport-context";
@@ -91,6 +91,28 @@ const FALLBACK_SAFE_AREA = { top: 28, right: 0, bottom: 16, left: 0 };
 const SURFACE_STYLE = { flex: 1 } as const;
 const DUO_LANDSCAPE_ROOT_STYLE = { width: 678, height: 466, flexDirection: "row" } as const;
 const DUO_INNER_STYLE = { flex: 1 } as const;
+const CUTOUT_LANDSCAPE_ROOT_STYLE = { width: 867, height: 412, flexDirection: "row" } as const;
+const CUTOUT_ROW_STYLE = { flex: 1, flexDirection: "row" } as const;
+const CUTOUT_CENTER_HOST_STYLE = { flex: 1, minWidth: 0, flexDirection: "row" } as const;
+const CUTOUT_DOCKED_INTENT: ShellIntent = {
+  chromeEnabled: true,
+  focusMode: false,
+  leadingWantedDocked: true,
+  leadingPreferredWidth: 260,
+  trailingWantedOpen: false,
+  trailingPreferredWidth: 320,
+  trailingMinWidth: 240,
+  centerMinWidth: 0,
+  activeOverlay: "none",
+  floatingHeaderEligible: false,
+  hasTopLeftWindowControls: false,
+  leadingUsageItemShown: false,
+  consumesWideTopInset: false,
+};
+const CUTOUT_UNDOCKED_INTENT: ShellIntent = {
+  ...CUTOUT_DOCKED_INTENT,
+  leadingWantedDocked: false,
+};
 const COMPACT_HEADER = <Text testID="vp-header-compact">compact</Text>;
 const FULL_HEADER = <Text testID="vp-header-full">full</Text>;
 const DIVISION_INTENT: ShellIntent = {
@@ -599,5 +621,152 @@ describe("NativeViewportProviderView", () => {
     });
 
     expect(snapshots.at(-1)).toBe(first);
+  });
+
+  it("aligns WindowLayoutSurface and CenterSlot pinned width across landscape cutout orientations and docked states without double-padding", async () => {
+    await page.viewport(915, 412);
+    await expect.poll(() => Dimensions.get("window").width).toBe(915);
+
+    function CutoutLandscapeProbe({ intent }: { intent: ShellIntent }) {
+      return (
+        <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+          <CutoutLandscapeInner />
+        </ShellLayoutProvider>
+      );
+    }
+
+    function CutoutLandscapeInner() {
+      const isCompact = useIsCompactFormFactor();
+      const layout = useShellLayout();
+      const leadingStyle = useMemo(
+        () =>
+          layout.leading.placement === "dock" ? { width: layout.leading.width } : DUO_INNER_STYLE,
+        [layout.leading.placement, layout.leading.width],
+      );
+      const nativePinnedWidth = resolveCenterSlotPinnedWidth({
+        alreadyPinned: false,
+        nativePlatform: true,
+        isLeadingResizing: false,
+        containerWidth: layout.trailing.containerWidth,
+      });
+      return (
+        <View testID="cutout-window-root" style={CUTOUT_LANDSCAPE_ROOT_STYLE}>
+          <WindowLayoutSurface compact={isCompact} style={CUTOUT_ROW_STYLE}>
+            <RegionSlot geometry={layout.leading} testID="cutout-leading-slot">
+              <View style={leadingStyle} />
+            </RegionSlot>
+            <View testID="cutout-center-host" style={CUTOUT_CENTER_HOST_STYLE}>
+              <CenterSlot testID="cutout-center-slot">
+                <Text testID="cutout-pinned-width">{String(nativePinnedWidth)}</Text>
+              </CenterSlot>
+            </View>
+          </WindowLayoutSurface>
+        </View>
+      );
+    }
+
+    const measure = () => {
+      const rootRect = container
+        .querySelector<HTMLElement>('[data-testid="cutout-window-root"]')!
+        .getBoundingClientRect();
+      const centerRect = container
+        .querySelector<HTMLElement>('[data-testid="cutout-center-slot"]')!
+        .getBoundingClientRect();
+      const pinnedWidth = Number(
+        container.querySelector('[data-testid="cutout-pinned-width"]')?.textContent,
+      );
+      return {
+        leftOffset: Math.round(centerRect.left - rootRect.left),
+        rightEdge: Math.round(centerRect.right - rootRect.left),
+        centerWidth: Math.round(centerRect.width),
+        pinnedWidth,
+      };
+    };
+
+    const renderHarness = async (intent: ShellIntent) => {
+      await act(async () => {
+        root.render(
+          <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA}>
+            <NativeViewportProviderView probeComponent={FakeGeometryProbe}>
+              <CutoutLandscapeProbe intent={intent} />
+            </NativeViewportProviderView>
+          </SafeAreaInsetsContext.Provider>,
+        );
+      });
+    };
+
+    // 1. Landscape with left camera cutout (48pt) + right nav bar already consumed by content
+    // margin (view width = 867pt, remaining safeArea = { left: 48, right: 0 }), sidebar undocked.
+    await renderHarness(CUTOUT_UNDOCKED_INTENT);
+    await act(async () => {
+      activeGeometryEmitter!({
+        bounds: { x: 0, y: 0, width: 867, height: 412 },
+        safeAreaInsets: { top: 24, right: 0, bottom: 0, left: 48 },
+        verticalBarEdge: "none",
+        verticalBar: null,
+        bottomClearance: null,
+        topBar: null,
+        occlusions: [],
+        divisions: [],
+        fontScale: 1,
+      });
+    });
+    expect(measure()).toEqual({
+      leftOffset: 48,
+      rightEdge: 867,
+      centerWidth: 819,
+      pinnedWidth: 819,
+    });
+
+    // 2. Same left-cutout landscape with docked leading sidebar (260pt).
+    await renderHarness(CUTOUT_DOCKED_INTENT);
+    expect(measure()).toEqual({
+      leftOffset: 308,
+      rightEdge: 867,
+      centerWidth: 559,
+      pinnedWidth: 559,
+    });
+
+    // 3. Reverse landscape: left nav bar consumed by content margin, right camera cutout (48pt).
+    await act(async () => {
+      activeGeometryEmitter!({
+        bounds: { x: 0, y: 0, width: 867, height: 412 },
+        safeAreaInsets: { top: 24, right: 48, bottom: 0, left: 0 },
+        verticalBarEdge: "none",
+        verticalBar: null,
+        bottomClearance: null,
+        topBar: null,
+        occlusions: [],
+        divisions: [],
+        fontScale: 1,
+      });
+    });
+    expect(measure()).toEqual({
+      leftOffset: 260,
+      rightEdge: 819,
+      centerWidth: 559,
+      pinnedWidth: 559,
+    });
+
+    // 4. Non-cutout docked landscape (left: 0, right: 0).
+    await act(async () => {
+      activeGeometryEmitter!({
+        bounds: { x: 0, y: 0, width: 867, height: 412 },
+        safeAreaInsets: { top: 24, right: 0, bottom: 20, left: 0 },
+        verticalBarEdge: "none",
+        verticalBar: null,
+        bottomClearance: null,
+        topBar: null,
+        occlusions: [],
+        divisions: [],
+        fontScale: 1,
+      });
+    });
+    expect(measure()).toEqual({
+      leftOffset: 260,
+      rightEdge: 867,
+      centerWidth: 607,
+      pinnedWidth: 607,
+    });
   });
 });
