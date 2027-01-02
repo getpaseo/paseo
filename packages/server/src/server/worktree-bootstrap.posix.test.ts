@@ -1,6 +1,6 @@
 // POSIX-only: worktree setup shell and terminal service fixtures
 /* eslint-disable max-nested-callbacks */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { execFileSync } from "child_process";
 import {
   existsSync,
@@ -89,9 +89,42 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
     });
 
     afterEach(async () => {
+      vi.unstubAllEnvs();
       await Promise.all(realTerminalManagers.map(cleanupTerminalManager));
       rmSync(tempDir, { recursive: true, force: true });
     });
+
+    it.each(["/bin/bash", "/bin/zsh"].filter((shell) => existsSync(shell)))(
+      "ends a plain script of several lines after its last one under %s",
+      async (shell) => {
+        vi.stubEnv("SHELL", shell);
+        vi.stubEnv("HOME", tempDir);
+        vi.stubEnv("ZDOTDIR", tempDir);
+        writeFileSync(
+          join(repoDir, "paseo.json"),
+          JSON.stringify({
+            scripts: { check: { command: "true\nsleep 0.5; touch finished; (exit 4)" } },
+          }),
+        );
+        const script = { workspaceId: repoDir, scriptName: "check" };
+        const runtimeStore = new WorkspaceScriptRuntimeStore();
+        const terminalManager = createTerminalManager();
+        realTerminalManagers.push(terminalManager);
+
+        await spawnWorkspaceScript({
+          ...script,
+          repoRoot: repoDir,
+          branchName: "main",
+          runtimeStore,
+          terminalManager,
+          projectConfigStore: createTestProjectConfigStore(),
+        });
+        await vi.waitFor(() => expect(runtimeStore.get(script)?.lifecycle).toBe("stopped"), 10000);
+
+        expect(runtimeStore.get(script)?.exitCode).toBe(4);
+        expect(existsSync(join(repoDir, "finished"))).toBe(true);
+      },
+    );
 
     it("injects real peer service env into terminal-backed services", async () => {
       writeFileSync(
