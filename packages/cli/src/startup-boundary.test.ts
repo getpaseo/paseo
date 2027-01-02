@@ -24,6 +24,7 @@ const FORBIDDEN_PATTERNS = [
   /node_modules\/bcryptjs\//,
   /packages\/relay\//,
   /@getpaseo\/relay/,
+  /@getpaseo\/server\/network/,
   /node_modules\/chalk\//,
   /node_modules\/@clack\//,
   /persisted-config\.[jt]s$/,

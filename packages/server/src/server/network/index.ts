@@ -93,24 +93,40 @@ export function initializeEnvironmentProxy(
   return resolved.ignored;
 }
 
-/** ws uses Node HTTP agents rather than the fetch dispatcher. */
-export function webSocketProxyAgent(address: string): Agent | undefined {
+function webSocketProxyAgentForEnvironment(
+  address: string,
+  proxyEnvironment: ProxyEnvironment,
+): Agent | undefined {
   const url = new URL(address);
-  const hostname = url.hostname.toLowerCase();
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   const port = url.port || (url.protocol === "wss:" ? "443" : "80");
-  const entries = bypassList(environment.noProxy)
+  const entries = bypassList(proxyEnvironment.noProxy)
     .toLowerCase()
     .split(/[,\s]+/);
   if (
     entries.some((entry) => {
       if (entry === "*") return true;
-      const match = entry.match(/^(.+):(\d+)$/);
+      const match = entry.match(/^(\[[^\]]+\]|[^:]+):(\d+)$/);
       if (match && Number(match[2]) !== Number(port)) return false;
-      const host = (match ? match[1]! : entry).replace(/^\*?\./, "");
+      const host = (match ? match[1]! : entry).replace(/^\[|\]$/g, "").replace(/^\*?\./, "");
       return host !== "" && (hostname === host || hostname.endsWith(`.${host}`));
     })
   )
     return undefined;
-  const proxy = url.protocol === "wss:" ? environment.httpsProxy : environment.httpProxy;
+  const proxy = url.protocol === "wss:" ? proxyEnvironment.httpsProxy : proxyEnvironment.httpProxy;
   return proxy ? new HttpsProxyAgent(proxy) : undefined;
+}
+
+/** Read proxy settings for WebSockets from an explicit environment without mutating global fetch. */
+export function createWebSocketProxyAgent(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): (address: string) => Agent | undefined {
+  const { environment: proxyEnvironment } = readEnvironment(env, platform);
+  return (address) => webSocketProxyAgentForEnvironment(address, proxyEnvironment);
+}
+
+/** ws uses Node HTTP agents rather than the fetch dispatcher. */
+export function webSocketProxyAgent(address: string): Agent | undefined {
+  return webSocketProxyAgentForEnvironment(address, environment);
 }

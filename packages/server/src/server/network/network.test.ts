@@ -9,7 +9,11 @@ import { connect } from "node:net";
 import { afterEach, expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
-import { initializeEnvironmentProxy, webSocketProxyAgent } from "./index.js";
+import {
+  createWebSocketProxyAgent,
+  initializeEnvironmentProxy,
+  webSocketProxyAgent,
+} from "./index.js";
 import { ConnectedHosts } from "../connected-hosts/index.js";
 const original = getGlobalDispatcher();
 const servers: Server[] = [];
@@ -339,3 +343,30 @@ test.each(["user:@", ":secret@", "user:secret@"])(
     expect(authorizations).toEqual([expected, expected]);
   },
 );
+
+test("createWebSocketProxyAgent isolates environments without mutating global proxy state", async () => {
+  const recorder = await proxy();
+  const dispatcherBefore = getGlobalDispatcher();
+  const routed = createWebSocketProxyAgent({ HTTPS_PROXY: recorder.url, NO_PROXY: "" }, "linux");
+  const bypassed = createWebSocketProxyAgent(
+    { HTTPS_PROXY: recorder.url, NO_PROXY: "vendor.invalid" },
+    "linux",
+  );
+  const windows = createWebSocketProxyAgent(
+    { Https_Proxy: recorder.url, No_Proxy: "2001:db8::1,[2001:db8::2]:443" },
+    "win32",
+  );
+
+  expect(getGlobalDispatcher()).toBe(dispatcherBefore);
+  expect(bypassed("wss://vendor.invalid")).toBeUndefined();
+  expect(windows("wss://[2001:db8::1]:443")).toBeUndefined();
+  expect(windows("wss://[2001:db8::2]:443")).toBeUndefined();
+  expect(windows("wss://[2001:db8::2]:444")).toBeDefined();
+  expect(routed("wss://[::1]:443")).toBeUndefined();
+
+  const socket = new WebSocket("wss://vendor.invalid", {
+    agent: routed("wss://vendor.invalid"),
+  });
+  await once(socket, "error");
+  expect(recorder.tunnels).toEqual(["vendor.invalid:443"]);
+});
