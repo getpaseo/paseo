@@ -1,5 +1,7 @@
+import { MermaidColorsContext } from "@/components/markdown/fence/mermaid/colors-context";
+import { mergeMermaidOptions } from "@/components/markdown/fence/mermaid/options";
 import type { MarkdownProps } from "@getpaseo/plugin/client/ui";
-import { useEffect, type ReactNode } from "react";
+import { useMemo, useEffect, type ReactNode } from "react";
 import { useAssistantFileLinkEnvironment, type InlinePathTarget } from "@/assistant-file-links";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { useAppSettings, type OpenInSidePanePreferences } from "@/hooks/use-settings";
@@ -32,7 +34,11 @@ import {
 } from "../markdown-surface";
 import { useLeavePluginOverlay } from "../overlay-leave";
 
-export function Markdown({ children, workspace }: MarkdownProps) {
+export function Markdown({ children, workspace, mermaid, mermaidColors }: MarkdownProps) {
+  const options = useMemo(
+    () => mergeMermaidOptions(mermaidColors, mermaid),
+    [mermaidColors, mermaid],
+  );
   const installationServerId = usePluginInstallationServerId();
   if (!children) return null;
 
@@ -49,6 +55,9 @@ export function Markdown({ children, workspace }: MarkdownProps) {
     );
   }
 
+  content = (
+    <MermaidColorsContext.Provider value={options}>{content}</MermaidColorsContext.Provider>
+  );
   if (!installationServerId) return content;
   return (
     <PluginMarkdownFallbackSurface serverId={installationServerId}>
