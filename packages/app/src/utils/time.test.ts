@@ -1,9 +1,9 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { i18n } from "@/i18n/i18next";
 import {
   describeCompactTimeAgo,
   describeTimeAgo,
   formatCompactTimeAgo,
-  formatCompactTimeAgoAsProse,
   formatDuration,
   formatMessageTimestamp,
   formatTimeAgo,
@@ -77,15 +77,6 @@ describe("describeCompactTimeAgo", () => {
   it("keeps formatCompactTimeAgo as the label alone", () => {
     const date = new Date("2026-07-16T10:00:00.000Z");
     expect(formatCompactTimeAgo(date, now)).toBe(describeCompactTimeAgo(date, now).label);
-  });
-});
-
-describe("formatCompactTimeAgoAsProse", () => {
-  it("puts elapsed labels back into prose and leaves dates alone", () => {
-    expect(formatCompactTimeAgoAsProse("now")).toBe("just now");
-    expect(formatCompactTimeAgoAsProse("3m")).toBe("3m ago");
-    expect(formatCompactTimeAgoAsProse("2h")).toBe("2h ago");
-    expect(formatCompactTimeAgoAsProse("Jan 15")).toBe("Jan 15");
   });
 });
 
@@ -177,5 +168,35 @@ describe("formatMessageTimestamp", () => {
       toLocaleDateStringSpy.mockRestore();
       dateTimeFormatSpy.mockRestore();
     }
+  });
+});
+
+describe("localized relative times", () => {
+  const now = new Date("2026-07-16T12:00:00.000Z");
+
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  it("formats prose labels in the selected language", async () => {
+    await i18n.changeLanguage("fr");
+    expect(formatTimeAgo(new Date("2026-07-16T11:59:30.000Z"), now)).toBe("à l’instant");
+    expect(formatTimeAgo(new Date("2026-07-16T11:55:00.000Z"), now)).toBe("il y a 5 min");
+    expect(formatTimeAgo(new Date("2026-07-16T10:00:00.000Z"), now)).toBe("il y a 2 h");
+    expect(formatTimeAgo(new Date("2026-07-13T12:00:00.000Z"), now)).toBe("il y a 3 j");
+    expect(formatTimeAgo(new Date("2026-01-15T12:00:00.000Z"), now).replace(/\s/g, " ")).toBe(
+      "15 janv.",
+    );
+  });
+
+  it("formats compact labels in the selected language", async () => {
+    await i18n.changeLanguage("fr");
+    expect(formatCompactTimeAgo(new Date("2026-07-16T11:59:30.000Z"), now)).toBe("maintenant");
+    expect(formatCompactTimeAgo(new Date("2026-07-16T11:55:00.000Z"), now)).toBe("5 min");
+    expect(formatCompactTimeAgo(new Date("2026-07-16T10:00:00.000Z"), now)).toBe("2 h");
+    expect(formatCompactTimeAgo(new Date("2026-07-13T12:00:00.000Z"), now)).toBe("3 j");
+    expect(
+      formatCompactTimeAgo(new Date("2026-01-15T12:00:00.000Z"), now).replace(/\s/g, " "),
+    ).toBe("15 janv.");
   });
 });

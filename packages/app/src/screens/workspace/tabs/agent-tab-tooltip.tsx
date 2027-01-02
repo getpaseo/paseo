@@ -1,9 +1,8 @@
 import React from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useCompactTimeAgo } from "@/hooks/use-time-ago";
+import { useTimeAgo } from "@/hooks/use-time-ago";
 import { useSessionStore } from "@/stores/session-store";
-import { formatCompactTimeAgoAsProse } from "@/utils/time";
 
 const TITLE_MAX_LENGTH = 80;
 
@@ -31,8 +30,7 @@ export function AgentTabTooltipBody({
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId) ?? null;
     return state.agentLastActivity.get(agentId) ?? agent?.lastActivityAt ?? null;
   });
-  const compactActivity = useCompactTimeAgo(lastActivityAt);
-  const activity = formatCompactTimeAgoAsProse(compactActivity);
+  const activity = useTimeAgo(lastActivityAt);
 
   return (
     <View style={styles.tooltipAgentContent}>

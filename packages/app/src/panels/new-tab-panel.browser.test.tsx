@@ -397,6 +397,29 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
     );
   });
 
+  it("rewrites archived agent timestamps when the app language changes", async () => {
+    await i18n.changeLanguage("en");
+    const fetchHistory = vi.fn().mockResolvedValue({
+      entries: [makeArchivedEntry("lang-1", 5)],
+      pageInfo: { hasMore: false, nextCursor: null },
+    });
+    await renderPanel(new QueryClient(), createFakeClient(fetchHistory));
+    const row = '[data-testid="workspace-new-tab-archived-lang-1"]';
+    await vi.waitFor(() => {
+      expect(host.querySelector(row)?.textContent).toContain("5m");
+    });
+
+    await act(async () => {
+      await i18n.changeLanguage("fr");
+    });
+    expect(host.querySelector(row)?.textContent).toContain("5 min");
+
+    await act(async () => {
+      await i18n.changeLanguage("en");
+    });
+    expect(host.querySelector(row)?.textContent).toContain("5m");
+  });
+
   it("auto-selects item 0, supports Arrow/Home/End/Enter, coordinates hover without fighting, and respects non-row focus", async () => {
     const onLaunch = vi.fn();
     const focusPane = vi.fn();
