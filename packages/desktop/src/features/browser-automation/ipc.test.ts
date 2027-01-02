@@ -1,4 +1,5 @@
-import { describe, expect, test, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { executeAutomationCommand, type BrowserRegistry, type TabImage } from "./service.js";
 import { adaptWebContents, HostSnapshotEngineRegistry } from "./ipc.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
@@ -29,6 +30,7 @@ class FakeDebugger {
   public readonly promptDialogs: unknown[] = [];
   public failPromptDrain = false;
   public beforeCommand: ((command: string) => void) | null = null;
+  public runtimeEvaluateResult: ((expression: string) => unknown) | null = null;
   private messageListener:
     | ((event: unknown, method: string, params?: Record<string, unknown>) => void)
     | null = null;
@@ -64,6 +66,10 @@ class FakeDebugger {
           throw new Error("execution context destroyed");
         }
         return { result: { value: this.promptDialogs.splice(0) } };
+      }
+      const customResult = this.runtimeEvaluateResult?.(params.expression);
+      if (customResult !== undefined) {
+        return customResult;
       }
       return { result: { value: true } };
     }
@@ -112,6 +118,13 @@ type ConsoleMessageListener = (
   sourceId: unknown,
 ) => void;
 
+type DidStartNavigationListener = (
+  event: unknown,
+  url: string,
+  isSameDocument: boolean,
+  isMainFrame: boolean,
+) => void;
+
 class FakeWebContents {
   public backgroundThrottling = true;
   public getBackgroundThrottling(): boolean {
@@ -127,8 +140,9 @@ class FakeWebContents {
   public frameListener: ((image: TabImage) => void) | null = null;
   public endedFrameSubscriptions = 0;
   public readonly invalidations: string[] = [];
-  private consoleMessageListener: ConsoleMessageListener | null = null;
+  private readonly events = new EventEmitter();
   public readonly destroyedListeners = new Set<() => void>();
+  public url = "https://example.com";
   public destroyed = false;
 
   public constructor(private readonly webContentsId: number) {}
@@ -141,7 +155,10 @@ class FakeWebContents {
   }
 
   public getURL(): string {
-    return "https://example.com";
+    if (this.destroyed) {
+      throw new TypeError("Object has been destroyed");
+    }
+    return this.url;
   }
 
   public getTitle(): string {
@@ -164,9 +181,7 @@ class FakeWebContents {
     return this.destroyed;
   }
 
-  public async executeJavaScript(): Promise<unknown> {
-    return null;
-  }
+  public executeJavaScript = async (_code: string): Promise<unknown> => null;
 
   public async loadURL(url: string): Promise<void> {
     this.loadedUrls.push(url);
@@ -198,9 +213,29 @@ class FakeWebContents {
 
   public async insertText(_text: string): Promise<void> {}
 
-  public on(event: "console-message", listener: ConsoleMessageListener): void {
-    expect(event).toBe("console-message");
-    this.consoleMessageListener = listener;
+  public on(event: "console-message", listener: ConsoleMessageListener): void;
+  public on(event: "did-start-navigation", listener: DidStartNavigationListener): void;
+  public on(event: "did-navigate", listener: () => void): void;
+  public on(event: "render-process-gone", listener: () => void): void;
+  public on(event: string, listener: (...args: never[]) => void): void {
+    this.events.on(event, listener);
+  }
+
+  public emitStartNavigation(
+    url: string,
+    options?: { isSameDocument?: boolean; isMainFrame?: boolean },
+  ): void {
+    const isSameDocument = options?.isSameDocument ?? false;
+    const isMainFrame = options?.isMainFrame ?? true;
+    if (isMainFrame) {
+      this.url = url;
+    }
+    this.events.emit("did-start-navigation", {}, url, isSameDocument, isMainFrame);
+  }
+
+  public emitDidNavigate(url: string): void {
+    this.url = url;
+    this.events.emit("did-navigate");
   }
 
   public once(event: "destroyed", listener: () => void): void {
@@ -219,16 +254,17 @@ class FakeWebContents {
     line: unknown;
     sourceId: unknown;
   }): void {
-    if (!this.consoleMessageListener) {
+    if (this.events.listenerCount("console-message") === 0) {
       throw new Error("Console listener was not registered");
     }
-    this.consoleMessageListener({}, input.level, input.message, input.line, input.sourceId);
+    this.events.emit("console-message", {}, input.level, input.message, input.line, input.sourceId);
   }
 
   public destroy(): void {
     this.destroyed = true;
     this.debugger.emitDetach();
     this.frameListener = null;
+    this.events.removeAllListeners();
     for (const listener of this.destroyedListeners) {
       this.destroyedListeners.delete(listener);
       listener();
@@ -237,6 +273,21 @@ class FakeWebContents {
 }
 
 describe("browser automation IPC adapter", () => {
+  const createdGuests: FakeWebContents[] = [];
+  const createGuest = (id: number): FakeWebContents => {
+    const guest = new FakeWebContents(id);
+    createdGuests.push(guest);
+    return guest;
+  };
+
+  afterEach(() => {
+    while (createdGuests.length > 0) {
+      const guest = createdGuests.pop();
+      if (guest && !guest.isDestroyed()) {
+        guest.destroy();
+      }
+    }
+  });
   test("isolates snapshot refs by host window and releases them on destruction", () => {
     const registry = new HostSnapshotEngineRegistry();
     const firstHost = new FakeHostWebContents(1);
@@ -401,6 +452,213 @@ describe("browser automation IPC adapter", () => {
     expect(contents.debugger.commands).toEqual([
       { command: "Page.captureScreenshot", params: { format: "png" } },
     ]);
+  });
+
+  test("reads a document that refuses injected scripts through DevTools", async () => {
+    const contents = createGuest(33);
+    contents.executeJavaScript = async () => {
+      throw new Error("Script failed to execute");
+    };
+    const tab = adaptWebContents(contents);
+
+    await expect(tab.executeJavaScript("document.body.innerText")).resolves.toBe(true);
+    expect(contents.debugger.commands).toEqual([
+      {
+        command: "Runtime.evaluate",
+        params: { expression: "document.body.innerText", awaitPromise: true, returnByValue: true },
+      },
+    ]);
+  });
+
+  test("does not run a script again that failed in a document with scripts", async () => {
+    const contents = createGuest(34);
+    contents.executeJavaScript = async (code) => {
+      if (code === "submit()") {
+        throw new Error("Script failed to execute");
+      }
+      return 0;
+    };
+    const tab = adaptWebContents(contents);
+
+    await expect(tab.executeJavaScript("submit()")).rejects.toThrow("Script failed to execute");
+    expect(contents.debugger.commands).toEqual([]);
+  });
+
+  test("preserves exact return values and propagates DevTools exceptions on sandboxed documents", async () => {
+    const contents = createGuest(35);
+    contents.executeJavaScript = async () => {
+      throw new Error("Script failed to execute");
+    };
+    const tab = adaptWebContents(contents);
+
+    contents.debugger.runtimeEvaluateResult = () => ({ result: { type: "number", value: 0 } });
+    await expect(tab.executeJavaScript("0")).resolves.toBe(0);
+
+    contents.debugger.runtimeEvaluateResult = () => ({ result: { type: "undefined" } });
+    await expect(tab.executeJavaScript("void 0")).resolves.toBeUndefined();
+
+    contents.debugger.runtimeEvaluateResult = () => ({
+      exceptionDetails: {
+        text: "Uncaught",
+        exception: {
+          type: "object",
+          subtype: "error",
+          description: "ReferenceError: x is not defined",
+        },
+      },
+    });
+    await expect(tab.executeJavaScript("x")).rejects.toThrow("ReferenceError: x is not defined");
+
+    contents.debugger.runtimeEvaluateResult = () => ({
+      exceptionDetails: {
+        text: "Uncaught",
+        exception: { type: "string", value: "plain thrown string" },
+      },
+    });
+    await expect(tab.executeJavaScript('throw "plain thrown string"')).rejects.toThrow(
+      "plain thrown string",
+    );
+  });
+
+  test("does not fall back to DevTools if the guest is destroyed before or during the script probe", async () => {
+    const contents = createGuest(36);
+    contents.executeJavaScript = async (code) => {
+      if (code === "0") {
+        contents.destroy();
+      }
+      throw new Error("Script failed to execute");
+    };
+    const tab = adaptWebContents(contents);
+
+    await expect(tab.executeJavaScript("document.body.innerText")).rejects.toThrow(
+      "Script failed to execute",
+    );
+    expect(contents.debugger.commands).toEqual([]);
+  });
+
+  test("does not re-run a failed script through DevTools after the page navigates or reloads", async () => {
+    const contents = createGuest(37);
+    contents.url = "https://app.example.com/form";
+    contents.executeJavaScript = async (code) => {
+      if (code === "submit()") {
+        contents.emitStartNavigation("https://raw.githubusercontent.com/example/file.txt");
+      }
+      throw new Error("Script failed to execute");
+    };
+    const tab = adaptWebContents(contents);
+
+    await expect(tab.executeJavaScript("submit()")).rejects.toThrow("Script failed to execute");
+    expect(contents.debugger.commands).toEqual([]);
+
+    contents.executeJavaScript = async (code) => {
+      if (code === "0") {
+        contents.emitDidNavigate(contents.url);
+      }
+      throw new Error("Script failed to execute");
+    };
+    await expect(tab.executeJavaScript("reloadCheck()")).rejects.toThrow(
+      "Script failed to execute",
+    );
+    expect(contents.debugger.commands).toEqual([]);
+  });
+
+  test("does not dispatch a queued fallback script onto a replacement document", async () => {
+    const contents = createGuest(39);
+    contents.url = "https://raw.githubusercontent.com/example/old.txt";
+    const probeRan = deferred<void>();
+    contents.executeJavaScript = async (code) => {
+      if (code === "0") {
+        probeRan.resolve();
+      }
+      throw new Error("Script failed to execute");
+    };
+    contents.debugger.blockedCommandNames.add("Page.captureScreenshot");
+    const screenshotStarted = deferred<void>();
+    contents.debugger.beforeCommand = (command) => {
+      if (command === "Page.captureScreenshot") {
+        screenshotStarted.resolve();
+      }
+      if (command === "Page.getLayoutMetrics") {
+        // Trigger a same-URL reload from a queued command ahead of the fallback after the
+        // fallback has already passed the probe and entered the CDP queue.
+        contents.emitStartNavigation(contents.url);
+      }
+    };
+    const tab = adaptWebContents(contents);
+
+    const screenshot = tab.sendDebugCommand?.("Page.captureScreenshot", { format: "png" });
+    await screenshotStarted.promise;
+    const layoutMetrics = tab.sendDebugCommand?.("Page.getLayoutMetrics");
+
+    const queuedScript = tab.executeJavaScript("readOldDocument()");
+    await probeRan.promise;
+
+    contents.debugger.blockedCommandNames.clear();
+    contents.debugger.finishNextCommand();
+
+    await expect(screenshot).resolves.toEqual({ ok: true });
+    await expect(layoutMetrics).resolves.toEqual({ ok: true });
+    await expect(queuedScript).rejects.toThrow("Script failed to execute");
+    expect(contents.debugger.commands).toEqual([
+      { command: "Page.captureScreenshot", params: { format: "png" } },
+      { command: "Page.getLayoutMetrics", params: {} },
+    ]);
+  });
+
+  test("does not stall later tools while a sandboxed evaluation promise is still pending", async () => {
+    const contents = createGuest(38);
+    contents.executeJavaScript = async () => {
+      throw new Error("Script failed to execute");
+    };
+    const pendingEvalDispatched = deferred<void>();
+    const pendingEvalSettled = deferred<unknown>();
+    contents.debugger.runtimeEvaluateResult = (expression) => {
+      if (expression === "waitForClick()") {
+        pendingEvalDispatched.resolve();
+        return pendingEvalSettled.promise;
+      }
+      if (expression === "snapshot()") {
+        return { result: { type: "string", value: "snapshot-ok" } };
+      }
+      if (expression === "afterDetach()") {
+        return { result: { type: "string", value: "eval:afterDetach()" } };
+      }
+      return undefined;
+    };
+    const tab = adaptWebContents(contents);
+
+    const pendingEval = tab.executeJavaScript("waitForClick()");
+    await pendingEvalDispatched.promise;
+
+    contents.debugger.promptDialogs.push({
+      type: "prompt",
+      message: "Confirm?",
+      defaultValue: "",
+      action: "dismissed",
+      timestamp: 1,
+    });
+    const snapshotCapture = await tab.captureDialogs?.(() => tab.executeJavaScript("snapshot()"));
+
+    expect(snapshotCapture).toEqual({
+      result: "snapshot-ok",
+      dialogs: [
+        {
+          type: "prompt",
+          message: "Confirm?",
+          defaultValue: "",
+          action: "dismissed",
+          timestamp: 1,
+        },
+      ],
+    });
+    expect(contents.debugger.attachedProtocolVersions).toEqual(["1.3"]);
+
+    pendingEvalSettled.resolve({ result: { type: "string", value: "clicked" } });
+    await expect(pendingEval).resolves.toBe("clicked");
+
+    contents.debugger.emitDetach();
+    await expect(tab.executeJavaScript("afterDetach()")).resolves.toBe("eval:afterDetach()");
+    expect(contents.debugger.attachedProtocolVersions).toEqual(["1.3"]);
   });
 
   test("serializes CDP commands per guest contents", async () => {
