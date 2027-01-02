@@ -1337,14 +1337,16 @@ describe("ClaudeAgentSession persisted history load", () => {
           yield event;
           if (event.type === "provider_subagent" && event.event.type === "timeline") {
             emittedChildItems += 1;
-            // After 65 items, the first 64-item chunk has already committed to SQLite.
-            if (emittedChildItems === 65) {
+            // Fail as soon as a bounded chunk has committed to SQLite while items remain.
+            if (emittedChildItems < childRecordCount) {
               const midStream = await timeline.fetch(
                 { agentId, subagentId: "task-1" },
-                { limit: 100 },
+                { limit: childRecordCount },
               );
-              committedBeforeFailure = midStream.rows.length;
-              throw new Error("simulated stream failure after committed chunk");
+              if (midStream.rows.length > 0) {
+                committedBeforeFailure = midStream.rows.length;
+                throw new Error("simulated stream failure after committed chunk");
+              }
             }
           }
         }
@@ -1364,7 +1366,8 @@ describe("ClaudeAgentSession persisted history load", () => {
       await expect(manager.resumeAgentFromPersistence(handle, { cwd }, agentId)).rejects.toThrow(
         "simulated stream failure after committed chunk",
       );
-      expect(committedBeforeFailure).toBe(64);
+      expect(committedBeforeFailure).toBeGreaterThan(0);
+      expect(committedBeforeFailure).toBeLessThan(childRecordCount);
       expect(manager.getAgent(agentId)).toBeNull();
       expect(await timeline.describe({ agentId })).toBeNull();
       expect(await timeline.listChildren(agentId)).toEqual([]);

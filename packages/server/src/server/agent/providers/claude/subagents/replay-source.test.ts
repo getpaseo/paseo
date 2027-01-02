@@ -7,6 +7,7 @@ import {
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
 
+import type { AgentTimelineItem } from "../../../agent-sdk-types.js";
 import {
   ProviderSubagentStore,
   type ProviderSubagentDescriptor,
@@ -15,14 +16,28 @@ import { AgentTimeline } from "../../../timeline/index.js";
 import { ClaudeTaskProtocolSource } from "./live-source.js";
 import { foldSubagentObservations, type SubagentObservation } from "./observation.js";
 import {
-  observeReplaySubagents,
   parseClaudeSubagentMeta,
+  prepareReplaySubagents,
   type ClaudeReplayEntry,
   type ClaudeReplayParentFacts,
+  type ClaudeReplaySubagentInput,
 } from "./replay-source.js";
 import { isolatePaseoHome } from "../../../../../test-utils/isolated-paseo-home.js";
 
 isolatePaseoHome();
+
+async function observeReplaySubagents(input: {
+  subagents: readonly ClaudeReplaySubagentInput[];
+  parent: ClaudeReplayParentFacts;
+  convertEntry: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
+}) {
+  const prepared = await prepareReplaySubagents(input);
+  const observations: SubagentObservation[] = [];
+  for await (const observation of prepared.stream(input.convertEntry)) {
+    observations.push(observation);
+  }
+  return { observations, toolOwners: prepared.toolOwners, restored: prepared.restored };
+}
 
 const TOOL_USE_ID = "toolu_01DgLoPMW9";
 const AGENT_ID = "a1730a6215e1f5cf6";

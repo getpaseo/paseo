@@ -151,24 +151,6 @@ async function* streamPreparedWorkflows(input: {
   }
 }
 
-export async function observeReplayWorkflows(input: {
-  workflows: readonly ClaudeWorkflowRun[];
-  parentEntries: Iterable<ClaudeWorkflowParentEntry> | AsyncIterable<ClaudeWorkflowParentEntry>;
-  /** Repeatable entries in chronological order, supplied by the transcript reader. */
-  entriesByRunId?: ReadonlyMap<
-    string,
-    Iterable<ClaudeReplayEntry> | AsyncIterable<ClaudeReplayEntry>
-  >;
-  convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
-}): Promise<SubagentObservation[]> {
-  const prepared = await prepareReplayWorkflows(input);
-  const observations: SubagentObservation[] = [];
-  for await (const observation of prepared.stream(input.convertEntry)) {
-    observations.push(observation);
-  }
-  return observations;
-}
-
 async function* streamWorkflowTimeline(input: {
   id: string;
   result: unknown;

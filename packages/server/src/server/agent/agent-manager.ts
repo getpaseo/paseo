@@ -211,6 +211,7 @@ import {
 import {
   ProviderSubagentStore,
   type ProviderSubagentDescriptor,
+  type ProviderSubagentHistoryIngestor,
   type ProviderSubagentStoreEvent,
 } from "./provider-subagents/store.js";
 import {
@@ -4463,7 +4464,18 @@ export class AgentManager {
     return this.runLifecycleMutation(agentId, async () => {
       const agent = this.requireSessionAgent(agentId);
       const session = agent.session;
-      const history = await this.readProviderHistory(session.streamHistory());
+      // Held children keep their stored history on reconciliation, so skip buffering them up front.
+      const heldSubagentIds = new Set(
+        (await this.timeline.listChildren(agentId)).map((child) => child.subagentId),
+      );
+      const unseenSubagents: ProviderSubagentStreamEvent[] = [];
+      const history = await this.readProviderHistory(session.streamHistory(), {
+        onSubagentEvent: (event) => {
+          if (!heldSubagentIds.has(event.event.id)) {
+            unseenSubagents.push(event);
+          }
+        },
+      });
       const canRecoverReply = () =>
         agent.provider === "codex" &&
         agent.session === session &&
@@ -4495,7 +4507,7 @@ export class AgentManager {
       if (result.kind === "unpublished") {
         this.logger.error({ err: result.error, agentId }, "Failed to publish provider history");
       }
-      await this.applyProviderSubagentHistory(agentId, history.subagents, { dispatch: true });
+      await this.applyProviderSubagentHistory(agentId, unseenSubagents, { dispatch: true });
       if (history.sessionMetrics !== undefined) {
         agent.sessionMetrics = history.sessionMetrics;
       }
@@ -8620,52 +8632,42 @@ export class AgentManager {
       await this.timeline.create(scope, { timestamp: now.toISOString() }, { inMemory });
       return { kind: "created" };
     }
+    let subagentIngestor: ProviderSubagentHistoryIngestor | null = null;
     if (!inMemory) {
       // Root scope is absent here, so any leftover child scopes under `agentId` came from an
       // interrupted earlier import (for example a crash or failed cleanup before parent commit).
       // Clear them before reading so `createHistoryIngestor` never treats truncated chunks as held.
       await this.timeline.delete(scope);
-      const subagentIngestor = await this.providerSubagents.createHistoryIngestor(agentId, {
+      subagentIngestor = await this.providerSubagents.createHistoryIngestor(agentId, {
         collectUpdates: false,
       });
-      try {
-        const history = await this.readProviderHistory(session.streamHistory(), {
-          onSubagentEvent: (event) => subagentIngestor.push(event),
-        });
-        await subagentIngestor.flush();
-        const result = await this.timeline.importHistory(scope, history.entries, {
-          timestamp: now.toISOString(),
-          inMemory,
-        });
-        return result.kind === "imported"
-          ? {
-              kind: "imported",
-              subagents: [],
-              ...(history.sessionMetrics !== undefined
-                ? { sessionMetrics: history.sessionMetrics }
-                : {}),
-            }
-          : { kind: "kept" };
-      } catch (error) {
+    }
+    try {
+      const history = await this.readProviderHistory(
+        session.streamHistory(),
+        subagentIngestor ? { onSubagentEvent: (event) => subagentIngestor.push(event) } : undefined,
+      );
+      await subagentIngestor?.flush();
+      const result = await this.timeline.importHistory(scope, history.entries, {
+        timestamp: now.toISOString(),
+        inMemory,
+      });
+      return result.kind === "imported"
+        ? {
+            kind: "imported",
+            subagents: history.subagents,
+            ...(history.sessionMetrics !== undefined
+              ? { sessionMetrics: history.sessionMetrics }
+              : {}),
+          }
+        : { kind: "kept" };
+    } catch (error) {
+      if (subagentIngestor) {
         // A stream that fails halfway must leave neither parent nor child history behind.
         await this.timeline.delete(scope).catch(() => {});
-        throw error;
       }
+      throw error;
     }
-    const history = await this.readProviderHistory(session.streamHistory());
-    const result = await this.timeline.importHistory(scope, history.entries, {
-      timestamp: now.toISOString(),
-      inMemory,
-    });
-    return result.kind === "imported"
-      ? {
-          kind: "imported",
-          subagents: history.subagents,
-          ...(history.sessionMetrics !== undefined
-            ? { sessionMetrics: history.sessionMetrics }
-            : {}),
-        }
-      : { kind: "kept" };
   }
 
   /**

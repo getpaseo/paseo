@@ -151,16 +151,23 @@ export class ProviderSubagentStore {
     subagentId: string,
     items: readonly { item: AgentTimelineItem; timestamp?: string }[],
   ): Promise<ProviderSubagentStoreEvent[]> {
-    return this.writeTimelineItems(parentAgentId, provider, subagentId, items, true);
+    return this.writeTimelineItems({
+      parentAgentId,
+      provider,
+      subagentId,
+      items,
+      collectUpdates: true,
+    });
   }
 
-  private async writeTimelineItems(
-    parentAgentId: string,
-    provider: AgentProvider,
-    subagentId: string,
-    items: readonly { item: AgentTimelineItem; timestamp?: string }[],
-    collectUpdates: boolean,
-  ): Promise<ProviderSubagentStoreEvent[]> {
+  private async writeTimelineItems(input: {
+    parentAgentId: string;
+    provider: AgentProvider;
+    subagentId: string;
+    items: readonly { item: AgentTimelineItem; timestamp?: string }[];
+    collectUpdates: boolean;
+  }): Promise<ProviderSubagentStoreEvent[]> {
+    const { parentAgentId, provider, subagentId, items, collectUpdates } = input;
     if (items.length === 0) return [];
     const scope = childScope(parentAgentId, subagentId);
     const commits = await this.timeline.recordChildEntries(
@@ -201,13 +208,13 @@ export class ProviderSubagentStore {
       }
       const { provider, subagentId, items } = pending;
       pending = null;
-      const committed = await this.writeTimelineItems(
+      const committed = await this.writeTimelineItems({
         parentAgentId,
         provider,
         subagentId,
         items,
-        options.collectUpdates,
-      );
+        collectUpdates: options.collectUpdates,
+      });
       for (const update of committed) updates.push(update);
     };
 

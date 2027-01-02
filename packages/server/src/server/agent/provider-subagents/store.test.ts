@@ -457,7 +457,7 @@ describe("ProviderSubagentStore", () => {
         timestamp: "2026-12-16T01:00:01.000Z",
       },
     });
-    for (let i = 0; i < 150; i += 1) {
+    for (let i = 0; i < 64; i += 1) {
       await ingestor.push({
         provider: "claude",
         event: {
@@ -467,15 +467,24 @@ describe("ProviderSubagentStore", () => {
           timestamp: "2026-12-16T01:00:02.000Z",
         },
       });
-      // Prove bounded chunk writes commit incrementally while the stream is still open.
-      if (i === 63) {
-        const midStream = await subagents.fetchTimeline("parent-1", "large-child", { limit: 5 });
-        expect(midStream.rows.at(-1)?.item).toEqual({
-          type: "assistant_message",
-          messageId: "m-63",
-          text: "chunk-63",
-        });
-      }
+    }
+    // Prove bounded chunk writes commit incrementally while the stream is still open.
+    const midStream = await subagents.fetchTimeline("parent-1", "large-child", { limit: 5 });
+    expect(midStream.rows.at(-1)?.item).toEqual({
+      type: "assistant_message",
+      messageId: "m-63",
+      text: "chunk-63",
+    });
+    for (let i = 64; i < 150; i += 1) {
+      await ingestor.push({
+        provider: "claude",
+        event: {
+          type: "timeline",
+          id: "large-child",
+          item: { type: "assistant_message", messageId: `m-${i}`, text: `chunk-${i}` },
+          timestamp: "2026-12-16T01:00:02.000Z",
+        },
+      });
     }
     await ingestor.push({
       provider: "claude",

@@ -6,17 +6,37 @@ import {
 } from "../../provider-image-output.js";
 import { describe, expect, it } from "vitest";
 
+import type { AgentTimelineItem } from "../../../agent-sdk-types.js";
 import { ProviderSubagentStore } from "../../../provider-subagents/store.js";
 import { AgentTimeline } from "../../../timeline/index.js";
-import { foldSubagentObservations } from "./observation.js";
+import { foldSubagentObservations, type SubagentObservation } from "./observation.js";
+import type { ClaudeReplayEntry } from "./replay-source.js";
 import {
-  observeReplayWorkflows,
   parseClaudeWorkflowRun,
+  prepareReplayWorkflows,
   type ClaudeWorkflowParentEntry,
+  type ClaudeWorkflowRun,
 } from "./workflow-replay-source.js";
 import { isolatePaseoHome } from "../../../../../test-utils/isolated-paseo-home.js";
 
 isolatePaseoHome();
+
+async function observeReplayWorkflows(input: {
+  workflows: readonly ClaudeWorkflowRun[];
+  parentEntries: Iterable<ClaudeWorkflowParentEntry> | AsyncIterable<ClaudeWorkflowParentEntry>;
+  entriesByRunId?: ReadonlyMap<
+    string,
+    Iterable<ClaudeReplayEntry> | AsyncIterable<ClaudeReplayEntry>
+  >;
+  convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
+}): Promise<SubagentObservation[]> {
+  const prepared = await prepareReplayWorkflows(input);
+  const observations: SubagentObservation[] = [];
+  for await (const observation of prepared.stream(input.convertEntry)) {
+    observations.push(observation);
+  }
+  return observations;
+}
 
 const TOOL_CALL_ID = "toolu_01XskpjeASyuFyXC5qsLHYps";
 const RUN_ID = "wf_4a0af4f7-f56";

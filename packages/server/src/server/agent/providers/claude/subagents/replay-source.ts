@@ -490,23 +490,6 @@ async function* streamResolvedSubagents(
   }
 }
 
-export async function observeReplaySubagents(input: {
-  subagents: readonly ClaudeReplaySubagentInput[];
-  parent: ClaudeReplayParentFacts;
-  convertEntry: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
-}): Promise<{
-  observations: SubagentObservation[];
-  toolOwners: ReadonlyMap<string, string>;
-  restored: readonly ClaudeRestoredSubagent[];
-}> {
-  const prepared = await prepareReplaySubagents(input);
-  const observations: SubagentObservation[] = [];
-  for await (const observation of prepared.stream(input.convertEntry)) {
-    observations.push(observation);
-  }
-  return { observations, toolOwners: prepared.toolOwners, restored: prepared.restored };
-}
-
 function resolveReplayOwner(
   subagent: ClaudeReplaySubagentInput,
   rootParent: ClaudeReplayParentFacts,
