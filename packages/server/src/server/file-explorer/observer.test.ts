@@ -127,6 +127,36 @@ function createOneShotReadGate() {
   };
 }
 
+function createVersionReadProbe(gate: ReturnType<typeof createOneShotReadGate>) {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let calls = 0;
+
+  return {
+    get calls(): number {
+      return calls;
+    },
+    get maxInFlight(): number {
+      return maxInFlight;
+    },
+    async getFileVersion(input: FileVersionInput): Promise<FileVersion> {
+      calls += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        const version = await getExplorerFileVersion({
+          root: input.cwd,
+          relativePath: input.path,
+        });
+        await gate.holdIfArmed();
+        return version;
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  };
+}
+
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -603,37 +633,16 @@ describe("FileObserver", () => {
     const root = await workspace();
     await writeFile(path.join(root, "file.txt"), "v1", "utf8");
     const controls = new ObservationControls();
-    const firstRestatGate = createOneShotReadGate();
-    let inFlight = 0;
-    let maxInFlight = 0;
-    let restatCalls = 0;
-    let tracking = false;
-    controls.getFileVersion = async (input) => {
-      if (tracking) {
-        restatCalls += 1;
-        inFlight += 1;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-      }
-      try {
-        const version = await getExplorerFileVersion({
-          root: input.cwd,
-          relativePath: input.path,
-        });
-        await firstRestatGate.holdIfArmed();
-        return version;
-      } finally {
-        if (tracking) {
-          inFlight -= 1;
-        }
-      }
-    };
     const observer = new FileObserver(controls);
     const updates: FileVersion[] = [];
     const subscription = await observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
       updates.push(version),
     );
 
-    tracking = true;
+    const firstRestatGate = createOneShotReadGate();
+    const versionProbe = createVersionReadProbe(firstRestatGate);
+    controls.getFileVersion = (input) => versionProbe.getFileVersion(input);
+
     firstRestatGate.arm();
     await writeFile(path.join(root, "file.txt"), "v222", "utf8");
     const firstRestat = controls.fileChanged("file.txt");
@@ -647,8 +656,8 @@ describe("FileObserver", () => {
     firstRestatGate.release();
     await Promise.all([firstRestat, secondRestat, thirdRestat]);
 
-    expect(maxInFlight).toBe(1);
-    expect(restatCalls).toBe(2);
+    expect(versionProbe.maxInFlight).toBe(1);
+    expect(versionProbe.calls).toBe(2);
     expect(
       updates.map((version) => (version.status === "ready" ? version.size : version.status)),
     ).toEqual([4, 7]);

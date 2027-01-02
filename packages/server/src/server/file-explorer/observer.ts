@@ -197,7 +197,7 @@ export class FileObserver {
             this.scheduleRestat(target, observed);
           }
           if (filename === null || filename === observed.directoryName) {
-            void this.handleDirectoryRenameCandidate({ target, observed }).catch(() => undefined);
+            void this.handleDirectoryRenameCandidate({ target, observed });
           }
         },
         () => this.handleWatcherError(target, observed, token),
@@ -221,8 +221,10 @@ export class FileObserver {
     const { target, observed } = options;
     const watcher = observed.watcher;
     if (!watcher || this.observed.get(target) !== observed) return;
-    const nextIdentity = await this.readIdentity(observed.directory);
-    if (this.observed.get(target) !== observed || observed.watcher !== watcher) return;
+    const nextIdentity = await this.tryReadIdentity(observed.directory);
+    if (!nextIdentity || this.observed.get(target) !== observed || observed.watcher !== watcher) {
+      return;
+    }
     if (nextIdentity.status === "present") {
       if (
         observed.directoryIdentity.status === "present" &&
@@ -294,11 +296,7 @@ export class FileObserver {
       for (;;) {
         observed.restatPending = false;
         if (this.observed.get(target) !== observed) return;
-        try {
-          await this.restateOnce(target, observed);
-        } catch {
-          // Background stat/identity failures are transient; timer callbacks must never reject.
-        }
+        await this.restateOnce(target, observed);
         if (!observed.restatPending || this.observed.get(target) !== observed) return;
       }
     } finally {
@@ -308,8 +306,8 @@ export class FileObserver {
 
   private async restateOnce(target: string, observed: ObservedFile): Promise<void> {
     if (observed.fallback !== null && observed.watcher === null) {
-      const nextIdentity = await this.readIdentity(observed.directory);
-      if (this.observed.get(target) !== observed) return;
+      const nextIdentity = await this.tryReadIdentity(observed.directory);
+      if (!nextIdentity || this.observed.get(target) !== observed) return;
       if (observed.fallback !== null && observed.watcher === null) {
         observed.directoryIdentity = nextIdentity;
         if (nextIdentity.status === "present") {
@@ -319,8 +317,8 @@ export class FileObserver {
         }
       }
     }
-    const version = await this.getFileVersion({ cwd: observed.cwd, path: observed.path });
-    if (this.observed.get(target) !== observed) return;
+    const version = await this.tryGetFileVersion({ cwd: observed.cwd, path: observed.path });
+    if (!version || this.observed.get(target) !== observed) return;
     const nextFingerprint = fingerprint(version);
     for (const [listener, subscription] of observed.listeners) {
       if (this.observed.get(target) !== observed) return;
@@ -346,10 +344,31 @@ export class FileObserver {
     );
   }
 
+  private async tryGetFileVersion(input: {
+    cwd: string;
+    path: string;
+  }): Promise<FileVersion | null> {
+    try {
+      return await this.getFileVersion(input);
+    } catch {
+      return null;
+    }
+  }
+
   private readIdentity(
     directory: string,
   ): Promise<Exclude<DirectoryIdentity, { status: "unknown" }>> {
     return this.dependencies.readDirectoryIdentity?.(directory) ?? readDirectoryIdentity(directory);
+  }
+
+  private async tryReadIdentity(
+    directory: string,
+  ): Promise<Exclude<DirectoryIdentity, { status: "unknown" }> | null> {
+    try {
+      return await this.readIdentity(directory);
+    } catch {
+      return null;
+    }
   }
 }
 
