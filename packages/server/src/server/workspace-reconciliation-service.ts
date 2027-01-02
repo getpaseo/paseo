@@ -125,6 +125,11 @@ interface ProjectReconciliationInput {
   changes: ReconciliationChange[];
 }
 
+interface ProjectRootGroup {
+  rootPath: string;
+  projects: PersistedProjectRecord[];
+}
+
 interface ResolvedPath {
   path: string;
   missing: boolean;
@@ -494,7 +499,7 @@ export class WorkspaceReconciliationService {
       checkoutReads.set(key, checkout);
       return checkout;
     };
-    const roots = new Map<string, { rootPath: string; projects: PersistedProjectRecord[] }>();
+    const roots = new Map<string, ProjectRootGroup>();
     for (const project of projectsToReconcile) {
       const key = pathComparisonKey(project.rootPath);
       const root = roots.get(key);
