@@ -2418,6 +2418,48 @@ describe("Grok Build subagents", () => {
   });
 });
 
+describe("Grok Build loaded history", () => {
+  const chunk = (sessionUpdate: string, text: string, meta?: object) => ({
+    method: "session/update",
+    params: {
+      sessionId: "saved",
+      update: { sessionUpdate, content: { type: "text", text }, ...(meta ? { _meta: meta } : {}) },
+    },
+  });
+
+  it("shows the reply to a wake prompt Grok wrote, but not the prompt", async () => {
+    const session = await connect({
+      sessions: {
+        saved: {
+          replay: [
+            chunk("user_message_chunk", "Run the tests in the background"),
+            chunk("agent_message_chunk", "Running them."),
+            chunk("user_message_chunk", "Background task finished", { hideFromScrollback: true }),
+            chunk("agent_message_chunk", "All tests passed."),
+          ],
+        },
+      },
+    });
+
+    await session.open({
+      persistence: { version: 1, data: { sessionId: "saved" } },
+      history: "replay",
+    });
+
+    const messages = session.events.flatMap((event) =>
+      event.type === "timeline.item" &&
+      (event.item.type === "user_message" || event.item.type === "assistant_message")
+        ? [{ type: event.item.type, text: event.item.text }]
+        : [],
+    );
+    expect(messages).toEqual([
+      { type: "user_message", text: "Run the tests in the background" },
+      { type: "assistant_message", text: "Running them." },
+      { type: "assistant_message", text: "All tests passed." },
+    ]);
+  });
+});
+
 describe("Grok Build mid-turn steering", () => {
   async function openPendingTurn(grok: FakeGrok) {
     const session = await connect({ asks: [runCommand], ...grok });

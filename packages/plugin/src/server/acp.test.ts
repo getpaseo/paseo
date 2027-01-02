@@ -3218,6 +3218,11 @@ async function openReplaySession(
   return { connection, events };
 }
 
+/** A prompt the agent wrote to wake itself, which it asks clients not to show. */
+function hiddenUserChunk(text: string): SessionUpdate {
+  return { ...userChunk(text), _meta: { hideFromScrollback: true } };
+}
+
 function timelineProjection(events: ProviderEvent[]): Array<Record<string, string>> {
   return events.flatMap((event) => {
     if (event.type !== "timeline.item") return [];
@@ -3336,6 +3341,60 @@ describe("ACP session history replay", () => {
     } finally {
       await connection.close();
     }
+  });
+
+  it("drops replayed chunks marked hideFromScrollback without merging the rows around them", async () => {
+    const { connection, events } = await openReplaySession(
+      [
+        { ...userChunk("first question"), _meta: { hideFromScrollback: false } },
+        hiddenUserChunk("background task finished"),
+        userChunk("second question"),
+        textChunk("checking", "agent_thought_chunk"),
+        hiddenUserChunk("background task finished"),
+        textChunk("still checking", "agent_thought_chunk"),
+        textChunk("one"),
+        hiddenUserChunk("background task finished"),
+        textChunk("two"),
+      ],
+      "replay",
+    );
+    try {
+      const rows = timelineProjection(events);
+      expect(rows.map(({ type, text }) => ({ type, text }))).toEqual([
+        { type: "user_message", text: "first question" },
+        { type: "user_message", text: "second question" },
+        { type: "reasoning", text: "checking" },
+        { type: "reasoning", text: "still checking" },
+        { type: "assistant_message", text: "one" },
+        { type: "assistant_message", text: "two" },
+      ]);
+      expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("keeps a live chunk marked hideFromScrollback out of the timeline and splits the reply there", async () => {
+    const { connection, events } = await openExtensionSession({
+      harness: {
+        promptUpdates: () => [
+          textChunk("before"),
+          hiddenUserChunk("background task finished"),
+          textChunk("after"),
+        ],
+      },
+    });
+
+    await sendPrompt(connection, "turn-1");
+    await turnEnded(events, "acp:turn-1");
+
+    const rows = timelineProjection(events);
+    expect(rows.map(({ type, text }) => ({ type, text }))).toEqual([
+      { type: "user_message", text: "turn-1" },
+      { type: "assistant_message", text: "before" },
+      { type: "assistant_message", text: "after" },
+    ]);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
   });
 
   it("does not duplicate the live prompt echo when the agent echoes it as a user chunk", async () => {
@@ -3536,15 +3595,15 @@ it("rewrites the session-ready, notification and configure-commit config snapsho
   }
 });
 
-describe("compaction items from a transformer", () => {
-  const compaction: AcpTransformer = {
-    notification(notification) {
-      if (notification.method !== "vendor/compaction") return null;
-      const { status } = notification.params as { status: "loading" | "completed" };
-      return { type: "timeline", item: { type: "compaction", id: "compaction-1", status } };
-    },
-  };
+const compaction: AcpTransformer = {
+  notification(notification) {
+    if (notification.method !== "vendor/compaction") return null;
+    const { status } = notification.params as { status: "loading" | "completed" };
+    return { type: "timeline", item: { type: "compaction", id: "compaction-1", status } };
+  },
+};
 
+describe("compaction items from a transformer", () => {
   /** Runs a prompt during which the agent reports `statuses`, then ends it as told. */
   async function compactDuringPrompt(
     statuses: ReadonlyArray<"loading" | "completed">,
@@ -15893,5 +15952,243 @@ describe("ACP permission ownership, auto-accept, elicitations, and post-prompt u
         event.type === "session.permission_resolved" &&
         event.permissionId === childEvent.request.id,
     );
+  });
+});
+
+describe("ACP session.can_stop_runtime", () => {
+  const backgroundJobRow: AcpTransformer = {
+    notification(notification) {
+      if (notification.method !== "vendor/tool") return null;
+      const { status } = notification.params as { status: "running" | "completed" };
+      return {
+        type: "timeline",
+        item: {
+          type: "tool_call",
+          id: "vendor-tool-1",
+          callId: "vendor-tool-1",
+          name: "background_job",
+          status,
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      };
+    },
+  };
+
+  async function openStoppableSession(options: ExtensionProviderOptions = {}) {
+    const provider = await openExtensionSession({
+      capabilities: [...EXTENSION_HOST_CAPABILITIES, "session.can_stop_runtime"],
+      ...options,
+    });
+    let probes = 0;
+    async function canStop(): Promise<boolean> {
+      const requestId = `can-stop-${++probes}`;
+      await provider.connection.send({
+        type: "session.can_stop_runtime",
+        requestId,
+        sessionId: "session-1",
+      });
+      const reply = await waitForEvent(
+        provider.events,
+        (event) => event.type === "session.can_stop_runtime" && event.requestId === requestId,
+      );
+      if (reply.type !== "session.can_stop_runtime") throw new Error("Unexpected reply");
+      return reply.canStop;
+    }
+    return { ...provider, canStop };
+  }
+
+  const itemArrived = (events: ProviderEvent[], id: string, status: string) =>
+    waitForEvent(
+      events,
+      (event) =>
+        event.type === "timeline.item" &&
+        event.item.id === id &&
+        "status" in event.item &&
+        event.item.status === status,
+    );
+
+  it("offers the capability and allows stopping an idle session", async () => {
+    const { connection, events, canStop } = await openStoppableSession();
+
+    expect(connection.capabilities).toContain("session.can_stop_runtime");
+    expect(events.find((event) => event.type === "session.opened")).toMatchObject({
+      capabilities: expect.arrayContaining(["session.can_stop_runtime"]),
+    });
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  it("refuses while a prompt is running", async () => {
+    const { connection, events, agent, canStop } = await openStoppableSession({
+      harness: holdPrompts,
+    });
+    await sendPrompt(connection, "turn-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await expect(canStop()).resolves.toBe(false);
+
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+    await turnEnded(events, "acp:turn-1");
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  it.each([
+    {
+      name: "a tool permission",
+      method: "session/request_permission",
+      params: {
+        sessionId: "connector-session",
+        toolCall: { toolCallId: "tool-1", title: "Edit file", status: "pending" },
+        options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+      },
+    },
+    {
+      name: "an elicitation",
+      method: "elicitation/create",
+      params: {
+        sessionId: "connector-session",
+        message: "Continue?",
+        mode: "form",
+        requestedSchema: {
+          type: "object",
+          properties: { answer: { type: "string", title: "Answer" } },
+        },
+      },
+    },
+  ])("refuses while $name is waiting for the user", async ({ method, params }) => {
+    const { connection, events, agent, canStop } = await openStoppableSession();
+    const answered = agent().request(method, params);
+    await expect.poll(() => permissionRequests(events)).toHaveLength(1);
+
+    await expect(canStop()).resolves.toBe(false);
+
+    await connection.send({
+      type: "session.permission",
+      sessionId: "session-1",
+      permissionId: permissionRequests(events)[0]!.id,
+      response: { behavior: "deny" },
+    });
+    await answered;
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  it("answers while a replacement prompt is still waiting for the running one to stop", async () => {
+    const { connection, events, agent, canStop } = await openStoppableSession({
+      harness: holdPrompts,
+    });
+    await sendPrompt(connection, "turn-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+    // The agent never answers session/cancel here, so this prompt stays queued behind the first.
+    await sendPrompt(connection, "turn-2");
+
+    await expect(canStop()).resolves.toBe(false);
+    expect(events.filter((event) => event.type === "session.turn")).toMatchObject([
+      { turnId: "acp:turn-1", state: "started" },
+    ]);
+
+    agent().respond(heldPrompt(agent()), { stopReason: "cancelled" });
+    await waitForEvent(
+      events,
+      (event) => event.type === "session.turn" && event.turnId === "acp:turn-2",
+    );
+  });
+
+  it("answers while a configuration change is being applied", async () => {
+    const changeRequested = Promise.withResolvers<() => void>();
+    const configOptions = [
+      {
+        id: "verbosity",
+        name: "Verbosity",
+        type: "select",
+        currentValue: "low",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ];
+    const { connection, events, canStop } = await openStoppableSession({
+      harness: {
+        configOptions,
+        handleRequest(instance, request) {
+          if (request.method !== "session/set_config_option") return false;
+          changeRequested.resolve(() => instance.respond(request, { configOptions }));
+          return true;
+        },
+      },
+    });
+    await connection.send({
+      type: "session.configure",
+      requestId: "configure",
+      sessionId: "session-1",
+      changes: { settings: { verbosity: "high" } },
+    });
+    const applyChange = await changeRequested.promise;
+
+    await expect(canStop()).resolves.toBe(false);
+
+    applyChange();
+    await waitForEvent(
+      events,
+      (event) => event.type === "request.completed" && event.requestId === "configure",
+    );
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  it.each([
+    { name: "a compaction", method: "vendor/compaction", id: "compaction-1", running: "loading" },
+    {
+      name: "a transformer tool row",
+      method: "vendor/tool",
+      id: "vendor-tool-1",
+      running: "running",
+    },
+  ])("refuses while $name is unfinished between turns", async ({ method, id, running }) => {
+    const { events, agent, canStop } = await openStoppableSession({
+      transformers: [compaction, backgroundJobRow],
+    });
+    agent().notify(method, { status: running });
+    await itemArrived(events, id, running);
+
+    await expect(canStop()).resolves.toBe(false);
+
+    agent().notify(method, { status: "completed" });
+    await itemArrived(events, id, "completed");
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  const backgroundTool = (toolCallId: string, status: "in_progress" | "completed") => ({
+    sessionUpdate: "tool_call",
+    toolCallId,
+    title: toolCallId,
+    status,
+  });
+  const holdsTurnExceptDaemons: AcpOptions = {
+    deferTurnOnRunningTools: { keepsTurnOpen: (toolCall) => toolCall.title !== "daemon" },
+  };
+
+  it("refuses while a tool that holds turns open is running between turns", async () => {
+    const { events, agent, canStop } = await openStoppableSession({
+      acpOptions: holdsTurnExceptDaemons,
+    });
+    notifySession(agent(), backgroundTool("job", "in_progress"));
+    await itemArrived(events, "job", "running");
+
+    await expect(canStop()).resolves.toBe(false);
+
+    notifySession(agent(), backgroundTool("job", "completed"));
+    await itemArrived(events, "job", "completed");
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  it.each([
+    { name: "a tool the provider lets turns end over", acpOptions: holdsTurnExceptDaemons },
+    { name: "a provider that never holds turns for tools", acpOptions: undefined },
+  ])("allows stopping over $name", async ({ acpOptions }) => {
+    const { events, agent, canStop } = await openStoppableSession({ acpOptions });
+    notifySession(agent(), backgroundTool("daemon", "in_progress"));
+    await itemArrived(events, "daemon", "running");
+
+    await expect(canStop()).resolves.toBe(true);
   });
 });

@@ -945,8 +945,9 @@ class ProviderRuntimeSession {
   }
 
   async canStopRuntime(): Promise<boolean> {
+    // A failed or closed session has no work left to protect, so its binding can be released.
+    if (this.terminal || this.runtime.isClosed) return true;
     if (
-      this.terminal ||
       this.prompts.size ||
       this.activeTurnIds.size ||
       !this.capabilities.includes("session.can_stop_runtime")

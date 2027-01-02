@@ -173,6 +173,7 @@ const ADAPTER_CAPABILITIES = [
   "permission",
   "request.cancel",
   "session.metrics",
+  "session.can_stop_runtime",
 ] as const;
 
 const WARM_PROBE_IDLE_MS = 5_000;
@@ -524,6 +525,14 @@ async function dispatch(
       state.emit({ type: "request.completed", requestId: input.requestId });
       return;
     }
+    case "session.can_stop_runtime":
+      state.emit({
+        type: "session.can_stop_runtime",
+        requestId: input.requestId,
+        sessionId: input.sessionId,
+        canStop: requireSession(state, input.sessionId).runtime.canStopRuntime(),
+      });
+      return;
     case "session.close": {
       const session = requireSession(state, input.sessionId);
       // The session stays routable until its process is confirmed gone, so a failed close can retry.
@@ -2689,6 +2698,11 @@ class AcpRuntime {
   private reduceUserMessageChunk(
     update: Extract<SessionUpdate, { sessionUpdate: "user_message_chunk" }>,
   ): void {
+    // The agent wrote this prompt to wake itself: no row, but what follows is a new message.
+    if (update._meta?.hideFromScrollback === true) {
+      this.fallbackChunkIds.clear();
+      return;
+    }
     this.fallbackChunkIds.delete("agent_message_chunk");
     this.fallbackChunkIds.delete("agent_thought_chunk");
     if (update.content.type !== "text") return;
@@ -3368,6 +3382,17 @@ class AcpRuntime {
 
   private hasPendingWork(): boolean {
     return this.activePrompt !== null || this.configTransaction || this.permissions.size > 0;
+  }
+
+  /**
+   * Whether stopping the agent process now would cut off none of its work. Open tools count only
+   * when they hold turns open: the others, such as daemons, outlive turns by design.
+   */
+  canStopRuntime(): boolean {
+    const isStopping = this.activeInterrupt !== null || this.activeRetirement !== null;
+    const hasUnfinishedRows = this.pendingCompactions.size > 0 || this.vendorToolCalls.size > 0;
+    const hasWorkInFlight = this.hasPendingWork() || this.hasQualifyingOpenTools();
+    return !(isStopping || hasUnfinishedRows || hasWorkInFlight);
   }
 
   private cancelPendingPermissions(): boolean {
