@@ -162,7 +162,7 @@ pub struct LaidOutPrompt {
     pub source: Arc<str>,
     pub tokens: Vec<ResolvedToken>,
     pub content_hash: u64,
-    pub lines: Vec<LaidOutLine>,
+    pub lines: Arc<[LaidOutLine]>,
     pub width: f32,
     pub height: f32,
     /// Highlight spans already expanded to full pill boundaries.
@@ -359,7 +359,7 @@ fn layout_prompt_text_inner(
             source: Arc::from(source),
             tokens: tokens.to_vec(),
             content_hash: prompt_content_hash(source, tokens),
-            lines: Vec::new(),
+            lines: Arc::from([]),
             width: 0.0,
             height: 0.0,
             highlights,
@@ -461,11 +461,16 @@ fn layout_prompt_text_inner(
     };
     let height = lines.len() as f32 * lh;
 
+    let mut tokens_vec = tokens.to_vec();
+    tokens_vec.shrink_to_fit();
+    for line in &mut lines {
+        line.runs.shrink_to_fit();
+    }
     LaidOutPrompt {
         source: Arc::from(source),
-        tokens: tokens.to_vec(),
+        tokens: tokens_vec,
         content_hash: prompt_content_hash(source, tokens),
-        lines,
+        lines: Arc::from(lines),
         width,
         height,
         highlights,
@@ -671,7 +676,7 @@ fn layout_hard_line_with_wrapper(
     let boundaries = wrapper.wrap_plain_line(line, mw);
     let mut prev = 0usize;
     for boundary in boundaries {
-        if boundary <= prev || boundary > line.len() || !line.is_char_boundary(boundary) {
+        if boundary <= prev || boundary >= line.len() || !line.is_char_boundary(boundary) {
             continue;
         }
         let slice_range = (rem_start + prev)..(rem_start + boundary);

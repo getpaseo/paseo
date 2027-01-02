@@ -9,7 +9,7 @@
 //!   drag selection, double/triple click, `IBeam` cursor, context menu Copy / Select All,
 //!   and exact raw-source clipboard copy.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -19,9 +19,9 @@ use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle,
     Element, ElementId, Font, FontId, GlobalElementId, Hsla, IndentAdjustment,
     InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, LineFragment,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Style,
-    Styled as _, TextAlign, TextRun, TextSystem, Window, WindowTextSystem, div, point, px, rgba,
-    size,
+    LineWrapperHandle, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Style, Styled as _, TextAlign, TextRun, TextSystem, Window,
+    WindowTextSystem, div, point, px, rgba, size,
 };
 use react_native_gpui::extensions::input::{
     ButtonSet, ContextMenuItem, ContextMenuTrigger, DragPhase, EditCommand, InputContext,
@@ -191,10 +191,12 @@ impl SharedPromptLayoutCache {
                         return false;
                     }
                     let offered = entry.key.wrap_width().unwrap_or(f32::INFINITY);
-                    // Only reuse shrunk widths for plain-text prompts: exact shaping before a pill
-                    // can narrow the reported line width below the char-sum width that wrapping
-                    // used, so a fresh layout at the narrowed width can wrap earlier.
-                    tokens.is_empty() && entry.doc.width <= req && req <= offered
+                    // `min_wrap_width` in `text_core` guarantees every unrefined pre-pill line end
+                    // and final line width is `<= entry.doc.width`. Guarding `MAX_PILL_WIDTH` keeps
+                    // `clamp_pill_max_width(req) == clamp_pill_max_width(offered)` bit-identical.
+                    (tokens.is_empty() || req >= crate::core::MAX_PILL_WIDTH)
+                        && entry.doc.width <= req
+                        && req <= offered
                 })
             })?;
         let entry = self.entries.remove(pos)?;
@@ -255,14 +257,14 @@ fn estimate_layout_bytes(key: &PromptLayoutKey, doc: &LaidOutPrompt) -> usize {
         + doc.source.len()
         + doc.tokens.capacity() * std::mem::size_of::<ResolvedToken>()
         + doc.highlights.capacity() * std::mem::size_of::<HighlightSpan>()
-        + doc.lines.capacity() * std::mem::size_of::<LaidOutLine>();
+        + doc.lines.len() * std::mem::size_of::<LaidOutLine>();
     for tok in &doc.tokens {
         bytes += tok.encoded_id.capacity()
             + tok.label.capacity()
             + tok.text.capacity()
             + tok.title.as_ref().map_or(0, String::capacity);
     }
-    for line in &doc.lines {
+    for line in doc.lines.iter() {
         bytes += line.runs.capacity() * std::mem::size_of::<LaidOutRun>();
     }
     bytes
@@ -312,33 +314,25 @@ fn layout_prompt_with_gpui(
         style.effective_font_size(),
         style.text_color,
     );
-    let mut laid = layout_prompt_text_with_wrapper(
+    Arc::new(layout_prompt_text_with_wrapper(
         source,
         tokens,
         Vec::new(),
         style.effective_line_height(),
         wrap_width,
         &mut backend,
-    );
-    // Reclaim spare Vec capacity (e.g. 4-slot single-run Vecs across thousands of lines)
-    // before retaining in the shared LRU cache.
-    for line in &mut laid.lines {
-        line.runs.shrink_to_fit();
-    }
-    laid.lines.shrink_to_fit();
-    laid.tokens.shrink_to_fit();
-    Arc::new(laid)
+    ))
 }
 
 pub(crate) fn get_or_layout_shared_prompt(
     text_system: &Arc<TextSystem>,
     source: &str,
     tokens: &[ResolvedToken],
+    content_hash: u64,
     style: &PromptTextStyle,
     default_font: &str,
     wrap_width: Option<f32>,
 ) -> Arc<LaidOutPrompt> {
-    let content_hash = prompt_content_hash(source, tokens);
     let key = PromptLayoutKey::new(content_hash, wrap_width, style, default_font);
     if let Some(hit) = shared_layout_cache()
         .lock()
@@ -355,6 +349,17 @@ pub(crate) fn get_or_layout_shared_prompt(
     laid
 }
 
+/// Ceil measured width/height to integer DIPs (clamped to `wrap_width`) so Yoga's
+/// `NodeType::Default` nearest-pixel rounding never shrinks `bounds.size.width` below
+/// `laid.width` on 1x or 2x displays.
+fn ceil_measured_size(width: f32, height: f32, wrap_width: Option<f32>) -> MeasuredSize {
+    let measured_w = wrap_width.map_or(width.ceil(), |mw| width.ceil().min(mw));
+    MeasuredSize {
+        width: measured_w,
+        height: height.ceil(),
+    }
+}
+
 impl PromptTextStyle {
     pub fn effective_font_size(&self) -> f32 {
         if self.font_size > 0.0 {
@@ -365,8 +370,8 @@ impl PromptTextStyle {
     }
 
     pub fn effective_line_height(&self) -> f32 {
-        if self.line_height > 0.0 {
-            self.line_height
+        if self.line_height.is_finite() && self.line_height > 0.0 {
+            self.line_height.max(1.0)
         } else {
             DEFAULT_LINE_HEIGHT
         }
@@ -508,9 +513,12 @@ fn shape_with_wts(
 }
 
 /// Fast `LineWrapBackend` over GPUI's built-in `LineWrapper` + local char-width cache.
+/// Reuses one `LineWrapperHandle` across all hard lines and allocates `WindowTextSystem`
+/// lazily only when an inline pill requests exact shaped advance.
 pub(crate) struct GpuiLineWrapBackend {
     text_system: Arc<TextSystem>,
-    wts: WindowTextSystem,
+    wrapper: LineWrapperHandle,
+    wts: OnceCell<WindowTextSystem>,
     font: Font,
     font_id: FontId,
     font_size: Pixels,
@@ -531,12 +539,15 @@ impl GpuiLineWrapBackend {
     ) -> Self {
         let font = resolve_font(font_family, default_font);
         let font_id = text_system.resolve_font(&font);
+        let font_size_px = px(font_size.max(1.0));
+        let wrapper = text_system.line_wrapper(font.clone(), font_size_px);
         Self {
             text_system: text_system.clone(),
-            wts: WindowTextSystem::new(text_system.clone()),
+            wrapper,
+            wts: OnceCell::new(),
             font,
             font_id,
-            font_size: px(font_size.max(1.0)),
+            font_size: font_size_px,
             color,
             ascii_widths: [None; 128],
             other_widths: HashMap::new(),
@@ -571,9 +582,8 @@ impl GpuiLineWrapBackend {
 
 impl LineWrapBackend for GpuiLineWrapBackend {
     fn wrap_plain_line(&mut self, line: &str, max_width: f32) -> Vec<usize> {
-        let mut wrapper = self.text_system.line_wrapper(self.font.clone(), self.font_size);
         let fragments = [LineFragment::text(line)];
-        wrapper
+        self.wrapper
             .wrap_line(&fragments, px(max_width), IndentAdjustment::NoIndent)
             .map(|boundary| boundary.ix)
             .collect()
@@ -593,7 +603,10 @@ impl LineWrapBackend for GpuiLineWrapBackend {
         }
         #[cfg(test)]
         self.exact_advance_calls.set(self.exact_advance_calls.get() + 1);
-        f32::from(shape_with_wts(&self.wts, &self.font, self.font_size, self.color, text).width)
+        let wts = self
+            .wts
+            .get_or_init(|| WindowTextSystem::new(self.text_system.clone()));
+        f32::from(shape_with_wts(wts, &self.font, self.font_size, self.color, text).width)
     }
 }
 
@@ -1181,7 +1194,13 @@ fn copy_selection(selection: &SelectionState, tag: i32, doc: &LaidOutPrompt, cx:
 }
 
 pub(crate) struct CachedLayout {
-    key: PromptLayoutKey,
+    source: Arc<str>,
+    tokens: Arc<Vec<ResolvedToken>>,
+    width_bits: u32,
+    font_family: String,
+    default_font: String,
+    font_size_bits: u32,
+    line_height_bits: u32,
     highlights_json: Arc<str>,
     active_index: i32,
     doc: Arc<LaidOutPrompt>,
@@ -1194,6 +1213,7 @@ pub(crate) struct PromptTextElement {
     pub(crate) tag: i32,
     pub(crate) source: Arc<str>,
     pub(crate) tokens: Arc<Vec<ResolvedToken>>,
+    pub(crate) content_hash: u64,
     pub(crate) highlights_json: Arc<str>,
     pub(crate) active_index: i32,
     pub(crate) style: PromptTextStyle,
@@ -1252,17 +1272,25 @@ impl Element for PromptTextElement {
         let lh = self.style.effective_line_height();
         let default_font = effective_default_font_family();
         let wrap_width = normalize_wrap_width(Some(f32::from(bounds.size.width)));
-        let content_hash = prompt_content_hash(&self.source, &self.tokens);
-        let key = PromptLayoutKey::new(content_hash, wrap_width, &self.style, &default_font);
+        let width_bits = wrap_width.unwrap_or(0.0).to_bits();
+        let font_size_bits = self.style.effective_font_size().to_bits();
+        let line_height_bits = lh.to_bits();
         let doc = {
             let cached = self.layout_cache.borrow();
             match cached.as_ref() {
+                // O(1) steady-state frame hit via Arc pointer identity + scalar checks;
+                // avoids SipHash and full-source memcmp on every repaint.
                 Some(entry)
-                    if entry.key == key
-                        && entry.doc.source.as_ref() == self.source.as_ref()
-                        && entry.doc.tokens.as_slice() == self.tokens.as_slice()
-                        && entry.highlights_json.as_ref() == self.highlights_json.as_ref()
-                        && entry.active_index == self.active_index =>
+                    if entry.width_bits == width_bits
+                        && entry.font_size_bits == font_size_bits
+                        && entry.line_height_bits == line_height_bits
+                        && entry.font_family == self.style.font_family
+                        && entry.default_font == default_font
+                        && entry.active_index == self.active_index
+                        && Arc::ptr_eq(&entry.source, &self.source)
+                        && Arc::ptr_eq(&entry.tokens, &self.tokens)
+                        && (Arc::ptr_eq(&entry.highlights_json, &self.highlights_json)
+                            || entry.highlights_json.as_ref() == self.highlights_json.as_ref()) =>
                 {
                     Some(entry.doc.clone())
                 }
@@ -1274,13 +1302,20 @@ impl Element for PromptTextElement {
                 &self.text_system,
                 &self.source,
                 &self.tokens,
+                self.content_hash,
                 &self.style,
                 &default_font,
                 wrap_width,
             );
             let laid = attach_highlights(&base, &self.highlights_json, self.active_index);
             self.layout_cache.replace(Some(CachedLayout {
-                key,
+                source: self.source.clone(),
+                tokens: self.tokens.clone(),
+                width_bits,
+                font_family: self.style.font_family.clone(),
+                default_font,
+                font_size_bits,
+                line_height_bits,
                 highlights_json: self.highlights_json.clone(),
                 active_index: self.active_index,
                 doc: laid.clone(),
@@ -1379,6 +1414,7 @@ struct CachedPromptTokens {
     source: Arc<str>,
     tokens_json: Arc<str>,
     tokens: Arc<Vec<ResolvedToken>>,
+    content_hash: u64,
 }
 
 /// Lean `PaseoPromptTextView` host component instance.
@@ -1406,18 +1442,17 @@ impl PaseoPromptTextViewSpec for PromptTextView {
         let wrap_width = normalize_wrap_width(constraint.text_width());
         if let Some(ts) = APP_TEXT_SYSTEM.get() {
             let default_font = effective_default_font_family();
+            let content_hash = prompt_content_hash(source, &tokens);
             let laid = get_or_layout_shared_prompt(
                 ts,
                 source,
                 &tokens,
+                content_hash,
                 &style,
                 &default_font,
                 wrap_width,
             );
-            return Some(MeasuredSize {
-                width: laid.width,
-                height: laid.height,
-            });
+            return Some(ceil_measured_size(laid.width, laid.height, wrap_width));
         }
         // Fallback when `APP_TEXT_SYSTEM` is not initialized (e.g. standalone unit tests).
         // Deliberately skips the shared LRU so `HostTextMeasurer` metrics never leak into
@@ -1426,10 +1461,7 @@ impl PaseoPromptTextViewSpec for PromptTextView {
         let font_size = style.effective_font_size();
         let measurer = HostTextMeasurer::new(&style.font_family, font_size, lh);
         let laid = layout_prompt_text(source, &tokens, Vec::new(), lh, wrap_width, &measurer);
-        Some(MeasuredSize {
-            width: laid.width,
-            height: laid.height,
-        })
+        Some(ceil_measured_size(laid.width, laid.height, wrap_width))
     }
 
     fn create(_props: &PaseoPromptTextViewProps, cx: &mut PaseoPromptTextViewContext) -> Self {
@@ -1471,23 +1503,29 @@ impl PaseoPromptTextViewSpec for PromptTextView {
         let active_idx = props.active_highlight_index();
         let style = PromptTextStyle::from_props(props);
 
-        let (source, tokens) = match &self.cached_tokens {
+        let (source, tokens, content_hash) = match &self.cached_tokens {
             Some(cached)
                 if cached.source.as_ref() == source_str
                     && cached.tokens_json.as_ref() == tokens_json =>
             {
-                (cached.source.clone(), cached.tokens.clone())
+                (
+                    cached.source.clone(),
+                    cached.tokens.clone(),
+                    cached.content_hash,
+                )
             }
             _ => {
                 let src: Arc<str> = Arc::from(source_str);
                 let toks_json: Arc<str> = Arc::from(tokens_json);
                 let toks = Arc::new(resolve_tokens_json(source_str, tokens_json));
+                let hash = prompt_content_hash(&src, &toks);
                 self.cached_tokens = Some(CachedPromptTokens {
                     source: src.clone(),
                     tokens_json: toks_json,
                     tokens: toks.clone(),
+                    content_hash: hash,
                 });
-                (src, toks)
+                (src, toks, hash)
             }
         };
 
@@ -1506,6 +1544,7 @@ impl PaseoPromptTextViewSpec for PromptTextView {
                 tag: self.tag,
                 source,
                 tokens,
+                content_hash,
                 highlights_json,
                 active_index: active_idx,
                 style,

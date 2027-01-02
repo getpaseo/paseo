@@ -76,7 +76,7 @@ fn tokens_json_for(source: &str, items: &[(&str, &str, &str, &str, Option<&str>)
 }
 
 fn pill_center(doc: &crate::text_core::LaidOutPrompt, token_index: usize) -> (f32, f32) {
-    for line in &doc.lines {
+    for line in doc.lines.iter() {
         for run in &line.runs {
             if let LaidOutRun::Pill {
                 token_index: idx,
@@ -95,7 +95,7 @@ fn pill_center(doc: &crate::text_core::LaidOutPrompt, token_index: usize) -> (f3
 }
 
 fn pill_bounds(doc: &crate::text_core::LaidOutPrompt, token_index: usize) -> (f32, f32, f32, f32) {
-    for line in &doc.lines {
+    for line in doc.lines.iter() {
         for run in &line.runs {
             if let LaidOutRun::Pill {
                 token_index: idx,
@@ -997,6 +997,7 @@ impl Render for NarrowPromptHost {
                 tag: self.tag,
                 source: self.source.clone(),
                 tokens: self.tokens.clone(),
+                content_hash: crate::text_core::prompt_content_hash(&self.source, &self.tokens),
                 highlights_json: self.highlights_json.clone(),
                 active_index: self.active_index,
                 style: self.style.clone(),
@@ -1210,6 +1211,10 @@ fn clip_culled_paint_only_paints_visible_lines_and_pills(cx: &mut TestAppContext
                     tag: self.inner.tag,
                     source: self.inner.source.clone(),
                     tokens: self.inner.tokens.clone(),
+                    content_hash: crate::text_core::prompt_content_hash(
+                        &self.inner.source,
+                        &self.inner.tokens,
+                    ),
                     highlights_json: self.inner.highlights_json.clone(),
                     active_index: self.inner.active_index,
                     style: self.inner.style.clone(),
@@ -1342,7 +1347,9 @@ fn shared_lru_cache_enforces_entry_and_byte_bounds_and_lru_order() {
     let extra_bytes = extra_slots * std::mem::size_of::<LaidOutRun>();
     let tight_budget = compact_bytes + extra_bytes / 2;
     let mut padded = (*compact).clone();
-    padded.lines[0].runs.reserve(extra_slots);
+    let mut padded_lines = padded.lines.to_vec();
+    padded_lines[0].runs.reserve(extra_slots);
+    padded.lines = Arc::from(padded_lines);
     let padded = Arc::new(padded);
     let mut cap_cache = SharedPromptLayoutCache::new(MAX_CACHE_ENTRIES, tight_budget);
     cap_cache.insert(make_key(&padded), padded.clone());
@@ -1472,8 +1479,8 @@ fn shared_lru_cache_reuses_entry_when_yoga_shrinks_prompt_to_measured_width() {
     let wider_key = PromptLayoutKey::new(doc.content_hash, Some(400.0), &style, "Inter");
     assert!(cache.get_verified(&wider_key, &source, &[]).is_none());
 
-    // With any inline pill (even 1 pill that wraps after a kerning-narrowed prefix), require
-    // exact width match so warm and cold layouts never disagree.
+    // With inline pills, shrunk-width reuse hits at `req >= MAX_PILL_WIDTH` (guaranteed exact
+    // by `min_wrap_width` and identical `clamp_pill_max_width`) and misses below `MAX_PILL_WIDTH`.
     let pill_src = "AVATAR /a";
     let one_pill = resolve_tokens_json(
         pill_src,
@@ -1489,8 +1496,24 @@ fn shared_lru_cache_reuses_entry_when_yoga_shrinks_prompt_to_measured_width() {
     ));
     let pill_offered = PromptLayoutKey::new(pill_doc.content_hash, Some(400.0), &style, "Inter");
     cache.insert(pill_offered, pill_doc.clone());
-    let pill_shrunk = PromptLayoutKey::new(pill_doc.content_hash, Some(300.0), &style, "Inter");
-    assert!(cache.get_verified(&pill_shrunk, pill_src, &one_pill).is_none());
+    let pill_shrunk_safe = PromptLayoutKey::new(pill_doc.content_hash, Some(300.0), &style, "Inter");
+    assert!(
+        Arc::ptr_eq(
+            &cache
+                .get_verified(&pill_shrunk_safe, pill_src, &one_pill)
+                .expect("pill shrunk width >= MAX_PILL_WIDTH must hit"),
+            &pill_doc
+        ),
+        "pill prompt must reuse cached layout when shrunk width >= MAX_PILL_WIDTH"
+    );
+    let pill_shrunk_below_cap =
+        PromptLayoutKey::new(pill_doc.content_hash, Some(MAX_PILL_WIDTH - 10.0), &style, "Inter");
+    assert!(
+        cache
+            .get_verified(&pill_shrunk_below_cap, pill_src, &one_pill)
+            .is_none(),
+        "pill prompt must miss shrunk-width lookup below MAX_PILL_WIDTH"
+    );
 }
 
 #[test]
@@ -1586,8 +1609,8 @@ fn shared_lru_cache_reuses_layout_from_measure_to_prepaint_and_layers_highlights
         .unwrap()
         .get_verified(&key, source, &[])
         .expect("PromptTextView::measure must populate shared LRU cache");
-    assert_eq!(measured_size.width, measured_arc.width);
-    assert_eq!(measured_size.height, measured_arc.height);
+    assert_eq!(measured_size.width, measured_arc.width.ceil().min(320.0));
+    assert_eq!(measured_size.height, measured_arc.height.ceil());
     assert!(measured_arc.highlights.is_empty());
 
     // Prepaint without highlights must reuse the exact same Arc pointer (zero re-layout).
@@ -1641,11 +1664,182 @@ fn shared_lru_cache_reuses_layout_from_measure_to_prepaint_and_layers_highlights
     visual2.run_until_parked();
     let highlighted = registry2.layout_of(122).expect("highlighted doc");
     assert_eq!(highlighted.highlights.len(), 1);
-    assert_eq!(highlighted.lines, measured_arc.lines);
+    assert!(
+        Arc::ptr_eq(&measured_arc.lines, &highlighted.lines),
+        "attach_highlights must share the lines Arc without deep-cloning"
+    );
     assert!(
         measured_arc.highlights.is_empty(),
         "cached base geometry must remain free of highlights"
     );
+}
+
+#[gpui::test]
+fn measure_ceil_and_pill_shrink_wrap_reuse_cached_layout_at_1x_and_2x(
+    cx: &mut TestAppContext,
+) {
+    cx.update(capture_app_text_system);
+    let style = PromptTextStyle {
+        font_size: 14.0,
+        line_height: 20.0,
+        ..Default::default()
+    };
+    let default_font = effective_default_font_family();
+
+    // 1. Plain-text prompt under a wide offered width: Yoga shrinks to measured width rounded
+    // to physical pixels (no forceCeil on NodeType::Default). Because `measure()` ceils to
+    // integer DIPs, both 1x and 2x pixel-grid rounding preserve `width >= laid.width`, reuse
+    // the exact cached Arc, and add zero extra wrap lines.
+    let plain = "shrink-wrap-1x-2x alpha beta gamma delta epsilon zeta";
+    let plain_hash = crate::text_core::prompt_content_hash(plain, &[]);
+    let offered_w = 772.0;
+    let mut plain_map = serde_json::Map::new();
+    plain_map.insert("source".to_string(), serde_json::json!(plain));
+    plain_map.insert("tokensJson".to_string(), serde_json::json!("[]"));
+    plain_map.insert("fontFamily".to_string(), serde_json::json!(style.font_family));
+    plain_map.insert("fontSize".to_string(), serde_json::json!(style.font_size));
+    plain_map.insert("lineHeight".to_string(), serde_json::json!(style.line_height));
+    let plain_props = PaseoPromptTextViewProps::from_json(&plain_map);
+    let constraint = react_native_gpui::host_component::MeasureConstraint {
+        min_width: 0.0,
+        min_height: 0.0,
+        max_width: offered_w,
+        max_height: f32::INFINITY,
+    };
+    let plain_measured =
+        <PromptTextView as PaseoPromptTextViewSpec>::measure(&plain_props, &constraint)
+            .expect("measure plain prompt");
+    let plain_key = PromptLayoutKey::new(plain_hash, Some(offered_w), &style, &default_font);
+    let plain_arc = shared_layout_cache()
+        .lock()
+        .unwrap()
+        .get_verified(&plain_key, plain, &[])
+        .expect("cached plain prompt");
+    assert_eq!(plain_measured.width, plain_arc.width.ceil().min(offered_w));
+    assert!(plain_measured.width >= plain_arc.width);
+
+    for (tag, scale) in [(201, 1.0f32), (202, 2.0f32)] {
+        // Simulate right-aligned Yoga rounding: round(x*s) - round((x - w)*s) / s.
+        let right_edge = 1000.3f32;
+        let rounded_w = ((right_edge * scale).round()
+            - ((right_edge - plain_measured.width) * scale).round())
+            / scale;
+        let reg = Arc::new(PromptTextRegistry::default());
+        let reg_w = reg.clone();
+        let src: Arc<str> = Arc::from(plain);
+        let st = style.clone();
+        let wh = cx.add_window(move |_window, _cx| NarrowPromptHost {
+            tag,
+            width: rounded_w,
+            source: src,
+            tokens: Arc::new(Vec::new()),
+            highlights_json: Arc::from("[]"),
+            active_index: -1,
+            style: st,
+            registry: reg_w,
+            layout_cache: Rc::new(RefCell::new(None)),
+        });
+        let visual = VisualTestContext::from_window(wh.into(), cx);
+        visual.run_until_parked();
+        let prepainted = reg.layout_of(tag).expect("prepainted plain doc");
+        assert!(
+            Arc::ptr_eq(&plain_arc, &prepainted),
+            "scale {scale}x rounded width {rounded_w} must reuse measured Arc"
+        );
+        assert_eq!(prepainted.lines.len(), plain_arc.lines.len());
+        assert_eq!(prepainted.height, plain_arc.height);
+    }
+
+    // 2. Pill prompt wrapped under offered=772px where measured width < 772px and >= MAX_PILL_WIDTH
+    // must also reuse the exact cached Arc in prepaint (no duplicate layout / double cache entry).
+    let pill_prompt = format!(
+        "/delegate shrink-wrap-pill {}",
+        "longword ".repeat(20)
+    );
+    let pill_json = tokens_json_for(
+        &pill_prompt,
+        &[("delegate", "command", "/delegate", "/delegate", None)],
+    );
+    let pill_tokens = resolve_tokens_json(&pill_prompt, &pill_json);
+    let pill_hash = crate::text_core::prompt_content_hash(&pill_prompt, &pill_tokens);
+    let mut pill_map = serde_json::Map::new();
+    pill_map.insert("source".to_string(), serde_json::json!(pill_prompt));
+    pill_map.insert("tokensJson".to_string(), serde_json::json!(pill_json));
+    pill_map.insert("fontFamily".to_string(), serde_json::json!(style.font_family));
+    pill_map.insert("fontSize".to_string(), serde_json::json!(style.font_size));
+    pill_map.insert("lineHeight".to_string(), serde_json::json!(style.line_height));
+    let pill_props = PaseoPromptTextViewProps::from_json(&pill_map);
+    let pill_measured =
+        <PromptTextView as PaseoPromptTextViewSpec>::measure(&pill_props, &constraint)
+            .expect("measure pill prompt");
+    assert!(pill_measured.width >= MAX_PILL_WIDTH && pill_measured.width < offered_w);
+    let pill_key = PromptLayoutKey::new(pill_hash, Some(offered_w), &style, &default_font);
+    let pill_arc = shared_layout_cache()
+        .lock()
+        .unwrap()
+        .get_verified(&pill_key, &pill_prompt, &pill_tokens)
+        .expect("cached pill prompt");
+
+    let pill_reg = Arc::new(PromptTextRegistry::default());
+    let pill_reg_w = pill_reg.clone();
+    let pill_src: Arc<str> = Arc::from(pill_prompt.as_str());
+    let pill_toks = Arc::new(pill_tokens);
+    let pill_wh = cx.add_window(move |_window, _cx| NarrowPromptHost {
+        tag: 203,
+        width: pill_measured.width,
+        source: pill_src,
+        tokens: pill_toks,
+        highlights_json: Arc::from("[]"),
+        active_index: -1,
+        style,
+        registry: pill_reg_w,
+        layout_cache: Rc::new(RefCell::new(None)),
+    });
+    let pill_visual = VisualTestContext::from_window(pill_wh.into(), cx);
+    pill_visual.run_until_parked();
+    let pill_prepainted = pill_reg.layout_of(203).expect("prepainted pill doc");
+    assert!(
+        Arc::ptr_eq(&pill_arc, &pill_prepainted),
+        "shrink-wrapped pill prompt at {}px must reuse measured Arc from offered {}px",
+        pill_measured.width,
+        offered_w
+    );
+}
+
+#[test]
+fn effective_line_height_matches_layout_clamp_and_ignores_end_boundary() {
+    let sub_one = PromptTextStyle {
+        line_height: 0.5,
+        ..Default::default()
+    };
+    assert_eq!(sub_one.effective_line_height(), 1.0);
+    let inf = PromptTextStyle {
+        line_height: f32::INFINITY,
+        ..Default::default()
+    };
+    assert_eq!(inf.effective_line_height(), crate::core::DEFAULT_LINE_HEIGHT);
+    let nan = PromptTextStyle {
+        line_height: f32::NAN,
+        ..Default::default()
+    };
+    assert_eq!(nan.effective_line_height(), crate::core::DEFAULT_LINE_HEIGHT);
+
+    // Custom backend returning `line.len()` as a boundary must not append a trailing empty line.
+    struct EndBoundaryBackend;
+    impl crate::text_core::LineWrapBackend for EndBoundaryBackend {
+        fn wrap_plain_line(&mut self, line: &str, _max_width: f32) -> Vec<usize> {
+            vec![line.len()]
+        }
+        fn measure_chars_width(&mut self, text: &str) -> f32 {
+            text.chars().count() as f32 * 10.0
+        }
+        fn measure_exact_advance(&self, text: &str) -> f32 {
+            text.chars().count() as f32 * 10.0
+        }
+    }
+    let mut backend = EndBoundaryBackend;
+    let laid = layout_prompt_text_with_wrapper("hello", &[], Vec::new(), 20.0, Some(200.0), &mut backend);
+    assert_eq!(laid.lines.len(), 1);
 }
 
 #[gpui::test]
