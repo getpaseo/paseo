@@ -94,7 +94,7 @@ async function refillDecodeBudget(): Promise<void> {
 const MAX_DATA_URI_HEADER_CHARS = 256;
 const DEFAULT_INLINE_IMAGE_MIME_TYPE = "image/png";
 const DATA_URI_PREFIX = /^data:/i;
-const DATA_URI_BASE64_HEADER = /^data:([^,]*);base64,/i;
+const DATA_URI_BASE64_HEADER = /^data:([\s\S]*?);base64,/i;
 
 interface ParsedInlineImageData {
   data: string;

@@ -415,13 +415,11 @@ function fitToolCallImageEntry(input: FitToolCallImageEntryInput): FittedToolCal
   }
   // When a normal short-captioned trailing entry no longer fits whole, drop it whole rather than
   // stripping its caption on the boundary image.
-  if (
-    hasKeptImages &&
-    remaining > 0 &&
-    measureJsonBytesUpTo(image, baseSize + NORMAL_IMAGE_ALT_BYTES, 1) <=
-      baseSize + NORMAL_IMAGE_ALT_BYTES
-  ) {
-    return null;
+  if (hasKeptImages && remaining > 0) {
+    const normalSizeLimit = baseSize + NORMAL_IMAGE_ALT_BYTES;
+    if (measureJsonBytesUpTo(image, normalSizeLimit, 1) <= normalSizeLimit) {
+      return null;
+    }
   }
 
   const altBudget = entryBudget - baseSize - TOOL_CALL_IMAGE_ALT_FIELD_OVERHEAD;
