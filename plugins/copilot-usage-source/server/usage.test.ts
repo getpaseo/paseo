@@ -544,6 +544,7 @@ describe("gh hosts.yml scoping and parsing", () => {
     const locator = writeHostsYml(
       "github.com:\n  users:\n    alice:\n      oauth_token: inactive\n    bob:\n  user: bob\n",
     );
+    process.env.GH_HOST = "ghe.corp.internal";
     const ghCalls: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
     const readGhToken = async (args: readonly string[], env: NodeJS.ProcessEnv) => {
       ghCalls.push({ args, env });
@@ -657,7 +658,7 @@ describe("gh hosts.yml scoping and parsing", () => {
         `#!/bin/sh
 [ "$*" = "auth token --hostname github.com --user bob" ] || exit 2
 [ "$GH_CONFIG_DIR" = "${join(homeDir, ".config", "gh")}" ] || exit 3
-[ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ] || exit 4
+[ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ] && [ -z "$GH_HOST" ] || exit 4
 [ "$GH_PROMPT_DISABLED" = "1" ] && [ "$GH_NO_UPDATE_NOTIFIER" = "1" ] || exit 5
 echo "gho_from_real_execfile"
 `,
@@ -669,21 +670,7 @@ echo "gho_from_real_execfile"
       const input = { store: "file" as const, locator };
       expect(await discover()).toEqual([{ key: "default", input }]);
 
-      let authHeader: string | null = null;
-      const report = await fetchUsage(input, async (_url, init) => {
-        authHeader = new Headers(init?.headers).get("Authorization");
-        return jsonResponse({
-          quota_reset_date_utc: "2027-01-01T00:00:00Z",
-          quota_snapshots: { premium_interactions: { percent_remaining: 75 } },
-        });
-      });
-      expect(authHeader).toBe("token gho_from_real_execfile");
-      expect(report).toMatchObject({
-        status: "available",
-        windows: [
-          { id: "premium_interactions", remainingPct: 75, resetsAt: "2027-01-01T00:00:00Z" },
-        ],
-      });
+      expect(await captureAuthorizationHeader(locator)).toBe("token gho_from_real_execfile");
 
       // Subprocess failure must return no account and never leak stderr diagnostics.
       writeFileSync(gh, "#!/bin/sh\necho secret-private-diagnostic >&2\nexit 1\n");

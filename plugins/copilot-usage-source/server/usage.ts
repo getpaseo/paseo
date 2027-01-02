@@ -14,7 +14,7 @@ import {
   type UsageReport,
   type UsageDetail,
 } from "@getpaseo/plugin/server/usage";
-import { extractGithubComLogin, type GithubLogin } from "./hosts-yml.js";
+import { extractGithubComLogin, validToken, type GithubLogin } from "./hosts-yml.js";
 
 const ApiOptionalStringSchema = z.preprocess(
   (value) => (value == null ? undefined : value),
@@ -70,7 +70,7 @@ async function runGhAuthToken(
       timeout: GH_TOKEN_TIMEOUT_MS,
       windowsHide: true,
     });
-    return stdout.trim() || undefined;
+    return stdout;
   } catch {
     return undefined;
   }
@@ -119,9 +119,8 @@ async function readGhKeyringToken(
 ): Promise<string | undefined> {
   const args = ["auth", "token", "--hostname", "github.com"];
   if (login.multiAccount) args.push("--user", login.keyringUser);
-  const raw = await readGhToken(args, ghChildEnv(configDir));
-  const token = raw?.trim();
-  return token && /^[!-~]+$/.test(token) ? token : undefined;
+  const output = await readGhToken(args, ghChildEnv(configDir));
+  return validToken(output?.trim());
 }
 
 async function readToken(

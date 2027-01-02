@@ -104,7 +104,7 @@ function parseHostsYaml(raw: string): Map<string, YamlNode> {
   return root;
 }
 
-function validToken(value: YamlNode | undefined): string | undefined {
+export function validToken(value: YamlNode | undefined): string | undefined {
   return typeof value === "string" && /^[!-~]+$/.test(value) ? value : undefined;
 }
 
