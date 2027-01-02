@@ -1,3 +1,4 @@
+import "@xterm/xterm/css/xterm.css";
 import { page, userEvent } from "@vitest/browser/context";
 import type { ITheme } from "@xterm/xterm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -122,12 +123,15 @@ interface CreateTerminalHostInput {
 }
 
 /** Text typed into xterm's textarea, as the browser reports a typed character. */
-function typeText(mounted: MountedTerminal, text: string): void {
-  mounted.host
-    .querySelector(".xterm-helper-textarea")
-    ?.dispatchEvent(
-      new InputEvent("input", { data: text, inputType: "insertText", bubbles: true }),
-    );
+function typeText(mounted: MountedTerminal, text: string, options?: { composed?: boolean }): void {
+  mounted.host.querySelector(".xterm-helper-textarea")?.dispatchEvent(
+    new InputEvent("input", {
+      data: text,
+      inputType: "insertText",
+      bubbles: true,
+      composed: options?.composed ?? false,
+    }),
+  );
 }
 
 /** A native paste of plain text into xterm's textarea. */
@@ -257,6 +261,7 @@ interface DispatchTerminalKeyInput {
   ctrlKey?: boolean;
   altKey?: boolean;
   metaKey?: boolean;
+  isComposing?: boolean;
 }
 
 function dispatchTerminalKey(input: DispatchTerminalKeyInput): boolean {
@@ -271,6 +276,7 @@ function dispatchTerminalKey(input: DispatchTerminalKeyInput): boolean {
     ctrlKey: input.ctrlKey ?? false,
     altKey: input.altKey ?? false,
     metaKey: input.metaKey ?? false,
+    isComposing: input.isComposing ?? false,
     bubbles: true,
     cancelable: true,
   });
@@ -393,37 +399,30 @@ describe("terminal emulator runtime in a real browser", () => {
     expect(window.__paseoTerminal?.options.scrollback).toBe(42_000);
   });
 
-  it("keeps the inactive cursor as a bar", async () => {
+  it("themes the IME composition view with the active terminal colors", async () => {
     await page.viewport(900, 600);
-    createTerminalHost({ width: 720, height: 360 });
-
-    await waitFor({
-      predicate: () => window.__paseoTerminal !== undefined,
-    });
-
-    expect(window.__paseoTerminal?.options.cursorInactiveStyle).toBe("bar");
-  });
-
-  it("themes the IME composition view with the terminal colors", async () => {
-    await page.viewport(900, 600);
-    const mounted = createTerminalHost({ width: 720, height: 360 });
+    const light = lightTheme.colors.terminal;
+    const dark = darkTheme.colors.terminal;
+    const mounted = createTerminalHost({ width: 720, height: 360, theme: light });
 
     await waitFor({ predicate: () => window.__paseoTerminal !== undefined });
     const view = mounted.host.querySelector<HTMLElement>(".composition-view");
     expect(view).not.toBeNull();
-    expect(view?.style.backgroundColor).toBe("rgb(11, 11, 11)");
-    expect(view?.style.color).toBe("rgb(230, 230, 230)");
-    expect(view?.style.textDecoration).toBe("underline");
+    expect(cssColorToHex(getComputedStyle(view!).backgroundColor)).toBe(
+      light.background.toLowerCase(),
+    );
+    expect(cssColorToHex(getComputedStyle(view!).color)).toBe(light.foreground.toLowerCase());
+    expect(getComputedStyle(view!).textDecorationLine).toBe("underline");
 
-    mounted.runtime.setTheme({
-      theme: { background: "#fafafa", foreground: "#1a1a1e" },
-    });
+    mounted.runtime.setTheme({ theme: dark });
 
-    expect(view?.style.backgroundColor).toBe("rgb(250, 250, 250)");
-    expect(view?.style.color).toBe("rgb(26, 26, 30)");
+    expect(cssColorToHex(getComputedStyle(view!).backgroundColor)).toBe(
+      dark.background.toLowerCase(),
+    );
+    expect(cssColorToHex(getComputedStyle(view!).color)).toBe(dark.foreground.toLowerCase());
   });
 
-  it("lets the macOS IME commit punctuation through Chromium's insertion path", async () => {
+  it("lets macOS IMEs commit full-width punctuation through Chromium's insertion path", async () => {
     await page.viewport(900, 600);
     const mounted = createTerminalHost({ width: 720, height: 360, isMac: true });
 
@@ -431,8 +430,70 @@ describe("terminal emulator runtime in a real browser", () => {
 
     expect(dispatchTerminalKey({ host: mounted.host, key: ".", keyCode: 190 })).toBe(true);
     expect(mounted.inputs).toEqual([]);
-    typeText(mounted, "。");
+    typeText(mounted, "。", { composed: true });
     expect(mounted.inputs).toEqual(["。"]);
+
+    // Shifted curly braces also commit full-width punctuation in Chinese/Japanese IMEs.
+    expect(
+      dispatchTerminalKey({ host: mounted.host, key: "{", keyCode: 219, shiftKey: true }),
+    ).toBe(true);
+    typeText(mounted, "「", { composed: true });
+    expect(mounted.inputs).toEqual(["。", "「"]);
+  });
+
+  it("still delivers ordinary English punctuation once on macOS", async () => {
+    await page.viewport(900, 600);
+    const mounted = createTerminalHost({ width: 720, height: 360, isMac: true });
+
+    await waitFor({ predicate: () => window.__paseoTerminal !== undefined });
+    mounted.runtime.focus();
+
+    await userEvent.keyboard(".,/?{{}");
+    expect(mounted.inputs.join("")).toBe(".,/?{}");
+  });
+
+  it("keeps non-mac, modified, pending-modifier, and composing punctuation on xterm's keydown path", async () => {
+    await page.viewport(900, 600);
+    const nonMac = createTerminalHost({ width: 720, height: 360, isMac: false });
+    await waitFor({ predicate: () => window.__paseoTerminal !== undefined });
+    expect(dispatchTerminalKey({ host: nonMac.host, key: ".", keyCode: 190 })).toBe(false);
+    expect(nonMac.inputs).toEqual(["."]);
+
+    const mac = createTerminalHost({ width: 720, height: 360, isMac: true });
+    await waitFor({ predicate: () => window.__paseoTerminal !== undefined });
+
+    // Hardware modifier shortcuts (e.g. Ctrl+[ -> ESC) keep xterm's keydown handling.
+    expect(dispatchTerminalKey({ host: mac.host, key: "[", keyCode: 219, ctrlKey: true })).toBe(
+      false,
+    );
+    expect(mac.inputs).toEqual(["\x1b"]);
+
+    // Pending modifier chips still intercept punctuation keys through attachKeyEventHandler.
+    mac.runtime.setPendingModifiers({
+      pendingModifiers: { ctrl: true, alt: false, shift: false },
+    });
+    expect(dispatchTerminalKey({ host: mac.host, key: "[", keyCode: 219 })).toBe(false);
+    expect(mac.terminalKeys).toEqual([
+      { key: "[", ctrl: true, alt: false, shift: false, meta: false },
+    ]);
+    mac.runtime.setPendingModifiers({
+      pendingModifiers: { ctrl: false, alt: false, shift: false },
+    });
+
+    // Active IME composition (isComposing / keyCode 229) stays with xterm's CompositionHelper.
+    mac.inputs.length = 0;
+    const textarea = mac.host.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
+    let textareaSawComposingKeydown = false;
+    textarea.addEventListener(
+      "keydown",
+      () => {
+        textareaSawComposingKeydown = true;
+      },
+      { once: true },
+    );
+    dispatchTerminalKey({ host: mac.host, key: ".", keyCode: 229, isComposing: true });
+    expect(textareaSawComposingKeydown).toBe(true);
+    expect(mac.inputs).toEqual([]);
   });
 
   it("updates scrollback on the mounted xterm", async () => {

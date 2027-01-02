@@ -146,9 +146,10 @@ const EMPTY_TERMINAL_OUTPUT = new Uint8Array(0);
 const USER_INPUT_EVENT_TYPES = ["keydown", "keypress", "input"] as const;
 // xterm sends every printable key it handles straight to the PTY on keydown AND calls
 // preventDefault (CoreBrowserTerminal._keyDown), which also cancels Chromium's default text
-// insertion. A macOS IME commits punctuation through that insertion path, so with the default
-// handling "." reaches the PTY as "." and never becomes "。". Letting these keys through to
-// Chromium instead lets the IME convert them; xterm's _inputEvent forwards the committed text.
+// insertion. A macOS IME commits punctuation outside composition through that insertion path,
+// so with the default handling "." reaches the PTY as "." and never becomes "。". Letting
+// these keys bypass xterm's keydown handler lets the IME convert them; xterm's _keyPress or
+// _inputEvent forwards the committed text.
 const IME_PUNCTUATION_KEYS = new Set([
   ".",
   ",",
@@ -160,6 +161,8 @@ const IME_PUNCTUATION_KEYS = new Set([
   '"',
   "[",
   "]",
+  "{",
+  "}",
   "\\",
   "/",
   "`",
@@ -592,7 +595,6 @@ export class TerminalEmulatorRuntime {
       convertEol: false,
       cursorBlink: true,
       cursorStyle: "bar",
-      cursorInactiveStyle: "bar",
       fontFamily: resolveTerminalFontFamily(input.fontFamily),
       fontSize: resolveTerminalFontSize(input.fontSize),
       // OSC 8 hyperlinks; without a handler xterm prompts and calls window.open().
@@ -830,20 +832,7 @@ export class TerminalEmulatorRuntime {
     input.host.addEventListener("paste", filePasteHandler, true);
 
     const imePunctuationHandler = (event: KeyboardEvent): void => {
-      if (!this.options.isMac) {
-        return;
-      }
-      if (
-        event.isComposing ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.altKey ||
-        !IME_PUNCTUATION_KEYS.has(event.key)
-      ) {
-        return;
-      }
-      const target = event.target as HTMLElement | null;
-      if (!target?.classList?.contains("xterm-helper-textarea")) {
+      if (!this.shouldDeferMacImePunctuation(event)) {
         return;
       }
       // Stop xterm's keydown handler only; Chromium's default insertion must still run.
@@ -1230,9 +1219,27 @@ export class TerminalEmulatorRuntime {
     }
   }
 
+  private shouldDeferMacImePunctuation(event: KeyboardEvent): boolean {
+    if (!this.options.isMac) {
+      return false;
+    }
+    if (
+      event.isComposing ||
+      event.keyCode === 229 ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      hasPendingTerminalModifiers(this.pendingModifiers) ||
+      !IME_PUNCTUATION_KEYS.has(event.key)
+    ) {
+      return false;
+    }
+    return event.target === this.terminal?.textarea;
+  }
+
   private applyCompositionViewTheme(theme: ITheme): void {
-    // xterm's stylesheet hardcodes black/white on the composition overlay, which hides the
-    // IME's in-progress text against light and custom themes.
+    // xterm's stylesheet hardcodes black/white on the composition overlay, which draws a
+    // mismatched black box against light and custom terminal themes.
     const view = this.compositionView;
     if (!view) {
       return;
