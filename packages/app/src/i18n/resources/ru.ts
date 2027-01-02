@@ -842,6 +842,17 @@ export const ru: TranslationResources = {
         submit: "Прикрепить",
         cancel: "Отмена",
       },
+      find: {
+        label: "Поиск на странице",
+        previous: "Предыдущее совпадение",
+        next: "Следующее совпадение",
+        close: "Закрыть поиск",
+      },
+      zoom: {
+        in: "Увеличить",
+        out: "Уменьшить",
+        reset: "Сбросить масштаб",
+      },
       devices: {
         label: "Размер экрана устройства",
         responsive: "Адаптивный режим",

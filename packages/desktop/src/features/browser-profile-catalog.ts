@@ -66,10 +66,10 @@ function parseRemoveInput(input: unknown): BrowserProfileRemoveInput | null {
   return typeof input.slug === "string" && input.slug.length > 0 ? { slug: input.slug } : null;
 }
 
-function parseCatalog(input: unknown): BrowserProfileCatalogEntry[] {
+function parseCatalog(input: unknown): BrowserProfileCatalogData {
   if (
     !isRecord(input) ||
-    !hasOnlyAllowedKeys(input, ["version", "profiles"]) ||
+    !hasOnlyAllowedKeys(input, ["version", "profiles", "zoomLevels"]) ||
     input.version !== 1 ||
     !Array.isArray(input.profiles)
   ) {
@@ -90,7 +90,71 @@ function parseCatalog(input: unknown): BrowserProfileCatalogEntry[] {
     }
     entries.push({ slug: row.slug, name, color });
   }
-  return entries;
+  // Zoom data is separable from the profile list: a corrupt zoom entry must
+  // never make the profiles themselves unreadable.
+  let zoomLevels: Record<string, number> = {};
+  try {
+    zoomLevels = parseZoomLevels(input.zoomLevels);
+  } catch (error) {
+    console.warn("[browser-profile-catalog] ignoring invalid stored zoom levels", error);
+  }
+  return { profiles: entries, zoomLevels };
+}
+
+// Per-profile pane zoom (decision Q-D2: persisted per profile, default 100%).
+// The renderer is never trusted: main validates the slug and clamps the
+// percent to the Chromium-displayable range before anything is stored.
+export const BROWSER_ZOOM_MIN_PERCENT = 25;
+export const BROWSER_ZOOM_MAX_PERCENT = 500;
+export const BROWSER_ZOOM_DEFAULT_PERCENT = 100;
+
+interface BrowserProfileCatalogData {
+  profiles: BrowserProfileCatalogEntry[];
+  zoomLevels: Record<string, number>;
+}
+
+function parseZoomSlug(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  return value === "default" || isNamedBrowserProfileSlug(value) ? value : null;
+}
+
+function parseZoomPercent(value: unknown): number | null {
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= BROWSER_ZOOM_MIN_PERCENT &&
+    value <= BROWSER_ZOOM_MAX_PERCENT
+    ? value
+    : null;
+}
+
+function parseZoomLevels(input: unknown): Record<string, number> {
+  if (input === undefined) return {};
+  if (!isRecord(input)) {
+    throw new Error("Invalid browser profile zoom levels");
+  }
+  const levels: Record<string, number> = {};
+  for (const [slug, value] of Object.entries(input)) {
+    const parsedSlug = parseZoomSlug(slug);
+    const percent = parseZoomPercent(value);
+    if (!parsedSlug || percent === null) {
+      throw new Error("Invalid browser profile zoom level");
+    }
+    levels[parsedSlug] = percent;
+  }
+  return levels;
+}
+
+function parseZoomLevelInput(input: unknown): { slug: string } | null {
+  if (!isRecord(input) || !hasOnlyAllowedKeys(input, ["slug"])) return null;
+  const slug = parseZoomSlug(input.slug);
+  return slug ? { slug } : null;
+}
+
+function parseZoomLevelWriteInput(input: unknown): { slug: string; percent: number } | null {
+  if (!isRecord(input) || !hasOnlyAllowedKeys(input, ["slug", "percent"])) return null;
+  const slug = parseZoomSlug(input.slug);
+  const percent = parseZoomPercent(input.percent);
+  return slug && percent !== null ? { slug, percent } : null;
 }
 
 export interface BrowserProfileCatalogEntry {
@@ -139,19 +203,29 @@ export function createBrowserProfileCatalog(userData: string) {
   // until the app restarts and prunes their partition folders cleanly.
   const retiredSlugs = new Set<string>();
 
-  async function list(): Promise<BrowserProfileCatalogEntry[]> {
+  async function readCatalog(): Promise<BrowserProfileCatalogData> {
     try {
       return parseCatalog(JSON.parse(await readFile(file, "utf8")));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return { profiles: [], zoomLevels: {} };
+      }
       throw error;
     }
   }
 
-  async function persist(profiles: BrowserProfileCatalogEntry[]): Promise<boolean> {
+  async function list(): Promise<BrowserProfileCatalogEntry[]> {
+    return (await readCatalog()).profiles;
+  }
+
+  async function persist(data: BrowserProfileCatalogData): Promise<boolean> {
     const temp = `${file}.${randomUUID()}`;
+    const hasZoomLevels = Object.keys(data.zoomLevels).length > 0;
+    const payload = hasZoomLevels
+      ? { version: 1, profiles: data.profiles, zoomLevels: data.zoomLevels }
+      : { version: 1, profiles: data.profiles };
     try {
-      await writeFile(temp, JSON.stringify({ version: 1, profiles }), { mode: 0o600 });
+      await writeFile(temp, JSON.stringify(payload), { mode: 0o600 });
       await rename(temp, file);
       return true;
     } catch {
@@ -175,8 +249,9 @@ export function createBrowserProfileCatalog(userData: string) {
     if (!parsed) return { ok: false, code: "invalid" };
     const { name } = parsed;
     if (nameKey(name) === "default") return { ok: false, code: "reserved" };
-    const profiles = await list().catch(() => null);
-    if (!profiles) return { ok: false, code: "io" };
+    const data = await readCatalog().catch(() => null);
+    if (!data) return { ok: false, code: "io" };
+    const profiles = data.profiles;
     if (profiles.some((existing) => nameKey(existing.name) === nameKey(name))) {
       return { ok: false, code: "duplicate" };
     }
@@ -192,7 +267,7 @@ export function createBrowserProfileCatalog(userData: string) {
       name,
       color: parsed.color ?? pickNextColor(profiles),
     };
-    const saved = await persist([...profiles, profile]);
+    const saved = await persist({ profiles: [...profiles, profile], zoomLevels: data.zoomLevels });
     if (!saved) return { ok: false, code: "io" };
     return { ok: true, profile };
   }
@@ -205,8 +280,9 @@ export function createBrowserProfileCatalog(userData: string) {
       return { ok: false, code: "reserved" };
     }
     if (!isNamedBrowserProfileSlug(slug)) return { ok: false, code: "invalid" };
-    const profiles = await list().catch(() => null);
-    if (!profiles) return { ok: false, code: "io" };
+    const data = await readCatalog().catch(() => null);
+    if (!data) return { ok: false, code: "io" };
+    const profiles = data.profiles;
     const index = profiles.findIndex((row) => row.slug === slug);
     if (index === -1) return { ok: false, code: "not_found" };
     if (profiles.some((row) => row.slug !== slug && nameKey(row.name) === nameKey(name))) {
@@ -215,7 +291,7 @@ export function createBrowserProfileCatalog(userData: string) {
     const updated: BrowserProfileCatalogEntry = { slug, name, color };
     const next = [...profiles];
     next[index] = updated;
-    const saved = await persist(next);
+    const saved = await persist({ profiles: next, zoomLevels: data.zoomLevels });
     if (!saved) return { ok: false, code: "io" };
     return { ok: true, profile: updated };
   }
@@ -226,14 +302,44 @@ export function createBrowserProfileCatalog(userData: string) {
     const { slug } = parsed;
     if (slug === "default") return { ok: false, code: "reserved" };
     if (!isNamedBrowserProfileSlug(slug)) return { ok: false, code: "invalid" };
-    const profiles = await list().catch(() => null);
-    if (!profiles) return { ok: false, code: "io" };
+    const data = await readCatalog().catch(() => null);
+    if (!data) return { ok: false, code: "io" };
+    const profiles = data.profiles;
     const next = profiles.filter((row) => row.slug !== slug);
     if (next.length === profiles.length) return { ok: false, code: "not_found" };
-    const saved = await persist(next);
+    const zoomLevels = { ...data.zoomLevels };
+    delete zoomLevels[slug];
+    const saved = await persist({ profiles: next, zoomLevels });
     if (!saved) return { ok: false, code: "io" };
     retiredSlugs.add(slug);
     return { ok: true };
+  }
+
+  async function readZoomLevel(input: unknown): Promise<number | null> {
+    const parsed = parseZoomLevelInput(input);
+    if (!parsed) return null;
+    const data = await readCatalog().catch(() => null);
+    if (!data) return null;
+    return data.zoomLevels[parsed.slug] ?? BROWSER_ZOOM_DEFAULT_PERCENT;
+  }
+
+  async function writeZoomLevel(input: unknown): Promise<number | null> {
+    const parsed = parseZoomLevelWriteInput(input);
+    if (!parsed) return null;
+    const data = await readCatalog().catch(() => null);
+    if (!data) return null;
+    // Never store orphan zoom for a profile that does not exist.
+    if (
+      parsed.slug !== "default" &&
+      !data.profiles.some((profile) => profile.slug === parsed.slug)
+    ) {
+      return null;
+    }
+    const saved = await persist({
+      profiles: data.profiles,
+      zoomLevels: { ...data.zoomLevels, [parsed.slug]: parsed.percent },
+    });
+    return saved ? parsed.percent : null;
   }
 
   return {
@@ -246,6 +352,12 @@ export function createBrowserProfileCatalog(userData: string) {
     },
     remove(input: unknown): Promise<BrowserProfileRemoveResult> {
       return enqueue(() => removeEntry(input));
+    },
+    getZoomLevel(input: unknown): Promise<number | null> {
+      return readZoomLevel(input);
+    },
+    setZoomLevel(input: unknown): Promise<number | null> {
+      return enqueue(() => writeZoomLevel(input));
     },
   };
 }

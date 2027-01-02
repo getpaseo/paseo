@@ -833,6 +833,17 @@ export const zhCN: TranslationResources = {
         submit: "附加",
         cancel: "取消",
       },
+      find: {
+        label: "在页面中查找",
+        previous: "上一个匹配项",
+        next: "下一个匹配项",
+        close: "关闭查找",
+      },
+      zoom: {
+        in: "放大",
+        out: "缩小",
+        reset: "重置缩放",
+      },
       devices: {
         label: "设备尺寸",
         responsive: "自适应",

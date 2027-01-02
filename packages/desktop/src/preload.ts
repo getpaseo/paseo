@@ -165,11 +165,15 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
   browser: {
     setShortcutPolicy: (input: BrowserKeyboardPolicy) =>
       ipcRenderer.invoke("paseo:browser:set-shortcut-policy", input),
+    setBrowserFindOpen: (input: unknown) =>
+      ipcRenderer.invoke("paseo:browser:set-find-open", input),
     profilePartition: PASEO_BROWSER_PROFILE_PARTITION,
     listProfiles: () => ipcRenderer.invoke("paseo:browser:list-profiles"),
     createProfile: (input: unknown) => ipcRenderer.invoke("paseo:browser:create-profile", input),
     renameProfile: (input: unknown) => ipcRenderer.invoke("paseo:browser:rename-profile", input),
     removeProfile: (input: unknown) => ipcRenderer.invoke("paseo:browser:remove-profile", input),
+    getProfileZoom: (input: unknown) => ipcRenderer.invoke("paseo:browser:get-profile-zoom", input),
+    setProfileZoom: (input: unknown) => ipcRenderer.invoke("paseo:browser:set-profile-zoom", input),
     registerAttachedBrowser: (input: AttachedBrowserRegistration) =>
       ipcRenderer.invoke("paseo:browser:register-attached", input),
     unregisterWorkspaceBrowser: (browserId: string) =>

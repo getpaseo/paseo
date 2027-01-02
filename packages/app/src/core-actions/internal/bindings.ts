@@ -664,6 +664,58 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     repeat: false,
     when: { commandCenter: false, focusScope: "other" },
   },
+  // --- Browser pane find + zoom (pane zoom only; the app-window zoom in the
+  // desktop View menu keeps its own Cmd/Ctrl+=/-/0 accelerators. While a
+  // browser guest has focus, the browser keyboard policy forwards these
+  // chords to the pane instead of the menu.) ---
+  {
+    id: "browser-find-open-cmd-f-mac",
+    actionId: "paseo.browser.find.open",
+    combo: "Cmd+F",
+    when: { mac: true, commandCenter: false, focusScope: "browser" },
+  },
+  {
+    id: "browser-find-open-ctrl-f-non-mac",
+    actionId: "paseo.browser.find.open",
+    combo: "Ctrl+F",
+    when: { mac: false, commandCenter: false, focusScope: "browser" },
+  },
+  {
+    id: "browser-zoom-in-cmd-equal-mac",
+    actionId: "paseo.browser.zoom.in",
+    combo: "Cmd+=",
+    when: { mac: true, commandCenter: false, focusScope: "browser" },
+  },
+  {
+    id: "browser-zoom-in-ctrl-equal-non-mac",
+    actionId: "paseo.browser.zoom.in",
+    combo: "Ctrl+=",
+    when: { mac: false, commandCenter: false, focusScope: "browser" },
+  },
+  {
+    id: "browser-zoom-out-cmd-minus-mac",
+    actionId: "paseo.browser.zoom.out",
+    combo: "Cmd+-",
+    when: { mac: true, commandCenter: false, focusScope: "browser" },
+  },
+  {
+    id: "browser-zoom-out-ctrl-minus-non-mac",
+    actionId: "paseo.browser.zoom.out",
+    combo: "Ctrl+-",
+    when: { mac: false, commandCenter: false, focusScope: "browser" },
+  },
+  {
+    id: "browser-zoom-reset-cmd-0-mac",
+    actionId: "paseo.browser.zoom.reset",
+    combo: "Cmd+0",
+    when: { mac: true, commandCenter: false, focusScope: "browser" },
+  },
+  {
+    id: "browser-zoom-reset-ctrl-0-non-mac",
+    actionId: "paseo.browser.zoom.reset",
+    combo: "Ctrl+0",
+    when: { mac: false, commandCenter: false, focusScope: "browser" },
+  },
   // --- Git ---
   // No default keys. Each one is listed so it can be given keys in Settings.
   ...GIT_COMMANDS.map(({ id, bindingId }) => ({

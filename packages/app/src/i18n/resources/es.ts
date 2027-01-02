@@ -837,6 +837,17 @@ export const es: TranslationResources = {
         submit: "Adjuntar",
         cancel: "Cancelar",
       },
+      find: {
+        label: "Buscar en la página",
+        previous: "Coincidencia anterior",
+        next: "Coincidencia siguiente",
+        close: "Cerrar búsqueda",
+      },
+      zoom: {
+        in: "Acercar",
+        out: "Alejar",
+        reset: "Restablecer zoom",
+      },
       devices: {
         label: "Tamaño del dispositivo",
         responsive: "Adaptable",

@@ -143,6 +143,7 @@ export interface DesktopAgentNavigationBridge {
 
 export type DesktopBrowserShortcutEvent =
   | { browserId?: string; action: "focus-url" }
+  | { browserId: string; action: "close-find" }
   | { browserId: string; action: "new-tab" };
 
 export interface DesktopBrowserNewTabRequestEvent {
@@ -216,7 +217,12 @@ export interface DesktopBrowserBridge {
     color: BrowserProfileColor;
   }) => Promise<BrowserProfileMutationResult>;
   removeProfile?: (input: { slug: string }) => Promise<BrowserProfileRemoveResult>;
+  /** Per-profile persisted pane zoom percent (Q-D2), or null when unavailable/invalid. */
+  getProfileZoom?: (input: { slug: string }) => Promise<number | null>;
+  setProfileZoom?: (input: { slug: string; percent: number }) => Promise<number | null>;
   setShortcutPolicy?: (input: BrowserKeyboardPolicy) => Promise<void>;
+  /** Reports this pane's find-bar visibility so main can route guest Escape to close it. */
+  setBrowserFindOpen?: (input: { browserId: string; open: boolean }) => Promise<void>;
   registerAttachedBrowser?: (input: DesktopAttachedBrowserRegistration) => Promise<void>;
   unregisterWorkspaceBrowser?: (browserId: string) => Promise<void>;
   setWorkspaceActiveBrowser?: (input: {

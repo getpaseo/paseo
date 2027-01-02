@@ -841,6 +841,17 @@ export const ar: TranslationResources = {
         submit: "إرفاق",
         cancel: "إلغاء",
       },
+      find: {
+        label: "بحث في الصفحة",
+        previous: "المطابقة السابقة",
+        next: "المطابقة التالية",
+        close: "إغلاق البحث",
+      },
+      zoom: {
+        in: "تكبير",
+        out: "تصغير",
+        reset: "إعادة تعيين التكبير",
+      },
       devices: {
         label: "حجم الجهاز",
         responsive: "متجاوب",

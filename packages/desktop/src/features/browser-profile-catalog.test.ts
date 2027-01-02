@@ -118,6 +118,57 @@ test("reports typed errors for rejected creates and unreadable catalog", async (
   await expect(catalog.list()).rejects.toThrow();
 });
 
+test("persists zoom per profile with default 100, reset, and no bleed across profiles", async () => {
+  const catalog = createBrowserProfileCatalog(directory);
+  const work = await created(catalog.create({ name: "Work" }));
+
+  // Default profile and named profiles both start at 100%.
+  expect(await catalog.getZoomLevel({ slug: "default" })).toBe(100);
+  expect(await catalog.getZoomLevel({ slug: work.slug })).toBe(100);
+
+  // Saving a level for one profile never changes another profile's level.
+  expect(await catalog.setZoomLevel({ slug: work.slug, percent: 150 })).toBe(150);
+  expect(await catalog.getZoomLevel({ slug: work.slug })).toBe(150);
+  expect(await catalog.getZoomLevel({ slug: "default" })).toBe(100);
+
+  // The level survives a fresh catalog instance over the same user data directory.
+  const reopened = createBrowserProfileCatalog(directory);
+  expect(await reopened.getZoomLevel({ slug: work.slug })).toBe(150);
+
+  // Reset is an explicit write of 100% for that profile only.
+  expect(await reopened.setZoomLevel({ slug: work.slug, percent: 100 })).toBe(100);
+  expect(await reopened.getZoomLevel({ slug: work.slug })).toBe(100);
+  expect(await reopened.setZoomLevel({ slug: "default", percent: 125 })).toBe(125);
+  expect(await reopened.getZoomLevel({ slug: "default" })).toBe(125);
+  expect(await reopened.getZoomLevel({ slug: work.slug })).toBe(100);
+
+  // Removing a profile drops its zoom; the default profile keeps its own.
+  expect(await reopened.remove({ slug: work.slug })).toEqual({ ok: true });
+  expect(await reopened.getZoomLevel({ slug: "default" })).toBe(125);
+});
+
+test("rejects zoom writes with an invalid slug or percent instead of trusting the renderer", async () => {
+  const catalog = createBrowserProfileCatalog(directory);
+  const rejected: unknown[] = [
+    { slug: "Invalid Slug", percent: 125 },
+    { slug: "", percent: 125 },
+    { slug: "default", percent: 0 },
+    { slug: "default", percent: 501 },
+    { slug: "default", percent: 125.5 },
+    { slug: "default", percent: "125" },
+    { slug: "default" },
+    { percent: 125 },
+    { slug: "default", percent: 125, extra: true },
+    null,
+    "default",
+  ];
+  for (const input of rejected) {
+    expect(await catalog.setZoomLevel(input)).toBeNull();
+  }
+  expect(await catalog.getZoomLevel({ slug: "Invalid Slug" })).toBeNull();
+  expect(await catalog.getZoomLevel({ slug: "default" })).toBe(100);
+});
+
 test("canonically equivalent Unicode spellings collide while accented and plain stay distinct", async () => {
   for (const [stored, entered] of [
     [composed, decomposed],
@@ -135,4 +186,31 @@ test("canonically equivalent Unicode spellings collide while accented and plain 
   const plain = await created(catalog.create({ name: "Cafe" }));
   expect([accented.slug, plain.slug]).toEqual(["cafe", "cafe-2"]);
   expect(await catalog.list()).toEqual([accented, plain]);
+});
+
+test("refuses zoom writes for named profiles that do not exist", async () => {
+  const catalog = createBrowserProfileCatalog(directory);
+  expect(await catalog.setZoomLevel({ slug: "missing-profile", percent: 150 })).toBeNull();
+  expect(await catalog.getZoomLevel({ slug: "missing-profile" })).toBe(100);
+  const work = await created(catalog.create({ name: "Work" }));
+  expect(await catalog.setZoomLevel({ slug: work.slug, percent: 150 })).toBe(150);
+});
+
+test("keeps profiles readable when stored zoom levels are corrupt", async () => {
+  const catalog = createBrowserProfileCatalog(directory);
+  const work = await created(catalog.create({ name: "Work" }));
+  await writeFile(
+    path.join(directory, "browser-profiles.json"),
+    JSON.stringify({
+      version: 1,
+      profiles: [{ slug: work.slug, name: "Work", color: work.color }],
+      zoomLevels: { "Bad Slug": 9999, default: "loud" },
+    }),
+  );
+
+  const reopened = createBrowserProfileCatalog(directory);
+  expect(await reopened.list()).toEqual([work]);
+  expect(await reopened.getZoomLevel({ slug: "default" })).toBe(100);
+  expect(await reopened.setZoomLevel({ slug: "default", percent: 125 })).toBe(125);
+  expect(await reopened.getZoomLevel({ slug: "default" })).toBe(125);
 });

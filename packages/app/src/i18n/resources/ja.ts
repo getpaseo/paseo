@@ -836,6 +836,17 @@ export const ja: TranslationResources = {
         submit: "添付",
         cancel: "キャンセル",
       },
+      find: {
+        label: "ページ内を検索",
+        previous: "前の一致",
+        next: "次の一致",
+        close: "検索を閉じる",
+      },
+      zoom: {
+        in: "拡大",
+        out: "縮小",
+        reset: "ズームをリセット",
+      },
       devices: {
         label: "デバイスサイズ",
         responsive: "レスポンシブ",

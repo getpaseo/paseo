@@ -834,6 +834,17 @@ export const ko: TranslationResources = {
         submit: "첨부",
         cancel: "취소",
       },
+      find: {
+        label: "페이지에서 찾기",
+        previous: "이전 일치",
+        next: "다음 일치",
+        close: "찾기 닫기",
+      },
+      zoom: {
+        in: "확대",
+        out: "축소",
+        reset: "확대 재설정",
+      },
       devices: {
         label: "장치 크기",
         responsive: "반응형",

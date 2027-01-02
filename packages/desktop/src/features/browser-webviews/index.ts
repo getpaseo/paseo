@@ -27,6 +27,7 @@ interface BrowserWebContentsIdentity {
 interface RegisteredBrowserWebContents extends BrowserWebContentsIdentity {
   readonly hostWebContents: BrowserWebContentsIdentity | null;
   readonly session: object;
+  setZoomMode?: (mode: "isolated") => void;
   once(event: "destroyed", listener: () => void): void;
 }
 
@@ -69,6 +70,18 @@ export function getPaseoBrowserWebviewRegistry(): PaseoBrowserWebviewRegistry {
 
 export function preparePaseoBrowserWebContents(contents: RegisteredBrowserWebContents): void {
   const webContentsId = contents.id;
+  // Pane zoom must stay on this guest: Chromium's default same-origin zoom
+  // policy would propagate the level to every other window on the same
+  // origin. There is no webview-element zoom-mode API, so set it here on
+  // the guest WebContents. Called from did-attach-webview in main.
+  try {
+    contents.setZoomMode?.("isolated");
+  } catch (error) {
+    console.warn("[browser-webview] failed to set isolated zoom mode", {
+      webContentsId,
+      error,
+    });
+  }
   // Preserve Chromium throttling when the host window is hidden. Browser
   // residency and screenshot capture do not require a lifetime override.
   contents.once("destroyed", () => {

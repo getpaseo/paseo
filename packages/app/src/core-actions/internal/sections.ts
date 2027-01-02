@@ -151,6 +151,10 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
         labelKey: "settings.shortcuts.help.toggleMaximizePane",
       },
       { actionId: "paseo.workspace.pane.close", labelKey: "settings.shortcuts.help.closePane" },
+      { actionId: "paseo.browser.find.open", labelKey: "workspace.browser.find.label" },
+      { actionId: "paseo.browser.zoom.in", labelKey: "workspace.browser.zoom.in" },
+      { actionId: "paseo.browser.zoom.out", labelKey: "workspace.browser.zoom.out" },
+      { actionId: "paseo.browser.zoom.reset", labelKey: "workspace.browser.zoom.reset" },
     ],
   },
   {

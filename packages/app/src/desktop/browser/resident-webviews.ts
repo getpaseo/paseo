@@ -6,6 +6,39 @@ import {
 import { useBrowserStore, type BrowserViewport } from "@/desktop/browser/store";
 import { i18n } from "@/i18n/i18next";
 import { WEB_SURFACE_PLANE } from "@/lib/web-surface-plane";
+import {
+  getWebviewZoomPercent,
+  resetWebviewZoomPercent,
+  setWebviewZoomPercent,
+  startFindInWebview,
+  stepWebviewZoomPercent,
+  stopFindInWebview,
+  subscribeFindInWebview,
+  type BrowserFindOptions,
+  type BrowserFindState,
+  type BrowserFindZoomTarget,
+} from "./find-zoom";
+
+export {
+  BROWSER_ZOOM_DEFAULT_PERCENT,
+  BROWSER_ZOOM_LADDER_PERCENT,
+  BROWSER_ZOOM_MAX_PERCENT,
+  BROWSER_ZOOM_MIN_PERCENT,
+  clampBrowserZoomPercent,
+  getWebviewZoomPercent,
+  resetWebviewZoomPercent,
+  setWebviewZoomPercent,
+  startFindInWebview,
+  stepBrowserZoomPercent,
+  stepWebviewZoomPercent,
+  stopFindInWebview,
+  subscribeFindInWebview,
+  zoomLevelToPercent,
+  zoomPercentToLevel,
+  type BrowserFindOptions,
+  type BrowserFindState,
+  type BrowserFindZoomTarget,
+} from "./find-zoom";
 
 const RESIDENT_BROWSER_HOST_ID = "paseo-browser-resident-webviews";
 const BROWSER_ID_ATTRIBUTE = "data-paseo-browser-id";
@@ -23,6 +56,10 @@ interface BrowserWebviewElement extends HTMLElement {
   src: string;
   getWebContentsId(): number;
   executeJavaScript(code: string): Promise<unknown>;
+  findInPage?(text: string, options?: BrowserFindOptions): number;
+  stopFindInPage?(action?: string): void;
+  getZoomLevel?(): number;
+  setZoomLevel?(level: number): void;
 }
 
 interface BrowserWebviewIdentity {
@@ -611,4 +648,54 @@ export async function waitForGuestViewport(
   } finally {
     clearTimeout(timer);
   }
+}
+
+// --- Per-pane find and zoom -------------------------------------------------
+// Each function resolves the resident webview for its own browserId at call
+// time, so a closed or replaced resident instance fails safe (null / 0-of-0)
+// instead of acting on a stale element, and panes never share state.
+
+function findTargetForBrowser(browserId: string): BrowserFindZoomTarget | null {
+  const webview = getResidentBrowserWebview(browserId);
+  return webview ? (webview as BrowserFindZoomTarget) : null;
+}
+
+export function subscribeBrowserFind(
+  browserId: string,
+  listener: (state: BrowserFindState) => void,
+): () => void {
+  return subscribeFindInWebview(findTargetForBrowser(browserId), listener);
+}
+
+export function startBrowserFind(
+  browserId: string,
+  query: string,
+  options?: BrowserFindOptions,
+): number | null {
+  return startFindInWebview(findTargetForBrowser(browserId), query, options);
+}
+
+export function stopBrowserFind(browserId: string): void {
+  stopFindInWebview(findTargetForBrowser(browserId));
+}
+
+export function getBrowserZoomPercent(browserId: string): number | null {
+  return getWebviewZoomPercent(findTargetForBrowser(browserId));
+}
+
+export function setBrowserZoomPercent(browserId: string, percent: number): number | null {
+  return setWebviewZoomPercent(findTargetForBrowser(browserId), percent);
+}
+
+export function stepBrowserZoom(browserId: string, direction: 1 | -1): number | null {
+  return stepWebviewZoomPercent(findTargetForBrowser(browserId), direction);
+}
+
+export function resetBrowserZoom(browserId: string): number | null {
+  return resetWebviewZoomPercent(findTargetForBrowser(browserId));
+}
+
+/** Applies a persisted zoom percent to one webview element (restore on attach). */
+export function applyBrowserZoomPercent(webview: HTMLElement, percent: number): number | null {
+  return setWebviewZoomPercent(webview as BrowserFindZoomTarget, percent);
 }

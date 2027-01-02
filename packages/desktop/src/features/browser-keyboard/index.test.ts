@@ -512,4 +512,41 @@ describe("BrowserKeyboard", () => {
       },
     ]);
   });
+
+  test("routes guest Escape to close-find only while that browser's find bar is open", () => {
+    const { attach, keyboard } = createBrowserKeyboard();
+    const guest = new FakeBrowserContents(71);
+    const host = new FakeBrowserContents(72);
+    const otherGuest = new FakeBrowserContents(73);
+    attach({ browserId: "browser-a", contents: guest, hostContents: host });
+    attach({ browserId: "browser-b", contents: otherGuest, hostContents: host });
+
+    // No find bar reported: Escape reaches the page untouched.
+    expect(guest.input(electronInput({ code: "Escape", key: "Escape" }))).toBe(false);
+    expect(host.sent).toEqual([]);
+
+    // Invalid reports are rejected.
+    expect(keyboard.setFindOpen(host.id, { browserId: "browser-a", open: "yes" })).toBe(false);
+    expect(keyboard.setFindOpen(host.id, { browserId: "browser-a" })).toBe(false);
+    expect(keyboard.setFindOpen(999, { browserId: "browser-a", open: true })).toBe(false);
+
+    expect(keyboard.setFindOpen(host.id, { browserId: "browser-a", open: true })).toBe(true);
+
+    // The other browser on the same host is unaffected.
+    expect(otherGuest.input(electronInput({ code: "Escape", key: "Escape" }))).toBe(false);
+
+    expect(guest.input(electronInput({ code: "Escape", key: "Escape" }))).toBe(true);
+    expect(host.sent).toEqual([
+      {
+        channel: "paseo:event:browser-shortcut",
+        payload: { action: "close-find", browserId: "browser-a" },
+      },
+    ]);
+
+    // Closing the find bar restores page Escape.
+    expect(keyboard.setFindOpen(host.id, { browserId: "browser-a", open: false })).toBe(true);
+    host.sent.length = 0;
+    expect(guest.input(electronInput({ code: "Escape", key: "Escape" }))).toBe(false);
+    expect(host.sent).toEqual([]);
+  });
 });

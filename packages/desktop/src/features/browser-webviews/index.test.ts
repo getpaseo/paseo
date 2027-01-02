@@ -23,8 +23,17 @@ class FakeRenderer {
 }
 
 class FakeBrowserGuest {
+  public readonly zoomModes: Array<"default" | "isolated" | "manual" | "disabled"> = [];
+  public failZoomMode = false;
   private destroyedListener: (() => void) | null = null;
   private destroyed = false;
+
+  public setZoomMode(mode: "default" | "isolated" | "manual" | "disabled"): void {
+    if (this.failZoomMode) {
+      throw new Error("zoom mode unavailable");
+    }
+    this.zoomModes.push(mode);
+  }
 
   public constructor(
     public readonly id: number,
@@ -366,5 +375,23 @@ describe("browser webview attachment", () => {
     guest.destroy();
 
     expect(getPaseoBrowserIdForWebContents(guest)).toBeNull();
+  });
+
+  test("prepares the guest with isolated zoom mode so pane zoom stays per guest", () => {
+    const renderer = new FakeRenderer(32);
+    const guest = new FakeBrowserGuest(602, renderer, {});
+
+    preparePaseoBrowserWebContents(guest);
+
+    expect(guest.zoomModes).toEqual(["isolated"]);
+  });
+
+  test("prepare survives a guest that refuses isolated zoom mode", () => {
+    const renderer = new FakeRenderer(33);
+    const guest = new FakeBrowserGuest(603, renderer, {});
+    guest.failZoomMode = true;
+
+    expect(() => preparePaseoBrowserWebContents(guest)).not.toThrow();
+    expect(guest.zoomModes).toEqual([]);
   });
 });
