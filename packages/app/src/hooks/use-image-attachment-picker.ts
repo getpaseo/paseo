@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback } from "react";
 import { Alert, Linking } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import { useTranslation } from "react-i18next";
@@ -10,6 +10,7 @@ import {
 } from "@/hooks/image-attachment-picker";
 import { isWeb } from "@/constants/platform";
 import { takePhotoOrOfferSettings } from "@/hooks/take-photo";
+import { i18n } from "@/i18n/i18next";
 import { capturePhoto } from "@/photo-capture";
 import { confirmDialog } from "@/utils/confirm-dialog";
 
@@ -19,88 +20,74 @@ interface UseImageAttachmentPickerResult {
   takePhoto: () => Promise<PickedImageAttachmentInput[] | null>;
 }
 
+let isPicking = false;
+
+/** The system shows one picker or camera at a time, so a second request is ignored. */
+async function pickOneAtATime(
+  pick: () => Promise<PickedImageAttachmentInput[] | null>,
+): Promise<PickedImageAttachmentInput[] | null> {
+  if (isPicking) {
+    return null;
+  }
+
+  isPicking = true;
+  try {
+    return await pick();
+  } finally {
+    isPicking = false;
+  }
+}
+
+async function ensureMediaLibraryPermission(): Promise<boolean> {
+  let permission = await ImagePicker.getMediaLibraryPermissionsAsync();
+  if (!permission.granted) {
+    permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+  }
+  if (!permission.granted) {
+    Alert.alert(
+      i18n.t("imageAttachmentPicker.permissionTitle"),
+      i18n.t("imageAttachmentPicker.permissionMessage"),
+    );
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Opens the app's image picker: the desktop file dialog in Electron, the photo library on
+ * iOS and Android, and the browser file chooser on web. Resolves null when the user cancels,
+ * denies access, or another pick is already open. Rejects when reading the selection fails.
+ */
+export function pickImageAttachments(): Promise<PickedImageAttachmentInput[] | null> {
+  return pickOneAtATime(async () => {
+    if (isWeb && isElectronRuntime()) {
+      const selectedImages = await pickImagesWithDesktopDialog(getDesktopHost()?.dialog);
+      return selectedImages.length === 0 ? null : selectedImages;
+    }
+
+    if (!(await ensureMediaLibraryPermission())) {
+      return null;
+    }
+
+    const pendingResult = await ImagePicker.getPendingResultAsync();
+    if (pendingResult && "canceled" in pendingResult && !pendingResult.canceled) {
+      return await normalizePickedImageAssets(pendingResult.assets);
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"] as ImagePicker.MediaType[],
+      allowsMultipleSelection: true,
+      quality: 1,
+    });
+    if (result.canceled) {
+      return null;
+    }
+    return await normalizePickedImageAssets(result.assets);
+  });
+}
+
 export function useImageAttachmentPicker(): UseImageAttachmentPickerResult {
   const { t } = useTranslation();
-  const [mediaPermission, requestMediaPermission] = ImagePicker.useMediaLibraryPermissions();
-  const isPickingRef = useRef(false);
-
-  const ensurePermission = useCallback(async () => {
-    let currentPermission = mediaPermission;
-
-    if (
-      !currentPermission ||
-      currentPermission.status === ImagePicker.PermissionStatus.UNDETERMINED
-    ) {
-      currentPermission = await requestMediaPermission();
-    } else if (!currentPermission.granted) {
-      currentPermission = await requestMediaPermission();
-    }
-
-    if (!currentPermission?.granted) {
-      Alert.alert(
-        t("imageAttachmentPicker.permissionTitle"),
-        t("imageAttachmentPicker.permissionMessage"),
-      );
-      return false;
-    }
-
-    return true;
-  }, [mediaPermission, requestMediaPermission, t]);
-
-  /** The system shows one picker or camera at a time, so a second request is ignored. */
-  const pickOneAtATime = useCallback(
-    async (
-      pick: () => Promise<PickedImageAttachmentInput[] | null>,
-    ): Promise<PickedImageAttachmentInput[] | null> => {
-      if (isPickingRef.current) {
-        return null;
-      }
-
-      isPickingRef.current = true;
-      try {
-        return await pick();
-      } finally {
-        isPickingRef.current = false;
-      }
-    },
-    [],
-  );
-
-  const pickImages = useCallback(
-    () =>
-      pickOneAtATime(async () => {
-        if (isWeb && isElectronRuntime()) {
-          const selectedImages = await pickImagesWithDesktopDialog(getDesktopHost()?.dialog);
-          if (selectedImages.length === 0) {
-            return null;
-          }
-          return selectedImages;
-        }
-
-        const hasPermission = await ensurePermission();
-        if (!hasPermission) {
-          return null;
-        }
-
-        const pendingResult = await ImagePicker.getPendingResultAsync();
-        if (pendingResult && "canceled" in pendingResult && !pendingResult.canceled) {
-          return await normalizePickedImageAssets(pendingResult.assets);
-        }
-
-        const result = await ImagePicker.launchImageLibraryAsync({
-          mediaTypes: ["images"] as ImagePicker.MediaType[],
-          allowsMultipleSelection: true,
-          quality: 1,
-        });
-
-        if (result.canceled) {
-          return null;
-        }
-
-        return await normalizePickedImageAssets(result.assets);
-      }),
-    [ensurePermission, pickOneAtATime],
-  );
 
   const takePhoto = useCallback(
     () =>
@@ -117,8 +104,8 @@ export function useImageAttachmentPicker(): UseImageAttachmentPickerResult {
           openSettings: () => Linking.openSettings(),
         }),
       ),
-    [pickOneAtATime, t],
+    [t],
   );
 
-  return { pickImages, takePhoto };
+  return { pickImages: pickImageAttachments, takePhoto };
 }
