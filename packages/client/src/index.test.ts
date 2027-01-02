@@ -518,6 +518,37 @@ test("project actions subscribe to existing project updates", async () => {
   await client.close();
 });
 
+test("project actions read a project icon through the existing RPC", async () => {
+  const { client, ws } = await connectClient();
+
+  const iconPromise = client.projects.icon("project_sdk", "project-icon-request");
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "project.icon.get.request",
+    requestId: "project-icon-request",
+    projectId: "project_sdk",
+  });
+
+  ws.message(
+    sessionMessage({
+      type: "project.icon.get.response",
+      payload: {
+        requestId: "project-icon-request",
+        projectId: "project_sdk",
+        icon: { data: "aWNvbg==", mimeType: "image/png" },
+        error: null,
+      },
+    }),
+  );
+
+  await expect(iconPromise).resolves.toEqual({
+    requestId: "project-icon-request",
+    projectId: "project_sdk",
+    icon: { data: "aWNvbg==", mimeType: "image/png" },
+    error: null,
+  });
+  await client.close();
+});
+
 test("agent actions list the daemon directory without exposing the low-level client", async () => {
   const { client, ws } = await connectClient();
   const listedAgent = createAgent({ title: "Planner" });

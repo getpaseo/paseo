@@ -65,6 +65,7 @@ import { createProjectActions, type PaseoProjectActions } from "./projects/index
 export type {
   PaseoProject,
   PaseoProjectActions,
+  PaseoProjectIconResult,
   PaseoProjectListOptions,
   PaseoProjectListResult,
   PaseoProjectRemoveBlockedWorkspace,

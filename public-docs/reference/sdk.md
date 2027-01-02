@@ -317,13 +317,14 @@ Events do not include history. After `subscription_restored`, call `list()` agai
 
 ## `client.projects` {#clientprojects}
 
-| Method                                    | Result                     | Behavior                                                                                       |
-| ----------------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------- |
-| `list(options?)`                          | `PaseoProjectListResult`   | Lists every registered project, including projects with no active workspaces.                  |
-| `subscribe(handler)`                      | Unsubscribe function       | Requests future project updates; unsubscribe releases demand. `list()` supplies initial state. |
-| `add(cwd, options?)`                      | `PaseoProject`             | Registers a directory on the host as a project.                                                |
-| `rename(projectId, customName, options?)` | `{ customName }`           | Sets a custom name. `null` returns to the name Paseo derives.                                  |
-| `remove(projectId, options?)`             | `PaseoProjectRemoveResult` | Removes the project and archives its workspaces.                                               |
+| Method                                    | Result                     | Behavior                                                                                                                       |
+| ----------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `icon(projectId)`                         | `PaseoProjectIconResult`   | Reads the custom or detected icon as base64 `data` and `mimeType`. Cache by `projectIconRevision`. `icon` is null when absent. |
+| `list(options?)`                          | `PaseoProjectListResult`   | Lists every registered project, including projects with no active workspaces.                                                  |
+| `subscribe(handler)`                      | Unsubscribe function       | Requests future project updates; unsubscribe releases demand. `list()` supplies initial state.                                 |
+| `add(cwd, options?)`                      | `PaseoProject`             | Registers a directory on the host as a project.                                                                                |
+| `rename(projectId, customName, options?)` | `{ customName }`           | Sets a custom name. `null` returns to the name Paseo derives.                                                                  |
+| `remove(projectId, options?)`             | `PaseoProjectRemoveResult` | Removes the project and archives its workspaces.                                                                               |
 
 See [Providers and events](/docs/sdk/providers-and-events#follow-provider-catalog-changes) for explicit event observation and cleanup.
 
