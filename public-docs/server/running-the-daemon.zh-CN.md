@@ -171,7 +171,7 @@ tail -f ~/.paseo/daemon.log
 
 - **随 `$PASEO_HOME` 迁移的数据**：`config.json`、`paseo.db`（工作区、Agent 时间线、访问账号、已保存的设备登录、MCP 令牌及设置中保存的 Provider 密钥）、`projects/`、`schedules/`、`plugin-settings/`、`plugin-data/`、`uploads/`、`plans/`、`workspaces/`、`hosts.json` 和 `providers/`。
 - **daemon 身份（`server-id`、`daemon-keypair.json`、`hub-relationship.json`）**：复制这些文件可以保留原主机身份，已通过中继配对的设备和 Paseo Hub 无需重新配对即可重连。不要在两台机器上同时运行同一身份，因为新的中继连接会顶掉旧连接。如需把两台机器作为独立主机同时保留，请在启动新机器前删除新机器上的 `server-id`、`daemon-keypair.json` 和 `hub-relationship.json`，再将其作为新主机配对。
-- **仓库路径与 git worktree**：`projects/projects.json`、`paseo.db` 和 `worktrees/` 记录的是本地绝对路径。`worktrees/` 下每个链接 worktree 的 `.git` 文件都指向 `<repo>/.git/worktrees/<name>`，即使路径相同，重新 `git clone` 出来的仓库也不包含这些元数据。要保留现有 worktree，请先把包含 `.git` 目录的完整源仓库复制到新机器上完全相同的绝对路径，再复制 `worktrees/`。如果选择重新克隆或更改路径，请先提交、推送或备份 `worktrees/` 中未推送的提交和未提交更改，复制时跳过 `worktrees/`，并在新机器上重新创建 worktree。
+- **仓库路径与 git worktree**：`projects/projects.json`、`paseo.db` 和 `worktrees/` 记录的是本地绝对路径。`worktrees/` 下每个链接 worktree 的 `.git` 文件都指向 `<repo>/.git/worktrees/<name>`，即使路径相同，重新 `git clone` 出来的仓库也不包含这些元数据。要保留现有 worktree，请先把包含 `.git` 目录的完整源仓库复制到新机器上完全相同的绝对路径，再复制 `worktrees/`。如果选择重新克隆或更改路径，请先提交并推送每个分支（或传输包含本地提交和未提交文件的备份），复制时跳过 `worktrees/`，并在新机器上重新创建 worktree。
 - **Provider CLI 与 `$PASEO_HOME` 之外的凭据**：请在新机器上安装所需的编程 Agent CLI 和 `gh`。存放在 `$PASEO_HOME` 之外的凭据不会一起迁移，包括 `~/.claude`、`~/.codex`、SSH 密钥、`gh` 认证以及 macOS 钥匙串登录项。在 macOS 上，Claude Code 的 OAuth 登录保存在钥匙串中（包括托管 Claude 目录的登录），迁移后需要重新登录。托管 Codex 目录默认把登录保存在 `~/.paseo/providers/<id>/` 下的 `auth.json` 中，在 Paseo 设置中填写的 API key 保存在 `paseo.db` 中。
 - **直连网络地址**：通过中继配对的设备会自动跟随迁移后的 `server-id`。通过直接 TCP、SSH 或 Tailscale 连接的客户端需要更新为新机器地址。
 - **无需复制的临时文件**：请跳过 `paseo.pid`、`run/`、`cache/`、`runtime/`、`terminal-worker/` 和 `daemon.log`。
@@ -180,7 +180,7 @@ tail -f ~/.paseo/daemon.log
 
 复制 `$PASEO_HOME` 前务必先停止旧机器上的 daemon。`paseo.db` 使用 SQLite WAL 模式，停止 daemon 可确保待写日志刷盘并避免数据库损坏。
 
-1. 如果计划在新机器上重新克隆仓库或使用不同的路径，请先提交、推送或备份 `$PASEO_HOME/worktrees/` 中所有未推送的提交和未提交更改。
+1. 如果计划在新机器上重新克隆仓库或使用不同的路径，请先将 `$PASEO_HOME/worktrees/` 中的每个分支提交并推送（或传输包含本地提交和未提交文件的备份），并在退役旧机器前先在新机器上确认这些更改完整可用。
 2. 停止旧机器上的 Paseo（运行 `paseo daemon stop`，或退出 Paseo 桌面应用并停止相关进程管理器）。
 3. 在新机器上安装 Paseo（桌面应用或 `@getpaseo/cli`）与所需的编程 Agent CLI。如需保留现有 worktree，请将完整仓库（含 `.git` 目录）复制到相同的绝对路径；否则重新克隆仓库。
 4. 通过私有通道（例如基于 SSH 的 `rsync`）将 `$PASEO_HOME` 复制到新机器，保留文件权限（密钥和凭据文件为 `0600`），并跳过 `paseo.pid`、`run/`、`cache/`、`runtime/`、`terminal-worker/` 和 `daemon.log`。除非已将包含 `.git` 的完整源仓库复制到相同路径，否则也应跳过 `worktrees/`。
