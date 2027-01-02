@@ -3077,7 +3077,19 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       return { model: this.currentModel };
     }
 
-    await this.setModelWithSelection({ modelId, selection: this.resolveModelSelection(modelId) });
+    const selection = this.resolveModelSelection(modelId);
+    const previousModel = this.currentModel;
+    await this.setModelWithSelection({ modelId, selection });
+    if (
+      selection.configChoice &&
+      previousModel &&
+      previousModel !== modelId &&
+      this.currentModel === previousModel
+    ) {
+      throw new Error(
+        `${this.provider} did not switch to ${modelId}. The active model is still ${previousModel}.`,
+      );
+    }
     return { model: this.currentModel };
   }
 
