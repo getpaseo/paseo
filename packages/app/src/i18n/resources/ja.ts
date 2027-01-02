@@ -459,6 +459,7 @@ export const ja: TranslationResources = {
       copyCode: "コードをコピー",
       copyTurn: "ターンをコピー",
       copyMessage: "メッセージをコピー",
+      retryMessage: "メッセージを再送信",
       forkMenu: "メッセージをフォーク",
       turnStats: "ターンの統計",
       forkInNewTab: "新しいタブにフォーク",

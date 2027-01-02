@@ -464,6 +464,7 @@ export const ar: TranslationResources = {
       copyCode: "نسخ الرمز",
       copyTurn: "نسخ بدوره",
       copyMessage: "انسخ الرسالة",
+      retryMessage: "أعد إرسال الرسالة",
       forkMenu: "تفريع الرسالة",
       turnStats: "إحصاءات الدور",
       forkInNewTab: "تفريع في تبويب جديد",

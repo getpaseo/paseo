@@ -11,6 +11,7 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { i18n } from "@/i18n/i18next";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import type { UserMessageImageAttachment } from "@/types/stream";
 import { UserMessage } from "./message";
 import { createUserMessageExpansion } from "./user-message/expansion";
 import { UserMessageExpansionContext } from "./user-message/expansion-context";
@@ -218,9 +219,15 @@ const REWIND_CAPABILITIES: AgentCapabilityFlags = {
 function RewindablePlainMessage({
   queryClient: localQueryClient,
   client,
+  attachments,
+  images,
+  isPending,
 }: {
   queryClient: QueryClient;
   client: DaemonClient;
+  attachments?: AgentAttachment[];
+  images?: UserMessageImageAttachment[];
+  isPending?: boolean;
 }) {
   return (
     <ViewportProvider>
@@ -233,7 +240,10 @@ function RewindablePlainMessage({
                 serverId="server-1"
                 agentId="agent-1"
                 messageId="msg-1"
-                message="Plain text prompt without attachments"
+                message={"Keep the original prompt.\n\nIncluding this line."}
+                attachments={attachments}
+                images={images}
+                isPending={isPending}
                 capabilities={REWIND_CAPABILITIES}
                 client={client}
                 timestamp={0}
@@ -246,9 +256,68 @@ function RewindablePlainMessage({
   );
 }
 
-function createRewindClient(rewindAgent: DaemonClient["rewindAgent"]): DaemonClient {
-  return { rewindAgent } as unknown as DaemonClient;
+function createRewindClient(
+  rewindAgent: DaemonClient["rewindAgent"],
+  sendAgentMessage?: DaemonClient["sendAgentMessage"],
+): DaemonClient {
+  return {
+    rewindAgent,
+    sendAgentMessage,
+    getLastServerInfoMessage: () => ({ features: { uploadedImageAttachments: true } }),
+  } as unknown as DaemonClient;
 }
+
+it("retries the original message and attachments without rewinding", async () => {
+  const sendAgentMessage = vi.fn<DaemonClient["sendAgentMessage"]>();
+  const rewindAgent = vi.fn();
+  const client = createRewindClient(rewindAgent, sendAgentMessage);
+  const attachment = files.slice(0, 1);
+  const image = {
+    id: "image-1",
+    fileName: "diagram.png",
+    mimeType: "image/png",
+    size: 10,
+    path: "/tmp/uploads/diagram.png",
+  };
+  container = document.body.appendChild(document.createElement("div"));
+  root = createRoot(container);
+  const render = (isPending: boolean) =>
+    act(() => {
+      root?.render(
+        <RewindablePlainMessage
+          queryClient={queryClient}
+          client={client}
+          attachments={attachment}
+          images={[{ ...image, storageType: "daemon-upload" }]}
+          isPending={isPending}
+        />,
+      );
+    });
+  render(true);
+  expect(container.querySelector('[data-testid="retry-user-message"]')).toBeNull();
+  render(false);
+  const actions = container.querySelector('[data-testid="user-message-trailing-row"]')!;
+  const rewind = actions.querySelector('[data-testid="rewind-menu-trigger"]')!;
+  const retry = actions.querySelector<HTMLElement>('[data-testid="retry-user-message"]');
+  expect(retry).not.toBeNull();
+  expect(retry?.getAttribute("aria-label")).toBe("Retry message");
+  expect(rewind.compareDocumentPosition(retry!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  await act(async () => {
+    retry!.click();
+    retry!.click();
+  });
+  expect(sendAgentMessage.mock.calls).toEqual([
+    [
+      "agent-1",
+      "Keep the original prompt.\n\nIncluding this line.",
+      {
+        activeTurnBehavior: "queue",
+        attachments: [...attachment, { ...image, type: "uploaded_file", role: "image" }],
+      },
+    ],
+  ]);
+  expect(rewindAgent).not.toHaveBeenCalled();
+});
 
 it("skips attachment ruler measurement and rewind mutation subscriptions on plain rows, and lazy-mounts the rewind menu on press", async () => {
   // Positive control: a message with attachments mounts the width-measuring ruler.
