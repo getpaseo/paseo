@@ -644,6 +644,163 @@ describe("createGiteaService", () => {
     );
   });
 
+  it("classifies exit-0 tea api HTTP 401 responses as TeaAuthenticationError regardless of header stream", async () => {
+    const input = {
+      cwd: "/repo",
+      headRef: "feat/auth-check",
+      remoteUrl: "https://gitea.example.org/example-user/sample-repo.git",
+    };
+    const cases = [
+      {
+        label: "headers on stderr with JSON body",
+        result: {
+          stdout: '{"message":"Unauthorized"}',
+          stderr: "HTTP/1.1 401 Unauthorized\r\n\r\n",
+        },
+        expectedStderr: '{"message":"Unauthorized"}',
+      },
+      {
+        label: "headers on stdout with JSON body",
+        result: {
+          stdout: 'HTTP/1.1 401 Unauthorized\r\n\r\n{"message":"Unauthorized"}',
+          stderr: "",
+        },
+        expectedStderr: '{"message":"Unauthorized"}',
+      },
+      {
+        label: "headers on stderr with empty body",
+        result: {
+          stdout: "",
+          stderr: "HTTP/1.1 401 Unauthorized\r\nSet-Cookie: session=secret\r\n\r\n",
+        },
+        expectedStderr: "Gitea API returned HTTP 401",
+      },
+    ] as const;
+
+    for (const testCase of cases) {
+      const { service } = makeService(() => testCase.result);
+      const error = await service.getCurrentPullRequestStatus(input).catch((err: unknown) => err);
+      expect(error, testCase.label).toBeInstanceOf(TeaAuthenticationError);
+      expect(error, testCase.label).toMatchObject({
+        name: "TeaAuthenticationError",
+        kind: "auth-failure",
+        stderr: testCase.expectedStderr,
+      });
+    }
+  });
+
+  it("keeps non-401 exit-0 tea api HTTP errors as TeaCommandError", async () => {
+    const input = {
+      cwd: "/repo",
+      headRef: "feat/http-error",
+      remoteUrl: "https://gitea.example.org/example-user/sample-repo.git",
+    };
+
+    for (const statusLine of ["403 Forbidden", "500 Internal Server Error"]) {
+      const { service } = makeService(() => ({
+        stdout: '{"message":"error"}',
+        stderr: `HTTP/1.1 ${statusLine}\r\n\r\n`,
+      }));
+      const error = await service.getCurrentPullRequestStatus(input).catch((err: unknown) => err);
+      expect(error, statusLine).toBeInstanceOf(TeaCommandError);
+      expect(error, statusLine).not.toBeInstanceOf(TeaAuthenticationError);
+      expect(error, statusLine).toMatchObject({ kind: "command-error" });
+    }
+  });
+
+  it("classifies non-zero tea api HTTP 401 errors as TeaAuthenticationError for both stderr and stdout headers", async () => {
+    const input = {
+      cwd: "/repo",
+      headRef: "feat/nonzero-auth",
+      remoteUrl: "https://gitea.example.org/example-user/sample-repo.git",
+    };
+
+    const stderrAuth = makeService(() => {
+      throw Object.assign(new Error("Command failed: tea api -i"), {
+        code: 1,
+        stdout: '{"message":"Unauthorized"}',
+        stderr: "HTTP/1.1 401 Unauthorized\r\n\r\n",
+      });
+    }).service;
+    await expect(stderrAuth.getCurrentPullRequestStatus(input)).rejects.toMatchObject({
+      name: "TeaAuthenticationError",
+      kind: "auth-failure",
+    });
+
+    const stdoutOnlyAuth = makeService(() => {
+      throw Object.assign(new Error("Command failed: tea api -i"), {
+        code: 1,
+        stdout: 'HTTP/1.1 401 Unauthorized\r\n\r\n{"message":"Unauthorized"}',
+        stderr: "",
+      });
+    }).service;
+    const stdoutError = await stdoutOnlyAuth
+      .getCurrentPullRequestStatus(input)
+      .catch((err: unknown) => err);
+    expect(stdoutError).toBeInstanceOf(TeaAuthenticationError);
+    expect(stdoutError).toMatchObject({
+      name: "TeaAuthenticationError",
+      kind: "auth-failure",
+      stderr: '{"message":"Unauthorized"}',
+    });
+
+    const nonAuthWith401InBody = makeService(() => {
+      throw Object.assign(new Error("Command failed: tea api -i"), {
+        code: 1,
+        stdout: 'HTTP/1.1 200 OK\r\n\r\n[{"title":"Fix 401 Unauthorized"}]',
+        stderr: "connection reset",
+      });
+    }).service;
+    const nonAuthError = await nonAuthWith401InBody
+      .getCurrentPullRequestStatus(input)
+      .catch((err: unknown) => err);
+    expect(nonAuthError).toBeInstanceOf(TeaCommandError);
+    expect(nonAuthError).not.toBeInstanceOf(TeaAuthenticationError);
+    expect(nonAuthError).toMatchObject({ kind: "command-error" });
+  });
+
+  it("does not misclassify HTTP 200 PR payloads mentioning 401 or unauthorized as auth failures", async () => {
+    const repo = "repos/example-user/sample-repo";
+    const headSha = "9".repeat(40);
+    const pull = currentPullRequestApi({
+      number: 42,
+      state: "open",
+      headRef: "feat/fix-401-handling",
+      headSha,
+    });
+    pull.title = "Fix HTTP 401 Unauthorized handling on tea api";
+    pull.body = "Repro:\nHTTP/1.1 401 Unauthorized\nnot logged in / invalid token";
+
+    for (const headersOnStderr of [false, true]) {
+      const json = (body: unknown): TeaCommandResult =>
+        headersOnStderr
+          ? { stdout: JSON.stringify(body), stderr: "HTTP/1.1 200 OK\r\n\r\n" }
+          : ok(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify(body)}`);
+      const { service } = makeService((args) => {
+        const endpoint = args.at(-1);
+        if (endpoint === `${repo}/pulls?state=open&limit=50&page=1`) return json([pull]);
+        if (endpoint?.startsWith(`${repo}/commits/`)) {
+          return json({ state: "", statuses: [], total_count: 0 });
+        }
+        if (endpoint === `${repo}/actions/tasks?limit=50&page=1`) {
+          return json({ total_count: 0, workflow_runs: [] });
+        }
+        throw new Error(`unexpected call: ${args.join(" ")}`);
+      });
+
+      const status = await service.getCurrentPullRequestStatus({
+        cwd: "/repo",
+        headRef: "feat/fix-401-handling",
+        remoteUrl: "https://gitea.example.org/example-user/sample-repo.git",
+      });
+      expect(status).toMatchObject({
+        number: 42,
+        state: "open",
+        title: "Fix HTTP 401 Unauthorized handling on tea api",
+      });
+    }
+  });
+
   it("maps a tea pr list item to the neutral current PR status by head branch", async () => {
     const { service, calls } = makeService((args) => {
       if (args[0] === "pr" && args[1] === "list")

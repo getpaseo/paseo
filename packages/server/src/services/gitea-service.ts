@@ -1251,6 +1251,16 @@ type GiteaHeadRepository = Pick<
   "headOwnerLogin" | "headRepositorySshUrl" | "headRepositoryUrl"
 >;
 
+function isTeaApiIncludeCommand(args: string[]): boolean {
+  return args[0] === "api" && (args.includes("-i") || args.includes("--include"));
+}
+
+function createTeaHttpAuthError(response: { body: string }): TeaAuthenticationError {
+  return new TeaAuthenticationError({
+    stderr: response.body || "Gitea API returned HTTP 401",
+  });
+}
+
 export function createGiteaService(options: CreateGiteaServiceOptions = {}): ForgeService {
   const runner = options.runner ?? runTeaCommand;
   const resolveTea = createForgeCliPathResolver("tea", options.resolveTeaPath);
@@ -1283,7 +1293,17 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
         run: (teaPath) => runner(args, { ...runOptions, executablePath: teaPath }),
       });
     } catch (error) {
-      throw teaCliRunner.normalizeError(error, { args: redactTeaArgs(args), cwd: runOptions.cwd });
+      const normalized = teaCliRunner.normalizeError(error, {
+        args: redactTeaArgs(args),
+        cwd: runOptions.cwd,
+      });
+      if (normalized instanceof TeaCommandError && isTeaApiIncludeCommand(args)) {
+        const response = parseTeaHttpStreams(normalized.stdout ?? "", normalized.stderr);
+        if (response.status === 401) {
+          throw createTeaHttpAuthError(response);
+        }
+      }
+      throw normalized;
     }
   }
 
@@ -1320,6 +1340,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     });
     const response = parseTeaHttpStreams(result.stdout, result.stderr);
     if (response.status === 429) pauseStatusHost(host, response.headers);
+    if (response.status === 401) throw createTeaHttpAuthError(response);
     if (response.status !== null && (response.status < 200 || response.status >= 300)) {
       throw new TeaCommandError({
         args: readArgs,
