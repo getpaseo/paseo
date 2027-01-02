@@ -4,6 +4,7 @@ import type {
   SidebarRowVisibility,
 } from "@/components/sidebar/sidebar-group-visibility";
 import type { SidebarItemKind } from "@/components/sidebar/sidebar-metrics";
+import type { WorkspaceTitleSource } from "@/hooks/use-settings";
 import type { SidebarSort } from "@/components/sidebar/sidebar-sort";
 import type { StatusBucket } from "@/hooks/sidebar-status-view-model";
 import type { PinnedSidebarKeys } from "@/hooks/use-sidebar-pins";
@@ -138,6 +139,7 @@ export interface SidebarProjectionInput {
   projectNamesByViewKey: Map<string, string>;
   groupMode: SidebarGroupMode;
   workspaceSort: SidebarSort;
+  workspaceTitleSource: WorkspaceTitleSource;
   /** False when a host predates the Created and Last prompt times. */
   workspaceSortSupported: boolean;
   pinnedCollapsed: boolean;

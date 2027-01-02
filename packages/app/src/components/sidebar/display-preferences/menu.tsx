@@ -153,6 +153,7 @@ const GROUPING_LABEL_KEYS: Record<SidebarGroupMode, string> = {
 
 const SORT_LABEL_KEYS: Record<SidebarSort, string> = {
   manual: "sidebar.display.sort.manual",
+  name: "sidebar.display.sort.name",
   created: "sidebar.display.sort.created",
   lastPrompt: "sidebar.display.sort.lastPrompt",
   status: "sidebar.display.sort.status",

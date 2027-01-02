@@ -4,11 +4,12 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { memo, type ReactNode } from "react";
+import { memo, useState, type ComponentProps, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
 import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import { defaultHostAppearance } from "@/hosts/appearance";
+import { APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings/storage";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
@@ -30,6 +31,20 @@ import { collectVisibleKeys } from "./projection";
 
 const SERVER_ID = "srv-model-test";
 const SERVER_ID_B = "srv-model-test-b";
+
+/** The app always mounts the provider under a query client; settings start loaded. */
+function SidebarModelHarness(props: ComponentProps<typeof SidebarModelProvider>) {
+  const [queryClient] = useState(() => {
+    const client = new QueryClient();
+    client.setQueryData(APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS);
+    return client;
+  });
+  return (
+    <QueryClientProvider client={queryClient}>
+      <SidebarModelProvider {...props} />
+    </QueryClientProvider>
+  );
+}
 
 function makeWorkspace(overrides: Partial<WorkspaceDescriptor> = {}): WorkspaceDescriptor {
   return {
@@ -110,7 +125,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
   it("keeps the shortcut model stable while a render changes none of its inputs", () => {
     const { result, rerender } = renderHook(() => useSidebarModel(), {
       wrapper: ({ children }: { children: ReactNode }) => (
-        <SidebarModelProvider active>{children}</SidebarModelProvider>
+        <SidebarModelHarness active>{children}</SidebarModelHarness>
       ),
     });
     const previous = result.current;
@@ -141,7 +156,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
       {
         wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active>{children}</SidebarModelProvider>
+          <SidebarModelHarness active>{children}</SidebarModelHarness>
         ),
       },
     );
@@ -216,9 +231,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
       {
         wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+          <SidebarModelHarness active={false} keyboardNavigationActive={false}>
             {children}
-          </SidebarModelProvider>
+          </SidebarModelHarness>
         ),
       },
     );
@@ -376,9 +391,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
       {
         wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active={activeProp} keyboardNavigationActive={false}>
+          <SidebarModelHarness active={activeProp} keyboardNavigationActive={false}>
             {children}
-          </SidebarModelProvider>
+          </SidebarModelHarness>
         ),
       },
     );
@@ -456,10 +471,10 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
 
     const { result: shortcuts, rerender } = renderHook(() => useSidebarModel(), {
       wrapper: ({ children }: { children: ReactNode }) => (
-        <SidebarModelProvider active={activeProp} keyboardNavigationActive>
+        <SidebarModelHarness active={activeProp} keyboardNavigationActive>
           <VisualObserver />
           {children}
-        </SidebarModelProvider>
+        </SidebarModelHarness>
       ),
     });
 
@@ -522,9 +537,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
       {
         wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+          <SidebarModelHarness active={active} keyboardNavigationActive={false}>
             {children}
-          </SidebarModelProvider>
+          </SidebarModelHarness>
         ),
       },
     );
@@ -640,9 +655,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
       {
         wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+          <SidebarModelHarness active={false} keyboardNavigationActive={false}>
             {children}
-          </SidebarModelProvider>
+          </SidebarModelHarness>
         ),
       },
     );
@@ -723,9 +738,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       }),
       {
         wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+          <SidebarModelHarness active={active} keyboardNavigationActive={false}>
             {children}
-          </SidebarModelProvider>
+          </SidebarModelHarness>
         ),
       },
     );
@@ -813,9 +828,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       }),
       {
         wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+          <SidebarModelHarness active={false} keyboardNavigationActive={false}>
             {children}
-          </SidebarModelProvider>
+          </SidebarModelHarness>
         ),
       },
     );
@@ -873,9 +888,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       }),
       {
         wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+          <SidebarModelHarness active={false} keyboardNavigationActive={false}>
             {children}
-          </SidebarModelProvider>
+          </SidebarModelHarness>
         ),
       },
     );
@@ -950,9 +965,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
       {
         wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active={false} keyboardNavigationActive>
+          <SidebarModelHarness active={false} keyboardNavigationActive>
             {children}
-          </SidebarModelProvider>
+          </SidebarModelHarness>
         ),
       },
     );
@@ -1015,9 +1030,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
       {
         wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+          <SidebarModelHarness active={false} keyboardNavigationActive={false}>
             {children}
-          </SidebarModelProvider>
+          </SidebarModelHarness>
         ),
       },
     );
@@ -1080,9 +1095,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
       {
         wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+          <SidebarModelHarness active={false} keyboardNavigationActive={false}>
             {children}
-          </SidebarModelProvider>
+          </SidebarModelHarness>
         ),
       },
     );
@@ -1179,9 +1194,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
       {
         wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+          <SidebarModelHarness active={active} keyboardNavigationActive={false}>
             {children}
-          </SidebarModelProvider>
+          </SidebarModelHarness>
         ),
       },
     );
@@ -1256,13 +1271,13 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     const { rerender } = renderHook(() => null, {
       wrapper: ({ children }: { children: ReactNode }) => (
         <RouteLocationProvider store={routeStore}>
-          <SidebarModelProvider active={activeProp} keyboardNavigationActive={false}>
+          <SidebarModelHarness active={activeProp} keyboardNavigationActive={false}>
             <VisualObserver />
             <RowProbe workspaceKey={`${SERVER_ID}:ws-1`} slot="ws1" />
             <RowProbe workspaceKey={`${SERVER_ID}:ws-2`} slot="ws2" />
             <RowProbe workspaceKey={`${SERVER_ID}:ws-3`} slot="ws3" />
             {children}
-          </SidebarModelProvider>
+          </SidebarModelHarness>
         </RouteLocationProvider>
       ),
     });
@@ -1327,12 +1342,12 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
 
     const { rerender } = renderHook(() => null, {
       wrapper: ({ children }: { children: ReactNode }) => (
-        <SidebarModelProvider active={activeProp} keyboardNavigationActive={false}>
+        <SidebarModelHarness active={activeProp} keyboardNavigationActive={false}>
           <VisualObserver />
           <EntryProbe workspaceKey={`${SERVER_ID}:ws-1`} />
           <EntryProbe workspaceKey={`${SERVER_ID}:ws-2`} />
           {children}
-        </SidebarModelProvider>
+        </SidebarModelHarness>
       ),
     });
 
@@ -1453,13 +1468,13 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
 
     renderHook(() => null, {
       wrapper: ({ children }: { children: ReactNode }) => (
-        <SidebarModelProvider active keyboardNavigationActive={false}>
+        <SidebarModelHarness active keyboardNavigationActive={false}>
           <VisualObserver />
           <ShortcutProbe workspaceKey={`${SERVER_ID}:ws-1`} slot="first" />
           <ShortcutProbe workspaceKey={`${SERVER_ID}:ws-9`} slot="ninth" />
           <ShortcutProbe workspaceKey={`${SERVER_ID}:ws-10`} slot="tenth" />
           {children}
-        </SidebarModelProvider>
+        </SidebarModelHarness>
       ),
     });
 

@@ -1562,6 +1562,7 @@ export const ar: TranslationResources = {
       heading: "العرض",
       sort: {
         label: "الترتيب",
+        name: "الاسم",
         created: "تاريخ الإنشاء",
         manual: "يدوي",
         lastPrompt: "آخر طلب",

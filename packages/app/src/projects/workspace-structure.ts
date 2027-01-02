@@ -1,4 +1,9 @@
-import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
+import type { WorkspaceTitleSource } from "@/hooks/use-settings";
+import {
+  resolveWorkspaceBranch,
+  type ProjectDescriptor,
+  type WorkspaceDescriptor,
+} from "@/stores/session-store";
 import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
 import { compareNames, compareText } from "@/utils/collation";
 
@@ -33,7 +38,7 @@ interface WorkspaceStructureSession {
   workspaces: Iterable<WorkspaceDescriptor>;
 }
 
-export type WorkspaceSort = "manual" | "created" | "lastPrompt";
+export type WorkspaceSort = "manual" | "name" | "created" | "lastPrompt";
 
 interface WorkspaceSortItem {
   workspaceName: string;
@@ -59,7 +64,10 @@ interface ProjectDraft {
 export function buildWorkspaceStructure(input: {
   sessions: WorkspaceStructureSession[];
   workspaceSort?: WorkspaceSort;
+  /** What rows show as their title, which the Name sort orders by. */
+  workspaceTitleSource?: WorkspaceTitleSource;
 }): WorkspaceStructure {
+  const sortByBranch = input.workspaceSort === "name" && input.workspaceTitleSource === "branch";
   const byProject = new Map<string, ProjectDraft>();
   const projectEntries: Array<{ serverId: string; project: ProjectDescriptor }> = [];
   const keyCountsByServer = new Map<string, Map<string, number>>();
@@ -99,7 +107,9 @@ export function buildWorkspaceStructure(input: {
     for (const workspace of session.workspaces) {
       const item: WorkspaceSortItem = {
         sortTime: workspaceSortTime(workspace, input.workspaceSort),
-        workspaceName: workspace.name,
+        workspaceName: sortByBranch
+          ? (resolveWorkspaceBranch(workspace) ?? workspace.name)
+          : workspace.name,
         workspaceKey: `${session.serverId}:${workspace.id}`,
       };
       if (workspace.projectId === null) {
@@ -111,9 +121,10 @@ export function buildWorkspaceStructure(input: {
       byProject.get(viewKey)?.workspaces.push(item);
     }
   }
-  const compareWorkspaces = input.workspaceSort
-    ? compareWorkspaceTimes
-    : compareWorkspaceStructureItems;
+  const compareWorkspaces =
+    input.workspaceSort && input.workspaceSort !== "name"
+      ? compareWorkspaceTimes
+      : compareWorkspaceStructureItems;
 
   const projects = Array.from(byProject.values())
     .map((draft) => ({

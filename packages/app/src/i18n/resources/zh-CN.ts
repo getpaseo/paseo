@@ -1516,6 +1516,7 @@ export const zhCN: TranslationResources = {
       heading: "显示",
       sort: {
         label: "排序",
+        name: "名称",
         created: "创建时间",
         manual: "手动",
         lastPrompt: "最近提示词",

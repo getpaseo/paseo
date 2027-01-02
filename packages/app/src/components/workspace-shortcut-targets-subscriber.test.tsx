@@ -1,11 +1,13 @@
 /**
  * @vitest-environment jsdom
  */
-import React from "react";
+import React, { useState, type ComponentProps } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings/storage";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
@@ -21,6 +23,20 @@ import { defaultHostAppearance } from "@/hosts/appearance";
 vi.hoisted(() => {
   (globalThis as unknown as { __DEV__: boolean }).__DEV__ = false;
 });
+
+/** The app always mounts the provider under a query client; settings start loaded. */
+function SidebarModelHarness(props: ComponentProps<typeof SidebarModelProvider>) {
+  const [queryClient] = useState(() => {
+    const client = new QueryClient();
+    client.setQueryData(APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS);
+    return client;
+  });
+  return (
+    <QueryClientProvider client={queryClient}>
+      <SidebarModelProvider {...props} />
+    </QueryClientProvider>
+  );
+}
 
 function workspaceDescriptor(input: {
   id: string;
@@ -128,9 +144,9 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
   it("keeps keyboard navigation populated when the sidebar starts hidden", async () => {
     await act(async () => {
       root?.render(
-        <SidebarModelProvider active={false} keyboardNavigationActive>
+        <SidebarModelHarness active={false} keyboardNavigationActive>
           <WorkspaceShortcutTargetsSubscriber enabled />
-        </SidebarModelProvider>,
+        </SidebarModelHarness>,
       );
     });
     expect(useKeyboardShortcutsStore.getState().sidebarShortcutWorkspaceTargets).toEqual([
@@ -142,9 +158,9 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
   it("publishes workspace shortcut targets without rendering the sidebar", async () => {
     await act(async () => {
       root?.render(
-        <SidebarModelProvider>
+        <SidebarModelHarness>
           <WorkspaceShortcutTargetsSubscriber enabled={true} />
-        </SidebarModelProvider>,
+        </SidebarModelHarness>,
       );
     });
 
@@ -210,9 +226,9 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
 
     await act(async () => {
       root?.render(
-        <SidebarModelProvider>
+        <SidebarModelHarness>
           <WorkspaceShortcutTargetsSubscriber enabled={true} />
-        </SidebarModelProvider>,
+        </SidebarModelHarness>,
       );
     });
 
@@ -244,9 +260,9 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
 
     await act(async () => {
       root?.render(
-        <SidebarModelProvider>
+        <SidebarModelHarness>
           <WorkspaceShortcutTargetsSubscriber enabled={true} />
-        </SidebarModelProvider>,
+        </SidebarModelHarness>,
       );
     });
 
@@ -266,17 +282,17 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
   it("clears targets when disabled", async () => {
     await act(async () => {
       root?.render(
-        <SidebarModelProvider>
+        <SidebarModelHarness>
           <WorkspaceShortcutTargetsSubscriber enabled={true} />
-        </SidebarModelProvider>,
+        </SidebarModelHarness>,
       );
     });
 
     await act(async () => {
       root?.render(
-        <SidebarModelProvider>
+        <SidebarModelHarness>
           <WorkspaceShortcutTargetsSubscriber enabled={false} />
-        </SidebarModelProvider>,
+        </SidebarModelHarness>,
       );
     });
 

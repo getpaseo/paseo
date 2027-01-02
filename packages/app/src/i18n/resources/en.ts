@@ -1520,6 +1520,7 @@ export const en = {
       heading: "Display",
       sort: {
         label: "Sort",
+        name: "Name",
         created: "Created",
         manual: "Manual",
         lastPrompt: "Last prompt",

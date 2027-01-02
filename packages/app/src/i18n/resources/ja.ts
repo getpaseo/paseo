@@ -1526,6 +1526,7 @@ export const ja: TranslationResources = {
       heading: "表示",
       sort: {
         label: "並び順",
+        name: "名前",
         created: "作成日時",
         manual: "手動",
         lastPrompt: "最後のプロンプト",

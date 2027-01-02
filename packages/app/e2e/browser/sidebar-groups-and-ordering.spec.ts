@@ -180,7 +180,10 @@ async function dragWithoutReordering(
   await expectClicksDelivered(page);
 }
 
-async function selectWorkspaceSort(page: Page, name: "Manual" | "Created" | "Last prompt") {
+async function selectWorkspaceSort(
+  page: Page,
+  name: "Manual" | "Name" | "Created" | "Last prompt",
+) {
   await page.getByLabel("Display preferences", { exact: true }).click();
   await page.getByRole("menuitem", { name: /^Sort/ }).click();
   await page.getByRole("menuitem", { name, exact: true }).click();
@@ -469,6 +472,23 @@ async function runSortAndManualOrderJourney(page: Page): Promise<void> {
         await selectSidebarStatusGrouping(page);
         await expectNoWorkspaceSortChoice(page);
         await selectSidebarGrouping(page, "project");
+      });
+
+      await test.step("Name order compares numbers by value, follows renames, and survives reload", async () => {
+        await seed.client.setWorkspaceTitle(seed.workspaceId, "feature-10");
+        await seed.client.setWorkspaceTitle(newer.workspace!.id, "Zebra");
+        await selectWorkspaceSort(page, "Name");
+        await expectDomTestIdOrder(page, rowSelector, [oldRowId, newRowId]);
+
+        await seed.client.setWorkspaceTitle(newer.workspace!.id, "Feature-2");
+        await expectDomTestIdOrder(page, rowSelector, [newRowId, oldRowId]);
+
+        await seed.client.setWorkspaceTitle(seed.workspaceId, "feature-1");
+        await expectDomTestIdOrder(page, rowSelector, [oldRowId, newRowId]);
+        await reconnectSidebar(page);
+        await expectDomTestIdOrder(page, rowSelector, [oldRowId, newRowId]);
+
+        await selectWorkspaceSort(page, "Created");
       });
 
       await test.step("Manual restores pre-beta order and keeps drag order across sorting and reloads", async () => {
@@ -790,6 +810,7 @@ async function runUngroupedFlatListJourney(page: Page): Promise<void> {
         await expectFlatListOrder(page, [second, first]);
 
         expect(await listOfferedSidebarSorts(page)).toEqual([
+          "name",
           "created",
           "lastPrompt",
           "status",
@@ -798,7 +819,12 @@ async function runUngroupedFlatListJourney(page: Page): Promise<void> {
         expect(await readSidebarSortValue(page)).toContain("Created");
       });
 
-      await test.step("Last prompt and Status change reorder the flat list and survive reload", async () => {
+      await test.step("Name, Last prompt and Status change reorder the flat list and survive reload", async () => {
+        await selectSidebarSort(page, "name");
+        await expectFlatListOrder(page, [first, second]);
+        await selectSidebarSort(page, "created");
+        await expectFlatListOrder(page, [second, first]);
+
         await first.client.sendAgentMessage(first.agentId, "Finish this turn again.");
         await first.client.waitForFinish(first.agentId, FINISH_MS);
         await selectSidebarSort(page, "lastPrompt");
@@ -823,7 +849,12 @@ async function runUngroupedFlatListJourney(page: Page): Promise<void> {
         await expect(page.getByTestId("sidebar-project-workspace-list-scroll")).toBeVisible({
           timeout: 30_000,
         });
-        expect(await listOfferedSidebarSorts(page)).toEqual(["manual", "created", "lastPrompt"]);
+        expect(await listOfferedSidebarSorts(page)).toEqual([
+          "manual",
+          "name",
+          "created",
+          "lastPrompt",
+        ]);
         expect(await readSidebarSortValue(page)).toContain("Created");
 
         await selectSidebarGrouping(page, "status");
@@ -1742,6 +1773,7 @@ async function runOldDaemonCompatibilityJourney(page: Page): Promise<void> {
         await expect(page.getByRole("menuitem", { name: "Last prompt", exact: true })).toHaveCount(
           0,
         );
+        await expect(page.getByRole("menuitem", { name: "Name", exact: true })).toBeEnabled();
         await page.getByRole("menuitem", { name: "Manual", exact: true }).click();
         await page.getByLabel("Display preferences", { exact: true }).click();
         await expect(page.getByRole("menuitem", { name: /^Sort/ })).toContainText("Manual");
