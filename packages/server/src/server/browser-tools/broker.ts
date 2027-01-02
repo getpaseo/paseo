@@ -331,9 +331,16 @@ export class BrowserToolsBroker {
     const browserHostId = this.browserHostByBrowserId.get(browserId);
     if (browserHostId) {
       const host = this.clients.get(browserHostId);
-      return host
-        ? { ok: true, value: host }
-        : { ok: false, payload: this.strandedBrowserTabFailure({ requestId, browserId }) };
+      if (host) {
+        return { ok: true, value: host };
+      }
+      if (this.clients.size === 0) {
+        return { ok: false, payload: this.noBrowserHostFailure(requestId) };
+      }
+      if (this.clients.size === 1) {
+        return { ok: true, value: this.clients.values().next().value! };
+      }
+      return { ok: false, payload: this.strandedBrowserTabFailure({ requestId, browserId }) };
     }
 
     const firstHost = this.clients.values().next().value;
