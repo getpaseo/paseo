@@ -426,19 +426,21 @@ export class TunnelMuxClient {
   }
 
   private handleData(frame: Extract<DecodedNetworkTunnelFrame, { type: "data" }>): void {
+    const byteLength = frame.data.byteLength;
+    if (byteLength === 0) return;
+
     const stream = this.streams.get(frame.streamId);
     if (!stream || stream.state !== "open") {
-      return;
-    }
-    if (frame.data.byteLength === 0) {
+      // Data already in flight when the browser cancels still used the shared window.
+      this.creditConnectionBytes(byteLength);
       return;
     }
     if (stream.socket.destroyed || !stream.socket.writable) {
+      this.creditConnectionBytes(byteLength);
       this.closeStreamLocally(stream, NetworkTunnelCloseReason.Reset);
       return;
     }
 
-    const byteLength = frame.data.byteLength;
     const canContinue = stream.socket.write(frame.data);
     if (canContinue && stream.pendingDrainBytes === 0) {
       this.recordInboundConsumed(stream, byteLength);
@@ -447,9 +449,10 @@ export class TunnelMuxClient {
     }
   }
 
-  private flushConnectionRecvWindow(): void {
+  private creditConnectionBytes(bytes: number): void {
     if (this.closed) return;
 
+    this.recvConnConsumed += bytes;
     const connThreshold = Math.max(1, Math.floor(this.initialConnectionWindowBytes / 2));
     if (this.recvConnConsumed >= connThreshold) {
       const credit = this.recvConnConsumed;
@@ -465,8 +468,7 @@ export class TunnelMuxClient {
   private recordInboundConsumed(stream: ActiveStream, bytes: number): void {
     if (this.closed) return;
 
-    this.recvConnConsumed += bytes;
-    this.flushConnectionRecvWindow();
+    this.creditConnectionBytes(bytes);
 
     if (stream.state === "open") {
       stream.recvConsumed += bytes;
@@ -563,9 +565,8 @@ export class TunnelMuxClient {
 
     // Never leak connection-level receive credit when a stream closes with un-drained bytes.
     if (stream.pendingDrainBytes > 0) {
-      this.recvConnConsumed += stream.pendingDrainBytes;
+      this.creditConnectionBytes(stream.pendingDrainBytes);
       stream.pendingDrainBytes = 0;
-      this.flushConnectionRecvWindow();
     }
   }
 

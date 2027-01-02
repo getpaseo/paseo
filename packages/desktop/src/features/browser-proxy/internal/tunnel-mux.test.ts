@@ -242,6 +242,30 @@ describe("TunnelMuxClient", () => {
     ]);
   });
 
+  test("returns shared receive credit for data arriving during and after local cancellation", async () => {
+    const fake = createFakeWire({
+      initialStreamWindowBytes: 64,
+      initialConnectionWindowBytes: 128,
+    });
+    const mux = new TunnelMuxClient(fake.wire);
+    const { server } = createSocketPair();
+    const opened = mux.openStream({ host: "localhost", port: 3000, socket: server });
+    fake.injectFrame({ type: "opened", streamId: 1, initialWindowBytes: 64 });
+    expect(await opened).toEqual({ ok: true });
+
+    fake.injectFrame({ type: "data", streamId: 1, data: Buffer.alloc(16) });
+    const closed = new Promise<void>((resolve) => server.once("close", resolve));
+    server.destroy();
+    fake.injectFrame({ type: "data", streamId: 1, data: Buffer.alloc(16) });
+    await closed;
+    fake.injectFrame({ type: "data", streamId: 1, data: Buffer.alloc(32) });
+
+    expect(fake.sentFrames.filter((frame) => frame.type === "window_update")).toMatchObject([
+      { type: "window_update", streamId: 0, creditBytes: 64 },
+    ]);
+    mux.close();
+  });
+
   test("emits half_close only once even when WindowUpdate arrives afterward", async () => {
     const fake = createFakeWire({
       maxFramePayloadBytes: 16,
