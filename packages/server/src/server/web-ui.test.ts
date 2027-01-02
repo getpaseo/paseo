@@ -84,14 +84,44 @@ function openDescriptors(filePath: string): string[] {
   });
 }
 
-async function cancelAfterFirstChunk(port: number, requestPath: string): Promise<void> {
+async function cancelAfterFirstChunk(
+  port: number,
+  requestPath: string,
+  fileSize: number,
+): Promise<void> {
   const req = http.get({ hostname: "127.0.0.1", port, path: requestPath, agent: false });
-  const [res] = (await once(req, "response")) as [http.IncomingMessage];
-  expect(res.statusCode).toBe(200);
-  await once(res, "data");
-  const closed = once(res, "close");
-  res.destroy();
-  await closed;
+  try {
+    const [res] = (await once(req, "response")) as [http.IncomingMessage];
+    expect(res.statusCode).toBe(200);
+    const [chunk] = (await once(res, "data")) as [Buffer];
+    expect(chunk.length).toBeGreaterThan(0);
+    expect(chunk.length).toBeLessThan(fileSize);
+    const closed = once(res, "close");
+    req.on("error", () => {});
+    res.destroy();
+    req.destroy();
+    await closed;
+  } finally {
+    req.destroy();
+  }
+}
+
+function deferUntilResponseClosed(
+  targetPath: string,
+  onArrived: () => void,
+  onMiddlewareDone: () => void,
+): express.RequestHandler {
+  return (req, res, next) => {
+    if (req.path !== targetPath) {
+      next();
+      return;
+    }
+    res.once("close", () => {
+      next();
+      onMiddlewareDone();
+    });
+    onArrived();
+  };
 }
 
 function createApp(options: { enabled: boolean; distDir: string | null }): express.Application {
@@ -373,20 +403,74 @@ describe("daemon web UI route module", () => {
     "closes the asset file when the client disconnects mid-transfer",
     async () => {
       const assetPath = path.join(distDir, "_expo", "large.js");
+      const fileSize = 32 * 1024 * 1024;
       await mkdir(path.dirname(assetPath), { recursive: true });
       // Larger than the socket buffers, so the transfer cannot finish on its own.
-      await writeFile(assetPath, Buffer.alloc(32 * 1024 * 1024));
+      await writeFile(assetPath, Buffer.alloc(fileSize));
       const server = http.createServer(createApp({ enabled: true, distDir }));
       server.listen(0, "127.0.0.1");
       await once(server, "listening");
       const { port } = server.address() as { port: number };
 
       try {
+        const completed = await fetch(`http://127.0.0.1:${port}/_expo/large.js`);
+        expect(completed.status).toBe(200);
+        expect((await completed.arrayBuffer()).byteLength).toBe(fileSize);
+        await expect.poll(() => openDescriptors(assetPath), { timeout: 10_000 }).toEqual([]);
+
         for (let attempt = 0; attempt < 3; attempt++) {
-          await cancelAfterFirstChunk(port, "/_expo/large.js");
+          await cancelAfterFirstChunk(port, "/_expo/large.js", fileSize);
         }
         await expect.poll(() => openDescriptors(assetPath), { timeout: 10_000 }).toEqual([]);
       } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+  );
+
+  test.skipIf(process.platform !== "linux")(
+    "does not open the asset file when the response is already closed",
+    async () => {
+      const assetPath = path.join(distDir, "_expo", "large.js");
+      const fileSize = 32 * 1024 * 1024;
+      await mkdir(path.dirname(assetPath), { recursive: true });
+      await writeFile(assetPath, Buffer.alloc(fileSize));
+
+      const requestArrived = Promise.withResolvers<void>();
+      const middlewareDone = Promise.withResolvers<void>();
+      const app = express();
+      app.use(
+        deferUntilResponseClosed("/_expo/large.js", requestArrived.resolve, middlewareDone.resolve),
+      );
+      app.use(createWebUiMiddleware({ enabled: true, distDir, label: "test-label", logger }));
+
+      const server = http.createServer(app);
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const { port } = server.address() as { port: number };
+
+      let req: http.ClientRequest | undefined;
+      try {
+        req = http.get({
+          hostname: "127.0.0.1",
+          port,
+          path: "/_expo/large.js",
+          agent: false,
+        });
+        req.on("error", () => {});
+        await requestArrived.promise;
+        req.destroy();
+        await middlewareDone.promise;
+
+        // Exercise a full request after the closed-response handoff so any leaked
+        // createReadStream() open has completed before checking /proc/self/fd.
+        const followUp = await fetch(`http://127.0.0.1:${port}/styles.css`);
+        expect(followUp.status).toBe(200);
+        await expect.poll(() => openDescriptors(assetPath), { timeout: 10_000 }).toEqual([]);
+      } finally {
+        req?.destroy();
+        server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     },

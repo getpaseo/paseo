@@ -206,6 +206,9 @@ interface ServeWebUiFileOptions {
 
 function serveWebUiFile(options: ServeWebUiFileOptions): void {
   const { distDir, requestPath, label, req, res } = options;
+  if (res.destroyed || res.writableEnded) {
+    return;
+  }
 
   const wellKnown = isWellKnownPath(requestPath);
   const target = resolveTargetFile({ distDir, requestPath, spaFallback: !wellKnown });
@@ -247,6 +250,9 @@ function serveWebUiFile(options: ServeWebUiFileOptions): void {
   // pipe() leaves the file open when the client disconnects before the end.
   res.once("close", () => stream.destroy());
   stream.on("error", () => {
+    if (res.destroyed || res.writableEnded) {
+      return;
+    }
     if (!res.headersSent) {
       res.status(500).end();
     } else {
