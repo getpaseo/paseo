@@ -5,13 +5,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -138,16 +139,24 @@ describe("desktop packaging", () => {
 
   it("uses the server skill catalog without a duplicate desktop resource", () => {
     const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
-    const serverPackage = readFileSync(join(packageRoot, "..", "server", "package.json"), "utf8");
-    const runtimeTrace = readFileSync(
-      join(packageRoot, "..", "..", "scripts", "trace-daemon.mjs"),
-      "utf8",
-    );
+    const repoSkillsDir = join(packageRoot, "..", "..", "skills");
+    const builtServerSkillsDir = join(packageRoot, "..", "server", "dist", "server", "skills");
 
     expect(config).not.toContain("from: ../../skills");
-    expect(serverPackage).toContain("fs.rmSync('dist/server/skills',{recursive:true,force:true})");
-    expect(serverPackage).toContain("fs.cpSync('../../skills','dist/server/skills'");
-    expect(runtimeTrace).toContain('"packages/server/dist/server/skills/**"');
+    expect(
+      existsSync(builtServerSkillsDir),
+      "expected built server skills directory (run npm run build:server first)",
+    ).toBe(true);
+
+    const listRelativeFiles = (rootDir: string): string[] =>
+      readdirSync(rootDir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => relative(rootDir, join(entry.parentPath, entry.name)).split(sep).join("/"))
+        .sort();
+
+    const expectedFiles = listRelativeFiles(repoSkillsDir);
+    expect(expectedFiles.length).toBeGreaterThan(0);
+    expect(listRelativeFiles(builtServerSkillsDir)).toEqual(expectedFiles);
   });
 
   it("registers Paseo agent links with the operating system", () => {
