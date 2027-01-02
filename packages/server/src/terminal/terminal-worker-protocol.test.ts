@@ -28,8 +28,14 @@ describe("classifyTerminalWorkerProtocol", () => {
   });
 });
 
-it("drains v7 terminals while v8 retains manual titles", () => {
-  expect(TERMINAL_WORKER_PROTOCOL_VERSION).toBe(8);
-  expect(classifyTerminalWorkerProtocol(7)).toBe("previous");
-  expect(classifyTerminalWorkerProtocol(6)).toBe("obsolete");
+it("drains v8 (0.23.x) and v9 workers under v10 neutral framing and cuts <= v7", () => {
+  expect(TERMINAL_WORKER_PROTOCOL_VERSION).toBe(10);
+  expect(classifyTerminalWorkerProtocol(10)).toBe("current");
+  expect(classifyTerminalWorkerProtocol(9)).toBe("previous");
+  expect(classifyTerminalWorkerProtocol(8)).toBe("previous");
+  expect(classifyTerminalWorkerProtocol(7)).toBe("obsolete");
+  expect(classifyTerminalWorkerProtocol(11)).toBe("newer");
+  // Downgrade safety: older v8 and v9 daemons classify a v10 worker as newer and never connect.
+  expect(classifyTerminalWorkerProtocol(10, 8)).toBe("newer");
+  expect(classifyTerminalWorkerProtocol(10, 9)).toBe("newer");
 });

@@ -19,6 +19,7 @@ import { join } from "path";
 import { fileURLToPath } from "url";
 import { ChildProcess, spawn } from "child_process";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
+import { createIsolatedTestDaemonEnv } from "../../../server/src/test-utils/isolated-daemon-env.mjs";
 import { envWithoutPaseo, TEST_DAEMON_ENV_DEFAULTS } from "./daemon-env.ts";
 
 export interface TestDaemonContext {
@@ -138,15 +139,6 @@ async function terminateProcessTree(processRef: ChildProcess, timeoutMs: number)
 }
 
 /**
- * Generate a random port for test daemon
- * Uses range 20000-30000 to avoid conflicts
- * NEVER uses 6767 (user's running daemon)
- */
-export function getRandomPort(): number {
-  return 20000 + Math.floor(Math.random() * 10000);
-}
-
-/**
  * Create isolated temp directories for testing
  */
 export async function createTempDirs(): Promise<{ paseoHome: string; workDir: string }> {
@@ -172,15 +164,7 @@ async function probeDaemonReady(
 ): Promise<boolean> {
   try {
     const { exitCode } = await runPaseoCli(
-      {
-        port,
-        wsUrl: `ws://${TEST_DAEMON_HOST}:${port}`,
-        paseoHome,
-        workDir: "",
-        process: null,
-        isReady: false,
-        stop: async () => {},
-      },
+      { paseoHome, workDir: "" },
       viaHome
         ? ["agent", "ls", "--home", paseoHome]
         : ["agent", "ls", "--host", `${TEST_DAEMON_HOST}:${port}`],
@@ -254,7 +238,7 @@ export async function startTestDaemon(options?: {
   const daemonProcess = spawn(process.execPath, [TSX_ENTRY, cliSrcPath, "daemon", "run"], {
     cwd: options?.cwd,
     env: {
-      ...envWithoutPaseo(options?.baseEnv),
+      ...createIsolatedTestDaemonEnv(envWithoutPaseo(options?.baseEnv), paseoHome),
       ...TEST_DAEMON_ENV_DEFAULTS,
       PASEO_HOME: paseoHome,
       PASEO_LISTEN: `${TEST_DAEMON_HOST}:${requestedPort}`,
@@ -347,7 +331,7 @@ export async function startTestDaemon(options?: {
  * to point at the test daemon.
  */
 export async function runPaseoCli(
-  ctx: TestDaemonContext,
+  ctx: Pick<TestDaemonContext, "paseoHome" | "workDir">,
   args: string[],
   options?: {
     timeout?: number;
@@ -370,7 +354,7 @@ export async function runPaseoCli(
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [TSX_ENTRY, cliSrcPath, ...args], {
       env: {
-        ...envWithoutPaseo(),
+        ...createIsolatedTestDaemonEnv(envWithoutPaseo(), ctx.paseoHome),
         ...TEST_DAEMON_ENV_DEFAULTS,
         PASEO_HOME: ctx.paseoHome,
         ...options?.env,

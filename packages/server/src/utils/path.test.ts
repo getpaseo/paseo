@@ -1,15 +1,19 @@
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { describe, expect, test } from "vitest";
 
 import {
   areEquivalentPaths,
   createPathContainmentMatcher,
   createPathEquivalenceMatcher,
+  createPathIdentityNormalizer,
+  createPathIdentityResolver,
   getRealpathAwareRelativePath,
   getRealpathAwareRelativePathAsync,
   isPathInsideRoot,
+  pathComparisonKey,
+  type SyncRealpath,
 } from "./path.js";
 
 describe("path equivalence", () => {
@@ -19,15 +23,62 @@ describe("path equivalence", () => {
     ["C:\\Users\\Administrator\\GhostFactory\\", "C:\\Users\\Administrator\\GhostFactory"],
     [String.raw`\\?\C:\Users\Administrator\GhostFactory`, "C:\\Users\\Administrator\\GhostFactory"],
     [String.raw`\\?\UNC\server\share\GhostFactory`, String.raw`\\server\share\GhostFactory`],
-  ])("matches Windows-equivalent cwd forms", (left, right) => {
+    [String.raw`\\SERVER\SHARE\ghostfactory/`, String.raw`\\server/share/GhostFactory`],
+    ["/Users/Administrator/GhostFactory/", "/Users/Administrator/./GhostFactory"],
+    ["/Users/Administrator/sub/../GhostFactory", "/Users/Administrator/GhostFactory"],
+    ["/", "///"],
+    ["C:\\", "c:/"],
+  ])("matches equivalent cwd forms via areEquivalentPaths and pathComparisonKey", (left, right) => {
     expect(areEquivalentPaths(left, right)).toBe(true);
     expect(createPathEquivalenceMatcher(left)(right)).toBe(true);
+    expect(pathComparisonKey(left)).toBe(pathComparisonKey(right));
   });
 
   test("keeps POSIX path casing significant", () => {
     expect(
       areEquivalentPaths("/Users/Administrator/GhostFactory", "/users/administrator/ghostfactory"),
     ).toBe(false);
+    expect(pathComparisonKey("/Users/Administrator/GhostFactory")).not.toBe(
+      pathComparisonKey("/users/administrator/ghostfactory"),
+    );
+  });
+
+  test("matches areEquivalentPaths for all resolved POSIX and Windows path spellings", () => {
+    const posixPaths = [
+      "/a/Repo",
+      "/a/repo",
+      "/a/Repo/",
+      "/a/./Repo",
+      "/a//Repo",
+      "/a/x/../Repo",
+      "/",
+      "//a/Repo",
+      "/srv/share/Repo",
+    ].map((value) => posix.resolve(value));
+    for (const left of posixPaths) {
+      for (const right of posixPaths) {
+        expect(pathComparisonKey(left) === pathComparisonKey(right)).toBe(
+          areEquivalentPaths(left, right),
+        );
+      }
+    }
+
+    const windowsPaths = [
+      "C:\\U\\Repo",
+      "c:/u/repo/",
+      String.raw`\\?\C:\U\Repo`,
+      String.raw`\\srv\share\Repo`,
+      "//srv/share/Repo",
+      String.raw`\\?\UNC\srv\share\repo`,
+      String.raw`\\srv/share/repo`,
+    ].map((value) => win32.resolve(value));
+    for (const left of windowsPaths) {
+      for (const right of windowsPaths) {
+        expect(pathComparisonKey(left) === pathComparisonKey(right)).toBe(
+          areEquivalentPaths(left, right),
+        );
+      }
+    }
   });
 
   test("checks POSIX root containment without prefix false positives", () => {
@@ -132,6 +183,44 @@ describe("path equivalence", () => {
       }
     },
   );
+});
+
+describe.each([
+  [
+    "createPathIdentityNormalizer",
+    (value: string, realpath: SyncRealpath) => createPathIdentityNormalizer(realpath)(value),
+  ],
+  [
+    "createPathIdentityResolver",
+    (value: string, realpath: SyncRealpath) => createPathIdentityResolver(realpath)(value),
+  ],
+])("%s realpath lookups", (_entryPoint, identify) => {
+  function recordingRealpath(native: (path: string) => string) {
+    const javascriptLookups: string[] = [];
+    const realpath = Object.assign(
+      (path: string) => {
+        javascriptLookups.push(path);
+        return "/javascript";
+      },
+      { native },
+    );
+    return { realpath, javascriptLookups };
+  }
+
+  test("skips the JavaScript resolver when the native one succeeds", () => {
+    const { realpath, javascriptLookups } = recordingRealpath(() => "/native");
+
+    expect(identify(tmpdir(), realpath)).toBe("/native");
+    expect(javascriptLookups).toEqual([]);
+  });
+
+  test("falls back to the JavaScript resolver when the native one fails", () => {
+    const { realpath } = recordingRealpath(() => {
+      throw Object.assign(new Error("unresolvable"), { code: "ENOENT" });
+    });
+
+    expect(identify(tmpdir(), realpath)).toBe("/javascript");
+  });
 });
 
 describe("indexed path containment", () => {

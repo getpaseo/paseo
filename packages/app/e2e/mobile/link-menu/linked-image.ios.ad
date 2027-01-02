@@ -1,0 +1,8 @@
+context platform=ios timeout=60000 retries=0
+env APP_ID=sh.paseo.debug
+
+open "${APP_ID}" "${CHAT_URL}"
+wait "label=\"￼ GitHub docs\"" 20000
+longpress "label=\"￼ GitHub docs\"" 1500
+wait "label=\"Copy link\"" 10000
+close

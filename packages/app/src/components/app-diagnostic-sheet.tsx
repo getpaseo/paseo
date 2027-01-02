@@ -15,13 +15,14 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ScrollableCodeSurface, SurfaceCard } from "@/components/ui/scrollable-code-surface";
 import { useToast } from "@/contexts/toast-context";
 import {
-  formatAppDiagnosticHeader,
+  collectAppDiagnosticSections,
+  formatDiagnosticError,
   formatDiagnosticSection,
   formatHostRuntimeSection,
   formatServerInfoSection,
   redactAppDiagnosticReport,
 } from "@/diagnostics/app-diagnostic-report";
-import { collectDesktopDiagnosticSections } from "@/diagnostics/desktop-diagnostic-report";
+import type { DesktopDiagnosticCollectionResult } from "@/diagnostics/desktop-diagnostic-report";
 import { getHostRuntimeStore, useHosts, type HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { HostProfile } from "@/types/host-connection";
@@ -31,6 +32,7 @@ interface AppDiagnosticSheetProps {
   onClose: () => void;
   appVersion: string | null;
   isDesktopApp: boolean;
+  collectDesktopSections: (() => Promise<DesktopDiagnosticCollectionResult>) | null;
 }
 
 type ProgressStatus = "pending" | "running" | "done" | "failed";
@@ -57,6 +59,7 @@ export function AppDiagnosticSheet({
   onClose,
   appVersion,
   isDesktopApp,
+  collectDesktopSections,
 }: AppDiagnosticSheetProps) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -92,24 +95,20 @@ export function AppDiagnosticSheet({
 
     const sections: string[] = [];
     try {
-      updateRunProgress("client", t("settings.diagnostics.app.progress.client"), "running");
-      sections.push(
-        formatAppDiagnosticHeader({
-          appVersion,
-          platform: Platform.OS,
-          isDesktopApp,
-          hostCount: hosts.length,
-        }),
-      );
-      updateRunProgress("client", t("settings.diagnostics.app.progress.client"), "done");
-
-      if (isDesktopApp) {
-        const desktopLabel = t("settings.diagnostics.app.progress.desktop");
-        updateRunProgress("desktop", desktopLabel, "running");
-        const desktopResult = await collectDesktopDiagnosticSections();
-        sections.push(...desktopResult.sections);
-        updateRunProgress("desktop", desktopLabel, desktopResult.status);
-      }
+      const clientLabel = t("settings.diagnostics.app.progress.client");
+      const desktopLabel = t("settings.diagnostics.app.progress.desktop");
+      const initialSections = await collectAppDiagnosticSections({
+        appVersion,
+        platform: Platform.OS,
+        isDesktopApp,
+        hostCount: hosts.length,
+        collectDesktopSections,
+        onClientStart: () => updateRunProgress("client", clientLabel, "running"),
+        onClientDone: () => updateRunProgress("client", clientLabel, "done"),
+        onDesktopStart: () => updateRunProgress("desktop", desktopLabel, "running"),
+        onDesktopDone: (status) => updateRunProgress("desktop", desktopLabel, status),
+      });
+      sections.push(...initialSections);
 
       const store = getHostRuntimeStore();
       for (const host of hosts) {
@@ -129,7 +128,7 @@ export function AppDiagnosticSheet({
         setLoading(false);
       }
     }
-  }, [appVersion, hosts, isDesktopApp, t, updateProgress]);
+  }, [appVersion, collectDesktopSections, hosts, isDesktopApp, t, updateProgress]);
 
   useEffect(() => {
     if (visible) {
@@ -269,15 +268,11 @@ async function collectHostDiagnosticSections(
   } catch (error) {
     sections.push(
       formatDiagnosticSection(`Host diagnostics: ${host.label}`, [
-        { label: "Error", value: toMessage(error) },
+        { label: "Error", value: formatDiagnosticError(error) },
       ]),
     );
     return { sections, status: "failed" };
   }
-}
-
-function toMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function formatProgressStatus(status: ProgressStatus): string {

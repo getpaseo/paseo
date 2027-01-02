@@ -100,18 +100,20 @@ export type ProviderRegistration = ProviderRegistrationBase &
       }
   );
 
+export interface ResolvedDirectoryField {
+  readonly mode: "managed" | "custom";
+  readonly path: string;
+}
+
 /** What Paseo hands every instance hook. One instance is one configured copy of a provider. */
 export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
   /** The ID the user's configuration gives this instance. */
   readonly id: string;
   /** The ID of the registered provider this instance extends. */
   readonly baseProvider: string;
-  /**
-   * The instance's own directory: absolute, no trailing slash, mode 0700. It keeps the daemon home's own spelling,
-   * so a consumer that needs one Unicode form (for example, to hash the path) normalizes it.
-   * Absent unless the user's configuration turns it on.
-   */
-  readonly instanceDir?: string;
+  /** Absolute paths by field. Managed fields share one private directory until instance deletion,
+   * even across mode changes. Custom paths belong to the user. Unset fields use CLI defaults. */
+  readonly directories: Readonly<Record<string, ResolvedDirectoryField | undefined>>;
   /** Non-secret values, already validated by `instanceSettings.schema`. */
   readonly settings: S;
   /**
@@ -131,8 +133,6 @@ export interface ResolvedProviderInstance {
   unsetEnv?: readonly string[];
   /** Arguments added to the provider's launch command. */
   args?: readonly string[];
-  /** Instances that report the same key share one stored login and are signed in one at a time. */
-  credentialBindingKey?: string;
 }
 
 export interface ProviderInstanceHooks<
@@ -150,18 +150,27 @@ export interface ProviderInstanceHooks<
   resolveInstance?(
     ctx: ProviderInstanceContext<S>,
   ): Promise<ResolvedProviderInstance> | ResolvedProviderInstance;
-  /** Create whatever the instance needs on disk. Runs after `resolveInstance`, before first use. */
+  /**
+   * Create whatever the instance needs on disk. Runs after `resolveInstance`, before first use.
+   * Write no secrets here: clearing a key does not run this again, so a written copy would stay.
+   * Hand secrets to the launch through the `env` that `resolveInstance` returns.
+   */
   prepareInstance?(ctx: ProviderInstanceContext<S>): Promise<void>;
   /**
-   * Remove what the instance left outside `instanceDir`. Paseo then removes the directory and
+   * managedDirPath identifies the folder Paseo owns, even after switching to Default or Custom.
+   * Remove what the instance left outside its managed directory. Paseo then removes the directory and
    * secrets. It runs even when the instance can no longer launch, such as after its key was
    * cleared; `resolved` is then empty.
    */
   cleanupInstance?(
-    ctx: ProviderInstanceContext<S>,
+    ctx: ProviderInstanceContext<S> & { readonly managedDirPath?: string },
     resolved: ResolvedProviderInstance,
   ): Promise<void>;
-  /** The command a user runs in a terminal to sign this instance in. */
+  /**
+   * The command a user runs in a terminal to sign this instance in. Leading `NAME=value` entries
+   * set its environment. Paseo shows it as one line to copy, and shows nothing when the command
+   * contains a secret.
+   */
   signInCommand?(
     ctx: ProviderInstanceContext<S>,
     resolved: ResolvedProviderInstance,
@@ -896,7 +905,16 @@ export type ProviderEvent =
     }
   | { type: "session.config"; sessionId: string; config: ProviderConfigState }
   | { type: "session.commands"; sessionId: string; commands: ProviderCommand[] }
-  | { type: "session.permission"; sessionId: string; request: ProviderPermissionRequest }
+  | {
+      type: "session.permission";
+      sessionId: string;
+      /**
+       * Turn that owns this request. `null` marks non-turn/child/background scope so a parent
+       * turn ending or failing leaves it pending; omitting it keeps legacy default scoping.
+       */
+      turnId?: string | null;
+      request: ProviderPermissionRequest;
+    }
   | { type: "session.permission_resolved"; sessionId: string; permissionId: string }
   | { type: "session.notice"; sessionId: string; notice: ProviderNotice }
   | { type: "timeline.item"; sessionId: string; item: ProviderTimelineItem; timestamp?: string };
@@ -1767,6 +1785,7 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
     .object({
       type: z.literal("session.permission"),
       sessionId: idSchema,
+      turnId: idSchema.nullable().optional(),
       request: providerPermissionRequestSchema,
     })
     .strip(),
@@ -1811,3 +1830,8 @@ export function parseProviderEvent(event: unknown): ProviderEvent | null {
   if (result.unknownVariant) return null;
   throw result.error;
 }
+
+export {
+  DirectoryFieldValueSchema,
+  type DirectoryFieldValue,
+} from "@getpaseo/protocol/provider-config";

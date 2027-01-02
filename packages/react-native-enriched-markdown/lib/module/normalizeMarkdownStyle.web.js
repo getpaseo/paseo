@@ -232,6 +232,10 @@ const DEFAULT_NORMALIZED_STYLE = Object.freeze({
   highlight: {
     color: defaultTextColor,
     backgroundColor: '#FEF08A'
+  },
+  findMatch: {
+    color: '#181B1A',
+    backgroundColor: '#C09664'
   }
 });
 const refCache = new WeakMap();
@@ -255,8 +259,6 @@ export const normalizeMarkdownStyle = style => {
     const userValue = style[key];
     result[key] = mergeSubStyle(DEFAULT_NORMALIZED_STYLE[key], userValue);
   });
-
-  // Normalize variants longest-pattern-first so specific patterns win.
   const linkBase = result.link;
   result.linkVariants = normalizeLinkVariantEntries(style.linkVariants).map(([pattern, override]) => {
     return {

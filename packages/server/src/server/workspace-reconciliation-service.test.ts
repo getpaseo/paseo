@@ -1,5 +1,13 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +20,7 @@ import {
 } from "./test-fixtures/reconciliation-registries.js";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type pino from "pino";
-import { afterAll, beforeAll, afterEach, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, afterEach, describe, expect, test, vi } from "vitest";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
@@ -29,18 +37,36 @@ import type { ForgeService } from "../services/forge-service.js";
 
 let probeDirectory: string;
 let probePath: string;
+let largeRegistryProbePath: string;
 beforeAll(async () => {
   probeDirectory = mkdtempSync(path.join(tmpdir(), "reconciliation-probe-"));
   probePath = path.join(probeDirectory, "reconciliation.mjs");
-  await build({
-    entryPoints: [
-      fileURLToPath(new URL("./test-fixtures/reconciliation-responsiveness.ts", import.meta.url)),
-    ],
-    outfile: probePath,
-    bundle: true,
-    platform: "node",
-    format: "esm",
-  });
+  largeRegistryProbePath = path.join(probeDirectory, "reconciliation-large-registry.mjs");
+  await Promise.all([
+    build({
+      entryPoints: [
+        fileURLToPath(new URL("./test-fixtures/reconciliation-responsiveness.ts", import.meta.url)),
+      ],
+      outfile: probePath,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+    }),
+    build({
+      entryPoints: [
+        fileURLToPath(
+          new URL(
+            "./test-fixtures/reconciliation-large-registry-responsiveness.ts",
+            import.meta.url,
+          ),
+        ),
+      ],
+      outfile: largeRegistryProbePath,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+    }),
+  ]);
 });
 afterAll(() => rmSync(probeDirectory, { recursive: true, force: true }));
 
@@ -56,6 +82,30 @@ function canonicalLocalProjectKey(rootPath: string): string {
 interface CapturedLogRecord {
   message: string;
   payload: unknown;
+}
+
+interface LargeRegistryProbeResult {
+  blockingMs: number;
+  filesystemRequests: number;
+  yields: number;
+  activeWatchers: number;
+  backfilledTailProjectKey: boolean;
+  archivedMissingWorkspace: boolean;
+}
+
+interface RecordedRootWatch {
+  rootPath: string;
+  closed: boolean;
+}
+
+function setProjectArchived(
+  projects: Map<string, ReturnType<typeof createPersistedProjectRecord>>,
+  projectId: string,
+  archivedAt: string | null,
+): void {
+  const record = projects.get(projectId);
+  if (!record) throw new Error(`Expected project ${projectId} to exist`);
+  projects.set(projectId, { ...record, archivedAt });
 }
 
 function createCapturingLogger() {
@@ -906,6 +956,79 @@ describe("WorkspaceReconciliationService", () => {
     expect(reads.map((read) => read.cwd).sort()).toEqual([projectRoot, ...siblingCwds].sort());
     expect(new Set(reads.map((read) => read.priority))).toEqual(new Set(["background"]));
     expect(maxInFlight).toBe(4);
+  });
+
+  test("dispose cancels queued Git reads and waits for every one under way", async () => {
+    const { projects, workspaces, projectRegistry, workspaceRegistry } = createTestRegistries();
+    const root = "/reconcile/dispose";
+    projects.set(
+      "p1",
+      createPersistedProjectRecord({
+        projectId: "p1",
+        rootPath: root,
+        kind: "non_git",
+        displayName: "project",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    // More sibling checkouts than reconciliation reads at once, so some are left queued.
+    const siblingCount = 20;
+    for (let index = 0; index < siblingCount; index++) {
+      workspaces.set(
+        `w${index}`,
+        createPersistedWorkspaceRecord({
+          workspaceId: `w${index}`,
+          projectId: "p1",
+          cwd: `${root}/worktree-${index}`,
+          kind: "directory",
+          displayName: `worktree-${index}`,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        }),
+      );
+    }
+    const heldReads: Array<ReturnType<typeof deferred> & { signal?: AbortSignal }> = [];
+    const { logger, warnRecords } = createCapturingLogger();
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger,
+      inspectDirectory: async () => "directory",
+      workspaceGitService: {
+        async getCheckout(cwd, options) {
+          if (cwd === root) return createCheckout(cwd);
+          const read = { ...deferred(), signal: options?.signal };
+          heldReads.push(read);
+          await read.promise;
+          return createCheckout(cwd);
+        },
+      },
+    });
+    const pass = service.reconcileNow();
+    await vi.waitFor(() => expect(heldReads).not.toHaveLength(0));
+    await new Promise((resolve) => setImmediate(resolve));
+    const held = heldReads.length;
+    expect(held).toBeGreaterThan(1);
+    expect(held).toBeLessThan(siblingCount);
+
+    let disposed = false;
+    const disposal = service.dispose().then(() => {
+      disposed = true;
+      return;
+    });
+    expect(heldReads.filter((read) => !read.signal?.aborted)).toEqual([]);
+    // The freed slot goes to a queued read, which is refused and fails its group early.
+    heldReads[0].resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(disposed).toBe(false);
+    expect(heldReads).toHaveLength(held);
+    for (const read of heldReads) read.resolve();
+    await disposal;
+
+    expect(heldReads).toHaveLength(held);
+    expect(warnRecords).toEqual([]);
+    await pass;
   });
 
   test("deduplicates equivalent project and workspace paths across legacy duplicate projects", async () => {
@@ -2425,5 +2548,153 @@ describe("WorkspaceReconciliationService", () => {
       reason: "directory_missing",
     });
     expect(workspaces.get(record.workspaceId)?.archivedAt).toEqual(expect.any(String));
+  });
+
+  test("keeps the event loop responsive during periodic reconciliation on a large registry", async () => {
+    const rootPath = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-large-registry-")));
+    tempDirs.push(rootPath);
+    const { stdout, stderr } = await promisify(execFile)(
+      process.execPath,
+      ["--expose-gc", largeRegistryProbePath, rootPath],
+      { timeout: 25_000 },
+    );
+    process.stderr.write(stderr);
+    const {
+      blockingMs,
+      filesystemRequests,
+      yields,
+      activeWatchers,
+      backfilledTailProjectKey,
+      archivedMissingWorkspace,
+    } = JSON.parse(stdout) as LargeRegistryProbeResult;
+    expect(blockingMs).toBeLessThan(500);
+    expect(activeWatchers).toBe(998);
+    expect(backfilledTailProjectKey).toBe(true);
+    expect(archivedMissingWorkspace).toBe(true);
+    expect(filesystemRequests).toBeGreaterThan(0);
+    expect(yields).toBeGreaterThan(0);
+  }, 30000);
+
+  test("indexes watchers and checkouts by equivalent path spellings across case variants, trailing separators, and symlinks", async () => {
+    const tempRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-equiv-spellings-")));
+    tempDirs.push(tempRoot);
+    const realDir = path.join(tempRoot, "RealRepo");
+    const symlinkDir = path.join(tempRoot, "LinkRepo");
+    mkdirSync(realDir, { recursive: true });
+    symlinkSync(realDir, symlinkDir, process.platform === "win32" ? "junction" : "dir");
+
+    const { projects, projectRegistry, workspaceRegistry } = createTestRegistries();
+    const trailingSlashRoot = `${realDir}${path.sep}`;
+    const winCanonical = "C:\\Projects\\EquivRepo";
+    const winVariant = "c:/projects/equivrepo/";
+    const posixUpper = "/virtual/paseo/CaseRepo";
+    const posixLower = "/virtual/paseo/caserepo";
+
+    for (const [projectId, rootPath] of [
+      ["p-real", realDir],
+      ["p-trailing", trailingSlashRoot],
+      ["p-symlink", symlinkDir],
+      ["p-win-a", winCanonical],
+      ["p-win-b", winVariant],
+      ["p-posix-upper", posixUpper],
+      ["p-posix-lower", posixLower],
+    ] as const) {
+      projects.set(
+        projectId,
+        createPersistedProjectRecord({
+          projectId,
+          rootPath,
+          kind: "non_git",
+          displayName: projectId,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        }),
+      );
+    }
+
+    const watched: RecordedRootWatch[] = [];
+    const git = new TestCheckouts();
+    const realCheckout = createCheckout(realDir, {
+      isGit: true,
+      currentBranch: "main",
+      worktreeRoot: realDir,
+    });
+    git.set(realDir, realCheckout);
+    git.set(trailingSlashRoot, realCheckout);
+    const winCheckout = createCheckout(winCanonical, {
+      isGit: true,
+      currentBranch: "main",
+      worktreeRoot: winCanonical,
+    });
+    git.set(winCanonical, winCheckout);
+    git.set(winVariant, winCheckout);
+
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger: createTestLogger(),
+      workspaceGitService: git,
+      inspectDirectory: async () => "directory",
+      watchProjectRoot: (rootPath) => {
+        const entry = { rootPath, closed: false };
+        watched.push(entry);
+        return {
+          close: () => {
+            entry.closed = true;
+          },
+        };
+      },
+      clock: {
+        setTimeout: (cb, ms) => setTimeout(() => void cb(), ms),
+        clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+        setInterval: () => ({}),
+        clearInterval: () => {},
+      },
+    });
+
+    try {
+      await service.start();
+      // Trailing-separator and Windows case/separator variants share one watcher;
+      // symlink spelling and POSIX case variants remain distinct watchers.
+      expect(watched.filter((entry) => !entry.closed).map((entry) => entry.rootPath)).toEqual([
+        realDir,
+        symlinkDir,
+        winCanonical,
+        posixUpper,
+        posixLower,
+      ]);
+
+      // Archiving one spelling keeps the shared watcher alive until all equivalent spellings archive.
+      setProjectArchived(projects, "p-win-a", timestamp);
+      await service.reconcileNow();
+      expect(watched.filter((entry) => !entry.closed).map((entry) => entry.rootPath)).toContain(
+        winCanonical,
+      );
+
+      // Symlink and real target both resolve to the same canonical local project key.
+      expect(projects.get("p-real")?.projectKey).toBe(canonicalLocalProjectKey(realDir));
+      expect(projects.get("p-symlink")?.projectKey).toBe(canonicalLocalProjectKey(realDir));
+
+      // Trailing-separator and Windows case/separator variants each deduplicate to one checkout read.
+      git.reads.length = 0;
+      setProjectArchived(projects, "p-win-a", null);
+      await service.reconcileGitMetadata();
+      expect(git.reads.filter((cwd) => cwd === realDir || cwd === trailingSlashRoot)).toEqual([
+        realDir,
+      ]);
+      expect(git.reads.filter((cwd) => cwd === winCanonical || cwd === winVariant)).toEqual([
+        winCanonical,
+      ]);
+
+      // Archiving both Windows spellings closes the shared watcher.
+      setProjectArchived(projects, "p-win-a", timestamp);
+      setProjectArchived(projects, "p-win-b", timestamp);
+      await service.reconcileNow();
+      expect(watched.filter((entry) => !entry.closed).map((entry) => entry.rootPath)).not.toContain(
+        winCanonical,
+      );
+    } finally {
+      await service.dispose();
+    }
   });
 });

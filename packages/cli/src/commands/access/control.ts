@@ -6,11 +6,11 @@ import type {
   AccessPolicy,
 } from "@getpaseo/protocol/access";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
-import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
+import { extractDaemonDirectEndpoints, type DirectEndpoint } from "@getpaseo/protocol/invite-links";
 import { DaemonRpcError } from "@getpaseo/client";
 import type { DaemonClientCore } from "@getpaseo/client/node/lean";
 import {
-  getMainListenAddress,
+  splitListen,
   readPersistedConfig,
   resolveConfigFromPersisted,
 } from "@getpaseo/server/configuration";
@@ -29,6 +29,11 @@ export interface AccessSnapshot {
 export interface AccessStatus {
   policy: AccessPolicy;
   account: Pick<AccessAccountSummary, "id" | "service" | "label">;
+  /**
+   * Set when the host password and access control do not change each other: on a stopped host,
+   * and by a running daemon that says so. Absent from a daemon that ties them together.
+   */
+  independentHostPassword?: { configured: boolean };
 }
 
 export interface AccessPolicyChange {
@@ -65,7 +70,7 @@ export interface AccessControl {
   /** The relay pairing URL the daemon offers, or null when relay is off or unavailable. */
   getRelayPairingUrl(): Promise<string | null>;
   /** Where the daemon accepts plain direct connections, for composing a direct invite link. */
-  getDirectEndpoint(): DirectEndpoint | null;
+  getDirectEndpoints(): Promise<DirectEndpoint[]>;
   close(): Promise<void>;
 }
 
@@ -82,7 +87,7 @@ export function parseRevokeTarget(id: string): RevokeTarget {
   throw accessCommandError(
     "INVALID_ID",
     `Cannot tell what "${id}" is`,
-    "Use an account id (acc_...), device id (cred_...), or invitation id (inv_...) from paseo access ls.",
+    "Use an account id (acc_...), device id (cred_...), or invite id (inv_...) from paseo access ls.",
   );
 }
 
@@ -113,16 +118,26 @@ export async function openAccessControl(target: DaemonTarget): Promise<AccessCon
       return openOfflineControl(target.home);
     }
     const client = await connectToDaemon({ target, instance });
-    return createOnlineControl(client, {
-      directEndpoint: instance.listen ? directEndpointOfListen(instance.listen) : null,
+    return createOnlineControl(client, async () => {
+      const status = await client
+        .getDaemonStatus({ includeProviders: false, timeout: ACCESS_RPC_TIMEOUT_MS })
+        .catch(() => null);
+      // Prefer the local instance record's listen address so a failed status call still falls back to it.
+      const { directEndpoints, tailscaleEndpoint } = extractDaemonDirectEndpoints({
+        listen: instance.listen ?? status?.listen ?? null,
+        extraListeners: status?.extraListeners,
+        tailscale: status?.tailscale,
+      });
+      return tailscaleEndpoint ? [...directEndpoints, tailscaleEndpoint] : directEndpoints;
     });
   }
   const client = await connectToDaemon({ target });
-  return createOnlineControl(client, { directEndpoint: directEndpointOfHost(target.host) });
+  const endpoint = directEndpointOfHost(target.host);
+  return createOnlineControl(client, async () => (endpoint ? [endpoint] : []));
 }
 
-function directEndpointOfListen(listen: string): DirectEndpoint | null {
-  return { hostPort: getMainListenAddress(listen), useTls: false };
+function plainEndpoint(hostPort: string): DirectEndpoint {
+  return { hostPort, useTls: false };
 }
 
 // A direct invite link carries a host, a port and whether TLS is used. An address that also has
@@ -143,14 +158,22 @@ function directEndpointOfHost(host: string): DirectEndpoint | null {
 
 function createOnlineControl(
   client: DaemonClientCore,
-  daemon: { directEndpoint: DirectEndpoint | null },
+  getDirectEndpoints: AccessControl["getDirectEndpoints"],
 ): AccessControl {
   return {
     offline: false,
     getStatus: () =>
       translateErrors(async () => {
         const status = await client.getAccessStatus();
-        return { policy: status.policy, account: status.currentAccount };
+        const serverInfo = client.getLastServerInfoMessage();
+        return {
+          policy: status.policy,
+          account: status.currentAccount,
+          // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
+          ...(serverInfo?.features?.independentHostPassword === true
+            ? { independentHostPassword: { configured: serverInfo.passwordConfigured === true } }
+            : {}),
+        };
       }),
     setPolicy: (input) =>
       translateErrors(async () => {
@@ -183,7 +206,7 @@ function createOnlineControl(
       const offer = await client.getDaemonPairingOffer({ timeout: ACCESS_RPC_TIMEOUT_MS });
       return offer.relayEnabled ? offer.url || null : null;
     },
-    getDirectEndpoint: () => daemon.directEndpoint,
+    getDirectEndpoints,
     close: () => client.close().catch(() => undefined),
   };
 }
@@ -203,7 +226,11 @@ async function openOfflineControl(home: string): Promise<AccessControl> {
   };
   return {
     offline: true,
-    getStatus: () => run(() => access.getStatus()),
+    getStatus: () =>
+      run(() => {
+        const { policy, account, passwordConfigured } = access.getStatus();
+        return { policy, account, independentHostPassword: { configured: passwordConfigured } };
+      }),
     setPolicy: (input) =>
       run(() => ({ policy: access.setPolicy(input).policy, disconnectedSessionCount: 0 })),
     createInvitation: (input) => run(() => access.createInvitation(input)),
@@ -213,7 +240,7 @@ async function openOfflineControl(home: string): Promise<AccessControl> {
       const { resolveLocalPairingOffer } = await import("../daemon/pair.js");
       return (await resolveLocalPairingOffer({ paseoHome: home })).url;
     },
-    getDirectEndpoint: () => {
+    getDirectEndpoints: async () => {
       // Read only to compose an invite link: a damaged config must not block recovery.
       try {
         const config = resolveConfigFromPersisted(
@@ -221,9 +248,9 @@ async function openOfflineControl(home: string): Promise<AccessControl> {
           readPersistedConfig(home, { defaultsIfMissing: true }),
           { env: {} },
         );
-        return directEndpointOfListen(config.listen);
+        return splitListen(config.listen).map(plainEndpoint);
       } catch {
-        return null;
+        return [];
       }
     },
     close: async () => access.close(),

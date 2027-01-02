@@ -2,33 +2,220 @@
 // stored in src/plugins/lucide-catalog/names.ts. A base name N stands for N, `${N}Icon` and
 // `Lucide${N}`.
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { deflateSync } from "node:zlib";
 
 const require = createRequire(import.meta.url);
 
-export function readLucideBarrel() {
+function lucidePackageRoot() {
   // package.json is not in the exports map; the CommonJS entry is <root>/dist/cjs/<file>.
-  const root = dirname(dirname(dirname(require.resolve("lucide-react-native"))));
+  return dirname(dirname(dirname(require.resolve("lucide-react-native"))));
+}
+
+export function readLucideBarrel() {
+  const root = lucidePackageRoot();
   const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
   const barrel = readFileSync(join(root, "dist/esm/lucide-react-native.mjs"), "utf8");
   return { version, barrel };
 }
 
-export function lucideBaseNames(barrel) {
-  const all = new Set();
-  for (const line of barrel.matchAll(/^export \{([^}]*)\} from '\.\/icons\//gm)) {
-    for (const name of line[1].matchAll(/default as (\w+)/g)) all.add(name[1]);
+function escapeXmlAttr(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function serializeLucideNode(node) {
+  return node
+    .map((entry) => {
+      const [tag, attrs, children] = entry;
+      if (children && children.length > 0) {
+        throw new Error(`Unexpected nested children in Lucide SVG node <${tag}>`);
+      }
+      const attrParts = Object.entries(attrs)
+        .filter(([key]) => key !== "key")
+        .map(([key, value]) => `${key}="${escapeXmlAttr(value)}"`);
+      return attrParts.length > 0 ? `<${tag} ${attrParts.join(" ")}/>` : `<${tag}/>`;
+    })
+    .join("");
+}
+
+export function readLucideIcons() {
+  const root = lucidePackageRoot();
+  const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+  const iconsDir = join(root, "dist/esm/icons");
+  const files = readdirSync(iconsDir)
+    .filter((file) => file.endsWith(".mjs") && file !== "index.mjs")
+    .sort();
+  const icons = [];
+  for (const file of files) {
+    const source = readFileSync(join(iconsDir, file), "utf8");
+    const match = source.match(/const __iconData = (\{[\s\S]*?\n\});/);
+    if (!match) {
+      throw new Error(`Failed to parse __iconData from lucide-react-native icon ${file}`);
+    }
+    const data = Function(`"use strict"; return (${match[1]});`)();
+    if (data.size !== 24) {
+      throw new Error(`Expected 24x24 Lucide icon ${file}, got size=${data.size}`);
+    }
+    icons.push({ name: data.name, body: serializeLucideNode(data.node) });
   }
-  const base = [...all].filter(
+  icons.sort((a, b) => {
+    if (a.name < b.name) return -1;
+    if (a.name > b.name) return 1;
+    return 0;
+  });
+  return { version, icons };
+}
+
+export function renderLucideIconTable(icons) {
+  return `${icons.map(({ name, body }) => `${name}\t${body}`).join("\n")}\n`;
+}
+
+export function encodeLucideIconTable(icons) {
+  return deflateSync(Buffer.from(renderLucideIconTable(icons), "utf8"), { level: 9 });
+}
+
+function toLucideKebabCase(baseName) {
+  return baseName
+    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1-$2")
+    .replace(/([a-zA-Z])([0-9])/g, "$1-$2")
+    .toLowerCase();
+}
+
+function parseLucideExports(barrel) {
+  const all = new Map();
+  for (const line of barrel.matchAll(/^export \{([^}]*)\} from '\.\/icons\/([\w-]+)\.mjs';$/gm)) {
+    for (const name of line[1].matchAll(/default as (\w+)/g)) all.set(name[1], line[2]);
+  }
+  const base = [...all.keys()].filter(
     (name) =>
       !(name.startsWith("Lucide") && all.has(name.slice("Lucide".length))) &&
       !(name.endsWith("Icon") && all.has(name.slice(0, -"Icon".length))),
   );
   const expanded = new Set(base.flatMap((name) => [name, `${name}Icon`, `Lucide${name}`]));
-  const unreachable = [...all].filter((name) => !expanded.has(name));
+  const unreachable = [...all.keys()].filter((name) => !expanded.has(name));
   if (unreachable.length > 0) {
     throw new Error(`Lucide names the base list cannot express: ${unreachable.join(", ")}`);
   }
-  return base.sort();
+  return { all, base: base.sort() };
+}
+
+export function lucideBaseNames(barrel) {
+  return parseLucideExports(barrel).base;
+}
+
+export function renderLucideCatalog(version, barrel) {
+  const { all, base } = parseLucideExports(barrel);
+  const namesByFile = new Map();
+  for (const name of base) {
+    const file = all.get(name);
+    let names = namesByFile.get(file);
+    if (!names) {
+      names = [];
+      namesByFile.set(file, names);
+    }
+    names.push(name);
+  }
+  const cases = [];
+  for (const [file, names] of [...namesByFile.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    for (const name of names.sort()) cases.push(`    case ${JSON.stringify(name)}:`);
+    const call = `      return unwrapDefault(require("lucide-react-native/icons/${file}"));`;
+    if (call.length > 100) {
+      cases.push(
+        "      return unwrapDefault(",
+        `        require("lucide-react-native/icons/${file}"),`,
+        "      );",
+      );
+    } else {
+      cases.push(call);
+    }
+  }
+  return `// Generated by scripts/generate-lucide-icon-names.mjs from lucide-react-native ${version}. Do not edit.
+// Loads each icon lazily by module path so rendering one string-named icon never evaluates the
+// full lucide-react-native barrel or pins its namespace object in V8.
+import type { LucideIcon } from "lucide-react-native";
+
+function unwrapDefault(mod: unknown): LucideIcon {
+  if (typeof mod === "object" && mod !== null && "default" in mod) {
+    return (mod as { default: LucideIcon }).default;
+  }
+  return mod as LucideIcon;
+}
+
+// oxlint-disable-next-line complexity -- Generated per-icon lazy switch.
+export function loadLucideIcon(baseName: string): LucideIcon | null {
+  switch (baseName) {
+${cases.join("\n")}
+    default:
+      return null;
+  }
+}
+`;
+}
+
+export function renderGpuiLucideCatalog(version, barrel) {
+  const { all, base } = parseLucideExports(barrel);
+  const overrides = [];
+  for (const name of base) {
+    const slug = all.get(name);
+    if (toLucideKebabCase(name) !== slug) {
+      overrides.push(`  ${name}: ${JSON.stringify(slug)},`);
+    }
+  }
+  return `// Generated by scripts/generate-lucide-icon-names.mjs from lucide-react-native ${version}. Do not edit.
+// Maps Lucide base names directly to single-node native GPUI icon views without bundling
+// 1,858 lucide-react-native icon modules.
+import type { LucideIcon } from "lucide-react-native";
+import { LUCIDE_BASE_NAMES } from "./names";
+
+type NativeIconCreator = (icon: { name: string }) => LucideIcon;
+
+const BASE_NAMES = new Set(LUCIDE_BASE_NAMES.split(" "));
+
+const SLUG_OVERRIDES: Record<string, string> = {
+${overrides.join("\n")}
+};
+
+const ICON_CACHE = new Map<string, LucideIcon>();
+let createIcon: NativeIconCreator | null = null;
+
+function getNativeIconCreator(): NativeIconCreator {
+  if (!createIcon) {
+    const { createGpuiLucideIcon } = require("@paseo/gpui-lucide-icon") as {
+      createGpuiLucideIcon: NativeIconCreator;
+    };
+    createIcon = createGpuiLucideIcon;
+  }
+  return createIcon;
+}
+
+function toLucideKebabCase(baseName: string): string {
+  return baseName
+    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1-$2")
+    .replace(/([a-zA-Z])([0-9])/g, "$1-$2")
+    .toLowerCase();
+}
+
+function lucideSlugForBaseName(baseName: string): string | null {
+  if (!BASE_NAMES.has(baseName)) return null;
+  return SLUG_OVERRIDES[baseName] ?? toLucideKebabCase(baseName);
+}
+
+export function loadLucideIcon(baseName: string): LucideIcon | null {
+  const slug = lucideSlugForBaseName(baseName);
+  if (!slug) return null;
+  let icon = ICON_CACHE.get(slug);
+  if (!icon) {
+    icon = getNativeIconCreator()({ name: slug });
+    ICON_CACHE.set(slug, icon);
+  }
+  return icon;
+}
+`;
 }

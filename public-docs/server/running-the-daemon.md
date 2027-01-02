@@ -98,7 +98,7 @@ Apply changes from `config.json` without restarting the daemon or dropping agent
 paseo daemon reload
 ```
 
-The daemon applies live changes for runtime-safe settings such as `daemon.auth.password`, `daemon.tools`, and `agents.metadataGeneration`. Active connections stay open for most live changes; setting or replacing `daemon.auth.password` disconnects other remote sessions, while removing the password leaves existing sessions connected. The configuration reference lists all [reloadable vs restart-required settings](/docs/reference/configuration#reloadable-settings).
+The daemon applies live changes for runtime-safe settings such as `daemon.auth.password`, `daemon.tools`, and `agents.metadataGeneration`. Active connections stay open for most live changes; setting, replacing, or removing `daemon.auth.password` disconnects other remote sessions, except devices with a saved sign-in. The configuration reference lists all [reloadable vs restart-required settings](/docs/reference/configuration#reloadable-settings).
 
 If a changed key requires a restart (such as `daemon.listen`) or is locked by a launch environment override from `paseo daemon run`, the command reports the affected paths and prints the restart command.
 
@@ -139,14 +139,23 @@ Keep `PASEO_LISTEN` on `127.0.0.1:6767` unless you need direct network access. I
 
 By default, the daemon stores all state in `~/.paseo`. Override this directory with `PASEO_HOME` or `--home <path>` to run separate isolated daemons on the same machine.
 
-| Path                  | Purpose                                                                      |
-| --------------------- | ---------------------------------------------------------------------------- |
-| `config.json`         | Persistent daemon configuration                                              |
-| `paseo.db`            | SQLite database for workspaces, agent state, access accounts, and MCP tokens |
-| `daemon.log`          | Daemon runtime log file                                                      |
-| `daemon-keypair.json` | Persistent X25519 keypair for relay encryption (mode `0600`)                 |
-| `hosts.json`          | Saved connected host registrations and credentials (mode `0600`)             |
-| `worktrees/`          | Paseo-managed git worktrees                                                  |
+| Path                    | Purpose                                                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `config.json`           | Persistent daemon configuration                                                                                    |
+| `paseo.db`              | SQLite database for workspaces, agents, timelines, access accounts, device credentials, MCP tokens, and saved keys |
+| `server-id`             | Stable daemon identifier (`srv_...`) used by paired clients and relay routing                                      |
+| `daemon-keypair.json`   | Persistent X25519 keypair for relay encryption (mode `0600`)                                                       |
+| `hosts.json`            | Saved connected host registrations and credentials (mode `0600`)                                                   |
+| `hub-relationship.json` | Paseo Hub enrollment and credentials, if connected to Hub (mode `0600`)                                            |
+| `providers/`            | Managed provider folders such as isolated Claude Code or Codex config directories (mode `0700`)                    |
+| `projects/`             | Registered project definitions and workspace labels                                                                |
+| `schedules/`            | Saved daemon schedules                                                                                             |
+| `plugin-settings/`      | Plugin settings files                                                                                              |
+| `plugin-data/`          | Plugin state and data directories                                                                                  |
+| `worktrees/`            | Paseo-managed git worktrees                                                                                        |
+| `daemon.log`            | Daemon runtime log file                                                                                            |
+
+User content that clients read back, such as `uploads/`, `plans/`, and managed projectless `workspaces/`, also lives under `$PASEO_HOME`.
 
 Treat `$PASEO_HOME` as sensitive local state and keep private key and credential files out of backups and support bundles.
 
@@ -155,3 +164,28 @@ There is no `paseo daemon logs` command. Read `$PASEO_HOME/daemon.log` directly:
 ```bash
 tail -f ~/.paseo/daemon.log
 ```
+
+## Moving the daemon to a new machine
+
+Copy `$PASEO_HOME` (default `~/.paseo`) from the old machine to move your daemon configuration, agent history, paired devices, and managed provider folders to a new machine such as a Mac Mini or home server.
+
+### What transfers and what needs setup
+
+- **Transfers with `$PASEO_HOME`:** `config.json`, `paseo.db` (workspaces, agent timelines, access accounts, saved device sign-ins, MCP tokens, and provider secrets saved in Settings), `projects/`, `schedules/`, `plugin-settings/`, `plugin-data/`, `uploads/`, `plans/`, `workspaces/`, `hosts.json`, and `providers/`.
+- **Daemon identity (`server-id`, `daemon-keypair.json`, `hub-relationship.json`):** Copying these files keeps the same host identity so relay-paired devices and Paseo Hub reconnect without re-pairing. Do not run both machines with the same identity at the same time, because each new relay connection replaces the previous one. To keep both machines active as separate hosts, delete `server-id`, `daemon-keypair.json`, and `hub-relationship.json` on the new machine before starting it, disable or remove any copied schedules under `schedules/` you do not want running twice, and pair devices to it as a new host.
+- **Repository paths and git worktrees:** `projects/projects.json`, `paseo.db`, and `worktrees/` (or a custom `worktrees.root`) record absolute local paths. Linked worktrees point both ways between `<repo>/.git/worktrees/<name>` and the worktree checkout path, so a fresh `git clone` or a changed username or `$PASEO_HOME` path breaks existing links. To keep existing worktrees working, keep the exact same source repository paths (copying their `.git` directories) and the same worktree root path (`$PASEO_HOME/worktrees/` or `worktrees.root`). If you clone fresh or change paths, commit and push every branch, back up any stashes, detached commits, or uncommitted and untracked files, skip `worktrees/` during the copy, and recreate worktrees on the new machine.
+- **Provider CLIs, sessions, and credentials outside `$PASEO_HOME`:** Install your coding agent CLIs and `gh` on the new machine. Credentials and session stores outside `$PASEO_HOME` do not transfer, including `~/.claude`, `~/.codex`, SSH keys, `gh` authentication, and macOS Keychain logins. Copying `paseo.db` preserves your readable Paseo chat history, while resuming an existing Claude or Codex chat also requires its CLI session files from `~/.claude`, `~/.codex`, or your custom config folder (managed folders under `$PASEO_HOME/providers/` transfer with `$PASEO_HOME`). On macOS, Claude Code OAuth logins live in the Keychain (including logins for managed Claude folders) and require signing in again. If your home directory path changed, replace any broken **Share instructions and skills** symlinks inside `$PASEO_HOME/providers/<id>/` so they point to your new `~/.claude` or `~/.codex` path. Managed Codex folders store their login in `auth.json` inside `~/.paseo/providers/<id>/` by default, and API keys saved in Paseo Settings live in `paseo.db`.
+- **Direct network connections:** Relay-paired devices follow the migrated `server-id` automatically. Update any clients that connect directly over TCP, SSH, or Tailscale to point at the new machine.
+- **Transient files to skip:** Do not copy `paseo.pid`, `run/`, `cache/`, `runtime/`, `terminal-worker/`, or `daemon.log`.
+
+### Migration steps
+
+Stop the old daemon before copying `$PASEO_HOME`. `paseo.db` runs in SQLite WAL mode, so stopping the daemon checkpoints pending writes cleanly and prevents corruption. If your daemon uses a non-default `--home` or `PASEO_HOME`, pass that same home path to every CLI command below.
+
+1. If you plan to clone fresh on the new machine or use different paths, commit and push every branch and back up any stashes, detached commits, or uncommitted and untracked files from `$PASEO_HOME/worktrees/` (or your `worktrees.root`), and verify that work on the new machine before retiring the old one.
+2. Stop Paseo on the old machine (`paseo daemon stop`, or stop any service supervisor). If you run Paseo Desktop, turn off **Keep daemon running after quit** in **Settings** before quitting, and confirm the daemon has stopped (for example, `paseo.pid` is gone or no Paseo daemon process is running) before copying.
+3. Install Paseo (desktop app or `@getpaseo/cli`) and your coding agent CLIs on the new machine. To preserve existing worktrees, copy the full repositories (including `.git`) to the same absolute paths and keep the same `$PASEO_HOME` or `worktrees.root` path. Otherwise, clone your repositories fresh.
+4. Copy `$PASEO_HOME` to the new machine over a private channel such as `rsync` over SSH, preserving file permissions (`0600` on key and credential files) and skipping `paseo.pid`, `run/`, `cache/`, `runtime/`, `terminal-worker/`, and `daemon.log`. Also skip `worktrees/` unless you copied the full source repositories (including `.git`) and kept both repository and worktree paths unchanged.
+5. Start Paseo on the new machine: launch Paseo Desktop and confirm the host in **Settings**, run `paseo daemon start` and verify with `paseo daemon status`, or recreate your supervisor unit and `PASEO_*` launch overrides if you run `paseo daemon run`.
+6. Leave the old daemon stopped so the two machines do not share one relay identity.
+7. Re-authenticate any CLI whose credentials live outside `$PASEO_HOME` (such as `claude auth login`, `gh auth login`, or managed Claude Code instances using **Sign in from a terminal** in **Settings → your host → Providers**), add your projects again if your paths changed, and update direct TCP, SSH, or Tailscale host addresses on your clients.

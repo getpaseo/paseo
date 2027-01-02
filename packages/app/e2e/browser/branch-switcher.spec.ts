@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
@@ -9,6 +10,7 @@ import {
   expectWorkspaceBranch,
   openChangesPanel,
   switchBranchFromChangesPanel,
+  switchBranchFromDetachedHead,
 } from "../support/helpers/branch-switcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -103,6 +105,14 @@ async function expectFailedRefreshRecovery(
   expect(responses.requestCount()).toBe(beforeRetry + 1);
 }
 
+function detachHead(repoPath: string): string {
+  execFileSync("git", ["checkout", "--quiet", "--detach"], { cwd: repoPath });
+  return execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+    cwd: repoPath,
+    encoding: "utf8",
+  }).trim();
+}
+
 async function renameWorkspaceViaSidebar(
   page: Page,
   input: { workspaceId: string; title: string },
@@ -189,6 +199,15 @@ test.describe("Branch switcher", () => {
           { timeout: 30_000 },
         )
         .toBe("dev");
+
+      // A detached checkout names its commit in the branch's place, and leads back to a branch.
+      const commit = detachHead(workspace.repoPath);
+      await expect(page.getByTestId("changes-branch-status").filter({ visible: true })).toHaveText(
+        "Detached",
+        { timeout: 30_000 },
+      );
+      await switchBranchFromDetachedHead(page, { commit, to: "main" });
+      await expectWorkspaceBranch(page, "main");
     } finally {
       await workspace.cleanup();
     }

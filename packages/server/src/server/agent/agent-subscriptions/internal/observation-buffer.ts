@@ -1,31 +1,26 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 
 export type SubscriptionObservationEvent =
+  | { kind: "out_of_band_completed"; snapshot: AgentSnapshotPayload; commandId: string }
   | {
       kind: "activity";
       snapshot: AgentSnapshotPayload | null;
-      turnId?: string;
     }
   | {
       kind: "state_change";
       snapshot: AgentSnapshotPayload | null;
-      lastMessage: string | null;
-      reportedToCaller?: boolean;
     }
   | {
       kind: "permission";
       snapshot: AgentSnapshotPayload;
-      lastMessage: string | null;
     }
   | {
       kind: "outcome";
       status: "idle" | "error";
       final: AgentSnapshotPayload | null;
-      lastMessage: string | null;
       error: string | null;
       reason?: "was canceled";
       turnId?: string;
-      reportedToCaller?: boolean;
       fromInitial?: true;
     };
 
@@ -47,9 +42,6 @@ export function createObservationBuffer(
     string,
     Extract<SubscriptionObservationEvent, { kind: "permission" }>
   >();
-  const resolvedBeforeInitial = new Set<string>();
-  let initialPending = true;
-  let liveOutcomeSeen = false;
   const queue: SubscriptionObservationEvent[] = [];
   let failure: unknown;
   let wake: (() => void) | undefined;
@@ -73,10 +65,6 @@ export function createObservationBuffer(
       return;
     }
 
-    if (event.kind === "outcome" && !event.fromInitial) {
-      liveOutcomeSeen = true;
-    }
-
     const last = queue[queue.length - 1];
     if (event.kind === "state_change" && last?.kind === "state_change") {
       queue[queue.length - 1] = event;
@@ -87,33 +75,11 @@ export function createObservationBuffer(
   }
 
   return {
-    pushInitial(event: SubscriptionObservationEvent) {
-      initialPending = false;
-      if (event.kind === "permission") {
-        const pendingPermissions = event.snapshot.pendingPermissions.filter(
-          (request) => !resolvedBeforeInitial.has(request.id),
-        );
-        if (pendingPermissions.length > 0) {
-          enqueueEvent({
-            kind: "permission",
-            snapshot: { ...event.snapshot, pendingPermissions },
-            lastMessage: event.lastMessage,
-          });
-        }
-      } else if (event.kind === "activity") {
-        enqueueEvent(event);
-      } else if (!liveOutcomeSeen) {
-        enqueueEvent(event);
-      }
-      resolvedBeforeInitial.clear();
-    },
-
     push(event: SubscriptionObservationEvent) {
       enqueueEvent(event);
     },
 
     resolved(requestId: string) {
-      if (initialPending) resolvedBeforeInitial.add(requestId);
       deliveredPermissions.delete(requestId);
       permissions.delete(requestId);
       holdUntil.delete(requestId);

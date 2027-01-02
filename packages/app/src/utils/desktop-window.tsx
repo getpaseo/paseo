@@ -231,14 +231,26 @@ export function useHasOwnedWindowChromeObstruction(corner: WindowChromeCorner): 
   return resolveHasOwnedWindowChromeObstruction({ obstruction, corners, corner });
 }
 
+/** Width of the system top-band trailing obstruction owned by this surface, or `0`. */
+export function useOwnedTopBandTrailingObstructionWidth(): number {
+  const topBand = useTopBand();
+  const ownsTopRight = useOwnsWindowChromeCorner("top-right");
+  if (!ownsTopRight || !topBand?.trailingObstruction) return 0;
+  return topBand.trailingObstruction.width;
+}
+
 type WindowChromeSafeAreaProps = ViewProps & {
   placement: WindowChromeSafeAreaPlacement;
   horizontalPadding?: number;
+  paddingLeft?: number;
+  paddingRight?: number;
 };
 
 export function WindowChromeSafeArea({
   placement,
   horizontalPadding = 0,
+  paddingLeft: paddingLeftProp,
+  paddingRight: paddingRightProp,
   style,
   ...props
 }: WindowChromeSafeAreaProps) {
@@ -250,10 +262,10 @@ export function WindowChromeSafeArea({
     const paddingLeft = "paddingLeft" in resolved ? resolved.paddingLeft : 0;
     const paddingRight = "paddingRight" in resolved ? resolved.paddingRight : 0;
     return {
-      paddingLeft: paddingLeft + horizontalPadding,
-      paddingRight: paddingRight + horizontalPadding,
+      paddingLeft: paddingLeft + (paddingLeftProp ?? horizontalPadding),
+      paddingRight: paddingRight + (paddingRightProp ?? horizontalPadding),
     };
-  }, [corners, horizontalPadding, obstruction, placement]);
+  }, [corners, horizontalPadding, obstruction, paddingLeftProp, paddingRightProp, placement]);
   const combinedStyle = useMemo(() => [style, safeAreaStyle], [safeAreaStyle, style]);
   return <View {...props} style={combinedStyle} />;
 }

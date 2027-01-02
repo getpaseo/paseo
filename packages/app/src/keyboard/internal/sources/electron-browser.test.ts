@@ -97,7 +97,7 @@ describe("buildBrowserKeyboardPolicy", () => {
     core.keybindings.dispatchKeyDown(ctrlKey("F12"), browserContext);
     core.keybindings.dispatchKeyDown(ctrlKey("F11"), browserContext);
 
-    expect(core.ranIds()).toEqual(["paseo/workspace.terminal.new"]);
+    expect(core.ranIds()).toEqual(["paseo.workspace.terminal.new"]);
     core.keybindings.dispose();
   });
 
@@ -243,6 +243,72 @@ describe("buildBrowserKeyboardPolicy", () => {
     });
   });
 
+  it("publishes Cmd+J / Ctrl+J and both silent Backquote aliases, dropping the aliases when New terminal is overridden", () => {
+    const backquoteAliases = [
+      {
+        alt: false,
+        code: "Backquote",
+        control: true,
+        key: "`",
+        meta: false,
+        shift: false,
+        shiftedKey: "~",
+      },
+      {
+        alt: false,
+        code: "Backquote",
+        control: true,
+        key: "`",
+        meta: false,
+        shift: true,
+        shiftedKey: "~",
+      },
+    ];
+
+    const macPolicy = buildBrowserKeyboardPolicy({
+      bindings: effectiveBindings({}),
+      isMac: true,
+      usesDesktopBindings: true,
+    });
+    expect(macPolicy.prefixes).toContainEqual({
+      alt: false,
+      code: "KeyJ",
+      control: false,
+      key: "j",
+      meta: true,
+      shift: false,
+    });
+    for (const alias of backquoteAliases) {
+      expect(macPolicy.prefixes).toContainEqual(alias);
+    }
+
+    const nonMacPolicy = buildBrowserKeyboardPolicy({
+      bindings: effectiveBindings({}),
+      isMac: false,
+      usesDesktopBindings: true,
+    });
+    expect(nonMacPolicy.prefixes).toContainEqual({
+      alt: false,
+      code: "KeyJ",
+      control: true,
+      key: "j",
+      meta: false,
+      shift: false,
+    });
+    for (const alias of backquoteAliases) {
+      expect(nonMacPolicy.prefixes).toContainEqual(alias);
+    }
+
+    const overriddenPolicy = buildBrowserKeyboardPolicy({
+      bindings: effectiveBindings({ "workspace-terminal-new-ctrl-shift-t-non-mac": "Ctrl+Alt+Y" }),
+      isMac: false,
+      usesDesktopBindings: true,
+    });
+    expect(
+      overriddenPolicy.prefixes.filter((prefix) => prefix.code === "Backquote" && prefix.control),
+    ).toEqual([]);
+  });
+
   it("publishes the physical code needed for macOS Option shortcuts", () => {
     const bindings = effectiveBindings({});
     const policy = buildBrowserKeyboardPolicy({ bindings, isMac: true, usesDesktopBindings: true });
@@ -381,7 +447,7 @@ describe("Electron guest source through shared resolution", () => {
       meta: true,
       shift: false,
     });
-    expect(core.ranIds()).toEqual(["paseo/command-center.toggle"]);
+    expect(core.ranIds()).toEqual(["paseo.command-center.toggle"]);
     expect(restored).toEqual(["tab-1"]);
     detach();
     pipeline.dispose();

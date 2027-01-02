@@ -1,6 +1,11 @@
 import { expect, test } from "../support/fixtures";
 import { trackPromptJumpRequests } from "../support/helpers/agent-timeline-gate";
 import {
+  closeChatFind,
+  expectPromptLandedBelowFindBar,
+  openChatFind,
+} from "../support/helpers/chat-find";
+import {
   chatOutlineList,
   clickChatOutlineListPrompt,
   clickChatOutlineRowEdge,
@@ -20,14 +25,17 @@ import {
   chatOutlineRail,
   movePointerOffChatOutline,
   observePromptIndexRequests,
+  openAgentTab,
   openChatOutlineListAtPosition,
   pointAtChatOutlineRowEdge,
   pressEnterOnFocusedPrompt,
   splitCurrentPanelRight,
+  unmountChatByVisitingOtherChats,
   withStreamingMarkdownOutline,
   expectReadingStreamedMarkdown,
 } from "../support/helpers/chat-outline";
 import { createCreationScenario } from "../support/helpers/creation";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import {
   PROMPT_PLUGIN_ID,
@@ -36,13 +44,13 @@ import {
   expectVirtualizedPluginPromptVisible,
   withPromptTimelinePlugin,
 } from "../support/helpers/plugin-timeline";
+import { openAgentChat } from "../support/helpers/mock-agent";
 import {
   expectTimelineAtMaximumScrollWithPromptVisible,
   expectTimelinePromptNotMounted,
   expectTimelinePromptLandedBelowTop,
   expectTimelinePromptVisible,
   holdOlderHistoryPages,
-  openAgentTimeline,
   scrollThroughOlderHistoryPages,
   scrollTimelineToNewestLoadedEdge,
   seedLongMockAgentTimeline,
@@ -65,7 +73,7 @@ test.describe("desktop chat outline", () => {
       await agent.client.sendAgentMessage(agent.agentId, "Earlier prompt.");
       await agent.client.waitForFinish(agent.agentId, 30_000);
       await page.setViewportSize(WIDE_VIEWPORT);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await agent.client.sendAgentMessage(agent.agentId, prompt);
       await expectChatOutlinePrompts(page, 2);
 
@@ -87,7 +95,7 @@ test.describe("desktop chat outline", () => {
     try {
       const jumps = await trackPromptJumpRequests(page, agent.agentId);
       await page.setViewportSize(WIDE_VIEWPORT);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
 
       const rail = chatOutlineRail(page);
       await expectChatOutlinePrompts(page, 24);
@@ -116,6 +124,30 @@ test.describe("desktop chat outline", () => {
     }
   });
 
+  test("loads a cached chat's outline when the host reconnects", async ({ page }) => {
+    test.setTimeout(120_000);
+    const agent = await seedLongMockAgentTimeline({ turns: 5 });
+    try {
+      const host = await installDaemonWebSocketGate(page);
+      await page.setViewportSize(WIDE_VIEWPORT);
+      await openAgentChat(page, agent);
+      await expectChatOutlinePrompts(page, 5);
+      await unmountChatByVisitingOtherChats(page, agent);
+
+      await host.drop();
+      await host.waitForBlockedConnection();
+      await openAgentTab(page, agent.agentId);
+      await expectTimelinePromptVisible(page, agent.newestPrompt);
+      // Proves the tab was unloaded: a tab still mounted would have kept its rail.
+      await expectNoChatOutline(page);
+      host.restore();
+
+      await expectChatOutlinePrompts(page, 5);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("scrubs the 24-tick outline list, freezes on entry, and dismisses cleanly", async ({
     page,
   }) => {
@@ -123,7 +155,7 @@ test.describe("desktop chat outline", () => {
     const agent = await seedLongMockAgentTimeline({ turns: 40 });
     try {
       await page.setViewportSize(WIDE_VIEWPORT);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectChatOutlinePrompts(page, 24);
 
       await openChatOutlineListAtPosition(page, 16, 40);
@@ -145,7 +177,7 @@ test.describe("desktop chat outline", () => {
     try {
       await withPromptTimelinePlugin(async () => {
         await page.setViewportSize(WIDE_VIEWPORT);
-        await openAgentTimeline(page, agent);
+        await openAgentChat(page, agent);
         await approveClientPluginsInUi(page, [PROMPT_PLUGIN_ID]);
         await expectChatOutlinePrompts(page, 24);
         await expectPromptsDrawnByPlugin(page);
@@ -176,7 +208,7 @@ test.describe("desktop chat outline", () => {
       await withPromptTimelinePlugin(async () => {
         const history = await holdOlderHistoryPages(page, agent);
         await page.setViewportSize(WIDE_VIEWPORT);
-        await openAgentTimeline(page, agent);
+        await openAgentChat(page, agent);
         await approveClientPluginsInUi(page, [PROMPT_PLUGIN_ID]);
         await expectChatOutlinePrompts(page, 24);
         await scrollThroughOlderHistoryPages(page, 2, history);
@@ -209,7 +241,7 @@ test.describe("desktop chat outline", () => {
 
     test.beforeEach(async ({ page }) => {
       await page.setViewportSize(WIDE_VIEWPORT);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectChatOutlinePrompts(page, LOADED_TURNS);
     });
 
@@ -255,6 +287,20 @@ test.describe("desktop chat outline", () => {
       await expectActiveChatOutlinePromptMovedFrom(page, 4);
     });
 
+    test("marks the prompt it jumped to while the find bar is open", async ({ page }) => {
+      await openChatFind(page);
+      await clickChatOutlineRowEdge(page, 8);
+      await movePointerOffChatOutline(page);
+      // The previous reply now sits behind the bar, above the prompt.
+      await expectPromptLandedBelowFindBar(page, agent.prompts[7]);
+
+      await expectActiveChatOutlinePrompt(page, 8);
+
+      // Closing the bar uncovers that reply without scrolling.
+      await closeChatFind(page);
+      await expectActiveChatOutlinePrompt(page, 7);
+    });
+
     test("clamps the newest prompt at maximum scroll while keeping it visible", async ({
       page,
     }) => {
@@ -294,7 +340,7 @@ test.describe("desktop chat outline", () => {
 
     test("pins a loaded prompt inside the virtualized block without fetching", async ({ page }) => {
       const history = await holdOlderHistoryPages(page, agent);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectChatOutlinePrompts(page, 24);
       await scrollThroughOlderHistoryPages(page, 2, history);
       await scrollTimelineToNewestLoadedEdge(page);
@@ -308,7 +354,7 @@ test.describe("desktop chat outline", () => {
 
     test("pins a newer loaded prompt when jumping downward from old history", async ({ page }) => {
       const history = await holdOlderHistoryPages(page, agent);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectChatOutlinePrompts(page, 24);
       await scrollThroughOlderHistoryPages(page, 2, history);
       await scrollTimelineToNewestLoadedEdge(page);
@@ -326,7 +372,7 @@ test.describe("desktop chat outline", () => {
     const agent = await seedLongMockAgentTimeline({ turns: 2 });
     try {
       await page.setViewportSize(WIDE_VIEWPORT);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
 
       await splitCurrentPanelRight(page);
 
@@ -340,7 +386,7 @@ test.describe("desktop chat outline", () => {
     const agent = await seedLongMockAgentTimeline({ turns: 2 });
     try {
       await page.setViewportSize(WIDE_VIEWPORT);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
 
       await disableChatOutline(page);
 

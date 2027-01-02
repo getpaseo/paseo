@@ -54,8 +54,10 @@ const KNOWN_REASONS: ReadonlyMap<string, KnownReasonKind> = new Map([
   ["incompatible_protocol", "update"],
   ["account_revoked", "identity"],
   ["invalid_credential", "identity"],
+  ["credential_revoked", "identity"],
   ["invite_expired", "identity"],
   ["invalid_invite", "identity"],
+  ["invite_used", "identity"],
   ["auth_required", "auth_required"],
 ]);
 
@@ -171,10 +173,22 @@ function inviteCopy(rejection: DaemonHelloRejection, hostName: string, t: TFunct
         description: t("hostRefusal.accessRevoked.description"),
         shortStatus: t("hostRefusal.shortStatus.accessRevoked"),
       };
+    case "credential_revoked":
+      return {
+        title: t("hostRefusal.deviceRevoked.title"),
+        description: t("hostRefusal.deviceRevoked.description", { hostName }),
+        shortStatus: t("hostRefusal.shortStatus.accessRevoked"),
+      };
     case "invalid_credential":
       return {
-        title: t("hostRefusal.deviceNotRecognized.title"),
-        description: t("hostRefusal.deviceNotRecognized.description", { hostName }),
+        title: t("hostRefusal.deviceNotVerified.title"),
+        description: t("hostRefusal.deviceNotVerified.description", { hostName }),
+        shortStatus: inviteRequired,
+      };
+    case "invite_used":
+      return {
+        title: t("hostRefusal.inviteUsed.title"),
+        description: t("hostRefusal.inviteUsed.description"),
         shortStatus: inviteRequired,
       };
     case "invite_expired":
@@ -207,7 +221,7 @@ function inviteCopy(rejection: DaemonHelloRejection, hostName: string, t: TFunct
 function refusedCopy(hostName: string, t: TFunction): LeadCopy {
   return {
     title: t("hostRefusal.refusedByHost.title", { hostName }),
-    description: t("hostRefusal.refusedByHost.description"),
+    description: t("hostRefusal.refusedByHost.description", { hostName }),
     shortStatus: t("hostRefusal.shortStatus.refused"),
   };
 }
@@ -247,6 +261,22 @@ function inviteActions(canScanQr: boolean, acceptsPassword: boolean): LeadAction
   return { primaryAction: { kind: "pair_link" }, secondaryActions: password };
 }
 
+// Password leads, and invite redemption stays reachable beside it so an invited person whose saved
+// sign-in was removed on a password host can redeem a fresh invite without knowing the password.
+function passwordActions(appTakesInvites: boolean, canScanQr: boolean): LeadActions {
+  if (!appTakesInvites) {
+    return { primaryAction: { kind: "enter_password" }, secondaryActions: [] };
+  }
+  const secondaryActions: HostRefusalAction[] = canScanQr
+    ? [{ kind: "scan_qr" }, { kind: "pair_link" }]
+    : [{ kind: "pair_link" }];
+  return { primaryAction: { kind: "enter_password" }, secondaryActions };
+}
+
+// Retry dials again with the same credentials, so it is offered only when something else can change
+// the answer: the host (a refusal that names no way in, or a version mismatch this app cannot update
+// away) or a sign-in page the refusal links to. A refusal fixed by a password or an invite,
+// revocation included, never offers it.
 function resolveActions(
   lead: RefusalLead,
   facts: RejectionFacts,
@@ -254,7 +284,7 @@ function resolveActions(
 ): LeadActions {
   switch (lead) {
     case "password":
-      return { primaryAction: { kind: "enter_password" }, secondaryActions: [] };
+      return passwordActions(facts.appTakesInvites, options.canScanQr);
     case "invite":
       return inviteActions(options.canScanQr, facts.acceptsPassword);
     case "update":
@@ -322,6 +352,14 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
   }
 
   return { ...base, ...resolveActions(lead, facts, { canUpdateApp, canScanQr }) };
+}
+
+/** Why a password sign-in was refused, as the line under the password field. */
+export function describePasswordRejection(
+  options: Pick<ResolveHostRefusalOptions, "rejection" | "hostName" | "t">,
+): string {
+  const refusal = resolveHostRefusal(options);
+  return refusal.hostMessage ?? refusal.title;
 }
 
 export function getHostRefusalActionLabel(action: HostRefusalAction, t: TFunction): string {

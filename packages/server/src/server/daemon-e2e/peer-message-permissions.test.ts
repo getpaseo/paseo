@@ -24,6 +24,7 @@ async function createQuestionHarness() {
   });
   let form: FormInfo | null = null;
   const answers: Array<Record<string, unknown>> = [];
+  const deliveries: Array<{ text: string; delivery: string | undefined }> = [];
   runtime.api.session.form.list = async () => (form ? [form] : []);
   runtime.api.session.form.cancel = async () => {
     form = null;
@@ -34,10 +35,18 @@ async function createQuestionHarness() {
     form = null;
     runtime.finishExecution();
   };
-  // A steer is admitted to the existing execution, rather than starting another one.
+  runtime.interrupt = async () => {
+    form = null;
+    runtime.finishExecution("interrupted");
+    return { interrupted: true };
+  };
+  // A steer is admitted to the existing execution; a replacement starts and completes a new turn.
   runtime.prompt = async (input) => {
     runtime.prompts.push(input.text);
-    if (runtime.prompts.length === 1) runtime.startExecution();
+    deliveries.push({ text: input.text, delivery: input.delivery });
+    if (input.delivery === "steer") return;
+    runtime.startExecution();
+    if (runtime.prompts.length > 1) runtime.finishExecution();
   };
   // The daemon always runs the bridge, which gives OpenCode agents their Paseo tools.
   const bridge = new OpenCodeBridge({
@@ -83,6 +92,7 @@ async function createQuestionHarness() {
       recipient,
       sender,
       answers,
+      deliveries,
       async close() {
         await client.close();
         await daemon.close();
@@ -125,14 +135,18 @@ test("an agent-sourced steer leaves the question pending and answerable", async 
   }
 });
 
-test("a human steer still dismisses the question", async () => {
-  const { client, recipient, answers, close } = await createQuestionHarness();
+test("a human steer replaces the turn and dismisses the question", async () => {
+  const { client, recipient, answers, deliveries, close } = await createQuestionHarness();
   try {
     await client.sendAgentMessage(recipient.id, "Use red instead", { activeTurnBehavior: "steer" });
     const finished = await client.waitForFinish(recipient.id);
     expect(finished.status).toBe("idle");
     expect(finished.final?.pendingPermissions ?? []).toEqual([]);
     expect(answers).toEqual([]);
+    expect(deliveries).toEqual([
+      { text: "Ask which color to use", delivery: undefined },
+      { text: "Use red instead", delivery: undefined },
+    ]);
   } finally {
     await close();
   }

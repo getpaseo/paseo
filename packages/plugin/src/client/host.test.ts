@@ -1,6 +1,10 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { ComponentProps } from "react";
 import type {
+  ContextMenu,
+  ContextMenuProps,
+  DropdownMenu,
+  DropdownMenuProps,
   StreamedText,
   StreamedTextProps,
   Modal,
@@ -125,6 +129,8 @@ describe("plugin attachment sources", () => {
 
 describe("plugin UI contracts", () => {
   it("exposes presentation capabilities from the UI entry", () => {
+    expectTypeOf<ComponentProps<typeof ContextMenu>>().toEqualTypeOf<ContextMenuProps>();
+    expectTypeOf<ComponentProps<typeof DropdownMenu>>().toEqualTypeOf<DropdownMenuProps>();
     expectTypeOf<ComponentProps<typeof StreamedText>>().toEqualTypeOf<StreamedTextProps>();
     expectTypeOf<ComponentProps<typeof Modal>>().toEqualTypeOf<ModalProps>();
     expectTypeOf<ComponentProps<typeof SettingsSection>>().toEqualTypeOf<SettingsSectionProps>();

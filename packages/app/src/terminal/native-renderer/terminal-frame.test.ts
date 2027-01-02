@@ -3,21 +3,53 @@ import { describe, expect, test } from "vitest";
 import graphemeRows from "../../../modules/paseo-terminal/android/src/androidTest/assets/grapheme-rows.json";
 import { PASEO_TERMINAL_STYLE_FLAGS } from "../../../modules/paseo-terminal/contract";
 import { encodeTerminalFrame } from "../../../modules/paseo-terminal/frame-encoding";
-import {
-  createTerminalCellStyleResolver,
-  DEFAULT_TERMINAL_THEME,
-  parseTerminalColor,
-} from "./colors";
+import { parseTerminalColor } from "../terminal-colors";
+import { createTerminalCellStyleResolver } from "./colors";
 import { createNativeHeadlessTerminal } from "./headless-terminal-state";
 import { buildTerminalFrame } from "./terminal-frame";
 import { createNativeTerminalOutputDrain } from "./headless-terminal-output-drain";
 import { resolveMeasuredNativeTerminalSize } from "./terminal-size-measurement";
+import { darkTheme, lightTheme } from "@/styles/theme";
+import { contrastRatio } from "@/utils/color";
 
-const resolver = createTerminalCellStyleResolver(DEFAULT_TERMINAL_THEME);
-const RED = parseTerminalColor(DEFAULT_TERMINAL_THEME.red, 0);
-const FOREGROUND = parseTerminalColor(DEFAULT_TERMINAL_THEME.foreground, 0);
+const THEME = darkTheme.colors.terminal;
+const resolver = createTerminalCellStyleResolver(THEME);
+const RED = parseTerminalColor(THEME.red, 0);
+const FOREGROUND = parseTerminalColor(THEME.foreground, 0);
 
-async function frameFor(output: string, options: { cols?: number; rows?: number } = {}) {
+function argbToHex(argb: number): string {
+  return `#${(argb & 0xffffff).toString(16).padStart(6, "0")}`;
+}
+
+function styleAtColumn(
+  row: { styles: number[] },
+  targetColumn: number,
+  defaultBackground: number,
+): { foreground: number; background: number; flags: number } {
+  let col = 0;
+  for (let index = 0; index < row.styles.length; index += 4) {
+    const span = row.styles[index];
+    if (targetColumn >= col && targetColumn < col + span) {
+      const background = row.styles[index + 2];
+      return {
+        foreground: row.styles[index + 1],
+        background: background === 0 ? defaultBackground : background,
+        flags: row.styles[index + 3],
+      };
+    }
+    col += span;
+  }
+  throw new Error(`Column ${targetColumn} out of bounds`);
+}
+
+async function frameFor(
+  output: string,
+  options: {
+    cols?: number;
+    rows?: number;
+    cellResolver?: ReturnType<typeof createTerminalCellStyleResolver>;
+  } = {},
+) {
   const terminal = createNativeHeadlessTerminal({
     cols: options.cols ?? 20,
     rows: options.rows ?? 4,
@@ -27,7 +59,12 @@ async function frameFor(output: string, options: { cols?: number; rows?: number 
   terminal.dispose();
   return {
     state,
-    frame: buildTerminalFrame({ state, columns: state.cols, resolver, selection: null }),
+    frame: buildTerminalFrame({
+      state,
+      columns: state.cols,
+      resolver: options.cellResolver ?? resolver,
+      selection: null,
+    }),
   };
 }
 
@@ -57,6 +94,18 @@ function clusterStartCells(row: { text: string; cells: number[] }, segmenter: In
 }
 
 describe("native terminal frame", () => {
+  test("fills in the colors a theme leaves out", () => {
+    const bare = createTerminalCellStyleResolver({
+      ...THEME,
+      foreground: "",
+      background: "",
+      cursor: "",
+    });
+
+    expect(bare.backgroundColor).toBe(0xff181b1a);
+    expect(bare.cursorColor).toBe(0xfffafafa);
+  });
+
   test("keeps each Hangul syllable on xterm's two-column allocation", async () => {
     const { frame } = await frameFor("> 안녕하세요");
 
@@ -130,7 +179,7 @@ describe("native terminal frame", () => {
 
   test("resolves inverse and dim into paint colors", async () => {
     const { frame } = await frameFor("\x1b[7mI\x1b[0m\x1b[2mD\x1b[0m");
-    const background = parseTerminalColor(DEFAULT_TERMINAL_THEME.background, 0);
+    const background = parseTerminalColor(THEME.background, 0);
 
     expect(frame.rows[0].styles.slice(0, 8)).toEqual([
       1,
@@ -195,6 +244,97 @@ describe("native terminal frame", () => {
     );
 
     expect(actual).toEqual(graphemeRows);
+  });
+
+  test("raises low-contrast ANSI white, bright white, and yellow text to 4.5:1 in the light theme", async () => {
+    const lightResolver = createTerminalCellStyleResolver(lightTheme.colors.terminal);
+    const { frame } = await frameFor(
+      "\x1b[37mWHITE TEXT\x1b[0m \x1b[97mBRIGHT\x1b[0m \x1b[33mYELLOW\x1b[0m",
+      { cols: 30, rows: 1, cellResolver: lightResolver },
+    );
+    const row = frame.rows[0];
+
+    for (const col of [0, 11, 18]) {
+      const style = styleAtColumn(row, col, lightResolver.backgroundColor);
+      expect(
+        contrastRatio(argbToHex(style.foreground), argbToHex(style.background)),
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+    // Spaces inside styled white text keep the same adjusted foreground so words stay in one run.
+    expect(row.styles[0]).toBe(10);
+  });
+
+  test("raises low-contrast ANSI black text in the dark theme without changing readable white", async () => {
+    const { frame } = await frameFor(
+      "\x1b[30mBLACK\x1b[0m \x1b[37mWHITE\x1b[0m \x1b[97mBRIGHT\x1b[0m",
+      {
+        cols: 24,
+        rows: 1,
+      },
+    );
+    const row = frame.rows[0];
+    const blackStyle = styleAtColumn(row, 0, resolver.backgroundColor);
+    const whiteStyle = styleAtColumn(row, 6, resolver.backgroundColor);
+    const brightWhiteStyle = styleAtColumn(row, 12, resolver.backgroundColor);
+
+    expect(
+      contrastRatio(argbToHex(blackStyle.foreground), argbToHex(blackStyle.background)),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(whiteStyle.foreground).toBe(parseTerminalColor(THEME.white, 0));
+    expect(brightWhiteStyle.foreground).toBe(parseTerminalColor(THEME.brightWhite, 0));
+  });
+
+  test("preserves white cell backgrounds and excludes powerline and box/block glyphs from contrast adjustment", async () => {
+    const lightResolver = createTerminalCellStyleResolver(lightTheme.colors.terminal);
+    const { frame } = await frameFor("\x1b[30;47mA\x1b[0m\x1b[37m│█\uE0B0\x1b[0m", {
+      cols: 10,
+      rows: 1,
+      cellResolver: lightResolver,
+    });
+    const row = frame.rows[0];
+
+    const blackOnWhite = styleAtColumn(row, 0, lightResolver.backgroundColor);
+    expect(blackOnWhite.background).toBe(0xffffffff);
+    expect(
+      contrastRatio(argbToHex(blackOnWhite.foreground), argbToHex(blackOnWhite.background)),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    const lightWhite = parseTerminalColor(lightTheme.colors.terminal.white, 0);
+    for (const col of [1, 2, 3]) {
+      expect(styleAtColumn(row, col, lightResolver.backgroundColor).foreground).toBe(lightWhite);
+    }
+  });
+
+  test("raises dim low-contrast text (including dim yellow after alpha blending) to at least 2.25:1", async () => {
+    const lightResolver = createTerminalCellStyleResolver(lightTheme.colors.terminal);
+    const { frame } = await frameFor("\x1b[37mW\x1b[2mw\x1b[0m\x1b[33mY\x1b[2my\x1b[0m", {
+      cols: 8,
+      rows: 1,
+      cellResolver: lightResolver,
+    });
+    const row = frame.rows[0];
+    const compositedContrast = (style: { foreground: number; background: number }) => {
+      const alpha = ((style.foreground >>> 24) & 0xff) / 255;
+      const blend = (bg: number, fg: number) => Math.round(bg + (fg - bg) * alpha);
+      const r = blend((style.background >>> 16) & 0xff, (style.foreground >>> 16) & 0xff);
+      const g = blend((style.background >>> 8) & 0xff, (style.foreground >>> 8) & 0xff);
+      const b = blend(style.background & 0xff, style.foreground & 0xff);
+      const rendered = ((r << 16) | (g << 8) | b) >>> 0;
+      return contrastRatio(argbToHex(rendered), argbToHex(style.background));
+    };
+
+    for (const [normalCol, dimCol] of [
+      [0, 1],
+      [2, 3],
+    ] as const) {
+      const normal = styleAtColumn(row, normalCol, lightResolver.backgroundColor);
+      const dim = styleAtColumn(row, dimCol, lightResolver.backgroundColor);
+      const normalContrast = compositedContrast(normal);
+      const dimContrast = compositedContrast(dim);
+
+      expect(dimContrast).toBeGreaterThanOrEqual(2.25);
+      expect(dimContrast).toBeLessThan(normalContrast);
+    }
   });
 });
 

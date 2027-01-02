@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +18,7 @@ import {
 } from "./protocol.js";
 import { WORKER_SOURCE } from "./worker-source.js";
 
+const WORKER_FILE_NAME = "process-launcher-worker.cjs";
 const MAX_SUN_PATH_BYTES = 103;
 const HEADER_READ_TIMEOUT_MS = 5_000;
 const CLOSE_GRACE_TIMEOUT_MS = 2_000;
@@ -65,6 +66,8 @@ interface SessionEntry {
   awaitingSpawned: boolean;
   responseTimer: NodeJS.Timeout | null;
   responseImmediate: NodeJS.Immediate | null;
+  attachTimer: NodeJS.Timeout | null;
+  attachImmediate: NodeJS.Immediate | null;
   stallExtensions: number;
 }
 
@@ -87,6 +90,13 @@ function buildHelperEnv(): NodeJS.ProcessEnv {
     }
   }
   return env;
+}
+
+async function prepareDefaultHelper(socketDir: string): Promise<HelperCommandSpec> {
+  // Inline source would let an unrelated pkill -f pattern match the shared helper.
+  const workerPath = path.join(socketDir, WORKER_FILE_NAME);
+  await writeFile(workerPath, WORKER_SOURCE, { mode: 0o600 });
+  return { executable: process.execPath, args: [workerPath] };
 }
 
 async function createPrivateSocketDirectory(preferredBaseDir?: string): Promise<{
@@ -137,7 +147,9 @@ export class ProxySession {
   private helperPidValue: number | null = null;
   private nextRequestId = 1;
   private ipcMessagesReceived = 0;
+  private socketActivitySeq = 0;
   private readyTimer: NodeJS.Timeout | null = null;
+  private readyImmediate: NodeJS.Immediate | null = null;
   private retiredCleanupTimer: NodeJS.Timeout | null = null;
   private unexpectedDeathHandled = false;
   private closePromise: Promise<void> | null = null;
@@ -180,6 +192,8 @@ export class ProxySession {
       awaitingSpawned: true,
       responseTimer: null,
       responseImmediate: null,
+      attachTimer: null,
+      attachImmediate: null,
       stallExtensions: 0,
     };
 
@@ -258,12 +272,13 @@ export class ProxySession {
         this.options.socketBaseDir,
       );
       this.socketDir = socketDir;
+      const command = this.options.helperCommand ?? (await prepareDefaultHelper(socketDir));
       if (this.status === "closing" || this.status === "closed") {
         await this.cleanupSocketDir();
         return;
       }
       await this.listenUnixSocket(socketPath);
-      await this.spawnHelperAndWaitReady(socketPath);
+      await this.spawnHelperAndWaitReady(socketPath, command);
     } catch (error) {
       this.handleUnexpectedDeath(error instanceof Error ? error : new Error(String(error)), true);
       throw error;
@@ -294,16 +309,11 @@ export class ProxySession {
     });
   }
 
-  private spawnHelperAndWaitReady(socketPath: string): Promise<void> {
+  private spawnHelperAndWaitReady(socketPath: string, command: HelperCommandSpec): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const command = this.options.helperCommand?.executable ?? process.execPath;
-      const args = this.options.helperCommand
-        ? [...this.options.helperCommand.args]
-        : ["-e", WORKER_SOURCE];
-
       let helper: ChildProcess;
       try {
-        helper = nodeSpawn(command, args, {
+        helper = nodeSpawn(command.executable, command.args, {
           env: buildHelperEnv(),
           stdio: ["ignore", "ignore", "ignore", "ipc"],
         });
@@ -341,13 +351,19 @@ export class ProxySession {
 
       this.readyTimer = setTimeout(() => {
         this.readyTimer = null;
-        rejectReady(
-          createErrnoError(
-            `Process launcher helper failed to become ready within ${this.options.responseTimeoutMs}ms`,
-            "ETIMEDOUT",
-            -os.constants.errno.ETIMEDOUT,
-          ),
-        );
+        // Defer past one I/O poll so a queued IPC "ready" frame from a transient
+        // daemon event-loop stall is read before failing helper startup.
+        this.readyImmediate = setImmediate(() => {
+          this.readyImmediate = null;
+          rejectReady(
+            createErrnoError(
+              `Process launcher helper failed to become ready within ${this.options.responseTimeoutMs}ms`,
+              "ETIMEDOUT",
+              -os.constants.errno.ETIMEDOUT,
+            ),
+          );
+        });
+        this.readyImmediate.unref();
       }, this.options.responseTimeoutMs);
       this.readyTimer.unref();
 
@@ -414,34 +430,80 @@ export class ProxySession {
     });
   }
 
-  private handleIncomingSocket(socket: net.Socket): void {
-    let headerSettled = false;
+  private get headerReadTimeoutMs(): number {
+    return Math.min(this.options.responseTimeoutMs, HEADER_READ_TIMEOUT_MS);
+  }
 
-    const headerTimer = setTimeout(() => {
-      if (!headerSettled) {
-        headerSettled = true;
-        cleanupHeaderListeners();
-        socket.destroy();
-      }
-    }, HEADER_READ_TIMEOUT_MS);
-    headerTimer.unref();
+  private get attachTimeoutMs(): number {
+    return Math.min(this.options.responseTimeoutMs, HEADER_READ_TIMEOUT_MS);
+  }
+
+  private handleIncomingSocket(socket: net.Socket): void {
+    this.socketActivitySeq += 1;
+    let headerSettled = false;
+    let headerTimer: NodeJS.Timeout | null = null;
+    let headerImmediate: NodeJS.Immediate | null = null;
+    const headerTimeoutMs = this.headerReadTimeoutMs;
 
     const cleanupHeaderListeners = (): void => {
-      clearTimeout(headerTimer);
+      if (headerTimer !== null) {
+        clearTimeout(headerTimer);
+        headerTimer = null;
+      }
+      if (headerImmediate !== null) {
+        clearImmediate(headerImmediate);
+        headerImmediate = null;
+      }
       socket.off("readable", onReadable);
-      socket.off("end", onPrematureClose);
+      socket.off("end", onPrematureEnd);
       socket.off("close", onPrematureClose);
-      socket.off("error", onPrematureClose);
+      socket.off("error", onPrematureError);
     };
 
-    const onPrematureClose = (): void => {
+    const failPrematureHeader = (reason: string, error?: Error): void => {
       if (headerSettled) {
         return;
       }
       headerSettled = true;
       cleanupHeaderListeners();
+      if (this.status !== "closing" && this.status !== "closed") {
+        this.options.logger?.warn?.(
+          {
+            helperPid: this.helperPidValue,
+            reason,
+            readableLength: socket.readableLength,
+            ...(error ? { err: error } : {}),
+          },
+          "Process launcher incoming stdio socket closed before header completed",
+        );
+      }
       socket.destroy();
     };
+
+    const onPrematureEnd = (): void => failPrematureHeader("end");
+    const onPrematureClose = (): void => failPrematureHeader("close");
+    const onPrematureError = (error: Error): void => failPrematureHeader("error", error);
+
+    headerTimer = setTimeout(() => {
+      headerTimer = null;
+      // Defer past one I/O poll so a daemon event-loop stall never destroys a
+      // healthy socket whose 24-byte header is already buffered in the kernel.
+      headerImmediate = setImmediate(() => {
+        headerImmediate = null;
+        if (headerSettled) {
+          return;
+        }
+        headerSettled = true;
+        cleanupHeaderListeners();
+        this.options.logger?.warn?.(
+          { helperPid: this.helperPidValue, timeoutMs: headerTimeoutMs },
+          "Process launcher incoming stdio socket timed out reading header",
+        );
+        socket.destroy();
+      });
+      headerImmediate.unref();
+    }, headerTimeoutMs);
+    headerTimer.unref();
 
     const onReadable = (): void => {
       if (headerSettled) {
@@ -456,6 +518,14 @@ export class ProxySession {
 
       const decoded = decodeSocketHeader(header);
       if (!decoded || !timingSafeEqual(decoded.token, this.token)) {
+        this.options.logger?.warn?.(
+          {
+            helperPid: this.helperPidValue,
+            headerLength: header.length,
+            reason: decoded ? "invalid_token" : "invalid_header",
+          },
+          "Process launcher incoming stdio socket rejected invalid header",
+        );
         socket.destroy();
         return;
       }
@@ -466,13 +536,17 @@ export class ProxySession {
         return;
       }
 
+      this.socketActivitySeq += 1;
       entry.handle.attachSocket(decoded.fd, socket);
+      if (entry.handle.phase !== "spawning") {
+        this.clearEntryTimers(entry);
+      }
     };
 
     socket.on("readable", onReadable);
-    socket.once("end", onPrematureClose);
+    socket.once("end", onPrematureEnd);
     socket.once("close", onPrematureClose);
-    socket.once("error", onPrematureClose);
+    socket.once("error", onPrematureError);
   }
 
   private flushQueuedDispatches(): void {
@@ -545,6 +619,70 @@ export class ProxySession {
     }, this.options.responseTimeoutMs);
   }
 
+  private armAttachTimer(entry: SessionEntry): void {
+    this.clearEntryTimers(entry);
+    const attachTimeoutMs = this.attachTimeoutMs;
+    entry.attachTimer = setTimeout(() => {
+      entry.attachTimer = null;
+      // Defer across at least two idle I/O poll turns so a daemon event-loop stall lets
+      // libuv accept queued Unix sockets (one per uv__io_poll turn in uv__server_io) and
+      // read their 24-byte headers before timing out, while capping drain turns so heavy
+      // unrelated traffic cannot starve a genuinely missing socket.
+      const maxDrainTicks = Math.min(512, Math.max(16, this.entries.size * 4));
+      let lastActivity = this.socketActivitySeq;
+      let idleTicks = 0;
+      let drainTicks = 0;
+
+      const checkAttachAfterPoll = (): void => {
+        entry.attachImmediate = null;
+        if (entry.handle.phase !== "spawning" || !this.entries.has(entry.id)) {
+          return;
+        }
+        drainTicks += 1;
+        if (this.socketActivitySeq !== lastActivity) {
+          lastActivity = this.socketActivitySeq;
+          idleTicks = 0;
+        } else {
+          idleTicks += 1;
+        }
+        if (idleTicks < 2 && drainTicks < maxDrainTicks) {
+          entry.attachImmediate = setImmediate(checkAttachAfterPoll);
+          return;
+        }
+        this.handleAttachTimeout(entry, attachTimeoutMs);
+      };
+
+      entry.attachImmediate = setImmediate(checkAttachAfterPoll);
+    }, attachTimeoutMs);
+  }
+
+  private handleAttachTimeout(entry: SessionEntry, attachTimeoutMs: number): void {
+    const missingFds = entry.handle.missingAttachFds;
+    this.options.logger?.warn?.(
+      {
+        command: entry.payload.command,
+        pid: entry.handle.pid,
+        missingFds,
+        timeoutMs: attachTimeoutMs,
+        helperPid: this.helperPidValue,
+      },
+      "Process launcher timed out attaching child stdio sockets",
+    );
+
+    if (!this.server.listening) {
+      this.options.onRetireRequested(this, "socket_server_closed");
+    }
+
+    const error = createErrnoError(
+      `Process launcher timed out after ${attachTimeoutMs}ms attaching stdio sockets [${missingFds.join(", ")}] for ${entry.payload.command}`,
+      "ETIMEDOUT",
+      -os.constants.errno.ETIMEDOUT,
+      `spawn ${entry.payload.command}`,
+      entry.payload.command,
+    );
+    entry.handle.failBeforeSpawn(error);
+  }
+
   private handleSpawnTimeout(entry: SessionEntry): void {
     this.clearEntryTimers(entry);
     this.entries.delete(entry.id);
@@ -588,6 +726,9 @@ export class ProxySession {
       this.clearEntryTimers(entry);
       entry.awaitingSpawned = false;
       entry.handle.handleSpawned(message.pid);
+      if (entry.handle.phase === "spawning" && this.entries.has(entry.id)) {
+        this.armAttachTimer(entry);
+      }
       return;
     }
 
@@ -640,10 +781,9 @@ export class ProxySession {
         return;
       }
 
-      // Keep the entry registered until `handle` emits "close" (invoking `settleEntry`),
-      // because direct Unix stdio sockets may still be arriving for fast-exiting children.
-      this.clearEntryTimers(entry);
-      entry.awaitingSpawned = false;
+      // Keep both the entry and any active pre-spawn attachTimer armed until `handle`
+      // leaves "spawning": fast-exiting children still need their buffered stdio sockets
+      // to attach, while genuinely lost sockets must settle at attachTimeoutMs.
       entry.handle.handleExit(message.code, message.signal);
     }
   }
@@ -684,14 +824,7 @@ export class ProxySession {
 
     for (const entry of entriesToFail) {
       this.clearEntryTimers(entry);
-      if (entry.handle.hasProcessExited) {
-        continue;
-      }
-      if (entry.handle.pid === undefined) {
-        entry.handle.failBeforeSpawn(crashError);
-      } else {
-        entry.handle.failAfterHelperCrash(crashError);
-      }
+      entry.handle.handleHelperLost(crashError);
     }
   }
 
@@ -780,14 +913,7 @@ export class ProxySession {
     }
 
     for (const entry of remainingEntries) {
-      if (entry.handle.hasProcessExited || !entry.handle.isActive) {
-        continue;
-      }
-      if (entry.handle.pid === undefined) {
-        entry.handle.failBeforeSpawn(closeError);
-      } else {
-        entry.handle.failAfterHelperCrash(closeError);
-      }
+      entry.handle.handleHelperLost(closeError);
     }
 
     await this.cleanupSocketDir();
@@ -842,12 +968,24 @@ export class ProxySession {
       clearImmediate(entry.responseImmediate);
       entry.responseImmediate = null;
     }
+    if (entry.attachTimer !== null) {
+      clearTimeout(entry.attachTimer);
+      entry.attachTimer = null;
+    }
+    if (entry.attachImmediate !== null) {
+      clearImmediate(entry.attachImmediate);
+      entry.attachImmediate = null;
+    }
   }
 
   private clearReadyTimer(): void {
     if (this.readyTimer !== null) {
       clearTimeout(this.readyTimer);
       this.readyTimer = null;
+    }
+    if (this.readyImmediate !== null) {
+      clearImmediate(this.readyImmediate);
+      this.readyImmediate = null;
     }
   }
 

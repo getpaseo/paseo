@@ -1,10 +1,21 @@
-import { createContext, useContext } from "react";
-import type { View } from "react-native";
+import { createContext, useContext, type ReactNode } from "react";
+import type { View, ViewProps } from "react-native";
 import type { SharedValue } from "react-native-reanimated";
 import { measureInWindow } from "./measure";
 
+export interface RawKeyboardTranslateViewProps extends ViewProps {
+  children: ReactNode;
+  enabled?: boolean;
+  /** Space between the view's resting bottom edge and the bottom of the window. */
+  bottomClearance?: number;
+  /** Minimum gap kept between the view's bottom edge and the top of an open keyboard. */
+  keyboardGap?: number;
+}
+
 export interface KeyboardShiftContextValue {
   shift: SharedValue<number>;
+  /** Raw keyboard height in window points (not `bottomInset`-subtracted), updated on the UI thread. */
+  rawHeight: SharedValue<number>;
   /** Space reserved at keyboard boundaries, never updated by animation frames. */
   layoutShift: SharedValue<number>;
   isMoving: SharedValue<boolean>;
@@ -18,6 +29,32 @@ export const KeyboardShiftContext = createContext<KeyboardShiftContextValue | nu
  * above are not: it changes when a keyboard motion starts and ends, never per frame.
  */
 export const KeyboardTargetShiftContext = createContext(0);
+
+export interface KeyboardRawHeightState {
+  /** Raw keyboard height at the current or target endpoint (0 when closing or closed). */
+  readonly target: number;
+  /**
+   * Reserved raw keyboard height: jumps immediately on open and stays reserved through dismissal
+   * so window-anchored layouts never expand back into navigation while still lifted.
+   */
+  readonly reserved: number;
+}
+
+const DEFAULT_RAW_HEIGHT_STATE: KeyboardRawHeightState = { target: 0, reserved: 0 };
+
+/**
+ * Raw keyboard height state updated at keyboard motion boundaries (never per frame).
+ */
+export const KeyboardRawHeightContext =
+  createContext<KeyboardRawHeightState>(DEFAULT_RAW_HEIGHT_STATE);
+
+/** Overrides the raw keyboard height state for subtrees under test. */
+export const KeyboardRawHeightProvider = KeyboardRawHeightContext.Provider;
+
+/** Read `{ target, reserved }` raw keyboard heights in window points (0 when closed). */
+export function useRawKeyboardHeightState(): KeyboardRawHeightState {
+  return useContext(KeyboardRawHeightContext);
+}
 
 /** How the nearest KeyboardTranslateView moves its descendants with the keyboard. */
 export interface KeyboardTranslation {

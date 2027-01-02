@@ -48,7 +48,6 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
     agentId: string;
     parentAgentId: string;
     parentServerId?: string;
-    localServerId?: string;
   }> = [];
   inFlightAgentIds = new Set<string>();
   readonly settledDuringCancellationAgentIds = new Set<string>();
@@ -72,6 +71,8 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
       ? ({ status: "settled" } as const)
       : ({ status: "not_running" } as const);
   }
+
+  async stopPendingResume(): Promise<void> {}
 
   async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
     this.archivedAgentIds.push(agentId);
@@ -128,7 +129,6 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
     input: {
       parentAgentId: string;
       parentServerId?: string;
-      localServerId?: string;
     },
   ): Promise<{
     record: StoredAgentRecord;
@@ -143,7 +143,7 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
       throw new Error(`Agent not found: ${agentId}`);
     }
     const previousParentAgentId = getParentAgentIdFromLabels(existing.labels);
-    const parentServerId = input.parentServerId ?? input.localServerId ?? null;
+    const parentServerId = input.parentServerId ?? null;
     const labels = {
       ...existing.labels,
       [PARENT_AGENT_ID_LABEL]: input.parentAgentId,
@@ -349,7 +349,7 @@ describe("agent lifecycle commands", () => {
         {
           agentId: "agent-1",
           parentAgentId: "parent-agent",
-          localServerId: "srv_local",
+          parentServerId: "srv_local",
         },
       ),
     ).resolves.toEqual({
@@ -373,7 +373,7 @@ describe("agent lifecycle commands", () => {
       {
         agentId: "agent-1",
         parentAgentId: "parent-agent",
-        localServerId: "srv_local",
+        parentServerId: "srv_local",
       },
     ]);
   });

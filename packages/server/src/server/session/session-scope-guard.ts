@@ -1,5 +1,6 @@
 import nodePath from "node:path";
 import type { AgentPersistenceHandle } from "@getpaseo/protocol/agent-types";
+import type { PluginNotificationOpenTarget } from "@getpaseo/protocol/messages";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 import {
   normalizeScopePath,
@@ -8,7 +9,14 @@ import {
   type SessionAuthorization,
   type WorkspaceScopeTarget,
 } from "../authorization/index.js";
-import { isPathInsideRoot } from "../../utils/path.js";
+import {
+  expandTilde,
+  isPathInsideRoot,
+  looksLikeDefiniteWindowsPath,
+  selfAndAncestors,
+} from "../../utils/path.js";
+import { expandUserPath, resolvePathFromBase } from "../path-utils.js";
+import { compareWorkspaceAge } from "../workspace-registry.js";
 
 export type ScheduleScopeTarget =
   | { readonly type: "agent"; readonly agentId: string }
@@ -44,6 +52,12 @@ export interface SessionScopeResolver {
   allowsProject(project: ProjectScopeTarget): boolean;
   allowsRawPath(candidatePath: string): boolean;
   allowsCwdAndOptionalRelative(cwd: string, relativePath?: string): boolean;
+  /**
+   * Whether the session may read this one file: any file in scope, or a saved attachment.
+   * Attachments live outside every workspace and record no owner. Their names cannot be guessed or
+   * listed, so naming one exactly is what grants the read.
+   */
+  allowsFileRead(cwd: string, relativePath?: string): boolean;
   allowsAgentId(agentId: string): Promise<boolean>;
   allowsAgentIdSync(agentId: string): boolean;
   allowsTerminalId(terminalId: string): boolean;
@@ -55,8 +69,16 @@ export interface SessionScopeResolver {
 export interface SessionScopeResolverDeps {
   readonly authorization: SessionAuthorization;
   readonly localServerId?: string;
+  isAttachmentFile(filePath: string): boolean;
   listProjects(): Promise<readonly ProjectScopeTarget[]>;
+  /** The workspaces that can grant access: the active ones and the ones the scope names. */
   listWorkspaces(): Promise<readonly WorkspaceScopeTarget[]>;
+  /**
+   * Workspaces saved at one of these directories, archived ones included: an archived workspace
+   * still owns its directory, which can put a path out of scope. Undefined when they cannot be
+   * looked up, which denies whatever depends on knowing the owner.
+   */
+  peekWorkspacesAtSync(directories: readonly string[]): readonly WorkspaceScopeTarget[] | undefined;
   peekWorkspaceSync?(workspaceId: string): WorkspaceScopeTarget | undefined;
   getAgent(agentId: string): Promise<ScopedLocationTarget | undefined>;
   getAgentSync(agentId: string): ScopedLocationTarget | undefined;
@@ -86,6 +108,13 @@ function bestMatchByPath<T>(
   return best;
 }
 
+/** The directories a workspace containing `candidatePath` can be saved at. */
+function enclosingSpellings(candidatePath: string): string[] {
+  const spelled = expandTilde(candidatePath);
+  const absolute = looksLikeDefiniteWindowsPath(spelled) ? spelled : nodePath.resolve(spelled);
+  return [...new Set([absolute, normalizeScopePath(spelled)].flatMap(selfAndAncestors))];
+}
+
 /** Creates the single shared ownership resolver used by requests, watches, downloads, and delivery. */
 export function createSessionScopeResolver(deps: SessionScopeResolverDeps): SessionScopeResolver {
   const projects = new Map<string, ProjectScopeTarget>();
@@ -106,8 +135,16 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     bestMatchByPath(projects.values(), (project) => project.path, candidatePath);
   const getWorkspace = (workspaceId: string) =>
     workspaces.get(workspaceId) ?? deps.peekWorkspaceSync?.(workspaceId);
-  const getWorkspaceForPath = (candidatePath: string) =>
-    bestMatchByPath(workspaces.values(), (workspace) => workspace.cwd, candidatePath);
+  /** The workspace that owns `candidatePath`: null if none does, undefined if it cannot be told. */
+  const getWorkspaceForPath = (candidatePath: string) => {
+    const saved = deps.peekWorkspacesAtSync(enclosingSpellings(candidatePath));
+    if (!saved) return undefined;
+    const age = ({ id, createdAt = "" }: WorkspaceScopeTarget) => ({ workspaceId: id, createdAt });
+    const oldestFirst = [...workspaces.values(), ...saved].sort((left, right) =>
+      compareWorkspaceAge(age(left), age(right)),
+    );
+    return bestMatchByPath(oldestFirst, (workspace) => workspace.cwd, candidatePath) ?? null;
+  };
   const withProjectWorkspaces = (project: ProjectScopeTarget): ProjectScopeTarget => {
     if (!deps.authorization.hasProjectOrWorkspaceConstraint()) return project;
     let hasAllowedWorkspace = false;
@@ -141,31 +178,44 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     const workspace = getWorkspace(workspaceId);
     return workspace !== undefined && allowsWorkspace(workspace);
   };
-  const allowsRawPath = (candidatePath: string): boolean => {
-    if (!deps.authorization.allowsPath(candidatePath)) return false;
-    if (!deps.authorization.hasProjectOrWorkspaceConstraint()) return true;
-    const workspace = getWorkspaceForPath(candidatePath);
-    if (workspace) return allowsWorkspace(workspace);
+  const allowsOwnedPath = (
+    candidatePath: string,
+    owner: WorkspaceScopeTarget | null | undefined,
+  ): boolean => {
+    if (owner === undefined) return false;
+    if (owner) return allowsWorkspace(owner);
     const project = getProjectForPath(candidatePath);
     return project !== undefined && allowsProject(project);
   };
+  const allowsRawPath = (candidatePath: string): boolean => {
+    if (!deps.authorization.allowsPath(candidatePath)) return false;
+    if (!deps.authorization.hasProjectOrWorkspaceConstraint()) return true;
+    return allowsOwnedPath(candidatePath, getWorkspaceForPath(candidatePath));
+  };
   const allowsCwdAndOptionalRelative = (cwd: string, relativePath?: string): boolean => {
-    if (!allowsRawPath(cwd)) return false;
+    if (!deps.authorization.allowsPath(cwd)) return false;
+    const constrained = deps.authorization.hasProjectOrWorkspaceConstraint();
+    const ownerWs = constrained ? getWorkspaceForPath(cwd) : null;
+    if (constrained && !allowsOwnedPath(cwd, ownerWs)) return false;
     if (relativePath === undefined || relativePath === "") return true;
     const resolved = nodePath.resolve(cwd, relativePath);
     if (!deps.authorization.allowsPath(resolved)) return false;
-    if (!deps.authorization.hasProjectOrWorkspaceConstraint()) return true;
-    const ownerWs = getWorkspaceForPath(cwd);
-    if (ownerWs && !allowsWorkspace(ownerWs)) return false;
+    if (!constrained) return true;
     const targetWs = getWorkspaceForPath(resolved);
+    if (targetWs === undefined) return false;
     if (targetWs) return allowsWorkspace(targetWs);
-    return ownerWs !== undefined
+    return ownerWs
       ? !nodePath.relative(nodePath.resolve(ownerWs.cwd ?? cwd), resolved).startsWith("..")
       : allowsRawPath(resolved);
   };
+  const allowsFileRead = (cwd: string, relativePath?: string): boolean =>
+    allowsCwdAndOptionalRelative(cwd, relativePath) ||
+    deps.isAttachmentFile(resolvePathFromBase(expandUserPath(cwd), relativePath ?? "."));
   const resolveProjectIdForCwd = (cwd: string | undefined): string | null | undefined => {
     if (!cwd) return undefined;
-    return getWorkspaceForPath(cwd)?.projectId ?? getProjectForPath(cwd)?.id;
+    const owner = getWorkspaceForPath(cwd);
+    if (owner === undefined) return undefined;
+    return owner?.projectId ?? getProjectForPath(cwd)?.id;
   };
   const allowsLocationSync = (target: ScopedLocationTarget): boolean =>
     deps.authorization.allowsLocation({
@@ -209,6 +259,7 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     allowsProject,
     allowsRawPath,
     allowsCwdAndOptionalRelative,
+    allowsFileRead,
     allowsAgentId,
     allowsAgentIdSync,
     allowsTerminalId,
@@ -347,6 +398,11 @@ async function checkResumeAgent(
 
 type InboundChecker<T extends SessionInboundMessage["type"]> =
   | "unrestricted"
+  /**
+   * Unrestricted, and dispatched without waiting for a scope lookup. For a request that names
+   * nothing a scope covers and is followed at once by binary frames that need it registered.
+   */
+  | "admit_on_arrival"
   | "deny_scoped"
   | ((
       msg: InboundOf<T>,
@@ -382,6 +438,9 @@ const fsSingle = (msg: { cwd: string; path?: string }, ctx: SessionScopeResolver
   ctx.allowsCwdAndOptionalRelative(msg.cwd, msg.path)
     ? ALLOW
     : deny("Filesystem path is outside session scope");
+
+const fileRead = (msg: { cwd: string; path?: string }, ctx: SessionScopeResolver) =>
+  ctx.allowsFileRead(msg.cwd, msg.path) ? ALLOW : deny("Filesystem path is outside session scope");
 
 /** Compile-time exhaustive, schema-typed scope check table over every `SessionInboundMessage`. */
 export const INBOUND_SCOPE_CHECKERS: {
@@ -490,6 +549,8 @@ export const INBOUND_SCOPE_CHECKERS: {
   "checkout.commits.list.request": loc,
   "checkout.worktrees.list.request": loc,
   "checkout.discard_changes.request": loc,
+  "checkout.fetch.request": loc,
+  "checkout.sync.request": loc,
   "checkout.forge.get_check_details.request": loc,
   "checkout.forge.set_auto_merge.request": loc,
   "checkout.github.get_check_details.request": loc,
@@ -535,9 +596,11 @@ export const INBOUND_SCOPE_CHECKERS: {
   "daemon.get_pairing_offer.request": "unrestricted",
   "daemon.get_status.request": "unrestricted",
   "daemon.tailscale.set.request": "unrestricted",
+  "daemon.relay.set.request": "unrestricted",
   "daemon.update.request": "unrestricted",
   delete_agent_request: loc,
-  "diagnostics.request": "unrestricted",
+  // The report covers the whole host and ends with the daemon log, which names other workspaces.
+  "diagnostics.request": "deny_scoped",
   dictation_stream_cancel: "unrestricted",
   dictation_stream_chunk: "unrestricted",
   dictation_stream_finish: "unrestricted",
@@ -550,9 +613,10 @@ export const INBOUND_SCOPE_CHECKERS: {
   fetch_recent_provider_sessions_request: loc,
   fetch_workspace_request: loc,
   fetch_workspaces_request: "unrestricted",
-  "file.upload.request": "deny_scoped",
-  file_download_token_request: fsSingle,
-  file_explorer_request: fsSingle,
+  "file.upload.request": "admit_on_arrival",
+  file_download_token_request: fileRead,
+  file_explorer_request: (msg, ctx) =>
+    msg.mode === "file" ? fileRead(msg, ctx) : fsSingle(msg, ctx),
   "forge.search.request": loc,
   "fs.entry.create.request": (msg, ctx) => {
     const rel = msg.parentPath ? nodePath.join(msg.parentPath, msg.name) : msg.name;
@@ -561,7 +625,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "fs.entry.delete.request": fsSingle,
   "fs.entry.duplicate.request": fsSingle,
   "fs.entry.rename.request": checkFsRename,
-  "fs.file.subscribe.request": fsSingle,
+  "fs.file.subscribe.request": fileRead,
   "fs.file.unsubscribe.request": "unrestricted",
   "fs.file.write.request": fsSingle,
   get_daemon_config_request: "unrestricted",
@@ -574,6 +638,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "hub.management.daemon.disconnect.request": "unrestricted",
   "hub.management.daemon.get_status.request": "unrestricted",
   "hub.management.daemon.permissions.update.request": "unrestricted",
+  "heartbeat.live.sync.request": "unrestricted",
   import_agent_request: (msg, ctx) => checkTypedLocation(msg, ctx, true),
   kill_terminal_request: loc,
   list_available_editors_request: "unrestricted",
@@ -640,7 +705,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "provider.installation.update.subscribe.request": "unrestricted",
   "provider.instance.secrets.set.request": "unrestricted",
   "provider.usage.list.request": "unrestricted",
-  "usage.list_reports.request": "unrestricted",
+  "usage.list_reports.request": loc,
   provider_diagnostic_request: "unrestricted",
   pull_request_timeline_request: loc,
   "push.unregister.request": "unrestricted",
@@ -741,6 +806,11 @@ export const INBOUND_SCOPE_CHECKERS: {
   write_project_config_request: loc,
 };
 
+/** Whether a message must wait for a scope check before it is dispatched. */
+export function needsScopeCheck(msg: SessionInboundMessage): boolean {
+  return INBOUND_SCOPE_CHECKERS[msg.type] !== "admit_on_arrival";
+}
+
 /** Checks an inbound message against its schema-typed policy in {@link INBOUND_SCOPE_CHECKERS}. */
 export async function checkInboundScope(
   msg: SessionInboundMessage,
@@ -749,15 +819,16 @@ export async function checkInboundScope(
   if (!ctx.authorization.hasScope()) return ALLOW;
   const checker = INBOUND_SCOPE_CHECKERS[msg.type] as
     | "unrestricted"
+    | "admit_on_arrival"
     | "deny_scoped"
     | ((
         m: SessionInboundMessage,
         c: SessionScopeResolver,
       ) => ScopeCheckResult | Promise<ScopeCheckResult>);
   if (typeof checker === "string") {
-    return checker === "unrestricted"
-      ? ALLOW
-      : deny("Operation is not allowed under a scoped session");
+    return checker === "deny_scoped"
+      ? deny("Operation is not allowed under a scoped session")
+      : ALLOW;
   }
   return checker(msg, ctx);
 }
@@ -812,6 +883,21 @@ const filterAgentList = <
     ),
   },
 });
+
+/**
+ * A plugin notification belongs to what it opens. One that opens neither an agent nor a workspace is
+ * about the whole host, which a scoped session does not have.
+ */
+function allowsNotificationTarget(
+  open: PluginNotificationOpenTarget | undefined,
+  ctx: SessionScopeResolver,
+): boolean {
+  if (open?.type === "agent" && "agentId" in open) return ctx.allowsAgentIdSync(open.agentId);
+  if (open?.type === "workspace" && "workspaceId" in open) {
+    return ctx.allowsWorkspaceId(open.workspaceId);
+  }
+  return false;
+}
 
 type OutboundScopePolicy<T extends SessionOutboundMessage["type"]> =
   | "unrestricted"
@@ -926,6 +1012,8 @@ const OUTBOUND_FILTERS: {
   "checkout.commits.list.response": "unrestricted",
   "checkout.diff.get.response": "unrestricted",
   "checkout.discard_changes.response": "unrestricted",
+  "checkout.fetch.response": "unrestricted",
+  "checkout.sync.response": "unrestricted",
   "checkout.forge.get_check_details.response": "unrestricted",
   "checkout.forge.set_auto_merge.response": "unrestricted",
   "checkout.github.get_check_details.response": "unrestricted",
@@ -966,6 +1054,7 @@ const OUTBOUND_FILTERS: {
   "daemon.get_pairing_offer.response": "unrestricted",
   "daemon.get_status.response": "unrestricted",
   "daemon.tailscale.set.response": "unrestricted",
+  "daemon.relay.set.response": "unrestricted",
   "daemon.update.progress": "unrestricted",
   "daemon.update.response": "unrestricted",
   "diagnostics.response": "unrestricted",
@@ -1031,6 +1120,8 @@ const OUTBOUND_FILTERS: {
   "hosts.route.frame": "unrestricted",
   "hosts.route.open.response": "unrestricted",
   "hosts.update.response": "unrestricted",
+  "heartbeat.live.sync.response": "handled_elsewhere",
+  "heartbeat.live.update": "handled_elsewhere",
   "hub.execution.agent.create.response": "unrestricted",
   "hub.execution.agent.stream": filterByAgentId,
   "hub.execution.agent.update": filterByAgentId,
@@ -1086,7 +1177,8 @@ const OUTBOUND_FILTERS: {
   "plugin.enable.response": "unrestricted",
   "plugin.list.response": "unrestricted",
   "plugin.logs.get.response": "unrestricted",
-  "plugin.notification": "unrestricted",
+  "plugin.notification": (msg, ctx) =>
+    allowsNotificationTarget(msg.payload.open, ctx) ? msg : null,
   "plugin.registry.get.response": "unrestricted",
   "plugin.registry.list.response": "unrestricted",
   "plugin.reload.response": "unrestricted",
@@ -1290,4 +1382,9 @@ export function filterOutboundScope(
     | "handled_elsewhere"
     | ((m: SessionOutboundMessage, c: SessionScopeResolver) => SessionOutboundMessage | null);
   return typeof handler === "string" ? msg : handler(msg, ctx);
+}
+
+/** Whether a login may hear of an event at all: its permissions and its scope both allow it. */
+export function mayReceiveEvent(event: SessionOutboundMessage, ctx: SessionScopeResolver): boolean {
+  return ctx.authorization.allowsOutbound(event) && filterOutboundScope(event, ctx) !== null;
 }

@@ -14,6 +14,7 @@ export interface LifecycleAgentManager {
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
   hasInFlightRun(agentId: string): boolean;
   cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
+  stopPendingResume(agentId: string): Promise<void>;
   archiveAgentForClient(
     agentId: string,
     options?: { actorAgentId?: string; caller?: DaemonCaller },
@@ -30,7 +31,6 @@ export interface LifecycleAgentManager {
     input: {
       parentAgentId: string;
       parentServerId?: string;
-      localServerId?: string;
     },
   ): Promise<{
     record: StoredAgentRecord;
@@ -65,6 +65,7 @@ export async function cancelAgentRunCommand(
   agentId: string,
 ): Promise<{ cancelled: boolean }> {
   const { agentManager, agentStorage, logger } = dependencies;
+  await agentManager.stopPendingResume(agentId);
   const agent = agentManager.getAgent(agentId);
   if (!agent) {
     const record = await agentStorage.get(agentId);
@@ -132,6 +133,7 @@ export async function closeAgentCommand(
   agentId: string,
   options?: { caller?: DaemonCaller },
 ): Promise<void> {
+  await dependencies.agentManager.stopPendingResume(agentId);
   await dependencies.agentManager.closeAgent(
     agentId,
     options?.caller ? { caller: options.caller } : undefined,
@@ -193,7 +195,6 @@ export interface SetAgentParentInput {
   agentId: string;
   parentAgentId: string;
   parentServerId?: string;
-  localServerId?: string;
 }
 
 export interface SetAgentParentResult {
@@ -212,7 +213,6 @@ export async function setAgentParentCommand(
   const result = await dependencies.agentManager.setAgentParent(input.agentId, {
     parentAgentId: input.parentAgentId,
     ...(input.parentServerId !== undefined ? { parentServerId: input.parentServerId } : {}),
-    ...(input.localServerId !== undefined ? { localServerId: input.localServerId } : {}),
   });
   return {
     agentId: input.agentId,
