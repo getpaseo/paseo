@@ -16,7 +16,10 @@ import {
   invokeSubagentRecords,
   killSubagentRecords,
   lateNestedChildOfKilledOwner,
+  pendingReadFileRecord,
+  QUOTA_EXHAUSTED_ERROR,
   SAME_POLL_REPLY,
+  subagentErrorNoticeRecord,
   writeKilledOwnerHistory,
   writeTranscript,
 } from "./test/transcript-fixtures.js";
@@ -6322,17 +6325,8 @@ describe("subagents", () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
     directories.push(directory);
     const appDataDir = path.join(directory, "agy-data");
-    const quotaError =
-      "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits.";
     await writeTranscript(appDataDir, "agy-root", []);
-    await writeTranscript(appDataDir, "quota-child", [
-      {
-        step_index: 0,
-        type: "PLANNER_RESPONSE",
-        status: "DONE",
-        tool_calls: [{ name: "read_file", args: { Path: '"/quota.txt"' } }],
-      },
-    ]);
+    await writeTranscript(appDataDir, "quota-child", [pendingReadFileRecord(0)]);
     const harness = observeSubagents({ appDataDir, history: "skip" });
     try {
       await harness.observer.onReady?.();
@@ -6341,12 +6335,7 @@ describe("subagents", () => {
         "agy-root",
         [
           ...invokeSubagentRecords(0, "quota-child"),
-          {
-            step_index: 2,
-            type: "SYSTEM_MESSAGE",
-            status: "DONE",
-            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent Backend Rust Auditor (research) with id "quota-child" encountered an error and has either stopped or failed to start execution: ${quotaError}\n</SYSTEM_MESSAGE>`,
-          },
+          subagentErrorNoticeRecord(2, "quota-child", QUOTA_EXHAUSTED_ERROR),
         ],
         "append",
       );
@@ -6358,7 +6347,7 @@ describe("subagents", () => {
           sessionId: "quota-child",
           turnId: "quota-child:turn:1",
           state: "failed",
-          error: { message: quotaError },
+          error: { message: QUOTA_EXHAUSTED_ERROR },
         });
       const failedToolCall = harness.events.find(
         (event) =>
@@ -6370,7 +6359,7 @@ describe("subagents", () => {
       );
       expect(failedToolCall).toMatchObject({
         type: "timeline.item",
-        item: { status: "failed", error: { message: quotaError } },
+        item: { status: "failed", error: { message: QUOTA_EXHAUSTED_ERROR } },
       });
       expect(harness.events.some(turnEvent("quota-child", "completed"))).toBe(false);
     } finally {
@@ -6382,40 +6371,17 @@ describe("subagents", () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
     directories.push(directory);
     const appDataDir = path.join(directory, "agy-data");
-    const quotaError =
-      "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits.";
     await writeTranscript(appDataDir, "agy-root", [
       ...invokeSubagentRecords(0, "quota-child"),
       ...invokeSubagentRecords(2, "unstarted-child"),
       ...invokeSubagentRecords(4, "fallback-child"),
-      {
-        step_index: 6,
-        type: "SYSTEM_MESSAGE",
-        status: "DONE",
-        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent Backend Rust Auditor (research) with id "quota-child" encountered an error and has either stopped or failed to start execution: ${quotaError}\n</SYSTEM_MESSAGE>`,
-      },
-      {
-        step_index: 7,
-        type: "SYSTEM_MESSAGE",
-        status: "DONE",
-        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent Frontend Auditor (research) with id "unstarted-child" encountered an error and has either stopped or failed to start execution: ${quotaError}\n</SYSTEM_MESSAGE>`,
-      },
-      {
-        step_index: 8,
-        type: "SYSTEM_MESSAGE",
-        status: "DONE",
-        content:
-          '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent  with id "fallback-child" encountered an error and has either stopped or failed to start execution:   \n</SYSTEM_MESSAGE>',
-      },
+      subagentErrorNoticeRecord(6, "quota-child", QUOTA_EXHAUSTED_ERROR),
+      subagentErrorNoticeRecord(7, "unstarted-child", QUOTA_EXHAUSTED_ERROR, {
+        label: "Frontend Auditor (research)",
+      }),
+      subagentErrorNoticeRecord(8, "fallback-child", "   ", { label: "" }),
     ]);
-    await writeTranscript(appDataDir, "quota-child", [
-      {
-        step_index: 0,
-        type: "PLANNER_RESPONSE",
-        status: "DONE",
-        tool_calls: [{ name: "read_file", args: { Path: '"/quota.txt"' } }],
-      },
-    ]);
+    await writeTranscript(appDataDir, "quota-child", [pendingReadFileRecord(0)]);
     const harness = observeSubagents({ appDataDir, history: "replay" });
     try {
       await harness.observer.onReady?.();
@@ -6425,7 +6391,7 @@ describe("subagents", () => {
           sessionId: "quota-child",
           turnId: "quota-child:turn:1",
           state: "failed",
-          error: { message: quotaError },
+          error: { message: QUOTA_EXHAUSTED_ERROR },
         },
       );
       expect(
@@ -6439,7 +6405,7 @@ describe("subagents", () => {
         ),
       ).toMatchObject({
         type: "timeline.item",
-        item: { status: "failed", error: { message: quotaError } },
+        item: { status: "failed", error: { message: QUOTA_EXHAUSTED_ERROR } },
       });
       expect(
         harness.events.find(turnEvent("unstarted-child", "failed", "unstarted-child:turn:1")),
@@ -6448,7 +6414,7 @@ describe("subagents", () => {
         sessionId: "unstarted-child",
         turnId: "unstarted-child:turn:1",
         state: "failed",
-        error: { message: quotaError },
+        error: { message: QUOTA_EXHAUSTED_ERROR },
       });
       expect(
         harness.events.find(turnEvent("fallback-child", "failed", "fallback-child:turn:1")),
@@ -6471,15 +6437,9 @@ describe("subagents", () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
     directories.push(directory);
     const appDataDir = path.join(directory, "agy-data");
-    const quotaError = "RESOURCE_EXHAUSTED (code 429): Individual quota reached.";
     await writeTranscript(appDataDir, "agy-root", [
       ...invokeSubagentRecords(0, "retry-quota-child"),
-      {
-        step_index: 2,
-        type: "SYSTEM_MESSAGE",
-        status: "DONE",
-        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent Auditor (research) with id "retry-quota-child" encountered an error and has either stopped or failed to start execution: ${quotaError}\n</SYSTEM_MESSAGE>`,
-      },
+      subagentErrorNoticeRecord(2, "retry-quota-child", QUOTA_EXHAUSTED_ERROR),
       {
         step_index: 3,
         type: "SYSTEM_MESSAGE",
@@ -6489,12 +6449,7 @@ describe("subagents", () => {
       },
     ]);
     await writeTranscript(appDataDir, "retry-quota-child", [
-      {
-        step_index: 0,
-        type: "PLANNER_RESPONSE",
-        status: "DONE",
-        tool_calls: [{ name: "read_file", args: { Path: '"/before-quota.txt"' } }],
-      },
+      pendingReadFileRecord(0, "/before-quota.txt"),
       {
         step_index: 1,
         type: "SYSTEM_MESSAGE",
@@ -6512,15 +6467,37 @@ describe("subagents", () => {
     const harness = observeSubagents({ appDataDir, history: "replay" });
     try {
       await harness.observer.onReady?.();
-      expect(
-        harness.events.find(turnEvent("retry-quota-child", "failed", "retry-quota-child:turn:1")),
-      ).toEqual({
-        type: "session.turn",
-        sessionId: "retry-quota-child",
-        turnId: "retry-quota-child:turn:1",
-        state: "failed",
-        error: { message: quotaError },
-      });
+      const childTurns = harness.events.filter(
+        (event): event is Extract<AcpSessionObserverEvent, { type: "session.turn" }> =>
+          event.type === "session.turn" && event.sessionId === "retry-quota-child",
+      );
+      expect(childTurns).toEqual([
+        {
+          type: "session.turn",
+          sessionId: "retry-quota-child",
+          turnId: "retry-quota-child:turn:1",
+          state: "started",
+        },
+        {
+          type: "session.turn",
+          sessionId: "retry-quota-child",
+          turnId: "retry-quota-child:turn:1",
+          state: "failed",
+          error: { message: QUOTA_EXHAUSTED_ERROR },
+        },
+        {
+          type: "session.turn",
+          sessionId: "retry-quota-child",
+          turnId: "retry-quota-child:turn:2",
+          state: "started",
+        },
+        {
+          type: "session.turn",
+          sessionId: "retry-quota-child",
+          turnId: "retry-quota-child:turn:2",
+          state: "completed",
+        },
+      ]);
       expect(
         harness.events.find(
           (event) =>
@@ -6532,13 +6509,8 @@ describe("subagents", () => {
         ),
       ).toMatchObject({
         type: "timeline.item",
-        item: { status: "failed", error: { message: quotaError } },
+        item: { status: "failed", error: { message: QUOTA_EXHAUSTED_ERROR } },
       });
-      expect(
-        harness.events.find(
-          turnEvent("retry-quota-child", "completed", "retry-quota-child:turn:2"),
-        ),
-      ).toBeDefined();
       expect(
         harness.events.some(timelineAssistantText("retry-quota-child", "Recovered reply")),
       ).toBe(true);
@@ -6596,13 +6568,9 @@ describe("subagents", () => {
         appDataDir,
         "agy-root",
         [
-          {
-            step_index: 2,
-            type: "SYSTEM_MESSAGE",
-            status: "DONE",
-            content:
-              '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system content=The subagent Worker with id "stale-notice-child" encountered an error and has either stopped or failed to start execution: stale quota error\n</SYSTEM_MESSAGE>',
-          },
+          subagentErrorNoticeRecord(2, "stale-notice-child", "stale quota error", {
+            label: "Worker",
+          }),
           {
             step_index: 3,
             type: "SYSTEM_MESSAGE",
@@ -6664,27 +6632,17 @@ describe("subagents", () => {
             content:
               "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system content=Subagent normal-child is still processing.\n</SYSTEM_MESSAGE>",
           },
-          {
-            step_index: 5,
-            type: "SYSTEM_MESSAGE",
-            status: "DONE",
-            content:
-              '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=agy-root content=The subagent Worker with id "normal-child" encountered an error and has either stopped or failed to start execution: quoted error\n</SYSTEM_MESSAGE>',
-          },
-          {
-            step_index: 6,
-            type: "SYSTEM_MESSAGE",
-            status: "DONE",
-            content:
-              '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system content=The subagent Worker with id "other-child" encountered an error and has either stopped or failed to start execution: unrelated child error\n</SYSTEM_MESSAGE>',
-          },
-          {
-            step_index: 7,
-            type: "SYSTEM_MESSAGE",
-            status: "DONE",
-            content:
-              '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:02Z sender=system content=The subagent Worker with id "canceled-child" encountered an error and has either stopped or failed to start execution: late error after cancel\n</SYSTEM_MESSAGE>',
-          },
+          subagentErrorNoticeRecord(5, "normal-child", "quoted error", {
+            sender: "agy-root",
+            label: "Worker",
+          }),
+          subagentErrorNoticeRecord(6, "other-child", "unrelated child error", {
+            label: "Worker",
+          }),
+          subagentErrorNoticeRecord(7, "canceled-child", "late error after cancel", {
+            timestamp: "2026-12-04T05:00:02Z",
+            label: "Worker",
+          }),
         ],
         "append",
       );
