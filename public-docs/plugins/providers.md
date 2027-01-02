@@ -918,6 +918,11 @@ that session. Paseo merges the updates and applies your `includeToolCall`, `tool
 `toolCallTimeline` as it does for the parent. The result also carries the merged `call`, and is
 `undefined` for other updates. Make one presenter per session.
 
+Set `acpOptions.keepSessionListProcess` for an agent that is slow to start and lists current
+sessions from a running process. The adapter keeps the process it starts to read capabilities and
+answers every session list from it until the connection closes. A failed or canceled list, or an
+exited process, retires that process, and the next list starts a new one.
+
 ## Test and publish
 
 Test the provider against the real agent, not only mocked frames:
