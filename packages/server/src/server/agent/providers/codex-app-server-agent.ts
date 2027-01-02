@@ -9073,6 +9073,11 @@ export class CodexAppServerAgentSession implements AgentSession {
     const persistOptions = readCodexMcpElicitationPersistOptions(parsed._meta);
     const requestId = `permission-${randomUUID()}`;
     const mcp = readCodexMcpToolApproval(parsed.serverName, parsed._meta);
+    const input = buildCodexMcpElicitationInput({
+      mode: parsed.mode,
+      requestedSchema: parsed.requestedSchema,
+      url: parsed.url,
+    });
     const request: AgentPermissionRequest = {
       id: requestId,
       provider: CODEX_PROVIDER,
@@ -9081,11 +9086,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       kind: "tool",
       title: `MCP approval: ${parsed.serverName}`,
       description: parsed.message,
-      input: {
-        mode: parsed.mode,
-        requestedSchema: parsed.requestedSchema ?? null,
-        url: parsed.url ?? null,
-      },
+      ...(input ? { input } : {}),
       metadata: {
         threadId: parsed.threadId,
         turnId: parsed.turnId ?? null,
@@ -9118,6 +9119,58 @@ const CodexMcpToolApprovalMetaSchema = z.object({
 function readCodexMcpToolApproval(server: string, meta: unknown): McpToolIdentity | undefined {
   const approval = CodexMcpToolApprovalMetaSchema.safeParse(meta).data;
   return approval ? { server, tool: approval.tool_name } : undefined;
+}
+
+function isEmptyCodexMcpElicitationSchema(schema: unknown): boolean {
+  if (schema == null) {
+    return true;
+  }
+  const record = toObjectRecord(schema);
+  if (!record) {
+    return false;
+  }
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "$schema") {
+      if (typeof value !== "string") return false;
+      continue;
+    }
+    if (key === "type") {
+      if (value !== "object") return false;
+      continue;
+    }
+    if (key === "properties") {
+      const properties = toObjectRecord(value);
+      if (!properties || Object.keys(properties).length > 0) return false;
+      continue;
+    }
+    if (key === "required") {
+      if (!Array.isArray(value) || value.length > 0) return false;
+      continue;
+    }
+    if (key === "additionalProperties") {
+      if (value !== false) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/** Codex wraps fieldless MCP tool approvals in an empty form elicitation; omit that boilerplate. */
+function buildCodexMcpElicitationInput(params: {
+  mode: "form" | "openai/form";
+  requestedSchema?: unknown;
+  url?: string;
+}): AgentPermissionRequest["input"] {
+  const url = params.url?.trim() || null;
+  if (url === null && isEmptyCodexMcpElicitationSchema(params.requestedSchema)) {
+    return undefined;
+  }
+  return {
+    mode: params.mode,
+    requestedSchema: params.requestedSchema ?? null,
+    url,
+  };
 }
 
 const CODEX_INSTALL_URL = "https://developers.openai.com/codex/cli";
