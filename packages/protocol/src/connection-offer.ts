@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { RELAY_ROUTE_ID_PATTERN } from "./connection-offer-wire.js";
+import { SIGNING_KEY_B64_PATTERN } from "./host-pairing-link.js";
 export {
   buildConnectionOffer,
   decodeOfferFragmentPayload,
@@ -32,6 +33,8 @@ export const ConnectionOfferV2Schema = z.object({
   // protected endpoint security; clients pin it before their first handshake.
   minimumSecurityMode: z.literal("protected").optional(),
   invite: z.string().min(1).optional(),
+  pair: z.string().min(1).optional(),
+  signingKeyB64: z.string().regex(SIGNING_KEY_B64_PATTERN).optional(),
 });
 
 /**
@@ -48,6 +51,8 @@ export const ConnectionOfferV3Schema = z.object({
   }),
   minimumSecurityMode: z.literal("protected").optional(),
   invite: z.string().min(1).optional(),
+  pair: z.string().min(1).optional(),
+  signingKeyB64: z.string().regex(SIGNING_KEY_B64_PATTERN).optional(),
 });
 
 export const ConnectionOfferSchema = z.discriminatedUnion("v", [

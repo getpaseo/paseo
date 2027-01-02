@@ -1,6 +1,7 @@
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import pino from "pino";
+import { generateDeviceKeypair } from "@getpaseo/client/node";
 import type {
   AccessAccountEntry,
   AccessAccountSummary,
@@ -81,6 +82,7 @@ export async function readOfflinePolicy(input: {
  *
  * Needs only the database: the daemon's identity matters for challenging connecting clients,
  * which an offline home never does, so a damaged key or server id file cannot block recovery.
+ * The stand-ins given for them are never used.
  * A password is reported from config.json alone: the stopped daemon's environment is not known.
  */
 export async function openOfflineAccess(input: { paseoHome: string }): Promise<OfflineAccess> {
@@ -98,6 +100,7 @@ export async function openOfflineAccess(input: { paseoHome: string }): Promise<O
       paseoHome: input.paseoHome,
       serverId: "",
       daemonPublicKeyB64: "",
+      hostSigningKey: generateDeviceKeypair(),
       logger,
     });
   } catch (error) {

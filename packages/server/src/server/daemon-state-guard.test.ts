@@ -107,4 +107,14 @@ describe("DaemonStateGuard", () => {
       true,
     );
   });
+
+  test.each(["daemon-signing-keypair.json", ".daemon-signing-keypair.json.1234.abcd"])(
+    "refuses %s, the daemon's signing key, even to owners",
+    (relativePath) => {
+      const home = createHomeFixture();
+      const guard = new DaemonStateGuard({ paseoHome: home, canAccessDaemonState: () => true });
+
+      expect(guard.reachesDaemonState({ cwd: home, relativePath })).toBe(true);
+    },
+  );
 });

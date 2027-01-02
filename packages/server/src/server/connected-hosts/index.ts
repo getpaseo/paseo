@@ -10,8 +10,14 @@ import {
   parseHostTarget,
   HostTransportBudget,
 } from "@getpaseo/client/node";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type {
+  ConnectionState,
+  DaemonClient,
+  DaemonHelloRejection,
+} from "@getpaseo/client/internal/daemon-client";
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import { pinPairedHostLink } from "@getpaseo/protocol/host-target";
 import {
   HostAddSchema,
   HostUpdateSchema,
@@ -26,6 +32,7 @@ import {
   type HelloClientPlatform,
   type WSHelloMessage,
 } from "@getpaseo/protocol/messages";
+import type { HostPairings } from "../access/index.js";
 import type { DaemonDatabase } from "../database/index.js";
 import { webSocketProxyAgent } from "../network/index.js";
 import { SavedHosts, type SavedHost } from "./saved-hosts.js";
@@ -71,6 +78,8 @@ interface Route {
 export interface ConnectedHostsOptions {
   home: string;
   database: DaemonDatabase;
+  /** The hosts this daemon signs in to with its key instead of a password. */
+  pairings: Pick<HostPairings, "signingKey" | "byServerId">;
   self: HostDirectory["self"] & { version?: string };
   logger?: Logger;
 }
@@ -85,10 +94,12 @@ export class ConnectedHosts {
   private readonly ready: Promise<void>;
   private closed = false;
   private readonly saved: SavedHosts;
+  private readonly pairings: ConnectedHostsOptions["pairings"];
   private readonly self: HostDirectory["self"] & { version?: string };
   private readonly logger?: Logger;
   constructor(options: ConnectedHostsOptions) {
     this.saved = new SavedHosts({ database: options.database, home: options.home });
+    this.pairings = options.pairings;
     this.self = options.self;
     this.logger = options.logger;
     this.ready = this.load();
@@ -282,6 +293,18 @@ export class ConnectedHosts {
         ...(hostOsName ? { osName: hostOsName } : {}),
       },
       hostLink: true,
+      // A link that signs in with a password depends on that password and never saves a device key.
+      capabilities: { [CLIENT_CAPS.keepsHostPassword]: true },
+      serverId: row.serverId ?? undefined,
+      dialingHost: {
+        signingKey: this.pairings.signingKey,
+        serverId: this.self.serverId,
+        label: this.self.label,
+        pairedSigningKeyB64: (serverId) => this.pairings.byServerId(serverId)?.signingKeyB64,
+      },
+      onHostPaired: ({ listenerSigningKeyB64 }) => {
+        void retirePairingToken(listenerSigningKeyB64);
+      },
     });
     const live: Live = {
       client,
@@ -295,15 +318,43 @@ export class ConnectedHosts {
       },
     };
     this.live.set(row.registrationId, live);
+    // Under the same writer as management, so a link replaced meanwhile keeps its own token.
+    const retirePairingToken = (listenerSigningKeyB64: string) =>
+      this.mutate(async () => {
+        if (stopped) return;
+        const connection = pinPairedHostLink(row.connection, listenerSigningKeyB64);
+        this.saved.save({ ...row, connection });
+        row.connection = connection;
+      }).catch((error: unknown) => {
+        this.logger?.warn(
+          { err: error, registrationId: row.registrationId },
+          "Failed to save a paired host without its pairing token",
+        );
+      });
+    // Under the same writer as management, so a host edited meanwhile is not marked as failed.
+    const markTerminalFailure = (failure: HostFailure) => {
+      client.setReconnectEnabled(false);
+      return this.mutate(async () => {
+        if (stopped) return;
+        row.status = "error";
+        row.error = failure;
+        row.nextRetryAt = null;
+        this.changed();
+        await client.close();
+      }).catch((error: unknown) => {
+        if (this.closed) return;
+        this.logger?.warn(
+          { err: error, registrationId: row.registrationId },
+          "Failed to stop a connected host",
+        );
+      });
+    };
     const accept = async () => {
       try {
         const info = client.getLastServerInfoMessage();
         if (!info) throw new HostError("host_offline", "No daemon identity received");
         if (row.serverId && info.serverId !== row.serverId)
-          throw new HostError(
-            "server_id_mismatch",
-            "Daemon identity changed. Verify the destination and explicitly replace its identity.",
-          );
+          throw new HostError("server_id_mismatch", IDENTITY_CHANGED_MESSAGE);
         if (!row.serverId)
           await this.mutate(async () => {
             if (stopped) return;
@@ -351,17 +402,14 @@ export class ConnectedHosts {
         });
       } catch (error) {
         if (stopped) return;
-        row.error = connectionFailure(error, client.helloRejection !== null) ?? {
-          code: "host_offline",
-          message: "Host connection failed",
-        };
-        if (terminalFailures.has(row.error.code)) {
-          row.status = "error";
-          row.nextRetryAt = null;
-        } else {
-          stopped = true;
-          retry = this.scheduleAcceptanceRetry(row, attempts, transports);
+        const failure = acceptanceFailure(error, client.helloRejection);
+        if (terminalFailures.has(failure.code)) {
+          await markTerminalFailure(failure);
+          return;
         }
+        row.error = failure;
+        stopped = true;
+        retry = this.scheduleAcceptanceRetry(row, attempts, transports);
         this.changed();
         await client.close();
       }
@@ -381,20 +429,12 @@ export class ConnectedHosts {
       row.status = state.status === "connecting" ? "connecting" : "offline";
       row.nextRetryAt = state.status === "disconnected" ? (state.nextRetryAt ?? null) : null;
       if (state.status === "disconnected") {
-        row.error = connectionFailure(undefined, client.helloRejection !== null) ?? {
-          code: "host_offline",
-          message: "Cannot reach host. Check the connection; retrying automatically.",
-        };
-        if (row.error.code === "authentication_failed") {
-          row.status = "error";
-          row.nextRetryAt = null;
-          client.setReconnectEnabled(false);
-          void client.close();
-        } else if (state.failureCode === "ssh_authentication_failed") {
-          row.error = {
-            code: state.failureCode,
-            message: `${state.reason ?? "SSH authentication failed."} Retrying automatically.`,
-          };
+        row.error = disconnectFailure(state, client.helloRejection);
+        if (terminalFailures.has(row.error.code)) {
+          void markTerminalFailure(row.error);
+          return;
+        }
+        if (row.error.code === "ssh_authentication_failed") {
           this.logger?.warn(
             {
               registrationId: row.registrationId,
@@ -624,14 +664,63 @@ const terminalFailures = new Set([
   "self_host",
   "duplicate_host",
   "authentication_failed",
+  "host_key_changed",
+  "removed_by_peer",
 ]);
 
-function connectionFailure(error: unknown, authenticationFailed: boolean): HostSummary["error"] {
+const IDENTITY_CHANGED_MESSAGE =
+  "Daemon identity changed. Verify the destination and explicitly replace its identity.";
+
+type HostFailure = NonNullable<HostSummary["error"]>;
+
+/** Why a connected daemon was not taken on as this host. */
+function acceptanceFailure(error: unknown, rejection: DaemonHelloRejection | null): HostFailure {
   if (error instanceof HostError) return { code: error.code, message: error.message };
-  if (authenticationFailed)
+  if (rejection) return refusal(rejection);
+  return { code: "host_offline", message: "Host connection failed" };
+}
+
+function disconnectFailure(
+  state: Extract<ConnectionState, { status: "disconnected" }>,
+  rejection: DaemonHelloRejection | null,
+): HostFailure {
+  if (rejection) return refusal(rejection);
+  switch (state.failureCode) {
+    case "DAEMON_IDENTITY_MISMATCH":
+      return { code: "server_id_mismatch", message: IDENTITY_CHANGED_MESSAGE };
+    case "host_key_changed":
+      return {
+        code: state.failureCode,
+        message: "The host's key changed. Verify the destination and pair the hosts again.",
+      };
+    case "host_auth_unsupported":
+      return {
+        code: state.failureCode,
+        message: `${state.reason ?? "The host did not prove its identity."} Retrying automatically.`,
+      };
+    case "ssh_authentication_failed":
+      return {
+        code: state.failureCode,
+        message: `${state.reason ?? "SSH authentication failed."} Retrying automatically.`,
+      };
+    default:
+      return {
+        code: "host_offline",
+        message: "Cannot reach host. Check the connection; retrying automatically.",
+      };
+  }
+}
+
+function refusal(rejection: DaemonHelloRejection): HostFailure {
+  // Only a key can be revoked, and a host link sends one only to a host it is paired with.
+  if (rejection.reason === "credential_revoked") {
     return {
-      code: "authentication_failed",
-      message: "Host rejected the credentials. Replace the connection credentials.",
+      code: "removed_by_peer",
+      message: "The host removed this one. Pair the hosts again to reconnect.",
     };
-  return null;
+  }
+  return {
+    code: "authentication_failed",
+    message: "Host rejected the credentials. Replace the connection credentials.",
+  };
 }

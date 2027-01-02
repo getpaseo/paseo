@@ -3,6 +3,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 
 export {
   buildDeviceAuthTranscript,
+  buildHostAuthTranscript,
   DEVICE_AUTH_TRANSCRIPT_PREFIX,
 } from "@getpaseo/protocol/device-auth-transcript";
 
@@ -57,4 +58,8 @@ export function verifyEd25519DeviceSignature(input: {
   } catch {
     return false;
   }
+}
+
+export function signEd25519(transcript: Uint8Array, privateKeyBytes: Uint8Array): string {
+  return Buffer.from(ed25519.sign(transcript, privateKeyBytes)).toString("base64");
 }

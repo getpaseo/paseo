@@ -402,3 +402,38 @@ describe("relay connection URI security mode", () => {
     expect(parseRelayConnectionUri(uri)).toEqual({ offer });
   });
 });
+
+describe("host pairing parameters", () => {
+  const signingKeyB64 = Buffer.alloc(32, 251).toString("base64");
+
+  test("round-trip through a stored tcp:// URI and stay out of the public one", () => {
+    const parts = {
+      host: "example.com",
+      port: 6767,
+      isIpv6: false,
+      useTls: true,
+      pair: "pair_secret",
+      signingKeyB64,
+    };
+    expect(parseConnectionUri(serializeConnectionUriForStorage(parts))).toEqual(parts);
+    expect(serializeConnectionUri(parts)).toBe("tcp://example.com:6767?ssl=true");
+  });
+
+  test("round-trip through relay:// and #connect= URIs", () => {
+    const parts = {
+      offer: {
+        v: 2 as const,
+        serverId: "srv_host",
+        daemonPublicKeyB64: "pk_test",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true },
+        pair: "pair_secret",
+        signingKeyB64,
+      },
+    };
+    const uri = serializeRelayConnectionUri(parts);
+    expect(parseRelayConnectionUri(uri)).toEqual(parts);
+    expect(
+      parseRelayConnectionUri(`https://app.paseo.sh/#connect=${encodeURIComponent(uri)}`),
+    ).toEqual(parts);
+  });
+});

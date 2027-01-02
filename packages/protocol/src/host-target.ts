@@ -6,21 +6,30 @@ import {
   normalizeHostPort,
   parseConnectionUri,
   parseRelayConnectionUri,
+  serializeRelayConnectionUri,
   shouldUseTlsForDefaultHostedRelay,
 } from "./daemon-endpoints.js";
+import {
+  parseHostPairingLink,
+  HOST_PAIRING_PARAMS,
+  readHostPairingParams,
+  type HostPairingLink,
+} from "./host-pairing-link.js";
 import { parseSshTransportUri, type SshTransportTarget } from "./ssh-transport.js";
 
-export type HostTarget =
-  | { kind: "ssh"; ssh: SshTransportTarget; password?: string; description: string }
-  | {
-      kind: "socket";
-      url: string;
-      socketPath?: string;
-      password?: string;
-      invite?: string;
-      offer?: ConnectionOffer;
-      description: string;
-    };
+export type HostTarget = HostPairingLink &
+  (
+    | { kind: "ssh"; ssh: SshTransportTarget; password?: string; description: string }
+    | {
+        kind: "socket";
+        url: string;
+        socketPath?: string;
+        password?: string;
+        invite?: string;
+        offer?: ConnectionOffer;
+        description: string;
+      }
+  );
 
 /**
  * How a Node client reaches a daemon: a host connection string it dials, or a
@@ -50,6 +59,32 @@ export function parseHostTarget(input: string): HostTarget {
  */
 export function isLocalHostTarget(target: HostTarget): boolean {
   return target.kind === "socket" && !target.offer && isLocalWebSocketUrl(target.url);
+}
+
+/**
+ * The link to keep once its pairing token has been used: without the token, and pinned to the key
+ * the host proved. A link without a token comes back unchanged.
+ */
+export function pinPairedHostLink(connection: string, signingKeyB64: string): string {
+  const input = connection.trim();
+  const target = parseHostTarget(input);
+  if (!target.pair) return connection;
+  if (target.kind === "socket" && target.offer) {
+    const { pair: _spent, ...offer } = target.offer;
+    const url = new URL(
+      serializeRelayConnectionUri({
+        offer: { ...offer, signingKeyB64 },
+        password: target.password,
+      }),
+    );
+    // A relay:// link states TLS outright, where an offer may leave it to the endpoint.
+    if (target.url.startsWith("wss:")) url.searchParams.set("ssl", "true");
+    return url.toString();
+  }
+  const url = new URL(input);
+  url.searchParams.delete(HOST_PAIRING_PARAMS.pair);
+  url.searchParams.set(HOST_PAIRING_PARAMS.signingKey, signingKeyB64);
+  return url.toString();
 }
 
 function parse(input: string): HostTarget {
@@ -104,6 +139,7 @@ function relayTarget(offer: ConnectionOffer, password?: string): HostTarget {
     offer,
     password,
     ...(offer.invite ? { invite: offer.invite } : {}),
+    ...parseHostPairingLink(offer),
     description: `relay://${endpoint}/${encodeURIComponent(offer.serverId)}`,
   };
 }
@@ -121,6 +157,7 @@ function tcpTarget(input: string): HostTarget {
     url: buildDaemonWebSocketUrl(endpoint, { useTls: parts.useTls }),
     password: parts.password,
     ...(parts.invite ? { invite: parts.invite } : {}),
+    ...parseHostPairingLink(parts),
     description: `tcp://${endpoint}`,
   };
 }
@@ -133,11 +170,14 @@ function websocketTarget(input: string): HostTarget {
   if (url.pathname === "/") url.pathname = "/ws";
   url.searchParams.delete("password");
   url.searchParams.delete("invite");
+  const pairing = readHostPairingParams(url.searchParams);
+  for (const name of Object.values(HOST_PAIRING_PARAMS)) url.searchParams.delete(name);
   return {
     kind: "socket",
     url: url.toString(),
     password,
     ...(invite ? { invite } : {}),
+    ...pairing,
     description: url.origin,
   };
 }
@@ -147,11 +187,12 @@ function sshTarget(input: string): HostTarget {
   if (uri.searchParams.getAll("password").length > 1) throw new Error("Duplicate daemon password");
   const password = uri.searchParams.get("password") || undefined;
   uri.searchParams.delete("password");
-  const ssh = parseSshTransportUri(uri.toString());
+  const { pair, signingKeyB64, ...ssh } = parseSshTransportUri(uri.toString());
   return {
     kind: "ssh",
     ssh,
     ...(password ? { password } : {}),
+    ...parseHostPairingLink({ pair, signingKeyB64 }),
     description: `ssh://${uri.hostname}${ssh.sshPort ? `:${ssh.sshPort}` : ""} (daemon port ${ssh.daemonPort})`,
   };
 }

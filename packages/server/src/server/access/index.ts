@@ -16,25 +16,31 @@ import type {
   WSHelloMessage,
   AccessAccountUpdateRequest,
 } from "@getpaseo/protocol/messages";
+import type { DeviceKeypair } from "@getpaseo/client/node";
 import type { HelloRejectedAction } from "@getpaseo/protocol/access";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
-import {
-  assertPermissionsWithinCeiling,
-  intersectPermissions,
-  OWNER_PERMISSIONS,
-  PermissionCeilingError,
-} from "../authorization/index.js";
+import { intersectPermissions, OWNER_PERMISSIONS } from "../authorization/index.js";
 import { sanitizeClientDisplayText } from "../connected-clients.js";
 import type { DaemonDatabase } from "../database/index.js";
+import { HostPairings, type HostPairing } from "./host-pairings.js";
+import {
+  enforcePermissionCeiling,
+  managesAccess,
+  requireIssuingAccount,
+  requireManagePermission,
+} from "./internal/authorize.js";
 import { AccountAvatarStore } from "./internal/avatars.js";
 import {
   buildDeviceAuthTranscript,
+  buildHostAuthTranscript,
   isValidEd25519PublicKeyB64,
+  signEd25519,
   verifyEd25519DeviceSignature,
 } from "./internal/crypto.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AccessError, type AccessDenialRequirement } from "./internal/errors.js";
+import { HostPairingStore } from "./internal/host-pairing-store.js";
 import { accessSchema } from "./internal/schema.js";
 import { loginStandingOf } from "./login-standing.js";
 import {
@@ -50,6 +56,7 @@ import {
 // Only what code outside access/ needs. Everything else stays behind AccessService.
 export { AccessError, accessSchema, buildDeviceAuthTranscript, isValidEd25519PublicKeyB64 };
 export type { AccessDenialRequirement, ResolvedAccountRecord };
+export type { HostPairing, HostPairings, HostPairingToken } from "./host-pairings.js";
 export { loginStandingOf, loginSurvivesPasswordChange } from "./login-standing.js";
 
 export const DEFAULT_INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -76,6 +83,15 @@ export interface ProvenDeviceIdentity {
 export interface AccessChallenge {
   nonce: string;
   daemonPublicKeyB64: string;
+  /** Only for a hello that asked this host to prove itself. */
+  hostAuth?: HostChallenge;
+}
+
+/** This host's own proof, and what the other host's has to answer. */
+interface HostChallenge {
+  listenerSigningKeyB64: string;
+  listenerSignatureB64: string;
+  dialerNonce: string;
 }
 
 export interface AccessAdmission {
@@ -138,6 +154,8 @@ type HostPasswordVerdict =
 /** What a device proves by signing its challenge. */
 export interface AccessDeviceProof {
   device: ProvenDeviceIdentity;
+  /** What a host that is not paired yet asks to pair with. */
+  hostPairing?: { token: string; serverId: string; label?: string };
 }
 
 export type AccessHelloAnswer<Admission = AccessAdmission> =
@@ -281,6 +299,8 @@ export interface AccessServiceOptions {
   paseoHome: string;
   serverId: string;
   daemonPublicKeyB64: string;
+  /** What this host proves itself to other hosts with. */
+  hostSigningKey: DeviceKeypair;
   passwordStore?: DaemonPasswordStore;
   logger?: Logger;
   now?: () => Date;
@@ -304,6 +324,8 @@ export class AccessService {
   private readonly avatars: AccountAvatarStore;
   private readonly serverId: string;
   private readonly daemonPublicKeyB64: string;
+  /** The hosts paired with this one. */
+  readonly hostPairings: HostPairings;
   /** The daemon's single password store, shared with WebSocket and HTTP callers. */
   readonly passwordStore: DaemonPasswordStore;
   private readonly randomBytes: (size: number) => Buffer;
@@ -322,6 +344,21 @@ export class AccessService {
     this.daemonPublicKeyB64 = options.daemonPublicKeyB64;
     this.passwordStore = options.passwordStore ?? new DaemonPasswordStore();
     this.logger = options.logger;
+    this.hostPairings = new HostPairings({
+      signingKey: options.hostSigningKey,
+      serverId: options.serverId,
+      store: new HostPairingStore({
+        database: options.database,
+        accounts: this.store,
+        now,
+        randomBytes: this.randomBytes,
+      }),
+      onPaired: (accountId) => {
+        this.emit({ kind: "account_created", accountId });
+        this.emit({ kind: "accounts_changed" });
+      },
+      onRemoved: (accountId) => this.finishAccountRevocation(accountId),
+    });
     this.policy = this.store.getPolicy();
   }
 
@@ -530,10 +567,29 @@ export class AccessService {
     return account.permissions;
   }
 
-  createChallenge(): AccessChallenge {
+  /** `host` is the host that asks this one to prove itself, with its nonce. */
+  createChallenge(host?: { nonce: string; publicKeyB64: string }): AccessChallenge {
+    const nonce = this.randomBytes(CHALLENGE_NONCE_BYTES).toString("base64");
+    const challenge: AccessChallenge = { nonce, daemonPublicKeyB64: this.daemonPublicKeyB64 };
+    if (!host) return challenge;
+
+    const { publicKeyB64, privateKeyBytes } = this.hostPairings.signingKey;
+    const transcript = buildHostAuthTranscript({
+      role: "listener",
+      serverId: this.serverId,
+      listenerX25519KeyB64: this.daemonPublicKeyB64,
+      listenerSigningKeyB64: publicKeyB64,
+      dialerSigningKeyB64: host.publicKeyB64,
+      dialerNonce: host.nonce,
+      listenerNonce: nonce,
+    });
     return {
-      nonce: this.randomBytes(CHALLENGE_NONCE_BYTES).toString("base64"),
-      daemonPublicKeyB64: this.daemonPublicKeyB64,
+      ...challenge,
+      hostAuth: {
+        listenerSigningKeyB64: publicKeyB64,
+        listenerSignatureB64: signEd25519(transcript, privateKeyBytes),
+        dialerNonce: host.nonce,
+      },
     };
   }
 
@@ -542,11 +598,18 @@ export class AccessService {
     publicKeyB64: string;
     signatureB64: string;
   }): boolean {
-    const transcript = buildDeviceAuthTranscript({
-      serverId: this.serverId,
-      daemonPublicKeyB64: input.challenge.daemonPublicKeyB64,
-      nonce: input.challenge.nonce,
-    });
+    const { nonce, daemonPublicKeyB64, hostAuth } = input.challenge;
+    const transcript = hostAuth
+      ? buildHostAuthTranscript({
+          role: "dialer",
+          serverId: this.serverId,
+          listenerX25519KeyB64: daemonPublicKeyB64,
+          listenerSigningKeyB64: hostAuth.listenerSigningKeyB64,
+          dialerSigningKeyB64: input.publicKeyB64,
+          dialerNonce: hostAuth.dialerNonce,
+          listenerNonce: nonce,
+        })
+      : buildDeviceAuthTranscript({ serverId: this.serverId, daemonPublicKeyB64, nonce });
     return verifyEd25519DeviceSignature({
       publicKeyB64: input.publicKeyB64,
       signatureB64: input.signatureB64,
@@ -660,6 +723,8 @@ export class AccessService {
     evidence: AccessHelloEvidence<Admission>,
   ): MaybePromise<AccessHelloAnswer<Admission | AccessAdmission>> {
     const { hello, admittedOnOpen, signInPlugins, proof } = evidence;
+    // A paired host gets in as itself or not at all, so no other way in is tried for it.
+    if (hello.hostAuth) return this.resolveHostHello(hello, proof);
     if (admittedOnOpen) {
       // Answered without a promise: such a client may send requests right behind its hello.
       return { kind: "admitted", admission: admittedOnOpen };
@@ -672,12 +737,77 @@ export class AccessService {
     return this.decideHello(evidence);
   }
 
+  private resolveHostHello(hello: WSHelloMessage, proof?: AccessDeviceProof): AccessHelloAnswer {
+    if (!hello.device) {
+      return {
+        kind: "rejected",
+        reason: "invalid_credential",
+        message: "A host must send its signing key",
+        authMethod: "device_key",
+      };
+    }
+    if (!proof) return this.challengeDevice(hello, hello.device);
+
+    const { device, hostPairing } = proof;
+    const signIn = this.findHostSignIn(device);
+    if (signIn) return { kind: "admitted", admission: signIn };
+    if (hostPairing) {
+      const redemption = this.hostPairings.redeemToken({
+        ...hostPairing,
+        signingKeyB64: device.publicKeyB64,
+      });
+      if (redemption.kind === "rejected") return { ...redemption, authMethod: "device_key" };
+      const paired = this.findHostSignIn(device);
+      if (paired) return { kind: "admitted", admission: paired };
+    }
+    return {
+      kind: "rejected",
+      reason: "credential_revoked",
+      message: "This host is not paired",
+      authMethod: "device_key",
+    };
+  }
+
+  private findHostSignIn(device: ProvenDeviceIdentity): SignInAdmission | null {
+    const signIn = this.store.resolveCredentialByPublicKey(device.publicKeyB64);
+    if (!signIn) return null;
+    const { publicKeyB64 } = device;
+    if (!this.findHostSignedInBy({ accountId: signIn.account.id, publicKeyB64 })) return null;
+    return this.buildDeviceAdmission(signIn, device);
+  }
+
+  /** The paired host this key signs in. Another key on the host's account is not the host. */
+  private findHostSignedInBy(credential: {
+    accountId: string;
+    publicKeyB64: string;
+  }): HostPairing | null {
+    const pairing = this.hostPairings.byAccount(credential.accountId);
+    return pairing?.signingKeyB64 === credential.publicKeyB64 ? pairing : null;
+  }
+
+  /**
+   * A paired host's account is entered only with `hostAuth`. Any other way in would skip the proof
+   * that both sides sign, or move the host's key to another account.
+   */
+  private signsInPairedHost(device: ProvenDeviceIdentity): boolean {
+    const accountId = this.store.getAccountIdByPublicKey(device.publicKeyB64);
+    return accountId !== null && this.hostPairings.byAccount(accountId) !== null;
+  }
+
   /** This is the whole order: whatever comes first decides. */
   private async decideHello<Admission>(
     evidence: AccessHelloEvidence<Admission>,
   ): Promise<AccessHelloAnswer<Admission | AccessAdmission>> {
     const { hello, passwordOnOpen, proof } = evidence;
     const provenDevice = proof?.device;
+    if (provenDevice && this.signsInPairedHost(provenDevice)) {
+      return {
+        kind: "rejected",
+        reason: "invalid_credential",
+        message: "A paired host must sign in as a host",
+        authMethod: "device_key",
+      };
+    }
     // A password sent along with an invitation is not looked at.
     const sentPassword =
       hello.invite === undefined && (hello.auth !== undefined || passwordOnOpen !== undefined);
@@ -817,7 +947,12 @@ export class AccessService {
     }
     return {
       kind: "challenge",
-      challenge: this.createChallenge(),
+      challenge: this.createChallenge(
+        hello.hostAuth && {
+          nonce: hello.hostAuth.nonce,
+          publicKeyB64: device.publicKeyB64,
+        },
+      ),
       proof: {
         device: {
           alg: "ed25519",
@@ -967,7 +1102,7 @@ export class AccessService {
     caller: AccessCallerContext,
     input: { mode?: AccessMode; relayRequiresAuth?: boolean },
   ): AccessPolicyChange {
-    this.requireManagePermission(caller);
+    requireManagePermission(caller);
     this.requireAllowedChange(input);
     this.requireWayBackIn(caller, input);
     if (this.relaxesPolicy(input)) {
@@ -1059,7 +1194,7 @@ export class AccessService {
     accounts: AccessAccountEntry[];
     invitations?: AccessInvitationSummary[];
   } {
-    const includeSensitive = this.managesAccess(caller);
+    const includeSensitive = managesAccess(caller);
     return this.store.listAccounts({ includeSensitive, selfAccountId: caller.accountId });
   }
 
@@ -1071,14 +1206,14 @@ export class AccessService {
     // Permissions and metadata both decide how an account is treated (plugins read metadata), so
     // changing either takes access.manage, even on your own account.
     if (patch.permissions !== undefined || patch.metadata !== undefined) {
-      this.requireManagePermission(caller);
+      requireManagePermission(caller);
     }
     if (patch.permissions !== undefined) {
-      this.enforcePermissionCeiling(caller.permissions, patch.permissions);
+      enforcePermissionCeiling(caller.permissions, patch.permissions);
     }
 
     const result = this.store.updateAccount(targetAccountId, patch);
-    const account = this.managesAccess(caller)
+    const account = managesAccess(caller)
       ? result.account
       : toPublicAccountEntry(result.account, caller.accountId);
     this.emitAccountUpdated(targetAccountId, result, callerIdentityOf(caller));
@@ -1175,8 +1310,8 @@ export class AccessService {
     caller: AccessCallerContext,
     input: AccessAccountUpsertExternalInput,
   ): { account: AccessAccountEntry; created: boolean; permissionsChanged: boolean } {
-    this.requireManagePermission(caller);
-    this.enforcePermissionCeiling(caller.permissions, input.permissions);
+    requireManagePermission(caller);
+    enforcePermissionCeiling(caller.permissions, input.permissions);
     const result = this.store.upsertExternalAccount(input);
     this.publishExternalUpsertResult(result, callerIdentityOf(caller));
     return {
@@ -1238,7 +1373,7 @@ export class AccessService {
     caller: AccessCallerContext,
     targetAccountIds: readonly (string | undefined)[],
   ): void {
-    this.requireManagePermission(caller);
+    requireManagePermission(caller);
     for (const accountId of targetAccountIds) {
       if (accountId !== undefined) {
         this.requireOwnerToTouchOwner(caller, accountId);
@@ -1309,28 +1444,36 @@ export class AccessService {
   }
 
   async revokeAccount(caller: AccessCallerContext, accountId: string): Promise<AccountRevocation> {
-    this.requireManagePermission(caller);
+    requireManagePermission(caller);
     const revoked = this.store.revokeAccount(accountId);
     if (!revoked) {
       return { accountId, revoked };
     }
+    await this.finishAccountRevocation(accountId, callerIdentityOf(caller));
+    return { accountId, revoked };
+  }
+
+  private async finishAccountRevocation(
+    accountId: string,
+    actor?: AccessCallerIdentity,
+  ): Promise<void> {
     // Live sockets are evicted from these events, so they go out before any file cleanup.
-    this.emit({ kind: "account_revoked", accountId, actor: callerIdentityOf(caller) });
+    this.emit({ kind: "account_revoked", accountId, ...(actor ? { actor } : {}) });
     this.emit({ kind: "accounts_changed" });
     await this.avatars
       .serialize(accountId, () => this.avatars.remove(accountId))
       .catch((error: unknown) => {
         this.logger?.warn({ err: error, accountId }, "Failed to remove revoked account avatar");
       });
-    return { accountId, revoked };
   }
 
   revokeCredential(
     caller: AccessCallerContext,
     credentialId: string,
   ): { credentialId: string; revoked: boolean } {
-    const credentialAccountId = this.store.getCredentialAccountId(credentialId);
-    if (this.managesAccess(caller)) {
+    const credential = this.store.getCredential(credentialId);
+    const credentialAccountId = credential?.accountId ?? null;
+    if (managesAccess(caller)) {
       if (credentialAccountId !== null) {
         this.requireOwnerToTouchOwner(caller, credentialAccountId);
       }
@@ -1342,7 +1485,11 @@ export class AccessService {
         permissions: ["access.manage"],
       });
     }
-    const revoked = this.store.revokeCredential(credentialId);
+    // A host has no other way in, so without its key its account and pairing go too.
+    const host = credential && this.findHostSignedInBy(credential);
+    const revoked = host
+      ? this.store.revokeAccount(host.accountId)
+      : this.store.revokeCredential(credentialId);
     if (revoked) {
       this.emit({
         kind: "credential_revoked",
@@ -1351,6 +1498,9 @@ export class AccessService {
         actor: callerIdentityOf(caller),
       });
       this.emit({ kind: "accounts_changed" });
+    }
+    if (host && revoked) {
+      void this.finishAccountRevocation(host.accountId, callerIdentityOf(caller));
     }
     return { credentialId, revoked };
   }
@@ -1365,13 +1515,7 @@ export class AccessService {
       expiresInMs?: number;
     },
   ): { invitation: AccessInvitationSummary; token: string } {
-    this.requireManagePermission(caller);
-    if (!caller.accountId) {
-      throw new AccessError("permission_denied", "Authenticated daemon account is required", {
-        kind: "authenticated_account",
-      });
-    }
-
+    const createdByAccountId = requireIssuingAccount(caller);
     const expiresInMs = input.expiresInMs ?? DEFAULT_INVITATION_TTL_MS;
     if (!Number.isFinite(expiresInMs) || expiresInMs <= 0 || expiresInMs > MAX_INVITATION_TTL_MS) {
       throw new AccessError(
@@ -1394,8 +1538,11 @@ export class AccessService {
       if (targetAccount.revokedAt !== null) {
         throw new AccessError("account_revoked", "Target account is revoked");
       }
+      if (this.hostPairings.byAccount(targetAccount.id)) {
+        throw new AccessError("invalid_input", "A paired host's account cannot add another device");
+      }
       this.requireOwnerToTouchOwner(caller, targetAccount.id);
-      this.enforcePermissionCeiling(caller.permissions, targetAccount.permissions);
+      enforcePermissionCeiling(caller.permissions, targetAccount.permissions);
     } else {
       if (!input.targetPermissions || input.targetPermissions.length === 0) {
         throw new AccessError(
@@ -1403,11 +1550,11 @@ export class AccessService {
           "targetPermissions is required for new_account invites",
         );
       }
-      this.enforcePermissionCeiling(caller.permissions, input.targetPermissions);
+      enforcePermissionCeiling(caller.permissions, input.targetPermissions);
     }
 
     const created = this.store.createInvitation({
-      createdByAccountId: caller.accountId,
+      createdByAccountId,
       targetKind: input.targetKind,
       targetAccountId: input.targetAccountId,
       targetLabel: input.targetLabel,
@@ -1426,7 +1573,7 @@ export class AccessService {
   }
 
   listInvitations(caller: AccessCallerContext): AccessInvitationSummary[] {
-    this.requireManagePermission(caller);
+    requireManagePermission(caller);
     return this.store.listInvitations();
   }
 
@@ -1434,7 +1581,7 @@ export class AccessService {
     caller: AccessCallerContext,
     invitationId: string,
   ): { invitationId: string; revoked: boolean } {
-    this.requireManagePermission(caller);
+    requireManagePermission(caller);
     const { revoked, targetAccountId } = this.store.revokeInvitation(invitationId, (accountId) => {
       this.requireOwnerToTouchOwner(caller, accountId);
     });
@@ -1461,7 +1608,7 @@ export class AccessService {
       throw new AccessError("invalid_input", "Target accountId is required");
     }
     if (caller.accountId !== targetAccountId) {
-      this.requireManagePermission(caller);
+      requireManagePermission(caller);
       this.requireOwnerToTouchOwner(caller, targetAccountId);
     }
     return targetAccountId;
@@ -1539,36 +1686,6 @@ export class AccessService {
   private enrollsCallerDevice(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): boolean {
     const next = resolveNextAccessPolicy(this.getPolicy(), input);
     return this.isInviteMandatoryOn("direct", next) || this.turnsOnRelayAuthentication(input);
-  }
-
-  private managesAccess(caller: AccessCallerContext): boolean {
-    return caller.permissions.includes("access.manage");
-  }
-
-  private requireManagePermission(caller: AccessCallerContext): void {
-    if (!this.managesAccess(caller)) {
-      throw new AccessError("permission_denied", "Operation requires access.manage permission", {
-        kind: "any_permission",
-        permissions: ["access.manage"],
-      });
-    }
-  }
-
-  private enforcePermissionCeiling(
-    ceiling: readonly DaemonPermission[],
-    requested: readonly DaemonPermission[],
-  ): void {
-    try {
-      assertPermissionsWithinCeiling(requested, ceiling);
-    } catch (error) {
-      if (error instanceof PermissionCeilingError) {
-        throw new AccessError("permission_denied", error.message, {
-          kind: "all_permissions",
-          permissions: error.missingPermissions,
-        });
-      }
-      throw error;
-    }
   }
 }
 
