@@ -24390,10 +24390,10 @@ test.each(["internal", "without storage"])(
   async (mode) => {
     const cwd = mkdtempSync(join(tmpdir(), "agent-memory-rename-"));
     const internal = mode === "internal";
-    const storage = new AgentStorage(join(cwd, "agents"), logger);
+    const storage = internal ? new AgentStorage(join(cwd, "agents"), logger) : undefined;
     const manager = new AgentManager({
       clients: { codex: new TestAgentClient() },
-      registry: internal ? storage : undefined,
+      registry: storage,
       logger,
     });
     try {
@@ -24406,7 +24406,9 @@ test.each(["internal", "without storage"])(
       const after = manager.getAgent(id)!;
       expect(after.labels).toEqual({ surface: "mobile", role: "lead" });
       expect(after.updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
-      expect(await storage.get(id)).toBeNull();
+      if (storage) {
+        expect(await storage.get(id)).toBeNull();
+      }
     } finally {
       await manager.flushForShutdown();
       rmSync(cwd, { recursive: true, force: true });
@@ -24460,6 +24462,23 @@ test("a canceled deletion allows a combined rename and labels to be retried", as
   await manager.updateAgentMetadata(agentId, { title: "Accepted", labels: { fresh: "yes" } });
   expect(manager.getAgent(agentId)?.labels).toEqual({ fresh: "yes" });
   expect((await storage.get(agentId))?.title).toBe("Accepted");
+});
+
+test("overlapping label update and combined rename preserve both labels", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  const labelUpdate = manager.setLabels(agentId, { surface: "mobile" });
+  const combinedUpdate = manager.updateAgentMetadata(agentId, {
+    title: "Renamed",
+    labels: { role: "lead" },
+  });
+  await Promise.all([labelUpdate, combinedUpdate]);
+
+  const expectedLabels = { surface: "mobile", role: "lead" };
+  expect(manager.getAgent(agentId)?.labels).toEqual(expectedLabels);
+  expect(await storage.get(agentId)).toMatchObject({
+    title: "Renamed",
+    labels: expectedLabels,
+  });
 });
 
 test("answering a permission stores the agent once", async () => {
