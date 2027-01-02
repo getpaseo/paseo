@@ -27,6 +27,7 @@ const sessionNotificationSchema = z.object({
     type: z.string().optional().catch(undefined),
     message: z.string().optional().catch(undefined),
     usage: usageSchema.optional().catch(undefined),
+    model_id: z.string().min(1).optional().catch(undefined),
     context_window_selection: positiveTokens,
     context_window: positiveTokens,
   }),
@@ -63,10 +64,16 @@ interface TurnCachedTokens {
   cachedInputTokens: number | undefined;
 }
 
+/** A window Grok reported as active, and the model it belongs to. */
+interface ActiveContextWindow {
+  modelId: string | undefined;
+  tokens: number;
+}
+
 interface SessionModelState {
   modelId: string | undefined;
   contextWindows: Map<string, number>;
-  activeContextWindow?: number;
+  activeContextWindow?: ActiveContextWindow;
   turnCached?: TurnCachedTokens;
 }
 
@@ -85,18 +92,37 @@ export interface GrokTurnUsage {
   turnEnd(context: AcpTurnEndContext): { state: "failed"; error: ProviderError } | undefined;
 }
 
+function reportedContextWindow(
+  update: z.infer<typeof sessionNotificationSchema>["update"],
+): { modelId?: string; tokens: number } | null {
+  if (update.sessionUpdate === "model_changed" && update.context_window_selection) {
+    return { modelId: update.model_id, tokens: update.context_window_selection };
+  }
+  if (update.sessionUpdate === "auto_compact_started" && update.context_window) {
+    return { tokens: update.context_window };
+  }
+  return null;
+}
+
+/** Keeps a reported window only while the session stays on the model it was reported for. */
+function carryContextWindow(
+  active: ActiveContextWindow | undefined,
+  modelId: string | undefined,
+): ActiveContextWindow | undefined {
+  if (!active) return undefined;
+  // A window reported before the session's first config belongs to that config's model.
+  if (active.modelId !== undefined && active.modelId !== modelId) return undefined;
+  return { modelId, tokens: active.tokens };
+}
+
 function resolveContextWindowMax(
   metaModelId: string | undefined,
   session: SessionModelState | undefined,
   contextWindowFor: (modelId: string | undefined) => number | undefined,
 ): number | undefined {
   const modelId = metaModelId ?? session?.modelId;
-  if (
-    session?.activeContextWindow &&
-    (metaModelId === undefined || metaModelId === session.modelId)
-  ) {
-    return session.activeContextWindow;
-  }
+  const active = session?.activeContextWindow;
+  if (active && active.modelId === modelId) return active.tokens;
   return (modelId ? session?.contextWindows.get(modelId) : undefined) ?? contextWindowFor(modelId);
 }
 
@@ -131,6 +157,23 @@ export function createGrokTurnUsage(
 ): GrokTurnUsage {
   const sessions = new Map<string, SessionModelState>();
 
+  // A side effect only: the same notification stays free to map to a timeline or usage update.
+  function trackContextWindow(
+    sessionId: string,
+    update: z.infer<typeof sessionNotificationSchema>["update"],
+  ): void {
+    const reported = reportedContextWindow(update);
+    if (!reported) return;
+    const session: SessionModelState = sessions.get(sessionId) ?? {
+      modelId: undefined,
+      contextWindows: new Map(),
+    };
+    // Grok can report the model being switched to before Paseo records the new config.
+    const modelId = reported.modelId ?? session.modelId;
+    session.activeContextWindow = { modelId, tokens: reported.tokens };
+    sessions.set(sessionId, session);
+  }
+
   return {
     recordSessionConfig(sessionId, modelId, models) {
       const contextWindows = new Map<string, number>();
@@ -140,11 +183,10 @@ export function createGrokTurnUsage(
         }
       }
       const existing = sessions.get(sessionId);
-      const modelChanged = existing?.modelId !== undefined && existing.modelId !== modelId;
       sessions.set(sessionId, {
         modelId,
         contextWindows,
-        activeContextWindow: modelChanged ? undefined : existing?.activeContextWindow,
+        activeContextWindow: carryContextWindow(existing?.activeContextWindow, modelId),
         turnCached: existing?.turnCached,
       });
     },
@@ -162,6 +204,7 @@ export function createGrokTurnUsage(
       const parsed = sessionNotificationSchema.safeParse(params);
       if (!parsed.success) return null;
       const { update } = parsed.data;
+      trackContextWindow(context.sessionId, update);
       if (update.sessionUpdate === "turn_completed" && update.usage) {
         const usage = toCumulativeUsage(update.usage);
         if (usage) {
@@ -173,23 +216,6 @@ export function createGrokTurnUsage(
           }
           return { type: "usage", usage };
         }
-        return null;
-      }
-      let reportedWindow: number | undefined;
-      if (update.sessionUpdate === "model_changed") {
-        reportedWindow = update.context_window_selection;
-      } else if (update.sessionUpdate === "auto_compact_started") {
-        reportedWindow = update.context_window;
-      }
-      if (reportedWindow !== undefined) {
-        const existing = sessions.get(context.sessionId);
-        if (existing) existing.activeContextWindow = reportedWindow;
-        else
-          sessions.set(context.sessionId, {
-            modelId: undefined,
-            contextWindows: new Map(),
-            activeContextWindow: reportedWindow,
-          });
         return null;
       }
       if (update.sessionUpdate === "retry_state" && update.type === "failed") {
