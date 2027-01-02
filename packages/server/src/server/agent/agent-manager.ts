@@ -7359,6 +7359,47 @@ export class AgentManager {
     };
   }
 
+  private reconcileRejectedPermissionResponse(
+    agent: ActiveManagedAgent,
+    session: AgentSession,
+    requestId: string,
+  ): boolean {
+    if (this.agents.get(agent.id) !== agent || agent.session !== session) {
+      return false;
+    }
+
+    const bufferedResolution = agent.bufferedPermissionResolutions.get(requestId);
+    if (bufferedResolution) {
+      agent.bufferedPermissionResolutions.delete(requestId);
+      this.touchUpdatedAt(agent);
+      this.emitState(agent);
+      this.dispatchStream(agent.id, bufferedResolution, {
+        timestamp: new Date().toISOString(),
+        caller: this.consumePermissionCaller(agent, requestId),
+      });
+      return true;
+    }
+
+    if (!agent.pendingPermissions.has(requestId)) {
+      return false;
+    }
+
+    let stillPending = true;
+    try {
+      stillPending = session.getPendingPermissions().some((request) => request.id === requestId);
+    } catch {
+      // Keep the request when the provider cannot confirm its state.
+    }
+    if (stillPending) {
+      return false;
+    }
+
+    this.removePendingPermission(agent, requestId);
+    this.touchUpdatedAt(agent);
+    this.emitState(agent);
+    return true;
+  }
+
   async respondToPermission(
     agentId: string,
     requestId: string,
@@ -7379,29 +7420,10 @@ export class AgentManager {
       try {
         result = await session.respondToPermission(requestId, response);
       } catch (error) {
-        if (
-          this.agents.get(agentId) === agent &&
-          agent.session === session &&
-          agent.pendingPermissions.has(requestId)
-        ) {
-          let stillPending = true;
-          try {
-            stillPending = session
-              .getPendingPermissions()
-              .some((request) => request.id === requestId);
-          } catch {
-            // Keep the request when the provider cannot confirm its state.
-          }
-          if (!stillPending) {
-            clearPermissionCaller = true;
-            this.removePendingPermission(agent, requestId);
-            this.touchUpdatedAt(agent);
-            this.enqueueBackgroundPersist(agent);
-            this.emitState(agent);
-          }
-        }
+        clearPermissionCaller = this.reconcileRejectedPermissionResponse(agent, session, requestId);
         throw error;
       }
+      clearPermissionCaller = true;
       this.removePendingPermission(agent, requestId);
 
       try {
