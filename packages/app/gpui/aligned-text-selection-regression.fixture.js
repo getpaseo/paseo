@@ -8,6 +8,7 @@ const TABLE_MARKDOWN = [
   "| :--- | :---: | ---: |",
   "| Half ribs promo | Center Word | $5.27 |",
   "| Sausage platter | Middle | $3.33 |",
+  "| Padding row | Spacer | [Other](https://example.com/padding) |",
   "| Guide row | Alpha Beta | [Docs](https://example.com/price) |",
 ].join("\n");
 
@@ -38,7 +39,7 @@ const MARKDOWN_STYLE = {
 };
 
 function AlignedTextSelectionRegression() {
-  const [pressedLink, setPressedLink] = useState("none");
+  const [pressedLinks, setPressedLinks] = useState([]);
 
   return (
     <View style={{ flex: 1, padding: 16, gap: 12, backgroundColor: "#ffffff" }}>
@@ -50,15 +51,17 @@ function AlignedTextSelectionRegression() {
           markdownStyle={MARKDOWN_STYLE}
           selectionColor="#ff00ff"
           allowTrailingMargin={false}
-          onLinkPress={(event) => setPressedLink(event?.url ?? "missing")}
+          onLinkPress={(event) =>
+            setPressedLinks((previous) => [...previous, event?.url ?? "missing"])
+          }
         />
       </View>
       <View style={{ flexDirection: "row", gap: 12, alignItems: "center" }}>
         <Pressable testID="clear-outside" onPress={() => {}}>
           <Text style={{ fontSize: 12, color: "#111827" }}>outside</Text>
         </Pressable>
-        <Text testID="pressed-link" style={{ fontSize: 12, color: "#111827" }}>
-          {pressedLink}
+        <Text testID="pressed-links" style={{ fontSize: 12, color: "#111827" }}>
+          {JSON.stringify(pressedLinks)}
         </Text>
       </View>
     </View>

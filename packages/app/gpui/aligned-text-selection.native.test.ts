@@ -37,12 +37,17 @@ interface Rect {
   bottom: number;
 }
 
+interface XSpan {
+  minX: number;
+  maxX: number;
+}
+
 interface TableGeometry {
   originX: number;
   originY: number;
   scale: number;
   cols: [number, number, number, number];
-  rows: [number, number, number, number, number];
+  rows: [number, number, number, number, number, number];
 }
 
 const isBorder = (r: number, g: number, b: number) =>
@@ -95,9 +100,9 @@ function detectTableGeometry(
     rowCounts.flatMap((count, y) => (count > img.width * 0.6 ? [y] : [])),
   );
 
-  if (vLines.length !== 4 || hLines.length !== 5) {
+  if (vLines.length !== 4 || hLines.length !== 6) {
     throw new Error(
-      `Expected 4 vertical and 5 horizontal table borders; got v=${JSON.stringify(vLines)} h=${JSON.stringify(hLines)}`,
+      `Expected 4 vertical and 6 horizontal table borders; got v=${JSON.stringify(vLines)} h=${JSON.stringify(hLines)}`,
     );
   }
 
@@ -106,7 +111,7 @@ function detectTableGeometry(
     originY: frame.y,
     scale,
     cols: vLines as [number, number, number, number],
-    rows: hLines as [number, number, number, number, number],
+    rows: hLines as [number, number, number, number, number, number],
   };
 }
 
@@ -136,8 +141,14 @@ function boundsInRect(
   return bounds;
 }
 
-function findInkXClusters(img: ElementCapture, rect: Rect): Array<{ minX: number; maxX: number }> {
-  const active: boolean[] = [];
+function findInkSpans(
+  img: ElementCapture,
+  rect: Rect,
+  expectedCount: number,
+  maxGapPx: number,
+): XSpan[] {
+  const raw: XSpan[] = [];
+  let start: number | null = null;
   for (let x = rect.left; x <= rect.right; x++) {
     let hasInk = false;
     for (let y = rect.top; y <= rect.bottom; y++) {
@@ -147,19 +158,32 @@ function findInkXClusters(img: ElementCapture, rect: Rect): Array<{ minX: number
         break;
       }
     }
-    active.push(hasInk);
-  }
-  const clusters: Array<{ minX: number; maxX: number }> = [];
-  let start: number | null = null;
-  for (let i = 0; i <= active.length; i++) {
-    if (active[i]) {
-      if (start === null) start = rect.left + i;
+    if (hasInk) {
+      if (start === null) start = x;
     } else if (start !== null) {
-      clusters.push({ minX: start, maxX: rect.left + i - 1 });
+      raw.push({ minX: start, maxX: x - 1 });
       start = null;
     }
   }
-  return clusters;
+  if (start !== null) {
+    raw.push({ minX: start, maxX: rect.right });
+  }
+
+  const merged: XSpan[] = [];
+  for (const span of raw) {
+    const previous = merged.at(-1);
+    if (previous && span.minX - previous.maxX - 1 <= maxGapPx) {
+      previous.maxX = span.maxX;
+    } else {
+      merged.push({ ...span });
+    }
+  }
+  if (merged.length !== expectedCount) {
+    throw new Error(
+      `Expected ${expectedCount} ink spans in rect ${JSON.stringify(rect)} (maxGapPx=${maxGapPx}); got ${JSON.stringify(merged)}`,
+    );
+  }
+  return merged;
 }
 
 function toWindowPoint(geom: TableGeometry, pxX: number, pxY: number) {
@@ -167,6 +191,14 @@ function toWindowPoint(geom: TableGeometry, pxX: number, pxY: number) {
     x: geom.originX + pxX / geom.scale,
     y: geom.originY + pxY / geom.scale,
   };
+}
+
+function expectHighlightCoversSpan(hl: PixelBounds, span: XSpan, row: Rect, scale: number) {
+  const tol = 6 * scale;
+  expect(Math.abs(hl.minX - span.minX)).toBeLessThan(tol);
+  expect(Math.abs(hl.maxX - span.maxX)).toBeLessThan(tol);
+  expect(hl.minY).toBeGreaterThanOrEqual(row.top);
+  expect(hl.maxY).toBeLessThanOrEqual(row.bottom);
 }
 
 async function clickAt(point: { x: number; y: number }, clickCount: number) {
@@ -181,15 +213,20 @@ async function copySelection(): Promise<string> {
   return (await driver.clipboardText())!;
 }
 
-async function clearSelection() {
-  const outside = await driver.nodeWithId("clear-outside", true);
-  await driver.click(outside.tag);
-}
-
 async function captureTable(tag: number, name: string): Promise<ElementCapture> {
   const img = await driver.captureElement(tag);
   writeFileSync(path.join(artifacts, `${name}.png`), img.bytes);
   return img;
+}
+
+async function clearSelectionAndWait(tag: number) {
+  const outside = await driver.nodeWithId("clear-outside", true);
+  await driver.click(outside.tag);
+  await expect
+    .poll(async () => scanPixels(await driver.captureElement(tag), isHighlight).count, {
+      timeout: 5_000,
+    })
+    .toBe(0);
 }
 
 async function waitForHighlight(tag: number, name: string): Promise<PixelBounds> {
@@ -208,6 +245,11 @@ async function waitForHighlight(tag: number, name: string): Promise<PixelBounds>
   return latest!;
 }
 
+async function readPressedLinks(): Promise<string[]> {
+  const node = await driver.nodeWithId("pressed-links", true);
+  return JSON.parse(await driver.getText(node.tag)) as string[];
+}
+
 test.skipIf(!enabled)(
   "right- and center-aligned Markdown table cells hit-test, highlight, copy, and open links accurately",
   async () => {
@@ -224,46 +266,45 @@ test.skipIf(!enabled)(
     const priceCellWidth = priceCell.right - priceCell.left;
     expect(priceInk.minX - priceCell.left).toBeGreaterThan(priceCellWidth * 0.5);
 
-    const priceGlyphs = findInkXClusters(baseline, priceCell);
-    const midY = (priceInk.minY + priceInk.maxY) / 2;
+    const [, digit5Span, , digit2Span, digit7Span] = findInkSpans(baseline, priceCell, 5, 0);
+    const priceMidY = (priceInk.minY + priceInk.maxY) / 2;
 
     // Click inside the left half of '5' and center of '2': closest_index snaps to the nearest
     // caret boundary, and word_around expands `next` on punctuation boundaries (like '.').
-    // Fall back to proportional ink positions if glyphs kern together.
-    const digit5X =
-      priceGlyphs.length === 5
-        ? priceGlyphs[1]!.minX + (priceGlyphs[1]!.maxX - priceGlyphs[1]!.minX) * 0.1
-        : priceInk.minX + priceInk.width * 0.25;
-    const digit2X =
-      priceGlyphs.length === 5
-        ? (priceGlyphs[3]!.minX + priceGlyphs[3]!.maxX) / 2
-        : priceInk.minX + priceInk.width * 0.68;
+    const digit5X = digit5Span!.minX + (digit5Span!.maxX - digit5Span!.minX) * 0.1;
+    const digit2X = (digit2Span!.minX + digit2Span!.maxX) / 2;
 
-    // 1. Double-clicking '5' in right-aligned "$5.27" selects "5" (NOT "27") with highlight on '5'.
-    await clickAt(toWindowPoint(geom, digit5X, midY), 2);
+    // 1. Double-clicking '5' in right-aligned "$5.27" selects "5" (NOT "$" or "27") with highlight on '5'.
+    await clickAt(toWindowPoint(geom, digit5X, priceMidY), 2);
     expect(await copySelection()).toBe("5");
     const hl5 = await waitForHighlight(view.tag, "02-double-click-5");
-    expect(hl5.minX).toBeGreaterThan(priceInk.minX - 4 * geom.scale);
-    expect(hl5.maxX).toBeLessThan(priceInk.maxX + 4 * geom.scale);
-    expect(hl5.minX).toBeGreaterThan(priceCell.left + priceCellWidth * 0.5);
+    expectHighlightCoversSpan(hl5, digit5Span!, priceCell, geom.scale);
 
     // 2. Double-clicking '2' in right-aligned "$5.27" selects "27" with highlight on "27".
-    await clearSelection();
-    await clickAt(toWindowPoint(geom, digit2X, midY), 2);
+    await clearSelectionAndWait(view.tag);
+    await clickAt(toWindowPoint(geom, digit2X, priceMidY), 2);
     expect(await copySelection()).toBe("27");
     const hl27 = await waitForHighlight(view.tag, "03-double-click-27");
-    expect(hl27.minX).toBeGreaterThan(hl5.maxX - 2 * geom.scale);
-    expect(hl27.maxX).toBeLessThan(priceInk.maxX + 4 * geom.scale);
+    expectHighlightCoversSpan(
+      hl27,
+      { minX: digit2Span!.minX, maxX: digit7Span!.maxX },
+      priceCell,
+      geom.scale,
+    );
 
     // 3. Triple-clicking right-aligned "$5.27" selects "$5.27" with highlight aligned over glyphs.
-    await clearSelection();
-    await clickAt(toWindowPoint(geom, digit5X, midY), 3);
+    await clearSelectionAndWait(view.tag);
+    await clickAt(toWindowPoint(geom, digit5X, priceMidY), 3);
     expect(await copySelection()).toBe("$5.27");
     const hlAll = await waitForHighlight(view.tag, "04-triple-click-price");
-    expect(Math.abs(hlAll.minX - priceInk.minX)).toBeLessThan(12 * geom.scale);
-    expect(Math.abs(hlAll.maxX - priceInk.maxX)).toBeLessThan(12 * geom.scale);
+    expectHighlightCoversSpan(
+      hlAll,
+      { minX: priceInk.minX, maxX: priceInk.maxX },
+      priceCell,
+      geom.scale,
+    );
 
-    // 4. Double-clicking each word in center-aligned "Center Word" selects the clicked word accurately.
+    // 4. Double-clicking each word in center-aligned "Center Word" selects and highlights that word.
     const centerCell = cellRectPx(geom, 1, 1);
     const centerInk = boundsInRect(baseline, centerCell, isDarkInk);
     const centerMidY = (centerInk.minY + centerInk.maxY) / 2;
@@ -271,42 +312,64 @@ test.skipIf(!enabled)(
     const centerRightGap = centerCell.right - centerInk.maxX;
     expect(Math.abs(centerLeftGap - centerRightGap)).toBeLessThan(20 * geom.scale);
 
-    await clearSelection();
-    await clickAt(toWindowPoint(geom, centerInk.minX + centerInk.width * 0.25, centerMidY), 2);
+    const [centerWordSpan, secondWordSpan] = findInkSpans(
+      baseline,
+      centerCell,
+      2,
+      Math.round(5 * geom.scale),
+    );
+
+    await clearSelectionAndWait(view.tag);
+    await clickAt(
+      toWindowPoint(geom, (centerWordSpan!.minX + centerWordSpan!.maxX) / 2, centerMidY),
+      2,
+    );
     expect(await copySelection()).toBe("Center");
     const hlCenter = await waitForHighlight(view.tag, "05-center-first-word");
-    expect(hlCenter.minX).toBeGreaterThan(centerInk.minX - 6 * geom.scale);
-    expect(hlCenter.maxX).toBeLessThan(centerInk.maxX);
+    expectHighlightCoversSpan(hlCenter, centerWordSpan!, centerCell, geom.scale);
 
-    await clearSelection();
-    await clickAt(toWindowPoint(geom, centerInk.minX + centerInk.width * 0.8, centerMidY), 2);
+    await clearSelectionAndWait(view.tag);
+    await clickAt(
+      toWindowPoint(geom, (secondWordSpan!.minX + secondWordSpan!.maxX) / 2, centerMidY),
+      2,
+    );
     expect(await copySelection()).toBe("Word");
     const hlWord = await waitForHighlight(view.tag, "06-center-second-word");
-    expect(hlWord.minX).toBeGreaterThan(hlCenter.maxX);
-    expect(hlWord.maxX).toBeLessThan(centerInk.maxX + 6 * geom.scale);
+    expectHighlightCoversSpan(hlWord, secondWordSpan!, centerCell, geom.scale);
 
-    // 5. Clicking a link in a right-aligned table cell triggers onLinkPress cleanly.
-    const linkCell = cellRectPx(geom, 3, 2); // Row 3 ("Guide row | Alpha Beta | [Docs](...)")
-    const linkInk = boundsInRect(baseline, linkCell, isLinkInk);
-    const linkCellWidth = linkCell.right - linkCell.left;
-    expect(linkInk.minX - linkCell.left).toBeGreaterThan(linkCellWidth * 0.5);
+    // 5. Empty left padding of a right-aligned link cell does NOT fire onLinkPress, while clicking
+    //    the painted right-aligned link glyphs does. Clicks share one FIFO event queue and record
+    //    distinct URLs, so a delayed padding press cannot masquerade as the glyph press.
+    const paddingLinkCell = cellRectPx(geom, 3, 2); // Row 3 ("Padding row | Spacer | [Other]")
+    const paddingLinkInk = boundsInRect(baseline, paddingLinkCell, isLinkInk);
+    expect(paddingLinkInk.minX - paddingLinkCell.left).toBeGreaterThan(
+      (paddingLinkCell.right - paddingLinkCell.left) * 0.5,
+    );
 
-    // Empty left padding of the right-aligned cell must NOT hit the link.
-    await clearSelection();
+    const docsLinkCell = cellRectPx(geom, 4, 2); // Row 4 ("Guide row | Alpha Beta | [Docs]")
+    const docsLinkInk = boundsInRect(baseline, docsLinkCell, isLinkInk);
+    expect(docsLinkInk.minX - docsLinkCell.left).toBeGreaterThan(
+      (docsLinkCell.right - docsLinkCell.left) * 0.5,
+    );
+
+    await clearSelectionAndWait(view.tag);
     await clickAt(
-      toWindowPoint(geom, linkCell.left + 12 * geom.scale, (linkInk.minY + linkInk.maxY) / 2),
+      toWindowPoint(
+        geom,
+        paddingLinkCell.left + 12 * geom.scale,
+        (paddingLinkInk.minY + paddingLinkInk.maxY) / 2,
+      ),
       1,
     );
-    expect((await driver.nodeWithId("pressed-link", true)).text).toBe("none");
-
-    // Clicking the painted right-aligned link glyphs fires onLinkPress.
     await clickAt(
-      toWindowPoint(geom, (linkInk.minX + linkInk.maxX) / 2, (linkInk.minY + linkInk.maxY) / 2),
+      toWindowPoint(
+        geom,
+        (docsLinkInk.minX + docsLinkInk.maxX) / 2,
+        (docsLinkInk.minY + docsLinkInk.maxY) / 2,
+      ),
       1,
     );
-    await expect
-      .poll(async () => (await driver.nodeWithId("pressed-link", true)).text, { timeout: 5_000 })
-      .toBe("https://example.com/price");
+    await expect.poll(readPressedLinks, { timeout: 5_000 }).toEqual(["https://example.com/price"]);
   },
   60_000,
 );
