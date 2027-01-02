@@ -25,6 +25,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
 
 const HOST_ID = "sidebar-view-cold-start-host";
+const OFFLINE_HOST_ID = "sidebar-view-cold-start-offline-host";
 const PLUGIN_ID = "sidebar-view-cold-start-plugin";
 const SLOT_BOUNDS = { flex: 1, width: 320, height: 400 } as const;
 const noop = () => {};
@@ -113,12 +114,16 @@ afterEach(async () => {
   await AsyncStorage.clear();
   seedConfiguredHosts([], false);
   pluginRegistry.removeHost(HOST_ID);
+  pluginRegistry.removeHost(OFFLINE_HOST_ID);
 });
 
 describe("SidebarViewSlot cold-start skeleton", () => {
   it("holds the sidebar skeleton while catalogs are loading and switches directly to the plugin view once ready", async () => {
     seedConfiguredHosts([HOST_ID]);
-    setHostRuntimeSnapshot(HOST_ID, { connectionStatus: "connecting" });
+    setHostRuntimeSnapshot(HOST_ID, {
+      connectionStatus: "connecting",
+      hasEverSettledConnection: false,
+    });
     pluginRegistry.setCatalogStatus(HOST_ID, "loading");
     await AsyncStorage.setItem("sidebar.view", `${PLUGIN_ID}/workspaces`);
 
@@ -289,6 +294,135 @@ describe("SidebarViewSlot cold-start skeleton", () => {
     await expect
       .poll(() => container?.querySelector('[data-testid="default-sidebar"]'))
       .not.toBeNull();
+    expect(defaultRenders).toBe(1);
+  });
+
+  it("falls back to the default sidebar when another host is online and a powered-off host settles without connecting", async () => {
+    seedConfiguredHosts([OFFLINE_HOST_ID, HOST_ID]);
+    // Mirrors HostRuntimeController after finalizeProbeCycle finds all probes unreachable
+    // (or while retrying after disconnect): connectionStatus remains "connecting", while
+    // hasEverSettledConnection is true and plugin catalog stays "loading".
+    setHostRuntimeSnapshot(OFFLINE_HOST_ID, {
+      connectionStatus: "connecting",
+      hasEverSettledConnection: true,
+    });
+    setHostRuntimeSnapshot(HOST_ID, {
+      connectionStatus: "online",
+      hasEverSettledConnection: true,
+    });
+    pluginRegistry.setCatalogStatus(OFFLINE_HOST_ID, "loading");
+    pluginRegistry.setCatalogStatus(HOST_ID, "ready");
+    await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/workspaces`);
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={queryClient}>
+          <CoreRegistriesProvider>
+            <ToastProvider>
+              <SidebarHarness />
+            </ToastProvider>
+          </CoreRegistriesProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await expect
+      .poll(() => container?.querySelector('[data-testid="default-sidebar"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
+    expect(defaultRenders).toBe(1);
+
+    // When the offline host later comes online and supplies the selected plugin view,
+    // the sidebar switches to it automatically.
+    const client = createFakeClient();
+    pluginExecutionApprovals.setDecision(OFFLINE_HOST_ID, PLUGIN_ID, "approved");
+    await act(async () => {
+      setHostRuntimeSnapshot(OFFLINE_HOST_ID, {
+        client,
+        connectionStatus: "online",
+        hasEverSettledConnection: true,
+      });
+      pluginRegistry.installCatalog(
+        OFFLINE_HOST_ID,
+        [
+          catalogFixture({
+            id: PLUGIN_ID,
+            requirements: { paseo: ">=0.8.0" },
+            clientBundle: `(function(require) {
+              const React = require("react");
+              const { Text } = require("react-native");
+              return { default: function(client) {
+                client.addSidebarView({
+                  id: "workspaces",
+                  title: "Plugin Workspaces",
+                  Component: function View() {
+                    return React.createElement(Text, { testID: "loaded-plugin-sidebar" }, "Plugin sidebar ready");
+                  },
+                });
+                return function() {};
+              }};
+            })`,
+          }),
+        ],
+        { client, audio: { play: async () => 0 } },
+      );
+      pluginRegistry.setCatalogStatus(OFFLINE_HOST_ID, "ready");
+    });
+
+    await expect
+      .poll(() => container?.querySelector('[data-testid="loaded-plugin-sidebar"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="default-sidebar"]')).toBeNull();
+  });
+
+  it("releases the skeleton once a connecting host finishes its first connection attempt without connecting", async () => {
+    seedConfiguredHosts([OFFLINE_HOST_ID, HOST_ID]);
+    setHostRuntimeSnapshot(OFFLINE_HOST_ID, {
+      connectionStatus: "connecting",
+      hasEverSettledConnection: false,
+    });
+    setHostRuntimeSnapshot(HOST_ID, {
+      connectionStatus: "online",
+      hasEverSettledConnection: true,
+    });
+    pluginRegistry.setCatalogStatus(OFFLINE_HOST_ID, "loading");
+    pluginRegistry.setCatalogStatus(HOST_ID, "ready");
+    await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/workspaces`);
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={queryClient}>
+          <CoreRegistriesProvider>
+            <ToastProvider>
+              <SidebarHarness />
+            </ToastProvider>
+          </CoreRegistriesProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).not.toBeNull();
+    expect(defaultRenders).toBe(0);
+
+    await act(async () => {
+      setHostRuntimeSnapshot(OFFLINE_HOST_ID, {
+        connectionStatus: "connecting",
+        hasEverSettledConnection: true,
+      });
+    });
+
+    await expect
+      .poll(() => container?.querySelector('[data-testid="default-sidebar"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
     expect(defaultRenders).toBe(1);
   });
 });
