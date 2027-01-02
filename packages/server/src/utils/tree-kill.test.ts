@@ -304,10 +304,12 @@ describe("terminateWithTreeKill", () => {
   });
 });
 
-function createStubbornTarget(): TreeKillTarget & {
+interface StubbornTarget extends TreeKillTarget {
   onceCalls: number;
   readonly activeListeners: Set<() => void>;
-} {
+}
+
+function createStubbornTarget(): StubbornTarget {
   const activeListeners = new Set<() => void>();
   return {
     exitCode: null,
