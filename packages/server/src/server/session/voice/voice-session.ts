@@ -801,10 +801,8 @@ export class VoiceSession {
   async handleAudioChunk(
     msg: Extract<SessionInboundMessage, { type: "voice_audio_chunk" }>,
   ): Promise<void> {
-    if (!this.isVoiceMode) {
-      this.sessionLogger.warn(
-        "Received voice_audio_chunk while voice mode is disabled; transcript will be emitted but voice assistant turn is skipped",
-      );
+    if (this.closed) {
+      return;
     }
 
     const chunkFormat = msg.format || "audio/wav";
@@ -813,6 +811,10 @@ export class VoiceSession {
       await this.forwardAudioChunkToVoiceTurn(msg, chunkFormat);
       return;
     }
+
+    this.sessionLogger.warn(
+      "Received voice_audio_chunk while voice mode is disabled; transcript will be emitted but voice assistant turn is skipped",
+    );
 
     const chunkBuffer = Buffer.from(msg.audio, "base64");
     const isPCMChunk = chunkFormat.toLowerCase().includes("pcm");
@@ -887,6 +889,10 @@ export class VoiceSession {
   }
 
   private async processCompletedAudio(audio: Buffer, format: string): Promise<void> {
+    if (this.closed) {
+      return;
+    }
+
     if (this.processingPhase === "transcribing") {
       this.sessionLogger.debug(
         { phase: this.processingPhase, segmentCount: this.pendingAudioSegments.length + 1 },
@@ -925,7 +931,11 @@ export class VoiceSession {
   }
 
   private async flushPendingAudioSegments(reason: string): Promise<void> {
-    if (this.processingPhase === "transcribing" || this.pendingAudioSegments.length === 0) {
+    if (
+      this.closed ||
+      this.processingPhase === "transcribing" ||
+      this.pendingAudioSegments.length === 0
+    ) {
       return;
     }
 
@@ -1295,8 +1305,16 @@ export class VoiceSession {
    */
   private setBufferTimeout(): void {
     this.clearBufferTimeout();
+    if (this.closed) {
+      return;
+    }
 
-    this.bufferTimeout = setTimeout(async () => {
+    this.bufferTimeout = setTimeout(() => {
+      this.bufferTimeout = null;
+      if (this.closed || this.pendingAudioSegments.length === 0) {
+        return;
+      }
+
       this.sessionLogger.debug("Buffer timeout reached, processing pending segments");
 
       if (this.processingPhase === "transcribing") {
@@ -1308,15 +1326,15 @@ export class VoiceSession {
         return;
       }
 
-      if (this.pendingAudioSegments.length > 0) {
-        const segments = [...this.pendingAudioSegments];
-        this.pendingAudioSegments = [];
-        this.bufferTimeout = null;
+      const segments = [...this.pendingAudioSegments];
+      this.pendingAudioSegments = [];
 
-        const combined = Buffer.concat(segments.map((s) => s.audio));
-        await this.processAudio(combined, segments[0].format);
-      }
+      const combined = Buffer.concat(segments.map((s) => s.audio));
+      void this.processAudio(combined, segments[0].format).catch((error) => {
+        this.sessionLogger.error({ err: error }, "Error processing buffered audio segments");
+      });
     }, 10000); // 10 second timeout
+    this.bufferTimeout.unref?.();
   }
 
   /**
@@ -1362,22 +1380,26 @@ export class VoiceSession {
         this.ttsDebugStreams.delete(groupId);
         if (final && final.chunks.length > 0) {
           void (async () => {
-            const recordingPath = await maybePersistTtsDebugAudio(
-              Buffer.concat(final.chunks),
-              { sessionId: this.sessionId, groupId, format: final.format },
-              this.sessionLogger,
-            );
-            if (recordingPath) {
-              this.host.emit({
-                type: "activity_log",
-                payload: {
-                  id: uuidv4(),
-                  timestamp: new Date(),
-                  type: "system",
-                  content: `Saved TTS audio: ${recordingPath}`,
-                  metadata: { recordingPath, format: final.format, groupId },
-                },
-              });
+            try {
+              const recordingPath = await maybePersistTtsDebugAudio(
+                Buffer.concat(final.chunks),
+                { sessionId: this.sessionId, groupId, format: final.format },
+                this.sessionLogger,
+              );
+              if (recordingPath) {
+                this.emit({
+                  type: "activity_log",
+                  payload: {
+                    id: uuidv4(),
+                    timestamp: new Date(),
+                    type: "system",
+                    content: `Saved TTS audio: ${recordingPath}`,
+                    metadata: { recordingPath, format: final.format, groupId },
+                  },
+                });
+              }
+            } catch (error) {
+              this.sessionLogger.warn({ err: error, groupId }, "Failed to persist TTS debug audio");
             }
           })();
         }
