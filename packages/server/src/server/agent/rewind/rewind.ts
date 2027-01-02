@@ -16,14 +16,17 @@ export class RewindCapabilityError extends RewindNotAppliedError {
 
 export async function invokeRewindCapability(
   session: AgentSession,
-  input: { messageId: string; mode: RewindMode },
+  input: { messageId: string; mode: RewindMode; timelineMessageIds?: readonly string[] },
 ): Promise<ConversationRewindResult | void> {
+  const timelineMessageIds = input.timelineMessageIds
+    ? { timelineMessageIds: input.timelineMessageIds }
+    : {};
   switch (input.mode) {
     case "conversation":
       if (!session.capabilities.supportsRewindConversation || !session.revertConversation) {
         throw new RewindCapabilityError(input.mode);
       }
-      return session.revertConversation({ messageId: input.messageId });
+      return session.revertConversation({ messageId: input.messageId, ...timelineMessageIds });
     case "files":
       if (!session.capabilities.supportsRewindFiles || !session.revertFiles) {
         throw new RewindCapabilityError(input.mode);
@@ -34,7 +37,7 @@ export async function invokeRewindCapability(
       if (!session.capabilities.supportsRewindBoth || !session.revertBoth) {
         throw new RewindCapabilityError(input.mode);
       }
-      return session.revertBoth({ messageId: input.messageId });
+      return session.revertBoth({ messageId: input.messageId, ...timelineMessageIds });
   }
 }
 

@@ -119,6 +119,8 @@ import {
 import {
   findSteeredMessageParent,
   realClaudeRewindSdk,
+  resolveClaudeForkMessageId,
+  resolveClaudeForkSourceMessageId,
   revertClaudeConversation,
   revertClaudeFiles,
   type ClaudeRewindSdk,
@@ -3930,11 +3932,17 @@ class ClaudeAgentSession implements AgentSession {
     return Array.from(commandMap.values()).sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
+  async revertConversation(input: {
+    messageId: string;
+    timelineMessageIds?: readonly string[];
+  }): Promise<ConversationRewindCut> {
     let target: ClaudeConversationRewindTarget;
     try {
       await this.ensureHistoryReady();
-      target = await this.resolveConversationRewindTarget(input.messageId);
+      target = await this.resolveConversationRewindTarget(
+        input.messageId,
+        input.timelineMessageIds,
+      );
     } catch (error) {
       throw RewindNotAppliedError.from(error);
     }
@@ -3978,7 +3986,10 @@ class ClaudeAgentSession implements AgentSession {
     });
   }
 
-  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+  async revertBoth(input: {
+    messageId: string;
+    timelineMessageIds?: readonly string[];
+  }): Promise<ConversationRewindCut> {
     try {
       await this.revertFiles(input);
     } catch (error) {
@@ -4304,14 +4315,43 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  private resolveClaudeMessageId(messageId: string): string {
-    return messageId;
+  /**
+   * A rewind target taken from Paseo's timeline carries the uuid the message was sent under, but
+   * Claude Code copies every retained message under a new uuid when it forks a session. Reading the
+   * current transcript maps an earlier uuid to the copy that stands in its place now.
+   */
+  private async resolveClaudeMessageId(messageId: string): Promise<string> {
+    const transcriptPath = await this.resolveCurrentTranscriptPath();
+    if (!transcriptPath) return messageId;
+    return resolveClaudeForkMessageId(transcriptPath, messageId);
+  }
+
+  /**
+   * The reverse of `resolveClaudeMessageId`: the uuid the timeline recorded for a prompt that the
+   * current transcript holds as a fork copy, so a cut that keeps that prompt names it the way the
+   * timeline does. An imported session's timeline records its own transcript's uuids, which are
+   * limited to the ids the timeline holds.
+   */
+  private async resolveClaudeSourceMessageId(
+    messageId: string,
+    timelineMessageIds?: readonly string[],
+  ): Promise<string> {
+    const transcriptPath = await this.resolveCurrentTranscriptPath();
+    if (!transcriptPath) return messageId;
+    return resolveClaudeForkSourceMessageId(transcriptPath, messageId, timelineMessageIds);
+  }
+
+  private async resolveCurrentTranscriptPath(): Promise<string | null> {
+    const sessionId = this.claudeSessionId;
+    if (!sessionId) return null;
+    return this.resolveHistoryPath(sessionId);
   }
 
   private async resolveConversationRewindTarget(
     messageId: string,
+    timelineMessageIds?: readonly string[],
   ): Promise<ClaudeConversationRewindTarget> {
-    const targetUserMessageId = this.resolveClaudeMessageId(messageId);
+    const targetUserMessageId = await this.resolveClaudeMessageId(messageId);
     const index = this.rewindTurnAnchors.findIndex(
       (anchor) => anchor.userMessageId === targetUserMessageId,
     );
@@ -4344,7 +4384,15 @@ class ClaudeAgentSession implements AgentSession {
           cut:
             previous === index - 1
               ? { kind: "at_target" }
-              : { kind: "after", retainedMessageId: anchor.userMessageId },
+              : {
+                  kind: "after",
+                  // The timeline holds the uuid the prompt was sent or imported under, which is an
+                  // ancestor of the copy the current transcript replays.
+                  retainedMessageId: await this.resolveClaudeSourceMessageId(
+                    anchor.userMessageId,
+                    timelineMessageIds,
+                  ),
+                },
         };
       }
     }

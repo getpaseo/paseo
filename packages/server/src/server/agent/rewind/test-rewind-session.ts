@@ -50,6 +50,8 @@ export class FakeRewindSession implements AgentSession {
   sessionIdAfterRewind: string | null = null;
   readonly capabilities = REWIND_TEST_CAPABILITIES;
   readonly recordedRewinds: RecordedRewind[] = [];
+  /** The timeline prompt ids each conversation rewind was offered, in call order. */
+  readonly rewindTimelineMessageIds: Array<readonly string[] | undefined> = [];
   aborted = false;
   historyReadCount = 0;
   history: AgentTimelineItem[] = [{ type: "user_message", text: "before", messageId: "message-1" }];
@@ -190,7 +192,11 @@ export class FakeRewindSession implements AgentSession {
 
   async close(): Promise<void> {}
 
-  async revertConversation(input: { messageId: string }): Promise<ConversationRewindResult> {
+  async revertConversation(input: {
+    messageId: string;
+    timelineMessageIds?: readonly string[];
+  }): Promise<ConversationRewindResult> {
+    this.rewindTimelineMessageIds.push(input.timelineMessageIds);
     this.recordedRewinds.push({ mode: "conversation", messageId: input.messageId });
     for (const event of this.emitDuringConversationRewind) this.emit(event);
     return this.applyRewind(input.messageId);
@@ -200,7 +206,11 @@ export class FakeRewindSession implements AgentSession {
     this.recordedRewinds.push({ mode: "files", messageId: input.messageId });
   }
 
-  async revertBoth(input: { messageId: string }): Promise<ConversationRewindResult> {
+  async revertBoth(input: {
+    messageId: string;
+    timelineMessageIds?: readonly string[];
+  }): Promise<ConversationRewindResult> {
+    this.rewindTimelineMessageIds.push(input.timelineMessageIds);
     this.recordedRewinds.push({ mode: "both", messageId: input.messageId });
     return this.applyRewind(input.messageId);
   }

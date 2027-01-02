@@ -664,16 +664,24 @@ export interface AgentSession {
    */
   applyOptions?(options: ProviderOptions): Promise<Record<string, unknown> | void>;
   /**
-   * Rewinds the provider conversation to before the prompt `messageId`. Resolves with what the
+   * Rewinds the provider conversation to before the prompt `messageId`. `timelineMessageIds` lists
+   * the ids the agent's timeline recorded for its active prompts, so a provider that forks a
+   * transcript can name a retained prompt by the uuid the timeline knows. Resolves with what the
    * provider actually removed; `void` means exactly the target and everything after it. Rejects
    * with `RewindNotAppliedError` only when the conversation is known to be unchanged; any other
    * rejection leaves the outcome unknown, and Paseo judges it later from the prompts `streamHistory`
    * replays once the session is resumed.
    */
-  revertConversation?(input: { messageId: string }): Promise<ConversationRewindResult | void>;
+  revertConversation?(input: {
+    messageId: string;
+    timelineMessageIds?: readonly string[];
+  }): Promise<ConversationRewindResult | void>;
   revertFiles?(input: { messageId: string }): Promise<void>;
   /** `revertConversation` plus file changes, with the same outcome contract. */
-  revertBoth?(input: { messageId: string }): Promise<ConversationRewindResult | void>;
+  revertBoth?(input: {
+    messageId: string;
+    timelineMessageIds?: readonly string[];
+  }): Promise<ConversationRewindResult | void>;
   /**
    * Out-of-band prompt handler. When non-null, the manager runs the returned
    * handler instead of allocating a turn. The handler emits stream events

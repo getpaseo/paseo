@@ -7624,10 +7624,12 @@ export class AgentManager {
   ): Promise<"retired" | "unreported"> {
     const scope: TimelineScope = { agentId: agent.id };
     let result: ConversationRewindResult;
+    const timelineMessageIds = await this.timelinePromptMessageIds(agent.id);
     try {
       result = (await invokeRewindCapability(agent.session, {
         messageId: target.providerMessageId,
         mode: target.mode,
+        ...(timelineMessageIds.length > 0 ? { timelineMessageIds } : {}),
       })) ?? { kind: "at_target" };
     } catch (error) {
       if (error instanceof RewindNotAppliedError) {
@@ -7754,6 +7756,21 @@ export class AgentManager {
       if (event.type !== "timeline" || event.item.type !== "user_message") continue;
       if (event.item.messageId && ids.at(-1) !== event.item.messageId)
         ids.push(event.item.messageId);
+    }
+    return ids;
+  }
+
+  /** The provider ids the timeline records for the agent's active prompts, in order. */
+  private async timelinePromptMessageIds(agentId: string): Promise<string[]> {
+    const { head, rows } = await this.timeline.readPrompts({ agentId });
+    const segment =
+      head.activeSegmentStartSeq > 0
+        ? rows.filter((row) => row.seqStart > head.activeSegmentStartSeq)
+        : rows;
+    const ids: string[] = [];
+    for (const row of segment) {
+      const id = row.providerMessageId ?? row.item.messageId;
+      if (id) ids.push(id);
     }
     return ids;
   }
