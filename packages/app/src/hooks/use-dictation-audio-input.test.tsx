@@ -1,13 +1,15 @@
 /**
  * @vitest-environment jsdom
  */
-import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 import type { AudioInputRouteState } from "@getpaseo/expo-two-way-audio";
 import { createNativeDictationAudioInputController } from "@/audio/native-dictation-audio-input";
 import { createDeferred } from "@/test-utils/deferred";
 import { BUDS, createFakeNativeInputModule, PHONE } from "@/test-utils/fake-native-input-module";
 import { useDictationAudioInput } from "./use-dictation-audio-input";
+
+afterEach(cleanup);
 
 describe("useDictationAudioInput", () => {
   it("offers no chooser when the device cannot select an input", () => {

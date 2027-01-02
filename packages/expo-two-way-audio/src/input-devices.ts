@@ -138,5 +138,5 @@ export function addExpoTwoWayAudioEventListenerOn<
   ) {
     return NOOP_SUBSCRIPTION;
   }
-  return nativeModule.addListener(eventName, handler as (ev: never) => void);
+  return nativeModule.addListener(eventName, handler);
 }

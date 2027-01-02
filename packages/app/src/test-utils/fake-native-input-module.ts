@@ -19,16 +19,20 @@ export const BUDS: AudioInputDevice = {
   isDefault: false,
 };
 
-export function createFakeNativeInputModule(
-  options: {
-    supported?: boolean;
-    devices?: AudioInputDevice[];
-    activeDevice?: AudioInputDevice | null;
-    /** Devices the audio package can describe from their id alone. */
-    resolvable?: AudioInputDevice[];
-    onSwitch?: (deviceId: string | null) => Promise<AudioInputRouteState>;
-  } = {},
-) {
+interface FakeNativeInputModuleOptions {
+  supported?: boolean;
+  devices?: AudioInputDevice[];
+  activeDevice?: AudioInputDevice | null;
+  /** Devices the audio package can describe from their id alone. */
+  resolvable?: AudioInputDevice[];
+  onSwitch?: (deviceId: string | null) => Promise<AudioInputRouteState>;
+}
+
+type AddListenerArgs =
+  | [eventName: "onAudioInputDevicesChange", listener: (ev: AudioInputDevicesChangeEvent) => void]
+  | [eventName: "onAudioInputRouteChange", listener: (ev: AudioInputRouteState) => void];
+
+export function createFakeNativeInputModule(options: FakeNativeInputModuleOptions = {}) {
   const supported = options.supported ?? true;
   let devices = options.devices ?? [PHONE];
   let activeDevice: AudioInputDevice | null = options.activeDevice ?? PHONE;
@@ -79,15 +83,13 @@ export function createFakeNativeInputModule(
       emitRoute(state);
       return state;
     },
-    addExpoTwoWayAudioEventListener(eventName, listener) {
+    addExpoTwoWayAudioEventListener(...[eventName, listener]: AddListenerArgs) {
       if (eventName === "onAudioInputDevicesChange") {
-        const fn = listener as (ev: AudioInputDevicesChangeEvent) => void;
-        deviceListeners.add(fn);
-        return { remove: () => deviceListeners.delete(fn) };
+        deviceListeners.add(listener);
+        return { remove: () => deviceListeners.delete(listener) };
       }
-      const fn = listener as (ev: AudioInputRouteState) => void;
-      routeListeners.add(fn);
-      return { remove: () => routeListeners.delete(fn) };
+      routeListeners.add(listener);
+      return { remove: () => routeListeners.delete(listener) };
     },
   };
 

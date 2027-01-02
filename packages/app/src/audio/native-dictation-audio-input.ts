@@ -29,6 +29,12 @@ export interface NativeDictationAudioInputModule {
   ): Subscription;
 }
 
+interface InFlightSwitch {
+  readonly deviceId: string | null;
+  hasConfirmedActiveDevice: boolean;
+  confirmedActiveDevice: AudioInputDevice | null;
+}
+
 const UNSUPPORTED_SNAPSHOT: DictationAudioInputSnapshot = {
   isSupported: false,
   devices: [],
@@ -68,11 +74,7 @@ export function createNativeDictationAudioInputController(
   let devicesSub: Subscription | null = null;
   let routeSub: Subscription | null = null;
   let switchSequence = 0;
-  let inFlightSwitch: {
-    deviceId: string | null;
-    hasConfirmedActiveDevice: boolean;
-    confirmedActiveDevice: AudioInputDevice | null;
-  } | null = null;
+  let inFlightSwitch: InFlightSwitch | null = null;
   let lastRequestedDeviceId: string | null = null;
 
   let snapshot: DictationAudioInputSnapshot = {
@@ -239,10 +241,10 @@ export function createNativeDictationAudioInputController(
       switchSequence += 1;
       const sequence = switchSequence;
       lastRequestedDeviceId = deviceId;
-      const currentSwitch = {
+      const currentSwitch: InFlightSwitch = {
         deviceId,
         hasConfirmedActiveDevice: false,
-        confirmedActiveDevice: null as AudioInputDevice | null,
+        confirmedActiveDevice: null,
       };
       inFlightSwitch = currentSwitch;
 
