@@ -1137,33 +1137,40 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
   test("settles active children and cancels child pending permissions on unexpected process exit", async () => {
     const peer = await setupPeer({
       sessionId: "root-1",
-      onPrompt: [
-        {
-          kind: "update",
-          sessionId: "root-1",
-          update: {
-            sessionUpdate: "subagent_update",
-            sessionId: "c1",
-            title: "Worker",
-            state: { state: "requires_action" },
+      prompts: [
+        [
+          {
+            kind: "update",
+            sessionId: "root-1",
+            update: {
+              sessionUpdate: "subagent_update",
+              sessionId: "c1",
+              title: "Worker",
+              state: { state: "requires_action" },
+            },
           },
-        },
-        {
-          kind: "permission",
-          id: "perm-exit",
-          sessionId: "c1",
-          toolCall: { toolCallId: "tc-exit", title: "Write", status: "pending" },
-        },
-      ],
-      afterPrompt: [
-        { kind: "delay", ms: 30 },
-        { kind: "exit", code: 1 },
+          {
+            kind: "permission",
+            id: "perm-exit",
+            sessionId: "c1",
+            toolCall: { toolCallId: "tc-exit", title: "Write", status: "pending" },
+          },
+        ],
+        [{ kind: "exit", code: 1 }],
       ],
     });
 
     const session = await peer.createSession();
     const events = collectEvents(session);
     await session.run("start");
+    await waitFor(() => session.getPendingPermissions().length > 0);
+    expect(session.getPendingPermissions()).toEqual([
+      expect.objectContaining({
+        metadata: expect.objectContaining({ childSessionId: "c1" }),
+      }),
+    ]);
+
+    await session.startTurn("exit");
 
     const hasDisconnected = (e: Extract<AgentStreamEvent, { type: "provider_subagent" }>) =>
       e.event.type === "upsert" &&
@@ -1445,22 +1452,18 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     expect(await next.getProviderSubagent(agentId, "c1")).toMatchObject(expected);
   });
 
-  test("reopening a chat stays live when its stored children cannot be read", async () => {
+  test("a reopen that cannot read stored children fails, and the next one imports them", async () => {
     const daemon = await setupDaemon({ loadSession: true });
     const first = daemon.restart();
     const agentId = await daemon.createChat(first);
     await first.flush();
-    await daemon.replay([childUpsert({ state: "running" })]);
+    await daemon.replay([childUpsert({ state: "idle", stopReason: "end_turn" }), childResult]);
     daemon.failNextChildLookup();
 
+    await expect(daemon.reopen(agentId)).rejects.toThrow("child lookup failed");
     const next = await daemon.reopen(agentId);
-    const update = childUpsert({ state: "idle", stopReason: "end_turn" }).update!;
-    await daemon
-      .liveSession(next, agentId)
-      .sessionUpdate({ sessionId: "root-1", update: update as never });
-    await next.flush();
 
-    expect(await next.getProviderSubagent(agentId, "c1")).toMatchObject({ status: "completed" });
+    expect(await daemon.childRows(next, agentId)).toEqual([childResultRow]);
   });
 
   test("keeps a child's newer title when Reload appends replayed history", async () => {

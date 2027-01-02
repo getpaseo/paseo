@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AcpSubagentSessions,
   extractSessionContentIds,
@@ -345,6 +345,10 @@ function chunk(messageId: string, text: string) {
 }
 
 describe("AcpSubagentSessions messages", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const assistant = (messageId: string, text: string) => ({
     type: "assistant_message",
     messageId,
@@ -466,6 +470,35 @@ describe("AcpSubagentSessions messages", () => {
 
     expect(rows()).toEqual([[null, notice("Note")]]);
     expect(sessions.isReplaying).toBe(false);
+  });
+
+  it("shows a chunk stream that goes quiet when no boundary follows it", () => {
+    vi.useFakeTimers();
+    const { message, rows } = sessionsWithScout();
+    message("root", upsert("a", { sender: "c1", recipient: "root" }));
+
+    // Each chunk restarts the quiet period, so a steady stream stays one row.
+    message("root", chunk("a", "Do"));
+    vi.advanceTimersByTime(1_500);
+    message("root", chunk("a", "ne"));
+    vi.advanceTimersByTime(1_500);
+    expect(rows()).toEqual([]);
+    vi.advanceTimersByTime(500);
+
+    expect(rows()).toEqual([[null, notice("From Scout:\nDone")]]);
+  });
+
+  it("keeps a reply's sender however many other messages arrive while it streams", () => {
+    const { sessions, message, rows } = sessionsWithScout();
+    message("root", upsert("a", { sender: "c1", recipient: "root", text: "Half" }));
+    for (let index = 0; index < 1_000; index += 1) {
+      message("root", upsert(`other-${index}`, { text: "Note" }));
+    }
+
+    message("root", chunk("a", "way"));
+    sessions.flushSession("root");
+
+    expect(rows().at(-1)).toEqual([null, notice("From Scout:\nway")]);
   });
 
   it("retains participant-only headers across interleaved message IDs until content arrives", () => {

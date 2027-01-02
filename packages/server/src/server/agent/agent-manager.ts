@@ -8084,6 +8084,14 @@ export class AgentManager {
             : options,
       });
 
+      // Children a session replayed are history too, so they are stored before the agent is
+      // published: a failure leaves it unregistered, and no live event can get there first.
+      const replayedChildren = await this.providerSubagents.applyHistory(
+        resolvedAgentId,
+        replayedSubagentEvents(session, timelineInit.kind, options.providerImport),
+        { settleRunning: true },
+      );
+
       // Archive enumerates live agents before marking the workspace archived.
       // Check after history replay, immediately before the agent becomes visible.
       if (options.providerImport) {
@@ -8122,15 +8130,9 @@ export class AgentManager {
       await this.persistSnapshot(managed);
       this.assertAgentRegistrationActive(managed);
       this.emitState(managed, { persist: "changes" });
-      // The agent is already published, so a failed import must not keep it from subscribing.
-      // The next reopen imports whichever children did not get stored.
-      await this.importReplayedSubagents(
-        resolvedAgentId,
-        replayedSubagentEvents(session, timelineInit.kind, options.providerImport),
-      ).catch((err) => {
-        this.logger.warn({ err, agentId: resolvedAgentId }, "Failed to import replayed subagents");
-      });
-      this.assertAgentRegistrationActive(managed);
+      for (const update of replayedChildren) {
+        this.publishProviderSubagent(update);
+      }
       this.subscribeToSession(managed);
       for (const request of heldRequests) {
         const { provider } = request;
@@ -8347,33 +8349,6 @@ export class AgentManager {
   ): Promise<void> {
     for (const update of await this.providerSubagents.applyHistory(agentId, events)) {
       if (options.dispatch) this.dispatch({ type: "provider_subagent", event: update });
-    }
-  }
-
-  /**
-   * Children a session replayed are history, so they land before its live events: ones never
-   * stored are added, and ones still stored as running take the replay's settled state.
-   */
-  private async importReplayedSubagents(
-    agentId: string,
-    replayed: readonly ProviderSubagentStreamEvent[],
-  ): Promise<void> {
-    if (replayed.length === 0) return;
-    const stored = await this.providerSubagents.list(agentId, { includeArchived: true });
-    await this.applyProviderSubagentHistory(agentId, replayed, { dispatch: true });
-
-    const settlements: ProviderSubagentStreamEvent[] = [];
-    for (const child of stored) {
-      if (child.status !== "running") continue;
-      for (const { type, provider, event } of replayed.toReversed()) {
-        if (event.type !== "upsert" || event.id !== child.id || !event.status) continue;
-        const { id, status, subtitle } = event;
-        settlements.push({ type, provider, event: { type: "upsert", id, status, subtitle } });
-        break;
-      }
-    }
-    for (const update of await this.providerSubagents.applyBatch(agentId, settlements)) {
-      this.publishProviderSubagent(update);
     }
   }
 

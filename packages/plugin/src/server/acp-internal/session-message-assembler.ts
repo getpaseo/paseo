@@ -36,8 +36,6 @@ interface MessageRecord {
   direction: AcpSessionMessageDirection | null;
 }
 
-const MAX_MESSAGES_PER_SESSION = 512;
-
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -82,8 +80,9 @@ export function contentBlockToText(block: unknown): string {
 
 /**
  * Assembles ACP v1 `session_message` upserts and `session_message_chunk` streams
- * per `(sessionId, messageId)`. A message keeps its record after its first row,
- * so later text is only ever added and interleaved messages stay whole.
+ * per `(sessionId, messageId)`. A message keeps its record for as long as the
+ * session lives: ACP never says a message has ended, so later text is only ever
+ * added and interleaved messages stay whole.
  */
 export class AcpSessionMessageAssembler {
   private readonly sessions = new Map<string, Map<string, MessageRecord>>();
@@ -91,7 +90,7 @@ export class AcpSessionMessageAssembler {
   /**
    * Folds one update into its message. Returns true when it should be shown now:
    * a whole `session_message`, or more of the session's own reply, whose rows
-   * merge. Other chunks wait for `flushSession`, so late text is one more row.
+   * merge. Other chunks wait for a flush, so a stream of them is one row.
    */
   apply(targetSessionId: string, update: AcpSessionMessageInput): boolean {
     const record = this.recordFor(targetSessionId, update.messageId);
@@ -162,7 +161,6 @@ export class AcpSessionMessageAssembler {
     }
     let record = messages.get(messageId);
     if (!record) {
-      this.forgetOldestShown(messages);
       record = {
         senderSessionId: null,
         recipientSessionId: null,
@@ -173,16 +171,5 @@ export class AcpSessionMessageAssembler {
       messages.set(messageId, record);
     }
     return record;
-  }
-
-  /** Bounds memory without dropping text that has not reached a row yet. */
-  private forgetOldestShown(messages: Map<string, MessageRecord>): void {
-    if (messages.size < MAX_MESSAGES_PER_SESSION) return;
-    for (const [messageId, record] of messages) {
-      if (record.text === record.shown) {
-        messages.delete(messageId);
-        return;
-      }
-    }
   }
 }

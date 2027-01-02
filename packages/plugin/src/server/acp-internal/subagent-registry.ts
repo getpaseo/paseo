@@ -114,6 +114,21 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const FAILURE_MESSAGES: Record<string, string> = {
+  refusal: "Subagent refused the request",
+  max_tokens: "Subagent stopped after reaching max tokens",
+  max_turn_requests: "Subagent stopped after reaching max turn requests",
+};
+
+/** The failure a stop reason reports: its message, null without one, undefined if none. */
+function failureFor(stopReason: string, error: unknown): string | null | undefined {
+  if (stopReason !== "error") {
+    return Object.hasOwn(FAILURE_MESSAGES, stopReason) ? FAILURE_MESSAGES[stopReason] : undefined;
+  }
+  const message = isObjectRecord(error) ? error.message : undefined;
+  return typeof message === "string" && message.length > 0 ? message : null;
+}
+
 export interface AcpSubagentRegistryOptions {
   onWarning?: (message: string) => void;
 }
@@ -229,28 +244,42 @@ export class AcpSubagentRegistry {
     }
 
     const existing = this.children.get(update.sessionId);
-    if (existing && existing.parentNativeSessionId === outerSessionId) {
-      return this.patchExistingChild(existing, update);
-    }
-
+    const isPatch = existing?.parentNativeSessionId === outerSessionId;
     // Single Zed-style guard: reject self-parent, root-as-child, ancestor cycles,
     // and cross-parent reparenting in one check.
-    if (this.isKnownSession(update.sessionId)) {
+    if (!isPatch && this.isKnownSession(update.sessionId)) {
       this.onWarning?.(
         `Rejecting subagent_update cycle or reparent for '${update.sessionId}' under '${outerSessionId}'`,
       );
       return { upserts: [], effects: [] };
     }
 
-    return this.openNewChild(outerSessionId, update);
+    const entry = existing ?? this.newEntry(outerSessionId, update.sessionId);
+    const metadata = this.applyMetadataPatch(entry, update);
+    const effects: AcpSubagentStateEffect[] = [];
+    // Replayed state is history, never a live report.
+    const stateChanged =
+      !this.replaying &&
+      update.state !== undefined &&
+      this.applyStatePatch(entry, update.state, effects);
+    this.children.set(entry.nativeSessionId, entry);
+
+    // A new child is announced with its whole state; a known one with what changed.
+    const upserts = this.upsertsFor(entry, {
+      title: metadata.titlePatched,
+      description: metadata.descriptionPatched,
+      cwd: isPatch ? metadata.cwdChanged : entry.effectiveCwd !== null,
+      state: isPatch ? stateChanged : true,
+    });
+    if (metadata.cwdChanged) {
+      upserts.push(...this.propagateCwdFrom(entry.nativeSessionId));
+    }
+    return { upserts, effects };
   }
 
-  private openNewChild(
-    parentNativeSessionId: string,
-    update: AcpSubagentUpdateInput,
-  ): AcpSubagentUpdateResult {
-    const entry: MutableSubagentEntry = {
-      nativeSessionId: update.sessionId,
+  private newEntry(parentNativeSessionId: string, nativeSessionId: string): MutableSubagentEntry {
+    return {
+      nativeSessionId,
       parentNativeSessionId,
       title: null,
       description: null,
@@ -263,73 +292,25 @@ export class AcpSubagentRegistry {
       toolCallId: null,
       lastErrorKey: null,
     };
-
-    const metadata = this.applyMetadataPatch(entry, update);
-    const effects: AcpSubagentStateEffect[] = [];
-    if (!this.replaying && update.state !== undefined) {
-      this.applyStatePatch(entry, update.state, effects);
-    }
-    this.children.set(entry.nativeSessionId, entry);
-
-    const upsertPatch: AcpSubagentUpsertPatch = {
-      id: entry.nativeSessionId,
-      parentSubagentId: this.parentSubagentIdFor(entry),
-      status: entry.status,
-      subtitle: entry.subtitle,
-    };
-    if (metadata.titlePatched) {
-      upsertPatch.title = entry.title;
-    }
-    if (metadata.descriptionPatched) {
-      upsertPatch.description = entry.description;
-    }
-    if (entry.effectiveCwd !== null) {
-      upsertPatch.cwd = entry.effectiveCwd;
-    }
-    return { upserts: [upsertPatch], effects };
   }
 
-  private patchExistingChild(
+  private upsertsFor(
     entry: MutableSubagentEntry,
-    update: AcpSubagentUpdateInput,
-  ): AcpSubagentUpdateResult {
-    const metadata = this.applyMetadataPatch(entry, update);
-    const effects: AcpSubagentStateEffect[] = [];
-    const stateChanged =
-      !this.replaying && update.state !== undefined
-        ? this.applyStatePatch(entry, update.state, effects)
-        : false;
-
-    const upserts: AcpSubagentUpsertPatch[] = [];
-    if (
-      metadata.titlePatched ||
-      metadata.descriptionPatched ||
-      metadata.cwdChanged ||
-      stateChanged
-    ) {
-      const upsertPatch: AcpSubagentUpsertPatch = {
-        id: entry.nativeSessionId,
-        parentSubagentId: this.parentSubagentIdFor(entry),
-      };
-      if (metadata.titlePatched) {
-        upsertPatch.title = entry.title;
-      }
-      if (metadata.descriptionPatched) {
-        upsertPatch.description = entry.description;
-      }
-      if (metadata.cwdChanged) {
-        upsertPatch.cwd = entry.effectiveCwd;
-      }
-      if (stateChanged) {
-        upsertPatch.status = entry.status;
-        upsertPatch.subtitle = entry.subtitle;
-      }
-      upserts.push(upsertPatch);
+    changed: { title: boolean; description: boolean; cwd: boolean; state: boolean },
+  ): AcpSubagentUpsertPatch[] {
+    if (!changed.title && !changed.description && !changed.cwd && !changed.state) return [];
+    const patch: AcpSubagentUpsertPatch = {
+      id: entry.nativeSessionId,
+      parentSubagentId: this.parentSubagentIdFor(entry),
+    };
+    if (changed.title) patch.title = entry.title;
+    if (changed.description) patch.description = entry.description;
+    if (changed.cwd) patch.cwd = entry.effectiveCwd;
+    if (changed.state) {
+      patch.status = entry.status;
+      patch.subtitle = entry.subtitle;
     }
-    if (metadata.cwdChanged) {
-      upserts.push(...this.propagateCwdFrom(entry.nativeSessionId));
-    }
-    return { upserts, effects };
+    return [patch];
   }
 
   private applyMetadataPatch(
@@ -369,29 +350,36 @@ export class AcpSubagentRegistry {
     };
   }
 
+  /** Returns whether what the child reports as its state changed. */
   private applyStatePatch(
     entry: MutableSubagentEntry,
     stateUpdate: AcpSubagentStatePatch | null,
     effects: AcpSubagentStateEffect[],
   ): boolean {
-    const previousStatus = entry.status;
-    const previousSubtitle = entry.subtitle;
-    const previousConfirmed = entry.hasConfirmedLiveState;
-
+    const { status, subtitle, hasConfirmedLiveState } = entry;
     if (stateUpdate === null) {
-      entry.status = "completed";
-      entry.subtitle = STATE_UNKNOWN_SUBTITLE;
-      entry.isActive = false;
-      entry.hasConfirmedLiveState = false;
-      entry.lastErrorKey = null;
-      return (
-        previousStatus !== entry.status ||
-        previousSubtitle !== entry.subtitle ||
-        previousConfirmed !== entry.hasConfirmedLiveState
-      );
+      this.leaveRunning(entry, { confirmed: false });
+    } else {
+      this.applyReportedState(entry, stateUpdate, effects);
     }
+    return (
+      status !== entry.status ||
+      subtitle !== entry.subtitle ||
+      hasConfirmedLiveState !== entry.hasConfirmedLiveState
+    );
+  }
 
+  /** An unrecognized state leaves the child as it was. */
+  private applyReportedState(
+    entry: MutableSubagentEntry,
+    stateUpdate: AcpSubagentStatePatch,
+    effects: AcpSubagentStateEffect[],
+  ): void {
     switch (stateUpdate.state) {
+      case "unknown":
+        // Stop presenting as confirmed running, without canceling pending permissions.
+        this.leaveRunning(entry, { confirmed: true });
+        break;
       case "running":
       case "requires_action":
         entry.status = "running";
@@ -399,95 +387,54 @@ export class AcpSubagentRegistry {
         entry.isActive = true;
         entry.hasConfirmedLiveState = true;
         entry.lastErrorKey = null;
-        return (
-          previousStatus !== entry.status ||
-          previousSubtitle !== entry.subtitle ||
-          previousConfirmed !== entry.hasConfirmedLiveState
-        );
-
-      case "unknown":
-        // Stop presenting as confirmed running, without canceling pending permissions.
-        entry.status = "completed";
-        entry.subtitle = STATE_UNKNOWN_SUBTITLE;
-        entry.isActive = false;
-        entry.hasConfirmedLiveState = true;
-        entry.lastErrorKey = null;
-        return (
-          previousStatus !== entry.status ||
-          previousSubtitle !== entry.subtitle ||
-          previousConfirmed !== entry.hasConfirmedLiveState
-        );
-
+        break;
       case "idle":
-        return this.applyIdleStatePatch(entry, stateUpdate, effects);
-
+        this.settleIdle(entry, stateUpdate, effects);
+        break;
       default:
-        return false;
+        break;
     }
   }
 
-  private applyIdleStatePatch(
+  private leaveRunning(entry: MutableSubagentEntry, options: { confirmed: boolean }): void {
+    entry.status = "completed";
+    entry.subtitle = STATE_UNKNOWN_SUBTITLE;
+    entry.isActive = false;
+    entry.hasConfirmedLiveState = options.confirmed;
+    entry.lastErrorKey = null;
+  }
+
+  private settleIdle(
     entry: MutableSubagentEntry,
     stateUpdate: AcpSubagentStatePatch,
     effects: AcpSubagentStateEffect[],
-  ): boolean {
-    const previousStatus = entry.status;
-    const previousSubtitle = entry.subtitle;
-    const previousConfirmed = entry.hasConfirmedLiveState;
-    const stopReason = typeof stateUpdate.stopReason === "string" ? stateUpdate.stopReason : null;
-
+  ): void {
+    const stopReason = typeof stateUpdate.stopReason === "string" ? stateUpdate.stopReason : "";
+    entry.subtitle = null;
     entry.isActive = false;
     entry.hasConfirmedLiveState = true;
 
     if (stopReason === "cancelled") {
       entry.status = "canceled";
-      entry.subtitle = null;
       entry.lastErrorKey = null;
       effects.push({ type: "cancel_own_permissions", sessionId: entry.nativeSessionId });
       effects.push({ type: "mark_open_tool_calls_canceled", sessionId: entry.nativeSessionId });
-    } else if (stopReason === "error") {
-      entry.status = "failed";
-      entry.subtitle = null;
-      const rawMessage = isObjectRecord(stateUpdate.error) ? stateUpdate.error.message : undefined;
-      if (typeof rawMessage === "string" && rawMessage.length > 0) {
-        this.emitFailureOnce(entry, "error", rawMessage, effects);
-      } else {
-        entry.lastErrorKey = null;
-      }
-    } else if (stopReason === "refusal") {
-      entry.status = "failed";
-      entry.subtitle = null;
-      this.emitFailureOnce(entry, "refusal", "Subagent refused the request", effects);
-    } else if (stopReason === "max_tokens") {
-      entry.status = "failed";
-      entry.subtitle = null;
-      this.emitFailureOnce(
-        entry,
-        "max_tokens",
-        "Subagent stopped after reaching max tokens",
-        effects,
-      );
-    } else if (stopReason === "max_turn_requests") {
-      entry.status = "failed";
-      entry.subtitle = null;
-      this.emitFailureOnce(
-        entry,
-        "max_turn_requests",
-        "Subagent stopped after reaching max turn requests",
-        effects,
-      );
-    } else {
-      // Idle alone does not cancel unrelated pending permissions.
-      entry.status = "completed";
-      entry.subtitle = null;
-      entry.lastErrorKey = null;
+      return;
     }
 
-    return (
-      previousStatus !== entry.status ||
-      previousSubtitle !== entry.subtitle ||
-      previousConfirmed !== entry.hasConfirmedLiveState
-    );
+    const failure = failureFor(stopReason, stateUpdate.error);
+    if (failure === undefined) {
+      // Idle alone does not cancel unrelated pending permissions.
+      entry.status = "completed";
+      entry.lastErrorKey = null;
+      return;
+    }
+    entry.status = "failed";
+    if (failure === null) {
+      entry.lastErrorKey = null;
+    } else {
+      this.emitFailureOnce(entry, stopReason, failure, effects);
+    }
   }
 
   private emitFailureOnce(

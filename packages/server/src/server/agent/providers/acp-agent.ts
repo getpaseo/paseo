@@ -4481,26 +4481,29 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     );
   }
 
-  private markOpenChildToolCallsCanceled(childSessionId: string): AgentStreamEvent[] {
-    const toolMap = this.getToolCallMap(childSessionId);
-    const canceledSet = this.getCanceledToolCallSet(childSessionId);
-    const events: AgentStreamEvent[] = [];
-    for (const snapshot of toolMap.values()) {
-      if (canceledSet.has(snapshot.toolCallId)) continue;
-      if (mapToolStatus(snapshot.status) !== "running") continue;
-      canceledSet.add(snapshot.toolCallId);
+  /** The canceled rows that close the still-running tool calls among `snapshots`. */
+  private canceledToolRows(snapshots: Iterable<ACPToolSnapshot>): ToolCallTimelineItem[] {
+    const rows: ToolCallTimelineItem[] = [];
+    for (const snapshot of snapshots) {
       const mapped = mapToolSnapshotToTimeline({
         snapshot,
         terminals: this.terminalEntries,
         subagents: this.subagents,
       });
-      events.push(
-        this.wrapSubagentTimeline(childSessionId, {
-          ...mapped,
-          status: "canceled",
-          error: null,
-        }),
-      );
+      if (mapped.status === "running") {
+        rows.push({ ...mapped, status: "canceled", error: null });
+      }
+    }
+    return rows;
+  }
+
+  private markOpenChildToolCallsCanceled(childSessionId: string): AgentStreamEvent[] {
+    const canceledSet = this.getCanceledToolCallSet(childSessionId);
+    const events: AgentStreamEvent[] = [];
+    for (const row of this.canceledToolRows(this.getToolCallMap(childSessionId).values())) {
+      if (canceledSet.has(row.callId)) continue;
+      canceledSet.add(row.callId);
+      events.push(this.wrapSubagentTimeline(childSessionId, row));
     }
     return events;
   }
@@ -5007,22 +5010,8 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     if (!this.sessionId) {
       return;
     }
-    const rootToolCalls = this.getToolCallMap(this.sessionId);
-    for (const snapshot of rootToolCalls.values()) {
-      const mapped = mapToolSnapshotToTimeline({
-        snapshot,
-        terminals: this.terminalEntries,
-        subagents: this.subagents,
-      });
-      if (mapped.status === "running") {
-        this.pushEvent(
-          this.wrapTimeline({
-            ...mapped,
-            status: "canceled",
-            error: null,
-          }),
-        );
-      }
+    for (const row of this.canceledToolRows(this.getToolCallMap(this.sessionId).values())) {
+      this.pushEvent(this.wrapTimeline(row));
     }
   }
 

@@ -200,17 +200,35 @@ export class ProviderSubagentStore {
 
   /**
    * Applies the child events of a provider history read. Children the parent already holds,
-   * listed or retired, are skipped: like the parent's, their owned history is never changed.
+   * listed or retired, keep what is stored: like the parent's, their owned history is never
+   * changed. With `settleRunning` the caller knows no child can still be running, as before a
+   * reopened session is subscribed, so one stored as running takes the status the history
+   * ends on.
    */
   async applyHistory(
     parentAgentId: string,
     events: readonly { provider: AgentProvider; event: ProviderSubagentInputEvent }[],
+    options?: { settleRunning?: boolean },
   ): Promise<ProviderSubagentStoreEvent[]> {
-    const held = new Set(
-      (await this.timeline.listChildren(parentAgentId)).map((child) => child.subagentId),
+    if (events.length === 0) return [];
+    const held = new Map(
+      (await this.timeline.listChildren(parentAgentId)).map((child) => [child.subagentId, child]),
     );
-    const filtered = events.filter(({ event }) => !held.has(event.id));
-    return this.applyBatch(parentAgentId, filtered);
+    const unseen: Array<(typeof events)[number]> = [];
+    const settlements = new Map<string, (typeof events)[number]>();
+    for (const entry of events) {
+      const { provider, event } = entry;
+      const child = held.get(event.id);
+      if (!child) {
+        unseen.push(entry);
+        continue;
+      }
+      if (!options?.settleRunning || child.descriptor?.status !== "running") continue;
+      if (event.type !== "upsert" || !event.status) continue;
+      const { id, status, subtitle } = event;
+      settlements.set(id, { provider, event: { type: "upsert", id, status, subtitle } });
+    }
+    return this.applyBatch(parentAgentId, [...unseen, ...settlements.values()]);
   }
 
   /** The parent's listed children, oldest first. Retired children are not listed. */

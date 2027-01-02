@@ -37,6 +37,9 @@ export interface AcpSubagentSessionsOptions {
   onWarning?: (message: string) => void;
 }
 
+/** A chunk stream has no end marker, so one that stops this long is shown as it is. */
+const STREAM_QUIET_MS = 2_000;
+
 /**
  * The child sessions of one ACP session: which exist, what state they are in, and
  * in what order their updates and messages reach the transcripts. One instance
@@ -44,12 +47,14 @@ export interface AcpSubagentSessionsOptions {
  *
  * The adapter feeds `subagent_update` and `session_message(_chunk)` to `receive`,
  * and calls `flushSession` before handling any other update of a session, so a
- * streamed message is complete before what follows it.
+ * streamed message is complete before what follows it. Where nothing follows, the
+ * message shows once its stream goes quiet.
  */
 export class AcpSubagentSessions {
   private readonly sink: AcpSubagentSink;
   private readonly registry: AcpSubagentRegistry;
   private readonly messages = new AcpSessionMessageAssembler();
+  private readonly quietStreams = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(options: AcpSubagentSessionsOptions) {
     this.sink = options.sink;
@@ -84,8 +89,11 @@ export class AcpSubagentSessions {
     if (!this.registry.isKnownSession(sessionId)) return;
     const showNow = this.messages.apply(sessionId, update);
     // Replayed messages are settled history, so they are assembled whole instead.
-    if (showNow && !this.isReplaying) {
+    if (this.isReplaying) return;
+    if (showNow) {
       this.show(this.messages.flushMessage(sessionId, update.messageId));
+    } else {
+      this.showWhenQuiet(sessionId, update.messageId);
     }
   }
 
@@ -94,6 +102,10 @@ export class AcpSubagentSessions {
   }
 
   flushAll(): void {
+    for (const timer of this.quietStreams.values()) {
+      clearTimeout(timer);
+    }
+    this.quietStreams.clear();
     this.show(this.messages.flushAll());
   }
 
@@ -155,6 +167,16 @@ export class AcpSubagentSessions {
           break;
       }
     }
+  }
+
+  private showWhenQuiet(sessionId: string, messageId: string): void {
+    const stream = JSON.stringify([sessionId, messageId]);
+    clearTimeout(this.quietStreams.get(stream));
+    const timer = setTimeout(() => {
+      this.quietStreams.delete(stream);
+      this.show(this.messages.flushMessage(sessionId, messageId));
+    }, STREAM_QUIET_MS);
+    this.quietStreams.set(stream, timer);
   }
 
   private show(messages: AcpAssembledMessage[]): void {
