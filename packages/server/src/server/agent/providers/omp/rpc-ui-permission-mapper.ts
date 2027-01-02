@@ -160,7 +160,7 @@ function parseToolApprovalDescriptor(
 
   const mcp = bridgedTool?.(rawToolName);
   const parsed = mcp
-    ? parseBridgedToolApproval(mcp, body)
+    ? parseTextToolApproval(formatBridgedToolName(mcp), body, mcp)
     : parseToolApprovalBody(rawToolName, body, bodyLines);
   return { ...parsed, choices };
 }
@@ -171,7 +171,7 @@ function parseToolApprovalBody(
   bodyLines: string[],
 ): Omit<ToolApprovalDescriptor, "choices"> {
   const structured = parseStructuredToolApproval(rawToolName, body, bodyLines);
-  return structured ?? parseOtherToolApproval(rawToolName, body);
+  return structured ?? parseTextToolApproval(rawToolName, body);
 }
 
 function parseStructuredToolApproval(
@@ -191,26 +191,16 @@ function parseStructuredToolApproval(
   }
 }
 
-// Tools without a structured parser (or whose body omits structured fields): OMP prints its
-// arguments after the name. They stay readable as the description with no structured detail.
-function parseOtherToolApproval(
-  rawToolName: string,
+// Tools without a structured parser (bridged MCP tools, OMP-native MCP tools, eval, or known tools
+// omitting structured fields): keep OMP's body readable as text with no structured detail.
+function parseTextToolApproval(
+  toolName: string,
   body: string,
+  mcp?: McpToolIdentity,
 ): Omit<ToolApprovalDescriptor, "choices"> {
   return {
-    toolName: rawToolName,
-    args: {},
-    ...(body.trim() ? { description: body.trim() } : {}),
-  };
-}
-
-function parseBridgedToolApproval(
-  mcp: McpToolIdentity,
-  body: string,
-): Omit<ToolApprovalDescriptor, "choices"> {
-  return {
-    toolName: formatBridgedToolName(mcp),
-    mcp,
+    toolName,
+    ...(mcp ? { mcp } : {}),
     args: {},
     ...(body.trim() ? { description: body.trim() } : {}),
   };
