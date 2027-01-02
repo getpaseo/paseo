@@ -1,3 +1,4 @@
+import type { ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import type {
@@ -24,7 +25,11 @@ import {
   type OmpToolResult,
   type OmpTrackedToolCall,
 } from "./tool-call-detail.js";
-import { renderOmpToolResultImages, splitOmpToolResultImages } from "./tool-result-images.js";
+import {
+  readOmpToolFallbackFilePath,
+  resolveOmpToolResultImages,
+  splitOmpToolResultImages,
+} from "./tool-result-images.js";
 
 export interface OmpCapturedUserMessageEntry {
   id: string;
@@ -224,10 +229,16 @@ export class OmpHistoryMapper {
     const tracked =
       this.pendingToolCalls.get(message.toolCallId) ?? parseToolArgs(message.toolName, null);
     this.pendingToolCalls.delete(message.toolCallId);
-    const { images, result } = splitOmpToolResultImages(
+    const split = splitOmpToolResultImages(
       parseToolResult({ content: message.content, details: message.details }),
     );
-    const detail = this.mapToolDetail(message.toolCallId, tracked, result);
+    const { images: attachedImages, result: effectiveResult } = await resolveOmpToolResultImages({
+      split,
+      blobDirectory: this.blobDirectory,
+      fallbackFilePath: readOmpToolFallbackFilePath(tracked),
+      callId: message.toolCallId,
+    });
+    const detail = this.mapToolDetail(message.toolCallId, tracked, effectiveResult);
     if (!detail) return [];
     const event: AgentStreamEvent = {
       type: "timeline",
@@ -235,23 +246,16 @@ export class OmpHistoryMapper {
       item: withOmpToolIntent(
         toToolResultTimelineItem({
           callId: this.resolveToolCallId(message.toolCallId, tracked),
-          ...this.toolIdentity(tracked, result),
-          isError: isOmpToolFailure(tracked, result, Boolean(message.isError)),
+          ...this.toolIdentity(tracked, effectiveResult),
+          isError: isOmpToolFailure(tracked, effectiveResult, Boolean(message.isError)),
           detail,
-          errorText: toolFailureMessage(result),
+          errorText: toolFailureMessage(effectiveResult),
+          images: attachedImages,
         }),
         tracked,
       ),
     };
-    return [
-      event,
-      ...(await renderOmpToolResultImages({
-        images,
-        provider: this.provider,
-        blobDirectory: this.blobDirectory,
-        toolCallId: message.toolCallId,
-      })),
-    ];
+    return [event];
   }
 
   private mapBashExecutionMessage(
@@ -323,6 +327,7 @@ function toToolResultTimelineItem(input: {
   isError: boolean;
   detail: ToolCallDetail;
   errorText: string;
+  images?: ToolCallImage[];
 }): ToolCallTimelineItem {
   if (input.isError) {
     return {
@@ -333,6 +338,7 @@ function toToolResultTimelineItem(input: {
       status: "failed",
       detail: failedToolDetail(input.detail, input.errorText),
       error: input.errorText,
+      ...(input.images !== undefined ? { images: input.images } : {}),
     };
   }
   return {
@@ -343,5 +349,6 @@ function toToolResultTimelineItem(input: {
     status: "completed",
     detail: input.detail,
     error: null,
+    ...(input.images !== undefined ? { images: input.images } : {}),
   };
 }

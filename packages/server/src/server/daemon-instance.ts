@@ -23,17 +23,10 @@ import { withWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
 // on macOS, Linux, and Windows, unlike file watching.
 const START_POLL_INTERVAL_MS = 10;
 
-async function killTree(pid: number, signal: string): Promise<void> {
-  const { default: treeKill } = await import("tree-kill");
-  await new Promise<void>((resolve, reject) =>
-    treeKill(pid, signal, (error) => {
-      if (error) {
-        reject(error);
-        return;
-      }
-      resolve();
-    }),
-  );
+async function killTree(pid: number, signal: NodeJS.Signals): Promise<void> {
+  // Loaded on demand so daemon-control does not pull tree-kill into its startup graph.
+  const { killProcessTree } = await import("../utils/tree-kill.js");
+  await killProcessTree(pid, signal);
 }
 
 // Process ownership only: desktop and CLI load this entry in their own processes.

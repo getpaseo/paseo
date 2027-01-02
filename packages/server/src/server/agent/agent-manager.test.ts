@@ -26,7 +26,10 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import { agentStorageSchema, parseStoredAgentRecord } from "./agent-storage.js";
-import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
+import {
+  TestAgentStorage as AgentStorage,
+  readAllTestAgentRecords,
+} from "../test-utils/agent-storage.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { interceptDatabase } from "../test-utils/database.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
@@ -7686,15 +7689,79 @@ test("setTitle bumps updatedAt and persists title in the same snapshot write", a
   const before = await storage.get(snapshot.id);
   expect(before).not.toBeNull();
 
-  await manager.setTitle(snapshot.id, "Generated title");
+  const published: string[] = [];
+  const unsubscribe = storage.onRecordChange(() => {
+    published.push(manager.getAgent(snapshot.id)!.updatedAt.toISOString());
+  });
+  const rename = manager.setTitle(snapshot.id, "Generated title");
+  expect(manager.getAgent(snapshot.id)?.updatedAt.toISOString()).toBe(before!.updatedAt);
+  await rename;
+  unsubscribe();
 
   const after = await storage.get(snapshot.id);
   expect(after?.title).toBe("Generated title");
   expect(Date.parse(after!.updatedAt)).toBeGreaterThan(Date.parse(before!.updatedAt));
+  expect(published).toEqual([after!.updatedAt]);
 
   const live = manager.getAgent(snapshot.id);
   expect(live).not.toBeNull();
   expect(live!.updatedAt.getTime()).toBeGreaterThan(Date.parse(before!.updatedAt));
+});
+
+test("a rejected rename leaves live and stored activity unchanged through shutdown", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  const before = (await storage.get(agentId))!;
+  storage.testDatabase.write((sql) =>
+    sql.exec(`CREATE TRIGGER reject_rename BEFORE UPDATE ON agents
+      WHEN NEW.title = 'Rejected'
+      BEGIN SELECT RAISE(ABORT, 'rename rejected'); END`),
+  );
+  const changes: string[] = [];
+  const unsubscribe = storage.onRecordChange(({ next }) => {
+    if (next) changes.push(next.updatedAt);
+  });
+  await expect(manager.updateAgentMetadata(agentId, { title: "Rejected" })).rejects.toThrow(
+    "rename rejected",
+  );
+  unsubscribe();
+  expect(changes).toEqual([]);
+  expect(manager.getAgent(agentId)?.updatedAt.toISOString()).toBe(before.updatedAt);
+  expect(await storage.get(agentId)).toEqual(before);
+
+  manager.prepareForShutdown();
+  await manager.closeAgent(agentId);
+  await manager.flushForShutdown();
+  expect(await readAllTestAgentRecords(storage)).toMatchObject([
+    {
+      id: agentId,
+      title: before.title,
+      updatedAt: before.updatedAt,
+      lastActivityAt: before.lastActivityAt,
+      lastStatus: "closed",
+    },
+  ]);
+});
+
+test("a queued rename advances from the latest live activity", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  const frozenNow = manager.getAgent(agentId)!.updatedAt.getTime();
+  const nowSpy = vi.spyOn(Date, "now").mockReturnValue(frozenNow);
+  try {
+    const rename = manager.setTitle(agentId, "Renamed");
+    manager.notifyAgentState(agentId);
+    const activity = manager.getAgent(agentId)!.updatedAt;
+    expect(activity.getTime()).toBe(frozenNow + 1);
+    await rename;
+    await manager.flush();
+    const renamed = manager.getAgent(agentId)!;
+    expect(renamed.updatedAt.getTime()).toBe(frozenNow + 2);
+    expect(await storage.get(agentId)).toMatchObject({
+      title: "Renamed",
+      updatedAt: renamed.updatedAt.toISOString(),
+    });
+  } finally {
+    nowSpy.mockRestore();
+  }
 });
 
 test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
@@ -8360,8 +8427,12 @@ test("a canceled deletion allows retry without publishing the rejected patch", a
     storage.beginDelete(id);
     await storage.applySnapshot(manager.getAgent(id)!, { title: "Ignored during deletion" });
     expect(await storage.get(id)).toEqual(before);
+    await expect(manager.setTitle(id, "Rejected")).rejects.toThrow("being deleted");
+    expect(manager.getAgent(id)?.updatedAt.toISOString()).toBe(before!.updatedAt);
     await expect(manager.setLabels(id, { stale: "rejected" })).rejects.toThrow("being deleted");
     storage.abandonDelete(id);
+    await manager.setTitle(id, "Retried");
+    expect((await storage.get(id))?.title).toBe("Retried");
     await manager.setLabels(id, { fresh: "accepted" });
     expect(manager.getAgent(id)?.labels).toEqual({ fresh: "accepted" });
     expect((await storage.get(id))?.labels).toEqual({ fresh: "accepted" });
@@ -8395,6 +8466,9 @@ test.each(["no registry", "internal agent"] as const)(
       const labeled = manager.getAgent(id)!;
       expect(labeled.labels.surface).toBe("mobile");
       expect(labeled.updatedAt.getTime()).toBeGreaterThan(patched.updatedAt.getTime());
+      await manager.setTitle(id, "Renamed");
+      const renamed = manager.getAgent(id)!;
+      expect(renamed.updatedAt.getTime()).toBeGreaterThan(labeled.updatedAt.getTime());
     } finally {
       await manager.flushForShutdown();
       rmSync(cwd, { recursive: true, force: true });
@@ -15079,6 +15153,275 @@ test("respondToPermission emits refreshed state before permission_resolved", asy
   const resolvedIndex = seen.findIndex((entry) => entry === "resolved:perm-order-1");
   expect(refreshedStateIndex).toBeGreaterThanOrEqual(0);
   expect(resolvedIndex).toBeGreaterThan(refreshedStateIndex);
+});
+
+function createTestPermissionCaller(id: string) {
+  return {
+    account: {
+      id,
+      service: false,
+      label: id,
+      permissions: [] as const,
+      metadata: {},
+    },
+    origin: {},
+  };
+}
+
+async function setupPendingPermissionForRejectionTest(request: AgentPermissionRequest) {
+  const callerA = createTestPermissionCaller("caller-a");
+  const callerB = createTestPermissionCaller("caller-b");
+  const resolvedCallers: Array<{ requestId: string; accountId: string | undefined }> = [];
+  const pluginLifecycle: PluginLifecycle = {
+    wait: async () => undefined,
+    before: async (_name, payload) => payload,
+    emit: (name, payload, context) => {
+      if (name === "agent.permission.after") {
+        resolvedCallers.push({
+          requestId: (payload as { requestId: string }).requestId,
+          accountId: context?.account?.id,
+        });
+      }
+    },
+  };
+  const harness = await createPersistenceHarness({ pluginLifecycle });
+  const { manager, storage, agentId, session } = harness;
+  const turnId = `turn-${request.id}`;
+  session.startTurn = async () => {
+    session.pushEvent({ type: "turn_started", provider: "codex", turnId });
+    session.pendingRequests.push(request);
+    session.pushEvent({ type: "permission_requested", provider: "codex", request, turnId });
+    return { turnId };
+  };
+  const stream = manager.streamAgent(agentId, "start turn with permission", { caller: callerA });
+  const streamDone = (async () => {
+    while (!(await stream.next()).done) {
+      // Drain turn stream
+    }
+  })();
+  await expect.poll(() => manager.getAgent(agentId)?.pendingPermissions.has(request.id)).toBe(true);
+  await manager.flush();
+  await storage.flush();
+
+  return {
+    ...harness,
+    callerA,
+    callerB,
+    resolvedCallers,
+    finishTurn: async () => {
+      session.pushEvent({ type: "turn_completed", provider: "codex", turnId });
+      await streamDone;
+    },
+  };
+}
+
+test("a failed question response keeps the request and restores caller when the provider still has it", async () => {
+  const question: AgentPermissionRequest = {
+    id: "question-1",
+    provider: "codex",
+    name: "request_user_input",
+    kind: "question",
+    input: {},
+  };
+  const { manager, storage, agentId, session, writesDuring, callerB, resolvedCallers, finishTurn } =
+    await setupPendingPermissionForRejectionTest(question);
+  const storedUpdatedAtBefore = (await storage.get(agentId))?.updatedAt;
+
+  session.respondToPermission = async () => {
+    throw new Error("Answer rejected");
+  };
+
+  const advertised: boolean[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.id === agentId) {
+        advertised.push(event.agent.pendingPermissions.has(question.id));
+      }
+    },
+    { replayState: false },
+  );
+
+  const writes = await writesDuring(async () => {
+    await expect(
+      manager.respondToPermission(agentId, question.id, { behavior: "allow" }, { caller: callerB }),
+    ).rejects.toThrow("Answer rejected");
+  });
+
+  expect(manager.getAgent(agentId)?.pendingPermissions.has(question.id)).toBe(true);
+  expect(advertised).toEqual([]);
+  expect(writes).toBe(0);
+  expect((await storage.get(agentId))?.updatedAt).toBe(storedUpdatedAtBefore);
+
+  // Finish the turn so turn-caller fallback cannot mask permissionCallers: an independent
+  // resolution after a transient rejection must still carry callerA.
+  await finishTurn();
+  session.pendingRequests.splice(0);
+  session.pushEvent({
+    type: "permission_resolved",
+    provider: "codex",
+    requestId: question.id,
+    resolution: { behavior: "deny" },
+  });
+  await expect.poll(() => resolvedCallers.length).toBe(1);
+  expect(resolvedCallers).toEqual([{ requestId: question.id, accountId: "caller-a" }]);
+});
+
+test("a failed question response clears the stale request, persists once, and drops caller when the provider no longer has it", async () => {
+  const question: AgentPermissionRequest = {
+    id: "question-1",
+    provider: "codex",
+    name: "request_user_input",
+    kind: "question",
+    input: {},
+  };
+  const { manager, storage, agentId, session, writesDuring, callerB, resolvedCallers, finishTurn } =
+    await setupPendingPermissionForRejectionTest(question);
+
+  session.respondToPermission = async () => {
+    session.pendingRequests.splice(0);
+    throw new Error("Answer rejected");
+  };
+
+  const advertised: boolean[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.id === agentId) {
+        advertised.push(event.agent.pendingPermissions.has(question.id));
+      }
+    },
+    { replayState: false },
+  );
+
+  const writes = await writesDuring(async () => {
+    await expect(
+      manager.respondToPermission(agentId, question.id, { behavior: "allow" }, { caller: callerB }),
+    ).rejects.toThrow("Answer rejected");
+  });
+
+  const agent = manager.getAgent(agentId)!;
+  expect(agent.pendingPermissions.has(question.id)).toBe(false);
+  expect(advertised).toEqual([false]);
+  expect(writes).toBe(1);
+  expect((await storage.get(agentId))?.updatedAt).toBe(agent.updatedAt.toISOString());
+
+  // Finish the turn so turn-caller fallback cannot mask permissionCallers: after a stale clear,
+  // callerA must be removed so a late resolution falls back to system.
+  await finishTurn();
+  session.pushEvent({
+    type: "permission_resolved",
+    provider: "codex",
+    requestId: question.id,
+    resolution: { behavior: "deny" },
+  });
+  await expect.poll(() => resolvedCallers.length).toBe(1);
+  expect(resolvedCallers).toEqual([{ requestId: question.id, accountId: "system" }]);
+});
+
+test("a failed permission response keeps the request and restores caller when getPendingPermissions throws", async () => {
+  const request: AgentPermissionRequest = {
+    id: "perm-unconfirmed-1",
+    provider: "codex",
+    name: "Bash",
+    kind: "tool",
+  };
+  const { manager, agentId, session, callerB, resolvedCallers, finishTurn } =
+    await setupPendingPermissionForRejectionTest(request);
+
+  session.getPendingPermissions = () => {
+    throw new Error("provider unavailable");
+  };
+  session.respondToPermission = async () => {
+    throw new Error("Transient failure");
+  };
+
+  const stateUpdates: boolean[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.id === agentId) {
+        stateUpdates.push(event.agent.pendingPermissions.has(request.id));
+      }
+    },
+    { replayState: false },
+  );
+
+  await expect(
+    manager.respondToPermission(agentId, request.id, { behavior: "allow" }, { caller: callerB }),
+  ).rejects.toThrow("Transient failure");
+
+  expect(manager.getAgent(agentId)?.pendingPermissions.has(request.id)).toBe(true);
+  expect(stateUpdates).toEqual([]);
+
+  await finishTurn();
+  session.getPendingPermissions = () => [];
+  session.pendingRequests.splice(0);
+  session.pushEvent({
+    type: "permission_resolved",
+    provider: "codex",
+    requestId: request.id,
+    resolution: { behavior: "deny" },
+  });
+  await expect.poll(() => resolvedCallers.length).toBe(1);
+  expect(resolvedCallers).toEqual([{ requestId: request.id, accountId: "caller-a" }]);
+});
+
+test("a failed permission response that already emitted permission_resolved flushes state before the resolution with the response caller", async () => {
+  const request: AgentPermissionRequest = {
+    id: "perm-buffered-reject-1",
+    provider: "codex",
+    name: "Bash",
+    kind: "tool",
+  };
+  const { manager, agentId, session, callerB, resolvedCallers, finishTurn } =
+    await setupPendingPermissionForRejectionTest(request);
+  const rejectResponse = deferred<void>();
+
+  session.respondToPermission = async () => {
+    session.pendingRequests.splice(0);
+    session.pushEvent({
+      type: "permission_resolved",
+      provider: "codex",
+      requestId: request.id,
+      resolution: { behavior: "deny", interrupt: true },
+    });
+    await rejectResponse.promise;
+  };
+
+  const seen: string[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.id === agentId) {
+        seen.push(`state:${String(event.agent.pendingPermissions.has(request.id))}`);
+        return;
+      }
+      if (
+        event.type === "agent_stream" &&
+        event.agentId === agentId &&
+        event.event.type === "permission_resolved"
+      ) {
+        seen.push(`resolved:${event.event.requestId}`);
+      }
+    },
+    { replayState: false },
+  );
+
+  const responsePromise = manager.respondToPermission(
+    agentId,
+    request.id,
+    { behavior: "deny", interrupt: true },
+    { caller: callerB },
+  );
+  // Wait until the session's permission_resolved event is processed and buffered while in flight.
+  await expect
+    .poll(() => manager.getAgent(agentId)?.pendingPermissions.has(request.id))
+    .toBe(false);
+  rejectResponse.reject(new Error("cancel notification failed"));
+
+  await expect(responsePromise).rejects.toThrow("cancel notification failed");
+
+  expect(manager.getAgent(agentId)?.pendingPermissions.has(request.id)).toBe(false);
+  expect(seen).toEqual(["state:false", `resolved:${request.id}`]);
+  expect(resolvedCallers).toEqual([{ requestId: request.id, accountId: "caller-b" }]);
+  await finishTurn();
 });
 
 test("close during in-flight stream does not clear persistence sessionId", async () => {
@@ -24284,7 +24627,10 @@ describe("AgentManager.applyAgentConfig", () => {
   });
 });
 
-async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) {
+async function createPersistenceHarness(options?: {
+  timeline?: AgentTimeline;
+  pluginLifecycle?: PluginLifecycle;
+}) {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-persistence-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   class ControlsSession extends TestAgentSession {
@@ -24325,6 +24671,7 @@ async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) 
     clients: { codex: new ControlsClient() },
     registry: storage,
     timeline: options?.timeline,
+    pluginLifecycle: options?.pluginLifecycle,
     logger,
   });
   const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
@@ -24346,6 +24693,140 @@ async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) 
     writesDuring: countRecordWrites(manager, storage),
   };
 }
+
+test("updateAgentMetadata publishes a live rename and merged labels in one write", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  await manager.setLabels(agentId, { surface: "mobile", role: "worker" });
+  const before = manager.getAgent(agentId)!;
+  const changes: unknown[] = [];
+  const stop = storage.onRecordChange(({ next }) => {
+    const live = manager.getAgent(agentId)!;
+    changes.push([
+      next?.title,
+      next?.labels,
+      live.labels,
+      next?.updatedAt,
+      live.updatedAt.toISOString(),
+    ]);
+  });
+  const states: unknown[] = [];
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") {
+        states.push([storage.peekSync(agentId)?.title, event.agent.labels]);
+      }
+    },
+    { agentId, replayState: false },
+  );
+
+  await manager.updateAgentMetadata(agentId, { title: "  Renamed  ", labels: { role: "lead" } });
+  stop();
+  unsubscribe();
+
+  const labels = { surface: "mobile", role: "lead" };
+  const updatedAt = manager.getAgent(agentId)!.updatedAt;
+  expect(updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
+  expect(changes).toEqual([
+    ["Renamed", labels, labels, updatedAt.toISOString(), updatedAt.toISOString()],
+  ]);
+  expect(states).toEqual([["Renamed", labels]]);
+});
+
+test.each(["internal", "without storage"])(
+  "updateAgentMetadata merges live labels during a rename (%s)",
+  async (mode) => {
+    const cwd = mkdtempSync(join(tmpdir(), "agent-memory-rename-"));
+    const internal = mode === "internal";
+    const storage = internal ? new AgentStorage(join(cwd, "agents"), logger) : undefined;
+    const manager = new AgentManager({
+      clients: { codex: new TestAgentClient() },
+      registry: storage,
+      logger,
+    });
+    try {
+      const { id } = await manager.createAgent({ provider: "codex", cwd, internal }, undefined, {
+        workspaceId: undefined,
+        labels: { surface: "mobile" },
+      });
+      const before = manager.getAgent(id)!;
+      await manager.updateAgentMetadata(id, { title: "Renamed", labels: { role: "lead" } });
+      const after = manager.getAgent(id)!;
+      expect(after.labels).toEqual({ surface: "mobile", role: "lead" });
+      expect(after.updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
+      if (storage) {
+        expect(await storage.get(id)).toBeNull();
+      }
+    } finally {
+      await manager.flushForShutdown();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a rejected label write leaves no rename for the next queued update", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  await manager.setTitle(agentId, "Original");
+  const before = manager.getAgent(agentId)!;
+  const stored = await storage.get(agentId);
+  storage.testDatabase.write((sql) =>
+    sql.exec(`CREATE TRIGGER reject_label BEFORE UPDATE ON agents
+      WHEN json_extract(NEW.record_json, '$.labels.role') = 'rejected'
+      BEGIN SELECT RAISE(ABORT, 'label rejected'); END`),
+  );
+  const changes: unknown[] = [];
+  const stop = storage.onRecordChange(({ next }) => changes.push([next?.title, next?.labels]));
+  const rename = () =>
+    manager.updateAgentMetadata(agentId, {
+      title: "Rejected",
+      labels: { role: "rejected" },
+    });
+  await expect(rename()).rejects.toThrow("label rejected");
+  expect(manager.getAgent(agentId)?.updatedAt).toEqual(before.updatedAt);
+  expect(manager.getAgent(agentId)?.labels).toEqual(before.labels);
+  expect(await storage.get(agentId)).toEqual(stored);
+  expect(changes).toEqual([]);
+
+  const rejected = rename();
+  const queued = manager.updateAgentMetadata(agentId, { labels: { surface: "mobile" } });
+  await Promise.all([expect(rejected).rejects.toThrow("label rejected"), queued]);
+  stop();
+
+  expect(changes).toEqual([["Original", { surface: "mobile" }]]);
+  expect(manager.getAgent(agentId)?.labels).toEqual({ surface: "mobile" });
+  expect((await storage.get(agentId))?.title).toBe("Original");
+});
+
+test("a canceled deletion allows a combined rename and labels to be retried", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  const before = manager.getAgent(agentId)!;
+  storage.beginDelete(agentId);
+  await expect(
+    manager.updateAgentMetadata(agentId, { title: "Rejected", labels: { stale: "yes" } }),
+  ).rejects.toThrow("being deleted");
+  expect(manager.getAgent(agentId)?.updatedAt).toEqual(before.updatedAt);
+  expect(manager.getAgent(agentId)?.labels).toEqual(before.labels);
+  storage.abandonDelete(agentId);
+  await manager.updateAgentMetadata(agentId, { title: "Accepted", labels: { fresh: "yes" } });
+  expect(manager.getAgent(agentId)?.labels).toEqual({ fresh: "yes" });
+  expect((await storage.get(agentId))?.title).toBe("Accepted");
+});
+
+test("overlapping label update and combined rename preserve both labels", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  const labelUpdate = manager.setLabels(agentId, { surface: "mobile" });
+  const combinedUpdate = manager.updateAgentMetadata(agentId, {
+    title: "Renamed",
+    labels: { role: "lead" },
+  });
+  await Promise.all([labelUpdate, combinedUpdate]);
+
+  const expectedLabels = { surface: "mobile", role: "lead" };
+  expect(manager.getAgent(agentId)?.labels).toEqual(expectedLabels);
+  expect(await storage.get(agentId)).toMatchObject({
+    title: "Renamed",
+    labels: expectedLabels,
+  });
+});
 
 test("answering a permission stores the agent once", async () => {
   const { manager, storage, agentId, session, writesDuring } = await createPersistenceHarness();

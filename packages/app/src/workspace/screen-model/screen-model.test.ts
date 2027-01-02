@@ -1551,8 +1551,13 @@ function scriptEntry(
 function observation(
   scripts: WorkspaceScript[],
   terminals: Partial<ScriptObservation["terminals"]> = {},
+  clientGeneration?: number,
 ): ScriptObservation {
-  return { scripts, terminals: { directory: "/repo", liveIds: [], listedAt: 1, ...terminals } };
+  return {
+    scripts,
+    ...(clientGeneration !== undefined ? { clientGeneration } : {}),
+    terminals: { directory: "/repo", liveIds: [], listedAt: 1, ...terminals },
+  };
 }
 
 describe("WorkspaceScreenModel scripts", () => {
@@ -1709,6 +1714,157 @@ describe("WorkspaceScreenModel scripts", () => {
     model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
     expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop"]);
     expect(fake.scriptFailures).toEqual(["Could not stop dev"]);
+  });
+
+  it("expires a pending restart at ten seconds even while stop is still pending and ignores delayed stopped updates", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, model, answer } = createScriptModel();
+      const running = scriptEntry("dev");
+      model.scripts.observe(observation([running], {}, 1));
+      model.scripts.restart(running);
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set(["dev"]));
+
+      // Stop RPC has not replied yet when the ten-second window elapses.
+      vi.advanceTimersByTime(10_000);
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set());
+
+      model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })], {}, 1));
+      expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop"]);
+
+      // Resolving the delayed stop later must not re-arm or auto-start.
+      await answer("stop");
+      model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })], {}, 1));
+      expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop"]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops an expired pending restart on observe even if its timer was delayed past the deadline", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      const { fake, model, answer } = createScriptModel();
+      const running = scriptEntry("dev");
+      model.scripts.observe(observation([running], {}, 1));
+      model.scripts.restart(running);
+      await answer("stop");
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set(["dev"]));
+
+      // Simulate a suspended client waking past the deadline before setTimeout runs.
+      now.mockReturnValue(11_001);
+      model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })], {}, 1));
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set());
+      expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop"]);
+      model.dispose();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("clears pending restarts when the daemon client is replaced while the workspace stays mounted", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, model, answer } = createScriptModel();
+      const running = scriptEntry("dev");
+      model.scripts.observe(observation([running], {}, 1));
+      model.scripts.restart(running);
+      await answer("stop");
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set(["dev"]));
+      expect(vi.getTimerCount()).toBe(1);
+
+      // Replacement client reports the script stopped on clientGeneration 2.
+      model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })], {}, 2));
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set());
+      expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop"]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a pending restart and its timer on manual stop or start", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, model, answer } = createScriptModel();
+      const running = scriptEntry("dev");
+      model.scripts.observe(observation([running]));
+      model.scripts.restart(running);
+      await answer("stop");
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set(["dev"]));
+      expect(vi.getTimerCount()).toBe(1);
+
+      model.scripts.stop(running);
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set());
+      expect(vi.getTimerCount()).toBe(0);
+      await answer("stop");
+
+      model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+      expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop", "stop"]);
+
+      // A fresh sequential restart after manual stop still works cleanly.
+      model.scripts.restart(running);
+      await answer("stop");
+      model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+      expect(fake.scriptRequests.map((request) => request.kind)).toEqual([
+        "stop",
+        "stop",
+        "stop",
+        "start",
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the latest restart active if an earlier stop fails or resolves late", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, model, answer } = createScriptModel();
+      const running = scriptEntry("dev");
+      model.scripts.observe(observation([running]));
+
+      model.scripts.restart(running);
+      model.scripts.restart(running);
+      // Answer the first in-flight stop while the second is still pending, then flush its handler.
+      fake.answerScript("stop", { error: "stale stop failed" });
+      await new Promise<void>((resolve) => {
+        const unsubscribe = model.scripts.subscribe(() => {
+          if (fake.scriptFailures.includes("stale stop failed")) {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set(["dev"]));
+
+      await answer("stop");
+      model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+      expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop", "stop", "start"]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears pending restart timers on dispose", async () => {
+    vi.useFakeTimers();
+    try {
+      const { model, answer } = createScriptModel();
+      const running = scriptEntry("dev");
+      model.scripts.observe(observation([running]));
+      model.scripts.restart(running);
+      await answer("stop");
+      expect(vi.getTimerCount()).toBe(1);
+
+      model.dispose();
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set());
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("waits for a screen to observe before it advances a restart", async () => {

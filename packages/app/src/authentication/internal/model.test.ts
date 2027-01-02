@@ -1,6 +1,11 @@
 import { expect, test } from "vitest";
 import type { AuthAttempt, AuthSource } from "@getpaseo/protocol/authentication";
-import { openAuthentication, type AuthenticationClient, type AuthenticationPorts } from "./model";
+import {
+  openAuthentication,
+  PENDING,
+  type AuthenticationClient,
+  type AuthenticationPorts,
+} from "./model";
 import { openRecoveryStore } from "./recovery";
 import { releasable } from "@/test/releasable";
 
@@ -368,7 +373,7 @@ test("start keeps input disabled until its recovery identity is saved", async ()
   await flush();
   await model.submit("first", "secret");
   expect(h.submitted).toEqual([]);
-  expect(model.getState().pending).toBe("Starting sign-in");
+  expect(model.getState().pending).toBe(PENDING.start);
   saved.resolve();
   await start;
   model.close();
@@ -499,7 +504,7 @@ test("repeated terminal snapshots do not release a pending account mutation", as
   const revoke = model.revoke();
   await flush();
   h.update({ ...waiting, state: "succeeded", prompt: undefined });
-  expect(model.getState().pending).toBe("Revoke");
+  expect(model.getState().pending).toBe(PENDING.revoke);
   finish.resolve({ requestId: "revoke" });
   await revoke;
   expect(model.getState().notice?.message).toBe("Revoked and disconnected");
@@ -515,7 +520,7 @@ test("cancel cannot replace a pending retry with cancellation of the older termi
   const start = model.start();
   await model.cancel();
   expect(h.cancels).toBe(0);
-  expect(model.getState().pending).toBe("Starting sign-in");
+  expect(model.getState().pending).toBe(PENDING.start);
   reply.resolve({ requestId: "new", attempt: { ...waiting, id: "new" } });
   await start;
   model.close();
@@ -704,7 +709,7 @@ test("in-flight start across a client swap is cleanly ignored without clearing a
   const model = openAuthentication("source", "key", first.ports);
   await flush();
   const staleStart = model.start();
-  expect(model.getState().pending).toBe("Starting sign-in");
+  expect(model.getState().pending).toBe(PENDING.start);
 
   // Swap to a second client while the first start is still in flight.
   const second = harness();
@@ -715,12 +720,12 @@ test("in-flight start across a client swap is cleanly ignored without clearing a
 
   // Start a newer attempt on the second client.
   const activeStart = model.start();
-  expect(model.getState().pending).toBe("Starting sign-in");
+  expect(model.getState().pending).toBe(PENDING.start);
 
   // Old start resolves late: must NOT replace the new attempt or clear its pending state.
   firstStart.resolve({ requestId: "stale", attempt: { ...waiting, id: "stale-attempt" } });
   await staleStart;
-  expect(model.getState().pending).toBe("Starting sign-in");
+  expect(model.getState().pending).toBe(PENDING.start);
   expect(model.getState().attemptId).toBeNull();
   expect(second.observed).toEqual([]);
 
@@ -757,19 +762,19 @@ test("in-flight submit across a client swap during save or input neither throws 
 
   const staleSubmit = model.submit("first", "secret");
   await flush();
-  expect(model.getState().pending).toBe("Submitting answer");
+  expect(model.getState().pending).toBe(PENDING.submit);
 
   const third = harness();
   const thirdCancel = deferred<Awaited<ReturnType<Client["authentication"]["cancel"]>>>();
   third.client.authentication.cancel = () => thirdCancel.promise;
   model.attachClient(third.client);
   const activeCancel = model.cancel();
-  expect(model.getState().pending).toBe("Cancelling sign-in");
+  expect(model.getState().pending).toBe(PENDING.cancel);
 
   // Old input rejects late: must NOT post a stale notice or clear activeCancel's pending state.
   secondInput.reject(new Error("old socket closed"));
   await staleSubmit;
-  expect(model.getState().pending).toBe("Cancelling sign-in");
+  expect(model.getState().pending).toBe(PENDING.cancel);
   expect(model.getState().notice).toBeNull();
 
   thirdCancel.resolve({
@@ -796,7 +801,7 @@ test("in-flight disconnect confirmation across a client swap does not dispatch t
   const model = openAuthentication("source", "key", first.ports);
   await flush();
   const pendingDisconnect = model.disconnect();
-  expect(model.getState().pending).toBe("Disconnect");
+  expect(model.getState().pending).toBe(PENDING.disconnect);
 
   const second = harness();
   second.client.authentication.disconnect = async () => {

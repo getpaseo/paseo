@@ -1,4 +1,5 @@
 // New session subsystems live under `session/<domain>/`, not in this file.
+import { createTeardownCollector } from "./teardown-collector.js";
 import {
   findCheckoutWorkspace,
   listCheckoutCandidates,
@@ -562,7 +563,6 @@ interface ResolvedSessionCreateAgentIntent {
   config: AgentSessionConfig;
   intent: CreateAgentIntent;
   background: boolean;
-  createdDirectoryWorkspace: boolean;
 }
 
 type FetchWorkspacesResponsePayload = Extract<
@@ -6244,6 +6244,7 @@ export class Session {
     );
 
     let createdWorktreeForCleanup: CreatePaseoWorktreeWorkflowResult | null = null;
+    let createdDirectoryWorkspaceId: string | null = null;
     let createdAgentId: string | null = null;
     try {
       const requestedCwd = resolve(config.cwd);
@@ -6287,6 +6288,9 @@ export class Session {
         request: msg,
         createdWorktree,
         workspacePromptTitle,
+        onWorkspaceMinted: (workspaceId) => {
+          createdDirectoryWorkspaceId = workspaceId;
+        },
       });
       const resolvedCwd = resolve(resolvedIntent.config.cwd);
       if (!(await this.filesystem.isDirectory(resolvedCwd))) {
@@ -6335,7 +6339,7 @@ export class Session {
       await this.agentUpdates.forwardLiveAgent(
         this.agentManager.getAgent(snapshot.id) ?? liveSnapshot,
       );
-      if (resolvedIntent.createdDirectoryWorkspace && hasInitialCreationPrompt(msg)) {
+      if (createdDirectoryWorkspaceId && hasInitialCreationPrompt(msg)) {
         this.workspaceAutoName.scheduleForDirectory(
           {
             workspaceId: resolvedIntent.intent.workspaceId,
@@ -6365,7 +6369,33 @@ export class Session {
         createdWorktree: createdWorktreeForCleanup,
         createdAgentId,
       });
+      await this.archiveUnusedWorkspace(createdDirectoryWorkspaceId, createdAgentId);
       throw error;
+    }
+  }
+
+  /** Record only: the directory belongs to the user, and archiving can be undone. */
+  private async archiveUnusedWorkspace(
+    workspaceId: string | null,
+    createdAgentId: string | null,
+  ): Promise<void> {
+    if (!workspaceId || createdAgentId) {
+      return;
+    }
+    try {
+      const hasLiveAgent = this.agentManager
+        .listAgents()
+        .some((agent) => agent.workspaceId === workspaceId);
+      if (hasLiveAgent) {
+        return;
+      }
+      const persistedHeads = await this.agentStorage.listHeadsByWorkspaces([workspaceId]);
+      if (persistedHeads.length > 0) {
+        return;
+      }
+      await this.workspaceRegistry.archive(workspaceId, new Date().toISOString());
+    } catch (err) {
+      this.sessionLogger.warn({ err, workspaceId }, "Failed to archive unused workspace");
     }
   }
 
@@ -6373,6 +6403,7 @@ export class Session {
     request: CreateAgentRequestMessage;
     createdWorktree: CreatePaseoWorktreeWorkflowResult | null;
     workspacePromptTitle: string | null;
+    onWorkspaceMinted: (workspaceId: string) => void;
   }): Promise<ResolvedSessionCreateAgentIntent> {
     const { request, createdWorktree } = input;
     const callerAgent = await this.resolveCreationCaller(request.callerAgentId);
@@ -6393,16 +6424,18 @@ export class Session {
         }
         return { workspaceId, cwd: workspace.cwd };
       },
-      createWorkspace: async () => ({
-        workspaceId: await this.workspaceProvisioning.resolveOrCreateWorkspaceIdForCreateAgent({
-          createdWorktree: null,
-          cwd: config.cwd,
-          initialTitle: input.workspacePromptTitle,
-          background: inheritWorkspaceBackground(request.background, callerAgent),
-          callerWorkspaceId: callerAgent?.workspaceId,
-        }),
-        cwd: config.cwd,
-      }),
+      createWorkspace: async () => {
+        const workspaceId =
+          await this.workspaceProvisioning.resolveOrCreateWorkspaceIdForCreateAgent({
+            createdWorktree: null,
+            cwd: config.cwd,
+            initialTitle: input.workspacePromptTitle,
+            background: inheritWorkspaceBackground(request.background, callerAgent),
+            callerWorkspaceId: callerAgent?.workspaceId,
+          });
+        input.onWorkspaceMinted(workspaceId);
+        return { workspaceId, cwd: config.cwd };
+      },
     });
     config = { ...config, cwd: intent.cwd };
 
@@ -6410,7 +6443,6 @@ export class Session {
       config,
       intent,
       background: inheritAgentBackground(request.background, callerAgent),
-      createdDirectoryWorkspace: !createdWorktree && !request.workspaceId && !callerAgent,
     };
   }
 
@@ -11852,46 +11884,65 @@ export class Session {
   public async cleanup(): Promise<void> {
     this.sessionLogger.trace({}, "agent.session.lifecycle.cleanup");
     this.isCleanedUp = true;
-    this.unsubscribeSetupObservation();
-    await this.delivery.close();
+    // Best-effort: every dispose step runs even if an earlier one fails, so a
+    // rejecting delivery.close() cannot leak the subscriptions and controllers
+    // below. Failures are reported only after all steps have run.
+    const teardown = createTeardownCollector();
 
-    if (this.unsubscribeAgentEvents) {
-      this.unsubscribeAgentEvents();
-      this.unsubscribeAgentEvents = null;
-    }
+    teardown.run(() => this.unsubscribeSetupObservation());
+    await teardown.runAsync(() => this.delivery.close());
+
+    const unsubscribeAgentEvents = this.unsubscribeAgentEvents;
+    this.unsubscribeAgentEvents = null;
+    teardown.run(unsubscribeAgentEvents);
+
     if (this.ownsAgentQueue) {
-      this.agentQueue.close();
+      teardown.run(() => this.agentQueue.close());
     }
     if (this.ownsArchiveHeads) {
-      this.archiveHeads.close();
+      teardown.run(() => this.archiveHeads.close());
     }
-    this.unsubscribeProjectMutations?.();
+
+    const unsubscribeProjectMutations = this.unsubscribeProjectMutations;
     this.unsubscribeProjectMutations = null;
-    this.unsubscribePluginChanges?.();
+    teardown.run(unsubscribeProjectMutations);
+
+    const unsubscribePluginChanges = this.unsubscribePluginChanges;
     this.unsubscribePluginChanges = null;
-    this.unsubscribeUsageReports?.();
+    teardown.run(unsubscribePluginChanges);
+
+    const unsubscribeUsageReports = this.unsubscribeUsageReports;
     this.unsubscribeUsageReports = null;
-    this.unsubscribeWorkspaceMutations?.();
+    teardown.run(unsubscribeUsageReports);
+
+    const unsubscribeWorkspaceMutations = this.unsubscribeWorkspaceMutations;
     this.unsubscribeWorkspaceMutations = null;
-    this.unsubscribeBeforeWorkspacePublish?.();
+    teardown.run(unsubscribeWorkspaceMutations);
+
+    const unsubscribeBeforeWorkspacePublish = this.unsubscribeBeforeWorkspacePublish;
     this.unsubscribeBeforeWorkspacePublish = null;
-    this.agentUpdates.dispose();
-    await this.hubExecutionController?.cleanup();
-    if (this.unsubscribeTerminalWorkspaceContributionEvents) {
-      this.unsubscribeTerminalWorkspaceContributionEvents();
-      this.unsubscribeTerminalWorkspaceContributionEvents = null;
+    teardown.run(unsubscribeBeforeWorkspacePublish);
+
+    teardown.run(() => this.agentUpdates.dispose());
+    await teardown.runAsync(() => this.hubExecutionController?.cleanup());
+
+    const unsubscribeTerminalWorkspaceContributionEvents =
+      this.unsubscribeTerminalWorkspaceContributionEvents;
+    this.unsubscribeTerminalWorkspaceContributionEvents = null;
+    teardown.run(unsubscribeTerminalWorkspaceContributionEvents);
+
+    const unsubscribeProjectConfigChanges = this.unsubscribeProjectConfigChanges;
+    this.unsubscribeProjectConfigChanges = null;
+    teardown.run(unsubscribeProjectConfigChanges);
+
+    teardown.run(() => this.providerCatalogSession.dispose());
+    teardown.run(() => this.terminalController.dispose());
+    teardown.run(() => this.checkoutSession.cleanup());
+    teardown.run(() => this.workspaceObservation.dispose());
+
+    if (teardown.hasErrors) {
+      throw teardown.toError("Session cleanup failed with multiple errors");
     }
-    if (this.unsubscribeProjectConfigChanges) {
-      this.unsubscribeProjectConfigChanges();
-      this.unsubscribeProjectConfigChanges = null;
-    }
-    this.providerCatalogSession.dispose();
-
-    this.terminalController.dispose();
-
-    this.checkoutSession.cleanup();
-
-    this.workspaceObservation.dispose();
   }
 }
 

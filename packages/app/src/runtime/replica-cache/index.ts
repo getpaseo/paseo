@@ -15,6 +15,7 @@ import type {
   WorkspaceScriptPayload,
 } from "@getpaseo/protocol/messages";
 import type { PluginTimelineData } from "@getpaseo/plugin";
+import { ToolCallImageSchema } from "@getpaseo/protocol/raster-image";
 import {
   normalizeProjectDescriptor,
   normalizeWorkspaceDescriptor,
@@ -322,6 +323,12 @@ function isStoredTimelinePosition(value: unknown): value is StoredTimelinePositi
   );
 }
 
+function isStoredToolCallImages(value: unknown): boolean {
+  return (
+    Array.isArray(value) && value.every((entry) => ToolCallImageSchema.safeParse(entry).success)
+  );
+}
+
 const TIMELINE_ITEM_CHECKS: Record<
   StoredTimelineItem["kind"],
   (item: Record<string, unknown>) => boolean
@@ -351,7 +358,8 @@ const TIMELINE_ITEM_CHECKS: Record<
     typeof item.item.status === "string" &&
     TOOL_CALL_STATUSES.has(item.item.status) &&
     isRecord(item.item.detail) &&
-    typeof item.item.detail.type === "string",
+    typeof item.item.detail.type === "string" &&
+    (item.item.images === undefined || isStoredToolCallImages(item.item.images)),
   plugin: (item) =>
     typeof item.pluginId === "string" &&
     typeof item.pluginItemId === "string" &&
@@ -681,6 +689,7 @@ function serializeAgentToolCall(data: AgentToolCallData): StoredToolCall {
     callId: data.callId,
     name: data.name,
     detail: data.detail,
+    ...(data.images !== undefined ? { images: data.images } : {}),
     ...(data.mcp ? { mcp: data.mcp } : {}),
     ...(data.metadata ? { metadata: data.metadata } : {}),
     ...(data.agentMessage ? { agentMessage: data.agentMessage } : {}),
@@ -915,6 +924,7 @@ function deserializeAgentToolCall(
     status: tool.status,
     error: tool.error,
     detail: tool.detail,
+    ...(tool.images !== undefined ? { images: tool.images } : {}),
     ...(tool.mcp ? { mcp: tool.mcp } : {}),
     ...(tool.metadata ? { metadata: tool.metadata } : {}),
     ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),

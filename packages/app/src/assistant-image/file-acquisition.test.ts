@@ -672,4 +672,68 @@ describe("assistant image file acquisition", () => {
     expect(conditionalCalls[3]).toEqual({ path: "shots/mockup.png", ifRevision: "rev-v1" });
     expect(res4.attachment.id).not.toBe(res1.attachment.id);
   });
+
+  it("rejects non-raster MIME types when rasterOnly is enabled and exposes parsed dimensions", async () => {
+    const coordinator = createWorkspaceImageReadCoordinator();
+    const pngBytes = makeMinimalPng(320, 180, 3);
+    const rasterPort: AssistantImageFileAcquisitionPort = {
+      async readFileConditional(_cwd, path) {
+        if (path.endsWith("svg-disguised")) {
+          return {
+            status: "modified",
+            kind: "image",
+            path,
+            mime: "image/svg+xml",
+            size: 12,
+            modifiedAt: "2026-12-09T00:00:00.000Z",
+            bytes: new TextEncoder().encode("<svg></svg>"),
+          };
+        }
+        return {
+          status: "modified",
+          kind: "image",
+          path,
+          mime: "image/png",
+          size: pngBytes.byteLength,
+          modifiedAt: "2026-12-09T00:00:00.000Z",
+          bytes: pngBytes,
+        };
+      },
+      async persist(input) {
+        return {
+          id: input.id,
+          mimeType: input.mimeType,
+          storageType: "native-file",
+          storageKey: `/tmp/${input.id}`,
+          fileName: input.fileName,
+          byteSize: input.bytes.byteLength,
+          createdAt: 1,
+        };
+      },
+    };
+
+    const valid = createAssistantImageFileAcquisition({
+      port: rasterPort,
+      resolution: { kind: "file_rpc", cwd: "/repo", path: "shot.png" },
+      serverId: "srv_raster",
+      occurrenceKey: "agent:tool-1",
+      unavailableMessage: "Image unavailable",
+      rasterOnly: true,
+      coordinator,
+    })!;
+    const located = await valid.locate();
+    expect(located.preDecoded).toBe(true);
+    expect(located.dimensions).toEqual({ width: 320, height: 180 });
+
+    const svgDisguised = createAssistantImageFileAcquisition({
+      port: rasterPort,
+      resolution: { kind: "file_rpc", cwd: "/repo", path: "svg-disguised" },
+      serverId: "srv_raster",
+      occurrenceKey: "agent:tool-2",
+      unavailableMessage: "Image unavailable",
+      rasterOnly: true,
+      coordinator,
+    })!;
+    await expect(svgDisguised.locate()).rejects.toThrow("Image unavailable");
+  });
 });

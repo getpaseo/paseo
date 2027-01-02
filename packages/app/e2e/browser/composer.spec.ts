@@ -299,10 +299,14 @@ async function recordSentPillFrames(page: Page): Promise<() => Promise<string[]>
   });
   return () => recorder.evaluate((handle) => handle.stop());
 }
+
 async function selectReadmeMention(page: Page): Promise<void> {
+  // Start from a closed popover so a prior mention query cannot satisfy the assertion or unmount
+  // mid-check while `@README` is still waiting on its debounced directory filter.
+  await fillComposerDraft(page, "");
+  await expect(autocompletePopover(page)).toHaveCount(0);
   await fillComposerDraft(page, "@README");
-  await expect(autocompletePopover(page).getByText("README.md", { exact: true })).toBeVisible();
-  await expect(autocompletePopover(page).getByText("example.org", { exact: true })).toHaveCount(0);
+  await expect(autocompletePopover(page)).toHaveText("README.md");
   await composerLocator(page).press("Enter");
   await expectComposerText(page, '@"README.md" ');
 }

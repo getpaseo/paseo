@@ -23,7 +23,9 @@ interface CatalogSyncInput {
     PluginRegistry,
     "installCatalog" | "getSnapshot" | "removeHost" | "setCatalogStatus"
   > &
-    Partial<Pick<PluginRegistry, "getCatalogStatus" | "isCompatible" | "pruneDisallowed">>;
+    Partial<
+      Pick<PluginRegistry, "getCatalogStatus" | "isRunnableClientPlugin" | "pruneDisallowed">
+    >;
   approvals?: Pick<
     PluginExecutionApprovals,
     "load" | "reconcileHostPlugins" | "clearHostPending" | "subscribe"
@@ -94,8 +96,10 @@ export function syncPluginCatalog({
     applying = true;
     try {
       if (approvals) {
-        const runnable = latestCatalog.filter(
-          (entry) => Boolean(entry.clientBundle) && (registry.isCompatible?.(entry) ?? true),
+        const runnable = latestCatalog.filter((entry) =>
+          registry.isRunnableClientPlugin
+            ? registry.isRunnableClientPlugin(entry)
+            : Boolean(entry.clientBundle),
         );
         approvals.reconcileHostPlugins(serverId, runnable);
       }

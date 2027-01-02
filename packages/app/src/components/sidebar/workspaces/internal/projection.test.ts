@@ -101,6 +101,7 @@ function makeProject(
 ): SidebarProjectEntry {
   return {
     viewKey,
+    projectKey: viewKey,
     projectName: options?.projectName ?? "Project",
     projectKind: "git",
     iconWorkingDir: `/repo/${viewKey}`,

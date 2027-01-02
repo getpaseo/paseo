@@ -264,16 +264,150 @@ describe("createTerminal", () => {
     expect(resolveExecutable).not.toHaveBeenCalled();
   });
 
-  it("keeps the original command when it cannot be resolved on Windows", async () => {
+  it("reports the missing command instead of retrying it on the worker PATH", async () => {
+    await expect(
+      resolveTerminalCommand({
+        command: "missing-profile",
+        platform: "win32",
+        resolveExecutable: async () => null,
+      }),
+    ).rejects.toThrow("missing-profile: command not found");
+  });
+
+  it("resolves an explicit Windows path relative to the terminal cwd and forwards the terminal env", async () => {
+    const resolveExecutable = vi.fn(async (name: string) => name);
+    const terminalEnv = { Path: "C:\\profile bin", PathExt: ".CMD;.EXE" };
     const resolved = await resolveTerminalCommand({
-      command: "claude",
+      command: ".\\bin\\tool.exe",
+      cwd: "C:\\work dir",
+      env: terminalEnv,
       platform: "win32",
-      resolveExecutable: async () => null,
+      resolveExecutable,
     });
 
-    // Falls back to the bare command so the terminal surfaces the error itself.
-    expect(resolved).toBe("claude");
+    expect(resolved).toBe("C:\\work dir\\bin\\tool.exe");
+    expect(resolveExecutable).toHaveBeenCalledWith("C:\\work dir\\bin\\tool.exe", terminalEnv);
   });
+
+  it.runIf(isPlatform("win32")).each(["Path", "PATH"])(
+    "launches a Windows profile from the terminal's %s without probing it",
+    async (key) => {
+      const cwd = createManagedTempDir("terminal profile ");
+      const bin = join(cwd, "profile bin");
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, "paseo-terminal-fixture.cmd"),
+        '@echo off\r\necho %1>>"%~dp0calls.txt"\r\n',
+      );
+      const session = await createTerminal({
+        workspaceId: "ws-test",
+        cwd,
+        baseEnv: { ...process.env, Path: cwd, PATHEXT: ".EXE" },
+        env: { [key]: bin, PathExt: ".CMD;.EXE" },
+        paseoCliPath: null,
+        command: "paseo-terminal-fixture",
+        args: ["expected"],
+      });
+      try {
+        await new Promise<void>((resolve) => session.onExit(() => resolve()));
+        expect(readFileSync(join(bin, "calls.txt"), "utf8").trim()).toBe("expected");
+      } finally {
+        await session.killAndWait();
+      }
+    },
+  );
+
+  it.runIf(isPlatform("win32"))(
+    "launches a Windows profile from a quoted terminal PATH entry containing a semicolon",
+    async () => {
+      const cwd = createManagedTempDir("terminal quoted ");
+      const bin = join(cwd, "profile;bin");
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, "paseo-quoted-terminal-fixture.cmd"),
+        '@echo off\r\necho %1>>"%~dp0calls.txt"\r\n',
+      );
+      const session = await createTerminal({
+        workspaceId: "ws-test",
+        cwd,
+        baseEnv: { ...process.env, Path: cwd, PATHEXT: ".EXE" },
+        env: { Path: `"${bin}";${cwd}`, PathExt: ".CMD;.EXE" },
+        paseoCliPath: null,
+        command: "paseo-quoted-terminal-fixture",
+        args: ["quoted"],
+      });
+      try {
+        await new Promise<void>((resolve) => session.onExit(() => resolve()));
+        expect(readFileSync(join(bin, "calls.txt"), "utf8").trim()).toBe("quoted");
+      } finally {
+        await session.killAndWait();
+      }
+    },
+  );
+
+  it.runIf(isPlatform("win32"))(
+    "rechecks a missing Windows spawn target after installation",
+    async () => {
+      const cwd = createManagedTempDir("terminal install ");
+      const exe = join(cwd, "late.exe");
+      const env = { PATH: cwd, LOCALAPPDATA: cwd };
+      await expect(resolveTerminalCommand({ command: exe, cwd, env })).rejects.toThrow(
+        "command not found",
+      );
+      writeFileSync(exe, "");
+      expect(await resolveTerminalCommand({ command: exe, cwd, env })).toBe(exe);
+    },
+  );
+
+  it.runIf(isPlatform("win32"))(
+    "rechecks Windows spawn priority when a new executable appears",
+    async () => {
+      const cwd = createManagedTempDir("terminal priority ");
+      const first = join(cwd, "first");
+      mkdirSync(first);
+      const env = {
+        PATH: [first, cwd].join(delimiter),
+        PATHEXT: ".exe",
+        LOCALAPPDATA: cwd,
+      };
+      writeFileSync(join(cwd, "fixture.exe"), "");
+      expect(await resolveTerminalCommand({ command: "fixture", cwd, env })).toBe(
+        join(cwd, "fixture.exe"),
+      );
+      writeFileSync(join(first, "fixture.exe"), "");
+      expect(await resolveTerminalCommand({ command: "fixture", cwd, env })).toBe(
+        join(first, "fixture.exe"),
+      );
+    },
+  );
+
+  it.runIf(isPlatform("win32"))(
+    "matches an explicit Windows spawn filename even when PATHEXT omits its extension",
+    async () => {
+      const cwd = createManagedTempDir("terminal exact ");
+      const env = { PATH: cwd, PATHEXT: ".CMD", LOCALAPPDATA: cwd };
+      writeFileSync(join(cwd, "fixture.exe.cmd"), "");
+      await expect(resolveTerminalCommand({ command: "fixture.exe", cwd, env })).rejects.toThrow(
+        "command not found",
+      );
+      const exe = join(cwd, "fixture.exe");
+      writeFileSync(exe, "");
+      expect(await resolveTerminalCommand({ command: "fixture.exe", cwd, env })).toBe(exe);
+    },
+  );
+
+  it.runIf(isPlatform("win32"))(
+    "keeps the WinGet fallback for a bare Windows spawn command",
+    async () => {
+      const cwd = createManagedTempDir("terminal winget ");
+      const folder = join(cwd, "Microsoft", "WinGet", "Packages", "Test.Tool");
+      mkdirSync(folder, { recursive: true });
+      const exe = join(folder, "fixture.exe");
+      writeFileSync(exe, "");
+      const env = { PATH: cwd, LOCALAPPDATA: cwd };
+      expect(await resolveTerminalCommand({ command: "fixture", cwd, env })).toBe(exe);
+    },
+  );
 
   it("resolves .cmd and .exe paths on Windows while leaving cmd.exe quoting to the PTY backend", async () => {
     expect(

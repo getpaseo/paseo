@@ -45,7 +45,18 @@ export function parseClaudeWorkflowRun(contents: string): ClaudeWorkflowRun | nu
  * provider runtime was recreated, so replay terminalizes it as failed instead of resurrecting a
  * row that can never receive another update.
  */
-export async function observeReplayWorkflows(input: {
+export interface PreparedReplayWorkflows {
+  readonly declaredIds: ReadonlySet<string>;
+  stream(
+    convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>,
+  ): AsyncGenerator<SubagentObservation>;
+}
+
+/**
+ * Resolve persisted workflow links once, exposing declared tool call IDs and a streaming reader
+ * over the resolved runs without retaining child timeline payloads in memory.
+ */
+export async function prepareReplayWorkflows(input: {
   workflows: readonly ClaudeWorkflowRun[];
   parentEntries: Iterable<ClaudeWorkflowParentEntry> | AsyncIterable<ClaudeWorkflowParentEntry>;
   /** Repeatable entries in chronological order, supplied by the transcript reader. */
@@ -53,46 +64,68 @@ export async function observeReplayWorkflows(input: {
     string,
     Iterable<ClaudeReplayEntry> | AsyncIterable<ClaudeReplayEntry>
   >;
-  convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
-}): Promise<SubagentObservation[]> {
-  if (input.workflows.length === 0) return [];
+}): Promise<PreparedReplayWorkflows> {
+  if (input.workflows.length === 0) {
+    return {
+      declaredIds: new Set(),
+      async *stream() {},
+    };
+  }
   const runIds = new Set(input.workflows.map((workflow) => workflow.runId));
   const toolCallIdByRunId = await readWorkflowLinks(input.parentEntries, runIds);
-  const observations: SubagentObservation[] = [];
+  const declaredIds = new Set(toolCallIdByRunId.values());
+  return {
+    declaredIds,
+    stream: (convertEntry) =>
+      streamPreparedWorkflows({
+        workflows: input.workflows,
+        toolCallIdByRunId,
+        entriesByRunId: input.entriesByRunId,
+        convertEntry,
+      }),
+  };
+}
 
+async function* streamPreparedWorkflows(input: {
+  workflows: readonly ClaudeWorkflowRun[];
+  toolCallIdByRunId: ReadonlyMap<string, string>;
+  entriesByRunId?: ReadonlyMap<
+    string,
+    Iterable<ClaudeReplayEntry> | AsyncIterable<ClaudeReplayEntry>
+  >;
+  convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
+}): AsyncGenerator<SubagentObservation> {
   for (const workflow of input.workflows) {
-    const id = toolCallIdByRunId.get(workflow.runId);
+    const id = input.toolCallIdByRunId.get(workflow.runId);
     if (!id) continue;
     const description = readString(workflow.summary) ?? readString(workflow.workflowName);
     const startedAt = normalizeEpochTimestamp(workflow.startTime);
     const finishedAt = normalizeIsoTimestamp(workflow.timestamp);
 
-    observations.push({
+    yield {
       kind: "declared",
       id,
       toolCallId: id,
       title: "Workflow",
       ...(description ? { description } : {}),
       ...(startedAt ? { timestamp: startedAt } : {}),
-    });
+    };
     if (description) {
-      observations.push({
+      yield {
         kind: "timeline",
         id,
         item: { type: "user_message", text: description },
         ...(startedAt ? { timestamp: startedAt } : {}),
-      });
+      };
     }
 
-    for (const observation of await observeWorkflowTimeline({
+    yield* streamWorkflowTimeline({
       id,
       result: workflow.result,
       entries: input.entriesByRunId?.get(workflow.runId) ?? [],
       convertEntry: input.convertEntry,
       finishedAt,
-    })) {
-      observations.push(observation);
-    }
+    });
 
     const subtitle = buildClaudeSubagentSubtitle({
       title: "Workflow",
@@ -102,57 +135,60 @@ export async function observeReplayWorkflows(input: {
         : {}),
     });
     if (subtitle) {
-      observations.push({
+      yield {
         kind: "subtitle",
         id,
         subtitle,
         ...(finishedAt ? { timestamp: finishedAt } : {}),
-      });
+      };
     }
-    observations.push({
+    yield {
       kind: "status",
       id,
       status: replayWorkflowStatus(workflow.status),
       ...(finishedAt ? { timestamp: finishedAt } : {}),
-    });
+    };
   }
-
-  return observations;
 }
 
-async function observeWorkflowTimeline(input: {
+async function* streamWorkflowTimeline(input: {
   id: string;
   result: unknown;
   entries: Iterable<ClaudeReplayEntry> | AsyncIterable<ClaudeReplayEntry>;
   convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
   finishedAt?: string;
-}): Promise<SubagentObservation[]> {
-  const observations: SubagentObservation[] = [];
-  const replayedAssistantText = new Set<string>();
+}): AsyncGenerator<SubagentObservation> {
+  const resultText = formatClaudeWorkflowResult(input.result);
+  const expectedResultText = resultText?.trim();
+  let sawResultText = false;
 
   for await (const entry of input.entries) {
     const timestamp = normalizeProviderReplayTimestamp(entry.timestamp);
     const items = (await input.convertEntry?.(entry)) ?? [];
     for (const item of items) {
-      if (item.type === "assistant_message") replayedAssistantText.add(item.text.trim());
-      observations.push({
+      if (
+        expectedResultText &&
+        item.type === "assistant_message" &&
+        item.text.trim() === expectedResultText
+      ) {
+        sawResultText = true;
+      }
+      yield {
         kind: "timeline",
         id: input.id,
         item,
         ...(timestamp ? { timestamp } : {}),
-      });
+      };
     }
   }
 
-  const resultText = formatClaudeWorkflowResult(input.result);
-  if (!resultText || replayedAssistantText.has(resultText.trim())) return observations;
-  observations.push({
+  if (!resultText || sawResultText) return;
+  yield {
     kind: "timeline",
     id: input.id,
     item: { type: "assistant_message", text: resultText },
     ...(input.finishedAt ? { timestamp: input.finishedAt } : {}),
-  });
-  return observations;
+  };
 }
 
 async function readWorkflowLinks(

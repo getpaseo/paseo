@@ -1,5 +1,6 @@
-import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type { ProviderOptions, ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
+import { getRasterImageMimeTypeFromPath } from "@getpaseo/protocol/raster-image";
 import { readFileStamp } from "../../../utils/file-stamp.js";
 import { isWebUrl } from "./tool-call-detail-primitives.js";
 import {
@@ -24,6 +25,9 @@ import type { ProviderCatalogRefreshMode, ProviderLaunch } from "@getpaseo/plugi
 import {
   AcpSubagentSessions,
   contentBlockToText,
+  digestExtractedAcpImages,
+  extractAcpToolCallImages,
+  isAcpToolImageContentBlock,
   resolveSubAgentToolCallDetail,
   type AcpSubagentRecord,
   type AcpSubagentRow,
@@ -154,6 +158,7 @@ import {
 } from "../provider-launch-config.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "./provider-runner.js";
+import { materializeToolCallImages, sanitizeToolCallImages } from "./provider-image-output.js";
 import { resolveResumeProcessCwd } from "./resume-process-cwd.js";
 import {
   buildStringCommandShellInvocation,
@@ -828,6 +833,7 @@ interface ACPAgentSessionOptions {
   interruptKillGraceMs?: number;
   terminateProcess?: ProcessTerminator;
   spawnProcess?: ACPProcessSpawner;
+  materializeImages?: typeof materializeToolCallImages;
 }
 
 export interface SpawnedACPProcess {
@@ -943,6 +949,8 @@ export interface ACPToolSnapshot {
   locations?: ToolCallLocation[] | null;
   rawInput?: unknown;
   rawOutput?: unknown;
+  images?: ToolCallImage[];
+  imageContentDigest?: string | null;
 }
 
 interface PendingPermission {
@@ -2440,6 +2448,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
   private readonly canceledToolCallsBySession = new Map<string, Set<string>>();
   private readonly pendingUserMessageBySession = new Map<string, PendingUserMessage>();
   private readonly fallbackAssistantMessageIdBySession = new Map<string, string>();
+  private readonly sessionUpdateQueues = new Map<string, Promise<void>>();
   private readonly pendingLiveSubagentEvents: AgentStreamEvent[] = [];
   private readonly terminalEntries = new Map<string, TerminalEntry>();
   private readonly persistedHistory: Array<
@@ -2496,6 +2505,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
   private readonly interruptKillGraceMs: number;
   private readonly terminateProcess: ProcessTerminator;
   private readonly spawnChildProcess: ACPProcessSpawner;
+  private readonly materializeImages: typeof materializeToolCallImages;
 
   constructor(config: AgentSessionConfig, options: ACPAgentSessionOptions) {
     this.provider = options.provider;
@@ -2503,6 +2513,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     this.interruptKillGraceMs = options.interruptKillGraceMs ?? ACP_INTERRUPT_KILL_GRACE_MS;
     this.terminateProcess = options.terminateProcess ?? terminateWithTreeKill;
     this.spawnChildProcess = options.spawnProcess ?? spawnProcess;
+    this.materializeImages = options.materializeImages ?? materializeToolCallImages;
     this.baseCapabilities = { ...options.capabilities };
     this.logger = options.logger.child({ module: "agent", provider: options.provider });
     this.subagents = this.createSubagentSessions();
@@ -2628,6 +2639,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
             mcpServers: this.acpMcpServers(),
           }),
         );
+        await this.drainSessionUpdates();
         this.flushAllPendingUserMessages();
         this.subagents.endReplay();
         this.historyPending = this.persistedHistory.length > 0;
@@ -2765,11 +2777,17 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     void connection.agent
       .request(methods.agent.session.prompt, promptRequest)
       .then((response) => {
-        if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
+        const complete = () => {
+          if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
+            return;
+          }
+          this.handlePromptResponse(response, turnId);
+        };
+        if (this.sessionUpdateQueues.size === 0) {
+          complete();
           return;
         }
-        this.handlePromptResponse(response, turnId);
-        return;
+        return this.drainSessionUpdates().then(complete);
       })
       .catch((error) => {
         if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
@@ -2781,15 +2799,25 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
           failOnDisconnect();
           return;
         }
-        const summary = summarizeACPRequestError(error);
-        this.finishTurn({
-          type: "turn_failed",
-          provider: this.provider,
-          error: summary.message,
-          code: summary.code,
-          diagnostic: this.collectDiagnostic(summary.diagnostic ?? summary.message),
-          turnId,
-        });
+        const fail = () => {
+          if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
+            return;
+          }
+          const summary = summarizeACPRequestError(error);
+          this.finishTurn({
+            type: "turn_failed",
+            provider: this.provider,
+            error: summary.message,
+            code: summary.code,
+            diagnostic: this.collectDiagnostic(summary.diagnostic ?? summary.message),
+            turnId,
+          });
+        };
+        if (this.sessionUpdateQueues.size === 0) {
+          fail();
+          return;
+        }
+        return this.drainSessionUpdates().then(fail);
       })
       .finally(() => connection.signal.removeEventListener("abort", failOnDisconnect));
 
@@ -2805,6 +2833,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
         signal: AbortSignal.timeout(ACP_DISCONNECT_EXIT_GRACE_MS),
       }).catch(() => undefined);
     }
+    await this.drainSessionUpdates();
     if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
       return;
     }
@@ -3688,6 +3717,14 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       }
     }
 
+    const pendingSessionUpdate = this.sessionUpdateQueues.get(params.sessionId);
+    if (pendingSessionUpdate) {
+      await pendingSessionUpdate.catch(() => undefined);
+      if (this.closed || signal?.aborted) {
+        return { outcome: { outcome: "cancelled" } };
+      }
+    }
+
     const isRootSession = params.sessionId === this.sessionId;
     const child = this.subagents.getChild(params.sessionId);
     const turnId = isRootSession ? this.activeForegroundTurnId : null;
@@ -3758,6 +3795,41 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
 
     const update = params.update;
+    const keys =
+      update.sessionUpdate === "subagent_update" && update.sessionId !== params.sessionId
+        ? [params.sessionId, update.sessionId]
+        : [params.sessionId];
+    const prior = Promise.all(
+      keys.map((key) =>
+        (this.sessionUpdateQueues.get(key) ?? Promise.resolve()).catch(() => undefined),
+      ),
+    );
+    const next = prior.then(() => this.processSessionUpdate(params));
+    const settled = next.finally(() => {
+      for (const key of keys) {
+        if (this.sessionUpdateQueues.get(key) === settled) {
+          this.sessionUpdateQueues.delete(key);
+        }
+      }
+    });
+    for (const key of keys) {
+      this.sessionUpdateQueues.set(key, settled);
+    }
+    return next;
+  }
+
+  private async drainSessionUpdates(): Promise<void> {
+    while (this.sessionUpdateQueues.size > 0) {
+      await Promise.allSettled(Array.from(this.sessionUpdateQueues.values()));
+    }
+  }
+
+  private async processSessionUpdate(params: SessionNotification): Promise<void> {
+    if (this.closed || !this.sessionId) {
+      return;
+    }
+
+    const update = params.update;
     if (
       update.sessionUpdate === "subagent_update" ||
       update.sessionUpdate === "session_message" ||
@@ -3774,7 +3846,10 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     if (params.sessionId !== this.sessionId) {
       if (this.subagents.getChild(params.sessionId)) {
         this.subagents.flushSession(params.sessionId);
-        const events = this.handleChildSessionUpdate(params.sessionId, update);
+        const events = await this.handleChildSessionUpdate(params.sessionId, update);
+        if (this.closed) {
+          return;
+        }
         this.deliverTranslatedEvents(events);
         return;
       }
@@ -3790,7 +3865,10 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
 
     this.subagents.flushSession(this.sessionId);
-    const events = this.translateSessionUpdate(update);
+    const events = await this.translateSessionUpdate(update);
+    if (this.closed) {
+      return;
+    }
     this.logger.trace(
       {
         agentId: this.agentId,
@@ -4290,13 +4368,19 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     if (!requested || requested === this.thinkingOptionId) {
       return;
     }
-    if (modelChanged && !this.initialHandle && !this.thinkingOptionWriter) {
+    if ((modelChanged || this.initialHandle) && !this.thinkingOptionWriter) {
       const option = findSelectConfigOption({
         configOptions: this.configOptions,
         category: "thought_level",
         value: requested,
       });
-      if (!findSelectConfigChoice({ option, value: requested })) {
+      if (!option || (modelChanged && !findSelectConfigChoice({ option, value: requested }))) {
+        if (this.initialHandle) {
+          this.logger.warn(
+            { requested, current: this.thinkingOptionId, model: this.currentModel },
+            "Saved ACP thinking option is unavailable on resume; keeping the provider's current value",
+          );
+        }
         return;
       }
     }
@@ -4363,9 +4447,9 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     return error instanceof Error && error.message === this.featureUnavailableMessage(featureId);
   }
 
-  private translateSessionUpdate(update: SessionUpdate): AgentStreamEvent[] {
+  private async translateSessionUpdate(update: SessionUpdate): Promise<AgentStreamEvent[]> {
     const rootSessionId = this.sessionId!;
-    const shared = this.translateSharedTimelineUpdate(rootSessionId, update);
+    const shared = await this.translateSharedTimelineUpdate(rootSessionId, update);
     if (shared !== null) {
       return shared;
     }
@@ -4411,10 +4495,10 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
   }
 
-  private translateSharedTimelineUpdate(
+  private async translateSharedTimelineUpdate(
     sessionId: string,
     update: SessionUpdate,
-  ): AgentStreamEvent[] | null {
+  ): Promise<AgentStreamEvent[] | null> {
     if (update.sessionUpdate === "user_message_chunk") {
       return this.handleUserMessageChunk(sessionId, update);
     }
@@ -4440,19 +4524,19 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
         this.clearFallbackAssistantMessageId(sessionId);
         return [
           ...pendingUserEvents,
-          ...this.handleToolCallUpdate(sessionId, update.toolCallId, update, undefined),
+          ...(await this.handleToolCallUpdate(sessionId, update.toolCallId, update, undefined)),
         ];
       }
       case "tool_call_update": {
         const pendingUserEvents = this.flushPendingUserMessage(sessionId);
         return [
           ...pendingUserEvents,
-          ...this.handleToolCallUpdate(
+          ...(await this.handleToolCallUpdate(
             sessionId,
             update.toolCallId,
             update,
             this.getToolCallMap(sessionId).get(update.toolCallId),
-          ),
+          )),
         ];
       }
       case "plan": {
@@ -4468,14 +4552,14 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
   }
 
-  private handleChildSessionUpdate(
+  private async handleChildSessionUpdate(
     childSessionId: string,
     update: SessionUpdate,
-  ): AgentStreamEvent[] {
+  ): Promise<AgentStreamEvent[]> {
     // Child commands, config options, usage, mode, and session info must never
     // mutate or add cost to the parent session.
     return (
-      this.translateSharedTimelineUpdate(childSessionId, update) ??
+      (await this.translateSharedTimelineUpdate(childSessionId, update)) ??
       this.flushPendingUserMessage(childSessionId)
     );
   }
@@ -4657,22 +4741,61 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     return [this.wrapSessionTimeline(sessionId, item)];
   }
 
-  private handleToolCallUpdate(
+  private async resolveToolSnapshotImages({
+    toolCallId,
+    update,
+    previous,
+    snapshot,
+  }: {
+    toolCallId: string;
+    update: ToolCall | ToolCallUpdate;
+    previous: ACPToolSnapshot | undefined;
+    snapshot: ACPToolSnapshot;
+  }): Promise<{ images?: ToolCallImage[]; imageContentDigest?: string | null }> {
+    if (update.content === undefined && snapshot.content === previous?.content) {
+      return {
+        images: previous?.images,
+        imageContentDigest: previous?.imageContentDigest,
+      };
+    }
+
+    const extracted = extractAcpToolCallImages(snapshot.content);
+    const digest = digestExtractedAcpImages(extracted);
+    const hadImages = (previous?.images?.length ?? 0) > 0;
+    if (digest === null) {
+      return {
+        images: hadImages ? [] : undefined,
+        imageContentDigest: null,
+      };
+    }
+    if (previous && previous.imageContentDigest === digest) {
+      return {
+        images: previous.images,
+        imageContentDigest: digest,
+      };
+    }
+    const materialized = await this.materializeImages(
+      extracted.map((image) => ({
+        data: image.base64,
+        mimeType: image.mimeType,
+      })),
+      {
+        logger: this.logger,
+        callId: toolCallId,
+      },
+    );
+    return {
+      images: materialized ?? (hadImages ? [] : undefined),
+      imageContentDigest: digest,
+    };
+  }
+
+  private async handleToolCallUpdate(
     ownerSessionId: string,
     toolCallId: string,
     update: ToolCall | ToolCallUpdate,
     previous: ACPToolSnapshot | undefined,
-  ): AgentStreamEvent[] {
-    const snapshot = this.transformToolSnapshot(
-      mergeToolSnapshot({
-        toolCallId,
-        update,
-        previous,
-        mcpServerNames: this.mcpServerNames(),
-      }),
-    );
-    this.getToolCallMap(ownerSessionId).set(toolCallId, snapshot);
-
+  ): Promise<AgentStreamEvent[]> {
     const canceledSet = this.canceledToolCallsBySession.get(ownerSessionId);
     if ((update.status === "completed" || update.status === "failed") && canceledSet) {
       canceledSet.delete(toolCallId);
@@ -4683,6 +4806,32 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
         (pending) => pending.ownerSessionId === ownerSessionId && pending.toolCallId === toolCallId,
       );
     }
+
+    const baseSnapshot = this.transformToolSnapshot(
+      mergeToolSnapshot({
+        toolCallId,
+        update,
+        previous,
+        mcpServerNames: this.mcpServerNames(),
+      }),
+    );
+    const resolvedImages = await this.resolveToolSnapshotImages({
+      toolCallId,
+      update,
+      previous,
+      snapshot: baseSnapshot,
+    });
+    if (this.closed) {
+      return [];
+    }
+    const snapshot: ACPToolSnapshot = {
+      ...baseSnapshot,
+      ...(resolvedImages.images !== undefined ? { images: resolvedImages.images } : {}),
+      ...(resolvedImages.imageContentDigest !== undefined
+        ? { imageContentDigest: resolvedImages.imageContentDigest }
+        : {}),
+    };
+    this.getToolCallMap(ownerSessionId).set(toolCallId, snapshot);
 
     const events: AgentStreamEvent[] = [];
     this.subagents.linkToolCall(ownerSessionId, toolCallId, snapshot.content);
@@ -5344,19 +5493,79 @@ interface ToolSnapshotContext {
   subagents?: Pick<AcpSubagentSessions, "getChild">;
 }
 
+const SYNTHETIC_READ_IMAGE_STATUS_LINE = /^Read image file:\s*\S[^\r\n]*$/i;
+
+function isSyntheticReadImageStatusLine(content: string | undefined): boolean {
+  if (content === undefined) {
+    return false;
+  }
+  const trimmed = content.trim();
+  return (
+    trimmed.length > 0 &&
+    !trimmed.includes("\n") &&
+    !trimmed.includes("\r") &&
+    SYNTHETIC_READ_IMAGE_STATUS_LINE.test(trimmed)
+  );
+}
+
+function stripInlineImageBlocksFromRawOutput(rawOutput: unknown): unknown {
+  if (Array.isArray(rawOutput)) {
+    const remaining = rawOutput.filter((block) => !isAcpToolImageContentBlock(block));
+    if (remaining.length === rawOutput.length) {
+      return rawOutput;
+    }
+    return remaining.length > 0 ? remaining : null;
+  }
+  if (!isRecord(rawOutput) || !Array.isArray(rawOutput.content)) {
+    return rawOutput;
+  }
+  const remainingContent = rawOutput.content.filter((block) => !isAcpToolImageContentBlock(block));
+  if (remainingContent.length === rawOutput.content.length) {
+    return rawOutput;
+  }
+  if (remainingContent.length > 0) {
+    return {
+      ...rawOutput,
+      content: remainingContent,
+    };
+  }
+  const { content: _omittedContent, ...rest } = rawOutput;
+  return Object.keys(rest).length > 0 ? rest : null;
+}
+
 function mapToolSnapshotToTimeline({
   snapshot,
   terminals,
   subagents,
 }: ToolSnapshotContext): ToolCallTimelineItem {
   const status = mapToolStatus(snapshot.status);
-  const detail = mapToolDetail({ snapshot, terminals, subagents });
+  let detail = mapToolDetail({ snapshot, terminals, subagents });
+  let images = snapshot.images;
+  if (
+    images === undefined &&
+    status === "completed" &&
+    detail.type === "read" &&
+    getRasterImageMimeTypeFromPath(detail.filePath) !== null
+  ) {
+    images = sanitizeToolCallImages([{ source: detail.filePath }]);
+  }
+  if (
+    detail.type === "read" &&
+    (images?.length ?? 0) > 0 &&
+    isSyntheticReadImageStatusLine(detail.content)
+  ) {
+    detail = {
+      ...detail,
+      content: undefined,
+    };
+  }
   const base = {
     type: "tool_call" as const,
     callId: snapshot.toolCallId,
     name: snapshot.kind ?? snapshot.title,
     ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
     detail,
+    ...(images !== undefined ? { images } : {}),
     metadata: {
       kind: snapshot.kind ?? undefined,
       title: snapshot.title,
@@ -5591,7 +5800,7 @@ function buildDefaultToolDetail(context: MapToolDetailContext): ToolCallDetail {
   return {
     type: "unknown",
     input: snapshot.rawInput ?? null,
-    output: snapshot.rawOutput ?? null,
+    output: stripInlineImageBlocksFromRawOutput(snapshot.rawOutput) ?? null,
   };
 }
 
@@ -5602,6 +5811,9 @@ function extractToolText(content: ToolCallContent[] | null | undefined): string 
   const parts: string[] = [];
   for (const item of content) {
     if (item.type === "content") {
+      if (isAcpToolImageContentBlock(item.content)) {
+        continue;
+      }
       const text = contentBlockToText(item.content);
       if (text) {
         parts.push(text);

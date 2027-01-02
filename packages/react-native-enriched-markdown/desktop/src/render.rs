@@ -12,7 +12,7 @@ use gpui::{
 };
 use react_native_gpui::extensions::store_handle;
 use react_native_gpui::host_component::{
-    rich_text_element, RichParagraph, RichTextAlign, RichTextRun,
+    rich_text_element, rich_text_element_with_highlights, RichParagraph, RichTextAlign, RichTextRun,
 };
 use std::borrow::Cow;
 use std::ops::Range;
@@ -127,7 +127,8 @@ pub fn apply_hover_underline<'a>(
     })
 }
 
-/// The paragraph's text, with `rects` painted behind it where it is selected.
+/// The paragraph's text, with `rects` painted between inline run backgrounds
+/// and foreground glyphs/decorations where it is selected.
 fn selectable_text(
     paragraph: &RichParagraph,
     width: f32,
@@ -135,23 +136,12 @@ fn selectable_text(
     rects: &[crate::selection::HighlightRect],
     color: gpui::Hsla,
 ) -> AnyElement {
-    let text = rich_text_element(paragraph, width, height);
-    if rects.is_empty() {
-        return text.into_any_element();
-    }
-    let mut stack = div().relative().w(px(width)).h(px(height));
-    for rect in rects {
-        stack = stack.child(
-            div()
-                .absolute()
-                .left(px(rect.x))
-                .top(px(rect.y))
-                .w(px(rect.width))
-                .h(px(rect.height))
-                .bg(color),
-        );
-    }
-    stack.child(text).into_any_element()
+    let highlight_rects: Vec<(f32, f32, f32, f32)> = rects
+        .iter()
+        .map(|rect| (rect.x, rect.y, rect.width, rect.height))
+        .collect();
+    rich_text_element_with_highlights(paragraph, width, height, &highlight_rects, color)
+        .into_any_element()
 }
 
 pub fn render_document(

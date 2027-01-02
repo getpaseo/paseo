@@ -2,14 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import path from "node:path";
+import type { Logger } from "pino";
 import type { ToolCallImage } from "@getpaseo/protocol/agent-types";
-import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
 import {
   isSafeToolCallImageSource,
   normalizeRasterImageMimeType,
+  parseBase64DataUri,
   resolveRasterImageFormat,
 } from "@getpaseo/protocol/raster-image";
-import { createProviderImageMessageId } from "@getpaseo/protocol/timeline-turn";
 
 import {
   PROVIDER_IMAGE_FILE_NAME,
@@ -18,14 +18,22 @@ import {
   providerImagesRoot,
 } from "../../attachment-files.js";
 import { resolvePaseoHome } from "../../paseo-home.js";
-import type { AgentTimelineItem } from "../agent-sdk-types.js";
 
 export interface ProviderImageOutput {
   path?: string | null;
   url?: string | null;
   data?: string | null;
+  bytes?: Uint8Array | null;
   mimeType?: string | null;
   altText?: string | null;
+}
+
+export interface MaterializeToolCallImagesOptions {
+  fallbackFilePath?: string | null;
+  logger?: Pick<Logger, "warn">;
+  callId?: string | null;
+  materialize?: typeof materializeProviderImage;
+  materializeBytes?: typeof materializeProviderImageBytes;
 }
 
 export interface MaterializedProviderImage {
@@ -150,15 +158,9 @@ export async function materializeProviderImage(image: {
   if (image.data.length > maxEncodedCharacters + 256) {
     throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
   }
-  let data = image.data;
-  let mimeType = image.mimeType ?? "image/png";
-  if (data.startsWith("data:")) {
-    const separator = data.indexOf(";base64,");
-    if (separator >= 0 && separator < 256) {
-      mimeType = data.slice(5, separator);
-      data = data.slice(separator + 8);
-    }
-  }
+  const parsed = parseBase64DataUri(image.data);
+  const data = parsed.data;
+  const mimeType = parsed.mimeType ?? image.mimeType ?? "image/png";
   if (data.length > maxEncodedCharacters) {
     throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
   }
@@ -313,10 +315,301 @@ export function sanitizeToolCallImages(
   return kept.length > 0 ? kept : undefined;
 }
 
+interface PushToolCallImageCandidateInput {
+  candidates: ToolCallImage[];
+  source: string | null | undefined;
+  mimeType: string | null | undefined;
+  alt: string | undefined;
+}
+
+function pushSafeToolCallImageCandidate({
+  candidates,
+  source,
+  mimeType,
+  alt,
+}: PushToolCallImageCandidateInput): boolean {
+  const trimmed = nonEmptyString(source);
+  if (!trimmed || !isSafeToolCallImageSource(trimmed)) {
+    return false;
+  }
+  const normalizedMimeType = nonEmptyString(mimeType) ?? undefined;
+  candidates.push({
+    source: trimmed,
+    ...(normalizedMimeType !== undefined ? { mimeType: normalizedMimeType } : {}),
+    ...(alt !== undefined ? { alt } : {}),
+  });
+  return true;
+}
+
+interface ResolveInlineImageDataInput {
+  image: ProviderImageOutput;
+  rawPath: string | null;
+  rawUrl: string | null;
+}
+
+function resolveInlineImageData({
+  image,
+  rawPath,
+  rawUrl,
+}: ResolveInlineImageDataInput): string | null {
+  if (typeof image.data === "string") {
+    return image.data;
+  }
+  if (rawUrl && isDataImageSource(rawUrl)) {
+    return rawUrl;
+  }
+  if (rawPath && isDataImageSource(rawPath)) {
+    return rawPath;
+  }
+  return null;
+}
+
+interface ResolvedMaterializeToolCallImagesContext extends Omit<
+  MaterializeToolCallImagesOptions,
+  "materialize" | "materializeBytes"
+> {
+  materialize: typeof materializeProviderImage;
+  materializeBytes: typeof materializeProviderImageBytes;
+}
+
+async function materializeSingleToolCallImage(
+  image: ProviderImageOutput,
+  candidates: ToolCallImage[],
+  context: ResolvedMaterializeToolCallImagesContext,
+): Promise<void> {
+  const alt = nonEmptyString(image.altText) ?? undefined;
+  const explicitMimeType = nonEmptyString(image.mimeType);
+  const rawPath = nonEmptyString(image.path);
+  const rawUrl = nonEmptyString(image.url);
+  const inlineBytes = image.bytes ?? null;
+  const inlineData = resolveInlineImageData({ image, rawPath, rawUrl });
+
+  if (inlineBytes === null && inlineData === null) {
+    if (
+      !pushSafeToolCallImageCandidate({
+        candidates,
+        source: rawPath,
+        mimeType: explicitMimeType,
+        alt,
+      })
+    ) {
+      pushSafeToolCallImageCandidate({
+        candidates,
+        source: rawUrl,
+        mimeType: explicitMimeType,
+        alt,
+      });
+    }
+    return;
+  }
+
+  let dataUriMimeType: string | null = null;
+  if (inlineData !== null) {
+    dataUriMimeType = nonEmptyString(parseBase64DataUri(inlineData).mimeType);
+  }
+  const fallbackMimeType = dataUriMimeType ?? explicitMimeType;
+  try {
+    let saved: MaterializedProviderImage;
+    if (inlineBytes !== null) {
+      saved = await context.materializeBytes({
+        bytes: inlineBytes,
+        mimeType: explicitMimeType ?? "",
+      });
+    } else {
+      saved = await context.materialize({ data: inlineData!, mimeType: explicitMimeType });
+    }
+    candidates.push({
+      source: saved.path,
+      mimeType: saved.mimeType,
+      ...(alt !== undefined ? { alt } : {}),
+    });
+  } catch (error) {
+    context.logger?.warn(
+      {
+        err: error,
+        ...(context.callId ? { callId: context.callId } : {}),
+      },
+      "tool_call_image_materialize_failed",
+    );
+    if (
+      pushSafeToolCallImageCandidate({
+        candidates,
+        source: rawPath,
+        mimeType: fallbackMimeType,
+        alt,
+      })
+    ) {
+      return;
+    }
+    if (
+      pushSafeToolCallImageCandidate({
+        candidates,
+        source: context.fallbackFilePath,
+        mimeType: fallbackMimeType,
+        alt,
+      })
+    ) {
+      return;
+    }
+    pushSafeToolCallImageCandidate({ candidates, source: rawUrl, mimeType: fallbackMimeType, alt });
+  }
+}
+
+/**
+ * Resolves built-in provider image outputs into sanitized `ToolCallImage` references.
+ * Prefers supplied inline bytes/base64 over volatile paths, logging a warning and falling
+ * back to `image.path` or `fallbackFilePath` if materialization fails.
+ */
+export async function materializeToolCallImages(
+  rawImages: readonly ProviderImageOutput[],
+  options: MaterializeToolCallImagesOptions = {},
+): Promise<ToolCallImage[] | undefined> {
+  if (rawImages.length === 0) {
+    return undefined;
+  }
+
+  const context: ResolvedMaterializeToolCallImagesContext = {
+    fallbackFilePath: options.fallbackFilePath,
+    logger: options.logger,
+    callId: options.callId,
+    materialize: options.materialize ?? materializeProviderImage,
+    materializeBytes: options.materializeBytes ?? materializeProviderImageBytes,
+  };
+  const candidates: ToolCallImage[] = [];
+
+  for (const image of rawImages) {
+    await materializeSingleToolCallImage(image, candidates, context);
+  }
+
+  return candidates.length > 0 ? sanitizeToolCallImages(candidates) : undefined;
+}
+
+type ToolResultContentBlock<TResult extends { content?: Array<{ type: string }> }> = NonNullable<
+  TResult["content"]
+>[number];
+
+export interface SplitToolResultContentImagesInput<
+  TResult extends { content?: Array<{ type: string }> },
+  TImage,
+> {
+  result: TResult | string | null;
+  extractImage: (block: ToolResultContentBlock<TResult>) => TImage | null;
+  isImageBlock?: (block: ToolResultContentBlock<TResult>) => boolean;
+  placeholderBlock: ToolResultContentBlock<TResult>;
+  transformResult?: (result: TResult) => TResult;
+}
+
+export interface SplitToolResultContentImagesOutput<TResult, TImage> {
+  images: TImage[];
+  result: TResult | string | null;
+  resultWithPlaceholders: TResult | string | null;
+}
+
+function toNullableResultObject<TResult extends object>(result: TResult): TResult | null {
+  for (const value of Object.values(result)) {
+    if (value !== undefined) {
+      return result;
+    }
+  }
+  return null;
+}
+
+/**
+ * Splits inline image blocks out of a `{ content?: Block[] }` tool result, producing both
+ * an image-free output (dropping empty `content` and collapsing empty objects to `null`)
+ * and a placeholder-retained fallback so callers never leak raw base64 into tool output.
+ */
+export function splitToolResultContentImages<
+  TResult extends { content?: Array<{ type: string }> },
+  TImage,
+>(
+  input: SplitToolResultContentImagesInput<TResult, TImage>,
+): SplitToolResultContentImagesOutput<TResult, TImage> {
+  const { result, extractImage, isImageBlock, placeholderBlock, transformResult } = input;
+  if (!result || typeof result === "string" || !result.content) {
+    return { images: [], result, resultWithPlaceholders: result };
+  }
+  const content = result.content as ToolResultContentBlock<TResult>[];
+  const images: TImage[] = [];
+  let split:
+    | {
+        withoutImages: ToolResultContentBlock<TResult>[];
+        withPlaceholders: ToolResultContentBlock<TResult>[];
+      }
+    | undefined;
+  for (let i = 0; i < content.length; i += 1) {
+    const block = content[i];
+    const image = extractImage(block);
+    const matchedImageBlock = image !== null || Boolean(isImageBlock?.(block));
+    if (matchedImageBlock) {
+      if (!split) {
+        split = {
+          withoutImages: content.slice(0, i),
+          withPlaceholders: content.slice(0, i),
+        };
+      }
+      if (image !== null) {
+        images.push(image);
+      }
+      split.withPlaceholders.push(placeholderBlock);
+    } else if (split) {
+      split.withoutImages.push(block);
+      split.withPlaceholders.push(block);
+    }
+  }
+  if (!split) {
+    return { images: [], result, resultWithPlaceholders: result };
+  }
+  const baseResult = transformResult ? transformResult(result) : result;
+  let resultWithoutImages: TResult | null;
+  if (split.withoutImages.length > 0) {
+    resultWithoutImages = { ...baseResult, content: split.withoutImages };
+  } else {
+    const { content: _omittedContent, ...rest } = baseResult;
+    resultWithoutImages = toNullableResultObject(rest as TResult);
+  }
+  return {
+    images,
+    result: resultWithoutImages,
+    resultWithPlaceholders: { ...baseResult, content: split.withPlaceholders },
+  };
+}
+
+export interface ResolveToolResultImagesInput<TOutput> {
+  rawImages: readonly ProviderImageOutput[];
+  outputWithoutImages: TOutput;
+  outputWithPlaceholders: TOutput;
+  options?: MaterializeToolCallImagesOptions;
+  materializeImages?: typeof materializeToolCallImages;
+}
+
+export interface ResolvedToolResultImages<TOutput> {
+  images: ToolCallImage[] | undefined;
+  output: TOutput;
+}
+
+/**
+ * Materializes raw provider image outputs and selects the image-free output whenever at least
+ * one image attaches, falling back to `outputWithPlaceholders` when no image could be attached.
+ */
+export async function resolveToolResultImages<TOutput>(
+  input: ResolveToolResultImagesInput<TOutput>,
+): Promise<ResolvedToolResultImages<TOutput>> {
+  if (input.rawImages.length === 0) {
+    return { images: undefined, output: input.outputWithPlaceholders };
+  }
+  const materialize = input.materializeImages ?? materializeToolCallImages;
+  const images = await materialize(input.rawImages, input.options);
+  const output =
+    images && images.length > 0 ? input.outputWithoutImages : input.outputWithPlaceholders;
+  return { images, output };
+}
+
+// COMPAT(legacyToolImageMessages): keep for pre-v0.24 saved history.
 // Recognizes markdown rendered for a materialized provider image: its source is a content-hashed
 // file in the attachments dir. Matching the full <hash>.<ext> shape (not just a leading "![")
 // keeps user-authored text from being mistaken for a provider image during history replay. The
-// separator still accepts old doubled-backslash Windows history; new Windows output uses file URIs.
+// separator still accepts old doubled-backslash Windows history as well as file URIs.
 const PROVIDER_IMAGE_MARKDOWN = new RegExp(
   `^!\\[[^\\]]*\\]\\([^)]*${PROVIDER_IMAGES_DIRECTORY}(?:-[^/\\\\)]+)?[/\\\\]+(?:[^/\\\\)]+[/\\\\]+)?${PROVIDER_IMAGE_FILE_NAME}\\)`,
 );
@@ -325,18 +618,6 @@ export function isProviderImageMarkdown(text: string): boolean {
   return PROVIDER_IMAGE_MARKDOWN.test(text.trimStart());
 }
 
-interface RenderProviderImageOutputOptions {
-  materialize?: (image: {
-    data: string;
-    mimeType: string | null;
-  }) => Promise<Pick<MaterializedProviderImage, "path">>;
-  toolCallId?: string | null;
-  imageIndex?: number;
-  messageId?: string | null;
-}
-
-export { createProviderImageMessageId };
-
 function nonEmptyString(value: string | null | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
@@ -344,101 +625,4 @@ function nonEmptyString(value: string | null | undefined): string | null {
 
 function isDataImageSource(source: string): boolean {
   return source.trim().toLowerCase().startsWith("data:image/");
-}
-
-function escapeMarkdownImageAlt(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/\]/g, "\\]");
-}
-
-function encodeFilePath(value: string): string {
-  return value
-    .split("/")
-    .map((segment) => encodeURIComponent(segment))
-    .join("/");
-}
-
-const OMITTED_PROVIDER_IMAGE_MESSAGE =
-  "Image output was omitted because it was not available as a file path or URL.";
-
-function markdownImageSource(value: string): string | null {
-  if (/^(https?:|blob:)/i.test(value)) {
-    return value;
-  }
-
-  const parsed = parseLocalImagePath(value);
-  if (!parsed) {
-    return null;
-  }
-
-  switch (parsed.kind) {
-    case "drive": {
-      const drive = parsed.path.slice(0, 2);
-      return `file:///${drive}${encodeFilePath(parsed.path.slice(2))}`;
-    }
-    case "unc": {
-      const suffix = parsed.segments.length
-        ? `/${parsed.segments.map((segment) => encodeURIComponent(segment)).join("/")}`
-        : "";
-      return `file://${encodeURIComponent(parsed.host)}/${encodeURIComponent(parsed.share)}${suffix}`;
-    }
-    case "posix":
-      return `file://${encodeFilePath(parsed.path)}`;
-    case "relative":
-      return parsed.path;
-  }
-}
-
-function escapeMarkdownImageSource(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/\)/g, "\\)");
-}
-
-export async function renderProviderImageOutputAsAssistantMarkdown(
-  image: ProviderImageOutput,
-  options: RenderProviderImageOutputOptions = {},
-): Promise<AgentTimelineItem | null> {
-  const messageId =
-    nonEmptyString(options.messageId) ??
-    createProviderImageMessageId(options.toolCallId, options.imageIndex);
-  const assistantMessage = (text: string): AgentTimelineItem => ({
-    type: "assistant_message",
-    text,
-    ...(messageId ? { messageId } : {}),
-  });
-  const source = nonEmptyString(image.path) ?? nonEmptyString(image.url);
-  if (source && !isDataImageSource(source)) {
-    const resolvedSource = markdownImageSource(source);
-    if (resolvedSource) {
-      const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
-      // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
-      return assistantMessage(
-        `\n\n![${altText}](${escapeMarkdownImageSource(resolvedSource)})\n\n`,
-      );
-    }
-  }
-
-  const data = nonEmptyString(image.data) ?? (source && isDataImageSource(source) ? source : null);
-  if (!data) {
-    return source ? assistantMessage(OMITTED_PROVIDER_IMAGE_MESSAGE) : null;
-  }
-
-  let materialized: Pick<MaterializedProviderImage, "path"> | null = null;
-  try {
-    materialized = options.materialize
-      ? await options.materialize({
-          data,
-          mimeType: nonEmptyString(image.mimeType),
-        })
-      : null;
-  } catch {
-    materialized = null;
-  }
-  const materializedSource = materialized?.path ? markdownImageSource(materialized.path) : null;
-  if (!materializedSource || isDataImageSource(materialized!.path)) {
-    return assistantMessage(OMITTED_PROVIDER_IMAGE_MESSAGE);
-  }
-
-  const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
-  return assistantMessage(
-    `\n\n![${altText}](${escapeMarkdownImageSource(materializedSource)})\n\n`,
-  );
 }

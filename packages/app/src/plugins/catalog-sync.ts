@@ -25,7 +25,9 @@ export interface PluginCatalogSyncDeps {
     PluginRegistry,
     "installCatalog" | "getSnapshot" | "removeHost" | "setCatalogStatus"
   > &
-    Partial<Pick<PluginRegistry, "getCatalogStatus" | "isCompatible" | "pruneDisallowed">>;
+    Partial<
+      Pick<PluginRegistry, "getCatalogStatus" | "isRunnableClientPlugin" | "pruneDisallowed">
+    >;
   approvals?: Pick<
     PluginExecutionApprovals,
     "load" | "reconcileHostPlugins" | "clearHostPending" | "subscribe"

@@ -1,3 +1,4 @@
+import { createTeardownCollector, type TeardownCollector } from "./teardown-collector.js";
 import {
   FrameTransport,
   FrameTransportProtocolError,
@@ -73,7 +74,7 @@ import { join } from "path";
 import { getCachedHostMachineKind } from "./host-machine-kind.js";
 import { getHostName } from "./host-name.js";
 import { randomUUID } from "node:crypto";
-import { monitorEventLoopDelay } from "node:perf_hooks";
+import { EventLoopDelayMonitor } from "./websocket/event-loop-delay.js";
 import type {
   AgentAttentionEvent,
   AgentManager,
@@ -1056,7 +1057,7 @@ export class VoiceAssistantWebSocketServer {
   private runtimeMetricsInterval: ReturnType<typeof setInterval> | null = null;
   private applicationSocketLeaseInterval: ReturnType<typeof setInterval> | null = null;
   private readonly applicationSocketLease = new ApplicationSocketLease<WebSocketLike>();
-  private eventLoopDelayMonitor: ReturnType<typeof monitorEventLoopDelay> | null = null;
+  private eventLoopDelayMonitor: EventLoopDelayMonitor | null = null;
   private unsubscribeSpeechReadiness: (() => void) | null = null;
   private unsubscribeDaemonConfigChange: (() => void) | null = null;
   private unsubscribePasswordChange: (() => void) | null = null;
@@ -1518,8 +1519,7 @@ export class VoiceAssistantWebSocketServer {
 
   private startRuntimeMetricsInterval(): void {
     this.suspendGapDetector.start();
-    this.eventLoopDelayMonitor = monitorEventLoopDelay({ resolution: 10 });
-    this.eventLoopDelayMonitor.enable();
+    this.eventLoopDelayMonitor = new EventLoopDelayMonitor();
     const runtimeMetricsInterval = setInterval(() => {
       this.flushRuntimeMetrics();
     }, WS_RUNTIME_METRICS_FLUSH_MS);
@@ -1538,23 +1538,6 @@ export class VoiceAssistantWebSocketServer {
     }, APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS);
     this.applicationSocketLeaseInterval = interval;
     (interval as unknown as { unref?: () => void }).unref?.();
-  }
-
-  // Main-loop stall visibility: terminal frames and agent traffic share one event
-  // loop, so delay percentiles here are the ground truth for "the daemon is busy".
-  private snapshotEventLoopDelay(): { p50Ms: number; p99Ms: number; maxMs: number } | null {
-    const monitor = this.eventLoopDelayMonitor;
-    if (!monitor) {
-      return null;
-    }
-    const toMs = (nanoseconds: number): number => Math.round(nanoseconds / 1e5) / 10;
-    const snapshot = {
-      p50Ms: toMs(monitor.percentile(50)),
-      p99Ms: toMs(monitor.percentile(99)),
-      maxMs: toMs(monitor.max),
-    };
-    monitor.reset();
-    return snapshot;
   }
 
   private verifyWsUpgrade(
@@ -1859,38 +1842,54 @@ export class VoiceAssistantWebSocketServer {
 
   public async close(): Promise<void> {
     this.prepareForShutdown();
-    this.networkTunnel.close();
-    this.agentQueue.close();
-    this.archiveHeads.close();
-    this.liveHeartbeats.close();
-    this.connectedClientsNotifier.close();
-    await this.agentMessages.close();
-    await this.connectedHosts.close();
-    this.unsubscribeSpeechReadiness?.();
+    const teardown = createTeardownCollector();
+
+    teardown.run(() => this.networkTunnel.close());
+    teardown.run(() => this.agentQueue.close());
+    teardown.run(() => this.archiveHeads.close());
+    teardown.run(() => this.liveHeartbeats.close());
+    teardown.run(() => this.connectedClientsNotifier.close());
+    await teardown.runAsync(() => this.agentMessages.close());
+    await teardown.runAsync(() => this.connectedHosts.close());
+
+    const unsubscribeSpeechReadiness = this.unsubscribeSpeechReadiness;
     this.unsubscribeSpeechReadiness = null;
-    this.unsubscribeDaemonConfigChange?.();
+    teardown.run(unsubscribeSpeechReadiness);
+
+    const unsubscribeDaemonConfigChange = this.unsubscribeDaemonConfigChange;
     this.unsubscribeDaemonConfigChange = null;
-    this.unsubscribePasswordChange?.();
+    teardown.run(unsubscribeDaemonConfigChange);
+
+    const unsubscribePasswordChange = this.unsubscribePasswordChange;
     this.unsubscribePasswordChange = null;
-    this.unsubscribeAccessChange?.();
+    teardown.run(unsubscribePasswordChange);
+
+    const unsubscribeAccessChange = this.unsubscribeAccessChange;
     this.unsubscribeAccessChange = null;
-    this.unsubscribeTerminalActivity?.();
+    teardown.run(unsubscribeAccessChange);
+
+    const unsubscribeTerminalActivity = this.unsubscribeTerminalActivity;
     this.unsubscribeTerminalActivity = null;
-    this.unsubscribeWorkspaceMutations?.();
+    teardown.run(unsubscribeTerminalActivity);
+
+    const unsubscribeWorkspaceMutations = this.unsubscribeWorkspaceMutations;
     this.unsubscribeWorkspaceMutations = null;
+    teardown.run(unsubscribeWorkspaceMutations);
+
     if (this.runtimeMetricsInterval) {
       clearInterval(this.runtimeMetricsInterval);
       this.runtimeMetricsInterval = null;
-      this.suspendGapDetector.stop();
+      teardown.run(() => this.suspendGapDetector.stop());
     }
     if (this.applicationSocketLeaseInterval) {
       clearInterval(this.applicationSocketLeaseInterval);
       this.applicationSocketLeaseInterval = null;
     }
     this.applicationSocketLease.clear();
-    this.flushRuntimeMetrics({ final: true });
-    this.eventLoopDelayMonitor?.disable();
+    teardown.run(() => this.flushRuntimeMetrics({ final: true }));
+    const eventLoopDelayMonitor = this.eventLoopDelayMonitor;
     this.eventLoopDelayMonitor = null;
+    teardown.run(() => eventLoopDelayMonitor?.stop());
 
     const uniqueConnections = this.snapshotSessionConnections();
 
@@ -1904,12 +1903,16 @@ export class VoiceAssistantWebSocketServer {
 
     const cleanupPromises: Promise<void>[] = [];
     for (const connection of uniqueConnections) {
+      if (connection.expiryTimer) {
+        clearTimeout(connection.expiryTimer);
+        connection.expiryTimer = null;
+      }
       if (connection.lifecycle === "reconnectable" && connection.externalDisconnectCleanupTimeout) {
         clearTimeout(connection.externalDisconnectCleanupTimeout);
         connection.externalDisconnectCleanupTimeout = null;
       }
 
-      cleanupPromises.push(Promise.resolve(connection.session.cleanup()));
+      cleanupPromises.push(Promise.resolve().then(() => connection.session.cleanup()));
       for (const ws of connection.sockets) {
         cleanupPromises.push(this.closeSocketForShutdown(ws));
       }
@@ -1919,16 +1922,32 @@ export class VoiceAssistantWebSocketServer {
       cleanupPromises.push(this.closeSocketForShutdown(ws));
     }
 
-    await Promise.all(cleanupPromises);
-    this.closeReceiptStores();
-    this.providerSnapshotManager.destroy();
-    await this.checkoutDiffManager.dispose();
-    await this.workspaceGitService.dispose();
+    await this.finishClose(cleanupPromises, teardown);
+    if (teardown.hasErrors) {
+      this.logger.error(
+        { err: teardown.toError("WebSocket server close finished with errors") },
+        "WebSocket server close finished with errors",
+      );
+    }
+  }
+
+  // Shutdown is best-effort: a rejecting session cleanup must not skip the
+  // remaining disposes or leave the maps and socket server dirty. Errors are
+  // collected for the caller to log, because daemon stop does not retry close().
+  private async finishClose(
+    cleanupPromises: Promise<void>[],
+    teardown: TeardownCollector,
+  ): Promise<void> {
+    teardown.collectSettled(await Promise.allSettled(cleanupPromises));
+    teardown.run(() => this.closeReceiptStores());
+    teardown.run(() => this.providerSnapshotManager.destroy());
+    await teardown.runAsync(() => this.checkoutDiffManager.dispose());
+    await teardown.runAsync(() => this.workspaceGitService.dispose());
     this.pendingConnections.clear();
     this.sessions.clear();
     this.socketIdentities.clear();
     this.externalSessionsByKey.clear();
-    this.wss.close();
+    teardown.run(() => this.wss.close());
   }
 
   private async closeSocketForShutdown(ws: WebSocketLike): Promise<void> {
@@ -2861,6 +2880,7 @@ export class VoiceAssistantWebSocketServer {
     pending: PendingConnection;
   }): Promise<void> | void {
     const { ws, message, pending } = params;
+    if (this.rejectHelloIfServerShuttingDown(ws, pending)) return;
     const clientId = message.clientId.trim();
     const pluginRegistration = this.pluginSockets.get(ws);
     const isCallerScopedPlugin = pluginRegistration?.kind === "caller";
@@ -2932,6 +2952,8 @@ export class VoiceAssistantWebSocketServer {
       params.existingBeforeAdmit?.session.getSessionId(),
     );
     if (!finalAdmitted) return;
+    if (this.pendingConnections.get(params.ws) !== params.pending) return;
+    if (this.rejectHelloIfServerShuttingDown(params.ws, params.pending)) return;
     this.finishFinalizeHello({ ...params, admitted: finalAdmitted });
   }
 
@@ -3034,6 +3056,30 @@ export class VoiceAssistantWebSocketServer {
     connection.pluginSessionScope = isCallerScopedPlugin ? undefined : admission.scope;
     connection.session.setScope(isCallerScopedPlugin ? pluginRegistration.scope : admission.scope);
     this.scheduleSessionExpiry(connection);
+  }
+
+  private isRejectingTrafficForLifecycle(ws: WebSocketLike): boolean {
+    return (
+      this.connectionLifecycle === "stopping" ||
+      (this.connectionLifecycle === "starting" && !this.isAnyPluginSocket(ws))
+    );
+  }
+
+  // Admission may have been in flight while close() ran: never attach a session
+  // after shutdown started, or it would miss the cleanup snapshot entirely.
+  // Plugin sockets admitted during startup keep the handleRawMessage exemption.
+  private rejectHelloIfServerShuttingDown(ws: WebSocketLike, pending: PendingConnection): boolean {
+    if (!this.isRejectingTrafficForLifecycle(ws)) {
+      return false;
+    }
+    this.clearPendingConnection(ws);
+    pending.connectionLogger.warn("Rejected hello after admission because server is shutting down");
+    try {
+      ws.close(WS_CLOSE_SERVER_SHUTDOWN, "Server shutting down");
+    } catch {
+      // ignore close errors
+    }
+    return true;
   }
 
   private handleHelloSafely(params: {
@@ -5237,10 +5283,7 @@ export class VoiceAssistantWebSocketServer {
     ws: WebSocketLike,
     data: Buffer | ArrayBuffer | Buffer[] | string,
   ): void {
-    if (
-      this.connectionLifecycle === "stopping" ||
-      (this.connectionLifecycle === "starting" && !this.isAnyPluginSocket(ws))
-    ) {
+    if (this.isRejectingTrafficForLifecycle(ws)) {
       return;
     }
 
@@ -5574,7 +5617,9 @@ export class VoiceAssistantWebSocketServer {
       outboundAgentStreamAgentsTop: runtimeMetrics.outboundAgentStreamAgentsTop,
       outboundBinaryFrameTypesTop: runtimeMetrics.outboundBinaryFrameTypesTop,
       bufferedAmount: runtimeMetrics.bufferedAmount,
-      eventLoopDelay: this.snapshotEventLoopDelay(),
+      // Main-loop stall visibility: terminal frames and agent traffic share one event
+      // loop, so delay percentiles here are the ground truth for "the daemon is busy".
+      eventLoopDelay: this.eventLoopDelayMonitor?.snapshot() ?? null,
       uptimeSeconds: getProcessUptimeSeconds(),
       memory: getProcessMemoryDiagnostics(),
       runtime: sessionMetrics,

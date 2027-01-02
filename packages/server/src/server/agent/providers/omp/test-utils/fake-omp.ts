@@ -278,9 +278,6 @@ export class FakeOmpSession implements OmpRuntimeSession {
       return this.killBackgroundJob(killedJobId);
     }
     const busy = this.state.isStreaming || this.state.isCompacting;
-    if (busy && !streamingBehavior) {
-      throw new Error("Agent is already processing");
-    }
     this.prompts.push({
       message,
       imageCount: images?.length ?? 0,

@@ -5974,15 +5974,26 @@ describe("Pi tool-result images", () => {
           item.status === (isError ? "failed" : "completed"),
       );
       expect(toolIndex).toBeGreaterThanOrEqual(0);
-      // Base64 must never reach the tool output stringifier.
-      expect(JSON.stringify(items[toolIndex])).not.toContain(
-        Buffer.from("hello").toString("base64"),
-      );
+      const settledTool = items[toolIndex];
+      // Base64 and synthetic [image] placeholders must not appear in tool output; images attach directly.
+      expect(JSON.stringify(settledTool)).not.toContain(Buffer.from("hello").toString("base64"));
+      expect(settledTool).toMatchObject({
+        type: "tool_call",
+        callId: "shot-1",
+        status: isError ? "failed" : "completed",
+        detail: {
+          output: {
+            content: [{ type: "text", text: "captured" }],
+          },
+        },
+        images: [
+          {
+            source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+            mimeType: "image/png",
+          },
+        ],
+      });
       expect(items.slice(toolIndex + 1)).toEqual([
-        expect.objectContaining({
-          type: "assistant_message",
-          text: expect.stringContaining("![Image]("),
-        }),
         expect.objectContaining({ type: "assistant_message", text: "Image read complete." }),
       ]);
       expect(events.timelineAndCompletionEvents().at(-1)).toEqual({ type: "turn_completed" });
@@ -6021,7 +6032,12 @@ test("Pi image rendering preserves turn ownership across an interrupt and follow
     .poll(() =>
       events
         .timelineItems()
-        .some((item) => item.type === "assistant_message" && item.text.includes("![Image](")),
+        .some(
+          (item) =>
+            item.type === "tool_call" &&
+            item.callId === "large-image" &&
+            (item.images?.length ?? 0) === 1,
+        ),
     )
     .toBe(true);
   expect(events.turnCompletedEvents().some((event) => event.turnId === followup.turnId)).toBe(
@@ -6030,8 +6046,9 @@ test("Pi image rendering preserves turn ownership across an interrupt and follow
   const imageEvent = emitted.find(
     (event) =>
       event.type === "timeline" &&
-      event.item.type === "assistant_message" &&
-      event.item.text.includes("![Image]("),
+      event.item.type === "tool_call" &&
+      event.item.callId === "large-image" &&
+      (event.item.images?.length ?? 0) === 1,
   );
   expect(imageEvent).toMatchObject({ turnId: first.turnId });
   native.finishTurn();

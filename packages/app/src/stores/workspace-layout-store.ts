@@ -74,6 +74,7 @@ import {
   normalizeWorkspaceTabTarget,
 } from "@/workspace-tabs/identity";
 import { isSheetTabModified, resolveCompactSheetPolicy } from "@/workspace-tabs/compact-sheet";
+import { getWorkspacePanelAttributes } from "@/panels/panel-instance-attributes";
 import { panelResourceKey, type CompactSheetPolicy } from "@/panels/panel-manifest";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import { panelTargetSupportsHostForWorkspaceKey } from "@/plugins/workspace-panels/locations";
@@ -1994,6 +1995,8 @@ export function createWorkspaceLayoutStore(
                 pinnedAgentIds: state.pinnedAgentIdsByWorkspace[normalizedWorkspaceKey] ?? null,
                 hiddenAgentIds: state.hiddenAgentIdsByWorkspace[normalizedWorkspaceKey] ?? null,
                 explorerSidebarPaneId,
+                isTabModified: (tabId) =>
+                  getWorkspacePanelAttributes(normalizedWorkspaceKey, tabId).modified,
               },
               snapshot,
             );

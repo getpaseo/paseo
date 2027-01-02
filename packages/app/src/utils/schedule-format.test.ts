@@ -1,4 +1,5 @@
 import { i18n } from "@/i18n/i18next";
+import { ja } from "@/i18n/resources/ja";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -7,7 +8,6 @@ import {
   formatCadence,
   formatNextRun,
   isNewAgentSchedule,
-  scheduleProductName,
   partsToEveryMs,
   resolveScheduleTitle,
   validateCron,
@@ -56,11 +56,6 @@ describe("schedule title helpers", () => {
     expect(isNewAgentSchedule(createSchedule({ targetType: "agent" }))).toBe(false);
   });
 
-  it("labels engine records by product meaning", () => {
-    expect(scheduleProductName(createSchedule({ targetType: "new-agent" }))).toBe("Schedule");
-    expect(scheduleProductName(createSchedule({ targetType: "agent" }))).toBe("Heartbeat");
-  });
-
   it("resolves display titles by name, config title, prompt, then fallback", () => {
     expect(
       resolveScheduleTitle(createSchedule({ name: "Morning run", title: "Config title" })),
@@ -74,6 +69,21 @@ describe("schedule title helpers", () => {
     expect(resolveScheduleTitle(createSchedule({ name: " ", title: " ", prompt: "\n  " }))).toBe(
       "Untitled schedule",
     );
+  });
+
+  it("localizes untitled schedule and heartbeat fallbacks in non-English languages", async () => {
+    const previousLanguage = i18n.language;
+    try {
+      await i18n.changeLanguage("ja");
+      expect(resolveScheduleTitle(createSchedule({ name: " ", title: " ", prompt: "\n  " }))).toBe(
+        ja.schedules.untitled,
+      );
+      expect(
+        resolveScheduleTitle(createSchedule({ targetType: "agent", name: " ", prompt: "\n  " })),
+      ).toBe(ja.schedules.untitledHeartbeat);
+    } finally {
+      await i18n.changeLanguage(previousLanguage);
+    }
   });
 });
 

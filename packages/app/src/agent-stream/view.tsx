@@ -81,6 +81,7 @@ import { createStreamPresentation } from "./presentation";
 import { useUserAttribution } from "./use-user-attribution";
 import { isGroupableToolCall } from "@/tool-calls/detail-level/grouping";
 import {
+  resolveLiveToolCallFromPresentation,
   TOOL_CALL_RUN_DETAIL_MAX_HEIGHT,
   ToolCallRunRow,
 } from "@/tool-calls/detail-level/overview/view";
@@ -991,6 +992,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               error={data.error}
               status={data.status}
               detail={data.detail}
+              images={data.images}
               cwd={context.cwd}
               serverId={resolvedServerId}
               metadata={data.metadata}
@@ -1049,6 +1051,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             group={group}
             isGroupExpanded={expanded}
             isLastInSequence={layoutItem.isLastInToolSequence}
+            agentId={agentId}
             cwd={context.cwd}
             serverId={resolvedServerId}
             autoExpandReasoning={autoExpandReasoning}
@@ -1085,6 +1088,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         );
       },
       [
+        agentId,
         autoExpandReasoning,
         context.cwd,
         expandedToolCallGroups,
@@ -1386,6 +1390,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
       [effectiveStreamItems, effectiveStreamHead],
     );
+    const resolveLiveToolCall = useCallback(
+      (itemId: string) =>
+        resolveLiveToolCallFromPresentation({
+          presentation,
+          itemId,
+          agentId,
+          cwd: context.cwd,
+          serverId: resolvedServerId,
+        }),
+      [agentId, context.cwd, presentation, resolvedServerId],
+    );
     return (
       <PluginMarkdownSurface
         serverId={resolvedServerId}
@@ -1401,7 +1416,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           revealLoadedMessage={revealLoadedMessage}
           visibleMessageIds={mountedMessageIds}
         >
-          <ToolCallSheetProvider>
+          <ToolCallSheetProvider resolveLiveToolCall={resolveLiveToolCall}>
             <AssistantSelectionCopySurface style={stylesheet.container}>
               <MessageOuterSpacingProvider disableOuterSpacing>
                 <ToolCallExpansionContext.Provider value={toolCallExpansion}>
@@ -1672,7 +1687,13 @@ function ToolCallSlot({
   );
   return (
     <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
-      <ToolCall {...rest} itemId={itemId} onInlineDetailsExpandedChange={handleExpandedChange} />
+      <ToolCall
+        {...rest}
+        itemId={itemId}
+        occurrenceKey={occurrenceContext.occurrenceKey}
+        itemTimestampMs={itemTimestampMs}
+        onInlineDetailsExpandedChange={handleExpandedChange}
+      />
     </MarkdownOccurrenceContext.Provider>
   );
 }
@@ -1743,7 +1764,7 @@ function PermissionActionButton({
   );
 }
 
-function PermissionRequestCard({
+export function PermissionRequestCard({
   permission,
   client,
 }: {
@@ -1974,7 +1995,11 @@ function PermissionRequestCard({
         ) : null}
 
         {showToolCallDetail ? (
-          <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
+          <ToolCallDetailsContent
+            detail={resolvedToolCallDetail}
+            maxHeight={200}
+            disableImagePreviews
+          />
         ) : null}
 
         {footer}

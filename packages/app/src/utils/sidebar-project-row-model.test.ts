@@ -61,6 +61,7 @@ function project(overrides: ProjectOverrides = {}): SidebarProjectEntry {
   );
   return {
     viewKey: "project-1",
+    projectKey: projectKind === "git" ? "project-1" : null,
     projectName: "paseo",
     projectKind,
     iconWorkingDir: "/repo",

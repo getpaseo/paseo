@@ -2,7 +2,6 @@ import { AppearanceText as Text } from "@/appearance/text";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useCallback, useMemo, useRef, type ReactNode, type Ref } from "react";
 import {
-  Platform,
   ScrollView,
   View,
   type NativeScrollEvent,
@@ -27,6 +26,7 @@ import {
 } from "@/components/ui/control-geometry";
 import { TitleRowGap } from "@/components/ui/title-edit-button";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
+import { isNative } from "@/constants/platform";
 import { useDragScrollContainer } from "@/dnd";
 import { HostGlyph } from "@/hosts/host-glyph";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
@@ -36,7 +36,7 @@ export const PAGE_LAYOUT_WIDE_MAX_WIDTH = 1080;
 // Rows on a page drag to reorder, so the page stops scrolling while a drag holds the touch.
 // Typed as the `ScrollView` both are, so a caller can hold a ref to either.
 const PageScrollView = (
-  Platform.OS === "android" ? withContentDrag(KeyboardAwareScrollView) : withContentDrag(ScrollView)
+  isNative ? withContentDrag(KeyboardAwareScrollView) : withContentDrag(ScrollView)
 ) as ReturnType<typeof withContentDrag<ScrollViewProps & { bottomOffset?: number }, ScrollView>>;
 
 /** The saved host a page belongs to. */
@@ -121,6 +121,8 @@ function usePageScroll(scroll: PageLayoutProps["scroll"]) {
       onContentSizeChange: handleContentSizeChange,
       onLayout: dragScrollProps.onLayout,
       scrollEventThrottle: scroll?.scrollEventThrottle ?? dragScrollProps.scrollEventThrottle,
+      // Leave room for field borders and padding around the focused native input.
+      ...(isNative ? { bottomOffset: SPACING[4] } : {}),
     },
     ScrollScope,
   };
@@ -196,14 +198,11 @@ export function PageLayout({
       />
     );
   }
-
   return (
     <View style={styles.container}>
       {topBand}
       <PageScrollView
         {...scrollProps}
-        // Leave room for field borders and padding around the focused native input.
-        {...(Platform.OS === "android" ? { bottomOffset: SPACING[4] } : {})}
         style={styles.scroll}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={scrollContentStyle}

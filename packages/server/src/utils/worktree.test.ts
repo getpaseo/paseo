@@ -4,6 +4,7 @@ import {
   deriveWorktreeProjectHash,
   deletePaseoWorktree as deletePaseoWorktreePrimitive,
   readWorktreeHead,
+  rollbackCreatedPaseoWorktree,
   isPaseoOwnedWorktreeCwd,
   listPaseoWorktrees,
   mapWorkspaceCwdToWorktree,
@@ -18,6 +19,7 @@ import {
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { execFileSync } from "child_process";
 import {
+  chmodSync,
   cpSync,
   mkdirSync,
   existsSync,
@@ -251,6 +253,248 @@ describe("paseo worktree manager", () => {
     ).resolves.toMatchObject({
       allowed: true,
       worktreePath: created.worktreePath,
+    });
+  });
+
+  describe("rollback branch cleanup", () => {
+    function git(...args: string[]): string {
+      return execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    }
+
+    function gitIn(cwd: string, ...args: string[]): string {
+      return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+    }
+
+    function readBranchTip(branchName: string): string | null {
+      const tip = git("for-each-ref", "--format=%(objectname)", `refs/heads/${branchName}`);
+      return tip.length > 0 ? tip : null;
+    }
+
+    function rollback(
+      created: Awaited<ReturnType<typeof createWorktreePrimitive>>,
+      cause = new Error("creation failed"),
+    ) {
+      return rollbackCreatedPaseoWorktree(
+        {
+          cwd: repoDir,
+          createdWorktree: created,
+          teardownCwds: [],
+          paseoHome,
+        },
+        cause,
+      );
+    }
+
+    beforeEach(() => {
+      git("config", "core.autocrlf", "false");
+    });
+
+    it("removes the branch minted by a failed worktree creation", async () => {
+      const created = await createWorktreePrimitive({
+        cwd: repoDir,
+        paseoHome,
+        worktreeSlug: "rollback-branch",
+        source: { kind: "restore-from-base", baseRef: "main", branchName: "rollback-topic" },
+      });
+      expect(created.createdBranch).toEqual({
+        name: "rollback-topic",
+        tip: readBranchTip("rollback-topic"),
+      });
+
+      const cause = new Error("creation failed");
+      await expect(rollback(created, cause)).rejects.toBe(cause);
+      expect(readBranchTip("rollback-topic")).toBeNull();
+    });
+
+    it("archive delete keeps the worktree branch", async () => {
+      const created = await createWorktreePrimitive({
+        cwd: repoDir,
+        paseoHome,
+        worktreeSlug: "archive-branch",
+        source: { kind: "restore-from-base", baseRef: "main", branchName: "archive-topic" },
+      });
+
+      await deletePaseoWorktree({
+        cwd: repoDir,
+        worktreePath: created.worktreePath,
+        paseoHome,
+        removeReason: "archive",
+      });
+
+      expect(readBranchTip("archive-topic")).toBeTruthy();
+    });
+
+    it("keeps a minted branch that is mid-rebase in another worktree", async () => {
+      const created = await createWorktreePrimitive({
+        cwd: repoDir,
+        paseoHome,
+        worktreeSlug: "rebase-protected",
+        source: { kind: "branch-off", baseBranch: "main", branchName: "mid-rebase-topic" },
+      });
+      // Release the branch from the rolled-back worktree and start a conflicting
+      // rebase on it elsewhere so its ref tip still equals the start commit.
+      gitIn(created.worktreePath, "checkout", "--detach", "HEAD");
+      git("checkout", "--orphan", "other-base");
+      git("rm", "-rf", ".");
+      writeFileSync(join(repoDir, "file.txt"), "conflicting base\n");
+      git("add", "file.txt");
+      git("-c", "commit.gpgsign=false", "commit", "-m", "conflicting base");
+
+      const otherWorktree = join(tempDir, "other-rebase-worktree");
+      git("worktree", "add", otherWorktree, "mid-rebase-topic");
+      let rebaseConflicted = false;
+      try {
+        gitIn(otherWorktree, "rebase", "other-base");
+      } catch {
+        rebaseConflicted = true;
+      }
+      expect(rebaseConflicted).toBe(true);
+
+      const cause = new Error("creation failed");
+      await expect(rollback(created, cause)).rejects.toBe(cause);
+      expect(readBranchTip("mid-rebase-topic")).toBe(created.createdBranch?.tip);
+
+      writeFileSync(join(otherWorktree, "file.txt"), "resolved\n");
+      gitIn(otherWorktree, "add", "file.txt");
+      execFileSync("git", ["-c", "commit.gpgsign=false", "rebase", "--continue"], {
+        cwd: otherWorktree,
+        encoding: "utf8",
+        stdio: "pipe",
+        env: { ...process.env, GIT_EDITOR: "true" },
+      });
+      expect(readBranchTip("mid-rebase-topic")).toBeTruthy();
+    });
+
+    it("keeps a minted branch whose tip moved after creation", async () => {
+      const created = await createWorktreePrimitive({
+        cwd: repoDir,
+        paseoHome,
+        worktreeSlug: "moved-tip-branch",
+        source: { kind: "restore-from-base", baseRef: "main", branchName: "moved-topic" },
+      });
+      writeFileSync(join(created.worktreePath, "hook-work.txt"), "keep me\n");
+      gitIn(created.worktreePath, "add", "hook-work.txt");
+      gitIn(created.worktreePath, "-c", "commit.gpgsign=false", "commit", "-m", "hook commit");
+      const advancedTip = readBranchTip("moved-topic");
+      expect(advancedTip).not.toBe(created.createdBranch?.tip);
+
+      await expect(rollback(created, new Error("hook failed"))).rejects.toThrow("hook failed");
+      expect(readBranchTip("moved-topic")).toBe(advancedTip);
+    });
+
+    it("keeps a minted branch when a Git post-checkout hook commits during checkout", async () => {
+      const hooksDir = join(repoDir, ".git", "hooks");
+      mkdirSync(hooksDir, { recursive: true });
+      const hookPath = join(hooksDir, "post-checkout");
+      writeFileSync(
+        hookPath,
+        [
+          "#!/bin/sh",
+          "set -e",
+          'echo "from-hook" > post-checkout-generated.txt',
+          "git add post-checkout-generated.txt",
+          'git -c commit.gpgsign=false commit -m "post-checkout generated"',
+          "",
+        ].join("\n"),
+      );
+      chmodSync(hookPath, 0o755);
+      git("config", "core.hooksPath", hooksDir);
+
+      const baseTip = readBranchTip("main");
+      const created = await createWorktreePrimitive({
+        cwd: repoDir,
+        paseoHome,
+        worktreeSlug: "post-checkout-commit",
+        source: { kind: "branch-off", baseBranch: "main", branchName: "post-checkout-topic" },
+      });
+      const hookCommitTip = readBranchTip("post-checkout-topic");
+      expect(created.createdBranch).toEqual({ name: "post-checkout-topic", tip: baseTip });
+      expect(hookCommitTip).not.toBe(baseTip);
+
+      await expect(rollback(created, new Error("after hook failed"))).rejects.toThrow(
+        "after hook failed",
+      );
+      expect(readBranchTip("post-checkout-topic")).toBe(hookCommitTip);
+    });
+
+    it("keeps a pre-existing branch when a tag shares its name", async () => {
+      git("tag", "shared-name");
+      git("checkout", "-b", "shared-name");
+      writeFileSync(join(repoDir, "branch-only.txt"), "unmerged work\n");
+      git("add", "branch-only.txt");
+      git("-c", "commit.gpgsign=false", "commit", "-m", "branch commit");
+      const branchTip = readBranchTip("shared-name");
+      git("checkout", "main");
+
+      const created = await createWorktreePrimitive({
+        cwd: repoDir,
+        paseoHome,
+        worktreeSlug: "shared-name-checkout",
+        source: { kind: "checkout-branch", branchName: "shared-name" },
+      });
+      expect(created.createdBranch).toBeUndefined();
+
+      await expect(rollback(created, new Error("hook failed"))).rejects.toThrow("hook failed");
+      expect(readBranchTip("shared-name")).toBe(branchTip);
+    });
+
+    it("only populates createdBranch when createWorktree mints the local branch", async () => {
+      git("branch", "pre-existing-branch");
+
+      const checkedOutExisting = await createWorktreePrimitive({
+        cwd: repoDir,
+        paseoHome,
+        worktreeSlug: "existing-checkout",
+        source: { kind: "checkout-branch", branchName: "pre-existing-branch" },
+      });
+      expect(checkedOutExisting.branchName).toBe("pre-existing-branch");
+      expect(checkedOutExisting.createdBranch).toBeUndefined();
+
+      const branchedOff = await createWorktreePrimitive({
+        cwd: repoDir,
+        paseoHome,
+        worktreeSlug: "fresh-branch-off",
+        source: { kind: "branch-off", baseBranch: "main", branchName: "fresh-branch" },
+      });
+      expect(branchedOff.createdBranch).toEqual({
+        name: "fresh-branch",
+        tip: readBranchTip("fresh-branch"),
+      });
+    });
+
+    it("removes both the worktree and minted branch when post-add config seeding fails", async () => {
+      // Untracked directory at paseo.json makes seedPaseoConfigFile fail with EISDIR/EPERM.
+      mkdirSync(join(repoDir, "paseo.json"));
+      const worktreePath = join(tempDir, "seed-fail-worktree");
+
+      await expect(
+        createWorktreePrimitive({
+          cwd: repoDir,
+          paseoHome,
+          worktreeSlug: "seed-fail-worktree",
+          worktreePath,
+          source: { kind: "branch-off", baseBranch: "main", branchName: "seed-fail-topic" },
+        }),
+      ).rejects.toMatchObject({ code: expect.stringMatching(/^(EISDIR|EPERM|EACCES)$/) });
+
+      expect(existsSync(worktreePath)).toBe(false);
+      expect(readBranchTip("seed-fail-topic")).toBeNull();
+      expect(git("worktree", "list", "--porcelain")).not.toContain("seed-fail-worktree");
+    });
+
+    it("preserves the original error when branch deletion fails", async () => {
+      const created = await createWorktreePrimitive({
+        cwd: repoDir,
+        paseoHome,
+        worktreeSlug: "locked-rollback-branch",
+        source: { kind: "restore-from-base", baseRef: "main", branchName: "locked-topic" },
+      });
+      const lockPath = join(repoDir, ".git", "refs", "heads", "locked-topic.lock");
+      mkdirSync(join(repoDir, ".git", "refs", "heads"), { recursive: true });
+      writeFileSync(lockPath, "");
+
+      const cause = new Error("original failure");
+      await expect(rollback(created, cause)).rejects.toBe(cause);
     });
   });
 

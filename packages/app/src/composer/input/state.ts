@@ -1,5 +1,7 @@
 import { appendTranscript } from "@/utils/append-transcript";
 import type { SendShortcut } from "@/hooks/use-settings";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { PromptReservedKey } from "@/rich-text";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
@@ -48,7 +50,7 @@ interface StopRealtimeVoiceContext {
   voice: { stopVoice: () => Promise<unknown> } | null | undefined;
   isRealtimeVoiceForCurrentAgent: boolean;
   isAgentRunning: boolean;
-  client: { cancelAgent: (agentId: string) => Promise<unknown> } | null;
+  client: Pick<DaemonClient, "isConnected" | "cancelAgent"> | null;
   voiceAgentId: string | undefined;
 }
 
@@ -301,11 +303,14 @@ export function runMessageInputKeyboardAction(
 export async function stopRealtimeVoice(ctx: StopRealtimeVoiceContext): Promise<void> {
   if (!ctx.voice || !ctx.isRealtimeVoiceForCurrentAgent) return;
 
-  if (ctx.isAgentRunning) {
-    if (!ctx.client || !ctx.voiceAgentId) {
-      throw new Error("Cannot stop the running voice agent while the host is unavailable");
+  if (ctx.isAgentRunning && ctx.client?.isConnected && ctx.voiceAgentId) {
+    try {
+      await ctx.client.cancelAgent(ctx.voiceAgentId);
+    } catch (error) {
+      if (!isDaemonConnectionLostError(error)) {
+        throw error;
+      }
     }
-    await ctx.client.cancelAgent(ctx.voiceAgentId);
   }
 
   await ctx.voice.stopVoice();

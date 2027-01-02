@@ -42,6 +42,64 @@ export class WorkspaceScriptRuntimeStore {
 
   private readonly entries = new Map<string, ScriptRuntimeEntry>();
   private readonly scriptsByWorkspace = new Map<string, Set<string>>();
+  private readonly activeLaunches = new Map<string, Set<Promise<void>>>();
+  private readonly exclusiveLaunches = new Set<string>();
+  private readonly launchSeq = new Map<string, number>();
+
+  async trackLaunch<T>(
+    key: RuntimeEntryKey,
+    task: (info: { hasOverlappingLaunch: () => boolean }) => Promise<T>,
+  ): Promise<T> {
+    const entryKey = this.toEntryKey(key);
+    const seqAtAdmission = this.launchSeq.get(entryKey) ?? 0;
+    const alreadyRunningAtAdmission = this.exclusiveLaunches.has(entryKey) || this.isRunning(key);
+    let settle!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+
+    const active = this.activeLaunches.get(entryKey) ?? new Set<Promise<void>>();
+    active.add(settled);
+    this.activeLaunches.set(entryKey, active);
+
+    try {
+      return await task({
+        hasOverlappingLaunch: () =>
+          alreadyRunningAtAdmission || (this.launchSeq.get(entryKey) ?? 0) !== seqAtAdmission,
+      });
+    } finally {
+      active.delete(settled);
+      if (active.size === 0) {
+        this.activeLaunches.delete(entryKey);
+        this.launchSeq.delete(entryKey);
+      }
+      settle();
+    }
+  }
+
+  async runExclusiveLaunch<T>(key: RuntimeEntryKey, task: () => Promise<T>): Promise<T> {
+    const entryKey = this.toEntryKey(key);
+    if (this.exclusiveLaunches.has(entryKey)) {
+      throw new Error(`Script '${key.scriptName}' is already running`);
+    }
+
+    this.exclusiveLaunches.add(entryKey);
+    this.launchSeq.set(entryKey, (this.launchSeq.get(entryKey) ?? 0) + 1);
+    try {
+      return await this.trackLaunch(key, () => task());
+    } finally {
+      this.exclusiveLaunches.delete(entryKey);
+    }
+  }
+
+  async waitForLaunch(key: RuntimeEntryKey): Promise<void> {
+    const entryKey = this.toEntryKey(key);
+    let pending = this.activeLaunches.get(entryKey);
+    while (pending && pending.size > 0) {
+      await Promise.all(pending);
+      pending = this.activeLaunches.get(entryKey);
+    }
+  }
 
   get(key: RuntimeEntryKey): ScriptRuntimeEntry | null {
     const entry = this.entries.get(this.toEntryKey(key));

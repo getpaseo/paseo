@@ -1,5 +1,9 @@
 import { isTurnTrigger, isTurnBoundary } from "@/agent-stream/turn-membership";
-import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
+import type {
+  ToolCallDetail,
+  ToolCallImage,
+  McpToolIdentity,
+} from "@getpaseo/protocol/agent-types";
 import {
   advanceTimelinePosition,
   type StreamItem,
@@ -9,6 +13,7 @@ import {
 
 export interface ToolCallDescriptor {
   detail: ToolCallDetail;
+  images?: ToolCallImage[];
   name: string;
   mcp?: McpToolIdentity;
   status: "executing" | "running" | "completed" | "failed" | "canceled";
@@ -51,6 +56,7 @@ export function describeToolCall(item: ToolCallItem): ToolCallDescriptor {
     const { data } = item.payload;
     return {
       detail: data.detail,
+      images: data.images,
       name: data.name,
       mcp: data.mcp,
       status: data.status,

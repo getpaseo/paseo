@@ -6,39 +6,12 @@ import type {
   ProviderUsage,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
-
-const SESSION_NOTIFICATION_METHODS = new Set([
-  "_x.ai/session_notification",
-  "_x.ai/session/update",
-]);
-
-const tokenCount = z.number().int().nonnegative().optional().catch(undefined);
-
-const usageSchema = z.object({
-  inputTokens: tokenCount,
-  outputTokens: tokenCount,
-  cachedReadTokens: tokenCount,
-  cacheCreationTokens: tokenCount,
-  reasoningTokens: tokenCount,
-  totalTokens: tokenCount,
-});
-
-const positiveTokens = z.number().int().positive().optional().catch(undefined);
-
-const sessionNotificationSchema = z.object({
-  update: z.object({
-    sessionUpdate: z.string(),
-    prompt_id: z.string().min(1).optional().catch(undefined),
-    type: z.string().optional().catch(undefined),
-    message: z.string().optional().catch(undefined),
-    usage: usageSchema.optional().catch(undefined),
-    model_id: z.string().min(1).optional().catch(undefined),
-    context_window_selection: positiveTokens,
-    context_window: positiveTokens,
-    tokens_used: tokenCount,
-    tokens_before: tokenCount,
-  }),
-});
+import {
+  readGrokSessionUpdate,
+  tokenCount,
+  usageSchema,
+  type GrokSessionUpdate,
+} from "./session-notification.js";
 
 const resultMetaSchema = z.object({
   promptId: z.string().min(1).optional().catch(undefined),
@@ -125,7 +98,7 @@ export interface GrokTurnUsage {
 }
 
 function reportedContextWindow(
-  update: z.infer<typeof sessionNotificationSchema>["update"],
+  update: GrokSessionUpdate,
 ): { modelId?: string; tokens: number } | null {
   if (update.sessionUpdate === "model_changed" && update.context_window_selection) {
     return { modelId: update.model_id, tokens: update.context_window_selection };
@@ -197,7 +170,7 @@ function compaction(
 /** Maps Grok's compaction notifications onto one row per compaction, loading then completed. */
 function compactionItem(
   session: SessionModelState,
-  update: z.infer<typeof sessionNotificationSchema>["update"],
+  update: GrokSessionUpdate,
 ): CompactionItem | null {
   const nextId = () => `grok-compact:${++session.compactionCount}`;
   const activeId = session.activeCompactionId;
@@ -243,10 +216,7 @@ export function createGrokTurnUsage(
   }
 
   // A side effect only: the same notification stays free to map to a timeline or usage update.
-  function trackContextWindow(
-    sessionId: string,
-    update: z.infer<typeof sessionNotificationSchema>["update"],
-  ): void {
+  function trackContextWindow(sessionId: string, update: GrokSessionUpdate): void {
     const reported = reportedContextWindow(update);
     if (!reported) return;
     const session = sessionState(sessionId);
@@ -328,11 +298,9 @@ export function createGrokTurnUsage(
       sessions.clear();
     },
 
-    notification({ method, params }, context) {
-      if (!SESSION_NOTIFICATION_METHODS.has(method)) return null;
-      const parsed = sessionNotificationSchema.safeParse(params);
-      if (!parsed.success) return null;
-      const { update } = parsed.data;
+    notification(notification, context) {
+      const update = readGrokSessionUpdate(notification);
+      if (!update) return null;
       trackContextWindow(context.sessionId, update);
       if (update.sessionUpdate === "turn_completed" && update.usage) {
         const usage = toCumulativeUsage(update.usage);

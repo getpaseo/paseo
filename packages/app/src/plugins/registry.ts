@@ -29,8 +29,18 @@ type CatalogPlugin = Pick<
 type Installation = InstalledPlugin & Pick<CatalogPlugin, "clientBundleHash">;
 export type PluginCatalogStatus = "loading" | "ready" | "error";
 
+function sameStringSet(left: ReadonlySet<string> | undefined, right: ReadonlySet<string>): boolean {
+  if (!left) return right.size === 0;
+  if (left.size !== right.size) return false;
+  for (const item of right) {
+    if (!left.has(item)) return false;
+  }
+  return true;
+}
+
 export class PluginRegistry {
   private readonly byHost = new Map<string, Installation[]>();
+  private readonly runnableClientPluginsByHost = new Map<string, Set<string>>();
   private readonly listeners = new Set<() => void>();
   private snapshot: InstalledPlugin[] = [];
   private readonly disposed = new WeakSet<InstalledPlugin>();
@@ -64,6 +74,13 @@ export class PluginRegistry {
     }
   }
 
+  /** Whether `entry` carries a client bundle compatible with this app version. */
+  isRunnableClientPlugin(
+    entry: Pick<CatalogPlugin, "id" | "clientBundle" | "requirements">,
+  ): boolean {
+    return Boolean(entry.clientBundle) && this.isCompatible(entry);
+  }
+
   private isAllowed(
     serverId: string,
     { id, clientBundleHash }: Pick<CatalogPlugin, "id" | "clientBundleHash">,
@@ -82,6 +99,15 @@ export class PluginRegistry {
 
   getEvaluationError(serverId: string, pluginId: string): string | undefined {
     return this.evaluationErrors.get(`${serverId}/${pluginId}`);
+  }
+
+  /** Hosts whose latest catalog has a compatible client bundle for `pluginId`. */
+  getRunnableClientPluginServerIds(pluginId: string): string[] {
+    const serverIds: string[] = [];
+    for (const [serverId, pluginIds] of this.runnableClientPluginsByHost) {
+      if (pluginIds.has(pluginId)) serverIds.push(serverId);
+    }
+    return serverIds.sort();
   }
 
   getCatalogStatus(serverId: string): PluginCatalogStatus {
@@ -166,6 +192,23 @@ export class PluginRegistry {
         this.evaluationErrors.delete(key);
       }
     }
+    const nextRunnable = new Set<string>();
+    for (const entry of catalog) {
+      if (this.isRunnableClientPlugin(entry)) {
+        nextRunnable.add(entry.id);
+      }
+    }
+    const runnableChanged = !sameStringSet(
+      this.runnableClientPluginsByHost.get(serverId),
+      nextRunnable,
+    );
+    if (runnableChanged) {
+      if (nextRunnable.size > 0) {
+        this.runnableClientPluginsByHost.set(serverId, nextRunnable);
+      } else {
+        this.runnableClientPluginsByHost.delete(serverId);
+      }
+    }
     this.byHost.set(serverId, installed);
     // An unchanged catalog keeps the snapshot, so timeline projections cached against the
     // installed transformers stay valid across a reconnect.
@@ -173,7 +216,11 @@ export class PluginRegistry {
       installed.length === previous.length &&
       installed.every((plugin, index) => plugin === previous[index]) &&
       this.hostEvaluationErrors(serverId) === previousErrors;
-    if (!unchanged) this.publish();
+    if (!unchanged) {
+      this.publish();
+    } else if (runnableChanged) {
+      for (const listener of this.listeners) listener();
+    }
     const installedTimelineBundles = installed
       .filter((plugin) => plugin.timelineTransformers.length > 0)
       .map((plugin) => `${plugin.id}\0${plugin.clientBundle}`);
@@ -200,12 +247,13 @@ export class PluginRegistry {
 
   removeHost(serverId: string): void {
     const hadCatalog = this.catalogStatuses.delete(serverId);
+    const hadRunnable = this.runnableClientPluginsByHost.delete(serverId);
     const installed = this.byHost.get(serverId);
     if (!installed) {
       this.directChannels.get(serverId)?.dispose();
       this.directChannels.delete(serverId);
       this.channels.delete(serverId);
-      if (hadCatalog) {
+      if (hadCatalog || hadRunnable) {
         for (const listener of this.listeners) listener();
       }
       return;

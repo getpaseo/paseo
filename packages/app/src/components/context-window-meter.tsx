@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import {
   Keyboard,
+  type PointerEvent,
   Pressable,
   type PressableStateCallbackType,
   Text,
@@ -177,13 +178,18 @@ export function ContextWindowMeter({
   // pressable Refresh.
   const isCompact = useIsCompactFormFactor();
   const { finePointer } = usePointerCapabilities();
-  const opensSheet = isCompact || (isWeb && !finePointer);
   const [isSheetOpen, setIsSheetOpen] = useState(false);
   const openSheet = useCallback(() => {
     if (isNative) Keyboard.dismiss();
     setIsSheetOpen(true);
   }, []);
   const closeSheet = useCallback(() => setIsSheetOpen(false), []);
+  const openOnTouch = useCallback(
+    ({ nativeEvent }: PointerEvent) => {
+      if (nativeEvent.pointerType === "touch" && nativeEvent.isPrimary) openSheet();
+    },
+    [openSheet],
+  );
   const percentage =
     maxTokens !== null && usedTokens !== null ? getUsagePercentage(maxTokens, usedTokens) : null;
   const geometry = getMeterGeometry(showPercentage, toolbarRing);
@@ -228,7 +234,7 @@ export function ContextWindowMeter({
     ? t("contextWindow.accessibility", { percentage: context.percentage })
     : t("contextWindow.accessibilityNoData");
 
-  if (opensSheet) {
+  if (isSheetOpen || isCompact || (isWeb && !finePointer)) {
     return (
       <>
         <Pressable
@@ -302,6 +308,7 @@ export function ContextWindowMeter({
     <HoverCard>
       <HoverCardTrigger focusable accessibilityLabel={accessibilityLabel}>
         <View
+          onPointerUp={openOnTouch}
           style={containerStyle}
           testID="context-window-meter"
           accessibilityRole="image"

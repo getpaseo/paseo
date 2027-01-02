@@ -90,3 +90,24 @@ it("keeps historical setup rows readable as history without a chat output view",
     false,
   );
 });
+
+it("treats running image-only tool calls with safe raster images as non-pending", () => {
+  assert.strictEqual(
+    isPendingToolCallDetail({
+      detail: { type: "unknown", input: null, output: null },
+      images: [{ source: "/paseo-attachments/shot.png", mimeType: "image/png" }],
+      status: "running",
+      error: null,
+    }),
+    false,
+  );
+  assert.strictEqual(
+    isPendingToolCallDetail({
+      detail: { type: "unknown", input: null, output: null },
+      images: [{ source: "/repo/icon.svg", mimeType: "image/svg+xml" }],
+      status: "running",
+      error: null,
+    }),
+    true,
+  );
+});

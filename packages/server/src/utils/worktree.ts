@@ -82,9 +82,16 @@ export interface WorktreeConfig {
   worktreePath: string;
 }
 
+export interface CreatedBranch {
+  name: string;
+  tip: string;
+}
+
 export interface CreatedWorktree extends WorktreeConfig {
   comparisonBaseRef: string | null;
   worktreeManagerPluginId?: string;
+  /** The local branch this creation minted, and the commit it started at. */
+  createdBranch?: CreatedBranch;
 }
 
 export interface WorktreeRuntimeEnv {
@@ -1552,7 +1559,7 @@ type DeletePaseoWorktreeTeardownOptions =
       projectConfigStore: WorktreeProjectConfigReader;
     };
 
-export type DeletePaseoWorktreeOptions = {
+interface DeletePaseoWorktreeBaseOptions {
   cwd: string | null;
   worktreePath?: string;
   worktreeSlug?: string;
@@ -1572,7 +1579,10 @@ export type DeletePaseoWorktreeOptions = {
   untrusted?: boolean;
   signal?: AbortSignal;
   caller?: DaemonCaller;
-} & DeletePaseoWorktreeTeardownOptions;
+}
+
+export type DeletePaseoWorktreeOptions = DeletePaseoWorktreeBaseOptions &
+  DeletePaseoWorktreeTeardownOptions;
 
 // Project scoping for delete: a proof for some other repo's worktree must
 // not make this repo's delete remove it. Only refuses on a positive
@@ -1715,10 +1725,16 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   }
 
   if (!force) return removeCleanWorktree(cwd, resolvedWorktree);
+  await forceRemoveWorktreeCheckout(cwd, resolvedWorktree);
+}
 
+async function forceRemoveWorktreeCheckout(
+  cwd: string | null,
+  worktreePath: string,
+): Promise<void> {
   if (cwd) {
     try {
-      await runGitCommand(["worktree", "remove", resolvedWorktree, "--force"], {
+      await runGitCommand(["worktree", "remove", worktreePath, "--force"], {
         cwd,
         timeout: 120_000,
       });
@@ -1730,7 +1746,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
     }
   }
 
-  await removeDirectoryWithRetries(resolvedWorktree);
+  await removeDirectoryWithRetries(worktreePath);
   await pruneWorktreesBestEffort(cwd);
 }
 
@@ -2080,13 +2096,31 @@ async function prepareAndTryPluginWorktreeRemove(options: {
   return true;
 }
 
+export type RollbackCreatedPaseoWorktreeOptions = Omit<
+  DeletePaseoWorktreeBaseOptions,
+  "worktreePath" | "worktreeManagerPluginId" | "removeReason"
+> & {
+  createdWorktree: Pick<
+    CreatedWorktree,
+    "worktreePath" | "worktreeManagerPluginId" | "createdBranch"
+  >;
+} & DeletePaseoWorktreeTeardownOptions;
+
 export async function rollbackCreatedPaseoWorktree(
-  options: DeletePaseoWorktreeOptions,
+  { createdWorktree, ...options }: RollbackCreatedPaseoWorktreeOptions,
   cause: unknown,
 ): Promise<never> {
   let cleanupError: unknown;
   try {
-    await deletePaseoWorktree(options);
+    await deletePaseoWorktree({
+      ...options,
+      worktreePath: createdWorktree.worktreePath,
+      worktreeManagerPluginId: createdWorktree.worktreeManagerPluginId ?? null,
+      removeReason: "rollback",
+    });
+    if (options.cwd && createdWorktree.createdBranch) {
+      await deleteCreatedBranch(options.cwd, createdWorktree.createdBranch);
+    }
   } catch (error) {
     cleanupError = error;
   }
@@ -2148,30 +2182,34 @@ async function removeDirectoryWithRetries(
 }
 
 async function listLocalBranchNames(cwd: string): Promise<Set<string>> {
-  const { stdout } = await runGitCommand(
-    ["for-each-ref", "--format=%(refname:short)", "refs/heads"],
-    { cwd },
-  );
+  const { stdout } = await runGitCommand(["for-each-ref", "--format=%(refname)", "refs/heads"], {
+    cwd,
+  });
   return new Set(
     stdout
       .split("\n")
-      .map((name) => name.trim())
+      .map((name) => name.trim().replace(/^refs\/heads\//, ""))
       .filter((name) => name.length > 0),
   );
 }
 
 // The one local branch a source plan can create while resolving: a
-// checkout-branch plan fetches refs/heads/<source.branchName>, and a
-// change-request/PR plan fetches refs/heads/<localBranchName> (which is
-// the plan's branchName). branch-off creates no local branch. Only this
-// ref may be rolled back when creation fails — never any other
-// branch that appeared in the meantime; other creators own those.
+// checkout-branch or restore plan fetches refs/heads/<source.branchName>, and a
+// change-request/PR plan fetches refs/heads/<localBranchName> (which is the
+// plan's branchName). A plan with newBranchStart creates its branch later, in
+// `git worktree add -b`, which fails if the name is taken. Only this ref may be
+// rolled back when creation fails — never any other branch that appeared in the
+// meantime; other creators own those.
 function planCreatedLocalBranch(
   source: WorktreeSource,
   sourcePlan: WorktreeSourcePlan,
 ): string | null {
+  if (sourcePlan.branchName !== null && sourcePlan.newBranchStart) {
+    return null;
+  }
   switch (source.kind) {
     case "checkout-branch":
+    case "restore":
       return source.branchName;
     case "checkout-change-request":
     case "checkout-github-pr":
@@ -2179,6 +2217,11 @@ function planCreatedLocalBranch(
     default:
       return null;
   }
+}
+
+async function resolveCommit(cwd: string, ref: string): Promise<string> {
+  const { stdout } = await runGitCommand(["rev-parse", "--verify", `${ref}^{commit}`], { cwd });
+  return stdout.trim();
 }
 
 async function readLocalBranchTip(cwd: string, branchName: string): Promise<string | null> {
@@ -2192,6 +2235,43 @@ async function readLocalBranchTip(cwd: string, branchName: string): Promise<stri
   } catch {
     return null;
   }
+}
+
+/** Best effort. New commits keep the branch, and Git refuses one another worktree uses. */
+async function deleteCreatedBranch(cwd: string, branch: CreatedBranch): Promise<void> {
+  if ((await readLocalBranchTip(cwd, branch.name)) !== branch.tip) return;
+  await runGitCommand(["branch", "-D", branch.name], { cwd }).catch(() => {});
+}
+
+async function cleanupFailedWorktreeAdd(
+  cwd: string,
+  worktreePath: string | null,
+  createdBranch: CreatedBranch | undefined,
+): Promise<void> {
+  if (worktreePath) {
+    await forceRemoveWorktreeCheckout(cwd, worktreePath).catch(() => {});
+  }
+  if (createdBranch) {
+    await deleteCreatedBranch(cwd, createdBranch);
+  }
+}
+
+async function resolveWorktreeAddCommand(
+  cwd: string,
+  sourcePlan: WorktreeSourcePlan,
+): Promise<{ addArguments: string[]; newBranch?: CreatedBranch }> {
+  if (sourcePlan.branchName === null) {
+    return { addArguments: ["--detach", sourcePlan.detachCommit] };
+  }
+  if (!sourcePlan.newBranchStart) {
+    return { addArguments: [sourcePlan.branchName] };
+  }
+  // Resolved before the add: a Git post-checkout hook can commit before it returns.
+  const tip = await resolveCommit(cwd, sourcePlan.newBranchStart);
+  return {
+    addArguments: ["-b", sourcePlan.branchName, "--no-track", tip],
+    newBranch: { name: sourcePlan.branchName, tip },
+  };
 }
 
 /** Resolve the default placement once, before presenting it to creation hooks. */
@@ -2236,6 +2316,7 @@ async function createWorktreeAtRepositoryRoot({
 > {
   const branchesBefore =
     source.kind === "checkout-branch" ||
+    source.kind === "restore" ||
     source.kind === "checkout-change-request" ||
     source.kind === "checkout-github-pr"
       ? await listLocalBranchNames(cwd)
@@ -2251,18 +2332,25 @@ async function createWorktreeAtRepositoryRoot({
     fetchedBranch && !branchesBefore.has(fetchedBranch)
       ? await readLocalBranchTip(cwd, fetchedBranch)
       : null;
+  let createdBranch: CreatedBranch | undefined =
+    fetchedBranch && fetchedTip ? { name: fetchedBranch, tip: fetchedTip } : undefined;
+  let addedWorktreePath: string | null = null;
   try {
+    const { addArguments, newBranch } = await resolveWorktreeAddCommand(cwd, sourcePlan);
     let worktreePath =
       explicitWorktreePath ??
       (await resolveDefaultWorktreePath({ cwd, paseoHome, worktreesRoot, worktreeSlug }));
     await mkdir(dirname(worktreePath), { recursive: true });
 
     // Primitive owner for `git worktree add`; callers route through createWorktreeCore.
-    await runGitCommand(["worktree", "add", worktreePath, ...sourcePlan.addArguments], {
+    await runGitCommand(["worktree", "add", worktreePath, ...addArguments], {
       cwd,
       timeout: 120_000,
     });
+    createdBranch ??= newBranch;
+    addedWorktreePath = worktreePath;
     worktreePath = await normalizePathForOwnership(worktreePath);
+    addedWorktreePath = worktreePath;
 
     if (sourcePlan.branchName) {
       await applyWorktreeRemotePlan(cwd, sourcePlan.branchName, sourcePlan);
@@ -2282,15 +2370,10 @@ async function createWorktreeAtRepositoryRoot({
       branchName: sourcePlan.branchName,
       worktreePath,
       comparisonBaseRef: sourcePlan.metadataBaseRef ?? sourcePlan.metadataBaseRefName,
+      ...(createdBranch ? { createdBranch } : {}),
     };
   } catch (error) {
-    if (
-      fetchedBranch &&
-      fetchedTip &&
-      (await readLocalBranchTip(cwd, fetchedBranch)) === fetchedTip
-    ) {
-      await runGitCommand(["branch", "-D", fetchedBranch], { cwd }).catch(() => {});
-    }
+    await cleanupFailedWorktreeAdd(cwd, addedWorktreePath, createdBranch);
     throw error;
   }
 }
@@ -2476,14 +2559,15 @@ async function cleanupFailedPluginWorktree(
   return rollbackCreatedPaseoWorktree(
     {
       cwd,
-      worktreePath: rootPath,
+      createdWorktree: {
+        worktreePath: rootPath,
+        worktreeManagerPluginId,
+      },
       teardownCwds: [],
       paseoHome,
       worktreesBaseRoot,
       registryProven: true,
       worktreeManagers,
-      worktreeManagerPluginId,
-      removeReason: "rollback",
       untrusted,
     },
     cause,
@@ -2807,15 +2891,13 @@ interface ResolveWorktreeSourcePlanOptions {
   preparedBranchOff?: PreparedWorktreeBranchOff;
 }
 
-interface WorktreeSourcePlan {
-  branchName: string | null;
+type WorktreeSourcePlan = {
   // Display name and exact ref are two different facts. The name cannot round-trip to a
   // commit — "main" resolves local-first even when the worktree was cut from a fork's
   // upstream — so comparisons and actions read the ref and the UI reads the name.
   metadataBaseRefName: string;
   metadataBaseRef?: string;
   changeRequestLookupTarget?: PaseoWorktreeChangeRequestHint;
-  addArguments: string[];
   pushRemote?: {
     name: string;
     url: string;
@@ -2827,7 +2909,17 @@ interface WorktreeSourcePlan {
     name: string;
     headRef: string;
   };
-}
+} & (
+  | {
+      branchName: string;
+      /** When set, `git worktree add -b <branchName> --no-track <commit>` starts here. */
+      newBranchStart?: string;
+    }
+  | {
+      branchName: null;
+      detachCommit: string;
+    }
+);
 
 async function resolveRestoredWorktreeSourcePlan(
   cwd: string,
@@ -2842,7 +2934,6 @@ async function resolveRestoredWorktreeSourcePlan(
   return {
     branchName: source.branchName,
     ...metadata,
-    addArguments: [source.branchName],
   };
 }
 
@@ -2860,8 +2951,8 @@ async function resolveRestoredCommitSourcePlan(
   });
   return {
     branchName: null,
+    detachCommit: source.commit,
     ...metadata,
-    addArguments: ["--detach", source.commit],
   };
 }
 
@@ -2881,8 +2972,8 @@ async function resolveRestoredWorktreeFromBasePlan(
   });
   return {
     branchName,
+    newBranchStart: baseRef,
     ...metadata,
-    addArguments: ["-b", branchName, "--no-track", baseRef],
   };
 }
 
@@ -2935,8 +3026,8 @@ async function resolveBranchOffWorktreeSourcePlan(
 
   return {
     branchName: newBranchName,
+    newBranchStart: checkoutRef,
     ...metadata,
-    addArguments: ["-b", newBranchName, "--no-track", checkoutRef],
   };
 }
 
@@ -2969,8 +3060,8 @@ async function resolveWorktreeSourcePlan({
         });
         return {
           branchName,
+          newBranchStart: `refs/heads/${source.branchName}`,
           ...metadata,
-          addArguments: ["-b", branchName, "--no-track", source.branchName],
         };
       }
 
@@ -2983,7 +3074,6 @@ async function resolveWorktreeSourcePlan({
       return {
         branchName: source.branchName,
         ...metadata,
-        addArguments: [source.branchName],
       };
     }
     case "checkout-change-request":
@@ -3021,12 +3111,11 @@ async function resolveWorktreeSourcePlan({
         return {
           branchName: localBranchName,
           ...metadata,
-          addArguments: [localBranchName],
           ...remotePlan,
         };
       } catch (error) {
-        if (fetchedTip && (await readLocalBranchTip(cwd, localBranchName)) === fetchedTip) {
-          await runGitCommand(["branch", "-D", localBranchName], { cwd }).catch(() => {});
+        if (fetchedTip) {
+          await deleteCreatedBranch(cwd, { name: localBranchName, tip: fetchedTip });
         }
         throw error;
       }

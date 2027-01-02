@@ -1581,7 +1581,7 @@ test("compact Explorer renders inline hunks with a saved tree-only desktop prefe
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByTestId("diff-file-0-revert").click();
   await expect
-    .poll(() => readFile(path.join(workspace.repoPath, "src/use-mounted-tab-set.ts"), "utf8"))
+    .poll(() => readFileIfPresent(path.join(workspace.repoPath, "src/use-mounted-tab-set.ts")))
     .toBe(BEFORE);
 });
 

@@ -27,21 +27,24 @@ export interface AuthenticationPorts {
   openUrl(url: string): Promise<void>;
   copy(value: string): Promise<boolean>;
 }
-/** The label the view shows while a command runs. Behavior below keys off these constants, never off literals. */
-const PENDING = {
-  start: "Starting sign-in",
-  submit: "Submitting answer",
-  cancel: "Cancelling sign-in",
-  disconnect: "Disconnect",
-  revoke: "Revoke",
-  openLink: "Open link",
-  copy: "Copy",
+/** Stable command identifiers. The view translates their pending labels. */
+export const PENDING = {
+  start: "start",
+  submit: "submit",
+  cancel: "cancel",
+  disconnect: "disconnect",
+  revoke: "revoke",
+  openLink: "openLink",
+  copy: "copy",
 } as const;
-type PendingLabel = (typeof PENDING)[keyof typeof PENDING];
+type PendingCommand = (typeof PENDING)[keyof typeof PENDING];
 /** Commands launched from the current step: a newer step makes their outcome stale. */
-const STEP_COMMANDS: ReadonlySet<PendingLabel> = new Set([PENDING.openLink, PENDING.copy]);
+const STEP_COMMANDS: ReadonlySet<PendingCommand> = new Set([PENDING.openLink, PENDING.copy]);
 /** Commands that neither block cancel nor outlive the step or prompt they were issued for. */
-const STEP_BOUND_COMMANDS: ReadonlySet<PendingLabel> = new Set([PENDING.submit, ...STEP_COMMANDS]);
+const STEP_BOUND_COMMANDS: ReadonlySet<PendingCommand> = new Set([
+  PENDING.submit,
+  ...STEP_COMMANDS,
+]);
 
 export interface AuthenticationState {
   online: boolean;
@@ -51,7 +54,7 @@ export interface AuthenticationState {
   attemptId: string | null;
   recovering: boolean;
   methodId: string | null;
-  pending: PendingLabel | null;
+  pending: PendingCommand | null;
   notice: { kind: "error" | "success" | "info"; message: string } | null;
   submittedPrompt: string | null;
 }
@@ -328,43 +331,38 @@ export function openAuthentication(
     });
 
   async function action(
-    label: PendingLabel,
+    command: PendingCommand,
     operation: () => Promise<void>,
-    success?: string,
-    failure?: string,
+    success: string,
+    failure: string,
   ) {
     if (closed || !state.online || state.pending) return;
     const epoch = generation;
     const revision = attemptRevision;
-    const tracksStep = STEP_COMMANDS.has(label);
+    const tracksStep = STEP_COMMANDS.has(command);
     const stillCurrent = () =>
       !closed && epoch === generation && (!tracksStep || revision === attemptRevision);
-    publish({ pending: label, notice: null });
+    publish({ pending: command, notice: null });
     try {
       await operation();
       if (stillCurrent() && success) notice(success, "success");
     } catch (error) {
       if (error instanceof MutationDismissed) return;
-      if (stillCurrent())
-        notice(
-          hostGuidance(error) ??
-            failure ??
-            `Unable to ${label.toLowerCase()}. Check the host connection and try again.`,
-        );
+      if (stillCurrent()) notice(hostGuidance(error) ?? failure);
     } finally {
-      if (!closed && epoch === generation && state.pending === label) publish({ pending: null });
+      if (!closed && epoch === generation && state.pending === command) publish({ pending: null });
     }
   }
   const confirmAndDispatch = (
     operation: "disconnect" | "revoke",
-    label: PendingLabel,
+    command: PendingCommand,
     success: string,
   ) => {
     const client = activeClient;
     if (isEnvOverrideStatus(state.source?.status) || !client) return Promise.resolve();
     const epoch = generation;
     return action(
-      label,
+      command,
       async () => {
         if (!(await ports.confirmMutation(operation))) throw new MutationDismissed();
         if (closed || epoch !== generation || activeClient !== client) {
@@ -374,6 +372,7 @@ export function openAuthentication(
         await client.authentication[operation](sourceId);
       },
       success,
+      `Unable to ${operation}. Check the host connection and try again.`,
     );
   };
   const canContinue = (epoch: number, promptId: string) =>

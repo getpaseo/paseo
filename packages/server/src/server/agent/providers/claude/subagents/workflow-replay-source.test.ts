@@ -1,22 +1,38 @@
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import {
-  materializeProviderImage,
-  renderProviderImageOutputAsAssistantMarkdown,
-} from "../../provider-image-output.js";
+import { materializeToolCallImages } from "../../provider-image-output.js";
 import { describe, expect, it } from "vitest";
 
+import type { AgentTimelineItem } from "../../../agent-sdk-types.js";
 import { ProviderSubagentStore } from "../../../provider-subagents/store.js";
 import { AgentTimeline } from "../../../timeline/index.js";
-import { foldSubagentObservations } from "./observation.js";
+import { foldSubagentObservations, type SubagentObservation } from "./observation.js";
+import type { ClaudeReplayEntry } from "./replay-source.js";
 import {
-  observeReplayWorkflows,
   parseClaudeWorkflowRun,
+  prepareReplayWorkflows,
   type ClaudeWorkflowParentEntry,
+  type ClaudeWorkflowRun,
 } from "./workflow-replay-source.js";
 import { isolatePaseoHome } from "../../../../../test-utils/isolated-paseo-home.js";
 
 isolatePaseoHome();
+
+async function observeReplayWorkflows(input: {
+  workflows: readonly ClaudeWorkflowRun[];
+  parentEntries: Iterable<ClaudeWorkflowParentEntry> | AsyncIterable<ClaudeWorkflowParentEntry>;
+  entriesByRunId?: ReadonlyMap<
+    string,
+    Iterable<ClaudeReplayEntry> | AsyncIterable<ClaudeReplayEntry>
+  >;
+  convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
+}): Promise<SubagentObservation[]> {
+  const prepared = await prepareReplayWorkflows(input);
+  const observations: SubagentObservation[] = [];
+  for await (const observation of prepared.stream(input.convertEntry)) {
+    observations.push(observation);
+  }
+  return observations;
+}
 
 const TOOL_CALL_ID = "toolu_01XskpjeASyuFyXC5qsLHYps";
 const RUN_ID = "wf_4a0af4f7-f56";
@@ -237,11 +253,20 @@ describe("Claude workflow replay", () => {
 it("awaits image materialization before publishing replay observations", async () => {
   const bytes = Buffer.from("async replay image fixture");
   const convertEntry = async () => {
-    const item = await renderProviderImageOutputAsAssistantMarkdown(
+    const images = await materializeToolCallImages([
       { data: bytes.toString("base64"), mimeType: "image/png" },
-      { materialize: materializeProviderImage },
-    );
-    return item ? [item] : [];
+    ]);
+    return [
+      {
+        type: "tool_call" as const,
+        callId: "call_replay_img",
+        name: "screenshot",
+        status: "completed" as const,
+        detail: { type: "unknown" as const, input: {}, output: null },
+        error: null,
+        ...(images ? { images } : {}),
+      },
+    ];
   };
   const observations = await observeReplayWorkflows({
     workflows: [{ runId: RUN_ID, status: "completed" }],
@@ -249,13 +274,12 @@ it("awaits image materialization before publishing replay observations", async (
     entriesByRunId: new Map([[RUN_ID, [{ type: "assistant", message: { content: [] } }]]]),
     convertEntry,
   });
-  const image = observations.find(
-    (observation) =>
-      observation.kind === "timeline" && observation.item.type === "assistant_message",
+  const toolCall = observations.find(
+    (observation) => observation.kind === "timeline" && observation.item.type === "tool_call",
   );
-  if (!image || image.kind !== "timeline" || image.item.type !== "assistant_message")
-    throw new Error("Expected replay image");
-  const source = image.item.text.match(/!\[Image\]\(([^)]+)\)/)?.[1];
+  if (!toolCall || toolCall.kind !== "timeline" || toolCall.item.type !== "tool_call")
+    throw new Error("Expected replay tool call image");
+  const source = toolCall.item.images?.[0]?.source;
   expect(source).toBeTruthy();
-  expect(await readFile(fileURLToPath(source!))).toEqual(bytes);
+  expect(await readFile(source!)).toEqual(bytes);
 });

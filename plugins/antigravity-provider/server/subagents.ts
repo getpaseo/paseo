@@ -15,6 +15,7 @@ import {
   fileUriToLocalPath,
   genericToolStatus,
   isIdleFollowUpStep,
+  isManagedSubagentStopped,
   isNonBlankString,
   isSafeSessionId,
   JsonlFileReader,
@@ -32,6 +33,7 @@ import {
   resolveChildTranscriptPath,
   SENDER_RE,
   stepCompletedTimestamp,
+  stepCreatedTimestamp,
   stripTimestampHeaders,
   SUBAGENT_CREATED_MARKER,
   type SubagentNotice,
@@ -130,6 +132,11 @@ interface StepContext {
   timestamp: string | undefined;
   emit: boolean;
 }
+
+type ChildSettlement =
+  | { kind: "idle" }
+  | { kind: "failed"; errorMessage: string }
+  | { kind: "canceled" };
 
 interface InvocationDescriptor {
   role?: string;
@@ -596,7 +603,6 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
         // an interrupted CLI run). Replay does not poll again once the child stops running, so
         // settle admitted rows before closing the turn.
         this.settlePendingToolCalls(child, { status: "canceled" });
-        child.pendingToolCalls.length = 0;
       }
       if (child.lifecycle.phase === "running") {
         this.finishChildTurn(
@@ -672,11 +678,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       // Only a system-authored notice settles a turn; message bodies can quote these phrases.
       const notice = parseSubagentNotice(extractSystemMessageBody(content));
       if (notice) {
-        await this.settleChildFromNotice(
-          notice,
-          ctx.emit,
-          messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at),
-        );
+        const noticeTimestamp = messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at);
+        if (notice.kind === "all_stopped") {
+          await this.stopChildrenFromNotice(ctx.owner.id, ctx.emit, noticeTimestamp);
+        } else {
+          await this.settleChildFromNotice(notice, ctx.emit, noticeTimestamp);
+        }
       }
       return;
     }
@@ -694,15 +701,19 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     );
   }
 
-  private applyNoticeSettlement(child: ChildState, notice: SubagentNotice): void {
-    if (child.lifecycle.phase !== "running") return;
-    if (notice.kind === "failed") {
+  private applyNoticeSettlement(child: ChildState, settlement: ChildSettlement): void {
+    if (this.closed || child.lifecycle.phase !== "running") return;
+    if (settlement.kind === "failed") {
       this.settlePendingToolCalls(child, {
         status: "failed",
-        errorMessage: notice.errorMessage,
+        errorMessage: settlement.errorMessage,
       });
-      child.pendingToolCalls.length = 0;
-      this.finishChildTurn(child, "failed", notice.errorMessage);
+      this.finishChildTurn(child, "failed", settlement.errorMessage);
+      return;
+    }
+    if (settlement.kind === "canceled") {
+      this.settlePendingToolCalls(child, { status: "canceled" });
+      this.finishChildTurn(child, "canceled");
       return;
     }
     this.finishChildTurn(
@@ -712,20 +723,70 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     );
   }
 
+  private async settleChild(
+    target: ChildState,
+    settlement: ChildSettlement,
+    noticeTimestamp: number | null,
+    onBoundary?: () => Promise<void>,
+  ): Promise<void> {
+    if (!isOpenChild(target)) return;
+    if (this.isStaleTurnNotice(target, noticeTimestamp)) {
+      if (onBoundary) await onBoundary();
+      return;
+    }
+    let ranBoundary = false;
+    const runBoundaryOnce = onBoundary
+      ? async (): Promise<void> => {
+          if (ranBoundary) return;
+          ranBoundary = true;
+          await onBoundary();
+        }
+      : undefined;
+    const crossed = await this.drainChildLines(
+      target,
+      noticeTimestamp,
+      settlement,
+      runBoundaryOnce,
+    );
+    if (runBoundaryOnce && !ranBoundary) {
+      await runBoundaryOnce();
+    }
+    if (crossed || target.lifecycle.phase !== "running") return;
+    if (this.isStaleTurnNotice(target, noticeTimestamp)) return;
+    if (settlement.kind === "idle" && target.pendingToolCalls.length > 0) return;
+    this.applyNoticeSettlement(target, settlement);
+  }
+
   private async settleChildFromNotice(
-    notice: SubagentNotice,
+    notice: Exclude<SubagentNotice, { kind: "all_stopped" }>,
     emit: boolean,
     noticeTimestamp: number | null,
   ): Promise<void> {
-    if (!isSafeSessionId(notice.childId)) return;
+    if (!emit || !isSafeSessionId(notice.childId)) return;
     const target = this.children.get(notice.childId);
-    if (!target || !emit || !isOpenChild(target)) return;
-    if (this.isStaleTurnNotice(target, noticeTimestamp)) return;
-    const crossed = await this.drainChildLines(target, noticeTimestamp, notice);
-    if (crossed || target.lifecycle.phase !== "running") return;
-    if (this.isStaleTurnNotice(target, noticeTimestamp)) return;
-    if (notice.kind === "idle" && target.pendingToolCalls.length > 0) return;
-    this.applyNoticeSettlement(target, notice);
+    if (!target) return;
+    await this.settleChild(target, notice, noticeTimestamp);
+  }
+
+  /**
+   * Cancels the running turn of every child agy stopped with its whole subtree. agy writes no idle
+   * notice and no CANCELED record for these, so nothing later in a transcript settles them. The
+   * children stay open: a new message revives them.
+   */
+  private async stopChildrenFromNotice(
+    ownerId: string,
+    emit: boolean,
+    stopTimestamp: number | null,
+  ): Promise<void> {
+    if (!emit) return;
+    // Snapshot children so descendants spawned after the notice boundary are not visited.
+    const children = this.childrenByParent.get(ownerId);
+    if (!children) return;
+    for (const child of children.slice()) {
+      await this.settleChild(child, { kind: "canceled" }, stopTimestamp, () =>
+        this.stopChildrenFromNotice(child.id, true, stopTimestamp),
+      );
+    }
   }
 
   /** Returns true when the sender is a child of `owner`, whether or not its turn finished. */
@@ -915,7 +976,11 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       const created = parseCreatedSubagent(rawContent);
       if (created) {
         if (
-          !this.handleDiscoveredChild(owner, pending, created, { emit, timestamp }) &&
+          !this.handleDiscoveredChild(owner, pending, created, {
+            emit,
+            timestamp,
+            createdTimestamp: stepCreatedTimestamp(step.content, step.created_at),
+          }) &&
           childOwner &&
           emit
         ) {
@@ -974,7 +1039,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       const list = parseManagedSubagentsList(rawContent);
       if (!list) return;
       for (const entry of list) {
-        if (entry.state === "idle") {
+        if (isManagedSubagentStopped(entry.state)) {
           await this.settleChildFromNotice(
             { kind: "idle", childId: entry.conversationId },
             true,
@@ -1038,7 +1103,8 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private async drainChildLines(
     child: ChildState,
     noticeTimestamp: number | null,
-    notice: SubagentNotice | null,
+    settlement: ChildSettlement | null,
+    onBoundary?: () => Promise<void>,
   ): Promise<boolean> {
     if (!isOpenChild(child) || this.closed) return false;
     let crossed = false;
@@ -1051,8 +1117,10 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
         if (isIdleFollowUpStep(step, noticeTimestamp, crossed)) {
           // The notice describes the turn before this later follow-up, so settle that turn first
           // and let the follow-up start its own turn instead of settling with the notice.
-          if (notice) this.applyNoticeSettlement(child, notice);
+          if (onBoundary) await onBoundary();
+          if (settlement) this.applyNoticeSettlement(child, settlement);
           crossed = true;
+          if (this.closed || !isOpenChild(child)) break;
         }
         await this.processStep(child, step, { emit: true });
       }
@@ -1074,13 +1142,14 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     owner: TranscriptOwnerState,
     pending: PendingTranscriptToolCall,
     created: CreatedSubagentRecord,
-    options: { emit: boolean; timestamp?: string },
+    options: { emit: boolean; timestamp?: string; createdTimestamp: number | null },
   ): boolean {
     const childId = created.conversationId;
     if (childId === this.context.nativeSessionId || this.children.has(childId)) return false;
     if (!canHaveSubagents(owner)) return false;
     // A session that was killed has no place in the tree for a new descendant.
-    if (this.children.get(owner.id)?.lifecycle.phase === "closed") return false;
+    const ownerChild = this.children.get(owner.id);
+    if (ownerChild?.lifecycle.phase === "closed") return false;
 
     const invokeInput = parseInvokeSubagentInput(pending.args);
     const isRootOwner = owner.id === this.rootOwner.id;
@@ -1100,8 +1169,16 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     this.childrenByParent.set(owner.id, siblings);
 
     if (!options.emit) return true;
+    const ownerWake =
+      !isRootOwner && ownerChild?.lifecycle.phase === "running"
+        ? ownerChild.lifecycle.wakeTimestamp
+        : null;
+    const initialWakeTimestamp =
+      options.createdTimestamp !== null && ownerWake !== null
+        ? Math.max(options.createdTimestamp, ownerWake)
+        : (options.createdTimestamp ?? ownerWake);
     this.openChild(child);
-    this.startChildTurn(child);
+    this.startChildTurn(child, initialWakeTimestamp);
     if (matchedInvocation) {
       this.emitParentSubagentToolCall(matchedInvocation, child);
       return true;
@@ -1271,8 +1348,9 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       }
       this.settlePendingToolCalls(child, { status: "canceled" });
       this.emitEvent({ type: "session.closed", sessionId: child.id }, options);
+    } else {
+      child.pendingToolCalls.length = 0;
     }
-    child.pendingToolCalls.length = 0;
     child.lifecycle = { phase: "closed" };
   }
 
@@ -1282,12 +1360,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     }
   }
 
-  /** Settles running tool call rows when a child stops before its GENERIC results arrive. */
+  /** Settles and consumes running tool call rows when a child stops before its GENERIC results arrive. */
   private settlePendingToolCalls(
     child: ChildState,
     outcome: { status: "canceled" } | { status: "failed"; errorMessage: string },
   ): void {
-    for (const pending of child.pendingToolCalls) {
+    for (const pending of child.pendingToolCalls.splice(0)) {
       if (!pending.emittedRunning) continue;
       // Teardown sets `closed` before this runs on shutdown, so use the close-safe path; it still
       // enforces the emitted-item and payload budgets.

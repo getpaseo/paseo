@@ -31,10 +31,16 @@ export function persistRowReorder(order: RowOrder, reorderedVisibleKeys: string[
   }
   const currentOrder = orderStore.getWorkspaceOrder(order.viewKey);
   if (!hasVisibleOrderChanged({ currentOrder, reorderedVisibleKeys })) return false;
-  orderStore.setWorkspaceOrder(
-    order.viewKey,
-    mergeWithRemainder({ currentOrder, reorderedVisibleKeys }),
-  );
+  const nextOrder = mergeWithRemainder({ currentOrder, reorderedVisibleKeys });
+  orderStore.setWorkspaceOrder(order.viewKey, nextOrder);
+  const reorderedSet = new Set(reorderedVisibleKeys);
+  for (const [otherViewKey, otherOrder] of Object.entries(orderStore.workspaceOrderByProject)) {
+    if (otherViewKey === order.viewKey) continue;
+    const remaining = otherOrder.filter((key) => !reorderedSet.has(key));
+    if (remaining.length !== otherOrder.length) {
+      orderStore.setWorkspaceOrder(otherViewKey, remaining);
+    }
+  }
   return true;
 }
 

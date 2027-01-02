@@ -183,7 +183,13 @@ function createGatedRuntime(
   // Where each attempt's code came from: a built-in and a configured plugin can share an ID.
   const sources: string[] = [];
   const running = new Set<string>();
-  const start = async (pluginId: string, source: string, publishTurn?: Promise<unknown>) => {
+  const listeners = new Set<(pluginId: string, error?: string) => void>();
+  const start = async (
+    pluginId: string,
+    source: string,
+    publishTurn?: Promise<unknown>,
+    canPublish: () => boolean = () => true,
+  ) => {
     begun.push(pluginId);
     sources.push(source);
     await gate(pluginId).promise.catch((error: unknown) => {
@@ -192,6 +198,7 @@ function createGatedRuntime(
       throw error;
     });
     await publishTurn;
+    if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
     running.add(pluginId);
   };
   const runtime: TestPluginRuntime = {
@@ -209,22 +216,30 @@ function createGatedRuntime(
       running.has(pluginId) && shared.tunnelProviders?.includes(pluginId)
         ? [{ id: "shared-tunnel", label: pluginId }]
         : [],
-    startPlugin: (pluginId, source, _canPublish, publishTurn) =>
-      start(pluginId, source, publishTurn),
+    startPlugin: (pluginId, source, canPublish, publishTurn) =>
+      start(pluginId, source, publishTurn, canPublish),
     startBuiltinPlugin: ({ id, directory }, publishTurn) => start(id, directory, publishTurn),
     stopPluginById: async (pluginId) => running.delete(pluginId),
     stopAll: async () => {
       running.clear();
     },
-    subscribe: () => () => undefined,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     bindPaseoSessionHost: () => undefined,
   };
   return {
     runtime,
     begun,
     sources,
+    running,
     finish: (pluginId: string) => gate(pluginId).resolve(),
     fail: (pluginId: string, error: Error) => gate(pluginId).reject(error),
+    emitExit: (pluginId: string, error: string) => {
+      running.delete(pluginId);
+      for (const listener of listeners) listener(pluginId, error);
+    },
   };
 }
 
@@ -3173,6 +3188,284 @@ export default function contribute() {
     await waitForProcessExit({ kind: "tcp", port });
     expect(service.catalog()).toEqual([]);
   }, 20_000);
+});
+
+describe("provider icon publication cancellation", () => {
+  const validIconSvg = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>';
+
+  function createReadyIconRuntime(
+    pluginId: string,
+    shared: { usageSources?: string[]; tunnelProviders?: string[] } = {},
+  ) {
+    const gated = createGatedRuntime(
+      { [pluginId]: [{ id: "plugin-agent", label: "Plugin agent", iconPath: "icon.svg" }] },
+      shared,
+    );
+    gated.finish(pluginId);
+    return gated;
+  }
+
+  function createGatedIconReader() {
+    const pending: Array<PromiseWithResolvers<string>> = [];
+    const started: Array<PromiseWithResolvers<void>> = [];
+    const ensureSlot = (index: number) => {
+      while (pending.length <= index) {
+        pending.push(Promise.withResolvers<string>());
+        started.push(Promise.withResolvers<void>());
+      }
+    };
+    let calls = 0;
+    const readProviderIcon = async () => {
+      const index = calls++;
+      ensureSlot(index);
+      started[index]!.resolve();
+      return pending[index]!.promise;
+    };
+    return {
+      readProviderIcon,
+      waitForRead: (index = 0) => {
+        ensureSlot(index);
+        return started[index]!.promise;
+      },
+      resolveRead: (index = 0) => {
+        ensureSlot(index);
+        pending[index]!.resolve(validIconSvg);
+      },
+      releaseAll: () => {
+        for (const gate of pending) gate.resolve(validIconSvg);
+      },
+    };
+  }
+
+  it("does not publish contributions when disable or remove interrupts a provider icon read", async () => {
+    for (const action of ["disable", "remove"] as const) {
+      const home = await mkdtemp(path.join(tmpdir(), `paseo-icon-cancel-${action}-`));
+      roots.push(home);
+      const pluginId = "icon-race";
+      const { runtime } = createReadyIconRuntime(pluginId, {
+        usageSources: [pluginId],
+        tunnelProviders: [pluginId],
+      });
+      const iconReader = createGatedIconReader();
+      const tunnelManager = new TunnelManager();
+      const store = createStore(home, {
+        [pluginId]: { source: "directory", path: `/plugins/${pluginId}`, enabled: false },
+      });
+      const service = createPluginTestServiceForStore({
+        home,
+        store,
+        runtime,
+        tunnelManager,
+        readProviderIcon: iconReader.readProviderIcon,
+      });
+      onTestFinished(async () => {
+        iconReader.releaseAll();
+        await service.stopAllPlugins();
+      });
+      await service.start();
+
+      const enabling = service.enablePlugin(pluginId);
+      void enabling.catch(() => {});
+      await iconReader.waitForRead(0);
+
+      const interrupting =
+        action === "disable" ? service.disablePlugin(pluginId) : service.removePlugin(pluginId);
+      await expect.poll(() => catalogIds(service)).toEqual([]);
+
+      iconReader.resolveRead(0);
+      await expect(enabling).rejects.toThrow(`Plugin start cancelled: ${pluginId}`);
+      await interrupting;
+
+      expect(service.getProviderRegistrations()).toEqual([]);
+      expect(await service.listUsageReports()).toEqual([]);
+      expect(await tunnelManager.listProviders()).toEqual([]);
+    }
+  });
+
+  it.each([false, true] as const)(
+    "publishes one clean provider after disable and re-enable interrupt an icon read (required: %s)",
+    async (required) => {
+      const home = await mkdtemp(path.join(tmpdir(), `paseo-icon-reenable-${required}-`));
+      roots.push(home);
+      const pluginId = "icon-reenable";
+      const { runtime } = createReadyIconRuntime(pluginId);
+      const iconReader = createGatedIconReader();
+      const store = createStore(home, {
+        [pluginId]: {
+          source: "directory",
+          path: `/plugins/${pluginId}`,
+          enabled: false,
+          ...(required ? { required: true } : {}),
+        },
+      });
+      const service = createPluginTestServiceForStore({
+        home,
+        store,
+        runtime,
+        readProviderIcon: iconReader.readProviderIcon,
+      });
+      onTestFinished(async () => {
+        iconReader.releaseAll();
+        await service.stopAllPlugins();
+      });
+      await service.start();
+
+      const enabling = service.enablePlugin(pluginId);
+      void enabling.catch(() => {});
+      await iconReader.waitForRead(0);
+
+      const disabling = service.disablePlugin(pluginId);
+      await expect.poll(() => store.get().plugins?.[pluginId]?.enabled).toBe(false);
+      const reenabling = service.enablePlugin(pluginId);
+      await expect.poll(() => store.get().plugins?.[pluginId]?.enabled).toBe(true);
+
+      iconReader.resolveRead(0);
+      iconReader.resolveRead(1);
+      await expect(enabling).rejects.toThrow(`Plugin start cancelled: ${pluginId}`);
+      await disabling;
+      await expect(reenabling).resolves.toMatchObject({
+        id: pluginId,
+        enabled: true,
+        status: "running",
+      });
+
+      expect(service.getProviderRegistrations().map(({ id }) => id)).toEqual(["plugin-agent"]);
+      const [item] = await service.listPlugins();
+      expect(item).toMatchObject({ id: pluginId, enabled: true, status: "running" });
+      expect(item?.error).toBeUndefined();
+    },
+  );
+
+  it("does not publish a provider and keeps the crash error when the plugin exits during an icon read", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-icon-crash-"));
+    roots.push(home);
+    const pluginId = "icon-crash";
+    const { runtime, emitExit } = createReadyIconRuntime(pluginId);
+    const iconReader = createGatedIconReader();
+    const store = createStore(home, {
+      [pluginId]: { source: "directory", path: `/plugins/${pluginId}`, enabled: false },
+    });
+    const service = createPluginTestServiceForStore({
+      home,
+      store,
+      runtime,
+      readProviderIcon: iconReader.readProviderIcon,
+    });
+    onTestFinished(async () => {
+      iconReader.releaseAll();
+      await service.stopAllPlugins();
+    });
+    await service.start();
+
+    const enabling = service.enablePlugin(pluginId);
+    void enabling.catch(() => {});
+    await iconReader.waitForRead(0);
+
+    emitExit(pluginId, "Plugin crashed during startup");
+    iconReader.resolveRead(0);
+
+    await expect(enabling).rejects.toThrow(`Plugin process exited: ${pluginId}`);
+    expect(service.getProviderRegistrations()).toEqual([]);
+    expect(await service.listPlugins()).toMatchObject([
+      {
+        id: pluginId,
+        enabled: true,
+        status: "failed",
+        error: "Plugin crashed during startup",
+      },
+    ]);
+  });
+
+  it("stops the orphaned runtime and fails closed if a disable save fails during a required reload icon read", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-icon-req-reload-"));
+    roots.push(home);
+    const pluginId = "guard";
+    const { runtime, running } = createReadyIconRuntime(pluginId);
+    const iconReader = createGatedIconReader();
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+    const store = createStore(home, {
+      [pluginId]: {
+        source: "directory",
+        path: `/plugins/${pluginId}`,
+        enabled: true,
+        required: true,
+      },
+    });
+    let releaseDisableSave: (() => void) | null = null;
+    const service = bindTestSessionHost(
+      createPluginTestServiceForStore({
+        home,
+        store,
+        runtime,
+        readProviderIcon: iconReader.readProviderIcon,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      }),
+    );
+    onTestFinished(async () => {
+      iconReader.releaseAll();
+      releaseDisableSave?.();
+      await service.stopAllPlugins();
+    });
+
+    iconReader.resolveRead(0);
+    await service.start();
+    expect(service.getProviderRegistrations().map(({ id }) => id)).toEqual(["plugin-agent"]);
+
+    store.patch = async () => {
+      await new Promise<void>((resolve) => {
+        releaseDisableSave = resolve;
+      });
+      throw new Error("disk full");
+    };
+
+    const reloading = service.reloadPlugin(pluginId);
+    void reloading.catch(() => {});
+    await iconReader.waitForRead(1);
+
+    const disabling = service.disablePlugin(pluginId);
+    void disabling.catch(() => {});
+    await expect.poll(() => releaseDisableSave !== null).toBe(true);
+
+    iconReader.resolveRead(1);
+    await expect.poll(() => running.has(pluginId)).toBe(false);
+    expect(failures).toEqual([]);
+
+    releaseDisableSave!();
+
+    await expect(disabling).rejects.toThrow("disk full");
+    await expect(reloading).rejects.toThrow(`Plugin start cancelled: ${pluginId}`);
+    expect(service.getProviderRegistrations()).toEqual([]);
+    expect(failures).toEqual([{ pluginId, reason: `Plugin start cancelled: ${pluginId}` }]);
+  });
+
+  it("does not publish a built-in provider when stopAllPlugins interrupts its icon read", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-icon-builtin-stop-"));
+    roots.push(home);
+    const pluginId = "core-builtin";
+    const { runtime } = createReadyIconRuntime(pluginId);
+    const iconReader = createGatedIconReader();
+    const service = createPluginTestServiceForStore({
+      home,
+      store: createStore(home),
+      runtime,
+      builtinPlugins: new BuiltinPluginLoader("/builtin", [pluginId]),
+      readProviderIcon: iconReader.readProviderIcon,
+    });
+    onTestFinished(async () => {
+      iconReader.releaseAll();
+      await service.stopAllPlugins();
+    });
+
+    const starting = service.start();
+    await iconReader.waitForRead(0);
+
+    const stopping = service.stopAllPlugins();
+    await expect.poll(() => catalogIds(service)).toEqual([]);
+
+    iconReader.resolveRead(0);
+    await Promise.all([starting, stopping]);
+    expect(service.getProviderRegistrations()).toEqual([]);
+  });
 });
 
 async function applyReviewedUpdate(service: PluginService, pluginId: string) {

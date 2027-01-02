@@ -53,6 +53,11 @@ function findProductionImportViolations(input: {
 const NODE_PTY_IMPORT_PATTERN =
   /(?:import\s+(?:type\s+)?[\s\S]*?\s+from\s+["']node-pty(?:\/[^"']*)?["']|export\s+(?:type\s+)?[\s\S]*?\s+from\s+["']node-pty(?:\/[^"']*)?["']|import\(\s*["']node-pty(?:\/[^"']*)?["']\s*\)|require\(\s*["']node-pty(?:\/[^"']*)?["']\s*\))/;
 
+const NODE_PTY_SPECIFIER_PATTERN = /["']node-pty(?:\/[^"']*)?["']/;
+
+const PTY_MODULE_REFERENCE_PATTERN =
+  /(?:from\s+|import\(\s*|require(?:\.resolve)?\(\s*)["'][^"']*\/pty(?:\/[^"']*)?["']/;
+
 const PTY_INTERNAL_IMPORT_PATTERN =
   /from\s+["'][^"']*\/pty\/internal\/|import\(\s*["'][^"']*\/pty\/internal\//;
 
@@ -66,6 +71,15 @@ describe("terminal/pty module boundary", () => {
     ).toEqual([]);
   });
 
+  it("restricts production node-pty package references and resolution to terminal/pty/", () => {
+    expect(
+      findProductionImportViolations({
+        allowedPrefix: ptyModulePrefix,
+        pattern: NODE_PTY_SPECIFIER_PATTERN,
+      }),
+    ).toEqual([]);
+  });
+
   it("forbids production imports into terminal/pty/internal/ from outside terminal/pty/", () => {
     expect(
       findProductionImportViolations({
@@ -73,5 +87,14 @@ describe("terminal/pty module boundary", () => {
         pattern: PTY_INTERNAL_IMPORT_PATTERN,
       }),
     ).toEqual([]);
+  });
+
+  it("keeps terminal-worker-runtime.ts free of node-pty and terminal/pty module references", () => {
+    const source = readFileSync(
+      path.join(serverSrcRoot, "terminal", "terminal-worker-runtime.ts"),
+      "utf8",
+    );
+    expect(source).not.toMatch(NODE_PTY_SPECIFIER_PATTERN);
+    expect(source).not.toMatch(PTY_MODULE_REFERENCE_PATTERN);
   });
 });

@@ -10,7 +10,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { access, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -21,12 +20,12 @@ import { listTerminalWorkerRecords, terminalWorkerDirectory } from "./terminal-w
 
 // A terminal worker outlives the installation that started it. An npm or desktop update
 // replaces that installation's files, so a worker launched from them would fail its next
-// terminal create (node-pty's spawn-helper, the zsh integration). A built daemon therefore
-// copies the worker bundle, its shell integration, the libghostty-vt WASM and node-pty into
-// $PASEO_HOME/terminal-worker/<paseoVersion>-<content hash>/ and launches the worker from there.
-// The hash keeps two builds of one version (a local rebuild) from sharing a copy. A copy is
-// removed once no worker record names it: after a worker drains, after a kill cleanup, and at
-// daemon start. Dev runs (.ts source) launch from source and copy nothing.
+// terminal create (native helper binaries, the zsh integration). A built daemon therefore
+// copies the worker bundle, its shell integration, the libghostty-vt WASM and its runtime
+// packages into $PASEO_HOME/terminal-worker/<paseoVersion>-<content hash>/ and launches the
+// worker from there. The hash keeps two builds of one version (a local rebuild) from sharing
+// a copy. A copy is removed once no worker record names it: after a worker drains, after a
+// kill cleanup, and at daemon start. Dev runs (.ts source) launch from source and copy nothing.
 
 export const TERMINAL_WORKER_BUNDLE_NAME = "terminal-worker.mjs";
 // Written last into a finished copy; a directory without it is an interrupted copy.
@@ -42,6 +41,13 @@ export class TerminalWorkerRuntimeError extends Error {
   }
 }
 
+/** A package staged under `node_modules/<name>/` inside a copied terminal worker runtime. */
+export interface WorkerRuntimePackage {
+  name: string;
+  directory: string;
+  paths: readonly string[];
+}
+
 /** What the launcher runs: the worker script, the node flags it needs, and the copy it is in. */
 export interface TerminalWorkerEntry {
   scriptPath: string;
@@ -52,11 +58,12 @@ export interface TerminalWorkerEntry {
 
 /**
  * The entry a daemon launches its worker from: the source file in dev, otherwise a copy of the
- * built bundle in this home, prepared on demand.
+ * built bundle and runtime packages in this home, prepared on demand.
  */
 export function resolveTerminalWorkerEntry(input: {
   paseoHome: string;
   paseoVersion: string;
+  resolvePackages: () => readonly WorkerRuntimePackage[];
 }): TerminalWorkerEntry {
   if (import.meta.url.endsWith(".ts")) {
     const scriptPath = fileURLToPath(new URL("./terminal-worker-process.ts", import.meta.url));
@@ -72,20 +79,18 @@ export function resolveTerminalWorkerEntry(input: {
       `The terminal worker bundle is missing from ${bundleDirectory}; rebuild @getpaseo/server (npm run build).`,
     );
   }
-  const require = createRequire(import.meta.url);
-  const nodePtyDirectory = path.dirname(require.resolve("node-pty/package.json"));
   return prepareTerminalWorkerRuntime({
     paseoHome: input.paseoHome,
     paseoVersion: input.paseoVersion,
     bundleDirectory,
-    nodePtyDirectory,
+    packages: input.resolvePackages(),
   });
 }
 
 function runtimeName(input: {
   paseoVersion: string;
   bundleDirectory: string;
-  nodePtyDirectory: string;
+  packages: readonly WorkerRuntimePackage[];
 }): string {
   const hash = createHash("sha256");
   hash.update(readFileSync(path.join(input.bundleDirectory, TERMINAL_WORKER_BUNDLE_NAME)));
@@ -95,7 +100,9 @@ function runtimeName(input: {
     hash.update(file);
     hash.update(readFileSync(path.join(wasmDirectory, file)));
   }
-  hash.update(readFileSync(path.join(input.nodePtyDirectory, "package.json")));
+  for (const pkg of input.packages) {
+    hash.update(readFileSync(path.join(pkg.directory, "package.json")));
+  }
   hash.update(`${process.platform}-${process.arch}`);
   const version = input.paseoVersion.replace(/[^A-Za-z0-9._-]/g, "_");
   return `${version}-${hash.digest("hex").slice(0, 12)}`;
@@ -112,26 +119,16 @@ function copyTree(source: string, destination: string): void {
     }
     return;
   }
+  mkdirSync(path.dirname(destination), { recursive: true });
   writeFileSync(destination, readFileSync(source));
-  // Keeps node-pty's spawn-helper executable.
+  // Preserves executable bits on staged native helper binaries.
   chmodSync(destination, stat.mode & 0o777);
 }
 
-function copyNodePty(source: string, destination: string): void {
+function copyPackage(pkg: WorkerRuntimePackage, destination: string): void {
   mkdirSync(destination, { recursive: true });
-  copyTree(path.join(source, "package.json"), path.join(destination, "package.json"));
-  copyTree(path.join(source, "lib"), path.join(destination, "lib"));
-  const native = [
-    path.join("build", "Release"),
-    path.join("prebuilds", `${process.platform}-${process.arch}`),
-  ].filter((relative) => existsSync(path.join(source, relative)));
-  if (native.length === 0) {
-    throw new TerminalWorkerRuntimeError(
-      `node-pty at ${source} has no native build for ${process.platform}-${process.arch}`,
-    );
-  }
-  for (const relative of native) {
-    copyTree(path.join(source, relative), path.join(destination, relative));
+  for (const relative of pkg.paths) {
+    copyTree(path.join(pkg.directory, relative), path.join(destination, relative));
   }
 }
 
@@ -140,14 +137,15 @@ function isCompleteRuntime(directory: string): boolean {
 }
 
 /**
- * Copies the worker bundle, its shell integration, the libghostty-vt WASM and node-pty into this
- * home, unless a finished copy of the same content is already there. Returns the entry to launch from the copy.
+ * Copies the worker bundle, its shell integration, the libghostty-vt WASM and the given runtime
+ * packages into this home, unless a finished copy of the same content is already there. Returns
+ * the entry to launch from the copy.
  */
 export function prepareTerminalWorkerRuntime(input: {
   paseoHome: string;
   paseoVersion: string;
   bundleDirectory: string;
-  nodePtyDirectory: string;
+  packages: readonly WorkerRuntimePackage[];
 }): TerminalWorkerEntry {
   const root = terminalWorkerDirectory(input.paseoHome);
   ensurePrivateDirectory(root);
@@ -177,7 +175,9 @@ export function prepareTerminalWorkerRuntime(input: {
       path.join(input.bundleDirectory, GHOSTTY_WASM_DIRECTORY),
       path.join(temporary, GHOSTTY_WASM_DIRECTORY),
     );
-    copyNodePty(input.nodePtyDirectory, path.join(temporary, "node_modules", "node-pty"));
+    for (const pkg of input.packages) {
+      copyPackage(pkg, path.join(temporary, "node_modules", ...pkg.name.split("/")));
+    }
     writeFileSync(
       path.join(temporary, RUNTIME_MARKER),
       `${JSON.stringify({ paseoVersion: input.paseoVersion, copiedAt: new Date().toISOString() })}\n`,
@@ -198,7 +198,7 @@ export function prepareTerminalWorkerRuntime(input: {
 // one of these codes is retried for a short window. On Linux and macOS the same codes mean the
 // daemon user cannot delete the copy, which never clears, so the delete fails at once. Each attempt
 // is a single rm: rm's own maxRetries repeats at every directory level, so a file that stays locked
-// deep in node-pty would hold daemon start and stop far past any window.
+// deep in a staged package would hold daemon start and stop far past any window.
 const TRANSIENT_REMOVE_ERRORS = new Set<string>(
   process.platform === "win32" ? ["EPERM", "EBUSY", "EACCES", "ENOTEMPTY"] : [],
 );

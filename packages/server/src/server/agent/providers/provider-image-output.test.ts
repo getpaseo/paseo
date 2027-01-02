@@ -10,14 +10,13 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import MarkdownIt from "markdown-it";
-import { projectTimelineRows } from "../timeline-projection.js";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { isProviderImageMessageId } from "@getpaseo/protocol/timeline-turn";
 import {
   MAX_PROVIDER_IMAGE_BYTES,
   isProviderImageMarkdown,
-  renderProviderImageOutputAsAssistantMarkdown,
   sanitizeToolCallImages,
 } from "./provider-image-output.js";
 
@@ -29,6 +28,7 @@ const originalPaseoHome = process.env.PASEO_HOME;
 let testHome: string | null = null;
 let materializeProviderImage: typeof import("./provider-image-output.js").materializeProviderImage;
 let materializeProviderImageBytes: typeof import("./provider-image-output.js").materializeProviderImageBytes;
+let materializeToolCallImages: typeof import("./provider-image-output.js").materializeToolCallImages;
 
 function useTempPaseoHome(): string {
   testHome = mkdtempSync(path.join(os.tmpdir(), "paseo-provider-images-"));
@@ -43,16 +43,8 @@ function attachmentsDir(): string {
   return path.join(testHome, "paseo-attachments");
 }
 
-async function renderImageMarkdown(imagePath: string): Promise<string> {
-  const item = await renderProviderImageOutputAsAssistantMarkdown({ path: imagePath });
-  if (!item || item.type !== "assistant_message") {
-    throw new Error("Expected provider image output to render as assistant markdown.");
-  }
-  return item.text;
-}
-
-describe("isProviderImageMarkdown", () => {
-  test("matches the markdown emitted for a materialized attachment", () => {
+describe("isProviderImageMarkdown (pre-v0.24 saved history compat)", () => {
+  test("matches legacy markdown emitted for materialized attachments", () => {
     expect(isProviderImageMarkdown(`![Image](/tmp/paseo-attachments/${HASH}.png)`)).toBe(true);
     expect(isProviderImageMarkdown(`![Image](/tmp/paseo-attachments-a1B2c3/${HASH}.png)`)).toBe(
       true,
@@ -63,106 +55,19 @@ describe("isProviderImageMarkdown", () => {
     expect(isProviderImageMarkdown(`![shot](/var/folders/x/paseo-attachments/${HASH}.webp)`)).toBe(
       true,
     );
-    // Windows: backslash path separators are doubled by escapeMarkdownImageSource.
+    // Windows: backslash path separators were doubled in legacy history, or written as file URIs.
     expect(
       isProviderImageMarkdown(
         `![Image](C:\\\\Users\\\\me\\\\AppData\\\\Local\\\\Temp\\\\paseo-attachments\\\\${HASH}.png)`,
       ),
     ).toBe(true);
-  });
-
-  test("emits Windows file paths as file URIs", async () => {
-    const markdown = await renderImageMarkdown(
-      `C:\\Users\\me\\AppData\\Local\\Temp\\paseo-attachments\\${HASH}.png`,
-    );
-
-    expect(markdown).toBe(
-      `\n\n![Image](file:///C:/Users/me/AppData/Local/Temp/paseo-attachments/${HASH}.png)\n\n`,
-    );
-    expect(isProviderImageMarkdown(markdown)).toBe(true);
-  });
-
-  test("emits POSIX file paths with spaces as valid file URI markdown", async () => {
-    const markdown = await renderImageMarkdown(
-      "/home/user/Projects/Project With Spaces/screenshot.png",
-    );
-
-    expect(markdown).toBe(
-      "\n\n![Image](file:///home/user/Projects/Project%20With%20Spaces/screenshot.png)\n\n",
-    );
-  });
-
-  test("encodes URI-significant characters in POSIX file paths", async () => {
-    const markdown = await renderImageMarkdown("/tmp/screenshot#1?draft.png");
-
-    expect(markdown).toBe("\n\n![Image](file:///tmp/screenshot%231%3Fdraft.png)\n\n");
-  });
-
-  test.each([
-    ["drive path", "C:\\foo\\bar.png", "file:///C:/foo/bar.png"],
-    ["extended-length local drive path", "\\\\?\\C:\\foo\\bar.png", "file:///C:/foo/bar.png"],
-    [
-      "UNC backslash path",
-      "\\\\wsl.localhost\\Ubuntu\\home\\me\\proj\\shot.png",
-      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
-    ],
-    [
-      "UNC forward-slash path",
-      "//wsl.localhost/Ubuntu/home/me/proj/shot.png",
-      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
-    ],
-    [
-      "extended UNC path",
-      "\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home\\me\\proj\\shot.png",
-      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
-    ],
-    [
-      "UNC file URI",
-      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
-      "file://wsl.localhost/Ubuntu/home/me/proj/shot.png",
-    ],
-  ])("formats %s in provider markdown output", async (_label, imagePath, expectedUri) => {
-    expect(await renderImageMarkdown(imagePath)).toBe(`\n\n![Image](${expectedUri})\n\n`);
-  });
-
-  test.each([
-    ["Win32 device pipe path", "\\\\.\\pipe\\foo"],
-    ["Win32 forward-slash device pipe path", "//./pipe/foo"],
-    ["Win32 volume device path", "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}"],
-    ["Win32 globalroot device path", "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\x.png"],
-    ["malformed file URI without share", "file://host"],
-    ["single-slash file URI", "file:/tmp/x.png"],
-    ["device path in file URI", "file:///\\\\.\\pipe\\foo"],
-  ])("omits %s in provider markdown output", async (_label, imagePath) => {
-    expect(await renderProviderImageOutputAsAssistantMarkdown({ path: imagePath })).toEqual({
-      type: "assistant_message",
-      text: "Image output was omitted because it was not available as a file path or URL.",
-    });
-  });
-
-  test("returns null when no path, url, or data is provided", async () => {
-    expect(await renderProviderImageOutputAsAssistantMarkdown({})).toBeNull();
-  });
-
-  test("preserves local drive file URIs and HTTPS URLs in provider markdown output", async () => {
-    expect(await renderImageMarkdown("file:///C:/foo/bar.png")).toBe(
-      "\n\n![Image](file:///C:/foo/bar.png)\n\n",
-    );
-    expect(await renderImageMarkdown("file:///tmp/chart.png?v=1#preview")).toBe(
-      "\n\n![Image](file:///tmp/chart.png)\n\n",
-    );
-    expect(await renderImageMarkdown("file:///tmp/screenshot%231%3Fdraft.png?v=2#preview")).toBe(
-      "\n\n![Image](file:///tmp/screenshot%231%3Fdraft.png)\n\n",
-    );
-    expect(await renderImageMarkdown("\\\\?\\C:\\foo\\bar.png")).toBe(
-      "\n\n![Image](file:///C:/foo/bar.png)\n\n",
-    );
     expect(
-      await renderProviderImageOutputAsAssistantMarkdown({ url: "https://example.com/a.png" }),
-    ).toEqual({
-      type: "assistant_message",
-      text: "\n\n![Image](https://example.com/a.png)\n\n",
-    });
+      isProviderImageMarkdown(
+        `\n\n![Image](file:///C:/Users/me/AppData/Local/Temp/paseo-attachments/${HASH}.png)\n\n`,
+      ),
+    ).toBe(true);
+    expect(isProviderImageMessageId("tool-image:call-123:0")).toBe(true);
+    expect(isProviderImageMessageId("assistant-1")).toBe(false);
   });
 
   test("rejects user-authored markdown that is not a materialized attachment", () => {
@@ -177,7 +82,7 @@ describe("isProviderImageMarkdown", () => {
 beforeEach(async () => {
   useTempPaseoHome();
   vi.resetModules();
-  ({ materializeProviderImage, materializeProviderImageBytes } =
+  ({ materializeProviderImage, materializeProviderImageBytes, materializeToolCallImages } =
     await import("./provider-image-output.js"));
 });
 
@@ -237,16 +142,11 @@ describe("materializeProviderImage", () => {
     expect(readdirSync(attachmentsDir())).toHaveLength(1);
   });
 
-  test("emits markdown that isProviderImageMarkdown still recognizes", async () => {
-    const item = await renderProviderImageOutputAsAssistantMarkdown(
-      { data: "YWJjMTIz", mimeType: "image/png" },
-      { materialize: materializeProviderImage },
+  test("writes paths that legacy isProviderImageMarkdown still recognizes", async () => {
+    const saved = await materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
+    expect(isProviderImageMarkdown(`\n\n![Image](${pathToFileURL(saved.path).href})\n\n`)).toBe(
+      true,
     );
-
-    if (!item || item.type !== "assistant_message") {
-      throw new Error("Expected provider image output to render as assistant markdown.");
-    }
-    expect(isProviderImageMarkdown(item.text)).toBe(true);
   });
 
   // The whole point of moving out of the temp dir is that nothing deletes these
@@ -265,55 +165,6 @@ describe("materializeProviderImage", () => {
 
     expect(existsSync(image.path)).toBe(true);
   });
-});
-
-describe("provider image paragraph boundaries", () => {
-  test.each(["", "\n"])("keeps image outputs separate from prose ending in %j", async (ending) => {
-    const image = await renderProviderImageOutputAsAssistantMarkdown({
-      url: "https://example.com/chart.png",
-    });
-    if (!image) throw new Error("Expected image output");
-    const projected = projectTimelineRows({
-      mode: "projected",
-      rows: [
-        {
-          seq: 1,
-          timestamp: "2026-10-16T15:08:23Z",
-          item: { type: "assistant_message", text: `Before${ending}`, messageId: "commentary" },
-        },
-        { seq: 2, timestamp: "2026-10-16T15:08:24Z", item: image },
-        {
-          seq: 3,
-          timestamp: "2026-10-16T15:08:25Z",
-          item: { type: "assistant_message", text: "After" },
-        },
-      ],
-    });
-    expect(projected).toHaveLength(1);
-    const item = projected[0]!.item;
-    if (item.type !== "assistant_message") throw new Error("Expected assistant message");
-    const paragraphs = new MarkdownIt()
-      .parse(item.text, {})
-      .filter((token) => token.type === "inline");
-    expect(paragraphs.map((token) => token.content)).toEqual([
-      "Before",
-      "![Image](https://example.com/chart.png)",
-      "After",
-    ]);
-  });
-});
-
-test("materialized image output retains paragraph boundaries and attachment recognition", async () => {
-  const item = await renderProviderImageOutputAsAssistantMarkdown(
-    { data: "YWJjMTIz", mimeType: "image/png" },
-    { materialize: async () => ({ path: `/tmp/paseo-attachments/${HASH}.png` }) },
-  );
-  expect(item).toEqual({
-    type: "assistant_message",
-    text: `\n\n![Image](file:///tmp/paseo-attachments/${HASH}.png)\n\n`,
-  });
-  if (!item || item.type !== "assistant_message") throw new Error("Expected image output");
-  expect(isProviderImageMarkdown(item.text)).toBe(true);
 });
 
 test("repeated content is reused without rewriting the attachment", async () => {
@@ -381,14 +232,8 @@ test("rejects oversized materialization before work and leaves the queue usable"
   await expect(materializeProviderImage({ data, mimeType: "image/png" })).rejects.toThrow(
     "exceeds",
   );
-  const omitted = await renderProviderImageOutputAsAssistantMarkdown(
-    { data, mimeType: "image/png" },
-    { materialize: materializeProviderImage },
-  );
-  expect(omitted).toEqual({
-    type: "assistant_message",
-    text: "Image output was omitted because it was not available as a file path or URL.",
-  });
+  const omitted = await materializeToolCallImages([{ data, mimeType: "image/png" }]);
+  expect(omitted).toBeUndefined();
   const image = await materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
   expect(readFileSync(image.path).toString()).toBe("abc123");
 });
@@ -532,33 +377,6 @@ test("a busy event loop does not spend the image decode budget", async () => {
   expect(decodeYields).toBeLessThanOrEqual(1);
 });
 
-test("derives a deterministic messageId from toolCallId and imageIndex", async () => {
-  const first = await renderProviderImageOutputAsAssistantMarkdown(
-    { path: "/tmp/shots/tool-output.png" },
-    { toolCallId: "call-123", imageIndex: 0 },
-  );
-  const second = await renderProviderImageOutputAsAssistantMarkdown(
-    { path: "/tmp/shots/tool-output-2.png" },
-    { toolCallId: "call-123", imageIndex: 1 },
-  );
-  const sameAgain = await renderProviderImageOutputAsAssistantMarkdown(
-    { path: "/tmp/shots/tool-output.png" },
-    { toolCallId: "call-123", imageIndex: 0 },
-  );
-
-  expect(first).toEqual({
-    type: "assistant_message",
-    messageId: "tool-image:call-123:0",
-    text: "\n\n![Image](file:///tmp/shots/tool-output.png)\n\n",
-  });
-  expect(second).toEqual({
-    type: "assistant_message",
-    messageId: "tool-image:call-123:1",
-    text: "\n\n![Image](file:///tmp/shots/tool-output-2.png)\n\n",
-  });
-  expect(sameAgain).toEqual(first);
-});
-
 describe("materializeProviderImageBytes", () => {
   test("writes raster bytes atomically, normalizes MIME aliases, and deduplicates identical content", async () => {
     const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
@@ -635,6 +453,104 @@ describe("sanitizeToolCallImages", () => {
 
     expect(
       sanitizeToolCallImages([{ source: "http://example.com/only-unsafe.png" }]),
+    ).toBeUndefined();
+  });
+});
+
+describe("materializeToolCallImages", () => {
+  test("prefers supplied inline data or raw bytes over volatile paths", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const webpBase64 = Buffer.from("RIFF-webp-payload").toString("base64");
+
+    const images = await materializeToolCallImages(
+      [
+        {
+          bytes: pngBytes,
+          mimeType: "image/png",
+          path: "/tmp/volatile-1.png",
+          altText: "From bytes",
+        },
+        {
+          data: `data:image/webp;base64,${webpBase64}`,
+          path: "/tmp/volatile-2.webp",
+          altText: "From data URI",
+        },
+      ],
+      { fallbackFilePath: "/tmp/fallback.png" },
+    );
+
+    expect(images).toHaveLength(2);
+    expect(images?.[0]).toEqual({
+      source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+      mimeType: "image/png",
+      alt: "From bytes",
+    });
+    expect(images?.[1]).toEqual({
+      source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.webp$/),
+      mimeType: "image/webp",
+      alt: "From data URI",
+    });
+    expect(readFileSync(images![0]!.source).equals(Buffer.from(pngBytes))).toBe(true);
+    expect(readFileSync(images![1]!.source).toString()).toBe("RIFF-webp-payload");
+  });
+
+  test("logs a warning and falls back to safe image.path or fallbackFilePath when materialization fails", async () => {
+    const warnings: Array<{ payload: unknown; message?: string }> = [];
+    const logger = {
+      warn(payload: unknown, message?: string) {
+        warnings.push({ payload, message });
+      },
+    };
+
+    const withImagePath = await materializeToolCallImages(
+      [{ data: "!!!", mimeType: "image/png", path: "/workspace/preferred.png", altText: "Shot" }],
+      { fallbackFilePath: "/workspace/fallback.png", logger, callId: "call-1" },
+    );
+    expect(withImagePath).toEqual([
+      { source: "/workspace/preferred.png", mimeType: "image/png", alt: "Shot" },
+    ]);
+
+    const withFallbackPath = await materializeToolCallImages(
+      [{ data: "!!!", mimeType: "image/jpeg" }],
+      { fallbackFilePath: "/workspace/fallback.jpg", logger, callId: "call-2" },
+    );
+    expect(withFallbackPath).toEqual([
+      { source: "/workspace/fallback.jpg", mimeType: "image/jpeg" },
+    ]);
+
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toMatchObject({
+      payload: expect.objectContaining({ callId: "call-1" }),
+      message: "tool_call_image_materialize_failed",
+    });
+    expect(warnings[1]).toMatchObject({
+      payload: expect.objectContaining({ callId: "call-2" }),
+      message: "tool_call_image_materialize_failed",
+    });
+  });
+
+  test("rejects unsafe schemes, SVG sources, and non-raster MIME types including on fallback", async () => {
+    const images = await materializeToolCallImages(
+      [
+        { url: "http://example.com/insecure.png" },
+        { url: "blob:https://example.com/id" },
+        { url: "javascript:alert(1)" },
+        { path: "/workspace/icon.svg" },
+        { data: "data:image/svg+xml;base64,PHN2Zz4=", path: "/workspace/deceptive.png" },
+        { data: "YWJj", mimeType: "application/pdf", path: "/workspace/doc.png" },
+        { url: "https://cdn.example.com/chart.png", mimeType: "IMAGE/PNG" },
+      ],
+      { fallbackFilePath: "/workspace/also-fallback.png" },
+    );
+
+    expect(images).toEqual([
+      { source: "https://cdn.example.com/chart.png", mimeType: "image/png" },
+    ]);
+    expect(await materializeToolCallImages([])).toBeUndefined();
+    expect(
+      await materializeToolCallImages([{ path: "/workspace/only.svg" }], {
+        fallbackFilePath: "/workspace/not-used-when-no-inline.png",
+      }),
     ).toBeUndefined();
   });
 });

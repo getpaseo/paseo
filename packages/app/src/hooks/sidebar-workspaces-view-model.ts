@@ -11,6 +11,11 @@ import type {
 } from "@/projects/workspace-structure";
 import { projectNameForWorkspace } from "@/components/sidebar/workspace-meta-row/workspace-meta-facts";
 import { aggregateSidebarStateBuckets } from "@/utils/sidebar-agent-state";
+import {
+  prependMissingOrderKeys,
+  reconcileProjectOrder,
+  reconcileWorkspaceOrders,
+} from "@/utils/sidebar-reorder";
 import { shortenPath } from "@/utils/shorten-path";
 import type { WorkspaceAgentActivity } from "@/utils/workspace-agent-activity";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
@@ -67,6 +72,7 @@ export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
 
 export interface SidebarProjectEntry {
   viewKey: string;
+  projectKey: string | null;
   projectName: string;
   projectKind: WorkspaceStructureProject["projectKind"];
   iconWorkingDir: string;
@@ -470,6 +476,7 @@ export function buildSidebarProjectsFromHostProjects(input: {
 
   return input.projects.map((project) => ({
     viewKey: project.viewKey,
+    projectKey: project.projectKey,
     projectName: project.projectName,
     projectKind: project.projectKind,
     iconWorkingDir: project.iconWorkingDir,
@@ -569,22 +576,7 @@ export function appendMissingOrderKeys(input: {
   return [...input.currentOrder, ...missingKeys];
 }
 
-export function prependMissingOrderKeys(input: {
-  currentOrder: string[];
-  visibleKeys: string[];
-}): string[] {
-  if (input.visibleKeys.length === 0) {
-    return input.currentOrder;
-  }
-
-  const existingKeys = new Set(input.currentOrder);
-  const missingKeys = input.visibleKeys.filter((key) => !existingKeys.has(key));
-  if (missingKeys.length === 0) {
-    return input.currentOrder;
-  }
-
-  return [...missingKeys, ...input.currentOrder];
-}
+export { prependMissingOrderKeys };
 
 export interface SidebarOrderUpdates {
   projectOrder: string[] | null;
@@ -600,24 +592,22 @@ export function computeSidebarOrderUpdates(input: {
     return { projectOrder: null, workspaceOrders: [] };
   }
 
-  const nextProjectOrder = appendMissingOrderKeys({
+  const projectOrder = reconcileProjectOrder({
     currentOrder: input.persistedProjectOrder,
-    visibleKeys: input.projects.map((project) => project.viewKey),
+    projects: input.projects,
   });
-  const projectOrder = nextProjectOrder === input.persistedProjectOrder ? null : nextProjectOrder;
 
-  const workspaceOrders: Array<{ projectViewKey: string; order: string[] }> = [];
-  for (const project of input.projects) {
-    if (!input.getWorkspaceOrder) break;
-    const persistedWorkspaceOrder = input.getWorkspaceOrder(project.viewKey);
-    const nextWorkspaceOrder = prependMissingOrderKeys({
-      currentOrder: persistedWorkspaceOrder,
-      visibleKeys: project.workspaces.map((workspace) => workspace.workspaceKey),
-    });
-    if (nextWorkspaceOrder !== persistedWorkspaceOrder) {
-      workspaceOrders.push({ projectViewKey: project.viewKey, order: nextWorkspaceOrder });
-    }
-  }
+  const workspaceOrders = input.getWorkspaceOrder
+    ? reconcileWorkspaceOrders({
+        projects: input.projects.map((project) => ({
+          viewKey: project.viewKey,
+          projectKey: project.projectKey,
+          hosts: project.hosts,
+          workspaceKeys: project.workspaces.map((workspace) => workspace.workspaceKey),
+        })),
+        getWorkspaceOrder: input.getWorkspaceOrder,
+      }).updates
+    : [];
 
   return { projectOrder, workspaceOrders };
 }

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { buildInternalWorkerCommand } from "../server/internal-process/index.js";
 import { ensurePrivateDirectory } from "../server/private-files.js";
+import { resolveNodePtyRuntimePackage } from "./pty/runtime-package/index.js";
 import {
   readTerminalWorkerRecord,
   terminalWorkerDirectory,
@@ -33,7 +34,13 @@ export async function launchTerminalWorker(input: {
 }): Promise<{ record: TerminalWorkerRecord; recordPath: string }> {
   const recordId = randomUUID();
   ensurePrivateDirectory(terminalWorkerDirectory(input.paseoHome));
-  const entry = input.entry ?? resolveTerminalWorkerEntry(input);
+  const entry =
+    input.entry ??
+    resolveTerminalWorkerEntry({
+      paseoHome: input.paseoHome,
+      paseoVersion: input.paseoVersion,
+      resolvePackages: () => [resolveNodePtyRuntimePackage()],
+    });
   const launch = buildInternalWorkerCommand({
     role: "terminal-worker",
     scriptPath: entry.scriptPath,

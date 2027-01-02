@@ -21,6 +21,7 @@ import type {
   SavePluginImageInput,
 } from "./provider.js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import {
@@ -12962,6 +12963,30 @@ async function openExtensionSession(
   return provider;
 }
 
+/** Opens a session whose host can ask whether the agent may be stopped. */
+async function openProbedSession(options: Parameters<typeof openExtensionSession>[0] = {}) {
+  const provider = await openExtensionSession({
+    capabilities: [...EXTENSION_HOST_CAPABILITIES, "session.can_stop_runtime"],
+    ...options,
+  });
+  let probes = 0;
+  async function canStop(): Promise<boolean> {
+    const requestId = `can-stop-${++probes}`;
+    await provider.connection.send({
+      type: "session.can_stop_runtime",
+      requestId,
+      sessionId: "session-1",
+    });
+    const reply = await waitForEvent(
+      provider.events,
+      (event) => event.type === "session.can_stop_runtime" && event.requestId === requestId,
+    );
+    if (reply.type !== "session.can_stop_runtime") throw new Error("Unexpected reply");
+    return reply.canStop;
+  }
+  return { ...provider, canStop };
+}
+
 function sendPrompt(
   connection: ProviderConnection,
   clientMessageId: string,
@@ -16323,29 +16348,6 @@ describe("ACP session.can_stop_runtime", () => {
     },
   };
 
-  async function openStoppableSession(options: ExtensionProviderOptions = {}) {
-    const provider = await openExtensionSession({
-      capabilities: [...EXTENSION_HOST_CAPABILITIES, "session.can_stop_runtime"],
-      ...options,
-    });
-    let probes = 0;
-    async function canStop(): Promise<boolean> {
-      const requestId = `can-stop-${++probes}`;
-      await provider.connection.send({
-        type: "session.can_stop_runtime",
-        requestId,
-        sessionId: "session-1",
-      });
-      const reply = await waitForEvent(
-        provider.events,
-        (event) => event.type === "session.can_stop_runtime" && event.requestId === requestId,
-      );
-      if (reply.type !== "session.can_stop_runtime") throw new Error("Unexpected reply");
-      return reply.canStop;
-    }
-    return { ...provider, canStop };
-  }
-
   const itemArrived = (events: ProviderEvent[], id: string, status: string) =>
     waitForEvent(
       events,
@@ -16357,7 +16359,7 @@ describe("ACP session.can_stop_runtime", () => {
     );
 
   it("offers the capability and allows stopping an idle session", async () => {
-    const { connection, events, canStop } = await openStoppableSession();
+    const { connection, events, canStop } = await openProbedSession();
 
     expect(connection.capabilities).toContain("session.can_stop_runtime");
     expect(events.find((event) => event.type === "session.opened")).toMatchObject({
@@ -16367,7 +16369,7 @@ describe("ACP session.can_stop_runtime", () => {
   });
 
   it("refuses while a prompt is running", async () => {
-    const { connection, events, agent, canStop } = await openStoppableSession({
+    const { connection, events, agent, canStop } = await openProbedSession({
       harness: holdPrompts,
     });
     await sendPrompt(connection, "turn-1");
@@ -16404,7 +16406,7 @@ describe("ACP session.can_stop_runtime", () => {
       },
     },
   ])("refuses while $name is waiting for the user", async ({ method, params }) => {
-    const { connection, events, agent, canStop } = await openStoppableSession();
+    const { connection, events, agent, canStop } = await openProbedSession();
     const answered = agent().request(method, params);
     await expect.poll(() => permissionRequests(events)).toHaveLength(1);
 
@@ -16421,7 +16423,7 @@ describe("ACP session.can_stop_runtime", () => {
   });
 
   it("answers while a replacement prompt is still waiting for the running one to stop", async () => {
-    const { connection, events, agent, canStop } = await openStoppableSession({
+    const { connection, events, agent, canStop } = await openProbedSession({
       harness: holdPrompts,
     });
     await sendPrompt(connection, "turn-1");
@@ -16455,7 +16457,7 @@ describe("ACP session.can_stop_runtime", () => {
         ],
       },
     ];
-    const { connection, events, canStop } = await openStoppableSession({
+    const { connection, events, canStop } = await openProbedSession({
       harness: {
         configOptions,
         handleRequest(instance, request) {
@@ -16492,7 +16494,7 @@ describe("ACP session.can_stop_runtime", () => {
       running: "running",
     },
   ])("refuses while $name is unfinished between turns", async ({ method, id, running }) => {
-    const { events, agent, canStop } = await openStoppableSession({
+    const { events, agent, canStop } = await openProbedSession({
       transformers: [compaction, backgroundJobRow],
     });
     agent().notify(method, { status: running });
@@ -16516,7 +16518,7 @@ describe("ACP session.can_stop_runtime", () => {
   };
 
   it("refuses while a tool that holds turns open is running between turns", async () => {
-    const { events, agent, canStop } = await openStoppableSession({
+    const { events, agent, canStop } = await openProbedSession({
       acpOptions: holdsTurnExceptDaemons,
     });
     notifySession(agent(), backgroundTool("job", "in_progress"));
@@ -16533,10 +16535,500 @@ describe("ACP session.can_stop_runtime", () => {
     { name: "a tool the provider lets turns end over", acpOptions: holdsTurnExceptDaemons },
     { name: "a provider that never holds turns for tools", acpOptions: undefined },
   ])("allows stopping over $name", async ({ acpOptions }) => {
-    const { events, agent, canStop } = await openStoppableSession({ acpOptions });
+    const { events, agent, canStop } = await openProbedSession({ acpOptions });
     notifySession(agent(), backgroundTool("daemon", "in_progress"));
     await itemArrived(events, "daemon", "running");
 
     await expect(canStop()).resolves.toBe(true);
+  });
+});
+
+describe("ACP vendor session_state", () => {
+  const backgroundActive = z.boolean().optional();
+  const sessionStateSchema = z.union([
+    z.object({ state: z.literal("running"), backgroundActive }),
+    z.object({
+      state: z.literal("idle"),
+      stopReason: z.enum(["end_turn", "cancelled"]).optional(),
+      backgroundActive,
+    }),
+    z.object({
+      state: z.literal("idle"),
+      stopReason: z.literal("error"),
+      error: z.object({ message: z.string() }).optional(),
+      backgroundActive,
+    }),
+  ]);
+  type SessionState = z.infer<typeof sessionStateSchema>;
+
+  const reportsState: AcpTransformer = {
+    notification({ method, params }) {
+      if (method === "_vendor/state") {
+        return { type: "session_state", ...sessionStateSchema.parse(params) };
+      }
+      if (method === "_vendor/usage") return { type: "usage", usage: { outputTokens: 7 } };
+      if (method !== "_vendor/note") return null;
+      const { text } = params as { text: string };
+      return { type: "timeline", item: { type: "assistant_message", id: text, text } };
+    },
+  };
+
+  const reportState = (instance: ConnectorInstance, state: SessionState) =>
+    instance.notify("_vendor/state", state);
+
+  const openReportingSession = (options: Parameters<typeof openExtensionSession>[0] = {}) =>
+    openProbedSession({
+      ...options,
+      transformers: [reportsState, ...(options.transformers ?? [])],
+    });
+
+  const turns = (events: ProviderEvent[]) =>
+    events.flatMap((event) => (event.type === "session.turn" ? [event] : []));
+
+  /** Waits for the `count`th turn the agent opened itself and returns its ID. */
+  async function wakeStarted(events: ProviderEvent[], count = 1): Promise<string> {
+    const wakes = () =>
+      turns(events).filter((turn) => turn.state === "started" && !turn.turnId.startsWith("acp:m-"));
+    await expect.poll(() => wakes().length).toBe(count);
+    return wakes().at(-1)!.turnId;
+  }
+
+  /** Waits until every frame the agent has sent so far has been handled. */
+  async function settled(provider: { events: ProviderEvent[]; agent: () => ConnectorInstance }) {
+    const text = `settled-${provider.events.length}`;
+    provider.agent().notify("_vendor/note", { text });
+    await waitForEvent(
+      provider.events,
+      (event) => event.type === "timeline.item" && event.item.id === text,
+    );
+  }
+
+  const assistantTexts = (events: ProviderEvent[]) =>
+    events.flatMap((event) =>
+      event.type === "timeline.item" && event.item.type === "assistant_message"
+        ? [{ id: event.item.id, text: event.item.text }]
+        : [],
+    );
+
+  /** Turn states, usage and assistant text in the order the host received them. */
+  const turnStory = (events: ProviderEvent[]) =>
+    events.flatMap((event) => {
+      if (event.type === "session.turn") return [event.state];
+      if (event.type === "session.usage") return ["usage"];
+      if (event.type !== "timeline.item" || event.item.type !== "assistant_message") return [];
+      return [event.item.text];
+    });
+
+  function interrupt(connection: ProviderConnection) {
+    return connection.send({
+      type: "session.interrupt",
+      requestId: "interrupt",
+      sessionId: "session-1",
+    });
+  }
+
+  const interrupted = (events: ProviderEvent[]) =>
+    waitForEvent(
+      events,
+      (event) => event.type === "request.completed" && event.requestId === "interrupt",
+    );
+
+  it("runs work the agent starts itself as a turn of its own", async () => {
+    const provider = await openReportingSession();
+    const { connection, events, agent, canStop } = provider;
+    await sendPrompt(connection, "m-1");
+    await turnEnded(events, "acp:m-1");
+    notifySession(agent(), textUpdate("late words"));
+
+    reportState(agent(), { state: "running" });
+    notifySession(agent(), textUpdate("The build passed."));
+    const turnId = await wakeStarted(events);
+    await expect(canStop()).resolves.toBe(false);
+    reportState(agent(), { state: "idle", stopReason: "end_turn" });
+
+    expect(await turnEnded(events, turnId)).toMatchObject({ state: "completed" });
+    const texts = assistantTexts(events);
+    expect(texts.at(-1)!.text).toBe("The build passed.");
+    expect(texts.at(-1)!.id).not.toBe(texts.at(-2)!.id);
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  it.each([
+    { reported: { stopReason: "cancelled" as const }, ended: { state: "canceled" } },
+    {
+      reported: { stopReason: "error" as const, error: { message: "quota reached" } },
+      ended: { state: "failed", error: { message: "quota reached" } },
+    },
+    {
+      reported: { stopReason: "error" as const },
+      ended: { state: "failed", error: { message: expect.any(String) } },
+    },
+    { reported: {}, ended: { state: "completed" } },
+  ])("ends the agent's turn as $ended.state for $reported", async ({ reported, ended }) => {
+    const { events, agent } = await openReportingSession();
+    reportState(agent(), { state: "running" });
+    const turnId = await wakeStarted(events);
+
+    reportState(agent(), { state: "idle", ...reported });
+
+    expect(await turnEnded(events, turnId)).toMatchObject(ended);
+  });
+
+  it("keeps vendor updates in wire order with session updates", async () => {
+    const { events, agent } = await openReportingSession();
+
+    reportState(agent(), { state: "running" });
+    notifySession(agent(), textUpdate("one "));
+    notifySession(agent(), textUpdate("two"));
+    agent().notify("_vendor/note", { text: "vendor row" });
+    agent().notify("_vendor/usage", {});
+    reportState(agent(), { state: "idle", stopReason: "end_turn" });
+
+    const turnId = await wakeStarted(events);
+    await turnEnded(events, turnId);
+    expect(turnStory(events)).toEqual([
+      "started",
+      "one ",
+      "one two",
+      "vendor row",
+      "usage",
+      "completed",
+    ]);
+  });
+
+  it("ignores repeated running and idle states", async () => {
+    const provider = await openReportingSession();
+    const { events, agent } = provider;
+
+    reportState(agent(), { state: "idle" });
+    reportState(agent(), { state: "running" });
+    reportState(agent(), { state: "running" });
+    reportState(agent(), { state: "idle", stopReason: "end_turn" });
+    reportState(agent(), { state: "idle" });
+    reportState(agent(), { state: "running" });
+    reportState(agent(), { state: "idle", stopReason: "end_turn" });
+    await settled(provider);
+
+    const seen = turns(events);
+    expect(seen.map((turn) => turn.state)).toEqual([
+      "started",
+      "completed",
+      "started",
+      "completed",
+    ]);
+    expect(seen[0]!.turnId).toBe(seen[1]!.turnId);
+    expect(seen[2]!.turnId).toBe(seen[3]!.turnId);
+    expect(seen[0]!.turnId).not.toBe(seen[2]!.turnId);
+  });
+
+  it("leaves a user's turn to its own prompt response", async () => {
+    const provider = await openReportingSession({ harness: holdPrompts });
+    const { connection, events, agent } = provider;
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    reportState(agent(), { state: "running" });
+    reportState(agent(), { state: "idle", stopReason: "cancelled" });
+    await settled(provider);
+    expect(turns(events)).toMatchObject([{ turnId: "acp:m-1", state: "started" }]);
+
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "completed" });
+    await settled(provider);
+    expect(turns(events)).toHaveLength(2);
+  });
+
+  it("opens the agent's turn when it starts right behind a prompt response", async () => {
+    const { connection, events, agent } = await openReportingSession({ harness: holdPrompts });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+    reportState(agent(), { state: "running" });
+
+    const turnId = await wakeStarted(events);
+    expect(turns(events)).toMatchObject([
+      { turnId: "acp:m-1", state: "started" },
+      { turnId: "acp:m-1", state: "completed" },
+      { turnId, state: "started" },
+    ]);
+  });
+
+  it("stops the agent's turn without closing the session", async () => {
+    const { connection, events, agent } = await openReportingSession({
+      harness: {
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return;
+          reportState(instance, { state: "idle", stopReason: "cancelled" });
+        },
+      },
+    });
+    reportState(agent(), { state: "running" });
+    const turnId = await wakeStarted(events);
+
+    await interrupt(connection);
+
+    await interrupted(events);
+    expect(await turnEnded(events, turnId)).toMatchObject({ state: "canceled" });
+    expect(events.some((event) => event.type === "session.closed")).toBe(false);
+    await sendPrompt(connection, "m-1");
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "completed" });
+  });
+
+  it("retires an agent that ignores Stop during its own turn", async () => {
+    const { connection, events, agent } = await openReportingSession({
+      acpOptions: { interruptGraceMs: 10, interruptKillGraceMs: 10 },
+    });
+    reportState(agent(), { state: "running" });
+    const turnId = await wakeStarted(events);
+
+    await interrupt(connection);
+
+    expect(await turnEnded(events, turnId)).toMatchObject({ state: "canceled" });
+    await waitForEvent(events, (event) => event.type === "session.closed");
+  });
+
+  it("steers a follow-up into the agent's turn", async () => {
+    const { connection, events, agent } = await openReportingSession({
+      transformers: [{ steer: async () => "steered" }],
+    });
+    reportState(agent(), { state: "running" });
+    const turnId = await wakeStarted(events);
+
+    await sendPrompt(connection, "m-1", "steer");
+
+    const result = await waitForEvent(events, (event) => event.type === "session.prompt_result");
+    expect(result).toMatchObject({ clientMessageId: "m-1", result: { type: "steer", turnId } });
+    expect(countRequests(agent(), "session/prompt")).toBe(0);
+    reportState(agent(), { state: "idle", stopReason: "end_turn" });
+    expect(await turnEnded(events, turnId)).toMatchObject({ state: "completed" });
+  });
+
+  it("reports a refused follow-up so the host can send it as a prompt", async () => {
+    const { connection, events, agent } = await openReportingSession({
+      transformers: [{ steer: async () => "pass" }],
+      acpOptions: { deferTurnOnRunningTools: { steerPendingPrompt: true } },
+    });
+    reportState(agent(), { state: "running" });
+    await wakeStarted(events);
+
+    await sendPrompt(connection, "m-1", "steer");
+
+    const result = await waitForEvent(events, (event) => event.type === "session.prompt_result");
+    expect(result).toMatchObject({ clientMessageId: "m-1", result: { type: "failed" } });
+    expect(countRequests(agent(), "session/prompt")).toBe(0);
+  });
+
+  it("stops a turn the agent opened behind the one a new prompt replaces", async () => {
+    const { connection, events, agent } = await openReportingSession({
+      harness: {
+        handleRequest: (instance, request) =>
+          request.method === "session/prompt" && countRequests(instance, "session/prompt") === 1,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return;
+          if (turns(events).length === 1) {
+            instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
+            reportState(instance, { state: "running" });
+          } else reportState(instance, { state: "idle", stopReason: "cancelled" });
+        },
+      },
+    });
+    await sendPrompt(connection, "m-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await sendPrompt(connection, "m-2");
+
+    expect(await turnEnded(events, "acp:m-2")).toMatchObject({ state: "completed" });
+    const turnId = await wakeStarted(events);
+    expect(turns(events)).toMatchObject([
+      { turnId: "acp:m-1", state: "started" },
+      { turnId: "acp:m-1", state: "canceled" },
+      { turnId, state: "started" },
+      { turnId, state: "canceled" },
+      { turnId: "acp:m-2", state: "started" },
+      { turnId: "acp:m-2", state: "completed" },
+    ]);
+  });
+
+  it("asks the user during the agent's turn", async () => {
+    const forms: unknown[] = [];
+    const ask = askingTransformer();
+    const { connection, events, agent } = await openReportingSession({
+      transformers: [
+        ask.transformer,
+        {
+          async request(request, context) {
+            if (request.method !== "_vendor/form") return { handled: false };
+            const answer = await context.promptFormElicitation({
+              message: "Which branch?",
+              requestedSchema: {
+                type: "object",
+                properties: { branch: { type: "string", title: "Branch" } },
+              },
+            });
+            forms.push(answer);
+            return { handled: true, result: { action: answer.action } };
+          },
+        },
+      ],
+    });
+    // The request follows the state on the wire before the runtime has handled either.
+    reportState(agent(), { state: "running" });
+    const form = agent().request("_vendor/form", {});
+    await expect.poll(() => permissionRequests(events)).toHaveLength(1);
+    const question = agent().request("_vendor/ask", {});
+    await expect.poll(() => permissionRequests(events)).toHaveLength(2);
+
+    const turnId = await wakeStarted(events);
+    expect(
+      events.flatMap((event) => (event.type === "session.permission" ? [event.turnId] : [])),
+    ).toEqual([turnId, turnId]);
+    await connection.send({
+      type: "session.permission",
+      sessionId: "session-1",
+      permissionId: permissionRequests(events)[1]!.id,
+      response: { behavior: "allow" },
+    });
+    await question;
+    expect(ask.answers).toMatchObject([{ behavior: "allow" }]);
+
+    reportState(agent(), { state: "idle", stopReason: "end_turn" });
+    await form;
+    expect(forms).toEqual([{ action: "cancel" }]);
+  });
+
+  it.each([
+    {
+      route: "session/request_permission",
+      params: {
+        sessionId: "connector-session",
+        toolCall: { toolCallId: "deploy", title: "Deploy", kind: "execute" },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      },
+      response: { behavior: "allow" as const },
+      answered: { outcome: { outcome: "selected", optionId: "allow" } },
+    },
+    {
+      route: "elicitation/create",
+      params: {
+        sessionId: "connector-session",
+        mode: "form",
+        message: "Which branch?",
+        requestedSchema: {
+          type: "object",
+          properties: { branch: { type: "string", title: "Branch" } },
+        },
+      },
+      response: { behavior: "deny" as const },
+      answered: { action: "decline" },
+    },
+    {
+      route: "_vendor/ask",
+      params: {},
+      response: { behavior: "allow" as const },
+      answered: { outcome: "allow" },
+    },
+  ])(
+    "keeps a $route question that arrives while the answered prompt settles",
+    async ({ route, params, response, answered }) => {
+      const { connection, events, agent } = await openReportingSession({
+        harness: holdPrompts,
+        transformers: [askingTransformer().transformer],
+      });
+      await sendPrompt(connection, "m-1");
+      await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+      agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+      reportState(agent(), { state: "running" });
+      const answer = agent().request(route, params);
+
+      const turnId = await wakeStarted(events);
+      const asked = await waitForEvent(events, (event) => event.type === "session.permission");
+      expect(asked).toMatchObject({ turnId });
+      await connection.send({
+        type: "session.permission",
+        sessionId: "session-1",
+        permissionId: permissionRequests(events)[0]!.id,
+        response,
+      });
+      await expect(answer).resolves.toMatchObject(answered);
+    },
+  );
+
+  it("keeps the runtime while background work is reported, and only until it clears", async () => {
+    const provider = await openReportingSession();
+    const { events, agent, canStop } = provider;
+
+    reportState(agent(), { state: "idle", backgroundActive: true });
+    await settled(provider);
+    await expect(canStop()).resolves.toBe(false);
+    expect(turns(events)).toEqual([]);
+
+    reportState(agent(), { state: "running" });
+    reportState(agent(), { state: "idle", stopReason: "end_turn" });
+    await settled(provider);
+    await expect(canStop()).resolves.toBe(false);
+
+    reportState(agent(), { state: "idle", backgroundActive: false });
+    await settled(provider);
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  it("fails the agent's turn when the agent exits during it", async () => {
+    const { events, agent } = await openReportingSession();
+    reportState(agent(), { state: "running" });
+    const turnId = await wakeStarted(events);
+
+    agent().closeFromAgent();
+
+    await waitForEvent(events, (event) => event.type === "session.runtime_failed");
+    expect(turns(events).at(-1)).toMatchObject({
+      turnId,
+      state: "failed",
+      error: { message: "ACP transport closed unexpectedly" },
+    });
+  });
+
+  it("ignores states replayed with a loaded session's history", async () => {
+    const provider = await openReportingSession({
+      harness: {
+        capabilities: { loadSession: true },
+        handleRequest(instance, request) {
+          if (request.method !== "session/load") return false;
+          reportState(instance, { state: "running", backgroundActive: true });
+          notifySession(instance, textUpdate("earlier reply"), "saved");
+          instance.respond(request, {});
+          return true;
+        },
+      },
+      open: {
+        persistence: { version: 1, data: { sessionId: "saved" } },
+        history: "replay",
+      },
+    });
+    await settled(provider);
+
+    expect(turns(provider.events)).toEqual([]);
+    await expect(provider.canStop()).resolves.toBe(true);
+  });
+
+  it("opens a turn that began while the session was opening once it is ready", async () => {
+    const { events } = await openReportingSession({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method !== "session/new") return false;
+          instance.respond(request, { sessionId: "connector-session" });
+          reportState(instance, { state: "running" });
+          return true;
+        },
+      },
+    });
+
+    const turnId = await wakeStarted(events);
+    const ready = events.findIndex((event) => event.type === "session.ready");
+    const started = events.findIndex(
+      (event) => event.type === "session.turn" && event.turnId === turnId,
+    );
+    expect(started).toBeGreaterThan(ready);
   });
 });

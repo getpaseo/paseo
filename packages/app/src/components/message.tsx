@@ -53,6 +53,7 @@ import type {
   AgentProvider,
   ProviderSwitchContextSummary,
   ToolCallDetail,
+  ToolCallImage,
   McpToolIdentity,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
@@ -99,7 +100,7 @@ import { getTurnDurationLabel } from "./assistant-turn-footer-label";
 import { getCompactionMarkerLabel } from "./message-compaction-label";
 import { PlanCard } from "./plan-card";
 import { ToolCallDetailsContent } from "./tool-call-details";
-import { useToolCallSheet } from "./tool-call-sheet";
+import { buildToolCallSheetData, useToolCallSheet } from "./tool-call-sheet";
 export type { InlinePathTarget } from "@/assistant-file-links";
 export type { AssistantForkTarget };
 
@@ -2129,8 +2130,11 @@ interface ToolCallProps {
   error?: unknown;
   status: "executing" | "running" | "completed" | "failed" | "canceled";
   detail?: ToolCallDetail;
+  images?: readonly ToolCallImage[];
   cwd?: string;
   metadata?: Record<string, unknown>;
+  occurrenceKey?: string;
+  itemTimestampMs?: number;
   isLastInSequence?: boolean;
   disableOuterSpacing?: boolean;
   onInlineDetailsExpandedChange?: (expanded: boolean) => void;
@@ -2152,8 +2156,11 @@ export const ToolCall = memo(function ToolCall({
   error,
   status,
   detail,
+  images,
   cwd,
   metadata,
+  occurrenceKey,
+  itemTimestampMs,
   isLastInSequence = false,
   disableOuterSpacing,
   onInlineDetailsExpandedChange,
@@ -2196,6 +2203,7 @@ export const ToolCall = memo(function ToolCall({
     status,
     error: error ?? null,
     detail: effectiveDetail,
+    images,
     metadata,
     cwd,
   });
@@ -2207,35 +2215,41 @@ export const ToolCall = memo(function ToolCall({
     return () => onOpenFilePath(openFilePath);
   }, [presentation.openFilePath, onOpenFilePath]);
 
-  const handleToggle = useCallback(() => {
-    if (!shouldRenderInline) {
-      openToolCall({
+  const sheetData = useMemo(
+    () =>
+      buildToolCallSheetData({
+        itemId,
         toolName,
         mcp,
-        displayName: presentation.displayName,
-        summary: presentation.summary,
-        detail: presentation.detail,
-        errorText: presentation.errorText,
-        icon: presentation.icon,
-        showLoadingSkeleton: presentation.isLoadingDetails,
-      });
+        images,
+        status,
+        presentation,
+        serverId,
+        cwd,
+        occurrenceKey,
+        itemTimestampMs,
+      }),
+    [
+      cwd,
+      images,
+      itemId,
+      itemTimestampMs,
+      mcp,
+      occurrenceKey,
+      presentation,
+      serverId,
+      status,
+      toolName,
+    ],
+  );
+
+  const handleToggle = useCallback(() => {
+    if (!shouldRenderInline) {
+      openToolCall(sheetData);
     } else {
       hold(toggleExpanded);
     }
-  }, [
-    hold,
-    shouldRenderInline,
-    toggleExpanded,
-    openToolCall,
-    toolName,
-    mcp,
-    presentation.detail,
-    presentation.displayName,
-    presentation.summary,
-    presentation.errorText,
-    presentation.icon,
-    presentation.isLoadingDetails,
-  ]);
+  }, [hold, openToolCall, sheetData, shouldRenderInline, toggleExpanded]);
 
   useEffect(() => {
     if (!onInlineDetailsExpandedChange) {
@@ -2266,6 +2280,12 @@ export const ToolCall = memo(function ToolCall({
         toolName={toolName}
         mcp={mcp}
         detail={presentation.detail}
+        images={images}
+        status={status}
+        serverId={serverId}
+        cwd={cwd}
+        occurrenceKey={occurrenceKey}
+        itemTimestampMs={itemTimestampMs}
         errorText={presentation.errorText}
         maxHeight={maxDetailHeight}
         showLoadingSkeleton={presentation.isLoadingDetails}
@@ -2275,6 +2295,12 @@ export const ToolCall = memo(function ToolCall({
     shouldRenderInline,
     toolName,
     mcp,
+    images,
+    status,
+    serverId,
+    cwd,
+    occurrenceKey,
+    itemTimestampMs,
     presentation.detail,
     presentation.errorText,
     presentation.isLoadingDetails,
@@ -2311,24 +2337,30 @@ export const ToolCall = memo(function ToolCall({
   );
 }, areToolCallPropsEqual);
 
+const TOOL_CALL_EQUALITY_KEYS = [
+  "toolName",
+  "mcp",
+  "serverId",
+  "args",
+  "result",
+  "error",
+  "status",
+  "detail",
+  "images",
+  "cwd",
+  "metadata",
+  "occurrenceKey",
+  "itemTimestampMs",
+  "isLastInSequence",
+  "disableOuterSpacing",
+  "onOpenFilePath",
+  "defaultExpanded",
+  "forceInline",
+  "maxDetailHeight",
+  "itemId",
+  "standalone",
+] as const satisfies readonly (keyof ToolCallProps)[];
+
 function areToolCallPropsEqual(previous: ToolCallProps, next: ToolCallProps) {
-  if (previous.toolName !== next.toolName) return false;
-  if (previous.mcp !== next.mcp) return false;
-  if (previous.serverId !== next.serverId) return false;
-  if (previous.args !== next.args) return false;
-  if (previous.result !== next.result) return false;
-  if (previous.error !== next.error) return false;
-  if (previous.status !== next.status) return false;
-  if (previous.detail !== next.detail) return false;
-  if (previous.cwd !== next.cwd) return false;
-  if (previous.metadata !== next.metadata) return false;
-  if (previous.isLastInSequence !== next.isLastInSequence) return false;
-  if (previous.disableOuterSpacing !== next.disableOuterSpacing) return false;
-  if (previous.onOpenFilePath !== next.onOpenFilePath) return false;
-  if (previous.defaultExpanded !== next.defaultExpanded) return false;
-  if (previous.forceInline !== next.forceInline) return false;
-  if (previous.maxDetailHeight !== next.maxDetailHeight) return false;
-  if (previous.itemId !== next.itemId) return false;
-  if (previous.standalone !== next.standalone) return false;
-  return true;
+  return TOOL_CALL_EQUALITY_KEYS.every((key) => previous[key] === next[key]);
 }

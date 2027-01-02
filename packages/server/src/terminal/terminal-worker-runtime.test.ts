@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   chmodSync,
@@ -18,6 +19,7 @@ import { isPlatform } from "../test-utils/platform.js";
 import {
   prepareTerminalWorkerRuntime,
   pruneTerminalWorkerRuntimes,
+  resolveTerminalWorkerEntry,
   TerminalWorkerRuntimeError,
 } from "./terminal-worker-runtime.js";
 import {
@@ -25,7 +27,10 @@ import {
   writeTerminalWorkerRecord,
   type TerminalWorkerRecord,
 } from "./terminal-worker-record.js";
-import { makeTerminalWorkerSources } from "./test-utils/terminal-worker-sources.js";
+import {
+  makeTerminalWorkerBundle,
+  makeTerminalWorkerSources,
+} from "./test-utils/terminal-worker-sources.js";
 
 const temporaryDirs: string[] = [];
 
@@ -39,8 +44,52 @@ function makeDir(prefix: string): string {
   return dir;
 }
 
-function makeSources(bundleSource?: string, ghosttyVtWasm?: string) {
-  return makeTerminalWorkerSources({ makeDir, bundleSource, ghosttyVtWasm });
+function makeSources(
+  options: {
+    bundleSource?: string;
+    ghosttyVtWasm?: string;
+    nodePtyPackageJson?: string;
+  } = {},
+) {
+  return makeTerminalWorkerSources({ makeDir, ...options });
+}
+
+function stageScopedToolPackage(): { stagedTool: string } {
+  const home = makeDir("tw-runtime-home-");
+  const sources = makeSources();
+  const scopedDir = makeDir("tw-scoped-pkg-");
+  writeFileSync(
+    path.join(scopedDir, "package.json"),
+    '{"name":"@scope/helper","version":"1.0.0"}\n',
+  );
+  mkdirSync(path.join(scopedDir, "bin"), { recursive: true });
+  writeFileSync(path.join(scopedDir, "bin", "tool"), "#!/bin/sh\n", { mode: 0o755 });
+  chmodSync(path.join(scopedDir, "bin", "tool"), 0o755);
+
+  const entry = prepareTerminalWorkerRuntime({
+    paseoHome: home,
+    paseoVersion: "1.0.0",
+    bundleDirectory: sources.bundleDirectory,
+    packages: [
+      ...sources.packages,
+      {
+        name: "@scope/helper",
+        directory: scopedDir,
+        paths: ["package.json", path.join("bin", "tool")],
+      },
+    ],
+  });
+
+  return {
+    stagedTool: path.join(
+      path.dirname(entry.scriptPath),
+      "node_modules",
+      "@scope",
+      "helper",
+      "bin",
+      "tool",
+    ),
+  };
 }
 
 function recordNaming(runtime: string | null, pid = 4242): TerminalWorkerRecord {
@@ -152,7 +201,7 @@ describe("terminal worker runtime copy", () => {
     const rebuilt = prepareTerminalWorkerRuntime({
       paseoHome: home,
       paseoVersion: "1.0.0",
-      ...makeSources("export const rebuilt = true;\n"),
+      ...makeSources({ bundleSource: "export const rebuilt = true;\n" }),
     });
 
     expect(again.runtime).toBe(first.runtime);
@@ -165,12 +214,12 @@ describe("terminal worker runtime copy", () => {
     const first = prepareTerminalWorkerRuntime({
       paseoHome: home,
       paseoVersion: "1.0.0",
-      ...makeSources("export {};\n", "vt wasm 1.1.0"),
+      ...makeSources({ bundleSource: "export {};\n", ghosttyVtWasm: "vt wasm 1.1.0" }),
     });
     const upgraded = prepareTerminalWorkerRuntime({
       paseoHome: home,
       paseoVersion: "1.0.0",
-      ...makeSources("export {};\n", "vt wasm 1.2.0"),
+      ...makeSources({ bundleSource: "export {};\n", ghosttyVtWasm: "vt wasm 1.2.0" }),
     });
 
     expect(upgraded.runtime).not.toBe(first.runtime);
@@ -194,13 +243,125 @@ describe("terminal worker runtime copy", () => {
     expect(existsSync(path.join(directory, "terminal-worker.mjs"))).toBe(true);
   });
 
-  it("fails before copying anything when node-pty has no native build for this platform", () => {
+  it("hashes bundle, wasm, each package.json, and platform identically to the legacy node-pty hash", () => {
+    const home = makeDir("tw-runtime-home-");
+    const sources = makeSources({
+      bundleSource: "export const v = 1;\n",
+      ghosttyVtWasm: "vt wasm 1",
+      nodePtyPackageJson: '{"version":"1.2.3"}\n',
+    });
+    const entry = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      bundleDirectory: sources.bundleDirectory,
+      packages: sources.packages,
+    });
+
+    const expectedHash = createHash("sha256");
+    expectedHash.update(readFileSync(path.join(sources.bundleDirectory, "terminal-worker.mjs")));
+    for (const file of ["ghostty-callbacks.wasm", "ghostty-vt.wasm"]) {
+      expectedHash.update(file);
+      expectedHash.update(readFileSync(path.join(sources.bundleDirectory, "wasm", file)));
+    }
+    expectedHash.update(readFileSync(path.join(sources.nodePtyDirectory, "package.json")));
+    expectedHash.update(`${process.platform}-${process.arch}`);
+    expect(entry.runtime).toBe(`1.0.0-${expectedHash.digest("hex").slice(0, 12)}`);
+
+    const bumped = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...makeSources({
+        bundleSource: "export const v = 1;\n",
+        ghosttyVtWasm: "vt wasm 1",
+        nodePtyPackageJson: '{"version":"1.2.4"}\n',
+      }),
+    });
+    expect(bumped.runtime).not.toBe(entry.runtime);
+  });
+
+  it("returns the source entry in dev without resolving staged runtime packages", () => {
+    const home = makeDir("tw-runtime-home-");
+    let resolved = false;
+    const entry = resolveTerminalWorkerEntry({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      resolvePackages: () => {
+        resolved = true;
+        return [];
+      },
+    });
+
+    expect(entry.runtime).toBeNull();
+    expect(entry.execArgv).toEqual([]);
+    expect(entry.scriptPath.endsWith("terminal-worker-process.ts")).toBe(true);
+    expect(resolved).toBe(false);
+  });
+
+  it("stages a complete runtime with no node_modules when packages is empty", () => {
+    const home = makeDir("tw-runtime-home-");
+    const bundleDirectory = makeTerminalWorkerBundle({
+      makeDir,
+      bundleSource: "export const bare = true;\n",
+    });
+
+    const first = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "2.0.0",
+      bundleDirectory,
+      packages: [],
+    });
+
+    const directory = path.join(terminalWorkerDirectory(home), first.runtime!);
+    expect(first.runtime).toMatch(/^2\.0\.0-[0-9a-f]{12}$/);
+    expect(first.scriptPath).toBe(path.join(directory, "terminal-worker.mjs"));
+    expect(readFileSync(first.scriptPath, "utf8")).toBe("export const bare = true;\n");
+    expect(existsSync(path.join(directory, "shell-integration", "zsh", ".zshenv"))).toBe(true);
+    expect(readFileSync(path.join(directory, "wasm", "ghostty-vt.wasm"), "utf8")).toBe("vt wasm");
+    expect(existsSync(path.join(directory, "paseo-terminal-worker-runtime.json"))).toBe(true);
+    expect(existsSync(path.join(directory, "node_modules"))).toBe(false);
+
+    // Second call reuses the staged copy.
+    writeFileSync(first.scriptPath, "// running bare copy\n");
+    const second = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "2.0.0",
+      bundleDirectory,
+      packages: [],
+    });
+    expect(second.runtime).toBe(first.runtime);
+    expect(readFileSync(second.scriptPath, "utf8")).toBe("// running bare copy\n");
+  });
+
+  it("copies scoped packages and nested file paths", () => {
+    const { stagedTool } = stageScopedToolPackage();
+    expect(readFileSync(stagedTool, "utf8")).toBe("#!/bin/sh\n");
+  });
+
+  it.skipIf(isPlatform("win32"))(
+    "preserves executable file modes on staged nested package files",
+    () => {
+      const { stagedTool } = stageScopedToolPackage();
+      expect(statSync(stagedTool).mode & 0o111).toBe(0o111);
+    },
+  );
+
+  it("cleans up its temporary directory when a declared package path is missing", () => {
     const home = makeDir("tw-runtime-home-");
     const sources = makeSources();
-    rmSync(path.join(sources.nodePtyDirectory, "prebuilds"), { recursive: true });
 
     expect(() =>
-      prepareTerminalWorkerRuntime({ paseoHome: home, paseoVersion: "1.0.0", ...sources }),
+      prepareTerminalWorkerRuntime({
+        paseoHome: home,
+        paseoVersion: "1.0.0",
+        bundleDirectory: sources.bundleDirectory,
+        packages: [
+          {
+            name: "broken-pkg",
+            directory: sources.nodePtyDirectory,
+            paths: ["package.json", "does-not-exist"],
+          },
+        ],
+      }),
     ).toThrow(TerminalWorkerRuntimeError);
     expect(readdirSync(terminalWorkerDirectory(home))).toEqual([]);
   });

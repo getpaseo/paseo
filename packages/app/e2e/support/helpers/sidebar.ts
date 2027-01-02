@@ -227,9 +227,13 @@ export async function selectWorkspaceInSidebar(page: Page, workspaceId: string):
   await row.click();
 }
 
+export function workspaceUrlPattern(workspaceId: string): RegExp {
+  return new RegExp(`/workspace/${escapeRegex(workspaceId)}(?:[/?]|$)`);
+}
+
 export async function openWorkspaceFromSidebar(page: Page, workspaceId: string): Promise<Locator> {
   await selectWorkspaceInSidebar(page, workspaceId);
-  await expect(page).toHaveURL(new RegExp(`/workspace/${escapeRegex(workspaceId)}(?:[/?]|$)`), {
+  await expect(page).toHaveURL(workspaceUrlPattern(workspaceId), {
     timeout: 30_000,
   });
   return page.getByTestId(workspaceRowTestId(workspaceId));

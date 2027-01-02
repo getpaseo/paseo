@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { antigravityLoadReplayEndsAtResponse, createAntigravityProvider } from "./provider.js";
 import { createAntigravitySubagentObserver, resolveAntigravityAppDataDir } from "./subagents.js";
 import {
+  allSubagentsStoppedNoticeRecord,
   invokeSubagentRecords,
   killSubagentRecords,
   lateNestedChildOfKilledOwner,
@@ -6679,6 +6680,585 @@ describe("subagents", () => {
         )
         .toBeDefined();
       expect(harness.events.some(turnEvent("normal-child", "failed"))).toBe(false);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
+  it.each([
+    ["user force cancellation", "force-cancel"],
+    ["server restart", "server-restart"],
+  ])(
+    "cancels running subagents and nested descendants when agy stops them all due to %s",
+    async (reason, slug) => {
+      const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+      directories.push(directory);
+      const appDataDir = path.join(directory, "agy-data");
+      const waitingChild = `stop-${slug}-waiting`;
+      const busyChild = `stop-${slug}-busy`;
+      const idleParent = `stop-${slug}-idle-parent`;
+      const nestedChild = `stop-${slug}-nested`;
+      await writeTranscript(appDataDir, "agy-root", []);
+      // Child waiting on a background task: run_command returned RUNNING and its last planner step
+      // has no tool calls, so only an idle notice or broadcast stop notice settles it.
+      await writeTranscript(appDataDir, waitingChild, [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-23T06:41:00Z",
+          tool_calls: [{ name: "run_command", args: { CommandLine: '"npm run build"' } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "RUNNING",
+          created_at: "2026-12-23T06:41:08Z",
+          content: "Tool is running as a background task with task id: task-18",
+        },
+        {
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-23T06:41:21Z",
+          content: "Waiting for the build",
+        },
+      ]);
+      await writeTranscript(appDataDir, busyChild, [pendingReadFileRecord(0, "/slow.txt")]);
+      await writeTranscript(appDataDir, idleParent, [
+        ...invokeSubagentRecords(0, nestedChild),
+        {
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-23T06:41:10Z",
+          content: "Delegated to nested child",
+        },
+      ]);
+      await writeTranscript(appDataDir, nestedChild, [pendingReadFileRecord(0, "/nested.txt")]);
+
+      const harness = observeSubagents({ appDataDir, history: "skip" });
+      try {
+        await harness.observer.onReady?.();
+        await writeTranscript(
+          appDataDir,
+          "agy-root",
+          [
+            ...invokeSubagentRecords(0, waitingChild),
+            ...invokeSubagentRecords(2, busyChild),
+            ...invokeSubagentRecords(4, idleParent),
+            {
+              step_index: 6,
+              type: "SYSTEM_MESSAGE",
+              status: "DONE",
+              content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T06:41:15Z sender=system content=Subagent ${idleParent} has gone idle.\n</SYSTEM_MESSAGE>`,
+            },
+          ],
+          "append",
+        );
+        harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+        await expect
+          .poll(() =>
+            harness.events.some(timelineAssistantText(waitingChild, "Waiting for the build")),
+          )
+          .toBe(true);
+        await expect
+          .poll(() =>
+            harness.events.some(toolCallWithStatus(busyChild, `${busyChild}:call:0:0`, "running")),
+          )
+          .toBe(true);
+        await expect
+          .poll(() =>
+            harness.events.some(
+              toolCallWithStatus(nestedChild, `${nestedChild}:call:0:0`, "running"),
+            ),
+          )
+          .toBe(true);
+        await expect
+          .poll(() =>
+            harness.events.some(turnEvent(idleParent, "completed", `${idleParent}:turn:1`)),
+          )
+          .toBe(true);
+
+        await writeTranscript(
+          appDataDir,
+          "agy-root",
+          [allSubagentsStoppedNoticeRecord(7, reason)],
+          "append",
+        );
+        harness.observer.onTurnEnd?.({ turnId: "turn-2", state: "canceled" });
+
+        await expect
+          .poll(() =>
+            harness.events.some(turnEvent(waitingChild, "canceled", `${waitingChild}:turn:1`)),
+          )
+          .toBe(true);
+        await expect
+          .poll(() => harness.events.some(turnEvent(busyChild, "canceled", `${busyChild}:turn:1`)))
+          .toBe(true);
+        await expect
+          .poll(() =>
+            harness.events.some(turnEvent(nestedChild, "canceled", `${nestedChild}:turn:1`)),
+          )
+          .toBe(true);
+        expect(
+          harness.events.some(toolCallWithStatus(busyChild, `${busyChild}:call:0:0`, "canceled")),
+        ).toBe(true);
+        expect(
+          harness.events.some(
+            toolCallWithStatus(nestedChild, `${nestedChild}:call:0:0`, "canceled"),
+          ),
+        ).toBe(true);
+        // An already-idle parent stays idle while its running descendant is canceled.
+        expect(harness.events.some(turnEvent(idleParent, "canceled"))).toBe(false);
+        // Stopped subagents stay open so a follow-up message can revive them on the same session.
+        expect(harness.events.some(sessionClosed(waitingChild))).toBe(false);
+        expect(harness.events.some(sessionClosed(busyChild))).toBe(false);
+        expect(harness.events.some(sessionClosed(nestedChild))).toBe(false);
+
+        await writeTranscript(
+          appDataDir,
+          waitingChild,
+          [
+            {
+              step_index: 3,
+              type: "SYSTEM_MESSAGE",
+              status: "DONE",
+              content:
+                "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T06:42:00Z sender=agy-root content=Restart the build\n</SYSTEM_MESSAGE>",
+            },
+            {
+              step_index: 4,
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              content: "Build restarted",
+            },
+          ],
+          "append",
+        );
+        await writeTranscript(
+          appDataDir,
+          "agy-root",
+          [
+            {
+              step_index: 8,
+              type: "SYSTEM_MESSAGE",
+              status: "DONE",
+              content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T06:42:05Z sender=system content=Subagent ${waitingChild} has gone idle.\n</SYSTEM_MESSAGE>`,
+            },
+          ],
+          "append",
+        );
+        harness.observer.onTurnEnd?.({ turnId: "turn-3", state: "completed" });
+        await expect
+          .poll(() =>
+            harness.events.some(turnEvent(waitingChild, "completed", `${waitingChild}:turn:2`)),
+          )
+          .toBe(true);
+        expect(harness.events.some(timelineAssistantText(waitingChild, "Build restarted"))).toBe(
+          true,
+        );
+      } finally {
+        await harness.observer.onClose?.();
+      }
+    },
+  );
+
+  it("cancels the prior turn and pre-stop descendants on replay before a later revival turn", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", [
+      ...invokeSubagentRecords(0, "revived-child"),
+      allSubagentsStoppedNoticeRecord(2, "user force cancellation", {
+        timestamp: "2026-12-23T06:41:39Z",
+      }),
+      {
+        step_index: 3,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T06:42:05Z sender=system content=Subagent revived-child has gone idle.\n</SYSTEM_MESSAGE>",
+      },
+    ]);
+    await writeTranscript(appDataDir, "revived-child", [
+      ...invokeSubagentRecords(0, "old-grandchild"),
+      pendingReadFileRecord(2, "/before-stop.txt"),
+      {
+        step_index: 3,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T06:42:00Z sender=agy-root content=Revive after cancel\n</SYSTEM_MESSAGE>",
+      },
+      ...invokeSubagentRecords(4, "new-grandchild"),
+      {
+        step_index: 6,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Recovered after stop",
+      },
+    ]);
+    await writeTranscript(appDataDir, "old-grandchild", [
+      pendingReadFileRecord(0, "/old-nested.txt"),
+    ]);
+    await writeTranscript(appDataDir, "new-grandchild", [
+      { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Fresh nested work" },
+    ]);
+
+    const harness = observeSubagents({ appDataDir, history: "replay" });
+    try {
+      await harness.observer.onReady?.();
+      const childTurns = harness.events.filter(
+        (event): event is Extract<AcpSessionObserverEvent, { type: "session.turn" }> =>
+          event.type === "session.turn" && event.sessionId === "revived-child",
+      );
+      expect(childTurns).toEqual([
+        {
+          type: "session.turn",
+          sessionId: "revived-child",
+          turnId: "revived-child:turn:1",
+          state: "started",
+        },
+        {
+          type: "session.turn",
+          sessionId: "revived-child",
+          turnId: "revived-child:turn:1",
+          state: "canceled",
+        },
+        {
+          type: "session.turn",
+          sessionId: "revived-child",
+          turnId: "revived-child:turn:2",
+          state: "started",
+        },
+        {
+          type: "session.turn",
+          sessionId: "revived-child",
+          turnId: "revived-child:turn:2",
+          state: "completed",
+        },
+      ]);
+      expect(
+        harness.events.some(
+          toolCallWithStatus("revived-child", "revived-child:call:2:0", "canceled"),
+        ),
+      ).toBe(true);
+      expect(
+        harness.events.some(turnEvent("old-grandchild", "canceled", "old-grandchild:turn:1")),
+      ).toBe(true);
+      expect(
+        harness.events.some(
+          toolCallWithStatus("old-grandchild", "old-grandchild:call:0:0", "canceled"),
+        ),
+      ).toBe(true);
+      // A descendant spawned during the post-stop revival turn must not be canceled by the earlier notice.
+      expect(harness.events.some(turnEvent("new-grandchild", "canceled"))).toBe(false);
+      expect(
+        harness.events.some(turnEvent("new-grandchild", "completed", "new-grandchild:turn:1")),
+      ).toBe(true);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
+  it("ignores a stop notice quoted by a non-system sender", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "quoted-child", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-23T07:00:01Z",
+        content: "Still waiting",
+      },
+    ]);
+    await writeTranscript(appDataDir, "marker-child", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-23T07:00:01Z",
+        content: "Marker ready",
+      },
+    ]);
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [...invokeSubagentRecords(0, "quoted-child"), ...invokeSubagentRecords(2, "marker-child")],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect
+        .poll(() => harness.events.some(timelineAssistantText("quoted-child", "Still waiting")))
+        .toBe(true);
+
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [
+          allSubagentsStoppedNoticeRecord(4, "user force cancellation", {
+            timestamp: "2026-12-23T07:00:02Z",
+            sender: "agy-other-1",
+          }),
+          {
+            step_index: 5,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T07:00:03Z sender=system content=Subagent marker-child has gone idle.\n</SYSTEM_MESSAGE>",
+          },
+        ],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-2", state: "completed" });
+      // Wait for the later sibling idle notice in the same transcript to prove the quoted notice ran.
+      await expect
+        .poll(() =>
+          harness.events.some(turnEvent("marker-child", "completed", "marker-child:turn:1")),
+        )
+        .toBe(true);
+      expect(harness.events.some(turnEvent("quoted-child", "canceled"))).toBe(false);
+      expect(harness.events.some(turnEvent("quoted-child", "completed"))).toBe(false);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
+  it("does not let a delayed broadcast stop notice cancel a subagent already woken for a newer turn or its post-revival grandchild", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "woken-child", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-23T06:39:56Z",
+        tool_calls: [
+          { name: "invoke_subagent", args: { Role: '"old-grandchild"', Prompt: '"Old"' } },
+        ],
+      },
+      {
+        step_index: 1,
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-12-23T06:39:56Z",
+        content:
+          'Created At: 2026-12-23T06:39:56Z\nCreated the following subagent:\n{"conversationId":"old-grandchild"}\n',
+      },
+      {
+        step_index: 2,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T06:41:45Z sender=agy-root content=Start newer turn\n</SYSTEM_MESSAGE>",
+      },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-23T06:41:46Z",
+        tool_calls: [
+          { name: "invoke_subagent", args: { Role: '"new-grandchild"', Prompt: '"New"' } },
+        ],
+      },
+      {
+        step_index: 4,
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-12-23T06:41:46Z",
+        content:
+          'Created At: 2026-12-23T06:41:46Z\nCreated the following subagent:\n{"conversationId":"new-grandchild"}\n',
+      },
+    ]);
+    await writeTranscript(appDataDir, "old-grandchild", [
+      pendingReadFileRecord(0, "/old-before-stop.txt"),
+    ]);
+    await writeTranscript(appDataDir, "new-grandchild", [
+      pendingReadFileRecord(0, "/new-after-revival.txt"),
+    ]);
+    await writeTranscript(appDataDir, "older-sibling", [
+      { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Still on turn 1" },
+    ]);
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [...invokeSubagentRecords(0, "woken-child"), ...invokeSubagentRecords(2, "older-sibling")],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect
+        .poll(() =>
+          harness.events.some(
+            toolCallWithStatus("old-grandchild", "old-grandchild:call:0:0", "running"),
+          ),
+        )
+        .toBe(true);
+      await expect
+        .poll(() =>
+          harness.events.some(
+            toolCallWithStatus("new-grandchild", "new-grandchild:call:0:0", "running"),
+          ),
+        )
+        .toBe(true);
+      await expect
+        .poll(() => harness.events.some(timelineAssistantText("older-sibling", "Still on turn 1")))
+        .toBe(true);
+
+      // Buffer another follow-up on woken-child before the delayed 06:41:39Z broadcast arrives.
+      await writeTranscript(
+        appDataDir,
+        "woken-child",
+        [
+          {
+            step_index: 5,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T06:41:47Z sender=agy-root content=Extra follow-up\n</SYSTEM_MESSAGE>",
+          },
+          { step_index: 6, type: "PLANNER_RESPONSE", status: "DONE", content: "Newer turn reply" },
+        ],
+        "append",
+      );
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [
+          allSubagentsStoppedNoticeRecord(4, "user force cancellation", {
+            timestamp: "2026-12-23T06:41:39Z",
+          }),
+          {
+            step_index: 5,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T06:41:48Z sender=system content=Subagent woken-child has gone idle.\n</SYSTEM_MESSAGE>",
+          },
+        ],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-2", state: "completed" });
+
+      await expect
+        .poll(() =>
+          harness.events.some(turnEvent("older-sibling", "canceled", "older-sibling:turn:1")),
+        )
+        .toBe(true);
+      await expect
+        .poll(() =>
+          harness.events.some(turnEvent("old-grandchild", "canceled", "old-grandchild:turn:1")),
+        )
+        .toBe(true);
+      expect(
+        harness.events.some(
+          toolCallWithStatus("old-grandchild", "old-grandchild:call:0:0", "canceled"),
+        ),
+      ).toBe(true);
+      await expect
+        .poll(() =>
+          harness.events.some(turnEvent("woken-child", "completed", "woken-child:turn:1")),
+        )
+        .toBe(true);
+      expect(harness.events.some(turnEvent("woken-child", "canceled"))).toBe(false);
+      // Discovered before the delayed broadcast arrived, but spawned after revival: stays running.
+      expect(harness.events.some(turnEvent("new-grandchild", "canceled"))).toBe(false);
+      expect(
+        harness.events.some(
+          toolCallWithStatus("new-grandchild", "new-grandchild:call:0:0", "canceled"),
+        ),
+      ).toBe(false);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
+  it("settles a subagent that manage_subagents lists as unspecified after a restart while leaving running siblings active", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "unspecified-child", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-23T09:00:01Z",
+        content: "Waiting",
+      },
+    ]);
+    await writeTranscript(appDataDir, "running-sibling", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-23T09:00:01Z",
+        content: "Still active",
+      },
+    ]);
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [
+          ...invokeSubagentRecords(0, "unspecified-child"),
+          ...invokeSubagentRecords(2, "running-sibling"),
+        ],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect
+        .poll(() => harness.events.some(timelineAssistantText("unspecified-child", "Waiting")))
+        .toBe(true);
+      await expect
+        .poll(() => harness.events.some(timelineAssistantText("running-sibling", "Still active")))
+        .toBe(true);
+
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [
+          {
+            step_index: 4,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            created_at: "2026-12-23T09:32:00Z",
+            tool_calls: [{ name: "manage_subagents", args: { Action: '"list"' } }],
+          },
+          {
+            step_index: 5,
+            type: "GENERIC",
+            status: "DONE",
+            created_at: "2026-12-23T09:32:00Z",
+            content:
+              'Created At: 2026-12-23T09:32:00Z\nCompleted At: 2026-12-23T09:32:01Z\nYou have 2 active subagent(s):\n[{"conversationId":"unspecified-child","state":"unspecified"},{"conversationId":"running-sibling","state":"running"}]\n',
+          },
+        ],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-2", state: "completed" });
+      await expect
+        .poll(() =>
+          harness.events.some(
+            turnEvent("unspecified-child", "completed", "unspecified-child:turn:1"),
+          ),
+        )
+        .toBe(true);
+      expect(harness.events.some(turnEvent("running-sibling", "completed"))).toBe(false);
+      expect(harness.events.some(turnEvent("running-sibling", "canceled"))).toBe(false);
     } finally {
       await harness.observer.onClose?.();
     }

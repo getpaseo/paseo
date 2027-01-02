@@ -56,6 +56,7 @@ export interface ProjectConfigStoreLogger {
 export interface ProjectConfigStoreOptions {
   fileObserver: ProjectConfigFileObserver;
   logger?: ProjectConfigStoreLogger;
+  lstat?: (path: string) => Promise<Stats>;
 }
 
 export interface ObserveProjectConfigOptions {
@@ -76,11 +77,14 @@ interface InspectedConfigPath {
   isSymlink: boolean;
 }
 
-async function inspect(repoRoot: string): Promise<InspectedConfigPath> {
+async function inspect(
+  repoRoot: string,
+  lstatPath: (path: string) => Promise<Stats> = lstat,
+): Promise<InspectedConfigPath> {
   const configPath = resolvePaseoConfigPath(repoRoot);
   let linkStats: Stats;
   try {
-    linkStats = await lstat(configPath);
+    linkStats = await lstatPath(configPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return { stats: null, isSymlink: false };
@@ -202,12 +206,32 @@ function snapshotsEffectivelyEqual(options: { previous: Snapshot; next: Snapshot
   return false;
 }
 
+export class ProjectConfigUnavailableError extends Error {
+  constructor() {
+    super("Project config unavailable");
+    this.name = "ProjectConfigUnavailableError";
+  }
+}
+
 // How long a caller waits for the filesystem, including time queued behind other roots.
 const READ_BUDGET_MS = 5_000;
 // Above the roots a busy daemon lists: a listing that visits more roots than this evicts the next one it needs.
 const MAX_SNAPSHOTS = 1_024;
 const MAX_WATCH_RELOAD_RETRIES = 2;
 const UNAVAILABLE = Symbol("project config unavailable");
+
+type PendingOperation =
+  | { kind: "read"; promise: Promise<Snapshot | typeof UNAVAILABLE>; waiters: { count: number } }
+  | { kind: "reload" | "write"; promise: Promise<unknown> };
+
+function createWaiterReleaser(waiters: { count: number }): () => void {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    waiters.count = Math.max(0, waiters.count - 1);
+  };
+}
 
 /**
  * Daemon-scoped owner of `paseo.json` admission, cached snapshots, ref-counted file observation,
@@ -218,19 +242,18 @@ export class ProjectConfigStore {
   private readonly filesystemOperations = pLimit(2);
   private readonly fileObserver: ProjectConfigFileObserver;
   private readonly logger: ProjectConfigStoreLogger | null;
+  private readonly lstatPath: (path: string) => Promise<Stats>;
   private readonly pendingAliases = new Map<string, Promise<string>>();
   private readonly snapshots = new Map<string, Snapshot>();
   private readonly watches = new Map<string, WatchedRoot>();
   private readonly changeListeners = new Set<(repoRoot: string) => void>();
-  private readonly pending = new Map<
-    string,
-    { kind: "read" | "reload" | "write"; promise: Promise<unknown> }
-  >();
+  private readonly pending = new Map<string, PendingOperation>();
   private disposed = false;
 
   constructor(options: ProjectConfigStoreOptions) {
     this.fileObserver = options.fileObserver;
     this.logger = options.logger ?? null;
+    this.lstatPath = options.lstat ?? lstat;
   }
 
   /**
@@ -364,6 +387,11 @@ export class ProjectConfigStore {
     unsubscribe?.();
   }
 
+  private isWatchActive(options: { root: string; entry: WatchedRoot }): boolean {
+    const { root, entry } = options;
+    return !entry.released && !this.disposed && this.watches.get(root) === entry;
+  }
+
   private async startWatch(
     options: { root: string; entry: WatchedRoot },
     delay = 1000,
@@ -374,12 +402,12 @@ export class ProjectConfigStore {
       subscription = await this.fileObserver.subscribe(
         { cwd: root, path: PASEO_CONFIG_FILE_NAME },
         () => {
-          if (entry.released || this.disposed || this.watches.get(root) !== entry) return;
+          if (!this.isWatchActive({ root, entry })) return;
           this.triggerWatchReload({ root, entry });
         },
       );
     } catch (error) {
-      if (!entry.released && !this.disposed && this.watches.get(root) === entry) {
+      if (this.isWatchActive({ root, entry })) {
         entry.status = "failed";
         const missing = (error as NodeJS.ErrnoException)?.code === "ENOENT";
         if (!missing || !entry.retry) {
@@ -394,7 +422,7 @@ export class ProjectConfigStore {
       return;
     }
 
-    if (entry.released || this.disposed || this.watches.get(root) !== entry) {
+    if (!this.isWatchActive({ root, entry })) {
       subscription.unsubscribe();
       return;
     }
@@ -404,12 +432,7 @@ export class ProjectConfigStore {
     entry.unsubscribe = subscription.unsubscribe;
     await this.reloadWatchedRoot({ root, entry });
 
-    if (
-      !entry.released &&
-      !this.disposed &&
-      this.watches.get(root) === entry &&
-      entry.reloadNeeded
-    ) {
+    if (this.isWatchActive({ root, entry }) && entry.reloadNeeded) {
       this.triggerWatchReload({ root, entry });
     }
   }
@@ -425,23 +448,13 @@ export class ProjectConfigStore {
   private async drainWatchReloads(options: { root: string; entry: WatchedRoot }): Promise<void> {
     const { root, entry } = options;
     try {
-      while (
-        entry.reloadNeeded &&
-        !entry.released &&
-        !this.disposed &&
-        this.watches.get(root) === entry
-      ) {
+      while (entry.reloadNeeded && this.isWatchActive({ root, entry })) {
         entry.reloadNeeded = false;
         await this.reloadWatchedRoot({ root, entry });
       }
     } finally {
       entry.reloadRunning = false;
-      if (
-        entry.reloadNeeded &&
-        !entry.released &&
-        !this.disposed &&
-        this.watches.get(root) === entry
-      ) {
+      if (entry.reloadNeeded && this.isWatchActive({ root, entry })) {
         this.triggerWatchReload({ root, entry });
       }
     }
@@ -450,11 +463,11 @@ export class ProjectConfigStore {
   private async reloadWatchedRoot(options: { root: string; entry: WatchedRoot }): Promise<void> {
     const { root, entry } = options;
     for (let attempt = 0; attempt <= MAX_WATCH_RELOAD_RETRIES; attempt += 1) {
-      if (entry.released || this.disposed || this.watches.get(root) !== entry) {
+      if (!this.isWatchActive({ root, entry })) {
         return;
       }
       try {
-        const checked = await this.check({ root, kind: "reload" });
+        const checked = await this.check({ root, kind: "reload", watch: entry });
         if (checked === UNAVAILABLE) {
           this.demoteWatchAfterFailedReload({ root, entry, notifyExisting: false });
         } else {
@@ -478,7 +491,7 @@ export class ProjectConfigStore {
     notifyExisting: boolean;
   }): void {
     const { root, entry, notifyExisting } = options;
-    if (entry.released || this.disposed || this.watches.get(root) !== entry) {
+    if (!this.isWatchActive({ root, entry })) {
       return;
     }
     if (entry.status === "ready") {
@@ -529,24 +542,86 @@ export class ProjectConfigStore {
     }
   }
 
-  private async serialized<T>(options: {
+  private enqueue<T>(options: {
     root: string;
-    kind: "read" | "reload" | "write";
     operation: () => Promise<T>;
+    abandon?: { shouldSkip: () => boolean; value: T };
+    createEntry: (promise: Promise<T>) => PendingOperation;
   }): Promise<T> {
-    const { root, kind, operation } = options;
+    const { root, operation, abandon, createEntry } = options;
     const previous = this.pending.get(root);
-    if (kind === "read" && previous?.kind === "read") return previous.promise as Promise<T>;
-    const next = (async () => {
-      await previous?.promise.catch(() => undefined);
-      return this.filesystemOperations(operation);
+    let entry: PendingOperation | undefined;
+    const checkAbandoned = (): { skipped: true; value: T } | { skipped: false } => {
+      if (!abandon || !abandon.shouldSkip()) return { skipped: false };
+      if (this.pending.get(root) === entry) this.pending.delete(root);
+      return { skipped: true, value: abandon.value };
+    };
+    const next = (async (): Promise<T> => {
+      try {
+        await previous?.promise.catch(() => undefined);
+        const beforeSlot = checkAbandoned();
+        if (beforeSlot.skipped) return beforeSlot.value;
+        return await this.filesystemOperations(async (): Promise<T> => {
+          const atSlot = checkAbandoned();
+          if (atSlot.skipped) return atSlot.value;
+          return operation();
+        });
+      } finally {
+        if (this.pending.get(root) === entry) this.pending.delete(root);
+      }
     })();
-    this.pending.set(root, { kind, promise: next });
-    try {
-      return await next;
-    } finally {
-      if (this.pending.get(root)?.promise === next) this.pending.delete(root);
+    entry = createEntry(next);
+    this.pending.set(root, entry);
+    return next;
+  }
+
+  private acquireRead(root: string): {
+    promise: Promise<Snapshot | typeof UNAVAILABLE>;
+    releaseWaiter: () => void;
+  } {
+    const previous = this.pending.get(root);
+    if (previous?.kind === "read") {
+      previous.waiters.count += 1;
+      return {
+        promise: previous.promise,
+        releaseWaiter: createWaiterReleaser(previous.waiters),
+      };
     }
+    const waiters = { count: 1 };
+    const promise = this.enqueue<Snapshot | typeof UNAVAILABLE>({
+      root,
+      operation: () => this.load(root),
+      abandon: {
+        shouldSkip: () => waiters.count === 0,
+        value: UNAVAILABLE,
+      },
+      createEntry: (pendingPromise) => ({ kind: "read", promise: pendingPromise, waiters }),
+    });
+    void promise.catch(() => undefined);
+    return {
+      promise,
+      releaseWaiter: createWaiterReleaser(waiters),
+    };
+  }
+
+  private enqueueReload(options: {
+    root: string;
+    watch: WatchedRoot;
+  }): Promise<Snapshot | typeof UNAVAILABLE> {
+    const { root, watch } = options;
+    const promise = this.enqueue<Snapshot | typeof UNAVAILABLE>({
+      root,
+      operation: () => this.load(root),
+      abandon: {
+        // Keep reloads pending while the watch stays live so external edits are not lost after a
+        // read-budget timeout; skip only if the watch was released or the store was disposed.
+        shouldSkip: () => !this.isWatchActive({ root, entry: watch }),
+        value: UNAVAILABLE,
+      },
+      createEntry: (pendingPromise) => ({ kind: "reload", promise: pendingPromise }),
+    });
+    void promise.catch(() => undefined);
+    return promise;
   }
 
   private remember(options: { root: string; snapshot: Snapshot }): Snapshot {
@@ -583,7 +658,7 @@ export class ProjectConfigStore {
 
   private async readFresh(repoRoot: string): Promise<Snapshot> {
     const checked = await this.check({ root: resolve(repoRoot), kind: "read" });
-    if (checked === UNAVAILABLE) throw new Error("Project config unavailable");
+    if (checked === UNAVAILABLE) throw new ProjectConfigUnavailableError();
     return checked;
   }
 
@@ -592,25 +667,30 @@ export class ProjectConfigStore {
     const checked = await this.check({ root, kind: "read" });
     if (checked !== UNAVAILABLE) return checked;
     const known = this.snapshots.get(root);
-    if (!known) throw new Error("Project config unavailable");
+    if (!known) throw new ProjectConfigUnavailableError();
     return known;
   }
 
-  private async check(options: {
-    root: string;
-    kind: "read" | "reload";
-  }): Promise<Snapshot | typeof UNAVAILABLE> {
-    const { root, kind } = options;
+  private async check(
+    options: { root: string; kind: "read" } | { root: string; kind: "reload"; watch: WatchedRoot },
+  ): Promise<Snapshot | typeof UNAVAILABLE> {
+    const acquired =
+      options.kind === "read"
+        ? this.acquireRead(options.root)
+        : { promise: this.enqueueReload({ root: options.root, watch: options.watch }) };
     let budget: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        this.serialized({ root, kind, operation: () => this.load(root) }),
+        acquired.promise,
         new Promise<typeof UNAVAILABLE>((settle) => {
           budget = setTimeout(settle, READ_BUDGET_MS, UNAVAILABLE);
         }),
       ]);
     } finally {
       clearTimeout(budget);
+      if ("releaseWaiter" in acquired) {
+        acquired.releaseWaiter();
+      }
     }
   }
 
@@ -672,7 +752,7 @@ export class ProjectConfigStore {
 
   private async load(root: string): Promise<Snapshot> {
     const configPath = resolvePaseoConfigPath(root);
-    const { stats, isSymlink } = await inspect(root);
+    const { stats, isSymlink } = await inspect(root, this.lstatPath);
     const key = fingerprint({ stats, isSymlink });
     const cached = this.snapshots.get(root);
     if (cached?.fingerprint === key) {
@@ -731,9 +811,9 @@ export class ProjectConfigStore {
 
   async write(input: WritePaseoConfigForEditInput): Promise<WritePaseoConfigForEditResult> {
     const root = resolve(input.repoRoot);
-    return this.serialized({
+    return this.enqueue({
       root,
-      kind: "write",
+      createEntry: (pendingPromise) => ({ kind: "write", promise: pendingPromise }),
       operation: async () => {
         const { edit: parsed, runtime } = await validateConfig(input.config);
         if (!parsed.success) return { ok: false, error: { code: "invalid_project_config" } };
@@ -749,7 +829,7 @@ export class ProjectConfigStore {
           await writeFile(tempPath, content, { flag: "wx" });
           const savedStats = await stat(tempPath);
           const savedRevision = revision(savedStats);
-          const { stats: currentStats } = await inspect(root);
+          const { stats: currentStats } = await inspect(root, this.lstatPath);
           if (currentStats) admit(currentStats);
           const currentRevision = currentStats ? revision(currentStats) : null;
           if (!paseoConfigRevisionsEqual(currentRevision, input.expectedRevision)) {

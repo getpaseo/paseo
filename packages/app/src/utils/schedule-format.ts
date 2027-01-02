@@ -33,10 +33,6 @@ export function isHeartbeatSchedule(schedule: ScheduleSummary): boolean {
   return schedule.target.type === "agent";
 }
 
-export function scheduleProductName(schedule: ScheduleSummary): "Heartbeat" | "Schedule" {
-  return isHeartbeatSchedule(schedule) ? "Heartbeat" : "Schedule";
-}
-
 export function resolveScheduleTitle(schedule: ScheduleSummary): string {
   const name = schedule.name?.trim();
   if (name) {
@@ -52,7 +48,10 @@ export function resolveScheduleTitle(schedule: ScheduleSummary): string {
     .split("\n")
     .map((line) => line.trim())
     .find((line) => line.length > 0);
-  return firstPromptLine || `Untitled ${scheduleProductName(schedule).toLowerCase()}`;
+  return (
+    firstPromptLine ||
+    i18n.t(isHeartbeatSchedule(schedule) ? "schedules.untitledHeartbeat" : "schedules.untitled")
+  );
 }
 
 function pluralize(value: number, noun: string): string {

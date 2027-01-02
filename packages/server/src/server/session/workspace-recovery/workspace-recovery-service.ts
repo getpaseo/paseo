@@ -18,6 +18,7 @@ import {
   createWorktree,
   isPaseoOwnedWorktreeCwd,
   mapWorkspaceCwdToWorktree,
+  type CreatedWorktree,
   rollbackCreatedPaseoWorktree,
   runPluginWorktreeManagerCheckout,
   type WorktreeSource,
@@ -266,10 +267,12 @@ export function createWorkspaceRecoveryService(deps: {
     const untrusted =
       Boolean(workspace.untrustedSource) ||
       Boolean(await deps.isCheckoutUntrusted?.(previousWorktreePath));
-    let recreatedWorktreePath: string;
-    let restoredByPluginId: string | null = null;
+    let restored: Pick<
+      CreatedWorktree,
+      "worktreePath" | "worktreeManagerPluginId" | "createdBranch"
+    >;
     try {
-      const restored = await recreateWorktreeCheckout({
+      restored = await recreateWorktreeCheckout({
         workspace,
         sourceRepoRoot,
         source,
@@ -278,11 +281,11 @@ export function createWorkspaceRecoveryService(deps: {
         untrusted,
         caller,
       });
-      recreatedWorktreePath = restored.worktreePath;
-      restoredByPluginId = restored.pluginId;
     } catch (error) {
       throw toWorktreeRequestError(error);
     }
+    const recreatedWorktreePath = restored.worktreePath;
+    const restoredByPluginId = restored.worktreeManagerPluginId ?? null;
 
     try {
       const recreatedWorkspacePath = mapWorkspaceCwdToWorktree({
@@ -306,13 +309,11 @@ export function createWorkspaceRecoveryService(deps: {
       return rollbackCreatedPaseoWorktree(
         {
           cwd: sourceRepoRoot,
-          worktreePath: recreatedWorktreePath,
+          createdWorktree: restored,
           teardownCwds: [],
           paseoHome: deps.paseoHome,
           worktreesBaseRoot: deps.worktreesRoot,
           worktreeManagers: deps.worktreeManagers,
-          worktreeManagerPluginId: restoredByPluginId,
-          removeReason: "rollback",
           untrusted,
         },
         error,
@@ -332,7 +333,7 @@ export function createWorkspaceRecoveryService(deps: {
     hasRecordedWorktreePath: boolean;
     untrusted: boolean;
     caller?: DaemonCaller;
-  }): Promise<{ worktreePath: string; pluginId: string | null }> {
+  }): Promise<Pick<CreatedWorktree, "worktreePath" | "worktreeManagerPluginId" | "createdBranch">> {
     const {
       workspace,
       sourceRepoRoot,
@@ -378,12 +379,12 @@ export function createWorkspaceRecoveryService(deps: {
       if (adopted) {
         return {
           worktreePath: adopted.worktreePath,
-          pluginId: adopted.worktreeManagerPluginId ?? managerPluginId,
+          worktreeManagerPluginId: adopted.worktreeManagerPluginId ?? managerPluginId,
         };
       }
     }
 
-    const result = await createWorktree({
+    return createWorktree({
       cwd: sourceRepoRoot,
       worktreeSlug: basename(previousWorktreePath),
       source,
@@ -391,7 +392,6 @@ export function createWorkspaceRecoveryService(deps: {
       worktreesRoot: deps.worktreesRoot,
       ...(hasRecordedWorktreePath ? { worktreePath: previousWorktreePath } : {}),
     });
-    return { worktreePath: result.worktreePath, pluginId: null };
   }
 
   return { inspect, restore };

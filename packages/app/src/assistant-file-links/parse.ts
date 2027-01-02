@@ -94,6 +94,49 @@ function parseLineFragment(value: string): Pick<InlinePathTarget, "lineStart" | 
   return { lineStart, lineEnd };
 }
 
+interface PositiveLineRange {
+  lineStart: number;
+  lineEnd?: number;
+}
+
+interface FileUrlColonLineSuffix {
+  path: string;
+  lines: PositiveLineRange;
+}
+
+function parsePositiveLineRange(startText: string, endText?: string): PositiveLineRange | null {
+  const lineStart = parseInt(startText, 10);
+  if (!Number.isFinite(lineStart) || lineStart <= 0) {
+    return null;
+  }
+
+  const lineEnd = endText ? parseInt(endText, 10) : undefined;
+  if (lineEnd !== undefined && (!Number.isFinite(lineEnd) || lineEnd <= 0 || lineEnd < lineStart)) {
+    return null;
+  }
+
+  return { lineStart, lineEnd };
+}
+
+function splitFileUrlColonLineSuffix(pathname: string): FileUrlColonLineSuffix | null {
+  const match = pathname.match(INLINE_COLON_LINE_SUFFIX);
+  if (!match) {
+    return null;
+  }
+
+  const basePath = match[1];
+  if (!basePath || basePath.endsWith("/")) {
+    return null;
+  }
+
+  const lines = parsePositiveLineRange(match[2], match[3]);
+  if (!lines) {
+    return null;
+  }
+
+  return { path: basePath, lines };
+}
+
 /**
  * Strict VSCode-style markers only.
  *
@@ -136,26 +179,15 @@ export function parseInlinePathToken(value: string): InlinePathTarget | null {
     return null;
   }
 
-  const lineStart = parseInt(match[2], 10);
-  if (!Number.isFinite(lineStart) || lineStart <= 0) {
+  const lines = parsePositiveLineRange(match[2], match[3]);
+  if (!lines) {
     return null;
-  }
-
-  const lineEnd = match[3] ? parseInt(match[3], 10) : undefined;
-  if (lineEnd !== undefined) {
-    if (!Number.isFinite(lineEnd) || lineEnd <= 0) {
-      return null;
-    }
-    if (lineEnd < lineStart) {
-      return null;
-    }
   }
 
   return {
     raw: rawValue,
     path: normalizedPath,
-    lineStart,
-    lineEnd,
+    ...lines,
   };
 }
 
@@ -176,20 +208,24 @@ export function parseFileProtocolUrl(value: string): InlinePathTarget | null {
     return null;
   }
 
-  const normalizedPath = normalizeFileUrlPath(parsedUrl.pathname);
-  if (!normalizedPath) {
+  const fragmentLines = parseLineFragment(parsedUrl.hash);
+  if (!fragmentLines) {
     return null;
   }
 
-  const lines = parseLineFragment(parsedUrl.hash);
-  if (!lines) {
+  // Split literal `:line` suffixes before percent-decoding so encoded colons
+  // (`%3A`) remain part of the filename. Keep the path intact when a fragment
+  // is present (`#L11` or `#section`).
+  const colonSuffix = parsedUrl.hash ? null : splitFileUrlColonLineSuffix(parsedUrl.pathname);
+  const normalizedPath = normalizeFileUrlPath(colonSuffix ? colonSuffix.path : parsedUrl.pathname);
+  if (!normalizedPath) {
     return null;
   }
 
   return {
     raw: value,
     path: normalizedPath,
-    ...lines,
+    ...(colonSuffix ? colonSuffix.lines : fragmentLines),
   };
 }
 

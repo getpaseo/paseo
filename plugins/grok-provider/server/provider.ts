@@ -28,6 +28,7 @@ import {
 } from "./models.js";
 import { grokPlanRequest, grokPlanTimeline } from "./plan.js";
 import { grokQuestionRequest } from "./questions.js";
+import { createGrokSessionState } from "./session-state.js";
 import { checkGrokStatus } from "./status.js";
 import { steerGrokPrompt } from "./steer.js";
 import { createGrokSubagentObserver } from "./subagents.js";
@@ -145,6 +146,7 @@ function createGrokTransformer() {
     return listed;
   }
   const turnUsage = createGrokTurnUsage(contextWindowFor);
+  const sessionState = createGrokSessionState();
 
   const transformer: AcpTransformer = {
     sessionOpen: ({ persistence, systemPrompt }) =>
@@ -200,7 +202,11 @@ function createGrokTransformer() {
         remember(readGrokModelList(notification.params) ?? []);
         return null;
       }
-      return turnUsage.notification(notification, context);
+      // Usage first: a turn's totals belong before the state that ends it.
+      return [
+        turnUsage.notification(notification, context),
+        sessionState.notification(notification, context),
+      ].filter((update) => update !== null);
     },
     config: (state, context) => {
       const rawModels = withKnownMetadata(state.models);
@@ -239,8 +245,14 @@ function createGrokTransformer() {
 
   return {
     transformer,
-    forgetSession: turnUsage.forgetSession,
-    clear: turnUsage.clear,
+    forgetSession(sessionId: string) {
+      turnUsage.forgetSession(sessionId);
+      sessionState.forgetSession(sessionId);
+    },
+    clear() {
+      turnUsage.clear();
+      sessionState.clear();
+    },
   };
 }
 

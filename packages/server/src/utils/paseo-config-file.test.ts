@@ -13,9 +13,9 @@ import {
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { writeFile, truncate, rename, rm } from "node:fs/promises";
+import { lstat, writeFile, truncate, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { build } from "esbuild";
 import type { FileVersion } from "@getpaseo/protocol/messages";
@@ -31,6 +31,7 @@ import {
 } from "./worktree.js";
 import {
   ProjectConfigStore,
+  ProjectConfigUnavailableError,
   type ProjectConfigFileObserver,
   statPaseoConfigPath,
 } from "./paseo-config-file.js";
@@ -1329,5 +1330,339 @@ describe("ProjectConfigStore observation and projection", () => {
     } finally {
       unsubWatch();
     }
+  });
+});
+
+interface Gate {
+  entered: Promise<void>;
+  markEntered: () => void;
+  release: () => void;
+  wait: Promise<void>;
+}
+
+function createGate(): Gate {
+  let markEntered!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((res) => {
+    markEntered = res;
+  });
+  const wait = new Promise<void>((res) => {
+    release = res;
+  });
+  return { entered, markEntered, release, wait };
+}
+
+describe("ProjectConfigStore read budget timeouts and abandoned queue cancellation", () => {
+  let tempDir: string;
+  const stores: ProjectConfigStore[] = [];
+  const gates: Gate[] = [];
+
+  function makeGatedStore(
+    gatedRoots: Map<string, Gate>,
+    started: string[],
+    fileObserver: ProjectConfigFileObserver = {
+      async subscribe() {
+        throw new Error("unused");
+      },
+    },
+  ): ProjectConfigStore {
+    const store = new ProjectConfigStore({
+      fileObserver,
+      lstat: async (configPath) => {
+        const root = resolve(dirname(configPath));
+        started.push(root);
+        const gate = gatedRoots.get(root);
+        if (gate) {
+          gate.markEntered();
+          await gate.wait;
+        }
+        return lstat(configPath);
+      },
+    });
+    stores.push(store);
+    return store;
+  }
+
+  function makeDir(name: string, config?: Record<string, unknown>): string {
+    const dir = resolve(join(tempDir, name));
+    mkdirSync(dir, { recursive: true });
+    if (config) {
+      writeConfigFile(join(dir, "paseo.json"), JSON.stringify(config));
+    }
+    return dir;
+  }
+
+  function trackGate(gatedRoots: Map<string, Gate>, root: string): Gate {
+    const gate = createGate();
+    gatedRoots.set(root, gate);
+    gates.push(gate);
+    return gate;
+  }
+
+  function createHarness(
+    fileObserver: ProjectConfigFileObserver = {
+      async subscribe() {
+        throw new Error("unused");
+      },
+    },
+  ) {
+    const started: string[] = [];
+    const gatedRoots = new Map<string, Gate>();
+    const store = makeGatedStore(gatedRoots, started, fileObserver);
+
+    async function occupyFilesystemSlots() {
+      const slow1 = makeDir("slow-1");
+      const slow2 = makeDir("slow-2");
+      const gate1 = trackGate(gatedRoots, slow1);
+      const gate2 = trackGate(gatedRoots, slow2);
+      const occupiedReads = [store.readForProjection(slow1), store.readForProjection(slow2)];
+      await Promise.all([gate1.entered, gate2.entered]);
+      return {
+        occupiedRoots: [slow1, slow2],
+        occupiedReads,
+        releaseSlots: () => {
+          gate1.release();
+          gate2.release();
+        },
+      };
+    }
+
+    return { store, started, gatedRoots, occupyFilesystemSlots };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    tempDir = realpathSync(mkdtempSync(join(tmpdir(), "paseo-config-timeout-test-")));
+  });
+
+  afterEach(() => {
+    for (const gate of gates.splice(0)) {
+      gate.release();
+    }
+    for (const store of stores.splice(0)) {
+      store.dispose();
+    }
+    vi.useRealTimers();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("skips queued filesystem loads once all waiting callers have timed out", async () => {
+    const queued = makeDir("queued-abandoned", { scripts: { queued: { command: "echo queued" } } });
+    const probe = makeDir("probe", { scripts: { probe: { command: "echo probe" } } });
+    const { store, started, occupyFilesystemSlots } = createHarness();
+    const { occupiedRoots, occupiedReads, releaseSlots } = await occupyFilesystemSlots();
+
+    const p3 = store.readForProjection(queued);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const [r1, r2, r3] = await Promise.all([...occupiedReads, p3]);
+    expect(r1).toMatchObject({ ok: false, error: expect.any(ProjectConfigUnavailableError) });
+    expect(r2).toMatchObject({ ok: false, error: expect.any(ProjectConfigUnavailableError) });
+    expect(r3).toMatchObject({ ok: false, error: expect.any(ProjectConfigUnavailableError) });
+
+    releaseSlots();
+
+    // Draining a fresh root through FIFO pLimit(2) guarantees queued's slot has passed.
+    expect(await store.readForProjection(probe)).toEqual({
+      ok: true,
+      config: { scripts: { probe: { command: "echo probe" } } },
+    });
+    expect(started).toEqual([...occupiedRoots, probe]);
+
+    // A subsequent fresh read for the previously abandoned root still loads from disk.
+    expect(await store.readForProjection(queued)).toEqual({
+      ok: true,
+      config: { scripts: { queued: { command: "echo queued" } } },
+    });
+    expect(started).toEqual([...occupiedRoots, probe, queued]);
+  });
+
+  it("runs a queued read when one coalesced caller times out while another remains active", async () => {
+    const shared = makeDir("shared", { scripts: { shared: { command: "echo shared" } } });
+    const { store, started, occupyFilesystemSlots } = createHarness();
+    const { occupiedRoots, occupiedReads, releaseSlots } = await occupyFilesystemSlots();
+
+    const caller1 = store.readForProjection(shared);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const caller2 = store.readForProjection(shared);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    const [r1, r2, firstResult] = await Promise.all([...occupiedReads, caller1]);
+    expect(r1).toMatchObject({ ok: false, error: expect.any(ProjectConfigUnavailableError) });
+    expect(r2).toMatchObject({ ok: false, error: expect.any(ProjectConfigUnavailableError) });
+    expect(firstResult).toMatchObject({
+      ok: false,
+      error: expect.any(ProjectConfigUnavailableError),
+    });
+
+    releaseSlots();
+
+    expect(await caller2).toEqual({
+      ok: true,
+      config: { scripts: { shared: { command: "echo shared" } } },
+    });
+    expect(started).toEqual([...occupiedRoots, shared]);
+  });
+
+  it("skips a coalesced queued read once every coalesced caller has timed out", async () => {
+    const shared = makeDir("shared", { scripts: { shared: { command: "echo shared" } } });
+    const probe = makeDir("probe", { scripts: { probe: { command: "echo probe" } } });
+    const { store, started, occupyFilesystemSlots } = createHarness();
+    const { occupiedRoots, occupiedReads, releaseSlots } = await occupyFilesystemSlots();
+
+    const caller1 = store.readForProjection(shared);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const caller2 = store.readForProjection(shared);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    await Promise.all([...occupiedReads, caller1]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await caller2).toMatchObject({
+      ok: false,
+      error: expect.any(ProjectConfigUnavailableError),
+    });
+
+    releaseSlots();
+
+    expect(await store.readForProjection(probe)).toEqual({
+      ok: true,
+      config: { scripts: { probe: { command: "echo probe" } } },
+    });
+    expect(started).toEqual([...occupiedRoots, probe]);
+  });
+
+  it("revives a queued read when a new caller arrives after the first timed out before a slot opens", async () => {
+    const shared = makeDir("shared", { scripts: { shared: { command: "echo shared" } } });
+    const { store, started, occupyFilesystemSlots } = createHarness();
+    const { occupiedRoots, occupiedReads, releaseSlots } = await occupyFilesystemSlots();
+
+    const caller1 = store.readForProjection(shared);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const [, , firstResult] = await Promise.all([...occupiedReads, caller1]);
+    expect(firstResult).toMatchObject({
+      ok: false,
+      error: expect.any(ProjectConfigUnavailableError),
+    });
+
+    // A second caller joins while the queued entry is still waiting on pLimit(2).
+    const caller2 = store.readForProjection(shared);
+    releaseSlots();
+
+    expect(await caller2).toEqual({
+      ok: true,
+      config: { scripts: { shared: { command: "echo shared" } } },
+    });
+    expect(started).toEqual([...occupiedRoots, shared]);
+  });
+
+  it("keeps last-known snapshot on projection timeout while read() reports ProjectConfigUnavailableError", async () => {
+    const root = makeDir("cached", { scripts: { dev: { command: "npm run dev" } } });
+    const { store, gatedRoots } = createHarness();
+
+    expect(await store.readForProjection(root)).toEqual({
+      ok: true,
+      config: { scripts: { dev: { command: "npm run dev" } } },
+    });
+
+    const gate = trackGate(gatedRoots, root);
+    const proj = store.readForProjection(root);
+    const fresh = store.read(root);
+    await gate.entered;
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await proj).toEqual({
+      ok: true,
+      config: { scripts: { dev: { command: "npm run dev" } } },
+    });
+    expect(await fresh).toMatchObject({
+      ok: false,
+      error: expect.any(ProjectConfigUnavailableError),
+    });
+  });
+
+  it("still delivers a warm watch edit once slots free after a reload timeout without another read or event", async () => {
+    vi.useRealTimers();
+    const watched = makeDir("watched", { scripts: { old: { command: "echo old" } } });
+    const observer = new ControlledFileObserver();
+    const { store, occupyFilesystemSlots } = createHarness(observer);
+
+    let markChanged!: () => void;
+    const changed = new Promise<void>((res) => {
+      markChanged = res;
+    });
+    let changeCount = 0;
+    const unsub = store.observe({
+      repoRoot: watched,
+      onChange: () => {
+        changeCount += 1;
+        markChanged();
+      },
+    });
+    try {
+      await waitUntilWatchedReady(store, watched);
+      expect(changeCount).toBe(0);
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { occupiedReads, releaseSlots } = await occupyFilesystemSlots();
+
+      writeConfigFile(
+        join(watched, "paseo.json"),
+        JSON.stringify({ scripts: { updated: { command: "echo updated" } } }),
+      );
+      observer.emitChange(watched);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await Promise.all(occupiedReads);
+      expect(changeCount).toBe(0);
+
+      releaseSlots();
+      await changed;
+
+      expect(changeCount).toBe(1);
+      const measured = await countFilesystemRequests(() => store.readForProjection(watched));
+      expect(measured.fsRequests).toBe(0);
+      expect(measured.result).toEqual({
+        ok: true,
+        config: { scripts: { updated: { command: "echo updated" } } },
+      });
+    } finally {
+      unsub();
+    }
+  });
+
+  it("skips a queued watch reload once the watch has been released", async () => {
+    const watched = makeDir("watched", { scripts: { dev: { command: "npm run dev" } } });
+    const probe = makeDir("probe", { scripts: { probe: { command: "echo probe" } } });
+    let markSubscribed!: () => void;
+    const subscribed = new Promise<void>((res) => {
+      markSubscribed = res;
+    });
+    const observer: ProjectConfigFileObserver = {
+      async subscribe(input) {
+        markSubscribed();
+        return {
+          initial: { status: "missing", cwd: resolve(input.cwd), path: input.path },
+          unsubscribe: () => undefined,
+        };
+      },
+    };
+    const { store, started, occupyFilesystemSlots } = createHarness(observer);
+    const { occupiedRoots, occupiedReads, releaseSlots } = await occupyFilesystemSlots();
+
+    const unsub = store.observe({ repoRoot: watched, onChange: () => undefined });
+    await subscribed;
+    // Queue a read behind the reload so release happens after reload enters pending, before slots open.
+    const behindReload = store.readForProjection(watched);
+    unsub();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await Promise.all([...occupiedReads, behindReload]);
+    releaseSlots();
+
+    expect(await store.readForProjection(probe)).toEqual({
+      ok: true,
+      config: { scripts: { probe: { command: "echo probe" } } },
+    });
+    expect(started).toEqual([...occupiedRoots, probe]);
   });
 });

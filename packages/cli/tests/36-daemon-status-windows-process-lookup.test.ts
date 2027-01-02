@@ -5,7 +5,6 @@ import { runLocalPaseo } from "./helpers/local-cli.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getAvailablePort } from "./helpers/network.ts";
 
 if (process.platform !== "win32") {
   console.log("Skipping Windows daemon status process lookup regression on non-Windows.");
@@ -15,7 +14,6 @@ if (process.platform !== "win32") {
 console.log("=== Windows Daemon Status Process Lookup ===\n");
 
 const paseoHome = await mkdtemp(join(tmpdir(), "paseo-windows-status-home-"));
-const port = await getAvailablePort();
 const env = {
   PASEO_HOME: paseoHome,
   PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0",
@@ -25,7 +23,7 @@ const env = {
 
 try {
   for (const [field, value] of [
-    ["daemon.listen", `127.0.0.1:${port}`],
+    ["daemon.listen", "127.0.0.1:0"],
     ["daemon.relay.enabled", "false"],
     ["features.dictation.enabled", "false"],
     ["features.voiceMode.enabled", "false"],

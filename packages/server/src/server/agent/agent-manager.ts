@@ -211,6 +211,7 @@ import {
 import {
   ProviderSubagentStore,
   type ProviderSubagentDescriptor,
+  type ProviderSubagentHistoryIngestor,
   type ProviderSubagentStoreEvent,
 } from "./provider-subagents/store.js";
 import {
@@ -4460,7 +4461,17 @@ export class AgentManager {
     return this.runLifecycleMutation(agentId, async () => {
       const agent = this.requireSessionAgent(agentId);
       const session = agent.session;
-      const history = await this.readProviderHistory(session.streamHistory());
+      // Defer child writes until parent reconciliation succeeds, using the store's own filter so
+      // already-held child timelines are dropped before buffering while commit still re-checks state.
+      const shouldRetainSubagentEvent = await this.providerSubagents.createHistoryFilter(agentId);
+      const unseenSubagents: ProviderSubagentStreamEvent[] = [];
+      const history = await this.readProviderHistory(session.streamHistory(), {
+        onSubagentEvent: (event) => {
+          if (shouldRetainSubagentEvent(event)) {
+            unseenSubagents.push(event);
+          }
+        },
+      });
       const canRecoverReply = () =>
         agent.provider === "codex" &&
         agent.session === session &&
@@ -4492,7 +4503,7 @@ export class AgentManager {
       if (result.kind === "unpublished") {
         this.logger.error({ err: result.error, agentId }, "Failed to publish provider history");
       }
-      await this.applyProviderSubagentHistory(agentId, history.subagents, { dispatch: true });
+      await this.applyProviderSubagentHistory(agentId, unseenSubagents, { dispatch: true });
       if (history.sessionMetrics !== undefined) {
         agent.sessionMetrics = history.sessionMetrics;
       }
@@ -5653,11 +5664,15 @@ export class AgentManager {
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {
-    const agent = this.requireAgent(agentId);
-    const normalizedTitle = title.trim();
-    if (!normalizedTitle) {
-      return;
-    }
+    await this.writeLiveTitle(this.requireAgent(agentId), title.trim());
+  }
+
+  private async writeLiveTitle(
+    agent: ManagedAgent,
+    title: string,
+    labels?: Record<string, string>,
+  ): Promise<void> {
+    if (!title) return;
     if (
       this.agentsAwaitingInitialSnapshotPersist.has(agent.id) &&
       this.registry &&
@@ -5665,8 +5680,11 @@ export class AgentManager {
     ) {
       return;
     }
-    this.touchUpdatedAt(agent);
-    await this.persistAndEmitState(agent, { title: normalizedTitle });
+    await this.persistAndEmitState(agent, {
+      title,
+      touchUpdatedAt: true,
+      ...(labels ? { pendingFields: { labels: applyRecordPatch(agent.labels, labels) } } : {}),
+    });
   }
 
   async setLabels(agentId: string, labels: Record<string, string>): Promise<void> {
@@ -5686,6 +5704,7 @@ export class AgentManager {
       if (liveAgent) {
         await this.persistAndEmitState(liveAgent, {
           pendingFields: { metadata: applyRecordPatch<JsonValue>(liveAgent.metadata, patch) },
+          touchUpdatedAt: true,
         });
         return liveAgent.metadata;
       }
@@ -5700,6 +5719,7 @@ export class AgentManager {
     if (liveAgent) {
       await this.persistAndEmitState(liveAgent, {
         pendingFields: { labels: applyRecordPatch(liveAgent.labels, patch) },
+        touchUpdatedAt: true,
       });
       const record = this.registry ? await this.registry.get(agentId) : null;
       return { record, live: true };
@@ -6063,12 +6083,12 @@ export class AgentManager {
       labels?: Record<string, string>;
     },
   ): Promise<void> {
-    const liveAgent = this.getAgent(agentId);
+    const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
-      if (updates.title) {
-        await this.setTitle(agentId, updates.title);
-      }
-      if (updates.labels) {
+      const title = updates.title?.trim();
+      if (title) {
+        await this.writeLiveTitle(liveAgent, title, updates.labels);
+      } else if (updates.labels) {
         await this.writeLabels(agentId, updates.labels);
       }
       return;
@@ -7410,6 +7430,57 @@ export class AgentManager {
     };
   }
 
+  private dispatchBufferedPermissionResolution(
+    agent: ActiveManagedAgent,
+    requestId: string,
+  ): boolean {
+    const bufferedResolution = agent.bufferedPermissionResolutions.get(requestId);
+    if (!bufferedResolution) {
+      return false;
+    }
+    agent.bufferedPermissionResolutions.delete(requestId);
+    this.dispatchStream(agent.id, bufferedResolution, {
+      timestamp: new Date().toISOString(),
+      caller: this.consumePermissionCaller(agent, requestId),
+    });
+    return true;
+  }
+
+  private reconcileRejectedPermissionResponse(
+    agent: ActiveManagedAgent,
+    session: AgentSession,
+    requestId: string,
+  ): boolean {
+    if (this.agents.get(agent.id) !== agent || agent.session !== session) {
+      return false;
+    }
+
+    if (agent.bufferedPermissionResolutions.has(requestId)) {
+      this.touchUpdatedAt(agent);
+      this.emitState(agent);
+      return this.dispatchBufferedPermissionResolution(agent, requestId);
+    }
+
+    if (!agent.pendingPermissions.has(requestId)) {
+      return false;
+    }
+
+    let stillPending = true;
+    try {
+      stillPending = session.getPendingPermissions().some((request) => request.id === requestId);
+    } catch {
+      // Keep the request when the provider cannot confirm its state.
+    }
+    if (stillPending) {
+      return false;
+    }
+
+    this.removePendingPermission(agent, requestId);
+    this.touchUpdatedAt(agent);
+    this.emitState(agent);
+    return true;
+  }
+
   async respondToPermission(
     agentId: string,
     requestId: string,
@@ -7422,9 +7493,18 @@ export class AgentManager {
     }
     agent.inFlightPermissionResponses.add(requestId);
     const restoreCaller = this.swapPermissionCaller(agent, requestId, options?.caller);
+    const session = agent.session;
+    let isPermissionCleared = false;
 
     try {
-      const result = await agent.session.respondToPermission(requestId, response);
+      let result: AgentPermissionResult | void;
+      try {
+        result = await session.respondToPermission(requestId, response);
+      } catch (error) {
+        isPermissionCleared = this.reconcileRejectedPermissionResponse(agent, session, requestId);
+        throw error;
+      }
+      isPermissionCleared = true;
       this.removePendingPermission(agent, requestId);
 
       try {
@@ -7437,18 +7517,15 @@ export class AgentManager {
       this.touchUpdatedAt(agent);
       await this.persistAndEmitState(agent);
 
-      const bufferedResolution = agent.bufferedPermissionResolutions.get(requestId);
-      if (bufferedResolution) {
-        agent.bufferedPermissionResolutions.delete(requestId);
-        this.dispatchStream(agent.id, bufferedResolution, {
-          timestamp: new Date().toISOString(),
-          caller: this.consumePermissionCaller(agent, requestId),
-        });
-      }
+      this.dispatchBufferedPermissionResolution(agent, requestId);
 
       return result;
     } catch (error) {
-      restoreCaller();
+      if (isPermissionCleared) {
+        agent.permissionCallers.delete(requestId);
+      } else {
+        restoreCaller();
+      }
       throw error;
     } finally {
       agent.inFlightPermissionResponses.delete(requestId);
@@ -8669,28 +8746,56 @@ export class AgentManager {
       await this.timeline.create(scope, { timestamp: now.toISOString() }, { inMemory });
       return { kind: "created" };
     }
-    const history = await this.readProviderHistory(session.streamHistory());
-    const result = await this.timeline.importHistory(scope, history.entries, {
-      timestamp: now.toISOString(),
-      inMemory,
-    });
-    return result.kind === "imported"
-      ? {
-          kind: "imported",
-          subagents: history.subagents,
-          ...(history.sessionMetrics !== undefined
-            ? { sessionMetrics: history.sessionMetrics }
-            : {}),
-        }
-      : { kind: "kept" };
+    let subagentIngestor: ProviderSubagentHistoryIngestor | null = null;
+    if (!inMemory) {
+      // Root scope is absent here, so any leftover child scopes under `agentId` came from an
+      // interrupted earlier import (for example a crash or failed cleanup before parent commit).
+      // Clear them before reading so `createHistoryIngestor` never treats truncated chunks as held.
+      await this.timeline.delete(scope);
+      subagentIngestor = await this.providerSubagents.createHistoryIngestor(agentId, {
+        collectUpdates: false,
+      });
+    }
+    try {
+      const history = await this.readProviderHistory(
+        session.streamHistory(),
+        subagentIngestor ? { onSubagentEvent: (event) => subagentIngestor.push(event) } : undefined,
+      );
+      await subagentIngestor?.flush();
+      const result = await this.timeline.importHistory(scope, history.entries, {
+        timestamp: now.toISOString(),
+        inMemory,
+      });
+      return result.kind === "imported"
+        ? {
+            kind: "imported",
+            subagents: history.subagents,
+            ...(history.sessionMetrics !== undefined
+              ? { sessionMetrics: history.sessionMetrics }
+              : {}),
+          }
+        : { kind: "kept" };
+    } catch (error) {
+      if (subagentIngestor) {
+        // A stream that fails halfway must leave neither parent nor child history behind.
+        await this.timeline.delete(scope).catch(() => {});
+      }
+      throw error;
+    }
   }
 
   /**
-   * Reads a provider history to its end before anything is written, so a stream that fails
-   * halfway changes nothing.
+   * Collects parent timeline entries and session metrics across the entire stream before returning.
+   * When `onSubagentEvent` is omitted, subagent events are also buffered so a mid-stream failure
+   * writes nothing. When `onSubagentEvent` is supplied, subagent events are delivered incrementally
+   * as the stream runs, and the caller is responsible for rolling back or recovering any partial
+   * writes if the stream fails.
    */
   private async readProviderHistory(
     stream: AsyncIterable<AgentStreamEvent>,
+    options?: {
+      onSubagentEvent?: (event: ProviderSubagentStreamEvent) => Promise<void> | void;
+    },
   ): Promise<ProviderHistory> {
     const history: ProviderHistory = { entries: [], subagents: [], replies: [] };
     // Finds the footer row a replayed turn's stats belong on, by the same rule live turns use.
@@ -8698,7 +8803,11 @@ export class AgentManager {
     for await (const rawEvent of stream) {
       const event = limitAgentStreamEventContent(rawEvent);
       if (event.type === "provider_subagent") {
-        history.subagents.push(event);
+        if (options?.onSubagentEvent) {
+          await options.onSubagentEvent(event);
+        } else {
+          history.subagents.push(event);
+        }
       } else if (event.type === "timeline") {
         if (
           event.historyReply &&
@@ -9198,6 +9307,8 @@ export class AgentManager {
     if (!this.registry || agent.internal) {
       if (options?.pendingFields) {
         Object.assign(agent, options.pendingFields);
+      }
+      if (options?.touchUpdatedAt) {
         this.touchUpdatedAt(agent);
       }
       return;

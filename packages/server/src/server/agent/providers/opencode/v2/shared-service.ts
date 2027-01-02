@@ -1,4 +1,4 @@
-import { OpenCode } from "@opencode/client";
+import { OpenCode, type OpenCodeClient } from "@opencode/client";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -154,9 +154,12 @@ interface BindOutput {
   features?: { mcpTools?: boolean };
 }
 
+type BridgeClient = Pick<V2Api, "plugin"> & { rpc: Pick<OpenCodeClient["rpc"], "call"> };
+type BridgeConnection = Pick<OpenCodeBridge, "sharedV2Connection" | "hasMcpTools">;
+
 export function bridgeBindings(
-  client: ReturnType<typeof OpenCode.make>,
-  bridge: OpenCodeBridge | undefined,
+  client: BridgeClient,
+  bridge: BridgeConnection | undefined,
   advertised?: string,
   pluginDirectory?: string,
 ): Pick<SharedService, "bindSession" | "unbindSession" | "refreshLocation"> {
@@ -164,18 +167,28 @@ export function bridgeBindings(
     bindSession: async (sessionId, cwd) => {
       if (!bridge) return;
       const location = { directory: cwd };
-      let result: Awaited<ReturnType<typeof client.rpc.call>>;
       try {
         await awaitPaseoPlugin({ client, location });
+      } catch (error) {
+        throw new Error(
+          `Cannot verify the Paseo tool bridge plugin in OpenCode. Install the plugin from ${pluginDirectory ?? "Paseo's runtime directory"}: ${describeError(error)}`,
+          { cause: error },
+        );
+      }
+      let result: Awaited<ReturnType<typeof client.rpc.call>>;
+      let bridgeToken: string | undefined;
+      try {
+        const connection = bridge.sharedV2Connection(advertised);
+        bridgeToken = connection.token;
         result = await client.rpc.call({
           location,
           rpcID: "paseo.bridge",
           method: "bind",
-          input: { sessionID: sessionId, ...bridge.sharedV2Connection(advertised) },
+          input: { sessionID: sessionId, ...connection },
         });
       } catch (error) {
         throw new Error(
-          `Cannot connect the Paseo tool bridge to OpenCode. Install the plugin from ${pluginDirectory ?? "Paseo's runtime directory"} and configure a reachable bridge URL: ${error instanceof Error ? error.message : String(error)}`,
+          `Cannot bind the OpenCode session to the Paseo tool bridge. Configure a reachable bridge URL: ${describeError(error, bridgeToken ? [bridgeToken] : undefined)}`,
           { cause: error },
         );
       }
@@ -209,4 +222,76 @@ export function bridgeBindings(
       );
     },
   };
+}
+
+const MAX_ERROR_CAUSE_DEPTH = 8;
+
+function describeError(error: unknown, secrets: readonly string[] = []): string {
+  const parts: string[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  for (
+    let depth = 0;
+    current !== undefined && current !== null && depth < MAX_ERROR_CAUSE_DEPTH;
+    depth += 1
+  ) {
+    if (seen.has(current)) break;
+    seen.add(current);
+    const { label, next } = inspectErrorStep(current);
+    if (label && !parts.includes(label)) parts.push(label);
+    current = next;
+  }
+  const summary = parts.join(": ") || String(error);
+  return redactSecrets(summary, secrets);
+}
+
+function inspectErrorStep(current: unknown): { label?: string; next?: unknown } {
+  if (typeof current !== "object" || current === null) {
+    return { label: String(current), next: undefined };
+  }
+  const code = readStringProperty(current, "code");
+  const cause: unknown = Reflect.get(current, "cause");
+  const aggregateFirst = current instanceof AggregateError ? current.errors[0] : undefined;
+  const next = cause ?? aggregateFirst;
+  if (current instanceof AggregateError && !current.message && next !== undefined) {
+    const label = hasErrorCode(next, code) ? undefined : formatWithCode(current.name, code);
+    return { label, next };
+  }
+  const message = readStringProperty(current, "message");
+  const tag = readStringProperty(current, "_tag") ?? readStringProperty(current, "name");
+  const base = message ?? tag ?? code;
+  if (base) return { label: formatWithCode(base, code), next };
+  return { label: String(current), next: undefined };
+}
+
+function hasErrorCode(value: unknown, code: string | undefined): boolean {
+  if (!code) return true;
+  if (typeof value !== "object" || value === null) return false;
+  return (
+    readStringProperty(value, "code") === code ||
+    readStringProperty(value, "message")?.includes(code) === true
+  );
+}
+
+function formatWithCode(label: string, code: string | undefined): string {
+  return code && !label.includes(code) ? `${label} (${code})` : label;
+}
+
+function readStringProperty(value: object, key: string): string | undefined {
+  const candidate: unknown = Reflect.get(value, key);
+  return typeof candidate === "string" && candidate.length > 0 ? candidate : undefined;
+}
+
+function redactSecrets(text: string, secrets: readonly string[]): string {
+  let result = text;
+  for (const secret of secrets) {
+    if (secret) result = result.replaceAll(secret, "[redacted]");
+  }
+  return result
+    .replace(/(\bauthorization\s*[:=]\s*(?:bearer|basic)\s+)\S+/gi, "$1[redacted]")
+    .replace(
+      /(\bbearer\s+)(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{8,}/gi,
+      "$1[redacted]",
+    )
+    .replace(/(https?:\/\/)([^/@\s]+@)/gi, "$1[redacted]@");
 }

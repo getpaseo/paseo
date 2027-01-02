@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
+import { reconcileWorkspaceOrders } from "@/utils/sidebar-reorder";
 import { persistRowReorder, persistSectionReorder, toggleSidebarFold } from "./actions";
 
 describe("sidebar workspaces actions", () => {
@@ -65,6 +66,85 @@ describe("sidebar workspaces actions", () => {
     expect(useSidebarOrderStore.getState().workspaceOrderByProject["proj:beta"]).toEqual([
       "s1:b1",
       "s1:b2",
+    ]);
+  });
+
+  it("retires stale copies of reordered workspace keys from other project buckets so drags survive merge-back", () => {
+    const sharedKey = "remote:github.com/acme/app";
+    const placementKey = JSON.stringify(["host-a", "prj_app"]);
+    useSidebarOrderStore.setState({
+      workspaceOrderByProject: {
+        [sharedKey]: ["host-b:ws-r1", "host-a:ws-3", "host-a:ws-2", "host-a:ws-1"],
+        [placementKey]: ["host-a:ws-1", "host-a:ws-2", "host-a:ws-3"],
+      },
+    });
+
+    // Dragging while split retires host-a's older copies from the shared bucket while keeping host-b's.
+    expect(
+      persistRowReorder({ kind: "workspaces", viewKey: placementKey }, [
+        "host-a:ws-2",
+        "host-a:ws-1",
+        "host-a:ws-3",
+      ]),
+    ).toBe(true);
+
+    expect(useSidebarOrderStore.getState().workspaceOrderByProject[placementKey]).toEqual([
+      "host-a:ws-2",
+      "host-a:ws-1",
+      "host-a:ws-3",
+    ]);
+    expect(useSidebarOrderStore.getState().workspaceOrderByProject[sharedKey]).toEqual([
+      "host-b:ws-r1",
+    ]);
+
+    // Removing the extra clone merges host-a back into sharedKey with the latest dragged order.
+    const merged = reconcileWorkspaceOrders({
+      projects: [
+        {
+          viewKey: sharedKey,
+          projectKey: sharedKey,
+          hosts: [
+            { serverId: "host-a", projectId: "prj_app" },
+            { serverId: "host-b", projectId: "prj_remote" },
+          ],
+          workspaceKeys: ["host-a:ws-1", "host-a:ws-2", "host-a:ws-3", "host-b:ws-r1"],
+        },
+      ],
+      getWorkspaceOrder: useSidebarOrderStore.getState().getWorkspaceOrder,
+    });
+    expect(merged.orderByProjectViewKey.get(sharedKey)).toEqual([
+      "host-b:ws-r1",
+      "host-a:ws-2",
+      "host-a:ws-1",
+      "host-a:ws-3",
+    ]);
+  });
+
+  it("does not clear a split host's saved order when dragging another host's workspaces in the shared row", () => {
+    const sharedKey = "remote:github.com/acme/app";
+    const hostAPlacementKey = JSON.stringify(["host-a", "prj_app"]);
+    useSidebarOrderStore.setState({
+      workspaceOrderByProject: {
+        [sharedKey]: ["host-b:ws-1", "host-b:ws-2", "host-a:ws-2", "host-a:ws-1"],
+        [hostAPlacementKey]: ["host-a:ws-1", "host-a:ws-2"],
+      },
+    });
+
+    // Drag host-b's visible workspaces in the shared row; host-a's hidden remainder in sharedKey
+    // must not clear host-a's separate split placement order.
+    expect(
+      persistRowReorder({ kind: "workspaces", viewKey: sharedKey }, ["host-b:ws-2", "host-b:ws-1"]),
+    ).toBe(true);
+
+    expect(useSidebarOrderStore.getState().workspaceOrderByProject[sharedKey]).toEqual([
+      "host-b:ws-2",
+      "host-b:ws-1",
+      "host-a:ws-2",
+      "host-a:ws-1",
+    ]);
+    expect(useSidebarOrderStore.getState().workspaceOrderByProject[hostAPlacementKey]).toEqual([
+      "host-a:ws-1",
+      "host-a:ws-2",
     ]);
   });
 

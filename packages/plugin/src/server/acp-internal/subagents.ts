@@ -20,3 +20,10 @@ export {
   shouldCollapseToSubAgentDetail,
   type SubAgentToolCallDetail,
 } from "./session-tool-content.js";
+
+export {
+  digestExtractedAcpImages,
+  extractAcpToolCallImages,
+  isAcpToolImageContentBlock,
+  type ExtractedAcpImage,
+} from "./tool-call-images.js";

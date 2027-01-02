@@ -2,6 +2,7 @@ import type {
   ConditionalFileReadResult,
   FileReadResult,
 } from "@getpaseo/client/internal/daemon-client";
+import { normalizeRasterImageMimeType } from "@getpaseo/protocol/raster-image";
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { findExistingAttachment } from "@/attachments/service";
 import type { AttachmentMetadata, FindAttachmentInput } from "@/attachments/types";
@@ -16,7 +17,11 @@ import {
   createAssistantImageFilePreviewAttachmentId,
   createAssistantImageFileReadKey,
 } from "./acquisition-cache";
-import { computeSampledByteFingerprint, parseRasterImageDimensions } from "./raster-dimensions";
+import {
+  computeSampledByteFingerprint,
+  parseRasterImageDimensions,
+  type RasterImageDimensions,
+} from "./raster-dimensions";
 
 export interface AssistantImageFileAcquisitionPort {
   readFileConditional(
@@ -37,6 +42,8 @@ export interface LocatedAssistantImage {
   attachment: AttachmentMetadata;
   /** True when raster header dimensions were validated directly from the acquired bytes. */
   preDecoded: boolean;
+  /** Natural pixel dimensions from raster headers or the workspace file cache, when known. */
+  dimensions?: RasterImageDimensions;
 }
 
 export interface AssistantImageAcquisition {
@@ -264,6 +271,71 @@ export const defaultWorkspaceImageReadCoordinator = createWorkspaceImageReadCoor
   onClear: () => defaultWorkspaceFileCache.clear(),
 });
 
+async function lookupVerifiedCachedImage(input: {
+  target: { serverId: string; cwd: string; path: string };
+  fileCache: WorkspaceFileCache;
+  findAttachment: (query: FindAttachmentInput) => Promise<AttachmentMetadata | null>;
+  rasterOnly: boolean;
+}) {
+  const { target, fileCache, findAttachment, rasterOnly } = input;
+  const cached = await fileCache.get(target);
+  if (!cached) {
+    return { cached: null, verifiedAttachment: null };
+  }
+  const found = await findAttachment({
+    id: cached.attachment.id,
+    mimeType: cached.attachment.mimeType,
+    fileName: cached.attachment.fileName,
+    storageKey: cached.attachment.storageKey,
+  });
+  const rasterAllowed = !rasterOnly || normalizeRasterImageMimeType(cached.mimeType) !== null;
+  const localValid =
+    found !== null &&
+    rasterAllowed &&
+    (cached.size <= 0 || found.byteSize == null || found.byteSize === cached.size);
+  if (localValid) {
+    return { cached, verifiedAttachment: found };
+  }
+  if (rasterAllowed) {
+    await fileCache.delete(target);
+  }
+  return { cached: null, verifiedAttachment: null };
+}
+
+async function resolveNotModifiedCachedImage(input: {
+  cached: NonNullable<Awaited<ReturnType<WorkspaceFileCache["get"]>>> | null;
+  verifiedAttachment: AttachmentMetadata | null;
+  findAttachment: (query: FindAttachmentInput) => Promise<AttachmentMetadata | null>;
+  rasterOnly: boolean;
+  unavailableMessage: string;
+}): Promise<LocatedAssistantImage | null> {
+  const { cached, verifiedAttachment, findAttachment, rasterOnly, unavailableMessage } = input;
+  if (!cached || !verifiedAttachment) {
+    return null;
+  }
+  const stillExists = await findAttachment({
+    id: verifiedAttachment.id,
+    mimeType: verifiedAttachment.mimeType,
+    fileName: verifiedAttachment.fileName,
+    storageKey: verifiedAttachment.storageKey,
+  });
+  if (!stillExists) {
+    return null;
+  }
+  if (rasterOnly && normalizeRasterImageMimeType(stillExists.mimeType) === null) {
+    throw new Error(unavailableMessage);
+  }
+  const dimensions =
+    cached.width !== undefined && cached.height !== undefined
+      ? { width: cached.width, height: cached.height }
+      : undefined;
+  return {
+    attachment: stillExists,
+    preDecoded: dimensions !== undefined,
+    ...(dimensions ? { dimensions } : {}),
+  };
+}
+
 async function readAssistantImageFile(input: {
   port: AssistantImageFileAcquisitionPort;
   hostKey: string;
@@ -271,30 +343,18 @@ async function readAssistantImageFile(input: {
   path: string;
   unavailableMessage: string;
   fileCache: WorkspaceFileCache;
+  rasterOnly?: boolean;
 }): Promise<LocatedAssistantImage> {
-  const { port, hostKey, cwd, path, unavailableMessage, fileCache } = input;
+  const { port, hostKey, cwd, path, unavailableMessage, fileCache, rasterOnly = false } = input;
   const target = { serverId: hostKey, cwd, path };
   const findAttachment = port.findAttachment ?? findExistingAttachment;
 
-  let cached = await fileCache.get(target);
-  let verifiedAttachment: AttachmentMetadata | null = null;
-  if (cached) {
-    const found = await findAttachment({
-      id: cached.attachment.id,
-      mimeType: cached.attachment.mimeType,
-      fileName: cached.attachment.fileName,
-      storageKey: cached.attachment.storageKey,
-    });
-    const localValid =
-      found !== null &&
-      (cached.size <= 0 || found.byteSize == null || found.byteSize === cached.size);
-    if (localValid) {
-      verifiedAttachment = found;
-    } else {
-      await fileCache.delete(target);
-      cached = null;
-    }
-  }
+  const { cached, verifiedAttachment } = await lookupVerifiedCachedImage({
+    target,
+    fileCache,
+    findAttachment,
+    rasterOnly,
+  });
 
   let file: FileReadResult;
   const conditional = await port.readFileConditional(
@@ -303,19 +363,15 @@ async function readAssistantImageFile(input: {
     cached && verifiedAttachment ? { ifRevision: cached.revision } : undefined,
   );
   if (conditional.status === "not_modified") {
-    const stillExists =
-      verifiedAttachment &&
-      (await findAttachment({
-        id: verifiedAttachment.id,
-        mimeType: verifiedAttachment.mimeType,
-        fileName: verifiedAttachment.fileName,
-        storageKey: verifiedAttachment.storageKey,
-      }));
-    if (stillExists && cached) {
-      return {
-        attachment: stillExists,
-        preDecoded: cached.width !== undefined && cached.height !== undefined,
-      };
+    const reused = await resolveNotModifiedCachedImage({
+      cached,
+      verifiedAttachment,
+      findAttachment,
+      rasterOnly,
+      unavailableMessage,
+    });
+    if (reused) {
+      return reused;
     }
     await fileCache.delete(target);
     const fullConditional = await port.readFileConditional(cwd, path);
@@ -330,6 +386,9 @@ async function readAssistantImageFile(input: {
   }
 
   if (file.kind !== "image") {
+    throw new Error(unavailableMessage);
+  }
+  if (rasterOnly && normalizeRasterImageMimeType(file.mime) === null) {
     throw new Error(unavailableMessage);
   }
 
@@ -363,7 +422,11 @@ async function readAssistantImageFile(input: {
     });
   }
 
-  return { attachment, preDecoded: dimensions !== null };
+  return {
+    attachment,
+    preDecoded: dimensions !== null,
+    ...(dimensions ? { dimensions } : {}),
+  };
 }
 
 export function createAssistantImageFileAcquisition(input: {
@@ -373,6 +436,7 @@ export function createAssistantImageFileAcquisition(input: {
   occurrenceKey: string;
   itemTimestampMs?: number;
   unavailableMessage: string;
+  rasterOnly?: boolean;
   coordinator?: WorkspaceImageReadCoordinator;
   fileCache?: WorkspaceFileCache;
 }): AssistantImageAcquisition | null {
@@ -412,6 +476,7 @@ export function createAssistantImageFileAcquisition(input: {
             path: resolution.path,
             unavailableMessage: input.unavailableMessage,
             fileCache,
+            rasterOnly: input.rasterOnly,
           }),
       });
     },

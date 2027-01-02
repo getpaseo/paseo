@@ -138,6 +138,27 @@ function resolveSafeImageSourcePath(source: string): ResolvedImageSource | null 
   };
 }
 
+const MAX_DATA_URI_HEADER_CHARS = 256;
+
+/**
+ * Splits an optional `data:<mime>;base64,<payload>` prefix (bounded to a 256-char header)
+ * from a base64 string, returning `{ data, mimeType? }`.
+ */
+export function parseBase64DataUri(raw: string): { data: string; mimeType?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("data:")) {
+    return { data: trimmed };
+  }
+  const separator = trimmed.indexOf(";base64,");
+  if (separator < 0 || separator >= MAX_DATA_URI_HEADER_CHARS) {
+    return { data: trimmed };
+  }
+  return {
+    mimeType: trimmed.slice(5, separator),
+    data: trimmed.slice(separator + 8),
+  };
+}
+
 /**
  * Normalizes a supplied MIME type (stripping parameters and mapping known aliases) and returns
  * its canonical `{ mimeType, extension }`, or `null` for non-raster types including `image/svg+xml`.

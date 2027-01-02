@@ -16,6 +16,7 @@ import {
   executableExists,
   findExecutable,
   invalidateExecutableCache,
+  resolveWindowsExecutableForSpawn,
 } from "./executable-resolution.js";
 import { getCachedOrInFlightExecutable } from "./cache.js";
 import { windowsExecutableResolution } from "./windows.js";
@@ -399,6 +400,124 @@ describe("findExecutable", () => {
         process.chdir(previousCwd);
       }
     });
+
+    test("resolveWindowsExecutableForSpawn composes quoted semicolon PATH, mixed-case Path/PathExt, explicit extensions, and no-leak env", async () => {
+      const root = makeTempDir();
+      const first = path.join(root, "first;tools");
+      mkdirSync(first);
+      const marker = path.join(root, "probed.txt");
+      const name = "paseo-spawn-quoted";
+      const cmdPath = writeExecutable(
+        path.join(first, `${name}.cmd`),
+        `@echo off\r\necho probed > "${marker}"\r\n`,
+      );
+      const exePath = writeExecutable(path.join(first, `${name}.exe`), "");
+      writeExecutable(path.join(root, `${name}.cmd`), "@echo off\r\nexit /b 0\r\n");
+
+      // Respects quoted semicolon entry, mixed-case Path/PathExt, and skips --version probing.
+      expectWindowsPathsEqual(
+        await resolveWindowsExecutableForSpawn(name, {
+          Path: `"${first}";${root}`,
+          PathExt: ".CMD;.EXE",
+          LOCALAPPDATA: root,
+        }),
+        cmdPath,
+      );
+      expect(existsSync(marker)).toBe(false);
+
+      expectWindowsPathsEqual(
+        await resolveWindowsExecutableForSpawn(name, {
+          Path: `"${first}";${root}`,
+          PathExt: ".EXE;.CMD",
+          LOCALAPPDATA: root,
+        }),
+        exePath,
+      );
+
+      // Explicit .exe and .cmd filenames match exactly even when PATHEXT omits them.
+      writeExecutable(path.join(first, "exact.exe.cmd"), "@echo off\r\nexit /b 0\r\n");
+      await expect(
+        resolveWindowsExecutableForSpawn("exact.exe", {
+          Path: `"${first}"`,
+          PathExt: ".CMD",
+          LOCALAPPDATA: root,
+        }),
+      ).resolves.toBeNull();
+      const exactExe = writeExecutable(path.join(first, "exact.exe"), "");
+      expectWindowsPathsEqual(
+        await resolveWindowsExecutableForSpawn("exact.exe", {
+          Path: `"${first}"`,
+          PathExt: ".CMD",
+          LOCALAPPDATA: root,
+        }),
+        exactExe,
+      );
+      expectWindowsPathsEqual(
+        await resolveWindowsExecutableForSpawn(`${name}.cmd`, {
+          Path: `"${first}"`,
+          PathExt: ".EXE",
+          LOCALAPPDATA: root,
+        }),
+        cmdPath,
+      );
+
+      // Explicit env without PATH or LOCALAPPDATA never leaks the worker's process.env.
+      prependPath(first);
+      await expect(resolveWindowsExecutableForSpawn(name, {})).resolves.toBeNull();
+      await expect(resolveWindowsExecutableForSpawn(`${name}.exe`, {})).resolves.toBeNull();
+
+      // Omitting PATHEXT uses Windows default extension order (.COM;.EXE;.BAT;.CMD)
+      // instead of inheriting the worker's process.env.PATHEXT.
+      for (const workerPathExt of [".CMD;.EXE", ".EXE;.CMD"]) {
+        process.env.PATHEXT = workerPathExt;
+        expectWindowsPathsEqual(
+          await resolveWindowsExecutableForSpawn(name, {
+            Path: `"${first}"`,
+            LOCALAPPDATA: root,
+          }),
+          exePath,
+        );
+      }
+    });
+  });
+
+  test("resolveWindowsExecutableForSpawn resolves explicit extensions in quoted mixed-case Path without leaking process.env", async () => {
+    const root = makeTempDir();
+    const quotedDir = path.join(root, "first;tools");
+    mkdirSync(quotedDir);
+    const exePath = path.join(quotedDir, "tool.exe");
+    const cmdPath = path.join(quotedDir, "tool.cmd");
+    writeFileSync(exePath, "");
+    writeFileSync(cmdPath, "");
+    writeFileSync(path.join(quotedDir, "only-shim.exe.cmd"), "");
+
+    const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", {
+      value: "win32",
+      configurable: true,
+    });
+    try {
+      await expect(
+        resolveWindowsExecutableForSpawn("   ", { Path: quotedDir }),
+      ).resolves.toBeNull();
+      await expect(
+        resolveWindowsExecutableForSpawn("tool.exe", { Path: `"${quotedDir}";${root}` }),
+      ).resolves.toBe(exePath);
+      await expect(
+        resolveWindowsExecutableForSpawn("tool.cmd", { Path: `"${quotedDir}";${root}` }),
+      ).resolves.toBe(cmdPath);
+      await expect(
+        resolveWindowsExecutableForSpawn("only-shim.exe", { Path: `"${quotedDir}"` }),
+      ).resolves.toBeNull();
+
+      // Empty env must not fall back to process.env.PATH.
+      prependPath(quotedDir);
+      await expect(resolveWindowsExecutableForSpawn("tool.exe", {})).resolves.toBeNull();
+    } finally {
+      if (originalPlatformDescriptor) {
+        Object.defineProperty(process, "platform", originalPlatformDescriptor);
+      }
+    }
   });
 
   test("resolves Windows Path overrides case-insensitively and keys cache per Path", async () => {

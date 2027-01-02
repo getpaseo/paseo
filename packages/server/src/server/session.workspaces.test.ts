@@ -11375,6 +11375,128 @@ test("failed local create_agent_request does not schedule workspace title genera
   }
 });
 
+function createEmptyDirectoryWorkspaceRegistry(
+  overrides: Partial<SessionOptions["workspaceRegistry"]> = {},
+): SessionOptions["workspaceRegistry"] {
+  return {
+    initialize: async () => {},
+    hasPersistedState: async () => true,
+    listActive: async () => [],
+    ...workspaceReadsFromListAll,
+    listAll: async () => [],
+    get: async () => null,
+    update: async () => null,
+    upsert: async () => {},
+    archive: async () => true,
+    remove: async () => {},
+    ...overrides,
+  };
+}
+
+test("failed directory create_agent_request keeps the minted workspace active when a live agent references it", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const upserted: string[] = [];
+  const archive = vi.fn(async () => true);
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    agentManager: {
+      listAgents: () =>
+        upserted.map(
+          (workspaceId) =>
+            makeManagedAgent({
+              id: "live-agent-1",
+              workspaceId,
+              cwd: REPO_CWD,
+              lifecycle: "idle",
+              updatedAt: "2026-03-01T12:00:00.000Z",
+            }) as unknown as ManagedAgent,
+        ),
+      createAgent: async () => {
+        throw new Error("Provider exploded");
+      },
+    },
+    workspaceRegistry: createEmptyDirectoryWorkspaceRegistry({
+      upsert: async (record) => {
+        upserted.push(record.workspaceId);
+      },
+      archive,
+    }),
+  });
+
+  await session.handleMessage({
+    type: "create_agent_request",
+    requestId: "req-live-agent-protects-workspace",
+    config: { provider: "codex", cwd: REPO_CWD },
+  });
+
+  expect(upserted).toHaveLength(1);
+  expect(archive).not.toHaveBeenCalled();
+  expect(findByType(emitted, "status")?.payload).toMatchObject({
+    status: "agent_create_failed",
+    requestId: "req-live-agent-protects-workspace",
+    error: "Provider exploded",
+  });
+});
+
+test.each([
+  {
+    name: "storage lookup failure fails closed without archiving",
+    listHeadsThrows: true,
+    archiveThrows: false,
+    expectedArchiveCalls: 0,
+  },
+  {
+    name: "archive failure logs and preserves the original creation error",
+    listHeadsThrows: false,
+    archiveThrows: true,
+    expectedArchiveCalls: 1,
+  },
+])(
+  "failed directory create_agent_request $name",
+  async ({ listHeadsThrows, archiveThrows, expectedArchiveCalls }) => {
+    const emitted: SessionOutboundMessage[] = [];
+    const warnings: unknown[] = [];
+    const archive = vi.fn(async () => {
+      if (archiveThrows) {
+        throw new Error("Archive write failed");
+      }
+      return true;
+    });
+    const session = createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+      onWarn: (fields) => warnings.push(fields),
+      agentManager: {
+        createAgent: async () => {
+          throw new Error("Original provider error");
+        },
+      },
+      agentStorage: {
+        listHeadsByWorkspaces: async () => {
+          if (listHeadsThrows) {
+            throw new Error("Storage read failed");
+          }
+          return [];
+        },
+      },
+      workspaceRegistry: createEmptyDirectoryWorkspaceRegistry({ archive }),
+    });
+
+    await session.handleMessage({
+      type: "create_agent_request",
+      requestId: "req-cleanup-error",
+      config: { provider: "codex", cwd: REPO_CWD },
+    });
+
+    expect(archive).toHaveBeenCalledTimes(expectedArchiveCalls);
+    expect(warnings).toHaveLength(1);
+    expect(findByType(emitted, "status")?.payload).toMatchObject({
+      status: "agent_create_failed",
+      requestId: "req-cleanup-error",
+      error: "Original provider error",
+    });
+  },
+);
+
 test("workspace auto-name keeps a manual title written before the scheduled title lands", async () => {
   vi.useFakeTimers();
   const workspace = createPersistedWorkspaceRecord({

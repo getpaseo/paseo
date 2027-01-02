@@ -1,6 +1,11 @@
 import type { PlanOutcome } from "@/components/plan-card";
 import type { ComponentType } from "react";
-import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
+import type {
+  ToolCallDetail,
+  ToolCallImage,
+  McpToolIdentity,
+} from "@getpaseo/protocol/agent-types";
+import { filterSafeToolCallImages } from "@/tool-calls/images";
 import type { ToolCallDisplayInput } from "@/utils/tool-call-display";
 import { buildToolCallDisplayModel } from "@/utils/tool-call-display";
 import { extractToolCallFilePath } from "@/utils/extract-tool-call-file-path";
@@ -18,6 +23,7 @@ export interface BuildToolCallPresentationInput {
   status: ToolCallStatus;
   error: unknown;
   detail?: ToolCallDetail;
+  images?: readonly ToolCallImage[];
   cwd?: string;
   metadata?: Record<string, unknown>;
   targetAgentTitle?: string;
@@ -67,12 +73,14 @@ export function buildToolCallPresentation(
     cwd: input.cwd,
     targetAgentTitle: input.targetAgentTitle,
   });
+  const hasSafeImages = filterSafeToolCallImages(input.images).length > 0;
   const isLoadingDetails = isPendingToolCallDetail({
     detail,
+    images: input.images,
     status: input.status,
     error: input.error,
   });
-  const hasDetails = Boolean(input.error) || hasMeaningfulToolCallDetail(detail);
+  const hasDetails = Boolean(input.error) || hasMeaningfulToolCallDetail(detail) || hasSafeImages;
 
   return {
     detail,

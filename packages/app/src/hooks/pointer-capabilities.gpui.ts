@@ -15,6 +15,10 @@ export function hasFinePointer(): boolean {
   return true;
 }
 
+export function usePrefersFinePointer(): boolean {
+  return true;
+}
+
 /** True when touch is the primary input, read at call time. */
 export function hasTouchPrimaryPointer(): boolean {
   return false;

@@ -38,6 +38,15 @@ describe("branch slug utilities", () => {
       valid: false,
       error: "Branch name cannot start or end with a hyphen",
     });
+    expect(validateBranchSlug("feat/ok")).toEqual({ valid: true });
+    expect(validateBranchSlug("feat/my-branch")).toEqual({ valid: true });
+    expect(validateBranchSlug("fix/a/b")).toEqual({ valid: true });
+    for (const slug of ["/", "feat/", "/feat", "a//b", "a/b//c"]) {
+      expect(validateBranchSlug(slug)).toEqual({
+        valid: false,
+        error: "Branch name cannot start or end with a slash or contain consecutive slashes",
+      });
+    }
   });
 
   it("does not import server-only modules", () => {
