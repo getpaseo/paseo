@@ -4756,26 +4756,31 @@ export class VoiceAssistantWebSocketServer {
       }
     });
 
-    ws.on("close", async (...args: unknown[]) => {
+    ws.on("close", (...args: unknown[]) => {
       if (this.handedOffTunnelSockets.has(ws)) return;
       const code = args[0];
       const reason = args[1];
-      await this.releaseSocket(ws, {
+      void this.releaseSocket(ws, {
         code: typeof code === "number" ? code : undefined,
         reason,
       });
     });
 
-    ws.on("error", async (...args: unknown[]) => {
+    ws.on("error", (...args: unknown[]) => {
       if (this.handedOffTunnelSockets.has(ws)) return;
       const error = args[0];
       const err = error instanceof Error ? error : new Error(String(error));
-      const active = this.sessions.get(ws);
-      const pending = this.pendingConnections.get(ws);
-      const log = active?.connectionLogger ?? pending?.connectionLogger ?? this.logger;
-      log.error({ err }, "Client error");
-      await this.releaseSocket(ws, { error: err });
+      this.socketLogger(ws).error({ err }, "Client error");
+      void this.releaseSocket(ws, { error: err });
     });
+  }
+
+  private socketLogger(ws: WebSocketLike): pino.Logger {
+    return (
+      this.sessions.get(ws)?.connectionLogger ??
+      this.pendingConnections.get(ws)?.connectionLogger ??
+      this.logger
+    );
   }
 
   /**
@@ -4785,9 +4790,31 @@ export class VoiceAssistantWebSocketServer {
    */
   private async releaseSocket(ws: WebSocketLike, details: SocketDetachDetails): Promise<void> {
     const transport = this.frameSockets.get(ws);
-    await transport?.flushInbound();
-    transport?.close();
-    await this.detachSocket(ws, details);
+    if (transport) {
+      try {
+        await transport.flushInbound();
+      } catch (err) {
+        this.socketLogger(ws).error(
+          { err },
+          "Failed to flush inbound frames while releasing socket",
+        );
+      }
+      try {
+        transport.close();
+      } catch (err) {
+        this.socketLogger(ws).error(
+          { err },
+          "Failed to close frame transport while releasing socket",
+        );
+      }
+    }
+    const log = this.socketLogger(ws);
+    try {
+      await this.detachSocket(ws, details);
+    } catch (err) {
+      log.error({ err }, "Failed to detach socket");
+      this.finishPluginSocketCleanup(ws);
+    }
   }
 
   public resolveVoiceSpeakHandler(callerAgentId: string): VoiceSpeakHandler | null {
@@ -4847,8 +4874,11 @@ export class VoiceAssistantWebSocketServer {
     if (connection.sockets.size === 0) {
       if (connection.lifecycle === "ephemeral-plugin") {
         this.pluginSockets.delete(ws);
-        await this.cleanupConnection(connection, "Plugin session disconnected", "disconnect");
-        this.finishPluginSocketCleanup(ws);
+        try {
+          await this.cleanupConnection(connection, "Plugin session disconnected", "disconnect");
+        } finally {
+          this.finishPluginSocketCleanup(ws);
+        }
         return;
       }
       if (connection.session.isRouted()) {
@@ -4870,7 +4900,12 @@ export class VoiceAssistantWebSocketServer {
           connection,
           "Client disconnected (grace timeout)",
           "disconnect",
-        );
+        ).catch((err: unknown) => {
+          connection.connectionLogger.error(
+            { err },
+            "Failed to clean up disconnected session after grace timeout",
+          );
+        });
       }, EXTERNAL_SESSION_DISCONNECT_GRACE_MS);
       connection.externalDisconnectCleanupTimeout = timeout;
 
@@ -4900,8 +4935,11 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    await this.cleanupConnection(connection, "Client disconnected", "disconnect");
-    this.finishPluginSocketCleanup(ws);
+    try {
+      await this.cleanupConnection(connection, "Client disconnected", "disconnect");
+    } finally {
+      this.finishPluginSocketCleanup(ws);
+    }
   }
 
   private finishPluginSocketCleanup(ws: WebSocketLike): void {
