@@ -27,7 +27,6 @@ import {
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useMutation } from "@tanstack/react-query";
-import { z } from "zod";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import Check from "lucide-react-native/icons/check";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
@@ -66,6 +65,7 @@ import { isPromptInActiveSegment } from "@/components/rewind/use-rewind-capabili
 import { returnToTimelineTail } from "./timeline-tail-navigation";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
+import { hasMeaningfulToolCallDetail } from "@/utils/tool-call-detail-state";
 import { QuestionFormCard } from "@/components/question-form-card";
 import {
   ToolCallExpansionContext,
@@ -1741,17 +1741,6 @@ function PermissionActionButton({
   );
 }
 
-// Codex wraps an MCP approval in an elicitation. Extra keys could be tool arguments.
-const EmptyCodexMcpForm = z.strictObject({
-  mode: z.enum(["form", "openai/form"]),
-  requestedSchema: z.strictObject({
-    type: z.literal("object"),
-    properties: z.strictObject({}).optional(),
-    required: z.tuple([]).optional(),
-  }),
-  url: z.null().optional(),
-});
-
 function PermissionRequestCard({
   permission,
   client,
@@ -1768,18 +1757,16 @@ function PermissionRequestCard({
     ? t("agentStream.permission.plan")
     : (permissionRequestTitle(request) ?? t("agentStream.permission.required"));
   const description = request.description ?? "";
-  const resolvedToolCallDetail = useMemo(() => {
-    if (request.detail) return request.detail;
-    if (
-      request.provider === "codex" &&
-      request.kind === "tool" &&
-      request.mcp &&
-      EmptyCodexMcpForm.safeParse(request.input).success
-    ) {
-      return null;
-    }
-    return { type: "unknown" as const, input: request.input ?? null, output: null };
-  }, [request]);
+  const resolvedToolCallDetail = useMemo(
+    () =>
+      request.detail ?? {
+        type: "unknown" as const,
+        input: request.input ?? null,
+        output: null,
+      },
+    [request.detail, request.input],
+  );
+  const showToolCallDetail = !isPlanRequest && hasMeaningfulToolCallDetail(resolvedToolCallDetail);
   const resolvedActions = useMemo((): AgentPermissionAction[] => {
     if (request.kind === "question") {
       return [];
@@ -1984,7 +1971,7 @@ function PermissionRequestCard({
           />
         ) : null}
 
-        {!isPlanRequest && resolvedToolCallDetail ? (
+        {showToolCallDetail ? (
           <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
         ) : null}
 

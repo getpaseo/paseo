@@ -447,7 +447,6 @@ describe("AgentStreamView flat live turn", () => {
         mcp: { server: "paseo", tool: "list_agents" },
         title: "MCP approval: paseo",
         description: "Allow Paseo to list agents?",
-        input: { mode: "form", requestedSchema: { type: "object" }, url: null },
         actions: [
           { id: "deny", label: "Deny", behavior: "deny" },
           { id: "mcp_persist_session", label: "Allow for this session", behavior: "allow" },
@@ -460,7 +459,7 @@ describe("AgentStreamView flat live turn", () => {
     mountStream(<AgentStreamView {...props} />);
   }
 
-  it("omits the empty Codex MCP form while keeping the tool and approval choices", () => {
+  it("omits empty permission details while keeping the tool name and approval choices", () => {
     mountMcpApproval();
     expect(container.textContent).toContain("List agents");
     expect(container.textContent).toContain("Allow Paseo to list agents?");
@@ -474,32 +473,29 @@ describe("AgentStreamView flat live turn", () => {
       "Allow once",
     ]);
     expect(container.textContent).not.toContain("Input");
-    expect(container.textContent).not.toContain("requestedSchema");
     expect(container.textContent).not.toContain("No additional details available");
   });
 
-  it("omits an empty openai/form with explicit empty properties", () => {
-    mountMcpApproval({
-      input: {
-        mode: "openai/form",
-        requestedSchema: { type: "object", properties: {} },
-        url: null,
-      },
-    });
+  it("omits an empty input object from the permission card", () => {
+    mountMcpApproval({ input: {} });
     expect(container.textContent).not.toContain("Input");
+    expect(container.textContent).not.toContain("No additional details available");
   });
 
   it.each([
     { arguments: { limit: 10 } },
-    { requestedSchema: { type: "object", properties: { name: { type: "string" } } } },
-    { url: "https://example.org/approve" },
-  ])("keeps meaningful Codex MCP input visible for %j", (extra) => {
-    const input = { mode: "form", requestedSchema: { type: "object" }, url: null, ...extra };
+    {
+      mode: "form",
+      requestedSchema: { type: "object", properties: { name: { type: "string" } } },
+      url: null,
+    },
+    { mode: "form", requestedSchema: { type: "object" }, url: "https://example.org/approve" },
+  ])("keeps meaningful permission input visible for %j", (input) => {
     mountMcpApproval({ input });
     expect(container.textContent).toContain(JSON.stringify(input, null, 2));
   });
 
-  it("keeps explicit tool details even when the approval form is empty", () => {
+  it("keeps explicit tool details even when permission input is absent", () => {
     mountMcpApproval({ detail: { type: "unknown", input: { limit: 20 }, output: null } });
     expect(container.textContent).toContain('"limit": 20');
   });

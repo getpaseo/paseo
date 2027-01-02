@@ -159,8 +159,10 @@ export interface FakeCodexAppServer {
     threadId: string;
     turnId: string | null;
     serverName: string;
+    mode?: "form" | "openai/form" | "url";
     message: string;
-    requestedSchema: Record<string, unknown>;
+    requestedSchema?: unknown;
+    url?: string;
     _meta?: Record<string, unknown>;
   }): void;
   waitForMcpElicitationDecision(): Promise<unknown>;
