@@ -2,12 +2,13 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   killProcessTree,
   signalProcessTree,
   terminateWithTreeKill,
   type KillProcessTreeDeps,
+  type TreeKillTarget,
 } from "./tree-kill.js";
 
 const pollIntervalMs = 50;
@@ -131,6 +132,7 @@ async function expectOwnerAndDescendantStopped(message: string): Promise<void> {
 }
 
 afterEach(async () => {
+  vi.useRealTimers();
   killIfRunning(ownerProcess?.pid);
   killIfRunning(descendantPid);
   ownerProcess = null;
@@ -252,7 +254,80 @@ describe("terminateWithTreeKill", () => {
       );
     },
   );
+
+  test("removes its exit listener when force termination times out", async () => {
+    vi.useFakeTimers();
+    const target = createStubbornTarget();
+
+    const resultPromise = terminateWithTreeKill(target, {
+      gracefulTimeoutMs: 100,
+      forceTimeoutMs: 50,
+    });
+    await vi.advanceTimersByTimeAsync(150);
+
+    expect(await resultPromise).toBe("kill-timeout");
+    expect(target.onceCalls).toBeGreaterThan(0);
+    expect(target.activeListeners.size).toBe(0);
+  });
+
+  test("removes its exit listener when returning killed without forceTimeoutMs", async () => {
+    vi.useFakeTimers();
+    const target = createStubbornTarget();
+
+    const resultPromise = terminateWithTreeKill(target, {
+      gracefulTimeoutMs: 100,
+    });
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(await resultPromise).toBe("killed");
+    expect(target.onceCalls).toBeGreaterThan(0);
+    expect(target.activeListeners.size).toBe(0);
+  });
+
+  test("removes its exit listener when onForceSignal throws", async () => {
+    vi.useFakeTimers();
+    const target = createStubbornTarget();
+
+    const resultPromise = terminateWithTreeKill(target, {
+      gracefulTimeoutMs: 100,
+      forceTimeoutMs: 50,
+      onForceSignal: () => {
+        throw new Error("force hook failed");
+      },
+    });
+    const assertion = expect(resultPromise).rejects.toThrow("force hook failed");
+    await vi.advanceTimersByTimeAsync(100);
+
+    await assertion;
+    expect(target.onceCalls).toBeGreaterThan(0);
+    expect(target.activeListeners.size).toBe(0);
+  });
 });
+
+interface StubbornTarget extends TreeKillTarget {
+  onceCalls: number;
+  readonly activeListeners: Set<() => void>;
+}
+
+function createStubbornTarget(): StubbornTarget {
+  const activeListeners = new Set<() => void>();
+  return {
+    exitCode: null,
+    signalCode: null,
+    onceCalls: 0,
+    activeListeners,
+    kill() {
+      return true;
+    },
+    once(_event, listener) {
+      this.onceCalls += 1;
+      activeListeners.add(listener);
+    },
+    off(_event: "exit", listener: () => void) {
+      activeListeners.delete(listener);
+    },
+  };
+}
 
 describe("signalProcessTree", () => {
   test.each([0, -1])("never invokes kill when pid is %s", async (pid) => {

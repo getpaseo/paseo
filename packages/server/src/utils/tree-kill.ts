@@ -67,6 +67,7 @@ export interface TreeKillTarget {
   signalCode?: NodeJS.Signals | null;
   kill(signal?: NodeJS.Signals | number): boolean;
   once?(event: "exit", listener: () => void): unknown;
+  off?(event: "exit", listener: () => void): unknown;
 }
 
 export interface TerminateWithTreeKillOptions {
@@ -111,44 +112,51 @@ export async function terminateWithTreeKill(
     return "already-exited";
   }
 
-  const waitForExit = createExitWaiter(child, processGroupId);
+  const exitWaiter = createExitWaiter(child, processGroupId);
+  try {
+    const gracefulSignal = options.gracefulSignal ?? "SIGTERM";
+    if (options.gracefulSignalScope === "process") {
+      signalDirectChild(child, gracefulSignal);
+    } else if ((launcherExited || options.processGroupOnly) && processGroupId !== undefined) {
+      signalGroup(processGroupId, gracefulSignal);
+    } else {
+      await signalProcessTree(child, gracefulSignal);
+    }
+    if (await exitWaiter.wait(options.gracefulTimeoutMs)) {
+      return "terminated";
+    }
 
-  const gracefulSignal = options.gracefulSignal ?? "SIGTERM";
-  if (options.gracefulSignalScope === "process") {
-    signalDirectChild(child, gracefulSignal);
-  } else if ((launcherExited || options.processGroupOnly) && processGroupId !== undefined) {
-    signalGroup(processGroupId, gracefulSignal);
-  } else {
-    await signalProcessTree(child, gracefulSignal);
+    options.onForceSignal?.();
+    const forceSignal = options.forceSignal ?? "SIGKILL";
+    if (!options.processGroupOnly || processGroupId === undefined) {
+      await signalProcessTree(child, forceSignal);
+    }
+    if (processGroupId !== undefined) {
+      // The tree walk loses sight of children once their launcher exits.
+      signalGroup(processGroupId, forceSignal);
+    }
+    if (options.forceTimeoutMs === undefined) {
+      return "killed";
+    }
+    return (await exitWaiter.wait(options.forceTimeoutMs)) ? "killed" : "kill-timeout";
+  } finally {
+    exitWaiter.dispose();
   }
-  if (await waitForExit(options.gracefulTimeoutMs)) {
-    return "terminated";
-  }
-
-  options.onForceSignal?.();
-  const forceSignal = options.forceSignal ?? "SIGKILL";
-  if (!options.processGroupOnly || processGroupId === undefined) {
-    await signalProcessTree(child, forceSignal);
-  }
-  if (processGroupId !== undefined) {
-    // The tree walk loses sight of children once their launcher exits.
-    signalGroup(processGroupId, forceSignal);
-  }
-  if (options.forceTimeoutMs === undefined) {
-    return "killed";
-  }
-  return (await waitForExit(options.forceTimeoutMs)) ? "killed" : "kill-timeout";
 }
 
-function createExitWaiter(
-  child: TreeKillTarget,
-  processGroupId: number | undefined,
-): (timeoutMs: number) => Promise<boolean> {
+interface ExitWaiter {
+  wait(timeoutMs: number): Promise<boolean>;
+  dispose(): void;
+}
+
+function createExitWaiter(child: TreeKillTarget, processGroupId: number | undefined): ExitWaiter {
   if (processGroupId !== undefined) {
-    return (timeoutMs) => waitForProcessGroupExit(processGroupId, timeoutMs);
+    return {
+      wait: (timeoutMs) => waitForProcessGroupExit(processGroupId, timeoutMs),
+      dispose: () => undefined,
+    };
   }
-  const exitPromise = waitForProcessExit(child);
-  return (timeoutMs) => waitForExitOrTimeout(exitPromise, timeoutMs);
+  return createProcessExitWaiter(child);
 }
 
 function signalGroup(groupId: number, signal: NodeJS.Signals | 0): boolean {
@@ -207,17 +215,37 @@ function isProcessExited(child: TreeKillTarget): boolean {
   );
 }
 
-function waitForProcessExit(child: TreeKillTarget): Promise<void> {
+function createProcessExitWaiter(child: TreeKillTarget): ExitWaiter {
   if (isProcessExited(child)) {
-    return Promise.resolve();
+    return { wait: () => Promise.resolve(true), dispose: () => undefined };
   }
   if (!child.once) {
-    return new Promise(() => undefined);
+    const neverExits = new Promise<void>(() => undefined);
+    return {
+      wait: (timeoutMs) => waitForExitOrTimeout(neverExits, timeoutMs),
+      dispose: () => undefined,
+    };
   }
 
-  return new Promise((resolve) => {
-    child.once?.("exit", resolve);
+  let settled = false;
+  let onExit: (() => void) | null = null;
+  const exitPromise = new Promise<void>((resolve) => {
+    onExit = () => {
+      settled = true;
+      resolve();
+    };
+    child.once?.("exit", onExit);
   });
+
+  return {
+    wait: (timeoutMs) => waitForExitOrTimeout(exitPromise, timeoutMs),
+    dispose: () => {
+      if (!settled && onExit) {
+        settled = true;
+        child.off?.("exit", onExit);
+      }
+    },
+  };
 }
 
 async function waitForExitOrTimeout(

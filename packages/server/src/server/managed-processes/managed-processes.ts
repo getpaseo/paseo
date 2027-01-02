@@ -422,7 +422,39 @@ function normalizeCommandLine(commandLine: string): string {
   return commandLine.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
-export function createPidTarget(pid: number): TreeKillTarget {
+export function createPidTarget(
+  pid: number,
+  options?: { isProcessAlive?: (pid: number) => boolean },
+): TreeKillTarget {
+  const checkAlive = options?.isProcessAlive ?? isProcessAlive;
+  const listeners = new Set<() => void>();
+  let pollTimer: NodeJS.Timeout | null = null;
+
+  const stopPolling = (): void => {
+    if (!pollTimer) {
+      return;
+    }
+    clearInterval(pollTimer);
+    pollTimer = null;
+  };
+
+  const startPolling = (): void => {
+    if (pollTimer) {
+      return;
+    }
+    pollTimer = setInterval(() => {
+      if (!checkAlive(pid)) {
+        stopPolling();
+        const pending = [...listeners];
+        listeners.clear();
+        for (const listener of pending) {
+          listener();
+        }
+      }
+    }, MANAGED_PROCESS_EXIT_POLL_INTERVAL_MS);
+    pollTimer.unref();
+  };
+
   return {
     pid,
     exitCode: null,
@@ -436,13 +468,14 @@ export function createPidTarget(pid: number): TreeKillTarget {
     // can never see a graceful SIGTERM exit and always waits out the full
     // graceful+force window before escalating to SIGKILL.
     once(_event, listener) {
-      const timer = setInterval(() => {
-        if (!isProcessAlive(pid)) {
-          clearInterval(timer);
-          listener();
-        }
-      }, MANAGED_PROCESS_EXIT_POLL_INTERVAL_MS);
-      timer.unref();
+      listeners.add(listener);
+      startPolling();
+    },
+    off(_event, listener) {
+      listeners.delete(listener);
+      if (listeners.size === 0) {
+        stopPolling();
+      }
     },
   };
 }
