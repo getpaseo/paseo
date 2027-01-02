@@ -4067,6 +4067,41 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  async function requestTaggedCodexMcpApproval(
+    params: Pick<
+      Parameters<FakeCodexAppServer["requestMcpElicitation"]>[0],
+      "mode" | "requestedSchema" | "url"
+    > & { message?: string },
+  ): Promise<AgentPermissionRequest> {
+    const appServer = createFakeCodexAppServer();
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    await session.connect();
+
+    try {
+      const permissionRequested = waitForNextPermission(session);
+      appServer.requestMcpElicitation({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        serverName: "paseo",
+        message: params.message ?? "Allow Paseo to list agents?",
+        ...(params.mode !== undefined ? { mode: params.mode } : {}),
+        ...(params.requestedSchema !== undefined
+          ? { requestedSchema: params.requestedSchema }
+          : {}),
+        ...(params.url !== undefined ? { url: params.url } : {}),
+        _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "list_agents" },
+      });
+      return (await permissionRequested).request;
+    } finally {
+      await session.close();
+    }
+  }
+
   test.each([
     {
       label: "object schema without properties",
@@ -4086,37 +4121,13 @@ describe("Codex app-server provider", () => {
   ])(
     "omits request.input for an empty Codex MCP approval form ($label)",
     async ({ mode, requestedSchema }) => {
-      const appServer = createFakeCodexAppServer();
-      const session = new CodexAppServerAgentSession(
-        createConfig({ cwd: "/workspace/project" }),
-        null,
-        createTestLogger(),
-        async () => appServer.child,
-      );
-      await session.connect();
-
-      try {
-        const permissionRequested = waitForNextPermission(session);
-        appServer.requestMcpElicitation({
-          threadId: "thread-1",
-          turnId: "turn-1",
-          serverName: "paseo",
-          mode,
-          message: "Allow Paseo to list agents?",
-          ...(requestedSchema !== undefined ? { requestedSchema } : {}),
-          _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "list_agents" },
-        });
-
-        const { request } = await permissionRequested;
-        expect(request).toMatchObject({
-          name: "paseo.list_agents",
-          mcp: { server: "paseo", tool: "list_agents" },
-          description: "Allow Paseo to list agents?",
-        });
-        expect(request.input).toBeUndefined();
-      } finally {
-        await session.close();
-      }
+      const request = await requestTaggedCodexMcpApproval({ mode, requestedSchema });
+      expect(request).toMatchObject({
+        name: "paseo.list_agents",
+        mcp: { server: "paseo", tool: "list_agents" },
+        description: "Allow Paseo to list agents?",
+      });
+      expect(request.input).toBeUndefined();
     },
   );
 
@@ -4149,31 +4160,11 @@ describe("Codex app-server provider", () => {
   ])(
     "preserves request.input when Codex MCP elicitation carries $label",
     async ({ params, expectedInput }) => {
-      const appServer = createFakeCodexAppServer();
-      const session = new CodexAppServerAgentSession(
-        createConfig({ cwd: "/workspace/project" }),
-        null,
-        createTestLogger(),
-        async () => appServer.child,
-      );
-      await session.connect();
-
-      try {
-        const permissionRequested = waitForNextPermission(session);
-        appServer.requestMcpElicitation({
-          threadId: "thread-1",
-          turnId: "turn-1",
-          serverName: "paseo",
-          message: "Approve request?",
-          ...params,
-          _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "list_agents" },
-        });
-
-        const { request } = await permissionRequested;
-        expect(request.input).toEqual(expectedInput);
-      } finally {
-        await session.close();
-      }
+      const request = await requestTaggedCodexMcpApproval({
+        message: "Approve request?",
+        ...params,
+      });
+      expect(request.input).toEqual(expectedInput);
     },
   );
 
