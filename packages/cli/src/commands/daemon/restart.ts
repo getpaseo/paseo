@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { DaemonGetStatusResponse } from "@getpaseo/protocol/messages";
 import { connectToDaemon } from "../../utils/client.js";
 import { withOutput, type CommandOptions } from "../../output/index.js";
+import { resolveCallerAgentId } from "../../utils/caller-agent.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { describeDaemonTarget } from "../../utils/daemon-target.js";
 import { parseTimeoutMs, rejectRemovedLaunchFlags } from "./local-daemon.js";
@@ -72,6 +73,7 @@ export async function runRestartCommand(options: CommandOptions, _command: Comma
   const serverId = client.getLastServerInfoMessage()?.serverId;
   let acknowledged = false;
   try {
+    await rejectSelfRestart(client, remaining());
     workerPid = (await client.getDaemonStatus({ timeout: remaining() })).pid;
     await checkSupervisor();
     try {
@@ -135,6 +137,22 @@ export async function runRestartCommand(options: CommandOptions, _command: Comma
     code: "RESTART_NOT_CONFIRMED",
     message: `Replacement was not confirmed for ${describeDaemonTarget(target)}. Restart acknowledged: ${acknowledged}. Last observation: ${String(lastError)}`,
   };
+}
+
+async function rejectSelfRestart(
+  client: Awaited<ReturnType<typeof connectToDaemon>>,
+  timeout: number,
+) {
+  const callerAgentId = await resolveCallerAgentId({
+    fetchAgent: ({ agentId }) => client.fetchAgent({ agentId, timeout }),
+  });
+  if (callerAgentId) {
+    throw {
+      code: "SELF_RESTART",
+      message:
+        "Restarting this daemon would interrupt the calling agent. After the turn finishes, restart from a separate terminal or from Settings → Host → Daemon in the app.",
+    };
+  }
 }
 
 function isReconnectFailure(error: unknown): boolean {

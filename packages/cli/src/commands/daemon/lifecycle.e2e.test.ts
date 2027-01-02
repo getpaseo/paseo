@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { hashDaemonPassword } from "@getpaseo/server/auth";
 import { startDaemonInstance, readDaemonInstance } from "@getpaseo/server/daemon-control";
 import { describe, expect, test } from "vitest";
+import { removeDaemonHome } from "../../../tests/helpers/daemon-env.js";
 import { connectToDaemon } from "../../utils/client.js";
 
 const repo = fileURLToPath(new URL("../../../../..", import.meta.url));
@@ -68,7 +69,7 @@ async function pollUntil<T>(
 // process to take a reserved one. Use it when the test needs no fixed port.
 const ownPort = "127.0.0.1:0";
 
-async function fixture() {
+async function fixture({ commandTimeoutMs = 45_000 } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "paseo lifecycle "));
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_"))),
@@ -95,7 +96,7 @@ async function fixture() {
       const timer = setTimeout(() => {
         child.kill("SIGTERM");
         reject(new Error(`CLI timed out: ${args.join(" ")}\n${stderr}`));
-      }, 45_000);
+      }, commandTimeoutMs);
       child.once("error", reject);
       child.once("close", (exitCode) => {
         clearTimeout(timer);
@@ -152,7 +153,7 @@ async function fixture() {
         /* Already exited. */
       }
     }
-    await rm(root, { recursive: true, force: true });
+    await removeDaemonHome(root);
   }
   return { root, homes, env, run, ok, liveStatus, configure, adopt, close };
 }
@@ -275,6 +276,78 @@ describe.concurrent("daemon lifecycle", () => {
       await f.close();
     }
   }, 60_000);
+
+  test("restart refuses the calling agent only when the selected daemon owns it", async () => {
+    const f = await fixture({ commandTimeoutMs: 90_000 });
+    const [home, otherHome] = f.homes as [string, string];
+    try {
+      const password = "restart-test";
+      await mkdir(path.join(home, "agents"), { recursive: true });
+      await writeFile(
+        path.join(home, "config.json"),
+        JSON.stringify({
+          version: 1,
+          pluginsEnabled: false,
+          daemon: {
+            listen: ownPort,
+            relay: { enabled: false },
+            auth: { password: await hashDaemonPassword(password) },
+          },
+          features: {
+            webUi: { enabled: false },
+            dictation: { enabled: false },
+            voiceMode: { enabled: false },
+          },
+        }),
+      );
+      const agentId = "4de8b157-7614-4c38-b189-e50e57fb9498";
+      const now = new Date().toISOString();
+      await writeFile(
+        path.join(home, "agents", `${agentId}.json`),
+        JSON.stringify({
+          id: agentId,
+          provider: "codex",
+          cwd: f.root,
+          title: "Restart caller",
+          createdAt: now,
+          updatedAt: now,
+          lastStatus: "closed",
+          persistence: null,
+        }),
+      );
+      await f.ok(["start", "--home", home, "--timeout", "75"]);
+      const before = await f.liveStatus(home);
+
+      for (const args of [
+        ["daemon", "restart"],
+        ["restart", "--host", before.listen],
+      ]) {
+        const result = await f.run(["--json", ...args, "--timeout", "30"], {
+          PASEO_HOME: home,
+          PASEO_AGENT_ID: agentId,
+          PASEO_PASSWORD: password,
+        });
+        expect(result.code, result.stdout || result.stderr).toBe(1);
+        expect(JSON.parse(result.stderr)).toMatchObject({
+          error: { code: "SELF_RESTART", message: expect.stringContaining("separate terminal") },
+        });
+      }
+      expect(await f.liveStatus(home)).toMatchObject({
+        pid: before.pid,
+        workerPid: before.workerPid,
+      });
+
+      const restarted = await f.ok(["daemon", "restart", "--home", home, "--timeout", "75"], {
+        PASEO_HOME: otherHome,
+        PASEO_AGENT_ID: "3800a38a-c557-4ef5-b79e-1cbc5ce4f6a1",
+      });
+      expect(restarted.supervisorPid).toBe(before.pid);
+      expect(restarted.previousWorkerPid).toBe(before.workerPid);
+      expect(restarted.workerPid).not.toBe(before.workerPid);
+    } finally {
+      await f.close();
+    }
+  }, 180_000);
 
   test("an occupied initial or replacement address fails without false readiness or killing its owner", async () => {
     const f = await fixture();
