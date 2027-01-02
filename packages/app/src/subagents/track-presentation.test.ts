@@ -13,6 +13,7 @@ function row(
 ): PaseoSubagentRow {
   return {
     kind: "paseo",
+    hasBusyDescendant: false,
     address: overrides.address ?? { serverId: "server-1", agentId: overrides.id },
     id: overrides.id,
     provider: overrides.provider ?? "codex",

@@ -129,7 +129,7 @@ import {
   buildPluginsRoute,
   buildSchedulesRoute,
   buildSettingsHostSectionRoute,
-  buildSettingsSectionRoute,
+  buildSettingsHostsRoute,
 } from "@/utils/host-routes";
 import {
   useGetCurrentRouteLocation,
@@ -281,7 +281,8 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       workspace,
       isCompact: isCompactLayout,
       currentPathname: pathname,
-      route: buildSettingsSectionRoute("hosts"),
+      // The Settings root lists the hosts on a phone. The rail does in a wide window.
+      route: isCompactLayout ? undefined : buildSettingsHostsRoute(),
     });
   }, [isCompactLayout, readSidebarSettingsOrigin]);
 

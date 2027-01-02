@@ -1234,6 +1234,7 @@
         "paseo/no-connection-in-query-key": "error",
         "paseo/no-raw-pressable": "error",
         "paseo/no-raw-settings-row": "error",
+        "paseo/no-raw-settings-section": "error",
         "paseo/no-raw-text-input": "error",
         "paseo/no-raw-window-geometry": [
           "error",
@@ -1299,7 +1300,6 @@
         "packages/app/src/**/*.{test,spec}.{ts,tsx}",
         "packages/app/src/agent-profiles/settings/agent-profile-appearance-field.tsx",
         "packages/app/src/agent-skills/selection-sheet.tsx",
-        "packages/app/src/agent-stream/chat-outline/rail.web.tsx",
         "packages/app/src/agent-stream/view.tsx",
         "packages/app/src/command-center/command-center.tsx",
         "packages/app/src/components/add-project-flow.tsx",

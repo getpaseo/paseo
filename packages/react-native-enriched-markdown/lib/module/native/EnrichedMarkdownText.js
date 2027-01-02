@@ -77,6 +77,8 @@ export const EnrichedMarkdownText = ({
   onLinkPress,
   onLinkLongPress,
   onLinkContextMenu,
+  onLinkHover,
+  onFindResult,
   onImagePress,
   onImageContextMenu,
   onTaskListItemPress,
@@ -239,6 +241,44 @@ export const EnrichedMarkdownText = ({
       pageY
     });
   }, [onLinkContextMenu]);
+  const handleLinkHover = useCallback(e => {
+    const {
+      hovered,
+      url,
+      sourceType,
+      title,
+      text,
+      x,
+      y,
+      width,
+      height
+    } = e.nativeEvent;
+    onLinkHover?.({
+      hovered,
+      url,
+      sourceType: sourceType,
+      title,
+      text,
+      x,
+      y,
+      width,
+      height
+    });
+  }, [onLinkHover]);
+  const handleFindResult = useCallback(e => {
+    const {
+      count,
+      query,
+      activeIndex,
+      activeRect
+    } = e.nativeEvent;
+    onFindResult?.({
+      count,
+      query,
+      activeIndex,
+      activeRect
+    });
+  }, [onFindResult]);
   const handleImagePress = useCallback(e => {
     const {
       url,
@@ -339,6 +379,8 @@ export const EnrichedMarkdownText = ({
     onLinkPress: handleLinkPress,
     onLinkLongPress: handleLinkLongPress,
     onLinkContextMenu: handleLinkContextMenu,
+    onLinkHover: handleLinkHover,
+    onFindResult: handleFindResult,
     onImagePress: handleImagePress,
     enableImagePress: onImagePress != null,
     onImageContextMenu: handleImageContextMenu,

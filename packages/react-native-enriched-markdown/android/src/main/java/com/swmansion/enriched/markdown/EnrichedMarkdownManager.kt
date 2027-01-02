@@ -143,6 +143,22 @@ class EnrichedMarkdownManager internal constructor(
     view?.setMarkdownStyle(style)
   }
 
+  @ReactProp(name = "findQuery")
+  override fun setFindQuery(
+    view: EnrichedMarkdown?,
+    value: String?,
+  ) {
+    // No-op: only the GPUI desktop renderer searches.
+  }
+
+  @ReactProp(name = "findActiveIndex", defaultInt = -1)
+  override fun setFindActiveIndex(
+    view: EnrichedMarkdown?,
+    value: Int,
+  ) {
+    // No-op: only the GPUI desktop renderer searches.
+  }
+
   @ReactProp(name = "selectable", defaultBoolean = true)
   override fun setSelectable(
     view: EnrichedMarkdown?,

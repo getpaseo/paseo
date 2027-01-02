@@ -1,6 +1,5 @@
 import Download from "lucide-react-native/icons/download";
 import MoreHorizontal from "lucide-react-native/icons/ellipsis";
-import Power from "lucide-react-native/icons/power";
 import { useCallback, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
@@ -23,7 +22,7 @@ import { useChangeLabel, usePluginActivity } from "./host-copy";
 import { PluginHostRow } from "./host-row";
 import { InstalledPluginItems, UninstallItem, useInstalledActions } from "./installed-actions";
 import { installedVersion, updateVersion } from "./listing";
-import { PluginLogsSheet } from "./menus";
+import { MORE_INK_INSET, PluginLogsSheet } from "./menus";
 import type { PluginChange, PluginOperation } from "./operations";
 import {
   connectedHosts,
@@ -39,11 +38,9 @@ import type { PluginGallery } from "./use-plugin-gallery";
 
 const MENU_WIDTH = 300;
 const ThemedDownload = withUnistyles(Download);
-const ThemedPower = withUnistyles(Power);
 const ThemedMore = withUnistyles(MoreHorizontal);
 const ThemedSpinner = withUnistyles(LoadingSpinner);
 const updateIcon = <ThemedDownload size={14} uniProps={mutedIconColorMapping} />;
-const powerIcon = <ThemedPower size={14} uniProps={mutedIconColorMapping} />;
 /** Ends the row of a host that is being changed. */
 export const hostRowSpinner = <ThemedSpinner size={14} uniProps={mutedIconColorMapping} />;
 
@@ -111,7 +108,9 @@ function InstalledHostRow({ copy, status }: { copy: HostCopy; status: RowStatus 
   const glyphSize = useIconButtonChromeGlyphSize("small", compact);
   const { host, plugin } = copy;
   const { serverId, label } = host;
-  const { anchorRef, anchorProps, isOpen, open } = useDropdownMenuSubTrigger({ id: serverId });
+  const { anchorRef, anchorProps, subMenu, isOpen } = useDropdownMenuSubTrigger({
+    id: serverId,
+  });
   const actions = useInstalledActions(serverId, plugin, host.canManage);
   if (actions.length === 0)
     return (
@@ -122,9 +121,7 @@ function InstalledHostRow({ copy, status }: { copy: HostCopy; status: RowStatus 
   return (
     <View ref={anchorRef} collapsable={false} {...anchorProps}>
       <DropdownMenuItem
-        active={isOpen}
-        closeOnSelect={false}
-        onSelect={open}
+        subMenu={subMenu}
         accessibilityLabel={`${t("settings.plugins.gallery.hosts.actions", { host: label })}: ${status.detail} · ${status.status}`}
         testID={`plugin-host-${serverId}`}
       >
@@ -227,10 +224,6 @@ export function HostActions({
     [commands, copy],
   );
   const update = useCallback(() => commands.update([copy]), [commands, copy]);
-  const toggle = useCallback(
-    () => change(plugin.enabled ? "disable" : "enable"),
-    [change, plugin.enabled],
-  );
   const openLogs = useCallback(() => onOpenLogs(copy), [copy, onOpenLogs]);
   const remove = useCallback(async () => {
     if (await commands.remove([copy])) onRemoved?.();
@@ -240,13 +233,6 @@ export function HostActions({
       {copy.update ? (
         <DropdownMenuItem leading={updateIcon} onSelect={update} disabled={busy}>
           {t("settings.plugins.gallery.hosts.updateTo", { version: updateVersion(copy.update) })}
-        </DropdownMenuItem>
-      ) : null}
-      {host.canManage ? (
-        <DropdownMenuItem leading={powerIcon} onSelect={toggle} disabled={busy}>
-          {t(
-            plugin.enabled ? "settings.plugins.actions.disable" : "settings.plugins.actions.enable",
-          )}
         </DropdownMenuItem>
       ) : null}
       <InstalledPluginItems
@@ -389,8 +375,13 @@ const styles = StyleSheet.create((theme) => {
       flexDirection: "row",
       marginVertical: -menuRowBlockInset(theme),
     },
-    // Optical: the dots stop short of the glyph's box, so this puts them on the trailing rail.
-    more: { marginRight: bySizing({ touch: -3, pointer: -2 }) },
+    // Optical: puts the dots themselves on the trailing rail.
+    more: {
+      marginRight: bySizing({
+        touch: -MORE_INK_INSET.touch,
+        pointer: -MORE_INK_INSET.pointer,
+      }),
+    },
     // The row is the button; this is what it looks like.
     button: {
       ...geometry.buttonSm,

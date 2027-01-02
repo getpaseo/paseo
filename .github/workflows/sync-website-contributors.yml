@@ -1,0 +1,53 @@
+name: Sync Website Contributors
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      full_refresh:
+        description: "Rescan full default-branch commit history instead of incremental sync"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Compute contributor counts without writing to Cloudflare KV"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-website-contributors
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Sync co-authored contributors to Cloudflare KV
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          FULL_REFRESH: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.full_refresh || 'false' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run || 'false' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$FULL_REFRESH" = "true" ]; then
+            args+=(--full)
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          node scripts/sync-website-contributors.ts "${args[@]}"

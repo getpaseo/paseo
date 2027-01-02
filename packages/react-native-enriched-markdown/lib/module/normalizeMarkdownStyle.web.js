@@ -232,6 +232,10 @@ const DEFAULT_NORMALIZED_STYLE = Object.freeze({
   highlight: {
     color: defaultTextColor,
     backgroundColor: '#FEF08A'
+  },
+  findMatch: {
+    color: '#181B1A',
+    backgroundColor: '#C09664'
   }
 });
 const refCache = new WeakMap();

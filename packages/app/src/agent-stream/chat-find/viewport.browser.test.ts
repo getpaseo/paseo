@@ -8,10 +8,10 @@ import {
 } from "./prompt-row.browser-support";
 import { createFindViewport } from "./viewport.web";
 import type { ChatFindProps } from "./types";
-import type { StreamViewportHandle } from "../strategy";
+import type { MessageRegion, StreamViewportHandle } from "../strategy";
 
 interface Capture {
-  occurrence?: { signal: AbortSignal; targetTop(): number | null };
+  region?: () => MessageRegion | null;
 }
 
 function transcript(messageId: string, blocks: string[]): HTMLElement {
@@ -31,11 +31,14 @@ function viewport(root: HTMLElement, capture: Capture) {
   const handle: StreamViewportHandle = {
     scrollToBottom() {},
     prepareForViewportChange() {},
+    collapseRow(_rowId, apply) {
+      apply();
+    },
     holdRow(_rowId, apply) {
       apply();
     },
-    scrollToMessage(_messageId, occurrence) {
-      if (occurrence) capture.occurrence = occurrence;
+    scrollToMessage(_messageId, options) {
+      if (options?.region) capture.region = options.region;
     },
   };
   const bindings: Pick<ChatFindProps, "viewportRef" | "revealLoadedMessage" | "visibleMessageIds"> =
@@ -84,13 +87,14 @@ it("keeps the chosen occurrence when an earlier row unmounts mid-scroll", async 
   );
   expect(found).toEqual({ occurrence: 2, count: 3 });
 
-  const settled = capture.occurrence?.targetTop();
-  expect(settled).toBeTypeOf("number");
+  const settled = capture.region?.();
+  expect(settled?.rowId).toBe("message-1:block:1");
   expect(highlightedText()).toEqual(["needle"]);
   expect(highlightedRow()).toBe("message-1:block:1");
 
   root.firstElementChild?.remove();
-  expect(capture.occurrence?.targetTop()).toBeTypeOf("number");
+  // The spot is measured from its own row, so rows leaving above it change nothing.
+  expect(capture.region?.()).toEqual(settled);
   expect(highlightedRow()).toBe("message-1:block:1");
 });
 
@@ -153,8 +157,11 @@ it("steps through the occurrences inside one pill and scrolls to it", async () =
 
   expect(found).toEqual({ occurrence: 1, count: 2 });
   // The label's glyphs may reach a pixel past the pill's box.
-  const top = capture.occurrence!.targetTop()!;
+  const region = capture.region!()!;
+  const row = root.querySelector(`[data-history-row-id="${region.rowId}"]`)!;
+  const top = row.getBoundingClientRect().top + region.top;
   expect(Math.abs(top - pill.getBoundingClientRect().top)).toBeLessThanOrEqual(1);
+  expect(region.height).toBeGreaterThan(0);
   expect(highlightedRanges()).toHaveLength(1);
   expect(selectsExactly(highlightedRanges()[0]!, pill)).toBe(true);
 });
@@ -166,7 +173,7 @@ it("keeps a match that starts at a pill in its row when an earlier row unmounts"
   await viewport(root, capture).reveal("message-1", "needle", 1, new AbortController().signal);
   root.firstElementChild?.remove();
 
-  expect(capture.occurrence?.targetTop()).toBeTypeOf("number");
+  expect(capture.region?.()?.rowId).toBe("message-1:block:1");
   expect(selectsExactly(highlightedRanges()[0]!, pillsIn(root)[0]!)).toBe(true);
 });
 

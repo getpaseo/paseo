@@ -32,6 +32,12 @@ public class EnrichedMarkdownTextManagerDelegate<T extends View, U extends BaseV
       case "markdownStyle":
         mViewManager.setMarkdownStyle(view, (ReadableMap) value);
         break;
+      case "findQuery":
+        mViewManager.setFindQuery(view, value == null ? null : (String) value);
+        break;
+      case "findActiveIndex":
+        mViewManager.setFindActiveIndex(view, value == null ? -1 : ((Double) value).intValue());
+        break;
       case "enableImagePress":
         mViewManager.setEnableImagePress(view, value == null ? false : (boolean) value);
         break;

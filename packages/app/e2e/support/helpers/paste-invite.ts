@@ -13,7 +13,6 @@ import {
 } from "./pair-device";
 import {
   openAddHostFlow,
-  openClientHostSettings,
   openSettingsHostSection,
   selectHostConnectionType,
   selectSettingsHost,
@@ -56,16 +55,14 @@ export async function expectSignedInByPassword(page: Page): Promise<void> {
   ).toHaveCount(0);
 }
 
-/** The host page names who this browser is signed in as, followed by that account's role. */
-export async function expectHostPageAccount(
+/** Devices names who this browser is signed in as, followed by that account's role. */
+export async function expectAccountWithRole(
   page: Page,
-  host: { serverId: string },
   account: { name: string; role: "Owner" | "Collaborator" },
 ): Promise<void> {
-  await openClientHostSettings(page, host.serverId);
   // The owner account is named like its role, so both labels have to show, not just one of them.
   const labels = page
-    .getByTestId("host-page-account-card")
+    .getByTestId("devices-your-account-card")
     .getByText(new RegExp(`^(${account.name}|${account.role})$`))
     .filter({ visible: true });
   await expect(labels).toHaveText([account.name, account.role]);

@@ -12,6 +12,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import type { Theme } from "@/styles/theme";
 import { useMenuContext, useMenuDepth } from "./menu-context";
+import type { MenuSubMenuBinding } from "./menu-keyboard";
 import { isSubPageOpen } from "./menu-navigation";
 import { useMenuSurface } from "./menu-surface";
 import { MenuItem } from "./menu-item";
@@ -54,7 +55,7 @@ export function MenuSubTrigger({
   disabled?: boolean;
   testID?: string;
 }>): ReactElement {
-  const { anchorRef, isOpen, open, anchorProps } = useMenuSubTrigger({ id, disabled });
+  const { anchorRef, anchorProps, subMenu } = useMenuSubTrigger({ id, disabled });
 
   const trailing = useMemo(
     () => <MenuSubTrailing value={value} indicator={indicator} />,
@@ -64,10 +65,8 @@ export function MenuSubTrigger({
   return (
     <View ref={anchorRef} collapsable={false} {...anchorProps}>
       <MenuItem
-        active={isOpen}
-        closeOnSelect={false}
         disabled={disabled}
-        onSelect={open}
+        subMenu={subMenu}
         leading={leading}
         trailing={trailing}
         testID={testID}
@@ -86,6 +85,8 @@ export interface MenuSubTriggerBinding {
     onPointerEnter?: (event: PointerEvent) => void;
     onPointerLeave?: (event: PointerEvent) => void;
   };
+  /** Pass to `MenuItem` (`subMenu`) to wire open styling, press-to-open, and keyboard submenu navigation in one binding. */
+  subMenu: MenuSubMenuBinding;
   /** The page this trigger leads to is open. */
   isOpen: boolean;
   /** Opens the page. Call it from the row's press. */
@@ -145,7 +146,9 @@ export function useMenuSubTrigger({
     [tracksHover, handlePointerEnter, handlePointerLeave],
   );
 
-  return { anchorRef, anchorProps, isOpen, open };
+  const subMenu = useMemo<MenuSubMenuBinding>(() => ({ id, isOpen, open }), [id, isOpen, open]);
+
+  return { anchorRef, anchorProps, subMenu, isOpen, open };
 }
 
 function MenuSubTrailing({

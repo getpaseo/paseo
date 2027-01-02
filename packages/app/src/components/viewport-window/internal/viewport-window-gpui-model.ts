@@ -25,12 +25,19 @@ export interface FrameScheduler {
   cancelFrame: (id: number) => void;
 }
 
+export interface ContentRegionLayout {
+  region: object;
+  y: number;
+  height: number;
+}
+
 export interface GpuiViewportWindowModel extends ViewportWindowCellRegistry<MeasurableNode> {
   attachViewport: (node: NativeScrollContainerNode) => () => void;
   setActive: (active: boolean) => void;
   onScroll: (offsetY: number, layoutHeight?: number) => void;
   onViewportLayout: (height: number) => void;
   onContentSizeChange: (contentHeight: number) => void;
+  notifyContentRegionLayout: (layout: ContentRegionLayout) => void;
   notifyContentLayout: () => void;
   cellEvents: ViewportWindowCellEvents<MeasurableNode>;
 }
@@ -53,9 +60,11 @@ export function createGpuiViewportWindowModel(
   let scrollNode: NativeScrollContainerNode | null = null;
   let active = true;
   let viewportHeight = 0;
+  let lastContentHeight: number | null = null;
   let scrollY = 0;
   let scheduledFrame: number | null = null;
   const pendingBlurs = new Set<WindowCell<MeasurableNode>>();
+  const regionLayouts = new WeakMap<object, { y: number; height: number }>();
 
   function cancelScheduled(): void {
     if (scheduledFrame === null) return;
@@ -139,6 +148,7 @@ export function createGpuiViewportWindowModel(
     return () => {
       cancelScheduled();
       pendingBlurs.clear();
+      lastContentHeight = null;
       if (scrollNode === node) {
         scrollNode = null;
       }
@@ -148,6 +158,9 @@ export function createGpuiViewportWindowModel(
   function setActive(nextActive: boolean): void {
     if (active === nextActive) return;
     active = nextActive;
+    if (!active) {
+      lastContentHeight = null;
+    }
     cancelScheduled();
     runUpdate();
   }
@@ -166,8 +179,10 @@ export function createGpuiViewportWindowModel(
   }
 
   function onViewportLayout(height: number): void {
+    const nextHeight = Math.max(0, height);
+    if (nextHeight === viewportHeight) return;
     const previous = viewportHeight;
-    viewportHeight = Math.max(0, height);
+    viewportHeight = nextHeight;
     if (previous === 0 && viewportHeight > 0) {
       cancelScheduled();
       runUpdate();
@@ -177,16 +192,33 @@ export function createGpuiViewportWindowModel(
   }
 
   function onContentSizeChange(contentHeight: number): void {
+    if (!active) {
+      lastContentHeight = null;
+      return;
+    }
+    const nextContentHeight = Math.max(0, contentHeight);
+    if (nextContentHeight === lastContentHeight) return;
+    lastContentHeight = nextContentHeight;
     // A hidden container reports contentHeight 0; never clamp scrollY to 0 while hidden.
-    if (contentHeight > 0) {
+    if (nextContentHeight > 0) {
       const currentViewportHeight = readViewportHeight();
       if (currentViewportHeight > 0) {
-        const maxScrollY = Math.max(0, contentHeight - currentViewportHeight);
+        const maxScrollY = Math.max(0, nextContentHeight - currentViewportHeight);
         if (scrollY > maxScrollY) {
           scrollY = maxScrollY;
         }
       }
     }
+    scheduleUpdate();
+  }
+
+  function notifyContentRegionLayout({ region, y, height }: ContentRegionLayout): void {
+    const nextHeight = Math.max(0, height);
+    const previous = regionLayouts.get(region);
+    if (previous?.y === y && previous?.height === nextHeight) {
+      return;
+    }
+    regionLayouts.set(region, { y, height: nextHeight });
     scheduleUpdate();
   }
 
@@ -209,6 +241,7 @@ export function createGpuiViewportWindowModel(
     onScroll,
     onViewportLayout,
     onContentSizeChange,
+    notifyContentRegionLayout,
     notifyContentLayout: scheduleUpdate,
     createCell: core.createCell,
     cellEvents,

@@ -100,6 +100,7 @@ export const pluginGallery = {
     directory: {
       errorTitle: "Unable to load the plugin directory",
       update: "Update this host to browse plugins",
+      updateForReadAccess: "Update this host to browse plugins without admin access",
     },
     install: {
       title: "Install {{name}}?",
@@ -291,6 +292,7 @@ export const pluginGallery = {
     directory: {
       errorTitle: "تعذّر تحميل دليل الإضافات",
       update: "حدّث هذا المضيف لتصفّح الإضافات",
+      updateForReadAccess: "حدّث هذا المضيف لتصفّح الإضافات بدون صلاحية المسؤول",
     },
     install: {
       title: "تثبيت {{name}}؟",
@@ -474,6 +476,7 @@ export const pluginGallery = {
     directory: {
       errorTitle: "No se pudo cargar el directorio de plugins",
       update: "Actualiza este host para explorar plugins",
+      updateForReadAccess: "Actualiza este host para explorar plugins sin acceso de administrador",
     },
     install: {
       title: "¿Instalar {{name}}?",
@@ -664,6 +667,8 @@ export const pluginGallery = {
     directory: {
       errorTitle: "Impossible de charger l’annuaire des plugins",
       update: "Mettez à jour cet hôte pour parcourir les plugins",
+      updateForReadAccess:
+        "Mettez à jour cet hôte pour parcourir les plugins sans accès administrateur",
     },
     install: {
       title: "Installer {{name}} ?",
@@ -856,6 +861,8 @@ export const pluginGallery = {
     directory: {
       errorTitle: "プラグインディレクトリを読み込めません",
       update: "プラグインを探すにはこのホストをアップデートしてください",
+      updateForReadAccess:
+        "管理者権限なしでプラグインを探すにはこのホストをアップデートしてください",
     },
     install: {
       title: "{{name}} をインストールしますか？",
@@ -1044,6 +1051,7 @@ export const pluginGallery = {
     directory: {
       errorTitle: "플러그인 디렉터리를 로드할 수 없습니다",
       update: "플러그인을 찾아보려면 이 호스트를 업데이트하세요",
+      updateForReadAccess: "관리자 권한 없이 플러그인을 찾아보려면 이 호스트를 업데이트하세요",
     },
     install: {
       title: "{{name}}을(를) 설치할까요?",
@@ -1227,6 +1235,7 @@ export const pluginGallery = {
     directory: {
       errorTitle: "Não foi possível carregar o diretório de plugins",
       update: "Atualize este host para explorar plugins",
+      updateForReadAccess: "Atualize este host para explorar plugins sem acesso de administrador",
     },
     install: {
       title: "Instalar {{name}}?",
@@ -1420,6 +1429,8 @@ export const pluginGallery = {
     directory: {
       errorTitle: "Не удалось загрузить каталог плагинов",
       update: "Обновите этот хост, чтобы просматривать плагины",
+      updateForReadAccess:
+        "Обновите этот хост, чтобы просматривать плагины без прав администратора",
     },
     install: {
       title: "Установить {{name}}?",
@@ -1604,6 +1615,7 @@ export const pluginGallery = {
     directory: {
       errorTitle: "无法加载插件目录",
       update: "请更新此主机以浏览插件",
+      updateForReadAccess: "请更新此主机以在没有管理员权限时浏览插件",
     },
     install: {
       title: "安装 {{name}}？",

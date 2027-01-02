@@ -31,11 +31,13 @@ const CHEVRON_SIZE = controlIconSize.md;
 export type ToolbarLabelTriggerState = PressableStateCallbackType & {
   hovered?: boolean;
   open?: boolean;
+  disabled?: boolean;
   /** The trigger is the last thing in its row. */
   endsRow?: boolean;
 };
 
 export function isToolbarLabelTriggerHighlighted(state: ToolbarLabelTriggerState): boolean {
+  if (state.disabled) return false;
   return Boolean(state.hovered) || state.pressed || Boolean(state.open);
 }
 
@@ -73,17 +75,19 @@ interface ToolbarLabelTriggerProps extends Omit<PressableProps, "children" | "st
  */
 export const ToolbarLabelTrigger = forwardRef<View, ToolbarLabelTriggerProps>(
   function ToolbarLabelTrigger({ children, open = false, endsRow = false, style, ...props }, ref) {
+    const isDisabled = Boolean(props.disabled);
     const triggerStyle = useCallback(
       (state: ToolbarLabelTriggerState) => [
-        toolbarLabelTriggerStyle({ ...state, open, endsRow }),
+        toolbarLabelTriggerStyle({ ...state, open, endsRow, disabled: isDisabled }),
         style,
       ],
-      [open, endsRow, style],
+      [open, endsRow, isDisabled, style],
     );
     return (
       <Pressable {...props} ref={ref} style={triggerStyle}>
         {typeof children === "function"
-          ? (state) => children(isToolbarLabelTriggerHighlighted({ ...state, open }))
+          ? (state) =>
+              children(isToolbarLabelTriggerHighlighted({ ...state, open, disabled: isDisabled }))
           : children}
       </Pressable>
     );

@@ -1,7 +1,10 @@
 import type { IntegrationRegistry, IntegrationStepSpec, WorkflowIntegration } from "../index.js";
-import type { AgentStepIR, StepIR, WorkflowValidationIssue } from "../ir.js";
+import type { AgentStepIR, BranchStepIR, StepIR, WorkflowValidationIssue } from "../ir.js";
 import { createIntegrationRegistry } from "./integration-registry.js";
 import { outcomeRoute } from "./routes.js";
+
+/** Every kind but a branch ends with an outcome. */
+type OutcomeStepIR = Exclude<StepIR, BranchStepIR>;
 
 export type IntegrationLookup = (integrationId: string) => WorkflowIntegration | undefined;
 
@@ -48,6 +51,9 @@ export function validateOutcomeRoutes(
   integrations: IntegrationLookup,
 ): WorkflowValidationIssue[] {
   const issues: WorkflowValidationIssue[] = [];
+  if (step.kind === "branch") {
+    return issues;
+  }
   if (step.kind === "agent") {
     issues.push(...validateDeclaredNames(step));
   }
@@ -79,7 +85,10 @@ function orOk(outcomes: readonly string[]): readonly string[] {
 }
 
 /** Every outcome the step can report, or `undefined` when that is only known at runtime. */
-function outcomesOf(step: StepIR, integrations: IntegrationLookup): readonly string[] | undefined {
+function outcomesOf(
+  step: OutcomeStepIR,
+  integrations: IntegrationLookup,
+): readonly string[] | undefined {
   switch (step.kind) {
     case "agent":
       return agentOutcomes(step);
@@ -119,39 +128,30 @@ function validateDeclaredNames(step: AgentStepIR): WorkflowValidationIssue[] {
 }
 
 /**
- * With an open set of outcomes, `on.timeout` or `on.skipped` may be a real outcome. A step that
- * can time out or be skipped, routes that key, and leaves the engine route empty was written for
- * the old shape.
+ * With an open set of outcomes, `on.timeout` may be a real outcome. A step that can time out,
+ * routes that key, and leaves the engine route empty was written for the old shape.
  */
-function validateOpenRoutes(step: StepIR): WorkflowValidationIssue[] {
-  const oldShapes = [
+function validateOpenRoutes(step: OutcomeStepIR): WorkflowValidationIssue[] {
+  const oldTimeout =
+    "timeoutMs" in step && step.timeoutMs !== undefined && step.onTimeout === undefined;
+  if (!oldTimeout || step.on["timeout"] === undefined) {
+    return [];
+  }
+  return [
     {
-      key: "timeout",
-      applies: "timeoutMs" in step && step.timeoutMs !== undefined && step.onTimeout === undefined,
-      fix: "route a timeout with on_timeout",
-    },
-    {
-      key: "skipped",
-      applies: step.when !== undefined && step.onSkipped === undefined,
-      fix: "route a skipped step with on_skipped",
+      path: `states.${step.id}.on.timeout`,
+      message: `step "${step.id}": "on" routes outcomes; route a timeout with on_timeout`,
     },
   ];
-  return oldShapes
-    .filter(({ key, applies }) => applies && step.on[key] !== undefined)
-    .map(({ key, fix }) => ({
-      path: `states.${step.id}.on.${key}`,
-      message: `step "${step.id}": "on" routes outcomes; ${fix}`,
-    }));
 }
 
 const ENGINE_ROUTE_HINTS = new Map([
   ["timeout", "route a timeout with on_timeout"],
-  ["skipped", "route a skipped step with on_skipped"],
   ["max_loops_exceeded", "route the loop limit with on_max_loops_exceeded"],
   ["error", "route errors with on_error"],
 ]);
 
-function engineRouteHint(step: StepIR, key: string): string {
+function engineRouteHint(step: OutcomeStepIR, key: string): string {
   const canTimeOut = step.kind !== "agent" && step.kind !== "sleep";
   if (key === "timeout" && !canTimeOut) {
     return "";

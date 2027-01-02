@@ -2,9 +2,10 @@
  * A browser page renders in its own surface above the app root and takes the presses over it.
  * The divider hit areas must stay reachable under it: they live in the overlay plane.
  */
-import React, { act, useMemo } from "react";
+import React, { act, useCallback, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Dimensions, View } from "react-native";
+import { useSharedValue } from "react-native-reanimated";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import {
@@ -94,17 +95,33 @@ function SplitRow({
   onPreview: (groupId: string, sizes: number[]) => void;
   onResize: (groupId: string, sizes: number[]) => void;
 }) {
+  // The split handle measures its container synchronously on web, so the harness hands it the
+  // row's width and binds the callbacks to the group the old `groupId` prop used to carry.
+  const containerSize = useSharedValue(0);
+  const handlePreview = useCallback(
+    (nextSizes: number[]) => {
+      "worklet";
+      onPreview("group-a", nextSizes);
+    },
+    [onPreview],
+  );
+  const handleResize = useCallback(
+    (nextSizes: number[]) => {
+      onResize("group-a", nextSizes);
+    },
+    [onResize],
+  );
   return (
     <>
       <div data-testid="pane" style={PANE_STYLE} />
       <SplitResizeHandle
-        direction="horizontal"
-        groupId="group-a"
+        axis="horizontal"
         index={0}
         sizes={[0.5, 0.5]}
-        readContainerSize={readContainerSize}
-        onPreviewResizeSplit={onPreview}
-        onResizeSplit={onResize}
+        containerSize={containerSize}
+        measureContainerSize={readContainerSize}
+        onPreview={handlePreview}
+        onResize={handleResize}
       />
       <div style={FILL} />
     </>

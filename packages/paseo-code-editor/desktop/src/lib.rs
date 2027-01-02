@@ -4,6 +4,8 @@
 mod editor;
 mod highlight;
 mod init;
+#[path = "../../../app/gpui/input_init.rs"]
+mod input_init;
 mod line_ending;
 #[path = "../../../app/gpui/app_shortcut.rs"]
 mod shortcuts;

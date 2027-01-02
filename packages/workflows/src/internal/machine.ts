@@ -1,4 +1,4 @@
-import type { StepIR, TransitionTargetIR, WorkflowValidationIssue } from "../ir.js";
+import type { FinishTargetIR, StepIR, TransitionTargetIR, WorkflowValidationIssue } from "../ir.js";
 import { errorRoute, outcomeRoute, routesOf, timeoutRoute } from "./routes.js";
 
 /**
@@ -61,22 +61,23 @@ export function validateStateGraph(
 }
 
 /** A way a step ends that the engine decides. It is not an outcome. */
-export type EngineResult = "timed_out" | "skipped" | "max_loops_exceeded" | "error";
+export type EngineResult = "timed_out" | "max_loops_exceeded" | "error";
 
-export type StepEnding = { readonly outcome: string } | { readonly engineResult: EngineResult };
+/** How a step ended: what it reported, what the engine decided, or where a branch pointed. */
+export type StepEnding =
+  | { readonly outcome: string }
+  | { readonly engineResult: EngineResult }
+  | { readonly target: TransitionTargetIR };
 
 export type TransitionResolution =
   | { readonly kind: "next"; readonly stateId: string }
-  | {
-      readonly kind: "terminal";
-      readonly target: Extract<TransitionTargetIR, { readonly terminal: string }>;
-    }
+  | { readonly kind: "finish"; readonly target: FinishTargetIR }
   | { readonly kind: "unhandled"; readonly reason: string };
 
 /**
  * Pure transition resolver: an outcome routes through its `on` key or `*`, an engine result
- * through its own field. If the target state would exceed its `maxLoops` budget, route through
- * the target's `onMaxLoopsExceeded`.
+ * through its own field, and a branch brings its target. If the target state would exceed its
+ * `maxLoops` budget, route through the target's `onMaxLoopsExceeded`.
  */
 export function resolveTransition(
   states: Readonly<Record<string, StepIR>>,
@@ -94,14 +95,18 @@ export function resolveTransition(
 }
 
 function routeFor(step: StepIR, ending: StepEnding): TransitionTargetIR | undefined {
+  if ("target" in ending) {
+    return ending.target;
+  }
   if ("outcome" in ending) {
+    if (step.kind === "branch") {
+      return undefined;
+    }
     return outcomeRoute(step.on, ending.outcome);
   }
   switch (ending.engineResult) {
     case "timed_out":
       return timeoutRoute(step);
-    case "skipped":
-      return step.onSkipped;
     case "max_loops_exceeded":
       return step.onMaxLoopsExceeded;
     case "error":
@@ -110,14 +115,15 @@ function routeFor(step: StepIR, ending: StepEnding): TransitionTargetIR | undefi
 }
 
 function unhandledReason(stepId: string, ending: StepEnding): string {
+  if ("target" in ending) {
+    return `step "${stepId}" chose a target that does not exist`;
+  }
   if ("outcome" in ending) {
     return `unhandled outcome "${ending.outcome}" on step "${stepId}"`;
   }
   switch (ending.engineResult) {
     case "timed_out":
       return `step "${stepId}" timed out and has no on_timeout route`;
-    case "skipped":
-      return `step "${stepId}" was skipped and has no on_skipped route`;
     case "max_loops_exceeded":
       return `step "${stepId}" reached its loop limit and has no on_max_loops_exceeded route`;
     case "error":
@@ -131,8 +137,8 @@ function followTarget(
   loopCounts: Readonly<Record<string, number>>,
   visited: Set<string>,
 ): TransitionResolution {
-  if ("terminal" in target) {
-    return { kind: "terminal", target };
+  if ("finish" in target) {
+    return { kind: "finish", target };
   }
   const nextStep = states[target.next];
   if (nextStep === undefined) {

@@ -2235,6 +2235,7 @@ export const zhCN: TranslationResources = {
   devices: {
     title: "设备",
     waysToConnect: "连接方式",
+    waysToConnectOff: "已关闭",
     docs: "文档",
     docsAccessibility: "打开连接文档",
     refresh: "刷新",
@@ -3156,12 +3157,9 @@ export const zhCN: TranslationResources = {
     loading: "正在加载设置...",
     loadFailed: "无法加载设置",
     groups: {
-      app: "此设备",
-      host: "主机",
-    },
-    hostPicker: {
-      switchHost: "切换主机",
-      local: "本机",
+      app: "此应用",
+      onThisDevice: "在此设备上",
+      onThisHost: "在此主机上",
     },
     backToWorkspace: "返回",
     addHost: "添加主机",
@@ -3192,9 +3190,6 @@ export const zhCN: TranslationResources = {
       about: "关于",
     },
     clientHosts: {
-      title: "已保存的主机",
-      info: "此设备连接的主机。这里的名称、图标、徽章和连接路径仅影响此设备。",
-      backToHosts: "返回主机",
       routesTitle: "此设备的连接方式",
       routesInfo: "此设备连接到该主机的已保存路径。Paseo 会自动选择最快的可用路径。",
       addRoute: "添加路径",
@@ -3317,7 +3312,7 @@ export const zhCN: TranslationResources = {
     },
     hostSections: {
       projects: "项目",
-      connections: "连接",
+      connection: "连接",
       agents: "智能体",
       tools: "工具与提示词",
       agentProfiles: "智能体配置文件",
@@ -3830,7 +3825,7 @@ export const zhCN: TranslationResources = {
         guidance: "移除此主机，然后使用其密码重新添加。",
       },
       appearance: {
-        title: "外观",
+        title: "名称和图标",
         name: {
           label: "名称",
         },

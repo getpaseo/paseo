@@ -124,15 +124,14 @@ export async function connectToConfirmedHost(page: Page): Promise<void> {
   await expect(hostConfirmation(page)).toHaveCount(0);
 }
 
-/** Checks the host picker on the settings page the app is already showing. */
-export async function expectHostInHostPicker(
+/** Checks the hosts in the navigation of the Settings page the app is already showing. */
+export async function expectHostInSettings(
   page: Page,
   serverId: string,
   expected: "listed" | "not listed",
 ): Promise<void> {
-  await page.getByTestId("settings-host-picker").click();
-  await expect(page.getByTestId(`settings-host-picker-item-${serverId}`)).toHaveCount(
+  await expect(page.getByTestId("settings-add-host")).toBeVisible();
+  await expect(page.getByTestId(`settings-host-${serverId}`)).toHaveCount(
     expected === "listed" ? 1 : 0,
   );
-  await page.keyboard.press("Escape");
 }

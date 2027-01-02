@@ -7,7 +7,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
-import { SettingsAddRow } from "@/components/settings";
+import { SettingsAddRow, SettingsSection } from "@/components/settings";
 import {
   SettingsListAndItem,
   useIsSettingsListColumn,
@@ -343,27 +343,29 @@ function RosterBody({
     );
   }
   return (
-    <View style={styles.rosterContainer} testID="agent-profiles-section">
+    <View testID="agent-profiles-section">
       <HostOfflineConnectionBanner
         serverId={serverId}
         showFallback={!isConnected}
         testID="agent-profiles-offline-banner"
       />
-      {totalCount > 0 ? (
-        <View style={styles.toolbar}>
-          <SearchField
-            value={searchQuery}
-            onChangeText={onSearchChange}
-            placeholder={t("settings.host.agentProfiles.searchPlaceholder")}
-            clearAccessibilityLabel={t("settings.host.agentProfiles.clearSearch")}
-            testID="agent-profiles-search-input"
-            clearTestID="agent-profiles-search-clear"
-          />
+      <SettingsSection>
+        {totalCount > 0 ? (
+          <View style={styles.toolbar}>
+            <SearchField
+              value={searchQuery}
+              onChangeText={onSearchChange}
+              placeholder={t("settings.host.agentProfiles.searchPlaceholder")}
+              clearAccessibilityLabel={t("settings.host.agentProfiles.clearSearch")}
+              testID="agent-profiles-search-input"
+              clearTestID="agent-profiles-search-clear"
+            />
+          </View>
+        ) : null}
+        <View style={settingsStyles.card} testID="agent-profiles-card">
+          {children}
         </View>
-      ) : null}
-      <View style={settingsStyles.card} testID="agent-profiles-card">
-        {children}
-      </View>
+      </SettingsSection>
     </View>
   );
 }
@@ -603,9 +605,6 @@ export function AgentProfilesListAndItem({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  rosterContainer: {
-    gap: theme.spacing[4],
-  },
   toolbar: {
     flexDirection: "row",
     alignItems: "center",

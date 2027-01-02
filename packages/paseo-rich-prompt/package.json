@@ -1,0 +1,11 @@
+{
+  "name": "@paseo/gpui-rich-prompt",
+  "version": "0.1.0",
+  "private": true,
+  "main": "src/index.ts",
+  "codegenConfig": {
+    "name": "PaseoRichPromptSpec",
+    "type": "all",
+    "jsSrcsDir": "src"
+  }
+}

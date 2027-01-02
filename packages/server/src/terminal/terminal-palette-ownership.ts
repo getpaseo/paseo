@@ -23,11 +23,15 @@ export function applyTerminalPalette(
     return false;
   }
 
+  const nextPalette = resolveTerminalPalette(request.defaultColors);
+  if (!nextPalette) {
+    return false;
+  }
+
   if (intent === "claim") {
     terminalPaletteOwners.set(terminal, new WeakRef(owner));
   }
 
-  const nextPalette = resolveTerminalPalette(request.defaultColors);
   const currentColors = terminal.getDefaultColors?.();
   const currentPalette = resolveTerminalPalette(currentColors);
   if (!terminalPalettesEqual(currentPalette, nextPalette)) {
