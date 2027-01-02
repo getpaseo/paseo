@@ -30,8 +30,8 @@ function findKeyboard(nodes) {
 
 /**
  * Returns a locator guaranteed to resolve the exact tapped field before and after scrolling.
- * Prefers a unique accessibility identifier, falling back to a unique non-empty value across
- * all text fields in the hierarchy.
+ * Prefers a unique accessibility identifier, then a unique accessibility label, falling back
+ * to a unique non-empty value across all text fields in the hierarchy.
  */
 function createUniqueFieldLocator(nodes, target) {
   const allFields = nodes.filter(isTextField);
@@ -45,10 +45,20 @@ function createUniqueFieldLocator(nodes, target) {
       };
     }
   }
+  if (typeof target.label === "string" && target.label.length > 0) {
+    const label = target.label;
+    if (allFields.filter((node) => node.label === label).length === 1) {
+      return (current) => {
+        const matches = current.filter((node) => isTextField(node) && node.label === label);
+        assert.equal(matches.length, 1, `Expected unique TextField with label "${label}"`);
+        return matches[0];
+      };
+    }
+  }
   const value = target.value;
   assert(
     typeof value === "string" && value.length > 0,
-    "Target TextField must have a unique accessibility identifier or non-empty unique value",
+    "Target TextField must have a unique accessibility identifier, label, or non-empty value",
   );
   const valueMatches = allFields.filter((node) => node.value === value);
   assert.equal(
@@ -119,7 +129,7 @@ function assertFieldAboveKeyboard(label, { field, keyboard }) {
 try {
   ad("open", appId, "paseo://settings/appearance", "--platform", "ios", "--udid", udid);
   const { nodes: appearanceNodes, match: codeFont } = await waitForNodes(
-    (nodes) => nodes.find((node) => isTextField(node) && node.value === "ui-monospace"),
+    (nodes) => nodes.find((node) => isTextField(node) && node.label === "Code font family"),
     "Appearance Code font field",
   );
   const locateCodeFont = createUniqueFieldLocator(appearanceNodes, codeFont);
