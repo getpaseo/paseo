@@ -33,6 +33,7 @@ import {
   getCheckoutStatus,
   getCheckoutWorktreeState,
   checkoutResolvedBranch,
+  createAndSwitchBranch,
   listBranchSuggestions,
   listCheckoutCommits,
   setCheckoutBaseBranch,
@@ -4482,7 +4483,7 @@ const x = 1;
     );
   });
 
-  it.each(["unresolved", "staged"] as const)(
+  it.each(["unresolved", "staged", "staged-base-moved"] as const)(
     "preserves an %s merge in progress in the base checkout when merging from another worktree",
     async (state) => {
       const git = (...args: string[]) =>
@@ -4506,10 +4507,16 @@ const x = 1;
       execFileSync("git", ["add", "feature.txt"], { cwd: worktreeDir, stdio: "pipe" });
       execFileSync("git", ["commit", "-m", "feature commit"], { cwd: worktreeDir, stdio: "pipe" });
 
+      if (state === "staged-base-moved") {
+        writeFileSync(join(repoDir, "other.txt"), "other\n");
+        git("add", "other.txt");
+        git("commit", "-m", "advance base");
+      }
+
       expect(() => git("merge", "topic")).toThrow();
-      const content = state === "staged" ? "manual resolution\n" : "half resolved\n";
+      const content = state === "unresolved" ? "half resolved\n" : "manual resolution\n";
       writeFileSync(file, content);
-      if (state === "staged") {
+      if (state !== "unresolved") {
         git("add", "file.txt");
       }
       const mergeHead = git("rev-parse", "--verify", "MERGE_HEAD");
@@ -4522,6 +4529,241 @@ const x = 1;
       expect(git("rev-parse", "--verify", "MERGE_HEAD")).toBe(mergeHead);
     },
   );
+
+  it.each(["rebase", "cherry-pick", "revert", "git am"] as const)(
+    "preserves an in-progress %s in the base checkout when merging from another worktree",
+    async (operation) => {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+      const file = join(repoDir, "file.txt");
+      writeFileSync(file, "initial\n");
+      git("add", "file.txt");
+      git("commit", "-m", "initial");
+
+      checkoutNewBranch(repoDir, "topic");
+      writeFileSync(file, "topic\n");
+      git("commit", "-am", "topic");
+      const topicSha = git("rev-parse", "HEAD");
+      const patch = join(tempDir, "topic.patch");
+      writeFileSync(
+        patch,
+        execFileSync("git", ["format-patch", "-1", "--stdout"], { cwd: repoDir, encoding: "utf8" }),
+      );
+
+      git("checkout", "main");
+      writeFileSync(file, "main\n");
+      git("commit", "-am", "main");
+      const mainFirstSha = git("rev-parse", "HEAD");
+      writeFileSync(file, "main2\n");
+      git("commit", "-am", "main2");
+
+      const worktreeDir = join(tempDir, "feature-wt");
+      git("worktree", "add", "-b", "feature", worktreeDir, "main");
+      writeFileSync(join(worktreeDir, "feature.txt"), "feature\n");
+      execFileSync("git", ["add", "feature.txt"], { cwd: worktreeDir, stdio: "pipe" });
+      execFileSync("git", ["commit", "-m", "feature commit"], { cwd: worktreeDir, stdio: "pipe" });
+
+      if (operation === "rebase") {
+        expect(() => git("rebase", "topic")).toThrow();
+      } else if (operation === "cherry-pick") {
+        expect(() => git("cherry-pick", topicSha)).toThrow();
+      } else if (operation === "revert") {
+        expect(() => git("revert", mainFirstSha)).toThrow();
+      } else {
+        expect(() => git("am", patch)).toThrow();
+      }
+      writeFileSync(file, "manual resolution\n");
+      git("add", "file.txt");
+
+      await expect(mergeToBase(worktreeDir, { baseRef: "main" }, { paseoHome })).rejects.toThrow(
+        `Finish or abort the current ${operation} in the base checkout before merging.`,
+      );
+
+      expect(readTextFile(file)).toBe("manual resolution\n");
+      const gitDir = join(repoDir, ".git");
+      if (operation === "rebase") {
+        expect(existsSync(join(gitDir, "rebase-merge"))).toBe(true);
+      } else if (operation === "cherry-pick") {
+        expect(existsSync(join(gitDir, "CHERRY_PICK_HEAD"))).toBe(true);
+      } else if (operation === "revert") {
+        expect(existsSync(join(gitDir, "REVERT_HEAD"))).toBe(true);
+      } else {
+        expect(existsSync(join(gitDir, "rebase-apply", "applying"))).toBe(true);
+      }
+    },
+  );
+
+  it("refuses mergeToBase when a paused multi-commit cherry-pick sequencer is active in the base checkout", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    const file = join(repoDir, "file.txt");
+    writeFileSync(file, "initial\n");
+    git("add", "file.txt");
+    git("commit", "-m", "initial");
+
+    checkoutNewBranch(repoDir, "topic");
+    writeFileSync(file, "topic1\n");
+    git("commit", "-am", "topic1");
+    const firstSha = git("rev-parse", "HEAD");
+    writeFileSync(join(repoDir, "topic2.txt"), "topic2\n");
+    git("add", "topic2.txt");
+    git("commit", "-m", "topic2");
+    const secondSha = git("rev-parse", "HEAD");
+
+    git("checkout", "main");
+    writeFileSync(file, "main\n");
+    git("commit", "-am", "main");
+
+    const worktreeDir = join(tempDir, "feature-wt");
+    git("worktree", "add", "-b", "feature", worktreeDir, "main");
+    writeFileSync(join(worktreeDir, "feature.txt"), "feature\n");
+    execFileSync("git", ["add", "feature.txt"], { cwd: worktreeDir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "feature commit"], { cwd: worktreeDir, stdio: "pipe" });
+
+    expect(() => git("cherry-pick", firstSha, secondSha)).toThrow();
+    writeFileSync(file, "resolved first\n");
+    git("add", "file.txt");
+    git("commit", "-m", "resolved first");
+    const baseHeadBefore = git("rev-parse", "HEAD");
+
+    await expect(mergeToBase(worktreeDir, { baseRef: "main" }, { paseoHome })).rejects.toThrow(
+      "Finish or abort the current cherry-pick in the base checkout before merging.",
+    );
+
+    expect(git("rev-parse", "HEAD")).toBe(baseHeadBefore);
+    expect(existsSync(join(repoDir, ".git", "sequencer", "todo"))).toBe(true);
+  });
+
+  it("refuses mergeToBase when the current checkout itself has an in-progress merge", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    const file = join(repoDir, "file.txt");
+    writeFileSync(file, "initial\n");
+    git("add", "file.txt");
+    git("commit", "-m", "initial");
+
+    checkoutNewBranch(repoDir, "topic");
+    writeFileSync(file, "topic\n");
+    git("commit", "-am", "topic");
+
+    git("checkout", "-b", "feature", "main");
+    writeFileSync(file, "feature\n");
+    git("commit", "-am", "feature");
+
+    expect(() => git("merge", "topic")).toThrow();
+    writeFileSync(file, "manual resolution\n");
+    git("add", "file.txt");
+    const mergeHead = git("rev-parse", "--verify", "MERGE_HEAD");
+
+    await expect(mergeToBase(repoDir, { baseRef: "main" }, { paseoHome })).rejects.toThrow(
+      "Finish or abort the current merge before merging.",
+    );
+
+    expect(readTextFile(file)).toBe("manual resolution\n");
+    expect(git("rev-parse", "--verify", "MERGE_HEAD")).toBe(mergeHead);
+  });
+
+  it("preserves an in-progress merge on mergeFromBase even when requireCleanTarget is false", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    const file = join(repoDir, "file.txt");
+    writeFileSync(file, "initial\n");
+    git("add", "file.txt");
+    git("commit", "-m", "initial");
+
+    checkoutNewBranch(repoDir, "topic");
+    writeFileSync(file, "topic\n");
+    git("commit", "-am", "topic");
+
+    git("checkout", "-b", "feature", "main");
+    writeFileSync(file, "feature\n");
+    git("commit", "-am", "feature");
+
+    expect(() => git("merge", "topic")).toThrow();
+    writeFileSync(file, "half resolved\n");
+    const mergeHead = git("rev-parse", "--verify", "MERGE_HEAD");
+
+    await expect(
+      mergeFromBase(repoDir, { baseRef: "main", requireCleanTarget: false }),
+    ).rejects.toThrow("Finish or abort the current merge before merging.");
+
+    expect(readTextFile(file)).toBe("half resolved\n");
+    expect(git("rev-parse", "--verify", "MERGE_HEAD")).toBe(mergeHead);
+  });
+
+  it.each(["cherry-pick", "revert"] as const)(
+    "preserves a staged %s when pulling",
+    async (operation) => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+      const file = join(repoDir, "file.txt");
+      checkoutNewBranch(repoDir, "topic");
+      writeFileSync(file, "topic\n");
+      git("commit", "-am", "topic");
+      const topicSha = git("rev-parse", "HEAD");
+
+      git("checkout", "main");
+      writeFileSync(file, "main\n");
+      git("commit", "-am", "main");
+      const mainFirstSha = git("rev-parse", "HEAD");
+      writeFileSync(file, "main2\n");
+      git("commit", "-am", "main2");
+
+      if (operation === "cherry-pick") {
+        expect(() => git("cherry-pick", topicSha)).toThrow();
+      } else {
+        expect(() => git("revert", mainFirstSha)).toThrow();
+      }
+      writeFileSync(file, "manual resolution\n");
+      git("add", "file.txt");
+      const marker = operation === "cherry-pick" ? "CHERRY_PICK_HEAD" : "REVERT_HEAD";
+      const stoppedAt = git("rev-parse", "--verify", marker);
+
+      await expect(pullCurrentBranch(repoDir)).rejects.toThrow(
+        `Finish or abort the current ${operation} before pulling.`,
+      );
+
+      expect(readTextFile(file)).toBe("manual resolution\n");
+      expect(git("rev-parse", "--verify", marker)).toBe(stoppedAt);
+    },
+  );
+
+  it("preserves a staged merge when switching or creating branches", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    const file = join(repoDir, "file.txt");
+    writeFileSync(file, "initial\n");
+    git("add", "file.txt");
+    git("commit", "-m", "initial");
+
+    checkoutNewBranch(repoDir, "topic");
+    writeFileSync(file, "topic\n");
+    git("commit", "-am", "topic");
+
+    git("checkout", "main");
+    writeFileSync(file, "main\n");
+    git("commit", "-am", "main");
+    git("branch", "same-head", "main");
+
+    expect(() => git("merge", "topic")).toThrow();
+    writeFileSync(file, "manual resolution\n");
+    git("add", "file.txt");
+    const mergeHead = git("rev-parse", "--verify", "MERGE_HEAD");
+
+    await expect(
+      checkoutResolvedBranch({
+        cwd: repoDir,
+        resolution: { kind: "local", name: "same-head" },
+      }),
+    ).rejects.toThrow("Finish or abort the current merge before switching branches.");
+    expect(git("rev-parse", "--verify", "MERGE_HEAD")).toBe(mergeHead);
+
+    await expect(
+      createAndSwitchBranch(repoDir, { newBranchName: "new-branch", baseBranch: "main" }),
+    ).rejects.toThrow("Finish or abort the current merge before switching branches.");
+    expect(git("rev-parse", "--verify", "MERGE_HEAD")).toBe(mergeHead);
+  });
 
   it("honors commit signing configuration for squash merges", async () => {
     checkoutNewBranch(repoDir, "feature");
