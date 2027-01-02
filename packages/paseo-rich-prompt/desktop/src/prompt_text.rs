@@ -875,7 +875,6 @@ impl Render for PillTooltip {
 
 /// Builds the styled pill content with prompt typography, highlight overlay, and optional
 /// full-path tooltip, using its natural shaped width (no outer fixed width).
-#[cfg(test)]
 pub(crate) fn build_pill_content(
     tag: i32,
     doc: &LaidOutPrompt,
@@ -884,22 +883,10 @@ pub(crate) fn build_pill_content(
     token_index: usize,
     max_width: f32,
 ) -> Option<AnyElement> {
-    let font = resolve_font(&style.font_family, &effective_default_font_family());
-    build_pill_content_with_font(tag, doc, style, &font, selection, token_index, max_width)
-}
-
-fn build_pill_content_with_font(
-    tag: i32,
-    doc: &LaidOutPrompt,
-    style: &PromptTextStyle,
-    font: &Font,
-    selection: &SelectionState,
-    token_index: usize,
-    max_width: f32,
-) -> Option<AnyElement> {
     let tok = doc.tokens.get(token_index)?;
     let lh = style.effective_line_height();
     let font_size = style.effective_font_size();
+    let font = resolve_font(&style.font_family, &effective_default_font_family());
     let clamped_max_w = clamp_pill_max_width(max_width);
     let highlight = match selection.pill_highlight(tag, doc, token_index) {
         RunHighlight::None => PillHighlight::None,
@@ -925,7 +912,7 @@ fn build_pill_content_with_font(
         div()
             .id(id)
             .h(pill_height(px(lh)))
-            .font(font.clone())
+            .font(font)
             .text_size(px(font_size))
             .line_height(px(lh))
             .child(pill_el)
@@ -946,20 +933,17 @@ fn build_pill_content_with_font(
 
 /// Wraps pill content to the exact width computed by `layout_prompt_text` so
 /// hit targets and tooltips stay flush with adjacent text runs.
-#[allow(clippy::too_many_arguments)]
 fn build_pill_wrapper(
     tag: i32,
     doc: &LaidOutPrompt,
     style: &PromptTextStyle,
-    font: &Font,
     selection: &SelectionState,
     token_index: usize,
     pill_width: f32,
     max_width: f32,
 ) -> Option<AnyElement> {
     let clamped_w = pill_width.max(0.0).min(clamp_pill_max_width(max_width));
-    let content =
-        build_pill_content_with_font(tag, doc, style, font, selection, token_index, max_width)?;
+    let content = build_pill_content(tag, doc, style, selection, token_index, max_width)?;
     Some(div().w(px(clamped_w)).child(content).into_any_element())
 }
 
@@ -1373,7 +1357,6 @@ impl Element for PromptTextElement {
         );
         let pill_h = pill_height(px(lh));
         let pill_offset_y = ((lh - f32::from(pill_h)) * 0.5).max(0.0);
-        let pill_font = OnceCell::new();
         let mut pills = Vec::new();
         for line in &doc.lines[visible] {
             for run in &line.runs {
@@ -1387,13 +1370,10 @@ impl Element for PromptTextElement {
                 else {
                     continue;
                 };
-                let font =
-                    pill_font.get_or_init(|| resolve_font(&self.style.font_family, &default_font));
                 let Some(mut wrapper) = build_pill_wrapper(
                     self.tag,
                     &doc,
                     &self.style,
-                    font,
                     self.registry.selection(),
                     *token_index,
                     *width,
