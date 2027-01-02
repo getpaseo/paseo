@@ -356,6 +356,7 @@ export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem
 const DELIVERY_CALL_PREFIX = {
   agentMessage: "paseo-agent-message:",
   changeRequest: "paseo-change-request:",
+  hostInstruction: "paseo-host-instruction:",
 } as const;
 const DELIVERY_CALL_PREFIXES = Object.values(DELIVERY_CALL_PREFIX);
 
@@ -393,7 +394,7 @@ function projectAgentMessage(
     case "host-instruction":
       return {
         type: "tool_call",
-        callId: `paseo-host-instruction:${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.hostInstruction}${message.id}`,
         name: "host_instruction",
         status: "completed",
         error: null,
