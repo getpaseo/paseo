@@ -435,6 +435,12 @@ function mapNativeDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail | un
   if (name !== undefined && Object.hasOwn(subagentToolDetails, name)) {
     return subagentToolDetails[name](call.input, toolOutputText(call.output));
   }
+  if (name === "enter_plan_mode") {
+    return handoffDetail(call.input, "reason", "Return to planning");
+  }
+  if (name === "exit_plan_mode") {
+    return handoffDetail(call.input, "plan", "Start execution");
+  }
   const detail = mapNamedNativeDetail(call);
   if (detail) return detail;
   return mapReadDetail(call);
@@ -496,6 +502,21 @@ function mapWrappedMcpCall(
     name: `${mcp.server}.${mcp.tool}`,
     mcp,
     detail: { type: "unknown", input: wrapped.Arguments ?? null, output: call.output },
+  };
+}
+
+function handoffDetail(
+  input: AcpToolCallSnapshot["input"],
+  field: "plan" | "reason",
+  label: string,
+): ProviderToolCallDetail {
+  const description =
+    input !== null && typeof input === "object" && !Array.isArray(input) ? input[field] : undefined;
+  return {
+    type: "plain_text",
+    label,
+    icon: "sparkles",
+    text: typeof description === "string" ? description : undefined,
   };
 }
 
