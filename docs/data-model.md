@@ -12,7 +12,7 @@ Un-encodable persistence, downgrade, caching, and priority-lane invariants acros
 
 ## Daemon database
 
-`$PASEO_HOME/paseo.db` uses `node:sqlite` (requires Node 22.16 or newer) and stores agents, workspaces, timelines, message queues, receipts, subscriptions, access control, and MCP tokens.
+`$PASEO_HOME/paseo.db` uses `node:sqlite` (requires Node 22.16 or newer).
 
 - **Migrations and downgrades:** Pending migrations run in one startup transaction. Mark destructive changes `breaking` so `schema_versions.min_reader_version` stops older daemons with `DatabaseSchemaTooNewError`. Additive migrations keep older daemons working.
 - **Open failures:** `DatabaseOpenError` stops the daemon. Never delete or recreate `paseo.db`.

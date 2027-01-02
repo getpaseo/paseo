@@ -10,7 +10,7 @@ category: Server
 
 A connected host lets one Paseo daemon (daemon A) maintain a persistent link to another Paseo daemon (daemon B). Agents, CLI commands, SDK clients using [`client.hosts`](/docs/reference/sdk#clienthosts), and server plugins using the [Plugin API](/docs/reference/plugins) can talk to daemon A to create workspaces, launch agent sessions, and subscribe to remote activity on daemon B without holding separate credentials for every machine.
 
-Saved connected hosts belong to the daemon that stores them in `$PASEO_HOME/hosts.json` (mode `0600` on POSIX systems). This list is separate from the host profiles saved in Paseo Desktop or the mobile app.
+Saved connected hosts belong to the daemon that stores them in `$PASEO_HOME/paseo.db` (mode `0600` on POSIX systems). This list is separate from the host profiles saved in Paseo Desktop or the mobile app.
 
 ## Register a connected host
 
@@ -40,7 +40,9 @@ Daemon A connects to daemon B using any standard Paseo daemon endpoint:
 | `relay://`                 | `relay://...` (from `paseo daemon pair --json`) |
 | Pairing URL                | `https://app.paseo.sh/#offer=...`               |
 
-Credentials supplied in a connection URI are stored inside `$PASEO_HOME/hosts.json` and are never returned by read APIs. Keep `$PASEO_HOME/hosts.json` private when backing up daemon state or collecting diagnostics.
+Credentials supplied in a connection URI are stored in `$PASEO_HOME/paseo.db` and are never returned by read APIs. Keep this file private when backing up daemon state or collecting diagnostics.
+
+Earlier versions stored connected hosts in `$PASEO_HOME/hosts.json`. The daemon imports that file once and never changes it, so a downgraded daemon sees the hosts as they were before the upgrade. The file still holds their credentials. Delete it once you no longer need to downgrade.
 
 ## Manage saved hosts
 

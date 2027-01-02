@@ -77,6 +77,23 @@ describe("DaemonStateGuard", () => {
     ).toBe(true);
   });
 
+  test.each(["paseo.db", "paseo.db-wal", "paseo.db-shm", "paseo.db-journal", "PASEO.DB"])(
+    "refuses %s to callers with full access, also through a symlink",
+    (name) => {
+      const home = createHomeFixture();
+      const guard = new DaemonStateGuard({
+        paseoHome: home,
+        canAccessDaemonState: () => true,
+      });
+      writeFileSync(join(home, name), "");
+      const workspaceDir = join(home, "workspaces", "wks_0123456789abcdef");
+      symlinkSync(join(home, name), join(workspaceDir, "database"));
+
+      expect(guard.reachesDaemonState({ cwd: home, relativePath: name })).toBe(true);
+      expect(guard.reachesDaemonState({ cwd: workspaceDir, relativePath: "database" })).toBe(true);
+    },
+  );
+
   test("allows non-blanket-banned daemon state paths when caller has full access", () => {
     const home = createHomeFixture();
     const guard = new DaemonStateGuard({

@@ -697,7 +697,7 @@ test("disabled host configuration and source survive a fresh daemon instance", a
   await paseo.hosts.update(host.registrationId, { enabled: false });
   // Windows exposes inherited ACLs, not POSIX owner/group/other mode bits.
   if (process.platform !== "win32")
-    expect((await stat(join(a.paseoHome, "hosts.json"))).mode & 0o777).toBe(0o600);
+    expect((await stat(join(a.paseoHome, "paseo.db"))).mode & 0o777).toBe(0o600);
   await a.close();
   const restarted = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
   cleanup.push(() => restarted.close());
@@ -712,6 +712,47 @@ test("disabled host configuration and source survive a fresh daemon instance", a
       status: "disabled",
     }),
   ]);
+});
+
+test("a daemon imports hosts.json once, keeps a removed host removed and leaves the file", async () => {
+  const b = await daemon();
+  const root = await createTempDir("paseo-host-upgrade-");
+  const hostsJson = join(root, ".paseo", "hosts.json");
+  const saved = JSON.stringify([
+    {
+      registrationId: "hst_saved",
+      serverId: null,
+      connection: `127.0.0.1:${b.port}`,
+      label: "Saved before upgrade",
+      source: { id: "owner", key: "saved" },
+      metadata: {},
+      enabled: true,
+      status: "online",
+      targetDescription: `tcp://127.0.0.1:${b.port}`,
+      lastOnlineAt: null,
+      nextRetryAt: null,
+      error: null,
+    },
+  ]);
+  await mkdir(join(root, ".paseo"), { recursive: true });
+  await writeFile(hostsJson, saved);
+  const a = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
+  cleanup.push(() => a.close());
+  const { paseo } = await api(a);
+  expect((await online(paseo)).hosts).toEqual([
+    expect.objectContaining({
+      registrationId: "hst_saved",
+      serverId: b.daemon.getServerId(),
+      label: "Saved before upgrade",
+    }),
+  ]);
+  await paseo.hosts.remove("hst_saved");
+  await a.close();
+  const restarted = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
+  cleanup.push(() => restarted.close());
+  const next = await api(restarted);
+  expect((await next.paseo.hosts.list()).hosts).toEqual([]);
+  expect(await readFile(hostsJson, "utf8")).toBe(saved);
 });
 
 test("server plugins use ordinary remote SDK operations and retain qualified source ownership on B", async () => {
@@ -1340,7 +1381,7 @@ test("disposing an origin during routed handshake settles acquisition and closes
 });
 
 test("source-key registration remains idempotent at directory capacity", async () => {
-  const { ConnectedHosts } = await import("./index.js");
+  const { ConnectedHosts, connectedHostsSchema } = await import("./index.js");
   const home = await createTempDir("hosts-capacity-");
   const rows = Array.from({ length: 128 }, (_, index) => ({
     registrationId: `saved-${index}`,
@@ -1357,7 +1398,17 @@ test("source-key registration remains idempotent at directory capacity", async (
     connection: "127.0.0.1:1",
   }));
   await writeFile(join(home, "hosts.json"), JSON.stringify(rows));
-  const registry = new ConnectedHosts({ home, self: { serverId: "self", label: "self" } });
+  const database = openDaemonDatabase({
+    path: ":memory:",
+    modules: [connectedHostsSchema],
+    logger: pino({ level: "silent" }),
+  });
+  cleanup.push(async () => database.close());
+  const registry = new ConnectedHosts({
+    home,
+    database,
+    self: { serverId: "self", label: "self" },
+  });
   cleanup.push(() => registry.close());
   const actor = { sourceId: "plugin:capacity", manageSources: false };
   await expect(

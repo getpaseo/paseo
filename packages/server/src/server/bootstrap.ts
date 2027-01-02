@@ -130,6 +130,7 @@ import {
   type AgentTimeline,
 } from "./agent/timeline/index.js";
 import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
+import { connectedHostsSchema } from "./connected-hosts/index.js";
 import { creationStoreSchema } from "./creation/index.js";
 import { messageReceiptsSchema } from "./message-receipts/index.js";
 import { AgentStorage, agentStorageSchema } from "./agent/agent-storage.js";
@@ -645,6 +646,7 @@ export async function createPaseoDaemon(
         messageReceiptsSchema,
         agentStorageSchema,
         providerInstancesSchema,
+        connectedHostsSchema,
       ],
       logger: rootLogger.child({ module: "database" }),
     });

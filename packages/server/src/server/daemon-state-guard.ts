@@ -35,7 +35,8 @@ const SECRET_TOP_LEVEL_DIRECTORIES = new Set(["terminal-worker"]);
  * including owners. Stripping one optional leading dot and matching `<prefix>`
  * or `<prefix>.` covers atomic temporary files (`.daemon-keypair.json.<pid>.<id>`,
  * `local-credential.<id>.tmp`) and quarantine copies (`hub-relationship.invalid-*.json`).
- * `hosts-` covers `connected-hosts`'s `.hosts-<id>.tmp` writer.
+ * `hosts.json` and the `.hosts-<id>.tmp` files older daemons wrote it through still
+ * hold connected-host credentials.
  */
 const SECRET_TOP_LEVEL_PREFIXES = [
   "local-credential",
@@ -46,12 +47,18 @@ const SECRET_TOP_LEVEL_PREFIXES = [
   "hosts.json",
 ];
 
+/**
+ * Name starts refused the same way. `paseo.db` holds credentials, and so do its `-wal`,
+ * `-shm` and `-journal` files and any copy made beside it.
+ */
+const SECRET_TOP_LEVEL_STEMS = ["paseo.db", "hosts-"];
+
 function isBlanketBannedSecret(relativeToHome: string): boolean {
   const firstSegment = relativeToHome.split(/[\\/]/)[0]?.toLowerCase() ?? "";
   if (!firstSegment) return false;
   if (SECRET_TOP_LEVEL_DIRECTORIES.has(firstSegment)) return true;
   const normalized = firstSegment.startsWith(".") ? firstSegment.slice(1) : firstSegment;
-  if (normalized.startsWith("hosts-")) return true;
+  if (SECRET_TOP_LEVEL_STEMS.some((stem) => normalized.startsWith(stem))) return true;
   return SECRET_TOP_LEVEL_PREFIXES.some(
     (prefix) => normalized === prefix || normalized.startsWith(`${prefix}.`),
   );

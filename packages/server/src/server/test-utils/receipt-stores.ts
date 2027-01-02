@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { afterEach } from "vitest";
 
 import { accessSchema } from "../access/index.js";
+import { connectedHostsSchema } from "../connected-hosts/index.js";
 import { creationStoreSchema } from "../creation/index.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import { MessageReceipts, messageReceiptsSchema } from "../message-receipts/index.js";
@@ -24,11 +25,11 @@ export function closeAfterTest<Store extends { close(): void }>(store: Store): S
   return store;
 }
 
-/** A database holding receipt and access stores, closed after the test. */
+/** A database holding receipt, access and connected-host stores, closed after the test. */
 export function openTestReceiptDatabase(path = ":memory:"): DaemonDatabase {
   const database = openDaemonDatabase({
     path,
-    modules: [creationStoreSchema, messageReceiptsSchema, accessSchema],
+    modules: [creationStoreSchema, messageReceiptsSchema, accessSchema, connectedHostsSchema],
     logger: createTestLogger(),
   });
   opened.push(database);
