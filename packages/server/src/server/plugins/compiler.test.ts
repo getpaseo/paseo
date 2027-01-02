@@ -11,6 +11,7 @@ import * as esbuild from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createRuntimeBoundaryPlugin } from "./compiler-build.js";
 import { createEsbuildLoader, resolveEsbuildBinaryPath } from "./compiler-esbuild.js";
 import { PluginCompiler, compilePlugin, compileDirectoryPlugin } from "./compiler.js";
@@ -29,8 +30,7 @@ afterEach(async () => {
 
 describe("esbuild loader", () => {
   it("resolves unpacked platform binaries for Unix (bin/esbuild), Windows (esbuild.exe), and returns null when missing", async () => {
-    const resourcesDir = await mkdtemp(path.join(tmpdir(), "paseo-esbuild-resolve-"));
-    temporaryDirectories.push(resourcesDir);
+    const resourcesDir = await createTempDir("paseo-esbuild-resolve-");
     const asarNodeModules = path.join(resourcesDir, "app.asar", "node_modules");
     const unpackedNodeModules = path.join(resourcesDir, "app.asar.unpacked", "node_modules");
     const serverEntry = path.join(
