@@ -30,6 +30,9 @@ it("retires the imported row across scopes, searches and pages on the importing 
   await invalidateImportedSession(client, scope.serverId, session);
   for (const key of affected) {
     expect(client.getQueryData<SessionsListing>(key)?.response?.entries).toEqual([other]);
+    expect(client.getQueryData<SessionsListing>(key)?.response?.filteredAlreadyImportedCount).toBe(
+      1,
+    );
     expect(client.getQueryState(key)?.isInvalidated).toBe(true);
   }
   expect(client.getQueryData(foreign)).toEqual(listing);
@@ -52,7 +55,7 @@ it("retires a refresh already resolved but not yet published by the query client
   const refresh = Promise.withResolvers<SessionsListing>();
   const pending = client.fetchQuery({ queryKey: workspace, queryFn: () => refresh.promise });
   refresh.resolve(listing);
-  await Promise.resolve();
+  await refresh.promise;
   await invalidateImportedSession(client, scope.serverId, session);
   await pending;
   expect(client.getQueryData<SessionsListing>(workspace)?.response?.entries).toEqual([other]);

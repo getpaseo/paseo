@@ -20,9 +20,9 @@ import {
 } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import {
-  buildSessionsHostQueryRoot,
   buildSessionsQueryKey,
   invalidateImportedSession,
+  refreshHostSessions,
 } from "@/components/import-session-cache";
 import { ImportSessionList } from "@/components/import-session-list";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -721,13 +721,7 @@ export function ImportSessionSheet({
   const isRefreshing = queries.some((providerQuery) => providerQuery.isFetching);
 
   const handleRefresh = useCallback(() => {
-    const filters = { queryKey: buildSessionsHostQueryRoot(serverId) };
-    void (async () => {
-      // Cancel in-flight reads on this host first so a late response from another
-      // scope cannot land after invalidation and mark stale rows fresh again.
-      await queryClient.cancelQueries(filters);
-      await queryClient.invalidateQueries(filters, { cancelRefetch: false });
-    })();
+    void refreshHostSessions(queryClient, serverId);
   }, [queryClient, serverId]);
 
   const handleRetryProvider = useCallback(

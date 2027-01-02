@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { FetchRecentProviderSessionEntry } from "@getpaseo/client/internal/daemon-client";
 import type { SessionsListing } from "./import-session-sheet-view-model";
 
-export function buildSessionsHostQueryRoot(serverId: string | null) {
+function buildSessionsHostQueryRoot(serverId: string | null) {
   return ["recent-provider-sessions", serverId] as const;
 }
 
@@ -20,6 +20,14 @@ export function buildSessionsQueryKey(input: {
     input.limit,
     input.provider,
   ] as const;
+}
+
+export async function refreshHostSessions(client: QueryClient, serverId: string | null) {
+  const filters = { queryKey: buildSessionsHostQueryRoot(serverId) };
+  // Cancel in-flight reads on this host first so a late response from another
+  // scope cannot land after invalidation and mark stale rows fresh again.
+  await client.cancelQueries(filters);
+  await client.invalidateQueries(filters, { cancelRefetch: false });
 }
 
 export async function invalidateImportedSession(
@@ -42,10 +50,19 @@ export async function invalidateImportedSession(
       (row) =>
         row.providerId !== entry.providerId || row.providerHandleId !== entry.providerHandleId,
     );
-    if (entries.length === response.entries.length) return undefined;
-    return { ...listing, response: { ...response, entries } };
+    const removedCount = response.entries.length - entries.length;
+    if (removedCount === 0) return undefined;
+    return {
+      ...listing,
+      response: {
+        ...response,
+        entries,
+        filteredAlreadyImportedCount: (response.filteredAlreadyImportedCount ?? 0) + removedCount,
+      },
+    };
   });
-  void client.invalidateQueries({ ...filters, refetchType: "none" });
+  await client.invalidateQueries({ ...filters, refetchType: "none" });
+  if (interrupted.size === 0) return;
   // Resume interrupted loads and retries only where a picker is still listening.
   void client.refetchQueries({
     ...filters,
