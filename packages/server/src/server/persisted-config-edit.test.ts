@@ -27,6 +27,12 @@ test("configuration edits validate before writing and preserve unrelated setting
     editPersistedConfig(home, "daemon.listen", { value: "127.0.0.1:12345" });
     editPersistedConfig(home, "features.webUi.enabled", { value: true });
     const before = await readFile(path.join(home, "config.json"), "utf8");
+    expect(() =>
+      editPersistedConfig(home, "daemon.listen", { value: "127.0.0.1:6799,192.168.0.106" }),
+    ).toThrow("Invalid listen string: 192.168.0.106");
+    expect(() => editPersistedConfig(home, "daemon", { value: { listen: "localhost" } })).toThrow(
+      "Invalid listen string: localhost",
+    );
     expect(() => editPersistedConfig(home, "features.webUi.enabled", { value: "true" })).toThrow();
     expect(() =>
       editPersistedConfig(home, "daemon", { value: { auth: { password: "plaintext" } } }),
