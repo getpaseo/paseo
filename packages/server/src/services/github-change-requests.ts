@@ -90,6 +90,7 @@ const checkSchema = z
       const status = check.status === "COMPLETED" ? check.conclusion : "PENDING";
       return {
         recency: githubCheckRunRecency(check),
+        skipped: check.status === "COMPLETED" && check.conclusion === "SKIPPED",
         check: {
           id: check.id,
           name: check.name,
@@ -100,6 +101,7 @@ const checkSchema = z
     }
     return {
       recency: parseOptionalTime(check.createdAt),
+      skipped: false,
       check: {
         id: check.id,
         name: check.context,
@@ -309,7 +311,15 @@ export async function readGitHubChangeRequests(
             (nodes) => {
               for (const run of z.array(checkSchema).parse(nodes)) {
                 const latest = latestRuns.get(run.check.name);
-                if (!latest || run.recency > latest.recency) latestRuns.set(run.check.name, run);
+                // A newer skipped run (e.g. draft synchronize racing ready_for_review) must not
+                // hide a real run of the same check (#15899).
+                if (
+                  !latest ||
+                  (latest.skipped && !run.skipped) ||
+                  (run.skipped === latest.skipped && run.recency > latest.recency)
+                ) {
+                  latestRuns.set(run.check.name, run);
+                }
               }
               snapshot.checks = [...latestRuns.values()].map(({ check }) => check);
               snapshot.checksState = overallChecksState(snapshot.checks);
