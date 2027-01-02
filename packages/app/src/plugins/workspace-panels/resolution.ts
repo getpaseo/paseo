@@ -3,10 +3,24 @@ import type { PluginExecutionDecision } from "../execution-approval";
 import type { PluginPanelParamsSchema, PluginPanelTargetParams } from "@getpaseo/plugin/client";
 import { z } from "zod";
 import type { EvaluatedPluginWorkspacePanelContribution, InstalledPlugin } from "../types";
+import type { SessionState } from "@/stores/session-store";
+import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 import type { PluginWorkspaceTabTarget } from "@/workspace-tabs/model";
 
 const EMPTY_PARAMS_SCHEMA = z.strictObject({});
 const AGENT_ID_SCHEMA = z.string().trim().min(1);
+
+export function hasWorkspacePanelAgent(
+  session: Pick<SessionState, "agents" | "agentDetails"> | undefined,
+  agentId: string,
+  workspaceId: string,
+): boolean {
+  const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+  return (
+    Boolean(agent) &&
+    normalizeWorkspaceOpaqueId(agent?.workspaceId) === normalizeWorkspaceOpaqueId(workspaceId)
+  );
+}
 
 export function resolvePluginWorkspacePanel(
   plugin: InstalledPlugin | null,

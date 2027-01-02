@@ -3893,6 +3893,8 @@ export const fr: TranslationResources = {
         switchRecentWorkspace: "Basculer vers un espace de travail récent",
         switchRecentWorkspaceReverse: "Basculer vers un espace de travail récent (sens inverse)",
         jumpToTab: "Aller à l’onglet",
+        goBack: "Revenir en arrière",
+        goForward: "Avancer",
         previousWorkspace: "Espace de travail précédent",
         nextWorkspace: "Espace de travail suivant",
         previousTab: "Onglet précédent",

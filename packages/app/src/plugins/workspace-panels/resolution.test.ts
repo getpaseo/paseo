@@ -2,8 +2,25 @@ import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import type { InstalledPlugin } from "../types";
-import { resolvePluginWorkspacePanel } from "./resolution";
+import { agent } from "../client-state/fixtures";
+import { hasWorkspacePanelAgent, resolvePluginWorkspacePanel } from "./resolution";
 import { emptyPluginContributions } from "../empty-contributions";
+
+describe("workspace panel agent availability", () => {
+  it("requires an existing agent in the panel workspace and falls back to retained details", () => {
+    const local = { ...agent, workspaceId: "workspace-1" };
+    const session = {
+      agents: new Map([[local.id, local]]),
+      agentDetails: new Map([[local.id, local]]),
+    };
+    expect(hasWorkspacePanelAgent(session, local.id, "workspace-2")).toBe(false);
+    expect(hasWorkspacePanelAgent(session, local.id, "workspace-1")).toBe(true);
+    session.agents.clear();
+    expect(hasWorkspacePanelAgent(session, local.id, "workspace-1")).toBe(true);
+    session.agentDetails.clear();
+    expect(hasWorkspacePanelAgent(session, local.id, "workspace-1")).toBe(false);
+  });
+});
 
 function installed(): InstalledPlugin {
   return {

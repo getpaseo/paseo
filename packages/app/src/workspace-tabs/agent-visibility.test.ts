@@ -5,6 +5,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { createWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import {
   buildWorkspaceTabSnapshot,
+  canRestoreWorkspaceAgentTab,
   createWorkspaceAgentVisibilitySelector,
   deriveWorkspaceAgentVisibility,
   ForeignAgentIds,
@@ -57,6 +58,35 @@ function foreignIds(...agentIds: string[]): ForeignAgentIds {
 }
 
 describe("workspace agent visibility", () => {
+  it.each([false, true])("rejects a foreign agent history tab when pinned is %s", (pinned) => {
+    const foreign = makeAgent({ id: "foreign", cwd: "/repo", workspaceId: "ws-other" });
+    const input = {
+      workspaceId: WORKSPACE_ID,
+      agentsHydrated: true,
+      pinned,
+    };
+    expect(
+      canRestoreWorkspaceAgentTab({ ...input, directoryAgent: foreign, agentDetail: undefined }),
+    ).toBe(false);
+    expect(
+      canRestoreWorkspaceAgentTab({ ...input, directoryAgent: undefined, agentDetail: foreign }),
+    ).toBe(false);
+  });
+
+  it("uses directory ownership ahead of stale details when restoring a pinned tab", () => {
+    const directoryAgent = makeAgent({ id: "agent", cwd: "/repo", workspaceId: WORKSPACE_ID });
+    const agentDetail = { ...directoryAgent, workspaceId: "ws-other" };
+    expect(
+      canRestoreWorkspaceAgentTab({
+        workspaceId: WORKSPACE_ID,
+        directoryAgent,
+        agentDetail,
+        agentsHydrated: true,
+        pinned: true,
+      }),
+    ).toBe(true);
+  });
+
   it("removes a restored pinned tab from an unrelated workspace once its owner is known", async () => {
     const values = new Map<string, string>();
     const storage = {

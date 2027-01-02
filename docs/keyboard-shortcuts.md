@@ -11,6 +11,11 @@ Actions live in `@/actions`; keybindings live in `@/keyboard` (importing `@/acti
 - Bindings sharing editing keys (for example Cmd/Ctrl+Z) declare `when: { editable: false }`.
 - Retain the sidebar's filtered workspace model while keyboard navigation is active, even when the panel is hidden, or number shortcuts have no targets.
 
+Back and Forward record focused workspace tabs and full-page plugin screens. Tab selection lives
+in the workspace layout, so router history alone cannot restore it. Plugin screen URLs include the
+host and screen parameters. Record visits after the destination commits. From a detour such as
+Settings, Back returns to the current history entry before moving deeper into the stack.
+
 ## iOS Hardware Keys & Pre-Typing Claims
 
 The iOS press stream reaches JS after the focused text control types. Only keys a text control would type are pre-claimed with `UIKeyCommand` (composer Return, top overlay Enter/arrows, active Shift/Option shortcuts). Never claim Cmd or Ctrl combos on iOS.

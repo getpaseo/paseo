@@ -247,6 +247,17 @@ test.describe("Switching between workspaces", () => {
         expect(created.error).toBeNull();
       }
       await page.setViewportSize({ width: 1440, height: 1100 });
+      await page.addInitScript(() => {
+        localStorage.setItem(
+          "@paseo:keyboard-shortcut-overrides",
+          JSON.stringify({
+            "workspace-history-back-alt-web": null,
+            "workspace-history-forward-alt-web": null,
+            "workspace-navigate-relative-alt-left-web": "Alt+[",
+            "workspace-navigate-relative-alt-right-web": "Alt+]",
+          }),
+        );
+      });
       await gotoAppShell(page);
       await revealSidebarProjectWorkspaces(page, project.projectKey);
       const order = await readVisibleWorkspaceOrder(page);

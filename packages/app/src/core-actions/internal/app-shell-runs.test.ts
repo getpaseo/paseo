@@ -52,6 +52,7 @@ function createShell(state: ShellState = {}) {
       did.push(["navigate-last-workspace"]);
       return state.hasLastWorkspace ?? true;
     },
+    navigateHistory: (direction) => did.push(["navigate-history", direction]),
     cycleWorkspaceSwitcher: (delta) => {
       did.push(["workspace-switcher-cycle", delta]);
       return state.switcherTakesStep ?? true;
