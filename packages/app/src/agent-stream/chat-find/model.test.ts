@@ -567,3 +567,37 @@ it("keeps isFindJumpTargetLoaded false when only newer rows exist and true for e
     model.close();
   }
 });
+
+it("sets pendingJump while revealing an already-loaded match and clears it once revealed", async () => {
+  const loadedMatch = message(10);
+  const revealDeferred = createDeferred<{ occurrence: number; count: number }>();
+  const model = new ChatFindModel({
+    async search() {
+      return response([{ seq: 10, role: "assistant" }]);
+    },
+    async load() {
+      throw new Error("Should not fetch an already-loaded match");
+    },
+    reveal() {
+      return revealDeferred.promise;
+    },
+    clear() {},
+  });
+  try {
+    model.updateHistory("epoch", [loadedMatch], null);
+    model.open();
+    model.setQuery("target");
+    await expect
+      .poll(() => model.getSnapshot().pendingJump)
+      .toEqual({ epoch: "epoch", seq: 10, role: "assistant" });
+    expect(
+      isFindJumpTargetLoaded([loadedMatch], { epoch: "epoch", seq: 10, role: "assistant" }),
+    ).toBe(true);
+
+    revealDeferred.resolve({ count: 1, occurrence: 0 });
+    await expect.poll(() => model.getSnapshot().phase).toBe("ready");
+    expect(model.getSnapshot().pendingJump).toBeNull();
+  } finally {
+    model.close();
+  }
+});

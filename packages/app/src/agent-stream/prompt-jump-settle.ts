@@ -25,6 +25,9 @@ export interface PromptJumpSettleController {
 export const PROMPT_JUMP_POSITION_TOLERANCE_PX = 1;
 const REQUIRED_STABLE_FRAMES = 2;
 const FRAME_BUDGET = 24;
+// Safely above LegendList's 800 ms IMPERATIVE_SCROLL_SETTLE_MAX_WAIT_MS at both 60 Hz and 120 Hz
+// so a stuck scroll promise cannot spin rAF forever or leave isJumpSettling wedged true.
+const MAX_PENDING_FRAMES = 120;
 export const PROMPT_JUMP_TOP_INSET_PX = 8;
 
 export function createPromptJumpSettleController(input: {
@@ -36,6 +39,7 @@ export function createPromptJumpSettleController(input: {
   let activeMessageId: string | null = null;
   let frameId: number | null = null;
   let sampledFrames = 0;
+  let pendingFrames = 0;
   let stableFrames = 0;
   let unsubscribeFromUserIntent: (() => void) | null = null;
 
@@ -46,6 +50,7 @@ export function createPromptJumpSettleController(input: {
     activeMessageId = null;
     frameId = null;
     sampledFrames = 0;
+    pendingFrames = 0;
     stableFrames = 0;
     unsubscribeFromUserIntent = null;
     return wasActive;
@@ -65,9 +70,15 @@ export function createPromptJumpSettleController(input: {
     if (messageId === null) return;
 
     if (input.viewport.isScrollPending?.()) {
+      pendingFrames += 1;
+      if (pendingFrames >= MAX_PENDING_FRAMES) {
+        finish();
+        return;
+      }
       scheduleNextFrame();
       return;
     }
+    pendingFrames = 0;
 
     sampledFrames += 1;
     const distance = input.viewport.measureDistance(messageId);

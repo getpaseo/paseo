@@ -200,4 +200,32 @@ describe("prompt jump settle", () => {
 
     expect(transitions).toEqual([true, false]);
   });
+
+  it("finishes and releases active state if isScrollPending stays true past the pending-frame cap", () => {
+    const frames = createFakeFrames();
+    const transitions: boolean[] = [];
+    const viewport: FakeViewport = {
+      ...createFakeViewport(),
+      isScrollPending: () => true,
+    };
+    const controller = createPromptJumpSettleController({
+      viewport,
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+      onActiveChange: (active) => transitions.push(active),
+    });
+
+    controller.start("target");
+    let ran = 0;
+    while (frames.pendingCount() > 0 && ran < 200) {
+      frames.runNextFrame();
+      ran += 1;
+    }
+
+    expect(controller.isActive()).toBe(false);
+    expect(frames.pendingCount()).toBe(0);
+    expect(ran).toBeLessThan(200);
+    expect(transitions).toEqual([true, false]);
+    expect(viewport.requestedTargets()).toEqual([]);
+  });
 });

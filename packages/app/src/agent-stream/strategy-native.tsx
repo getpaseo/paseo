@@ -828,9 +828,15 @@ function NativeStreamViewport(
   });
 
   useLayoutEffect(() => {
-    if (isEndPinned || !isListPlacedRef.current || disclosureHold.anchorRowId() !== null) {
+    if (
+      isEndPinned ||
+      hasPendingJumpTarget ||
+      isJumpSettling ||
+      !isListPlacedRef.current ||
+      disclosureHold.anchorRowId() !== null
+    ) {
       lastReadingAnchorRef.current =
-        isEndPinned || !isListPlacedRef.current
+        isEndPinned || hasPendingJumpTarget || isJumpSettling || !isListPlacedRef.current
           ? null
           : (listRef.current?.anchorVisibleContent({ hold: false }) ?? null);
       return;
@@ -849,7 +855,15 @@ function NativeStreamViewport(
       });
     }
     lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
-  }, [disclosureHold, isEndPinned, readingRowReplacements, rowIndexById, rows]);
+  }, [
+    disclosureHold,
+    hasPendingJumpTarget,
+    isEndPinned,
+    isJumpSettling,
+    readingRowReplacements,
+    rowIndexById,
+    rows,
+  ]);
 
   const handleScroll = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;

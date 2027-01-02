@@ -284,8 +284,11 @@ export class ChatFindModel {
         cached &&
         this.items.some((item) => item.id === cached.id && item.timelineCursor?.seq === cached.seq);
       let target = stillLoaded ? cached : this.target(location, true);
+      // Set pendingJump for both unloaded fetches and already-loaded reveals so expanding the
+      // mounted history window suppresses MVCP on the prepend commit. hasPendingJumpTarget stays
+      // gated on isFindJumpTargetLoaded so network waits remain anchored.
+      this.publish({ pendingJump: { epoch, seq: location.seq, role: location.role } });
       if (!target) {
-        this.publish({ pendingJump: { epoch, seq: location.seq, role: location.role } });
         await tagged("connection", this.operations.load(epoch, location.seq));
         if (signal.aborted) return;
         target = await this.waitForTarget(location, signal);
