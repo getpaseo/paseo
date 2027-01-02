@@ -19,7 +19,8 @@ import type { Link, Nodes, Paragraph, PhrasingContent, Root } from "mdast";
 
 // CJK, fullwidth and typographic punctuation (、。，：（）【】「」“”…) ends bare URLs and prose
 // paths; CJK letters do not.
-const PUNCTUATION_BOUNDARY_RANGES: readonly (readonly [number, number])[] = [
+// md_is_url_boundary_punct in md4c.c has the same ranges.
+export const PUNCTUATION_BOUNDARY_RANGES: readonly (readonly [number, number])[] = [
   [0x2018, 0x2019],
   [0x201c, 0x201d],
   [0x2026, 0x2026],
