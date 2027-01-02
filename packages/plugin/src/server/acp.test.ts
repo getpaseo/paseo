@@ -13644,10 +13644,15 @@ describe("ACP promptFormElicitation", () => {
         },
       },
       transformers: [
-        formElicitingTransformer({
-          onEnter: entered.resolve,
-          beforePrompt: () => gate.promise,
-        }).transformer,
+        {
+          ...formElicitingTransformer({
+            onEnter: entered.resolve,
+            beforePrompt: () => gate.promise,
+          }).transformer,
+          async steer() {
+            return "pass";
+          },
+        },
       ],
     });
     await sendPrompt(session.connection, "m-close");
@@ -13669,6 +13674,15 @@ describe("ACP promptFormElicitation", () => {
 
     await expect(reply).resolves.toEqual({ action: "cancel" });
     expect(permissionRequests(session.events)).toEqual([]);
+
+    await sendPrompt(session.connection, "m-steer-while-closing", "steer");
+    await waitForEvent(
+      session.events,
+      (event) =>
+        event.type === "session.prompt_result" &&
+        event.clientMessageId === "m-steer-while-closing" &&
+        event.result.type === "failed",
+    );
     finishClose?.();
   });
 

@@ -1439,7 +1439,7 @@ class AcpRuntime {
   }
 
   async prompt(input: Extract<ProviderInput, { type: "session.prompt" }>): Promise<void> {
-    if (this.closing || this.processFailed || this.activeRetirement) {
+    if (this.isShuttingDown() || this.activeRetirement) {
       throw new Error("ACP session is closed");
     }
     if (input.prompt.delivery === "steer") {
@@ -1463,7 +1463,7 @@ class AcpRuntime {
         }
       }
       await active.settled;
-      if (this.closing || this.processFailed || this.activeRetirement) {
+      if (this.isShuttingDown() || this.activeRetirement) {
         throw new Error("ACP session is closed");
       }
     }

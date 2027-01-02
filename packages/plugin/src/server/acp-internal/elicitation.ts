@@ -607,16 +607,18 @@ function readFormSchema(
   return { schema: requestedSchema, properties: requestedSchema.properties };
 }
 
-function resolveFormTitle(
-  explicitTitle: unknown,
-  schemaTitle: unknown,
-  message: string | undefined,
-  questions: readonly CardQuestion[],
-): string {
-  const explicit = nonEmpty(explicitTitle) ?? nonEmpty(schemaTitle);
+function resolveFormTitle(input: {
+  explicitTitle?: unknown;
+  schemaTitle?: unknown;
+  message?: string;
+  questions: readonly CardQuestion[];
+}): string {
+  const explicit = nonEmpty(input.explicitTitle) ?? nonEmpty(input.schemaTitle);
   if (explicit) return explicit.slice(0, MAX_TITLE_LENGTH);
-  if (questions.length === 1) return firstLine(questions[0]!.question).slice(0, MAX_TITLE_LENGTH);
-  return message?.slice(0, MAX_TITLE_LENGTH) ?? `Questions (${questions.length})`;
+  if (input.questions.length === 1) {
+    return firstLine(input.questions[0]!.question).slice(0, MAX_TITLE_LENGTH);
+  }
+  return input.message?.slice(0, MAX_TITLE_LENGTH) ?? `Questions (${input.questions.length})`;
 }
 
 /**
@@ -683,7 +685,12 @@ export class AcpFormElicitation {
     }
 
     const message = nonEmpty(request.message);
-    const title = resolveFormTitle(options?.title, requestedSchema.title, message, questions);
+    const title = resolveFormTitle({
+      explicitTitle: options?.title,
+      schemaTitle: requestedSchema.title,
+      message,
+      questions,
+    });
 
     return new AcpFormElicitation(
       {
