@@ -4613,12 +4613,8 @@ export class AgentManager {
     }
   }
 
-  beginAgentArchive(agentId: string): () => void {
-    return this.awaitedAgents?.beginAgentArchive?.(agentId) ?? (() => undefined);
-  }
-
   /** Captures whether an agent currently has active work before archive/delete tears it down. */
-  capturePreClosureActiveState(agentId: string): PreClosureActiveState {
+  private capturePreClosureActiveState(agentId: string): PreClosureActiveState {
     const hasOwnNonQueueWork =
       this.hasInFlightRun(agentId) ||
       this.getAgentWaitingOn(agentId) > 0 ||
@@ -4659,16 +4655,31 @@ export class AgentManager {
     );
   }
 
+  /**
+   * Captures activity before dropping a pending resume, blocks new subscriptions while teardown
+   * runs, and always releases that guard. Shared by client archive and delete.
+   */
+  private async withTeardownGuard<T>(
+    agentId: string,
+    teardown: (preClosure: PreClosureActiveState) => Promise<T>,
+  ): Promise<T> {
+    const preClosure = this.capturePreClosureActiveState(agentId);
+    const releaseGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
+    try {
+      // First, so the resume cannot start while teardown waits.
+      await this.stopPendingResume(agentId);
+      return await teardown(preClosure);
+    } finally {
+      releaseGuard?.();
+    }
+  }
+
   async archiveAgentForClient(
     agentId: string,
     options?: { actorAgentId?: string; caller?: DaemonCaller },
   ): Promise<{ archivedAt: string }> {
-    return this.runAgentArchive(agentId, undefined, async () => {
-      const preClosure = this.capturePreClosureActiveState(agentId);
-      const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
-      try {
-        // First, so the resume cannot start while the steps below wait.
-        await this.stopPendingResume(agentId);
+    return this.runAgentArchive(agentId, undefined, () =>
+      this.withTeardownGuard(agentId, async (preClosure) => {
         if (this.getAgent(agentId)) {
           if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
           await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
@@ -4677,10 +4688,8 @@ export class AgentManager {
           ...options,
           preClosure,
         });
-      } finally {
-        releaseArchiveGuard?.();
-      }
-    });
+      }),
+    );
   }
 
   private async runAgentArchive(
@@ -7732,12 +7741,9 @@ export class AgentManager {
 
   /** Keep close, record deletion and history deletion in one lane with opens and metadata edits. */
   async deleteAgent(agentId: string, options?: { caller?: DaemonCaller }): Promise<void> {
-    await this.runLifecycleMutation(agentId, async () => {
+    await this.runLifecycleMutation(agentId, () => {
       const registry = this.requireRegistry();
-      const preClosure = this.capturePreClosureActiveState(agentId);
-      const releaseGuard = this.beginAgentArchive(agentId);
-      try {
-        await this.stopPendingResume(agentId);
+      return this.withTeardownGuard(agentId, async (preClosure) => {
         const live = this.getAgent(agentId);
         const known = live ?? (await registry.get(agentId));
         // Preserve the last durable record across close, including while the provider is draining.
@@ -7761,9 +7767,7 @@ export class AgentManager {
             preClosure,
           );
         }
-      } finally {
-        releaseGuard();
-      }
+      });
     });
   }
 
@@ -8508,10 +8512,11 @@ export class AgentManager {
   }
 
   private async discardRetainedAgentState(agentId: string, registry?: AgentStorage): Promise<void> {
-    const removed = await this.providerSubagents.deleteParent(
-      agentId,
-      registry ? () => registry.remove(agentId, this.timeline) : undefined,
-    );
+    const removed = registry
+      ? await registry.remove(agentId, (deleteRecord) =>
+          this.providerSubagents.deleteParent(agentId, deleteRecord),
+        )
+      : await this.providerSubagents.deleteParent(agentId);
     this.discardRuntimeState(agentId);
     for (const event of removed) this.publishProviderSubagent(event);
   }

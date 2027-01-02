@@ -334,7 +334,10 @@ describe("AgentStorage", () => {
         BEGIN SELECT RAISE(ABORT, 'record delete failed'); END`),
     );
 
-    await expect(records.remove("a", timeline)).rejects.toThrow("record delete failed");
+    const removeWithTimeline = () =>
+      records.remove("a", (deleteRecord) => timeline.delete({ agentId: "a" }, deleteRecord));
+
+    await expect(removeWithTimeline()).rejects.toThrow("record delete failed");
     expect(await records.get("a")).toBe(before);
     expect(await records.listByWorkspaces(["one"])).toEqual([before]);
     expect(await openStorage(database).get("a")).toEqual(before);
@@ -345,10 +348,15 @@ describe("AgentStorage", () => {
       expect(await timeline.lastAssistantMessage(scope)).toBe("saved");
     }
 
+    await expect(records.remove("a", async () => undefined)).rejects.toThrow(
+      "History deletion did not delete the agent record",
+    );
+    expect(await openStorage(database).get("a")).toEqual(before);
+
     await records.setTitle("a", "retry");
     expect((await openStorage(database).get("a"))?.title).toBe("retry");
     database.write((sql) => sql.exec("DROP TRIGGER reject_delete"));
-    await Promise.all([records.remove("a", timeline), records.remove("a", timeline)]);
+    await Promise.all([removeWithTimeline(), removeWithTimeline()]);
     expect(removed).toEqual(["a"]);
     expect(await records.listByWorkspaces(["one"])).toEqual([]);
     for (const scope of [root, child]) {
@@ -358,6 +366,26 @@ describe("AgentStorage", () => {
     records.abandonDelete("a");
     await records.upsert(storedRecord("a"));
     expect(await openStorage(database).get("a")).toBeNull();
+  });
+
+  test("overlapping uncommitted delete guards keep writes fenced until every guard is released", async () => {
+    const database = openDatabase();
+    const records = openStorage(database);
+    await records.upsert({ ...storedRecord("a"), title: "Saved" });
+
+    records.beginDelete("a");
+    records.beginDelete("a");
+    records.abandonDelete("a");
+
+    await records.upsert({ ...storedRecord("a"), title: "Stale" });
+    await records.setTitle("a", "Still fenced");
+    expect((await records.get("a"))?.title).toBe("Saved");
+    expect((await openStorage(database).get("a"))?.title).toBe("Saved");
+
+    records.abandonDelete("a");
+    await records.setTitle("a", "Fresh");
+    expect((await records.get("a"))?.title).toBe("Fresh");
+    expect((await openStorage(database).get("a"))?.title).toBe("Fresh");
   });
 
   test("a listener that throws does not fail the write", async () => {

@@ -27,7 +27,6 @@ import {
   type AgentRowQuery,
 } from "./agent-storage-table.js";
 import type { ManagedAgent } from "./agent-manager.js";
-import type { AgentTimeline } from "./timeline/index.js";
 import {
   type AgentCapabilityFlags,
   type AgentMode,
@@ -621,28 +620,43 @@ export class AgentStorage {
     else this.deleting.set(agentId, count - 1);
   }
 
-  async remove(agentId: string, timeline?: AgentTimeline): Promise<void> {
+  async remove(agentId: string): Promise<void>;
+  async remove<T>(
+    agentId: string,
+    deleteHistory: (deleteRecord: (database: DaemonDatabase | null) => undefined) => Promise<T>,
+  ): Promise<T>;
+  async remove<T = void>(
+    agentId: string,
+    deleteHistory?: (deleteRecord: (database: DaemonDatabase | null) => undefined) => Promise<T>,
+  ): Promise<T | void> {
     this.beginDelete(agentId);
     try {
       const table = await this.load();
       await this.waitForPendingWrite(agentId);
       const removed = this.read(table, agentId);
-      if (timeline) {
-        await timeline.delete({ agentId }, (database) => {
+      let result: T | undefined;
+      if (deleteHistory) {
+        let deletedRecord = false;
+        result = await deleteHistory((database) => {
           if (database && database !== this.database) {
             throw new Error("Agent record and timeline must share the same database");
           }
           // A nested write on this connection is a savepoint in the timeline transaction.
           table.delete(agentId);
+          deletedRecord = true;
         });
+        if (!deletedRecord) {
+          throw new Error("History deletion did not delete the agent record");
+        }
       } else {
         table.delete(agentId);
       }
       // Another removal may have published the same record while this one awaited history.
-      if (this.deleting.get(agentId) === "deleted") return;
+      if (this.deleting.get(agentId) === "deleted") return result;
       this.deleting.set(agentId, "deleted");
       this.evictRecord(agentId);
       if (removed) this.emitRecordChange({ previous: removed, next: null });
+      return result;
     } finally {
       this.abandonDelete(agentId);
     }

@@ -55,6 +55,7 @@ import {
 export type { TimelineSearchLocation } from "./search.js";
 
 export type {
+  DeleteAgentRecord,
   DeliveryEvidence,
   DeliveryKeys,
   TimelineChild,
