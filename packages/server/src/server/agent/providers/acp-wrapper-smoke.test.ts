@@ -1,4 +1,4 @@
-import { ClientSideConnection } from "@agentclientprotocol/sdk";
+import { ClientContext, methods } from "@agentclientprotocol/sdk";
 import type {
   PromptResponse,
   SessionConfigOption,
@@ -229,12 +229,17 @@ function summarizeEvents(events: AgentStreamEvent[]): unknown[] {
 }
 
 function installWireCapture(trace: SmokeTrace): void {
-  const originalNewSession = ClientSideConnection.prototype.newSession;
-  vi.spyOn(ClientSideConnection.prototype, "newSession").mockImplementation(
-    async function (params) {
+  const originalRequest = ClientContext.prototype.request;
+  vi.spyOn(ClientContext.prototype, "request").mockImplementation(async function (
+    this: ClientContext,
+    method: string,
+    params?: unknown,
+    options?: unknown,
+  ) {
+    if (method === methods.agent.session.new) {
       trace.rpc.push({ direction: "out", method: "session/new", payload: params });
       try {
-        const response = await originalNewSession.call(this, params);
+        const response = await originalRequest.call(this, method, params, options as never);
         trace.rpc.push({
           direction: "in",
           method: "session/new",
@@ -245,15 +250,11 @@ function installWireCapture(trace: SmokeTrace): void {
         trace.rpc.push({ direction: "error", method: "session/new", payload: formatError(error) });
         throw error;
       }
-    },
-  );
-
-  const originalSetMode = ClientSideConnection.prototype.setSessionMode;
-  vi.spyOn(ClientSideConnection.prototype, "setSessionMode").mockImplementation(
-    async function (params) {
+    }
+    if (method === methods.agent.session.setMode) {
       trace.rpc.push({ direction: "out", method: "session/setMode", payload: params });
       try {
-        const response = await originalSetMode.call(this, params);
+        const response = await originalRequest.call(this, method, params, options as never);
         trace.rpc.push({ direction: "in", method: "session/setMode", payload: response });
         return response;
       } catch (error) {
@@ -264,15 +265,11 @@ function installWireCapture(trace: SmokeTrace): void {
         });
         throw error;
       }
-    },
-  );
-
-  const originalSetModel = ClientSideConnection.prototype.unstable_setSessionModel;
-  vi.spyOn(ClientSideConnection.prototype, "unstable_setSessionModel").mockImplementation(
-    async function (params) {
+    }
+    if (method === "session/set_model") {
       trace.rpc.push({ direction: "out", method: "session/setModel", payload: params });
       try {
-        const response = await originalSetModel.call(this, params);
+        const response = await originalRequest.call(this, method, params, options as never);
         trace.rpc.push({ direction: "in", method: "session/setModel", payload: response });
         return response;
       } catch (error) {
@@ -283,20 +280,19 @@ function installWireCapture(trace: SmokeTrace): void {
         });
         throw error;
       }
-    },
-  );
-
-  const originalSetConfig = ClientSideConnection.prototype.setSessionConfigOption;
-  vi.spyOn(ClientSideConnection.prototype, "setSessionConfigOption").mockImplementation(
-    async function (params) {
+    }
+    if (method === methods.agent.session.setConfigOption) {
+      const configParams = params as { configId: string; value: string };
       trace.rpc.push({ direction: "out", method: "session/setConfigOption", payload: params });
       try {
-        const response = await originalSetConfig.call(this, params);
+        const response = (await originalRequest.call(this, method, params, options as never)) as {
+          configOptions: SessionConfigOption[];
+        };
         trace.rpc.push({ direction: "in", method: "session/setConfigOption", payload: response });
         captureCanonicalMapping({
           trace,
-          configId: params.configId,
-          requested: params.value,
+          configId: configParams.configId,
+          requested: configParams.value,
           response,
         });
         return response;
@@ -308,21 +304,29 @@ function installWireCapture(trace: SmokeTrace): void {
         });
         throw error;
       }
-    },
-  );
-
-  const originalPrompt = ClientSideConnection.prototype.prompt;
-  vi.spyOn(ClientSideConnection.prototype, "prompt").mockImplementation(async function (params) {
-    trace.rpc.push({ direction: "out", method: "session/prompt", payload: params });
-    try {
-      const response: PromptResponse = await originalPrompt.call(this, params);
-      trace.rpc.push({ direction: "in", method: "session/prompt", payload: response });
-      return response;
-    } catch (error) {
-      trace.rpc.push({ direction: "error", method: "session/prompt", payload: formatError(error) });
-      throw error;
     }
-  });
+    if (method === methods.agent.session.prompt) {
+      trace.rpc.push({ direction: "out", method: "session/prompt", payload: params });
+      try {
+        const response = (await originalRequest.call(
+          this,
+          method,
+          params,
+          options as never,
+        )) as PromptResponse;
+        trace.rpc.push({ direction: "in", method: "session/prompt", payload: response });
+        return response;
+      } catch (error) {
+        trace.rpc.push({
+          direction: "error",
+          method: "session/prompt",
+          payload: formatError(error),
+        });
+        throw error;
+      }
+    }
+    return originalRequest.call(this, method, params, options as never);
+  } as typeof ClientContext.prototype.request);
 
   const originalSessionUpdate = ACPAgentSession.prototype.sessionUpdate;
   vi.spyOn(ACPAgentSession.prototype, "sessionUpdate").mockImplementation(async function (

@@ -1,4 +1,4 @@
-import { SessionConfigOption } from "@agentclientprotocol/sdk";
+import { methods, type SessionConfigOption } from "@agentclientprotocol/sdk";
 import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -66,6 +66,26 @@ function createKimiClient(spawnProcess: () => Promise<SpawnedACPProcess>): KimiA
   });
 }
 
+function fakeCatalogConnection({
+  newSession,
+  setSessionConfigOption,
+}: {
+  newSession: ReturnType<typeof vi.fn>;
+  setSessionConfigOption: ReturnType<typeof vi.fn>;
+}) {
+  return {
+    agent: {
+      request: (method: string, params?: unknown) => {
+        if (method === methods.agent.session.new) return newSession(params);
+        if (method === methods.agent.session.setConfigOption) {
+          return setSessionConfigOption(params);
+        }
+        throw new Error(`Unexpected ACP request: ${method}`);
+      },
+    },
+  };
+}
+
 describe("KimiACPAgentClient per-model thinking options", () => {
   test("probes each model so a boolean model and an effort-level model keep distinct thinking options", async () => {
     const setSessionConfigOption = vi.fn(async ({ value }: { value: string }) => ({
@@ -79,13 +99,13 @@ describe("KimiACPAgentClient per-model thinking options", () => {
       async () =>
         ({
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
-          connection: {
+          connection: fakeCatalogConnection({
             newSession: vi.fn().mockResolvedValue({
               sessionId: "session-1",
               configOptions: [modelConfigOption("kimi-for-coding"), booleanThinkingConfigOption()],
             }),
             setSessionConfigOption,
-          },
+          }),
           initialize: { agentCapabilities: {} },
         }) as unknown as SpawnedACPProcess,
     );
@@ -130,7 +150,7 @@ describe("KimiACPAgentClient per-model thinking options", () => {
       async () =>
         ({
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
-          connection: {
+          connection: fakeCatalogConnection({
             newSession: vi.fn().mockResolvedValue({
               sessionId: "session-1",
               configOptions: [
@@ -146,7 +166,7 @@ describe("KimiACPAgentClient per-model thinking options", () => {
               ],
             }),
             setSessionConfigOption,
-          },
+          }),
           initialize: { agentCapabilities: {} },
         }) as unknown as SpawnedACPProcess,
     );
@@ -168,13 +188,13 @@ describe("KimiACPAgentClient per-model thinking options", () => {
       async () =>
         ({
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
-          connection: {
+          connection: fakeCatalogConnection({
             newSession: vi.fn().mockResolvedValue({
               sessionId: "session-1",
               configOptions: [modelConfigOption("kimi-for-coding")],
             }),
             setSessionConfigOption,
-          },
+          }),
           initialize: { agentCapabilities: {} },
         }) as unknown as SpawnedACPProcess,
     );
@@ -212,13 +232,13 @@ describe("KimiACPAgentClient per-model thinking options", () => {
       async () =>
         ({
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
-          connection: {
+          connection: fakeCatalogConnection({
             newSession: vi.fn().mockResolvedValue({
               sessionId: "session-1",
               configOptions: [modelConfigOption("kimi-for-coding"), booleanThinkingConfigOption()],
             }),
             setSessionConfigOption,
-          },
+          }),
           initialize: { agentCapabilities: {} },
         }) as unknown as SpawnedACPProcess,
     );
