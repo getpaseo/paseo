@@ -8,9 +8,17 @@
 // on stylesheet order. Code/diff/terminal surfaces carry `data-pmono` (and have their
 // subtree excluded via `:not([data-pmono] *)`) so they keep their monospace font.
 // KaTeX math containers carry `role="math"` and `.katex` and keep KaTeX font faces.
+//
+// The rule carries `DEFAULT_UI_FONT_STACK` as the `var()` fallback so that once
+// injected, clearing or resetting `--paseo-ui-font` on `documentElement` cannot make
+// the declaration invalid at computed-value time and fall back to Chromium's initial
+// serif font (Times New Roman on Windows). Pre-hydration markup and DOM outside
+// `#root`/`#overlay-root` are covered by the matching `html, body` rule in
+// `public/index.html`.
+import { DEFAULT_UI_FONT_STACK } from "@/styles/theme";
+
 const STYLE_ID = "paseo-ui-font";
-const RULE =
-  ':is(#root, #overlay-root) *:not([data-pmono]):not([data-pmono] *):not([role="math"]):not([role="math"] *):not(.katex):not(.katex *){font-family:var(--paseo-ui-font);}';
+const RULE = `:is(#root, #overlay-root) *:not([data-pmono]):not([data-pmono] *):not([role="math"]):not([role="math"] *):not(.katex):not(.katex *){font-family:var(--paseo-ui-font,${DEFAULT_UI_FONT_STACK});}`;
 
 export function applyRootUiFont(uiFontStack: string): void {
   if (typeof document === "undefined") return;
@@ -24,7 +32,8 @@ export function applyRootUiFont(uiFontStack: string): void {
 
   document.documentElement.style.setProperty("--paseo-ui-font", value);
 
-  // The rule itself is static (references the variable); inject it once.
+  // The rule is static (it references the variable and falls back to the default
+  // stack); inject it once.
   let style = document.getElementById(STYLE_ID);
   if (!style) {
     style = document.createElement("style");

@@ -26,6 +26,22 @@
         padding: 0;
         overflow: hidden;
         overscroll-behavior: none;
+        /* The appearance system points app text at `--paseo-ui-font`; anything it does
+           not cover (pre-mount markup, `noscript`, DOM injected outside `#root`) would
+           otherwise inherit Chromium's initial family — Times New Roman on Windows.
+           Read `--paseo-ui-font` with the default sans stack as fallback so the shell
+           uses the active UI font when set and never falls back to serif. */
+        font-family: var(
+          --paseo-ui-font,
+          system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          Helvetica,
+          Arial,
+          sans-serif
+        );
       }
       /* These styles smooth text rendering in the app shell. */
       body {
