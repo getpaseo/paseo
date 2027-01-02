@@ -1,9 +1,6 @@
-import type { DesktopDiagnosticCollectionResult } from "./desktop-diagnostic-report";
+import type { AppDiagnosticClientRuntime } from "./client-runtime";
 
-export interface AppDiagnosticClientRuntime {
-  isDesktopApp: boolean;
-  collectDesktopSections: (() => Promise<DesktopDiagnosticCollectionResult>) | null;
-}
+export type { AppDiagnosticClientRuntime } from "./client-runtime";
 
 export function resolveAppDiagnosticClientRuntime(): AppDiagnosticClientRuntime {
   return {

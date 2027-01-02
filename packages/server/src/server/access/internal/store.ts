@@ -102,6 +102,7 @@ export interface EnrollCallerDeviceInput {
   alg: "ed25519";
   publicKeyB64: string;
   label: string;
+  preserveExistingLabel?: boolean;
   clientType: string;
   /** The caller's connection already stands on a saved sign-in, which this must not renew. */
   onSavedSignIn: boolean;
@@ -502,6 +503,7 @@ export class AccessStore {
       alg: input.alg,
       publicKeyB64: input.publicKeyB64,
       label: input.label,
+      preserveExistingLabel: input.preserveExistingLabel,
       clientType: input.clientType,
       nowIso,
       allowReassignAccount: false,
@@ -965,11 +967,9 @@ export class AccessStore {
       if (!credRow || !isLiveCredential(credRow, now.getTime())) return null;
       const accountRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, credRow.account_id);
       if (!accountRow || accountRow.revoked_at !== null) return null;
-      const nextLabel = refresh?.label && refresh.label.length > 0 ? refresh.label : credRow.label;
+      const nextLabel = refresh?.label !== undefined ? refresh.label : credRow.label;
       const nextClientType =
-        refresh?.clientType && refresh.clientType.length > 0
-          ? refresh.clientType
-          : credRow.client_type;
+        refresh?.clientType !== undefined ? refresh.clientType : credRow.client_type;
       const metadataChanged = nextLabel !== credRow.label || nextClientType !== credRow.client_type;
       if (metadataChanged) {
         sql.run(
@@ -1188,6 +1188,7 @@ export class AccessStore {
       alg: "ed25519";
       publicKeyB64: string;
       label: string;
+      preserveExistingLabel?: boolean;
       clientType: string;
       nowIso: string;
       allowReassignAccount: boolean;
@@ -1210,9 +1211,10 @@ export class AccessStore {
           return { credential: toCredentialSummary(existing), created: false, replaced: null };
         }
         const keepsExpiry = isLive && input.expiry !== "clear";
+        const nextLabel = input.preserveExistingLabel ? existing.label : input.label;
         sql.run(
           "UPDATE device_credentials SET label = ?, client_type = ?, last_used_at = ?, expires_at = ? WHERE id = ?",
-          input.label,
+          nextLabel,
           input.clientType,
           input.nowIso,
           keepsExpiry ? existing.expires_at : null,
@@ -1221,7 +1223,7 @@ export class AccessStore {
         return {
           credential: {
             ...toCredentialSummary(existing),
-            label: input.label,
+            label: nextLabel,
             clientType: input.clientType,
             lastUsedAt: input.nowIso,
           },

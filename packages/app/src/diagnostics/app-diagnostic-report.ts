@@ -40,6 +40,38 @@ export function formatAppDiagnosticHeader(input: {
   ]);
 }
 
+export async function collectAppDiagnosticSections(input: {
+  appVersion: string | null;
+  platform: string;
+  isDesktopApp: boolean;
+  hostCount: number;
+  collectDesktopSections: (() => Promise<{ sections: string[]; status: "done" | "failed" }>) | null;
+  onClientStart?: () => void;
+  onClientDone?: () => void;
+  onDesktopStart?: () => void;
+  onDesktopDone?: (status: "done" | "failed") => void;
+}): Promise<string[]> {
+  input.onClientStart?.();
+  const sections = [
+    formatAppDiagnosticHeader({
+      appVersion: input.appVersion,
+      platform: input.platform,
+      isDesktopApp: input.isDesktopApp,
+      hostCount: input.hostCount,
+    }),
+  ];
+  input.onClientDone?.();
+
+  if (input.collectDesktopSections) {
+    input.onDesktopStart?.();
+    const desktopResult = await input.collectDesktopSections();
+    sections.push(...desktopResult.sections);
+    input.onDesktopDone?.(desktopResult.status);
+  }
+
+  return sections;
+}
+
 export function formatHostRuntimeSection(input: {
   host: HostProfile;
   snapshot: HostRuntimeSnapshot | null;

@@ -69,6 +69,8 @@ export interface ProvenDeviceIdentity {
   alg: "ed25519";
   publicKeyB64: string;
   label: string;
+  /** `null` when challengeDevice received no non-empty device.label (fallback label only). */
+  explicitLabel?: string | null;
   clientType: string;
 }
 
@@ -686,7 +688,7 @@ export class AccessService {
 
     if (hello.invite !== undefined) return this.redeemInvite(evidence, hello.invite);
 
-    const signIn = provenDevice ? this.findSignIn(provenDevice, hello) : null;
+    const signIn = provenDevice ? this.findSignIn(provenDevice) : null;
     if (signIn) return { kind: "admitted", admission: signIn };
 
     if (this.hasHostPassword() && sentPassword) {
@@ -784,14 +786,12 @@ export class AccessService {
     return Boolean(this.passwordStore.getPasswordHash());
   }
 
-  private findSignIn(
-    provenDevice: ProvenDeviceIdentity,
-    hello: WSHelloMessage,
-  ): SignInAdmission | null {
-    const explicitLabel = sanitizeClientDisplayText(hello.device?.label, 128);
+  private findSignIn(provenDevice: ProvenDeviceIdentity): SignInAdmission | null {
     const signIn = this.store.resolveCredentialByPublicKey(provenDevice.publicKeyB64, {
-      ...(explicitLabel ? { label: explicitLabel } : {}),
-      clientType: hello.clientType,
+      ...(provenDevice.explicitLabel !== null
+        ? { label: provenDevice.explicitLabel ?? provenDevice.label }
+        : {}),
+      clientType: provenDevice.clientType,
     });
     if (!signIn) return null;
     if (signIn.metadataChanged) {
@@ -818,6 +818,7 @@ export class AccessService {
         message: "Invalid device public key",
       };
     }
+    const explicitLabel = sanitizeClientDisplayText(device.label, 128);
     return {
       kind: "challenge",
       challenge: this.createChallenge(),
@@ -825,7 +826,8 @@ export class AccessService {
         device: {
           alg: "ed25519",
           publicKeyB64: device.publicKeyB64,
-          label: sanitizeClientDisplayText(device.label, 128) ?? hello.clientType,
+          label: explicitLabel ?? hello.clientType,
+          explicitLabel,
           clientType: hello.clientType,
         },
       },
@@ -1027,6 +1029,7 @@ export class AccessService {
       alg: caller.provenDevice.alg,
       publicKeyB64: caller.provenDevice.publicKeyB64,
       label: caller.provenDevice.label,
+      ...(caller.provenDevice.explicitLabel === null ? { preserveExistingLabel: true } : {}),
       clientType: caller.provenDevice.clientType,
       onSavedSignIn: Boolean(caller.credentialId),
     };

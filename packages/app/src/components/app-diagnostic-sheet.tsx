@@ -15,7 +15,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ScrollableCodeSurface, SurfaceCard } from "@/components/ui/scrollable-code-surface";
 import { useToast } from "@/contexts/toast-context";
 import {
-  formatAppDiagnosticHeader,
+  collectAppDiagnosticSections,
   formatDiagnosticError,
   formatDiagnosticSection,
   formatHostRuntimeSection,
@@ -32,7 +32,7 @@ interface AppDiagnosticSheetProps {
   onClose: () => void;
   appVersion: string | null;
   isDesktopApp: boolean;
-  collectDesktopSections?: (() => Promise<DesktopDiagnosticCollectionResult>) | null;
+  collectDesktopSections: (() => Promise<DesktopDiagnosticCollectionResult>) | null;
 }
 
 type ProgressStatus = "pending" | "running" | "done" | "failed";
@@ -59,7 +59,7 @@ export function AppDiagnosticSheet({
   onClose,
   appVersion,
   isDesktopApp,
-  collectDesktopSections = null,
+  collectDesktopSections,
 }: AppDiagnosticSheetProps) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -95,24 +95,20 @@ export function AppDiagnosticSheet({
 
     const sections: string[] = [];
     try {
-      updateRunProgress("client", t("settings.diagnostics.app.progress.client"), "running");
-      sections.push(
-        formatAppDiagnosticHeader({
-          appVersion,
-          platform: Platform.OS,
-          isDesktopApp,
-          hostCount: hosts.length,
-        }),
-      );
-      updateRunProgress("client", t("settings.diagnostics.app.progress.client"), "done");
-
-      if (collectDesktopSections) {
-        const desktopLabel = t("settings.diagnostics.app.progress.desktop");
-        updateRunProgress("desktop", desktopLabel, "running");
-        const desktopResult = await collectDesktopSections();
-        sections.push(...desktopResult.sections);
-        updateRunProgress("desktop", desktopLabel, desktopResult.status);
-      }
+      const clientLabel = t("settings.diagnostics.app.progress.client");
+      const desktopLabel = t("settings.diagnostics.app.progress.desktop");
+      const initialSections = await collectAppDiagnosticSections({
+        appVersion,
+        platform: Platform.OS,
+        isDesktopApp,
+        hostCount: hosts.length,
+        collectDesktopSections,
+        onClientStart: () => updateRunProgress("client", clientLabel, "running"),
+        onClientDone: () => updateRunProgress("client", clientLabel, "done"),
+        onDesktopStart: () => updateRunProgress("desktop", desktopLabel, "running"),
+        onDesktopDone: (status) => updateRunProgress("desktop", desktopLabel, status),
+      });
+      sections.push(...initialSections);
 
       const store = getHostRuntimeStore();
       for (const host of hosts) {
