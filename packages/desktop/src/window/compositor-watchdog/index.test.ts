@@ -85,16 +85,26 @@ function countActiveTimeouts(): number {
   return process.getActiveResourcesInfo().filter((resource) => resource === "Timeout").length;
 }
 
+interface WatchdogHarnessOptions {
+  destroyed?: boolean;
+  platform?: NodeJS.Platform;
+}
+
+interface ProcessKillCall {
+  pid: number;
+  signal: NodeJS.Signals;
+}
+
 const openWindows: FakeWatchdogWindow[] = [];
 
-function createWatchdogHarness(options?: { destroyed?: boolean; platform?: NodeJS.Platform }) {
+function createWatchdogHarness(options?: WatchdogHarnessOptions) {
   const win = new FakeWatchdogWindow();
   if (options?.destroyed) {
     win.destroyed = true;
   }
   openWindows.push(win);
   const powerMonitor = new EventEmitter();
-  const kills: Array<{ pid: number; signal: NodeJS.Signals }> = [];
+  const kills: ProcessKillCall[] = [];
 
   setupDarwinCompositorWatchdog(win, {
     platform: options?.platform ?? "darwin",

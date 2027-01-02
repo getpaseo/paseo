@@ -38,6 +38,10 @@ interface FrameStallState {
   consecutiveRecoveries: number;
 }
 
+interface WatchdogWebContents {
+  executeJavaScript(code: string): Promise<unknown>;
+}
+
 interface WatchdogWindow {
   isDestroyed(): boolean;
   isVisible(): boolean;
@@ -45,9 +49,7 @@ interface WatchdogWindow {
   on(event: "hide" | "minimize", listener: () => void): unknown;
   off(event: "hide" | "minimize", listener: () => void): unknown;
   once(event: "closed", listener: () => void): unknown;
-  webContents: {
-    executeJavaScript(code: string): Promise<unknown>;
-  };
+  webContents: WatchdogWebContents;
 }
 
 interface WatchdogPowerMonitor {
@@ -55,10 +57,15 @@ interface WatchdogPowerMonitor {
   off(event: "lock-screen" | "unlock-screen", listener: () => void): unknown;
 }
 
+interface WatchdogProcessMetric {
+  type: string;
+  pid: number;
+}
+
 interface CompositorWatchdogOptions {
   platform?: NodeJS.Platform;
   powerMonitor?: WatchdogPowerMonitor;
-  getAppMetrics?: () => ReadonlyArray<{ type: string; pid: number }>;
+  getAppMetrics?: () => ReadonlyArray<WatchdogProcessMetric>;
   killProcess?: (pid: number, signal: NodeJS.Signals) => void;
   now?: () => number;
 }
@@ -82,7 +89,7 @@ export function shouldRecoverFromFrameStall(state: FrameStallState): boolean {
 }
 
 function findGpuProcessPid(
-  getAppMetrics: () => ReadonlyArray<{ type: string; pid: number }>,
+  getAppMetrics: () => ReadonlyArray<WatchdogProcessMetric>,
 ): number | null {
   for (const metric of getAppMetrics()) {
     if (metric.type === "GPU") {
