@@ -42,6 +42,8 @@ interface WatchdogWindow {
   isDestroyed(): boolean;
   isVisible(): boolean;
   isMinimized(): boolean;
+  on(event: "hide" | "minimize", listener: () => void): unknown;
+  off(event: "hide" | "minimize", listener: () => void): unknown;
   once(event: "closed", listener: () => void): unknown;
   webContents: {
     executeJavaScript(code: string): Promise<unknown>;
@@ -132,6 +134,11 @@ export function setupDarwinCompositorWatchdog(
 
   const isWindowProbeable = (): boolean => !screenLocked && win.isVisible() && !win.isMinimized();
 
+  const invalidateProbes = () => {
+    stalledChecks = 0;
+    probeEpoch += 1;
+  };
+
   const recoverCompositor = () => {
     recovering = true;
     lastRecoveryAt = now();
@@ -157,14 +164,17 @@ export function setupDarwinCompositorWatchdog(
   };
 
   const probeFrameProduction = async () => {
-    if (disposed || probing || recovering || win.isDestroyed()) {
+    if (disposed || recovering || win.isDestroyed()) {
       return;
     }
     // A freeze is only meaningful, and only distinguishable from a normal idle
     // window, while the window is actually on screen. A locked screen, a
     // minimized window, or a hidden one legitimately stops producing frames.
     if (!isWindowProbeable()) {
-      stalledChecks = 0;
+      invalidateProbes();
+      return;
+    }
+    if (probing) {
       return;
     }
 
@@ -197,11 +207,12 @@ export function setupDarwinCompositorWatchdog(
     }
 
     stalledChecks += 1;
+    const msSinceLastRecovery = lastRecoveryAt === null ? Infinity : now() - lastRecoveryAt;
     if (
       shouldRecoverFromFrameStall({
         stalledChecks,
         recovering,
-        msSinceLastRecovery: lastRecoveryAt === null ? Infinity : now() - lastRecoveryAt,
+        msSinceLastRecovery,
         consecutiveRecoveries,
       })
     ) {
@@ -216,16 +227,16 @@ export function setupDarwinCompositorWatchdog(
 
   const handleScreenLocked = () => {
     screenLocked = true;
-    stalledChecks = 0;
-    probeEpoch += 1;
+    invalidateProbes();
   };
   const handleScreenUnlocked = () => {
     screenLocked = false;
-    stalledChecks = 0;
-    probeEpoch += 1;
+    invalidateProbes();
   };
   monitor.on("lock-screen", handleScreenLocked);
   monitor.on("unlock-screen", handleScreenUnlocked);
+  win.on("hide", invalidateProbes);
+  win.on("minimize", invalidateProbes);
 
   win.once("closed", () => {
     disposed = true;
@@ -236,5 +247,7 @@ export function setupDarwinCompositorWatchdog(
     }
     monitor.off("lock-screen", handleScreenLocked);
     monitor.off("unlock-screen", handleScreenUnlocked);
+    win.off("hide", invalidateProbes);
+    win.off("minimize", invalidateProbes);
   });
 }
