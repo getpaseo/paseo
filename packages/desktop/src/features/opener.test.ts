@@ -126,6 +126,7 @@ describe("desktop unified opener", () => {
       },
     },
     { scenario: "an about:blank popup", url: "about:blank" },
+    { scenario: "an empty-URL popup", url: "" },
   ])("keeps $scenario in Electron", async ({ url, postBody }) => {
     const opened: string[] = [];
     const { policy, prompt } = await createTempPolicy();
@@ -142,7 +143,28 @@ describe("desktop unified opener", () => {
       throw error;
     });
 
-    expect(result).toEqual({ action: "allow" });
+    expect(result).toEqual({
+      action: "allow",
+      overrideBrowserWindowOptions: {
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          webSecurity: true,
+          nodeIntegration: false,
+          nodeIntegrationInSubFrames: false,
+          nodeIntegrationInWorker: false,
+          webviewTag: false,
+          allowRunningInsecureContent: false,
+        },
+      },
+    });
+    if (result.action !== "allow" || !result.overrideBrowserWindowOptions?.webPreferences) {
+      throw new Error("expected an allow result with override webPreferences");
+    }
+    expect(result.overrideBrowserWindowOptions.webPreferences).not.toHaveProperty("preload");
+    expect(result.overrideBrowserWindowOptions.webPreferences).not.toHaveProperty(
+      "additionalArguments",
+    );
     expect(opened).toEqual([]);
     expect(prompt).not.toHaveBeenCalled();
   });
