@@ -37,6 +37,34 @@ describe("buildDraftStoreKey", () => {
   });
 });
 
+describe("project New workspace drafts", () => {
+  const route = { serverId: "minibox", projectId: "508-infra", sourceDirectory: "/dev/508-infra" };
+  const key = buildNewWorkspaceDraftKey(undefined, route);
+  it("isolates project launches from global drafts, other projects and other hosts", () => {
+    expect(key).not.toBe(buildNewWorkspaceDraftKey());
+    expect(key).not.toBe(
+      buildNewWorkspaceDraftKey(undefined, {
+        ...route,
+        projectId: "moo",
+        sourceDirectory: "/dev/moo",
+      }),
+    );
+    expect(key).not.toBe(buildNewWorkspaceDraftKey(undefined, { ...route, serverId: "mac" }));
+    expect(isLegacyNewWorkspaceDraftKey(key)).toBe(false);
+  });
+  it("retains a retry after remount and same-root re-registration", () => {
+    expect(buildNewWorkspaceDraftKey(undefined, { ...route })).toBe(key);
+    expect(buildNewWorkspaceDraftKey(undefined, { ...route, projectId: "replacement" })).toBe(key);
+  });
+  it("keeps explicit forks and untargeted drafts in their existing namespaces", () => {
+    expect(buildNewWorkspaceDraftKey("fork", route)).toBe("new-workspace:draft:fork");
+    expect(buildNewWorkspaceDraftKey(undefined, { serverId: "minibox" })).toBe("new-workspace");
+    expect(buildNewWorkspaceDraftKey(undefined, { serverId: "minibox", projectId: "x" })).not.toBe(
+      buildNewWorkspaceDraftKey(undefined, { serverId: "minibox", projectId: "y" }),
+    );
+  });
+});
+
 describe("buildNewWorkspaceTerminalDraftKey", () => {
   it.each([undefined, "draft-123"])("names a draft of its own for draft id %s", (draftId) => {
     const key = buildNewWorkspaceTerminalDraftKey(draftId);

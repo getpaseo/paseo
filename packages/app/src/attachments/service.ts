@@ -236,47 +236,42 @@ export async function readAttachmentBytes(attachment: AttachmentMetadata): Promi
 export async function uploadImageAttachments(input: {
   client: ImageUploadClient;
   images: readonly AttachmentMetadata[] | undefined;
+  reuseUpload?: (
+    image: AttachmentMetadata,
+    upload: () => Promise<UploadedFileAttachment | undefined>,
+  ) => Promise<UploadedFileAttachment | undefined>;
 }): Promise<UploadedFileAttachment[] | undefined> {
-  if (!input.images || input.images.length === 0) {
-    return undefined;
-  }
-
-  return await withRetainedAttachments(input.images, async () => {
+  if (!input.images || input.images.length === 0) return undefined;
+  return withRetainedAttachments(input.images, async () => {
     const uploaded: UploadedFileAttachment[] = [];
     for (const attachment of input.images ?? []) {
-      const fileName = resolveUploadedImageFileName(attachment);
-      let bytes: Uint8Array;
-      try {
-        bytes = await readAttachmentBytes(attachment);
-      } catch (error) {
-        // Same as encodeAttachmentsForSend: an unreadable file is dropped, the rest of the message goes.
-        console.error("[attachments] Failed to read attachment for upload", {
-          id: attachment.id,
-          error,
-        });
-        continue;
-      }
-      assertUploadSize({
-        fileName,
-        size: bytes.byteLength,
-        maxBytes: getUploadMaxBytes(input.client),
-      });
-      const response = await input.client.uploadFile({
-        fileName,
-        mimeType: attachment.mimeType,
-        bytes,
-      });
-      if (response.error || !response.file) {
-        throw new Error(response.error ?? "Upload failed.");
-      }
-      uploaded.push({
-        ...response.file,
-        role: "image",
-      });
+      const upload = () => uploadImageAttachment(input.client, attachment);
+      const file = input.reuseUpload ? await input.reuseUpload(attachment, upload) : await upload();
+      if (file) uploaded.push(file);
     }
-
     return uploaded.length > 0 ? uploaded : undefined;
   });
+}
+
+async function uploadImageAttachment(
+  client: ImageUploadClient,
+  attachment: AttachmentMetadata,
+): Promise<UploadedFileAttachment | undefined> {
+  const fileName = resolveUploadedImageFileName(attachment);
+  let bytes: Uint8Array;
+  try {
+    bytes = await readAttachmentBytes(attachment);
+  } catch (error) {
+    console.error("[attachments] Failed to read attachment for upload", {
+      id: attachment.id,
+      error,
+    });
+    return undefined;
+  }
+  assertUploadSize({ fileName, size: bytes.byteLength, maxBytes: getUploadMaxBytes(client) });
+  const response = await client.uploadFile({ fileName, mimeType: attachment.mimeType, bytes });
+  if (response.error || !response.file) throw new Error(response.error ?? "Upload failed.");
+  return { ...response.file, role: "image" };
 }
 
 /**
@@ -289,6 +284,7 @@ export async function uploadImageAttachments(input: {
 export async function prepareImageAttachmentsForSend(input: {
   client: ImageSendClient;
   images: readonly AttachmentMetadata[] | undefined;
+  reuseUpload?: Parameters<typeof uploadImageAttachments>[0]["reuseUpload"];
 }): Promise<PreparedImagePayload> {
   if (!input.images || input.images.length === 0) {
     return {};
@@ -299,6 +295,7 @@ export async function prepareImageAttachmentsForSend(input: {
     const attachments = await uploadImageAttachments({
       client: input.client,
       images: input.images,
+      reuseUpload: input.reuseUpload,
     });
     return attachments ? { attachments } : {};
   }

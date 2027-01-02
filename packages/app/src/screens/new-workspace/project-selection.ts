@@ -27,6 +27,7 @@ export interface ProjectSelectionContext {
   contextKey: string;
   manualContextKey: string;
   selectedServerId: string;
+  restoredProjectId?: string | null;
   initialProject: HostProjectListItem | null;
   initialProjectSource: InitialProjectSelectionSource;
   projects: HostProjectListItem[];
@@ -50,15 +51,26 @@ export function createManualProjectSelectionContextKey(input: {
   return input.routeProjectViewKey ?? "";
 }
 
-export function createProjectSelection({
-  contextKey,
-  initialProject,
-}: ProjectSelectionContext): ProjectSelection {
-  return {
-    contextKey,
-    project: initialProject,
-    source: "initial",
-  };
+export function createProjectSelection(context: ProjectSelectionContext): ProjectSelection {
+  if (context.restoredProjectId) {
+    const project = context.projects.find((candidate) =>
+      candidate.hosts.some(
+        (host) =>
+          host.serverId === context.selectedServerId &&
+          host.projectId === context.restoredProjectId,
+      ),
+    );
+    if (project)
+      return {
+        contextKey: context.manualContextKey,
+        project,
+        originProject: project,
+        source: "manual",
+      };
+    // Catalog hydration must not initialize setup against a stale route target.
+    return { contextKey: context.contextKey, project: null, source: "initial" };
+  }
+  return { contextKey: context.contextKey, project: context.initialProject, source: "initial" };
 }
 
 export function resolveInitialProjectSelectionSource(input: {

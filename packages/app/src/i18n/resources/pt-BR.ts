@@ -315,10 +315,13 @@ export const ptBR: TranslationResources = {
       untitledImage: "Imagem",
     },
     errors: {
+      draftLoadFailed: "Não foi possível carregar o rascunho salvo.",
       removePluginCommandAttachments: "Remova os anexos para executar /{{command}}.",
       failedToSend: "Falha ao enviar mensagem",
       sendConnectionLost: "Conexão perdida. Reconecte para verificar se sua mensagem foi enviada.",
       failedToCreateAgent: "Falha ao criar agente",
+      creationOutcomeUnknown:
+        "A inicialização anterior ainda pode estar em andamento. Verifique seus espaços de trabalho e agentes antes de iniciar outra.",
       noHostSelected: "Nenhum host selecionado",
       initialPromptRequired: "O prompt inicial é obrigatório",
       alreadyLoading: "Já está carregando",

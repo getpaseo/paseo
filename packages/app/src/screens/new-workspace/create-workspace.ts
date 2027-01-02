@@ -35,6 +35,11 @@ export type NewWorkspacePlacement =
 type CreatingPlacement = Exclude<NewWorkspacePlacement, { kind: "unset" }>;
 type CreatingClient = Pick<DaemonClient, "createWorkspace" | "getLastServerInfoMessage">;
 
+type WorkspaceDispatchResult = Pick<
+  Awaited<ReturnType<DaemonClient["createWorkspace"]>>,
+  "workspace" | "agent" | "error"
+>;
+
 type WorkspaceSource = CreateWorkspaceRequestOptions["source"];
 
 export interface WorkspaceCreationResult {
@@ -85,6 +90,7 @@ function buildFirstAgentContext(input: {
  */
 export async function createNewWorkspace(input: {
   placement: NewWorkspacePlacement;
+  dispatch?: (request: CreateWorkspaceRequestOptions) => Promise<WorkspaceDispatchResult>;
   idempotencyKey: string;
   launchTarget: LaunchTarget;
   resolveClient: () => CreatingClient;
@@ -125,14 +131,16 @@ export async function createNewWorkspace(input: {
     ...(firstAgentContext ? { firstAgentContext } : {}),
     ...(Object.keys(input.metadata).length > 0 ? { metadata: { ...input.metadata } } : {}),
   };
-  const payload = await client.createWorkspace({
-    ...request,
-    idempotencyKey: draftCreationKey(input.idempotencyKey, {
-      request,
-      launchTarget: input.launchTarget,
-    }),
-    onEvent: input.onEvent,
-  });
+  const payload = input.dispatch
+    ? await input.dispatch(request)
+    : await client.createWorkspace({
+        ...request,
+        idempotencyKey: draftCreationKey(input.idempotencyKey, {
+          request,
+          launchTarget: input.launchTarget,
+        }),
+        onEvent: input.onEvent,
+      });
   if (payload.error || !payload.workspace) {
     throw new Error(payload.error ?? input.messages.createFailed);
   }

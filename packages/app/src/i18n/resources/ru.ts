@@ -319,11 +319,14 @@ export const ru: TranslationResources = {
       untitledImage: "Изображение",
     },
     errors: {
+      draftLoadFailed: "Не удалось загрузить сохранённый черновик.",
       removePluginCommandAttachments: "Чтобы выполнить /{{command}}, удалите вложения.",
       failedToSend: "Не удалось отправить сообщение",
       sendConnectionLost:
         "Соединение потеряно. Переподключитесь, чтобы проверить, отправлено ли сообщение.",
       failedToCreateAgent: "Не удалось создать агента.",
+      creationOutcomeUnknown:
+        "Предыдущий запуск может всё ещё выполняться. Проверьте рабочие пространства и агентов, прежде чем запускать снова.",
       noHostSelected: "Хост не выбран",
       initialPromptRequired: "Необходим инициализирующий промпт",
       alreadyLoading: "Уже загружается",

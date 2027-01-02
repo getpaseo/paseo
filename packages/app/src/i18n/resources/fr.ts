@@ -316,11 +316,14 @@ export const fr: TranslationResources = {
       untitledImage: "Image",
     },
     errors: {
+      draftLoadFailed: "Impossible de charger le brouillon enregistré.",
       removePluginCommandAttachments: "Retirez les pièces jointes pour exécuter /{{command}}.",
       failedToSend: "Impossible d’envoyer le message",
       sendConnectionLost:
         "Connexion perdue. Reconnectez-vous pour vérifier si votre message a été envoyé.",
       failedToCreateAgent: "Impossible de créer l’agent",
+      creationOutcomeUnknown:
+        "Le démarrage précédent est peut-être encore en cours. Vérifiez vos espaces de travail et vos agents avant de relancer.",
       noHostSelected: "Aucun hôte sélectionné",
       initialPromptRequired: "Un prompt initial est requis",
       alreadyLoading: "Chargement déjà en cours",

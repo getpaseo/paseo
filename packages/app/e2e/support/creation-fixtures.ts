@@ -21,7 +21,7 @@ async function publishGateCommand(gate: string, command: "hold" | "fail") {
 }
 
 export const test = base.extend<{
-  startup: { release(): Promise<void>; fail(): Promise<void> };
+  startup: { hold(): Promise<void>; release(): Promise<void>; fail(): Promise<void> };
   workspaceProvision: {
     hold(): Promise<void>;
     fail(): Promise<void>;
@@ -68,6 +68,7 @@ export default function contribute(server) {
       await client.patchDaemonConfig({ pluginsEnabled: true });
       await client.installDirectoryPlugin(plugin.directory);
       await provide({
+        hold: () => writeFile(gate, "hold"),
         release: () => rm(gate, { force: true }),
         // Replacing the command must not expose a truncated, empty file to the hook.
         fail: () => publishGateCommand(gate, "fail"),

@@ -1,6 +1,11 @@
 import { useCallback, useMemo, useReducer } from "react";
 import { useTranslation } from "react-i18next";
-import type { AttachmentMetadata, ComposerAttachment } from "@/attachments/types";
+import { isWorkspaceAttachment } from "@/attachments/workspace-attachment-utils";
+import type {
+  AttachmentMetadata,
+  ComposerAttachment,
+  WorkspaceComposerAttachment,
+} from "@/attachments/types";
 import {
   resolveComposerAttachmentSubmitFormat,
   splitComposerAttachmentsForSubmit,
@@ -13,6 +18,7 @@ import { createUserMessage } from "@/types/stream";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 
 interface CreateAttempt {
+  workspaceContext?: readonly WorkspaceComposerAttachment[];
   clientMessageId: string;
   text: string;
   timestamp: Date;
@@ -284,7 +290,9 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         return rejectSubmission(validationError);
       }
 
+      const workspaceContext = attachments.filter(isWorkspaceAttachment);
       const attempt: CreateAttempt = {
+        workspaceContext,
         clientMessageId: `${draftId}:initial-message`,
         text: trimmedPrompt,
         timestamp: new Date(),

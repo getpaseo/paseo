@@ -16,6 +16,18 @@ import { CreationReceiptsTable, type CreationReceipt } from "./receipts-table.js
 export { creationStoreSchema } from "./receipts-table.js";
 
 const PRUNE_BATCH_SIZE = 2000;
+import { WorkspaceProvisioningError } from "../session/workspace-provisioning/workspace-provisioning-service.js";
+import { MissingCheckoutTargetError } from "../resolve-worktree-creation-intent.js";
+import {
+  UnknownBranchError,
+  InvalidGitBranchNameError,
+  BranchAlreadyCheckedOutError,
+} from "../../utils/worktree.js";
+import { WorktreeRequestError } from "../worktree-errors.js";
+
+export class CreationPermissionError extends Error {
+  readonly code = "permission_denied";
+}
 
 type Observer = (snapshot: CreationSnapshot) => void;
 export interface CreatedAgent {
@@ -30,6 +42,10 @@ interface CreationRequest {
   hasAgent: boolean;
   hasPrompt: boolean;
   exists: (kind: "workspace" | "agent", id: string) => Promise<boolean>;
+  /** Side-effect-free preparation, journaled before any resource provisioning. */
+  prepare?: () => Promise<void>;
+  /** Check the caller before reserving IDs, exposing a receipt or subscribing to progress. */
+  authorizeAdmission?: () => void;
   provision?: (
     workspaceId: string,
   ) => Promise<{ workspace: WorkspaceDescriptorPayload; setupSkippedReason?: string }>;
@@ -100,13 +116,16 @@ export class CreationService {
 
   async create(input: CreationInput, observer?: Observer): Promise<CreationSnapshot> {
     const identity = identityFor(input.kind, input.key);
-    const admitted = this.admission.then(() => this.admit(identity, input, observer));
+    let unsubscribe: (() => void) | undefined;
+    const admitted = this.admission.then(() =>
+      this.admit(identity, input, observer, () => {
+        if (observer) unsubscribe = this.observe(identity, observer);
+      }),
+    );
     this.admission = admitted.then(
       () => undefined,
       () => undefined,
     );
-    // Install before admission starts, so even a fast local provision cannot outrun observation.
-    const unsubscribe = observer ? this.observe(identity, observer) : () => {};
     try {
       const admission = await admitted;
       if (admission.kind === "running") return await admission.completion;
@@ -115,8 +134,32 @@ export class CreationService {
       if (observer) this.notify(observer, snapshot);
       return snapshot;
     } finally {
-      unsubscribe();
+      unsubscribe?.();
     }
+  }
+
+  private checkAdmission(
+    input: CreationInput,
+    identity: string,
+    fingerprint: string,
+    existing: boolean,
+  ): CreationSnapshot | null {
+    try {
+      input.authorizeAdmission?.();
+    } catch (error) {
+      if (existing || !(error instanceof CreationPermissionError)) throw error;
+      // Remember a definite refusal without reserving either client-supplied ID.
+      const refused = initialRecord(input, fingerprint);
+      this.publish(identity, refused, {
+        phase: "failed",
+        error: error.message,
+        errorCode: error.code,
+        failedStage: input.kind,
+        outcomeUnknown: false,
+      });
+      return refused.snapshot;
+    }
+    return null;
   }
 
   /** Runs one at a time, so two requests cannot claim the same resource. */
@@ -124,13 +167,17 @@ export class CreationService {
     identity: string,
     input: CreationInput,
     observer: Observer | undefined,
+    register: () => void,
   ): Promise<Admission> {
     await this.lifecycle.ready();
     const fingerprint = digest(input.request);
     let record =
       this.table.get(identity) ?? (await this.readLegacyAgent(identity, input, fingerprint));
+    const refused = this.checkAdmission(input, identity, fingerprint, !!record);
+    if (refused) return { kind: "settled", snapshot: refused };
     if (record && record.fingerprint !== fingerprint)
       throw new Error(`${input.kind}_request_key_conflict`);
+    register();
     const running = this.active.get(identity);
     if (running && record) {
       if (observer) this.notify(observer, record.snapshot);
@@ -177,19 +224,46 @@ export class CreationService {
     const identity = identityFor(kind, key);
     const unsubscribe = this.observe(identity, observer);
     try {
-      await this.admission;
-      await this.lifecycle.ready();
-      const record = this.table.get(identity);
-      if (record?.inFlight && !this.active.has(identity)) {
-        this.publish(identity, record, {
-          phase: "failed",
-          failedStage: record.inFlight,
-          outcomeUnknown: true,
-          error: `${kind}_request_outcome_unknown`,
-        });
-      }
-      if (record?.snapshot.phase === "completed") await this.validateCompleted(record.snapshot);
-      return { snapshot: record?.snapshot ?? null, unsubscribe };
+      const admitted = this.admission.then(async () => {
+        const running = this.active.has(identity);
+        await this.lifecycle.ready();
+        const record = this.table.get(identity);
+        // Settle orphaned checkpoints without repeating side effects already committed.
+        if (
+          record &&
+          !running &&
+          record.snapshot.phase !== "completed" &&
+          record.snapshot.phase !== "failed"
+        ) {
+          if (hasCommittedCreation(record)) {
+            const completed: CreationSnapshot = {
+              ...record.snapshot,
+              phase: "completed",
+              error: null,
+              errorCode: undefined,
+              failedStage: undefined,
+              outcomeUnknown: undefined,
+            };
+            await this.validateCompleted(completed);
+            this.publish(identity, record, completed);
+          } else {
+            this.publish(identity, record, {
+              phase: "failed",
+              failedStage: interruptedStage({ kind, record }),
+              outcomeUnknown: true,
+              error: `${kind}_request_outcome_unknown`,
+            });
+          }
+        } else if (record?.snapshot.phase === "completed") {
+          await this.validateCompleted(record.snapshot);
+        }
+        return record?.snapshot ?? null;
+      });
+      this.admission = admitted.then(
+        () => undefined,
+        () => undefined,
+      );
+      return { snapshot: await admitted, unsubscribe };
     } catch (error) {
       unsubscribe();
       throw error;
@@ -201,7 +275,10 @@ export class CreationService {
     record: CreationReceipt,
     input: CreationInput,
   ): Promise<CreationSnapshot> {
+    let preparing = true;
     try {
+      await input.prepare?.();
+      preparing = false;
       if (input.provision && !record.snapshot.workspace) {
         record.inFlight = "workspace";
         this.table.save(identity, record);
@@ -239,15 +316,18 @@ export class CreationService {
       record.inFlight = null;
       this.publish(identity, record, { phase: "completed" });
     } catch (error) {
-      const stage = record.inFlight ?? "agent";
+      const stage =
+        record.inFlight ??
+        (input.kind === "workspace" && !record.snapshot.workspace ? "workspace" : "agent");
       const resourceId =
         stage === "workspace" ? record.snapshot.workspaceId : record.snapshot.agentId;
       const { code, message } = toWireError(error);
-      const rejectedBeforeProvision = code === "directory_not_found" || code === "source_required";
+      const rejectedBeforeProvision = isPreProvisionRejection({ error, code });
       const unknown =
-        stage === "prompt" ||
-        (stage === "workspace" && !rejectedBeforeProvision) ||
-        (resourceId !== null && (await input.exists(stage, resourceId)));
+        !preparing &&
+        (stage === "prompt" ||
+          (stage === "workspace" && !rejectedBeforeProvision) ||
+          (resourceId !== null && (await input.exists(stage, resourceId))));
       // A failed provider startup with no registered resource can retry under the same ID.
       // A partially provisioned resource or an attempted prompt needs reconciliation.
       if (!unknown) record.inFlight = null;
@@ -373,6 +453,52 @@ export class CreationService {
       this.notify(observer, record.snapshot);
   }
 }
+function isPreProvisionRejection({ error, code }: { error: unknown; code: string }): boolean {
+  const cause = error instanceof WorktreeRequestError ? (error.cause ?? error) : error;
+  return (
+    code === "directory_not_found" ||
+    code === "source_required" ||
+    error instanceof WorkspaceProvisioningError ||
+    error instanceof CreationPermissionError ||
+    cause instanceof UnknownBranchError ||
+    cause instanceof InvalidGitBranchNameError ||
+    cause instanceof BranchAlreadyCheckedOutError ||
+    cause instanceof MissingCheckoutTargetError ||
+    (cause instanceof WorktreeRequestError &&
+      [
+        "unknown_branch",
+        "invalid_branch_name",
+        "branch_already_checked_out",
+        "missing_checkout_target",
+      ].includes(code))
+  );
+}
+
+function hasCommittedCreation(record: CreationReceipt): boolean {
+  if (record.inFlight !== null) return false;
+  const snapshot = record.snapshot;
+  if (snapshot.phase === "prompt_started" || snapshot.phase === "agent_ready")
+    return snapshot.agent !== undefined;
+  return (
+    snapshot.phase === "workspace_ready" &&
+    snapshot.workspace !== undefined &&
+    snapshot.agentId === null
+  );
+}
+
+function interruptedStage({
+  kind,
+  record,
+}: {
+  kind: CreationSnapshot["kind"];
+  record: CreationReceipt;
+}): NonNullable<CreationReceipt["inFlight"]> {
+  if (record.inFlight) return record.inFlight;
+  if (record.snapshot.agent) return "prompt";
+  if (kind === "workspace" && !record.snapshot.workspace) return "workspace";
+  return "agent";
+}
+
 function initialRecord(input: CreationInput, fingerprint: string): CreationReceipt {
   return {
     fingerprint,

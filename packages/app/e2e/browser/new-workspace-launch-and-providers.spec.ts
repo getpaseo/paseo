@@ -14,6 +14,8 @@ import {
 } from "../support/helpers/agent-profiles";
 import { gotoAppShell } from "../support/helpers/app";
 import {
+  attachComposerTestImage,
+  expectAttachmentPill,
   composerLocator,
   enterComposerFullscreen,
   exitComposerFullscreen,
@@ -40,6 +42,7 @@ import {
   fillNewWorkspaceDraft,
   openGlobalNewWorkspaceComposer,
   openNewWorkspaceComposer,
+  selectWorkspaceIsolation,
   selectNewWorkspaceProject,
   submitNewWorkspaceEmpty,
   submitNewWorkspacePrompt,
@@ -59,6 +62,7 @@ import {
   patchTerminalProfiles,
   seedTerminalProfiles,
   selectChatLaunch,
+  rejectTerminalCreation,
   selectLaunchOption,
   submitTerminalLaunch,
   terminalLaunchSubmit,
@@ -456,6 +460,47 @@ test.describe("New workspace launch targets", () => {
     }
   });
 
+  test("a failed terminal launch can become the first chat agent after reload", async ({
+    page,
+  }) => {
+    const workspace = await seedWorkspace({ repoPrefix: "launch-retry-" });
+    try {
+      await rejectTerminalCreation(page);
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openNewWorkspaceComposer(page, workspace);
+      await selectWorkspaceIsolation(page, "local");
+      await selectLaunchOption(page, "blank");
+      await submitTerminalLaunch(page);
+      await expect(
+        page.getByText("Terminal creation failed for test").filter({ visible: true }).first(),
+      ).toBeVisible();
+      const created = (await workspace.client.fetchWorkspaces()).entries.filter(
+        (entry) => entry.projectId === workspace.projectId && entry.id !== workspace.workspaceId,
+      );
+      expect(created).toHaveLength(1);
+      await page.reload();
+      await selectLaunchOption(page, "chat");
+      await fillNewWorkspaceDraft(page, "First chat after terminal failure");
+      await page.getByRole("button", { name: "Create", exact: true }).click();
+      await expect(
+        page
+          .getByTestId("user-message")
+          .filter({ visible: true, hasText: "First chat after terminal failure" }),
+      ).toBeVisible();
+      const agents = (await workspace.client.fetchAgents()).entries.filter(
+        (entry) => entry.agent.workspaceId === created[0]!.id,
+      );
+      expect(agents).toHaveLength(1);
+      const after = (await workspace.client.fetchWorkspaces()).entries.filter(
+        (entry) => entry.projectId === workspace.projectId && entry.id !== workspace.workspaceId,
+      );
+      expect(after.map((entry) => entry.id)).toEqual([created[0]!.id]);
+    } finally {
+      await workspace.cleanup();
+    }
+  });
+
   test("terminal profiles and chat launch for real and are remembered for next time", async ({
     page,
   }) => {
@@ -469,6 +514,8 @@ test.describe("New workspace launch targets", () => {
 
       await test.step("a profile that takes a prompt launches a terminal that receives it", async () => {
         await openNewWorkspace();
+        await fillNewWorkspaceDraft(page, "Saved chat draft, not a terminal command");
+        await attachComposerTestImage(page);
         await selectLaunchOption(page, PROMPT_PROFILE.id);
         await expectTerminalLaunchSelected(page, PROMPT_PROFILE.name);
         await fillTerminalPrompt(page, "fix the flaky test");
@@ -477,10 +524,15 @@ test.describe("New workspace launch targets", () => {
         await expectTerminalOutputContains(page, "captured: fix the flaky test");
       });
 
+      const firstWorkspaceUrl = page.url();
       await test.step("the next New workspace preselects that profile, without the launched prompt", async () => {
         await openNewWorkspace();
         await expectTerminalLaunchSelected(page, PROMPT_PROFILE.name);
         await expectComposerText(terminalPromptInput(page), "");
+        await page.reload();
+        await selectChatLaunch(page);
+        await expectNewWorkspaceDraft(page, "Saved chat draft, not a terminal command");
+        await expectAttachmentPill(page, "composer-image-attachment-pill");
       });
 
       await test.step("a profile without the sentinel shows its command and launches bare", async () => {
@@ -494,6 +546,7 @@ test.describe("New workspace launch targets", () => {
         await submitTerminalLaunch(page);
         await expectWorkspaceOpensWithTerminalTab(page);
         await expectTerminalOutputContains(page, "bare-launch-static-line");
+        expect(page.url()).not.toBe(firstWorkspaceUrl);
       });
 
       await test.step("launching from Chat preselects Chat next time", async () => {

@@ -45,6 +45,7 @@ interface NewWorkspaceProjectPickerInput {
   routeProjectContextViewKey: string | null;
   lastActiveProject: HostProjectListItem | null;
   allowAllProjects: boolean;
+  restoredProjectId?: string | null;
   noProject: NoProjectInput;
 }
 
@@ -125,6 +126,7 @@ export function useNewWorkspaceProjectPicker({
   routeProjectContextViewKey,
   lastActiveProject,
   allowAllProjects,
+  restoredProjectId,
   noProject,
 }: NewWorkspaceProjectPickerInput): NewWorkspaceProjectPickerState {
   const selectableProjects = useMemo(
@@ -165,6 +167,7 @@ export function useNewWorkspaceProjectPicker({
       contextKey: selectionContextKey,
       manualContextKey: manualSelectionContextKey,
       selectedServerId,
+      restoredProjectId,
       initialProject,
       initialProjectSource: resolveInitialProjectSelectionSource({
         initialProject,
@@ -178,6 +181,7 @@ export function useNewWorkspaceProjectPicker({
     }),
     [
       initialProject,
+      restoredProjectId,
       lastActiveProject,
       manualSelectionContextKey,
       routeProject,
@@ -192,7 +196,7 @@ export function useNewWorkspaceProjectPicker({
   );
   // Picking No project is remembered on its own, so a host that cannot use it shows its default
   // project and a host that can shows No project again.
-  const [pickedNoProject, setPickedNoProject] = useState(false);
+  const [pickedNoProject, setPickedNoProject] = useState(restoredProjectId === null);
 
   useEffect(() => {
     setProjectSelection((current) => reconcileProjectSelection(current, selectionContext));

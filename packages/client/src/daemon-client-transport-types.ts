@@ -6,7 +6,12 @@ export interface DaemonTransport {
   local?: boolean;
   /** True when frames reach the daemon through a relay. A routed channel takes its origin's. */
   relayed?: boolean;
-  send: (data: string | Uint8Array | ArrayBuffer) => void | Promise<void>;
+  /** True when send forwards the callback through another transport queue. */
+  ownsWriteStart?: boolean;
+  send: (
+    data: string | Uint8Array | ArrayBuffer,
+    onWriteStart?: () => void,
+  ) => void | Promise<void>;
   close: (code?: number, reason?: string) => void;
   onMessage: (handler: (data: unknown, isBinary: boolean) => void | Promise<void>) => () => void;
   onOpen: (handler: () => void) => () => void;
