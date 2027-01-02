@@ -376,6 +376,7 @@ interface QuestionRetryControl {
   attempts: QuestionResponseAttempt[];
   resolutions: QuestionResolution[];
   releaseFirstResponse(): void;
+  dropPendingOnNextFailure(): void;
 }
 
 const retryTest = test.extend<{
@@ -441,7 +442,12 @@ const retryTest = test.extend<{
           waitUntil: "commit",
         });
         await waitForQuestionPrompt(page, 120_000);
-        await provide({ attempts, resolutions, releaseFirstResponse: () => child.send("release") });
+        await provide({
+          attempts,
+          resolutions,
+          releaseFirstResponse: () => child.send("release"),
+          dropPendingOnNextFailure: () => child.send("drop-next"),
+        });
       } finally {
         await session.cleanup();
       }
@@ -552,5 +558,18 @@ retryTest(
       message: "Dismissed by user",
     });
     await page.screenshot({ path: testInfo.outputPath("dismissal-retried.png") });
+  },
+);
+
+retryTest(
+  "stale question card disappears when the provider rejects a request it already dropped",
+  async ({ page, questionClient }) => {
+    retryTest.setTimeout(180_000);
+    const card = page.getByTestId("question-form-card");
+    questionClient.dropPendingOnNextFailure();
+    await card.getByRole("button", { name: "Dismiss" }).click();
+    await expect(card).toHaveCount(0);
+    await expect.poll(() => questionClient.attempts.length).toBe(1);
+    expect(questionClient.resolutions).toEqual([]);
   },
 );

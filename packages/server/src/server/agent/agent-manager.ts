@@ -7359,6 +7359,22 @@ export class AgentManager {
     };
   }
 
+  private dispatchBufferedPermissionResolution(
+    agent: ActiveManagedAgent,
+    requestId: string,
+  ): boolean {
+    const bufferedResolution = agent.bufferedPermissionResolutions.get(requestId);
+    if (!bufferedResolution) {
+      return false;
+    }
+    agent.bufferedPermissionResolutions.delete(requestId);
+    this.dispatchStream(agent.id, bufferedResolution, {
+      timestamp: new Date().toISOString(),
+      caller: this.consumePermissionCaller(agent, requestId),
+    });
+    return true;
+  }
+
   private reconcileRejectedPermissionResponse(
     agent: ActiveManagedAgent,
     session: AgentSession,
@@ -7368,16 +7384,10 @@ export class AgentManager {
       return false;
     }
 
-    const bufferedResolution = agent.bufferedPermissionResolutions.get(requestId);
-    if (bufferedResolution) {
-      agent.bufferedPermissionResolutions.delete(requestId);
+    if (agent.bufferedPermissionResolutions.has(requestId)) {
       this.touchUpdatedAt(agent);
       this.emitState(agent);
-      this.dispatchStream(agent.id, bufferedResolution, {
-        timestamp: new Date().toISOString(),
-        caller: this.consumePermissionCaller(agent, requestId),
-      });
-      return true;
+      return this.dispatchBufferedPermissionResolution(agent, requestId);
     }
 
     if (!agent.pendingPermissions.has(requestId)) {
@@ -7413,17 +7423,17 @@ export class AgentManager {
     agent.inFlightPermissionResponses.add(requestId);
     const restoreCaller = this.swapPermissionCaller(agent, requestId, options?.caller);
     const session = agent.session;
-    let clearPermissionCaller = false;
+    let isPermissionCleared = false;
 
     try {
       let result: AgentPermissionResult | void;
       try {
         result = await session.respondToPermission(requestId, response);
       } catch (error) {
-        clearPermissionCaller = this.reconcileRejectedPermissionResponse(agent, session, requestId);
+        isPermissionCleared = this.reconcileRejectedPermissionResponse(agent, session, requestId);
         throw error;
       }
-      clearPermissionCaller = true;
+      isPermissionCleared = true;
       this.removePendingPermission(agent, requestId);
 
       try {
@@ -7436,18 +7446,11 @@ export class AgentManager {
       this.touchUpdatedAt(agent);
       await this.persistAndEmitState(agent);
 
-      const bufferedResolution = agent.bufferedPermissionResolutions.get(requestId);
-      if (bufferedResolution) {
-        agent.bufferedPermissionResolutions.delete(requestId);
-        this.dispatchStream(agent.id, bufferedResolution, {
-          timestamp: new Date().toISOString(),
-          caller: this.consumePermissionCaller(agent, requestId),
-        });
-      }
+      this.dispatchBufferedPermissionResolution(agent, requestId);
 
       return result;
     } catch (error) {
-      if (clearPermissionCaller) {
+      if (isPermissionCleared) {
         agent.permissionCallers.delete(requestId);
       } else {
         restoreCaller();
