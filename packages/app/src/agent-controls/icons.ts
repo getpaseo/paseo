@@ -63,7 +63,7 @@ export function getAgentModeOptionIcon(
   return icon ? MODE_ICONS[icon] : undefined;
 }
 
-/** A built-in control names its icon in kebab case; a plugin provider names a Lucide icon. */
+/** Built-in controls resolve from FEATURE_ICONS; plugin providers name a Lucide icon. */
 export function getAgentFeatureIcon(icon?: string): AgentControlIcon {
   if (!icon) return Settings2;
   if (FEATURE_ICONS[icon]) return FEATURE_ICONS[icon];
