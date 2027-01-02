@@ -3077,7 +3077,11 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       return { model: this.currentModel };
     }
 
-    await this.setModelWithSelection({ modelId, selection: this.resolveModelSelection(modelId) });
+    await this.setModelWithSelection({
+      modelId,
+      selection: this.resolveModelSelection(modelId),
+      rejectUnchanged: true,
+    });
     return { model: this.currentModel };
   }
 
@@ -3097,9 +3101,11 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
   private async setModelWithSelection({
     modelId,
     selection,
+    rejectUnchanged = false,
   }: {
     modelId: string;
     selection: ACPModelSelection;
+    rejectUnchanged?: boolean;
   }): Promise<void> {
     if (!this.connection || !this.sessionId) {
       throw new Error("ACP session not initialized");
@@ -3151,13 +3157,14 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
         value: modelId,
       }),
     );
-    this.currentModel = this.applyConfigOptionResponse({
+    const appliedModel = this.applyConfigOptionResponse({
       response,
       configId: modelOption.id,
       category: "model",
       requestedValue: modelId,
       label: "model",
     });
+    this.currentModel = appliedModel;
     this.syncThinkingAfterConfigChange("model");
     this.reportFeatureChanges(before);
     this.pushEvent({
@@ -3165,6 +3172,17 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       provider: this.provider,
       runtimeInfo: this.runtimeInfo(),
     });
+    if (appliedModel !== modelId) {
+      if (rejectUnchanged) {
+        throw new Error(
+          `${this.provider} kept model "${appliedModel}" instead of switching to "${modelId}"`,
+        );
+      }
+      this.logger.warn(
+        { configId: modelOption.id, requested: modelId, current: appliedModel },
+        `ACP setSessionConfigOption kept model "${appliedModel}" instead of applying "${modelId}"`,
+      );
+    }
   }
 
   async setThinkingOption(thinkingOptionId: string | null): Promise<void> {
