@@ -23732,8 +23732,22 @@ test("preserves non-turn pending permissions on interrupt settlement and clears 
     "child-perm",
   ]);
 
-  await manager.closeAgent(agentId);
-  expect(manager.getAgent(agentId)?.pendingPermissions.size ?? 0).toBe(0);
+  let closedPendingCount: number | null = null;
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.lifecycle === "closed") {
+        closedPendingCount = event.agent.pendingPermissions.size;
+      }
+    },
+    { agentId, replayState: false },
+  );
+  try {
+    await manager.closeAgent(agentId);
+  } finally {
+    unsubscribe();
+  }
+  expect(manager.getAgent(agentId)).toBeNull();
+  expect(closedPendingCount).toBe(0);
 });
 
 test("clears an untagged pending permission on turn_failed when the provider already dropped it silently", async () => {

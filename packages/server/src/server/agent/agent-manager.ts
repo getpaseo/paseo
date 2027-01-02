@@ -9680,7 +9680,10 @@ export class AgentManager {
         turnId === undefined || agent.pendingPermissionTurnIds.get(requestId) === turnId;
       // Providers that omit turnId on permission_requested (e.g. Codex) may clear approvals
       // silently on turn failure/cancel without emitting permission_resolved.
-      const droppedByProvider = providerPendingIds !== null && !providerPendingIds.has(requestId);
+      const droppedByProvider =
+        providerPendingIds !== null &&
+        !providerPendingIds.has(requestId) &&
+        !agent.inFlightPermissionResponses.has(requestId);
       if (!ownedByTurn && !droppedByProvider) {
         continue;
       }

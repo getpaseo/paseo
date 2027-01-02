@@ -2126,8 +2126,15 @@ class PluginAgentSession implements AgentSession {
     event: Extract<ProviderEvent, { type: "session.permission" }>,
   ): AgentStreamEvent {
     const request: AgentPermissionRequest = { ...event.request, provider: this.provider };
-    const turnId =
-      event.turnId === null ? undefined : (event.turnId ?? this.currentTurnId ?? undefined);
+    // Explicit null marks non-turn/child scope; omitted inherits currentTurnId for legacy plugins.
+    let turnId: string | undefined;
+    if (event.turnId === null) {
+      turnId = undefined;
+    } else if (event.turnId !== undefined) {
+      turnId = event.turnId;
+    } else {
+      turnId = this.currentTurnId ?? undefined;
+    }
     this.pendingPermissions.set(request.id, { request, turnId });
     return {
       type: "permission_requested",
