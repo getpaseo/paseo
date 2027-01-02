@@ -133,9 +133,8 @@ function applyRuntimeSettingsToClaudeOptions(
       const child = spawnProcess(jsRuntimeCommand.command, jsRuntimeCommand.args, {
         wrap,
         cwd: spawnOptions.cwd,
-        ...(jsRuntimeCommand.usesSelfRuntime
-          ? { env: jsRuntimeCommand.env, envMode: "internal" as const }
-          : providerEnvSpec),
+        env: jsRuntimeCommand.env,
+        envMode: jsRuntimeCommand.envMode,
         signal: spawnOptions.signal,
         stdio: ["pipe", "pipe", "pipe"],
         // Bypass cmd.exe on Windows: the SDK passes --mcp-config with inline JSON

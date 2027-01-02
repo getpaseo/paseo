@@ -1,4 +1,3 @@
-import type { ForkOptions, fork as nodeFork } from "node:child_process";
 import { fileURLToPath } from "url";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -86,22 +85,6 @@ function resolveDevWorkerExecArgv(): string[] {
   return devArgs;
 }
 
-function resolveForkEntryPath(entry: Parameters<typeof nodeFork>[0]): string {
-  if (typeof entry === "string") {
-    return entry;
-  }
-  if (entry instanceof URL) {
-    return fileURLToPath(entry);
-  }
-  return entry.toString();
-}
-
-function isStringArray(
-  value: readonly string[] | ForkOptions | undefined,
-): value is readonly string[] {
-  return Array.isArray(value);
-}
-
 async function main(): Promise<void> {
   const config = parseConfig(process.argv.slice(2));
   const workerEntry = config.devMode ? resolveDevWorkerEntry() : resolveWorkerEntry();
@@ -146,32 +129,18 @@ async function main(): Promise<void> {
     });
   };
 
-  const forkDaemonWorker: typeof nodeFork = (
-    entry,
-    argsOrOptions?: readonly string[] | ForkOptions,
-    maybeOptions?: ForkOptions,
-  ) => {
-    const args = isStringArray(argsOrOptions) ? argsOrOptions : [];
-    const options = isStringArray(argsOrOptions) ? maybeOptions : argsOrOptions;
-    return spawnInternalIpcWorker({
-      role: "daemon-worker",
-      scriptPath: resolveForkEntryPath(entry),
-      args,
-      extraExecArgv: devExecArgv,
-      env: options?.env,
-      stdio: options?.stdio ?? ["ignore", "pipe", "pipe", "ipc"],
-      detached: options?.detached,
-      windowsHide: options?.windowsHide,
-    });
-  };
-
   const supervisor = runSupervisor({
     name: "DaemonRunner",
     startupMessage: "Starting daemon worker (IPC restart and crash restart enabled)",
     resolveWorkerEntry: () => workerEntry,
     workerArgs: config.workerArgs,
     workerEnv,
-    fork: forkDaemonWorker,
+    workerExecArgv: devExecArgv,
+    launchWorker: (launch) =>
+      spawnInternalIpcWorker({
+        role: "daemon-worker",
+        ...launch,
+      }),
     restartOnCrash: true,
     logFile: supervisorLogFile,
     onWorkerReady: async ({ listen, serverId, ownerEndpoint }) => {

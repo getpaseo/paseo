@@ -1,6 +1,6 @@
 import type { ChildProcess, ForkOptions } from "node:child_process";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +17,21 @@ import {
 
 function makeTempDir(prefix: string): string {
   return createTempDirSync(prefix);
+}
+
+interface RecordedForkCall {
+  readonly modulePath: string | URL;
+  readonly args: readonly string[] | undefined;
+  readonly options: ForkOptions | undefined;
+}
+
+function createForkRecorder(fakeChild: ChildProcess = { pid: 123 } as ChildProcess) {
+  const calls: RecordedForkCall[] = [];
+  const forkImpl = ((modulePath: string | URL, args?: readonly string[], options?: ForkOptions) => {
+    calls.push({ modulePath, args, options });
+    return fakeChild;
+  }) as typeof import("node:child_process").fork;
+  return { calls, forkImpl, fakeChild };
 }
 
 afterEach(() => {
@@ -135,22 +150,42 @@ describe("buildInternalWorkerCommand", () => {
     },
   );
 
-  it("supports explicit scriptPath and execArgv overrides for copied terminal-worker bundles", () => {
-    const command = buildInternalWorkerCommand({
+  it("derives role loader flags alongside extraExecArgv for both staged .mjs bundles and dev .ts entries", () => {
+    const staged = buildInternalWorkerCommand({
       role: "terminal-worker",
       scriptPath: "/home/alice/.paseo/terminal-worker/1.0.0-abc/terminal-worker.mjs",
-      execArgv: ["--require", "/tmp/gate.cjs"],
+      extraExecArgv: ["--require", "/tmp/gate.cjs"],
       args: ["--launch", "--record-id", "rec-1"],
       runtime: PLAIN_NODE_RUNTIME,
     });
 
-    expect(command.args).toEqual([
+    expect(staged.args).toEqual([
       "--require",
       "/tmp/gate.cjs",
       "/home/alice/.paseo/terminal-worker/1.0.0-abc/terminal-worker.mjs",
       "--launch",
       "--record-id",
       "rec-1",
+    ]);
+
+    const dev = buildInternalWorkerCommand({
+      role: "terminal-worker",
+      scriptPath: "/repo/packages/server/src/terminal/terminal-worker-process.ts",
+      extraExecArgv: ["--require", "/tmp/gate.cjs"],
+      args: ["--launch"],
+      runtime: PLAIN_NODE_RUNTIME,
+    });
+
+    expect(dev.args.slice(0, 4)).toEqual([
+      "--require",
+      "/tmp/gate.cjs",
+      "--experimental-strip-types",
+      "--import",
+    ]);
+    expect(dev.args[4]).toContain("ts-extension-loader.mjs");
+    expect(dev.args.slice(5)).toEqual([
+      "/repo/packages/server/src/terminal/terminal-worker-process.ts",
+      "--launch",
     ]);
   });
 
@@ -244,21 +279,13 @@ describe("buildInternalWorkerCommand", () => {
 
 describe("spawnInternalIpcWorker", () => {
   it("forks plugin-process with advanced serialization, windowsHide, and strip-types in dev", () => {
-    const calls: Array<{
-      modulePath: string | URL;
-      args: readonly string[] | undefined;
-      options: ForkOptions | undefined;
-    }> = [];
-    const fakeChild = { pid: 123 } as ChildProcess;
+    const { calls, forkImpl, fakeChild } = createForkRecorder();
 
     const child = spawnInternalIpcWorker({
       role: "plugin-process",
       stdio: ["ignore", "pipe", "pipe", "ipc"],
       runtime: { ...PLAIN_NODE_RUNTIME, moduleUrl: SOURCE_MODULE_URL },
-      forkImpl: ((modulePath: string | URL, args?: readonly string[], options?: ForkOptions) => {
-        calls.push({ modulePath, args, options });
-        return fakeChild;
-      }) as typeof import("node:child_process").fork,
+      forkImpl,
     });
 
     expect(child).toBe(fakeChild);
@@ -277,104 +304,88 @@ describe("spawnInternalIpcWorker", () => {
     expect(calls[0]!.options?.env).toBeUndefined();
   });
 
-  it("sets an explicit safe cwd outside dirname(process.execPath) for plugin-process on Windows", () => {
-    const observed: Array<ForkOptions | undefined> = [];
-    const forkImpl = ((
-      _modulePath: string | URL,
-      _args?: readonly string[],
-      options?: ForkOptions,
-    ) => {
-      observed.push(options);
-      return {} as ChildProcess;
-    }) as typeof import("node:child_process").fork;
-
-    spawnInternalIpcWorker({
-      role: "plugin-process",
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-      forkImpl,
+  it.each([
+    {
+      name: "relocates plugin-process out of dirname(process.execPath) to tmpdir on Windows",
       runtime: {
-        platform: "win32",
+        platform: "win32" as const,
         execPath: "C:\\Users\\alice\\AppData\\Local\\Programs\\Paseo\\Paseo.exe",
+        cwd: "C:\\Users\\alice\\AppData\\Local\\Programs\\Paseo",
         tmpdir: "C:\\Users\\alice\\AppData\\Local\\Temp",
         homedir: "C:\\Users\\alice",
         moduleUrl: BUILT_MODULE_URL,
       },
-    });
-
-    expect(observed[0]?.cwd).toBe("C:\\Users\\alice\\AppData\\Local\\Temp");
-    expect(String(observed[0]?.cwd).toLowerCase()).not.toBe(
-      "c:\\users\\alice\\appdata\\local\\programs\\paseo",
-    );
-  });
-
-  it("falls back to homedir when tmpdir equals dirname(process.execPath) on Windows", () => {
-    const observed: Array<ForkOptions | undefined> = [];
-    const forkImpl = ((
-      _modulePath: string | URL,
-      _args?: readonly string[],
-      options?: ForkOptions,
-    ) => {
-      observed.push(options);
-      return {} as ChildProcess;
-    }) as typeof import("node:child_process").fork;
-
-    spawnInternalIpcWorker({
-      role: "plugin-process",
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-      forkImpl,
+      expectedCwd: "C:\\Users\\alice\\AppData\\Local\\Temp",
+    },
+    {
+      name: "preserves current cwd on Windows when already outside dirname(process.execPath)",
       runtime: {
-        platform: "win32",
+        platform: "win32" as const,
+        execPath: "C:\\Users\\alice\\AppData\\Local\\Programs\\Paseo\\Paseo.exe",
+        cwd: "C:\\Users\\alice\\.paseo",
+        tmpdir: "C:\\Users\\alice\\AppData\\Local\\Temp",
+        homedir: "C:\\Users\\alice",
+        moduleUrl: BUILT_MODULE_URL,
+      },
+      expectedCwd: "C:\\Users\\alice\\.paseo",
+    },
+    {
+      name: "falls back to homedir when tmpdir equals dirname(process.execPath) on Windows",
+      runtime: {
+        platform: "win32" as const,
         execPath: "C:\\Temp\\Paseo.exe",
+        cwd: "c:\\temp\\",
         tmpdir: "c:\\temp\\",
         homedir: "C:\\Users\\alice",
         moduleUrl: BUILT_MODULE_URL,
       },
-    });
-
-    expect(observed[0]?.cwd).toBe("C:\\Users\\alice");
-  });
-
-  it("falls back to parent directory when both tmpdir and homedir equal dirname(process.execPath) on Windows", () => {
-    const observed: Array<ForkOptions | undefined> = [];
-    const forkImpl = ((
-      _modulePath: string | URL,
-      _args?: readonly string[],
-      options?: ForkOptions,
-    ) => {
-      observed.push(options);
-      return {} as ChildProcess;
-    }) as typeof import("node:child_process").fork;
+      expectedCwd: "C:\\Users\\alice",
+    },
+    {
+      name: "falls back to homedir when tmpdir does not exist on Windows",
+      runtime: {
+        platform: "win32" as const,
+        execPath: "C:\\Users\\alice\\AppData\\Local\\Programs\\Paseo\\Paseo.exe",
+        cwd: "C:\\Users\\alice\\AppData\\Local\\Programs\\Paseo",
+        tmpdir: "C:\\Missing\\Temp",
+        homedir: "C:\\Users\\alice",
+        pathExists: (candidate: string) => candidate !== "C:\\Missing\\Temp",
+        moduleUrl: BUILT_MODULE_URL,
+      },
+      expectedCwd: "C:\\Users\\alice",
+    },
+    {
+      name: "falls back to parent directory when both tmpdir and homedir equal dirname(process.execPath) on Windows",
+      runtime: {
+        platform: "win32" as const,
+        execPath: "C:\\Users\\alice\\Paseo.exe",
+        cwd: "C:\\Users\\alice",
+        tmpdir: "C:\\Users\\alice",
+        homedir: "C:\\Users\\alice",
+        moduleUrl: BUILT_MODULE_URL,
+      },
+      expectedCwd: "C:\\Users",
+    },
+  ])("$name", ({ runtime, expectedCwd }) => {
+    const { calls, forkImpl } = createForkRecorder();
 
     spawnInternalIpcWorker({
       role: "plugin-process",
       stdio: ["ignore", "pipe", "pipe", "ipc"],
       forkImpl,
-      runtime: {
-        platform: "win32",
-        execPath: "C:\\Users\\alice\\Paseo.exe",
-        tmpdir: "C:\\Users\\alice",
-        homedir: "C:\\Users\\alice",
-        moduleUrl: BUILT_MODULE_URL,
-      },
+      runtime,
     });
 
-    expect(observed[0]?.cwd).toBe("C:\\Users");
+    expect(calls[0]?.options?.cwd).toBe(expectedCwd);
   });
 
   it("honors an explicit caller cwd for plugin-process on Windows and leaves cwd unset for other roles", () => {
-    const observed: Array<ForkOptions | undefined> = [];
-    const forkImpl = ((
-      _modulePath: string | URL,
-      _args?: readonly string[],
-      options?: ForkOptions,
-    ) => {
-      observed.push(options);
-      return {} as ChildProcess;
-    }) as typeof import("node:child_process").fork;
+    const { calls, forkImpl } = createForkRecorder();
 
     const winRuntime = {
       platform: "win32" as const,
       execPath: "C:\\Program Files\\Paseo\\Paseo.exe",
+      cwd: "C:\\Program Files\\Paseo",
       tmpdir: "C:\\Temp",
       homedir: "C:\\Users\\alice",
       moduleUrl: BUILT_MODULE_URL,
@@ -394,13 +405,66 @@ describe("spawnInternalIpcWorker", () => {
       runtime: winRuntime,
     });
 
-    expect(observed[0]?.cwd).toBe("D:\\work");
-    expect(observed[1]?.cwd).toBeUndefined();
+    expect(calls[0]?.options?.cwd).toBe("D:\\work");
+    expect(calls[1]?.options?.cwd).toBeUndefined();
   });
+
+  it.runIf(process.platform === "win32")(
+    "resolves bare paseo command via PATH rather than a decoy executable in dirname(process.execPath) on Windows",
+    async () => {
+      const root = makeTempDir("paseo-win-plugin-cwd-");
+      const installDir = path.join(root, "install");
+      const pathDir = path.join(root, "path-bin");
+      mkdirSync(installDir, { recursive: true });
+      mkdirSync(pathDir, { recursive: true });
+
+      writeFileSync(path.join(installDir, "paseo.cmd"), "@echo decoy-install-dir\r\n");
+      writeFileSync(path.join(pathDir, "paseo.cmd"), "@echo cli-from-path\r\n");
+
+      const probeScript = path.join(root, "probe-worker.mjs");
+      writeFileSync(
+        probeScript,
+        `
+        import { execFileSync } from "node:child_process";
+        const env = { ...process.env };
+        for (const key of Object.keys(env)) {
+          if (key.toLowerCase() === "nodefaultcurrentdirectoryinexepath") delete env[key];
+        }
+        const output = execFileSync("cmd.exe", ["/c", "paseo", "--version"], { encoding: "utf8", env }).trim();
+        process.send?.({ cwd: process.cwd(), output });
+        `,
+      );
+
+      const child = spawnInternalIpcWorker({
+        role: "plugin-process",
+        scriptPath: probeScript,
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+        env: {
+          ...process.env,
+          PATH: `${pathDir}${path.delimiter}${process.env.PATH ?? ""}`,
+        },
+        runtime: {
+          execPath: path.join(installDir, "Paseo.exe"),
+          cwd: installDir,
+        },
+      });
+
+      const result = await new Promise<{ cwd: string; output: string }>((resolve, reject) => {
+        child.once("message", (message) => resolve(message as { cwd: string; output: string }));
+        child.once("error", reject);
+        child.once("exit", (code) => {
+          if (code !== 0) reject(new Error(`probe worker exited with code ${code}`));
+        });
+      });
+
+      expect(result.cwd.toLowerCase()).not.toBe(installDir.toLowerCase());
+      expect(result.output).toBe("cli-from-path");
+    },
+  );
 });
 
 describe("resolveExternalJsRuntimeCommand", () => {
-  it("substitutes process.execPath for node and bun without injecting ELECTRON_RUN_AS_NODE on plain Node", () => {
+  it("substitutes process.execPath for node and bun with external envMode on plain Node", () => {
     const env = createExternalProcessEnv({ PATH: "/usr/bin", CUSTOM: "yes" });
 
     for (const requestedCommand of ["node", "bun"]) {
@@ -413,13 +477,13 @@ describe("resolveExternalJsRuntimeCommand", () => {
 
       expect(resolved.command).toBe(PLAIN_NODE_RUNTIME.execPath);
       expect(resolved.args).toEqual(["cli.js", "--print"]);
-      expect(resolved.usesSelfRuntime).toBe(true);
+      expect(resolved.envMode).toBe("external");
       expect(resolved.env.CUSTOM).toBe("yes");
       expect(resolved.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
     }
   });
 
-  it("injects ELECTRON_RUN_AS_NODE=1 when running under Electron (via versions.electron or host env) without mutating input env", () => {
+  it("injects ELECTRON_RUN_AS_NODE=1 and returns internal envMode when running under Electron without mutating input env", () => {
     const inputEnv = createExternalProcessEnv({ PATH: "/usr/bin", CUSTOM: "yes" });
 
     const viaVersions = resolveExternalJsRuntimeCommand({
@@ -432,7 +496,7 @@ describe("resolveExternalJsRuntimeCommand", () => {
         versions: { node: "22.20.5", electron: "44.0.0" },
       },
     });
-    expect(viaVersions.usesSelfRuntime).toBe(true);
+    expect(viaVersions.envMode).toBe("internal");
     expect(viaVersions.env.ELECTRON_RUN_AS_NODE).toBe("1");
     expect(inputEnv.ELECTRON_RUN_AS_NODE).toBeUndefined();
 
@@ -446,11 +510,11 @@ describe("resolveExternalJsRuntimeCommand", () => {
         versions: { node: "22.20.5" },
       },
     });
-    expect(viaHostEnv.usesSelfRuntime).toBe(true);
+    expect(viaHostEnv.envMode).toBe("internal");
     expect(viaHostEnv.env.ELECTRON_RUN_AS_NODE).toBe("1");
   });
 
-  it("passes native binary commands through unchanged with usesSelfRuntime false", () => {
+  it("passes native binary commands through unchanged with external envMode", () => {
     const inputEnv = createExternalProcessEnv({ PATH: "/usr/bin" });
     const resolved = resolveExternalJsRuntimeCommand({
       requestedCommand: "/usr/local/bin/claude",
@@ -461,7 +525,7 @@ describe("resolveExternalJsRuntimeCommand", () => {
 
     expect(resolved.command).toBe("/usr/local/bin/claude");
     expect(resolved.args).toEqual(["--output-format", "stream-json"]);
-    expect(resolved.usesSelfRuntime).toBe(false);
+    expect(resolved.envMode).toBe("external");
     expect(resolved.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
   });
 });
@@ -504,6 +568,38 @@ describe("shouldAutoStartScriptEntry", () => {
         platform: "win32",
       }),
     ).toBe(false);
+  });
+
+  it("returns true when a real Node child is launched through a symlinked parent directory", () => {
+    const root = makeTempDir("paseo-symlink-entry-");
+    const realDir = path.join(root, "real-home");
+    const linkDir = path.join(root, "link-home");
+    mkdirSync(realDir, { recursive: true });
+    symlinkSync(realDir, linkDir, process.platform === "win32" ? "junction" : "dir");
+
+    const entryPath = path.join(realDir, "worker.ts");
+    const symlinkedEntryPath = path.join(linkDir, "worker.ts");
+    const indexUrl = new URL("./index.ts", import.meta.url).href;
+    writeFileSync(
+      entryPath,
+      `import { shouldAutoStartScriptEntry } from ${JSON.stringify(indexUrl)};\nconsole.log(String(shouldAutoStartScriptEntry(import.meta.url)));\n`,
+    );
+
+    const direct = spawnSync(
+      process.execPath,
+      [...tsLoaderExecArgv(entryPath, "strip-types"), entryPath],
+      { encoding: "utf8" },
+    );
+    expect(direct.status, direct.stderr).toBe(0);
+    expect(direct.stdout.trim()).toBe("true");
+
+    const viaSymlink = spawnSync(
+      process.execPath,
+      [...tsLoaderExecArgv(symlinkedEntryPath, "strip-types"), symlinkedEntryPath],
+      { encoding: "utf8" },
+    );
+    expect(viaSymlink.status, viaSymlink.stderr).toBe(0);
+    expect(viaSymlink.stdout.trim()).toBe("true");
   });
 
   it("returns false when argv[1] is absent or moduleUrl is not a file URL", () => {

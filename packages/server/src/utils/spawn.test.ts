@@ -208,7 +208,7 @@ describe("execCommand", () => {
 
     const result = await execCommand(command.command, command.args, {
       env: command.env,
-      envMode: "internal",
+      envMode: command.envMode,
     });
 
     expect(parsePrintedEnv(result.stdout)).toEqual({

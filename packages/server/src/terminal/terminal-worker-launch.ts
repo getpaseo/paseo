@@ -37,7 +37,7 @@ export async function launchTerminalWorker(input: {
   const launch = buildInternalWorkerCommand({
     role: "terminal-worker",
     scriptPath: entry.scriptPath,
-    execArgv: entry.execArgv,
+    extraExecArgv: entry.execArgv,
     args: [
       "--launch",
       "--record-id",

@@ -15,7 +15,6 @@ import { access, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { tsLoaderExecArgv } from "../server/internal-process/index.js";
 import { ensurePrivateDirectory } from "../server/private-files.js";
 import { listTerminalWorkerRecords, terminalWorkerDirectory } from "./terminal-worker-record.js";
 
@@ -62,7 +61,7 @@ export function resolveTerminalWorkerEntry(input: {
     const scriptPath = fileURLToPath(new URL("./terminal-worker-process.ts", import.meta.url));
     return {
       scriptPath,
-      execArgv: tsLoaderExecArgv(scriptPath, "strip-types"),
+      execArgv: [],
       runtime: null,
     };
   }

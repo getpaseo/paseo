@@ -108,6 +108,8 @@ test("traced daemon closure ships runtime dependencies and OpenCode bridge plugi
     }
 
     for (const requiredAsset of [
+      "packages/server/dist/server/server/plugins/plugin-process.js",
+      "packages/server/dist/server/server/plugins/compiler-worker.js",
       "packages/server/dist/server/skills/paseo/SKILL.md",
       "packages/server/dist/server/terminal-worker/terminal-worker.mjs",
       "packages/server/dist/server/terminal-worker/wasm/ghostty-vt.wasm",
