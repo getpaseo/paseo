@@ -2549,6 +2549,8 @@ async function assemblePaseoDaemon({
   };
 
   const stop = async (options?: { keepTerminals?: boolean }) => {
+    // Before the first await: provider runtimes can exit from the same stop signal meanwhile.
+    agentManager.beginShutdown();
     try {
       // First, so nothing below starts another resume or releases messages waiting for one.
       restartRecovery.close();
