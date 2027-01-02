@@ -256,12 +256,13 @@ function expectSameHistory(
   target: TimelineScope = scope,
 ): void {
   expect(sqlite.head(target)).toEqual(memory.head(target));
-  expect(readAllBackendRows(sqlite, target)).toEqual(readAllBackendRows(memory, target));
+  const memoryRows = readAllBackendRows(memory, target);
+  expect(readAllBackendRows(sqlite, target)).toEqual(memoryRows);
   expect(sqlite.retiredRows(target)).toEqual(memory.retiredRows(target));
   expect(sqlite.promptRows(target)).toEqual(memory.promptRows(target));
   expect(sqlite.lastItem(target)).toEqual(memory.lastItem(target));
   expect(sqlite.lastAssistantMessage(target)).toEqual(memory.lastAssistantMessage(target));
-  for (const turnId of new Set(readAllBackendRows(memory, target).map((row) => row.turnId))) {
+  for (const turnId of new Set(memoryRows.map((row) => row.turnId))) {
     expect(sqlite.lastAssistantMessage(target, turnId)).toEqual(
       memory.lastAssistantMessage(target, turnId),
     );
