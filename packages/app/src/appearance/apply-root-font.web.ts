@@ -21,26 +21,26 @@ const STYLE_ID = "paseo-ui-font";
 const SELECTOR =
   ':is(#root, #overlay-root) *:not([data-pmono]):not([data-pmono] *):not([role="math"]):not([role="math"] *):not(.katex):not(.katex *)';
 
-/** The injected rule. Exported so a test can pin the fallback stack. */
-export function buildRootUiFontRule(fallbackStack: string): string {
-  // The stack goes into a `var()` fallback, which ends at the first unbalanced `)`.
-  // The default stack is a plain comma list, but a caller may pass anything.
-  const safeFallback = fallbackStack
-    .replace(/[<>{};()]/g, "")
-    .replace(/\s+/g, " ")
+function sanitizeCssFontStack(fontStack: string): string {
+  // Strip anything that could break out of the CSS value or a `var()` fallback;
+  // commas/quotes/spaces in a font stack are fine.
+  return fontStack
+    .replace(/[<>{}();]/g, "")
+    .replace(/[\r\n]/g, " ")
     .trim();
+}
+
+function buildRootUiFontRule(fallbackStack: string): string {
+  const safeFallback = sanitizeCssFontStack(fallbackStack);
   const fallback = safeFallback.length > 0 ? `,${safeFallback}` : "";
   return `${SELECTOR}{font-family:var(--paseo-ui-font${fallback});}`;
 }
 
+const RULE = buildRootUiFontRule(DEFAULT_UI_FONT_STACK);
+
 export function applyRootUiFont(uiFontStack: string): void {
   if (typeof document === "undefined") return;
-  // Strip anything that could break out of the CSS value; commas/quotes/spaces in a
-  // font stack are fine.
-  const value = uiFontStack
-    .replace(/[<>{}();]/g, "")
-    .replace(/[\r\n]/g, " ")
-    .trim();
+  const value = sanitizeCssFontStack(uiFontStack);
   if (value.length === 0) return;
 
   document.documentElement.style.setProperty("--paseo-ui-font", value);
@@ -51,7 +51,7 @@ export function applyRootUiFont(uiFontStack: string): void {
   if (!style) {
     style = document.createElement("style");
     style.id = STYLE_ID;
-    style.textContent = buildRootUiFontRule(DEFAULT_UI_FONT_STACK);
+    style.textContent = RULE;
     document.head.appendChild(style);
   }
 }
