@@ -182,6 +182,7 @@ export class VoiceSession {
   private readonly sttLanguage: string;
 
   private abortController: AbortController;
+  private speakQueue: Promise<void> = Promise.resolve();
   private closed = false;
   private readonly onIdle: (() => void) | undefined;
   private processingPhase: ProcessingPhase = "idle";
@@ -1094,27 +1095,34 @@ export class VoiceSession {
       while (this.userTurn) {
         if (!(await this.waitForUserTurnEnd(signal))) return;
       }
-      const abortSignal = signal
-        ? AbortSignal.any([signal, this.abortController.signal])
-        : this.abortController.signal;
-      await this.ttsManager.generateAndWaitForPlayback(
-        text,
-        (msg) => this.emit(msg),
-        abortSignal,
-        true,
-      );
-      this.sessionLogger.info(
-        { agentId, textLength: text.length },
-        "Voice speak tool call finished playback",
-      );
-      this.emit({
-        type: "activity_log",
-        payload: {
-          id: uuidv4(),
-          timestamp: new Date(),
-          type: "assistant",
-          content: text,
-        },
+      // The tool returns at once: the agent goes on working while the sentence plays. Sentences play in
+      // call order. An interruption aborts this controller, which also drops the queued ones. The tool
+      // call's own signal is not used here because it ends with the call.
+      const abortSignal = this.abortController.signal;
+      const play = async () => {
+        if (abortSignal.aborted) return;
+        await this.ttsManager.generateAndWaitForPlayback(
+          text,
+          (msg) => this.emit(msg),
+          abortSignal,
+          true,
+        );
+        this.sessionLogger.info(
+          { agentId, textLength: text.length },
+          "Voice speak tool call finished playback",
+        );
+        this.emit({
+          type: "activity_log",
+          payload: {
+            id: uuidv4(),
+            timestamp: new Date(),
+            type: "assistant",
+            content: text,
+          },
+        });
+      };
+      this.speakQueue = this.speakQueue.then(play).catch((error) => {
+        this.sessionLogger.warn({ err: error, agentId }, "Voice speak playback failed");
       });
     });
 
