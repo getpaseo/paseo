@@ -115,7 +115,7 @@ function WebLink(props: LinkRendererProps) {
   if (mode === "press") {
     return <PressOnlyWebLink anchorProps={props.anchorProps}>{props.children}</PressOnlyWebLink>;
   }
-  return <NavigableWebLink {...props} />;
+  return <NavigableWebLink {...props} sameDocument={mode === "heading"} />;
 }
 
 function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
@@ -138,7 +138,13 @@ function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
   return rawHref;
 }
 
-function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRendererProps) {
+function NavigableWebLink({
+  link,
+  anchorProps,
+  plainText,
+  children,
+  sameDocument = false,
+}: LinkRendererProps & { sameDocument?: boolean }) {
   const forgeShorthand = useForgeShorthand();
   // A forge reference like `#12` carries its web URL so hover, copy and new-tab opens work.
   const forgeUrl = link.sourceType === "text" ? forgeShorthand?.resolve(link.url) : null;
@@ -164,16 +170,19 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
   // Selection copy pastes a link Paseo recognized as the text the reply showed.
   const recognized = isRecognizedLink(link);
   const copyAnchorProps = useMemo(() => {
+    const cleaned = sameDocument
+      ? { ...anchorProps, target: undefined, rel: undefined }
+      : anchorProps;
     const base =
-      hasTooltipContent && anchorProps.title !== undefined
+      hasTooltipContent && cleaned.title !== undefined
         ? {
-            ...anchorProps,
+            ...cleaned,
             title: undefined,
-            [MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE]: anchorProps.title,
+            [MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE]: cleaned.title,
           }
-        : anchorProps;
+        : cleaned;
     return recognized ? { ...base, [MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE]: "true" } : base;
-  }, [anchorProps, hasTooltipContent, recognized]);
+  }, [anchorProps, hasTooltipContent, recognized, sameDocument]);
   const openLinkMenu = useOpenLinkMenu();
   const handleContextMenu = useStableEvent((event: MouseEvent) => {
     const point = { x: event.pageX, y: event.pageY };

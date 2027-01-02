@@ -13,14 +13,18 @@ async function openNestedGuide(page: Page): Promise<void> {
   await openFileFromExplorer(page, "guide.md");
 }
 
-async function followDetailsLink(page: Page): Promise<void> {
-  await page
-    .getByTestId("markdown-preview-frame")
-    .getByRole("link", { name: "Details", exact: true })
-    .click();
+async function followPreviewLink(page: Page, name: string): Promise<void> {
+  await page.getByTestId("markdown-preview-frame").getByRole("link", { name, exact: true }).click();
 }
 
-test("Markdown preview resolves a relative link from the document directory", async ({
+function fillerSection(count: number): string {
+  return Array.from(
+    { length: count },
+    (_, index) => `Introductory section paragraph ${index + 1} with enough content to scroll.`,
+  ).join("\n\n");
+}
+
+test("Markdown preview scrolls TOC heading links and resolves relative file links", async ({
   page,
   withWorkspace,
 }) => {
@@ -28,7 +32,21 @@ test("Markdown preview resolves a relative link from the document directory", as
   await mkdir(path.join(workspace.repoPath, "docs/guide"), { recursive: true });
   await writeFile(
     path.join(workspace.repoPath, "docs/guide.md"),
-    "# Guide\n\n[Details](guide/details.md)\n",
+    [
+      "# Guide",
+      "",
+      "- [오류 처리](#6-오류-처리)",
+      "",
+      fillerSection(40),
+      "",
+      "## 6. 오류 처리",
+      "",
+      "Error handling notes.",
+      "",
+      "[Details](guide/details.md#section)",
+      "",
+      fillerSection(12),
+    ].join("\n"),
   );
   await writeFile(
     path.join(workspace.repoPath, "docs/guide/details.md"),
@@ -37,11 +55,20 @@ test("Markdown preview resolves a relative link from the document directory", as
   await workspace.navigateTo();
 
   await openNestedGuide(page);
-  await followDetailsLink(page);
+  const preview = page.getByTestId("markdown-preview-frame");
 
-  await expect(
-    page
-      .getByTestId("markdown-preview-frame")
-      .getByText("Nested details destination", { exact: true }),
-  ).toBeVisible();
+  await test.step("scrolls to a same-document heading from a TOC link", async () => {
+    const errorHeading = preview.getByRole("heading", { name: "6. 오류 처리", exact: true });
+    await expect(errorHeading).not.toBeInViewport();
+
+    await followPreviewLink(page, "오류 처리");
+
+    await expect(errorHeading).toBeInViewport();
+  });
+
+  await test.step("opens a relative file link with a fragment from the document directory", async () => {
+    await followPreviewLink(page, "Details");
+
+    await expect(preview.getByText("Nested details destination", { exact: true })).toBeVisible();
+  });
 });

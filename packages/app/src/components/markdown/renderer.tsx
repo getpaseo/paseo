@@ -1,4 +1,5 @@
 import {
+  createContext,
   Fragment,
   useEffect,
   memo,
@@ -9,7 +10,9 @@ import {
   useRef,
   useState,
   type ComponentProps,
+  type RefObject,
 } from "react";
+import type { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { decodeString } from "micromark-util-decode-string";
 import {
@@ -73,7 +76,10 @@ import {
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
 import { CodeFenceDocument, CodeFenceRegistryContext, useCodeFenceSegments } from "./fence";
 import { HostMarkdownMatchersContext } from "./host-matchers";
+import { parseHeadingFragment, scrollToMarkdownHeading } from "./heading-link";
 import { LinkModeContext, type LinkMode } from "./link-mode";
+
+const MarkdownDocumentContext = createContext<RefObject<View | null> | null>(null);
 
 export type { MarkdownDestinations };
 export type MarkdownSoftBreaks = "break" | "join";
@@ -220,6 +226,7 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
 
 /** All Markdown surfaces share the same engine and source adaptation. */
 export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRendererProps) {
+  const documentRef = useRef<View>(null);
   const splitRef = useRef<ReturnType<typeof createStreamingMarkdownSplitter> | null>(null);
   const stabilizeTailRef = useRef<
     ReturnType<typeof createStreamingMarkdownStabilizer>["stabilize"] | null
@@ -294,7 +301,13 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
       );
     }
   }
-  return <MarkdownBlockStack>{parts}</MarkdownBlockStack>;
+  return (
+    <MarkdownDocumentContext.Provider value={documentRef}>
+      <MarkdownBlockStack ref={documentRef} documentRoot>
+        {parts}
+      </MarkdownBlockStack>
+    </MarkdownDocumentContext.Provider>
+  );
 });
 
 interface MarkdownPartProps extends MarkdownRendererProps {
@@ -318,12 +331,14 @@ const CommandMarkdownPart = memo(function CommandMarkdownPart(props: MarkdownPar
 type ReadMarkdownLink =
   | { kind: "web"; url: string }
   | { kind: "command"; command: string }
+  | { kind: "heading"; fragment: string }
   | { kind: "source"; source: AssistantFileLinkSource }
   | { kind: "matcher"; press: MarkdownMatcherPress }
   | { kind: "inert" };
 
 function linkModeOf({ kind }: ReadMarkdownLink): LinkMode {
   if (kind === "inert") return "inert";
+  if (kind === "heading") return "heading";
   return kind === "matcher" || kind === "command" ? "press" : "navigate";
 }
 
@@ -428,6 +443,7 @@ function MarkdownPartBody({
   const { markdown, imageSources, linkRecognition, linkSource, isBuiltInLink } = source;
   const { builtInLinkPattern } = source;
   const actions = useAssistantFileLinkActions();
+  const documentRef = useContext(MarkdownDocumentContext);
   const { t } = useTranslation();
   const toast = useOptionalToast();
   // Read where the link is drawn: an overlay can open inside the surface that owns the matchers.
@@ -460,6 +476,10 @@ function MarkdownPartBody({
         const safe = pluginOverviewUrl(url);
         return safe ? { kind: "web", url: safe } : { kind: "inert" };
       }
+      const headingFragment = sourceType === "markdown" ? parseHeadingFragment(url) : null;
+      if (headingFragment !== null) {
+        return { kind: "heading", fragment: headingFragment };
+      }
       return { kind: "source", source: linkSource(url, sourceType) };
     },
     [
@@ -483,6 +503,8 @@ function MarkdownPartBody({
       });
     } else if (link.kind === "command") {
       commandHints?.insert(link.command);
+    } else if (link.kind === "heading") {
+      scrollToMarkdownHeading(documentRef?.current, link.fragment);
     } else if (link.kind === "source") {
       actions.open(link.source, "preferred");
     } else if (link.kind === "matcher") {
