@@ -689,7 +689,9 @@ function createQueryMock() {
     endQuery?.();
   });
   const queryMock = {
-    close: vi.fn(),
+    close: vi.fn(() => {
+      endQuery?.();
+    }),
     return: queryReturn,
     applyFlagSettings: vi.fn(async () => undefined),
     setModel: vi.fn(async () => undefined),
