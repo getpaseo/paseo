@@ -601,7 +601,7 @@ describe("WorkspaceReconciliationService", () => {
       let elapsed: NodeJS.CpuUsage;
       do {
         elapsed = threadCpuUsage(start);
-      } while (elapsed.user + elapsed.system < 60_000);
+      } while (elapsed.user + elapsed.system < 80_000);
       if (running) unrelated = setImmediate(unrelatedWork);
     };
     let unrelated = setImmediate(unrelatedWork);
@@ -627,7 +627,9 @@ describe("WorkspaceReconciliationService", () => {
         allArchived: boolean;
         workerMessages: number;
       };
-      expect(blockingMs).toBeLessThan(20);
+      // Match sibling measureMainThreadWork suites (50ms): Windows GetThreadTimes
+      // 15.625ms tick granularity plus GC pauses can report 31ms on healthy turns.
+      expect(blockingMs).toBeLessThan(50);
       expect(filesystemRequests).toBe(20001);
       expect(changesApplied).toBe(20000);
       expect(allArchived).toBe(true);
