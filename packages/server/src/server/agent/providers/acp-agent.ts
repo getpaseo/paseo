@@ -4655,11 +4655,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       text: pending.text,
       ...(pending.messageId ? { messageId: pending.messageId } : {}),
     };
-    return [
-      sessionId === this.sessionId
-        ? this.wrapTimeline(item)
-        : this.wrapSubagentTimeline(sessionId, item),
-    ];
+    return [this.wrapSessionTimeline(sessionId, item)];
   }
 
   private handleToolCallUpdate(
@@ -4668,7 +4664,6 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     update: ToolCall | ToolCallUpdate,
     previous: ACPToolSnapshot | undefined,
   ): AgentStreamEvent[] {
-    const isRoot = ownerSessionId === this.sessionId;
     const snapshot = this.transformToolSnapshot(
       mergeToolSnapshot({
         toolCallId,
@@ -4701,7 +4696,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     const item: ToolCallTimelineItem = canceledSet?.has(toolCallId)
       ? { ...mapped, status: "canceled", error: null }
       : mapped;
-    events.push(isRoot ? this.wrapTimeline(item) : this.wrapSubagentTimeline(ownerSessionId, item));
+    events.push(this.wrapSessionTimeline(ownerSessionId, item));
     return events;
   }
 

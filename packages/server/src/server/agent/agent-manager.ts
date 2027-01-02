@@ -4192,7 +4192,8 @@ export class AgentManager {
 
       // Preserve existing labels and timeline during reload.
       handedToRegistration = true;
-      const registered = this.registerSession(session, storedConfig, agentId, {
+      // Awaited here so a failed registration reports the closed agent below.
+      const snapshot = await this.registerSession(session, storedConfig, agentId, {
         launchedOptions,
         labels: existing.labels,
         metadata: existing.metadata,
@@ -4209,15 +4210,13 @@ export class AgentManager {
         lastSettledTurnId: existing.lastSettledTurnId ?? null,
         attention: preservedAttention,
         restoring: true,
-      }).then((snapshot) => {
-        this.syncAgentMcpTokenAfterLaunch(agentId, providerLaunchConfig);
-        return snapshot;
       });
+      this.syncAgentMcpTokenAfterLaunch(agentId, providerLaunchConfig);
       return settleRewind
-        ? registered.then((snapshot) => this.settleRewindAfterResume(snapshot))
-        : registered.then((agent) => ({ agent, rewind: "none" as const }));
+        ? this.settleRewindAfterResume(snapshot)
+        : { agent: snapshot, rewind: "none" as const };
     } catch (error) {
-      if (closedExisting) {
+      if (closedExisting && !this.agents.has(agentId)) {
         this.emitClosedAgent(closedExisting);
       } else if (this.agents.get(agentId) === existing) {
         existing.lifecycle = "error";
