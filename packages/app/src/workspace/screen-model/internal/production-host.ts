@@ -17,6 +17,7 @@ import { killTerminal } from "@/terminal/kill-terminal";
 import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 import { toErrorMessage } from "@/utils/error-messages";
 import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
+import { resolveProviderResumeSessionId } from "@/utils/provider-command-templates";
 import {
   closeWorkspacePane,
   closeWorkspaceTab,
@@ -226,8 +227,14 @@ export function createWorkspaceHostPort(input: {
     agents: {
       resumeSource(serverId, agentId) {
         const agent = useSessionStore.getState().sessions[serverId]?.agents?.get(agentId) ?? null;
-        const sessionId = agent?.runtimeInfo?.sessionId ?? agent?.persistence?.sessionId ?? null;
-        return agent && sessionId ? { provider: agent.provider, sessionId } : null;
+        const sessionId = agent ? resolveProviderResumeSessionId(agent) : null;
+        return agent && sessionId
+          ? {
+              provider: agent.provider,
+              sessionId,
+              pluginPersistence: agent.persistence?.metadata?.pluginProviderPersistence,
+            }
+          : null;
       },
     },
     terminals: { ...PRODUCTION_TERMINALS, notify: input.reportTerminal },
