@@ -38,6 +38,8 @@ const builtInCommands = new Set([
   "context",
   "session-info",
   "feedback",
+  "workflow",
+  "deep-research",
 ]);
 
 const unrestricted: AcpModeMetadata = {
@@ -106,8 +108,8 @@ function createGrokTransformer() {
   const turnUsage = createGrokTurnUsage(contextWindowFor);
 
   const transformer: AcpTransformer = {
-    sessionOpen: ({ systemPrompt }) =>
-      systemPrompt?.trim() ? { metadata: { rules: systemPrompt } } : {},
+    sessionOpen: ({ persistence, systemPrompt }) =>
+      !persistence && systemPrompt?.trim() ? { metadata: { rules: systemPrompt } } : {},
     async discover(catalog, { request }) {
       const listed = await request("_x.ai/models/list", {})
         .then((response) => readGrokModelList(extensionResultSchema.parse(response).result))
