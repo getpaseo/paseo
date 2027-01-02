@@ -1,4 +1,4 @@
-import { useRef, ReactNode, useCallback, useEffect } from "react";
+import { useRef, ReactNode, useCallback, useEffect, useState } from "react";
 import { Buffer } from "buffer";
 import { AppState } from "react-native";
 import { isNative } from "@/constants/platform";
@@ -16,6 +16,7 @@ import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { parseServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import type { AgentAttentionNotificationPayload } from "@getpaseo/protocol/agent-attention-notification";
 import {
+  createAgentAttentionDedupe,
   deliverAgentAttentionOsNotification,
   deliverPluginOsNotification,
   deliverTerminalAttentionOsNotification,
@@ -152,7 +153,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     (state) => state.sessions[serverId]?.focusedTerminalId ?? null,
   );
   const _sessionStateTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const attentionNotifiedRef = useRef<Map<string, number>>(new Map());
+  const [attentionDedupe] = useState(createAgentAttentionDedupe);
   const appStateRef = useRef(AppState.currentState);
   const viewedTimelineSyncRef = useRef<ViewedTimelineOwner | null>(null);
   const audioOutputBuffersRef = useRef<Map<string, BufferedAudioChunk[]>>(new Map());
@@ -196,12 +197,12 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         params,
         appState: appStateRef.current,
         session: useSessionStore.getState().sessions[serverId],
-        attentionNotified: attentionNotifiedRef.current,
+        attentionDedupe,
         preferences: getCurrentNotificationPreferences(queryClient),
         sendNotification: sendOsNotification,
       });
     },
-    [queryClient, serverId],
+    [attentionDedupe, queryClient, serverId],
   );
 
   useEffect(() => {

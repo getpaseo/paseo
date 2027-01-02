@@ -1,9 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { activeRelativeTimeTickerCount, subscribeToRelativeTimeTick } from "./relative-time-ticker";
+import {
+  activeRelativeTimeTickerCount,
+  subscribeToRelativeTimeTick,
+  type TickResolution,
+} from "./relative-time-ticker";
 
 const MINUTE = 60_000;
 
 describe("subscribeToRelativeTimeTick", () => {
+  const cleanups: Array<() => void> = [];
+
+  function subscribe(resolution: TickResolution, listener: () => void): () => void {
+    const unsubscribe = subscribeToRelativeTimeTick(resolution, listener);
+    cleanups.push(unsubscribe);
+    return unsubscribe;
+  }
+
   beforeEach(() => {
     vi.useFakeTimers();
     // Align the clock so the first tick lands a whole period later, not part-way through one.
@@ -11,6 +23,9 @@ describe("subscribeToRelativeTimeTick", () => {
   });
 
   afterEach(() => {
+    while (cleanups.length > 0) {
+      cleanups.pop()?.();
+    }
     vi.useRealTimers();
   });
 
@@ -76,6 +91,81 @@ describe("subscribeToRelativeTimeTick", () => {
 
     unsubMinute();
     unsubHour();
+    expect(activeRelativeTimeTickerCount()).toBe(0);
+  });
+
+  it("leaves no timer when the only listener unsubscribes on the first tick", () => {
+    let unsubscribe = () => {};
+    unsubscribe = subscribe("minute", () => unsubscribe());
+
+    vi.advanceTimersByTime(MINUTE);
+
+    expect(activeRelativeTimeTickerCount()).toBe(0);
+  });
+
+  it("does not leak a second timer when the last listener is replaced during the first tick", () => {
+    const replacement = vi.fn();
+    let unsubReplacement = () => {};
+    let unsubFirst = () => {};
+    unsubFirst = subscribe("minute", () => {
+      unsubFirst();
+      unsubReplacement = subscribe("minute", replacement);
+    });
+
+    vi.advanceTimersByTime(MINUTE);
+    expect(activeRelativeTimeTickerCount()).toBe(1);
+
+    replacement.mockClear();
+    vi.advanceTimersByTime(MINUTE);
+    expect(replacement).toHaveBeenCalledTimes(1);
+
+    unsubReplacement();
+    expect(activeRelativeTimeTickerCount()).toBe(0);
+  });
+
+  it("still schedules the interval when a listener throws on the first tick", () => {
+    let shouldThrow = true;
+    const thrower = vi.fn(() => {
+      if (shouldThrow) {
+        shouldThrow = false;
+        throw new Error("listener boom");
+      }
+    });
+    const survivor = vi.fn();
+    const unsubThrower = subscribe("minute", thrower);
+    const unsubSurvivor = subscribe("minute", survivor);
+
+    expect(() => vi.advanceTimersByTime(MINUTE)).toThrow("listener boom");
+    expect(activeRelativeTimeTickerCount()).toBe(1);
+
+    vi.advanceTimersByTime(MINUTE);
+    expect(thrower).toHaveBeenCalledTimes(2);
+    expect(survivor).toHaveBeenCalledTimes(1);
+
+    unsubThrower();
+    unsubSurvivor();
+    expect(activeRelativeTimeTickerCount()).toBe(0);
+  });
+
+  it("keeps ticking for a resubscribed listener after a throwing tick", () => {
+    const thrower = vi.fn(() => {
+      throw new Error("listener boom");
+    });
+    const unsubscribe = subscribe("minute", thrower);
+
+    expect(() => vi.advanceTimersByTime(MINUTE)).toThrow("listener boom");
+    expect(activeRelativeTimeTickerCount()).toBe(1);
+
+    unsubscribe();
+    expect(activeRelativeTimeTickerCount()).toBe(0);
+
+    const replacement = vi.fn();
+    const unsubReplacement = subscribe("minute", replacement);
+    vi.advanceTimersByTime(MINUTE);
+    expect(replacement).toHaveBeenCalledTimes(1);
+    expect(activeRelativeTimeTickerCount()).toBe(1);
+
+    unsubReplacement();
     expect(activeRelativeTimeTickerCount()).toBe(0);
   });
 

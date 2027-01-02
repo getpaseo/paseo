@@ -32,6 +32,66 @@ export type OsNotificationSender = (payload: {
   data?: Record<string, unknown>;
 }) => Promise<boolean>;
 
+interface PendingAttentionDelivery {
+  timestampMs: number;
+}
+
+interface AgentDedupeState {
+  confirmed: number | undefined;
+  pending: Set<PendingAttentionDelivery>;
+}
+
+export interface AgentAttentionDedupe {
+  isDuplicate: (agentId: string, timestampMs: number) => boolean;
+  beginDelivery: (agentId: string, timestampMs: number) => (delivered: boolean) => void;
+}
+
+export function createAgentAttentionDedupe(): AgentAttentionDedupe {
+  const states = new Map<string, AgentDedupeState>();
+
+  return {
+    isDuplicate(agentId, timestampMs) {
+      const state = states.get(agentId);
+      if (!state) {
+        return false;
+      }
+      if (state.confirmed !== undefined && state.confirmed >= timestampMs) {
+        return true;
+      }
+      for (const entry of state.pending) {
+        if (entry.timestampMs >= timestampMs) {
+          return true;
+        }
+      }
+      return false;
+    },
+    beginDelivery(agentId, timestampMs) {
+      let state = states.get(agentId);
+      if (!state) {
+        state = { confirmed: undefined, pending: new Set() };
+        states.set(agentId, state);
+      }
+      const entry: PendingAttentionDelivery = { timestampMs };
+      state.pending.add(entry);
+
+      let settled = false;
+      return (delivered: boolean) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        state.pending.delete(entry);
+        if (delivered && (state.confirmed === undefined || timestampMs > state.confirmed)) {
+          state.confirmed = timestampMs;
+        }
+        if (state.pending.size === 0 && state.confirmed === undefined) {
+          states.delete(agentId);
+        }
+      };
+    },
+  };
+}
+
 export function getCurrentNotificationPreferences(
   queryClient: Pick<QueryClient, "getQueryData">,
 ): NotificationPreferences {
@@ -116,7 +176,7 @@ export function deliverAgentAttentionOsNotification(input: {
   appState?: string;
   isActivelyVisible?: boolean;
   session: SessionState | undefined;
-  attentionNotified: Map<string, number>;
+  attentionDedupe: AgentAttentionDedupe;
   preferences: NotificationPreferences;
   sendNotification: OsNotificationSender;
 }): boolean {
@@ -138,11 +198,9 @@ export function deliverAgentAttentionOsNotification(input: {
   }
 
   const timestampMs = new Date(input.params.timestamp).getTime();
-  const lastNotified = input.attentionNotified.get(input.params.agentId);
-  if (lastNotified && lastNotified >= timestampMs) {
+  if (input.attentionDedupe.isDuplicate(input.params.agentId, timestampMs)) {
     return false;
   }
-  input.attentionNotified.set(input.params.agentId, timestampMs);
 
   const head = input.session?.agentStreamHead.get(input.params.agentId) ?? [];
   const tail = input.session?.agentStreamTail.get(input.params.agentId) ?? [];
@@ -164,11 +222,30 @@ export function deliverAgentAttentionOsNotification(input: {
     return false;
   }
 
-  void input.sendNotification({
-    title: notification.title,
-    body: notification.body,
-    data: notification.data,
-  });
+  // Record the dedupe only once the notification resolved; settle it against confirmed
+  // deliveries so a failed send (including overlapping failures) can still retry.
+  const finishDedupe = input.attentionDedupe.beginDelivery(input.params.agentId, timestampMs);
+  let sendResult: Promise<boolean>;
+  try {
+    sendResult = input.sendNotification({
+      title: notification.title,
+      body: notification.body,
+      data: notification.data,
+    });
+  } catch {
+    finishDedupe(false);
+    return false;
+  }
+  void sendResult.then(
+    (delivered) => {
+      finishDedupe(delivered);
+      return delivered;
+    },
+    () => {
+      finishDedupe(false);
+      return false;
+    },
+  );
   return true;
 }
 
