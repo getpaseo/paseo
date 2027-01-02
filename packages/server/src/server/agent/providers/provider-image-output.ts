@@ -2,7 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import path from "node:path";
+import type { ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
+import {
+  getRasterImageExtension,
+  isSafeToolCallImageSource,
+  normalizeRasterImageMimeType,
+} from "@getpaseo/protocol/raster-image";
 import { createProviderImageMessageId } from "@getpaseo/protocol/timeline-turn";
 
 import {
@@ -24,10 +30,12 @@ export interface ProviderImageOutput {
 
 export interface MaterializedProviderImage {
   path: string;
+  mimeType: string;
 }
 
 const PRIVATE_ATTACHMENT_DIR_MODE = 0o700;
 const MATERIALIZED_IMAGE_FILE_MODE = 0o600;
+const HASH_CHUNK_BYTES = 1024 * 1024;
 
 let attachmentDirectory: Promise<string> | undefined;
 const pendingWrites = new Map<string, Promise<MaterializedProviderImage>>();
@@ -51,23 +59,8 @@ function isMissingPath(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
-function getImageExtension(mimeType: string): string {
-  switch (mimeType) {
-    case "image/jpeg":
-      return "jpg";
-    case "image/png":
-      return "png";
-    case "image/webp":
-      return "webp";
-    case "image/gif":
-      return "gif";
-    case "image/bmp":
-      return "bmp";
-    case "image/tiff":
-      return "tiff";
-    default:
-      return "bin";
-  }
+function getImageExtension(mimeType: string): string | null {
+  return getRasterImageExtension(mimeType);
 }
 
 // 128 MiB admits the measured 64 MiB fixture with headroom while bounding disk
@@ -82,6 +75,67 @@ async function refillDecodeBudget(): Promise<void> {
   await setImmediate();
   decodeBudgetMs = DECODE_SLICE_MS;
   pendingDecodeYield = undefined;
+}
+
+async function waitForCpuSlice(): Promise<void> {
+  let pause = pendingDecodeYield;
+  while (pause) {
+    await pause;
+    pause = pendingDecodeYield;
+  }
+}
+
+function chargeCpuSlice(startedAt: number): void {
+  decodeBudgetMs -= performance.now() - startedAt;
+  if (decodeBudgetMs <= 0) {
+    pendingDecodeYield = refillDecodeBudget();
+  }
+}
+
+async function hashImageBytes(bytes: Uint8Array): Promise<string> {
+  const hash = createHash("sha256");
+  for (let offset = 0; offset < bytes.byteLength; offset += HASH_CHUNK_BYTES) {
+    await waitForCpuSlice();
+    const startedAt = performance.now();
+    const end = Math.min(bytes.byteLength, offset + HASH_CHUNK_BYTES);
+    hash.update(bytes.subarray(offset, end));
+    chargeCpuSlice(startedAt);
+  }
+  return hash.digest("hex");
+}
+
+export async function materializeProviderImageBytes(input: {
+  bytes: Uint8Array;
+  mimeType: string;
+}): Promise<MaterializedProviderImage> {
+  const canonicalMimeType = normalizeRasterImageMimeType(input.mimeType);
+  if (!canonicalMimeType) {
+    throw new Error(`Unsupported image MIME type: ${input.mimeType}`);
+  }
+  const extension = getImageExtension(canonicalMimeType);
+  if (!extension) {
+    throw new Error(`Unsupported image MIME type: ${input.mimeType}`);
+  }
+  if (input.bytes.byteLength === 0) {
+    throw new Error("Image attachment is empty");
+  }
+  if (input.bytes.byteLength > MAX_PROVIDER_IMAGE_BYTES) {
+    throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
+  }
+
+  const digest = await hashImageBytes(input.bytes);
+  const filename = providerImageFileName(digest, extension);
+  const directory = getMaterializedImageAttachmentDir();
+  const dir = await directory;
+  try {
+    return await materializeInDirectory(dir, filename, canonicalMimeType, input.bytes);
+  } catch (error) {
+    if (!isMissingPath(error)) throw error;
+    // Other requests may have already replaced the directory after the same deletion.
+    if (attachmentDirectory === directory) attachmentDirectory = undefined;
+    const replacement = await getMaterializedImageAttachmentDir();
+    return materializeInDirectory(replacement, filename, canonicalMimeType, input.bytes);
+  }
 }
 
 export async function materializeProviderImage(image: {
@@ -105,32 +159,28 @@ export async function materializeProviderImage(image: {
   if (data.length > maxEncodedCharacters) {
     throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
   }
-  const hash = createHash("sha256");
-  for await (const bytes of decodeImage(data)) hash.update(bytes);
-  const filename = providerImageFileName(hash.digest("hex"), getImageExtension(mimeType));
-  const directory = getMaterializedImageAttachmentDir();
-  const dir = await directory;
-  try {
-    return await materializeInDirectory(dir, filename, data);
-  } catch (error) {
-    if (!isMissingPath(error)) throw error;
-    // Other requests may have already replaced the directory after the same deletion.
-    if (attachmentDirectory === directory) attachmentDirectory = undefined;
-    const replacement = await getMaterializedImageAttachmentDir();
-    return materializeInDirectory(replacement, filename, data);
+  if (!normalizeRasterImageMimeType(mimeType)) {
+    throw new Error(`Unsupported image MIME type: ${mimeType}`);
   }
+  const chunks: Buffer[] = [];
+  for await (const chunk of decodeImage(data)) {
+    chunks.push(chunk);
+  }
+  const bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
+  return materializeProviderImageBytes({ bytes, mimeType });
 }
 
 function materializeInDirectory(
   dir: string,
   filename: string,
-  data: string,
+  mimeType: string,
+  bytes: Uint8Array,
 ): Promise<MaterializedProviderImage> {
   const filePath = path.join(dir, filename);
   const pending = pendingWrites.get(filePath);
   if (pending) return pending;
 
-  const write = publishImage(dir, filePath, data).finally(() => {
+  const write = publishImage(dir, filePath, mimeType, bytes).finally(() => {
     pendingWrites.delete(filePath);
   });
   pendingWrites.set(filePath, write);
@@ -140,7 +190,8 @@ function materializeInDirectory(
 async function publishImage(
   dir: string,
   filePath: string,
-  data: string,
+  mimeType: string,
+  bytes: Uint8Array,
 ): Promise<MaterializedProviderImage> {
   const [directory, existing] = await Promise.allSettled([fs.lstat(dir), fs.stat(filePath)]);
   if (directory.status === "rejected") throw directory.reason;
@@ -154,7 +205,7 @@ async function publishImage(
       code: "ENOENT",
     });
   }
-  if (existing.status === "fulfilled") return { path: filePath };
+  if (existing.status === "fulfilled") return { path: filePath, mimeType };
   if (!isMissingPath(existing.reason)) throw existing.reason;
 
   const stagingPath = path.join(dir, `.pending-${randomUUID()}`);
@@ -163,13 +214,12 @@ async function publishImage(
     try {
       // Restore owner permissions if the umask masked them at open.
       await file.chmod(MATERIALIZED_IMAGE_FILE_MODE);
-      // Decode again only for new content, retaining one chunk at a time.
-      for await (const bytes of decodeImage(data)) await file.writeFile(bytes);
+      await file.writeFile(bytes);
     } finally {
       await file.close();
     }
     await fs.rename(stagingPath, filePath);
-    return { path: filePath };
+    return { path: filePath, mimeType };
   } catch (error) {
     await fs.unlink(stagingPath).catch((cleanupError) => {
       if (!isMissingPath(cleanupError)) throw cleanupError;
@@ -182,11 +232,7 @@ async function* decodeImage(data: string): AsyncGenerator<Buffer> {
   let carry = "";
   let decodedBytes = 0;
   for (let offset = 0; offset < data.length; offset += BASE64_CHUNK_CHARACTERS) {
-    let pause = pendingDecodeYield;
-    while (pause) {
-      await pause;
-      pause = pendingDecodeYield;
-    }
+    await waitForCpuSlice();
     // Charge synchronous work across decoders. File I/O and idle time leave the budget intact.
     const startedAt = performance.now();
     // Buffer.from ignores non-base64 characters. Carry incomplete quartets so
@@ -197,8 +243,7 @@ async function* decodeImage(data: string): AsyncGenerator<Buffer> {
     const finalChunk = offset + BASE64_CHUNK_CHARACTERS >= data.length || chunk.includes("=");
     const end = finalChunk ? chunk.length : chunk.length - (chunk.length % 4);
     const bytes = Buffer.from(chunk.slice(0, end), "base64");
-    decodeBudgetMs -= performance.now() - startedAt;
-    if (decodeBudgetMs <= 0) pendingDecodeYield = refillDecodeBudget();
+    chargeCpuSlice(startedAt);
     carry = chunk.slice(end);
     decodedBytes += bytes.length;
     if (decodedBytes > MAX_PROVIDER_IMAGE_BYTES)
@@ -206,6 +251,39 @@ async function* decodeImage(data: string): AsyncGenerator<Buffer> {
     yield bytes;
     if (finalChunk) break;
   }
+}
+
+/**
+ * Filters a tool call's image references synchronously, keeping only safe local paths, `file:`
+ * URIs, and `https://` URLs with non-SVG sources and (when provided) supported raster MIME types.
+ */
+export function sanitizeToolCallImages(
+  images: readonly ToolCallImage[] | undefined,
+): ToolCallImage[] | undefined {
+  if (images === undefined) {
+    return undefined;
+  }
+  const kept: ToolCallImage[] = [];
+  for (const image of images) {
+    const source = image.source.trim();
+    if (!isSafeToolCallImageSource(source)) {
+      continue;
+    }
+    let normalizedMimeType: string | undefined;
+    if (image.mimeType !== undefined) {
+      const normalized = normalizeRasterImageMimeType(image.mimeType);
+      if (!normalized) {
+        continue;
+      }
+      normalizedMimeType = normalized;
+    }
+    kept.push({
+      source,
+      ...(normalizedMimeType !== undefined ? { mimeType: normalizedMimeType } : {}),
+      ...(image.alt !== undefined ? { alt: image.alt } : {}),
+    });
+  }
+  return kept.length > 0 ? kept : undefined;
 }
 
 // Recognizes markdown rendered for a materialized provider image: its source is a content-hashed
@@ -224,7 +302,7 @@ interface RenderProviderImageOutputOptions {
   materialize?: (image: {
     data: string;
     mimeType: string | null;
-  }) => Promise<MaterializedProviderImage>;
+  }) => Promise<Pick<MaterializedProviderImage, "path">>;
   toolCallId?: string | null;
   imageIndex?: number;
   messageId?: string | null;
@@ -316,7 +394,7 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
     return source ? assistantMessage(OMITTED_PROVIDER_IMAGE_MESSAGE) : null;
   }
 
-  let materialized: MaterializedProviderImage | null = null;
+  let materialized: Pick<MaterializedProviderImage, "path"> | null = null;
   try {
     materialized = options.materialize
       ? await options.materialize({

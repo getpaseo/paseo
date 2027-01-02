@@ -21,6 +21,7 @@ import type {
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type {
   AccessAuthenticatorRegistration,
+  PluginAttachments,
   PluginHandlerContext,
   PluginNotificationSendInput,
   PluginNotificationSendResult,
@@ -30,6 +31,8 @@ import type {
   PluginWorktreeCreateInput,
   PluginWorktreeRemoveRequest,
   PluginWorktreeRestoreRequest,
+  SavePluginImageInput,
+  SavedPluginImage,
   TunnelProviderRegistration,
   WorktreeManagerRegistration,
 } from "@getpaseo/plugin/server";
@@ -217,6 +220,13 @@ export function createPluginWorker(options: {
   >();
   const pendingProviderConnections = new Map<string, { tombstoned: boolean }>();
   const installationRequests = new Map<string, AbortController>();
+  const attachmentRequests = new Map<
+    string,
+    {
+      resolve: (image: SavedPluginImage) => void;
+      reject: (error: Error) => void;
+    }
+  >();
   const notificationRequests = new Map<
     string,
     {
@@ -478,6 +488,30 @@ export function createPluginWorker(options: {
     };
   }
 
+  const attachments: PluginAttachments = {
+    saveImage(input: SavePluginImageInput): Promise<SavedPluginImage> {
+      if (stopping) {
+        return Promise.reject(new Error("Plugin is stopping"));
+      }
+      if (!input || !(input.data instanceof Uint8Array)) {
+        return Promise.reject(new Error("Image attachment data must be a Uint8Array"));
+      }
+      if (typeof input.mimeType !== "string") {
+        return Promise.reject(new Error("Image attachment mimeType must be a string"));
+      }
+      const requestId = randomUUID();
+      return new Promise<SavedPluginImage>((resolve, reject) => {
+        attachmentRequests.set(requestId, { resolve, reject });
+        send({
+          type: "attachment.save_image",
+          requestId,
+          data: input.data,
+          mimeType: input.mimeType,
+        });
+      });
+    },
+  };
+
   const notifications: PluginNotifications = {
     send(input: PluginNotificationSendInput): Promise<PluginNotificationSendResult> {
       if (stopping) {
@@ -629,7 +663,7 @@ export function createPluginWorker(options: {
     pendingProviderConnections.set(message.connectionId, pending);
     let connection: ProviderConnection;
     try {
-      connection = await provider.connect(message.request);
+      connection = await provider.connect({ ...message.request, attachments });
     } catch (error) {
       pendingProviderConnections.delete(message.connectionId);
       if (pending.tombstoned || stopping) return;
@@ -823,6 +857,7 @@ export function createPluginWorker(options: {
       registerAuthenticationSource: auth.register,
       authentication: auth.authentication,
       registerSettings,
+      attachments,
       notifications,
       addHook: hooks.addHook,
       on: hooks.on,
@@ -901,6 +936,9 @@ export function createPluginWorker(options: {
     }
     await Promise.allSettled(closingTunnels);
     tunnelProviders.clear();
+    for (const pending of attachmentRequests.values())
+      pending.reject(new Error("Plugin is stopping"));
+    attachmentRequests.clear();
     for (const pending of notificationRequests.values())
       pending.reject(new Error("Plugin is stopping"));
     notificationRequests.clear();
@@ -1135,6 +1173,23 @@ export function createPluginWorker(options: {
     return "invalid" in context ? { invalid: context.invalid } : context;
   }
 
+  function handleAttachmentMessage(
+    message: PluginProcessRequest,
+  ): message is Extract<
+    PluginProcessRequest,
+    { type: "attachment.saved_image" | "attachment.error" }
+  > {
+    if (message.type !== "attachment.saved_image" && message.type !== "attachment.error") {
+      return false;
+    }
+    const pending = attachmentRequests.get(message.requestId);
+    if (!pending) return true;
+    attachmentRequests.delete(message.requestId);
+    if (message.type === "attachment.saved_image") pending.resolve(message.image);
+    else pending.reject(new Error(message.error));
+    return true;
+  }
+
   function handleNotificationMessage(
     message: PluginProcessRequest,
   ): message is Extract<
@@ -1204,6 +1259,19 @@ export function createPluginWorker(options: {
     void shutdown();
   }
 
+  function handleHostReplyMessage(message: PluginProcessRequest): message is Extract<
+    PluginProcessRequest,
+    {
+      type:
+        | "attachment.saved_image"
+        | "attachment.error"
+        | "notification.result"
+        | "notification.error";
+    }
+  > {
+    return handleAttachmentMessage(message) || handleNotificationMessage(message);
+  }
+
   function handleMessage(rawMessage: unknown): void {
     const parsed = PluginProcessRequestSchema.safeParse(rawMessage);
     if (!parsed.success) {
@@ -1225,7 +1293,7 @@ export function createPluginWorker(options: {
       void shutdown();
       return;
     }
-    if (handleNotificationMessage(message)) return;
+    if (handleHostReplyMessage(message)) return;
     if (auth.receive(message)) return;
     if (stopping) {
       rejectWhileStopping(message);

@@ -382,6 +382,13 @@ export type ToolCallDetail =
       output: unknown;
     };
 
+export interface ToolCallImage {
+  /** Host file path (workspace file or `$PASEO_HOME/paseo-attachments/<64-hex>.<ext>`) or `https://` URL. Never `data:` or `http://`. */
+  source: string;
+  mimeType?: string;
+  alt?: string;
+}
+
 interface ToolCallBase {
   /** Set when the row is a delivered agent message rather than a provider tool call. */
   agentMessage?: AgentMessage;
@@ -393,6 +400,7 @@ interface ToolCallBase {
   /** Set when the call is to an MCP tool. */
   mcp?: McpToolIdentity;
   detail: ToolCallDetail;
+  images?: ToolCallImage[];
   metadata?: Record<string, unknown>;
 }
 

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -35,7 +36,7 @@ import {
   type Stream,
 } from "@agentclientprotocol/sdk";
 import { z } from "zod";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { JsonValue, ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { renderPromptAttachmentAsText } from "@getpaseo/protocol/prompt-attachment-text";
 import {
   createBoundedNdJsonStream,
@@ -74,6 +75,12 @@ import {
 import { ObserverSessionTree } from "./observer-session-tree.js";
 import { readSessionModels, type AcpSessionModels } from "./session-models.js";
 import { standardToolCallDetail } from "./tool-call-detail.js";
+import {
+  digestExtractedAcpImages,
+  extractAcpToolCallImages,
+  saveExtractedAcpImages,
+} from "./tool-call-images.js";
+import type { PluginAttachments } from "../attachments.js";
 import {
   PROVIDER_PROTOCOL_VERSION,
   ProviderEventSchema,
@@ -135,7 +142,7 @@ interface EnqueueObserverNotificationInput {
   method: string;
   params: unknown;
   wireSeq?: number;
-  beforeNotify?: () => void;
+  beforeNotify?: () => void | Promise<void>;
 }
 
 interface AcpPromptUsage {
@@ -301,6 +308,7 @@ export async function createAcpProviderConnection(
     options,
     launch: request.launch,
     clientInfo,
+    attachments: request.attachments,
     capabilities,
     sessions,
     emit,
@@ -429,6 +437,7 @@ function canRestoreSessions(agentCapabilities: AgentCapabilities): boolean {
 interface AcpConnectionState {
   launch?: ProviderLaunch;
   clientInfo: ProviderClientInfo;
+  attachments?: PluginAttachments;
   options: RunAcpProviderOptions;
   capabilities: readonly ProviderCapability[];
   sessions: Map<string, AcpBoundarySession>;
@@ -666,6 +675,7 @@ async function openSession(
     options: state.options,
     launch: state.launch,
     clientInfo: state.clientInfo,
+    attachments: state.attachments,
     boundarySessionId: input.sessionId,
     cwd: input.config.cwd,
     env: input.config.env,
@@ -711,6 +721,7 @@ function requireSession(state: AcpConnectionState, sessionId: string): AcpBounda
 interface StartRuntimeOptions {
   launch?: ProviderLaunch;
   clientInfo?: ProviderClientInfo;
+  attachments?: PluginAttachments;
   options: RunAcpProviderOptions;
   boundarySessionId: string;
   cwd?: string;
@@ -829,13 +840,19 @@ interface AcpToolCallState extends AcpToolCallPresentation {
   included: boolean;
   /** True once a standard `tool_call` timeline row has been emitted for this call. */
   publishedToolRow: boolean;
+  /** Saved host image references extracted from inline ACP image blocks for this tool call. */
+  images?: ToolCallImage[];
+  /** SHA-256 digest of the last extracted inline image blocks so unchanged updates never re-save. */
+  imageContentDigest?: string | null;
+  /** Last standard tool_call row emitted for this call, used to skip unchanged image re-emits. */
+  lastEmittedItem?: ToolCallTimelineItem;
 }
 
 interface OrderedLoad {
   requestId?: string | number;
   responseSequence?: number;
   historyLane: Promise<void>;
-  pendingLive: Array<() => void>;
+  pendingLive: Array<() => void | Promise<void>>;
 }
 
 function beginOrderedLoad(historyLane: Promise<void>): OrderedLoad {
@@ -2605,7 +2622,7 @@ class AcpRuntime {
     );
   }
 
-  private sessionUpdate(notification: SessionNotification, wireSeq: number): void {
+  private sessionUpdate(notification: SessionNotification, wireSeq: number): void | Promise<void> {
     if (notification.sessionId !== this.nativeSessionId) return;
     if (this.replayWindow && !this.orderedLoad && isReplayHistoryUpdate(notification.update)) {
       this.lastLoadHistoryAt = performance.now();
@@ -2623,10 +2640,10 @@ class AcpRuntime {
       this.reduceUserMessageChunk(notification.update);
       return;
     }
-    this.reduceUpdate(notification.update, wireSeq);
+    return this.reduceUpdate(notification.update, wireSeq);
   }
 
-  private reduceUpdate(update: SessionUpdate, wireSeq: number): void {
+  private reduceUpdate(update: SessionUpdate, wireSeq: number): void | Promise<void> {
     if (
       update.sessionUpdate === "agent_message_chunk" ||
       update.sessionUpdate === "agent_thought_chunk" ||
@@ -2674,8 +2691,7 @@ class AcpRuntime {
       return;
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-      this.reduceToolCall(update, wireSeq);
-      return;
+      return this.reduceToolCall(update, wireSeq);
     }
     if (update.sessionUpdate === "plan") {
       this.fallbackChunkIds.clear();
@@ -2819,16 +2835,20 @@ class AcpRuntime {
         ...snapshot,
         status: state === "completed" ? "completed" : "failed",
       };
+      const terminalItem = terminalToolItem(toolTimelineItem(snapshot, tool.images), state);
       this.toolCalls.set(id, {
         source: { ...tool.source, status: completed.status },
         presentation: completed,
         included: true,
         publishedToolRow: true,
+        images: tool.images,
+        imageContentDigest: tool.imageContentDigest,
+        lastEmittedItem: terminalItem,
       });
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
-        item: terminalToolItem(toolTimelineItem(snapshot), state),
+        item: terminalItem,
       });
     }
     for (const item of this.vendorToolCalls.values()) {
@@ -2941,7 +2961,7 @@ class AcpRuntime {
   private reduceToolCall(
     update: Extract<SessionUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>,
     wireSeq: number,
-  ): void {
+  ): void | Promise<void> {
     if (update.status === "completed" || update.status === "failed") {
       this.dropToolPermission(this.nativeSessionId, update.toolCallId);
     }
@@ -2969,17 +2989,62 @@ class AcpRuntime {
       this.toolCalls.set(state.presentation.id, state);
       return;
     }
-    if (replacement !== undefined) {
-      this.applyToolCallReplacement(state, row, replacement, wasOpenQualifying, wireSeq);
+    const finalize = (
+      images: ToolCallImage[] | undefined,
+      imageContentDigest: string | null,
+      unchangedImageContent: boolean,
+    ) => {
+      if (this.closing) return;
+      const nextState: AcpToolCallState = {
+        ...state,
+        images,
+        imageContentDigest,
+        lastEmittedItem: tool?.lastEmittedItem,
+      };
+      if (replacement !== undefined) {
+        const settledRow = row ? toolTimelineItem(state.presentation, images) : undefined;
+        this.applyToolCallReplacement(
+          nextState,
+          settledRow,
+          replacement,
+          wasOpenQualifying,
+          wireSeq,
+        );
+        return;
+      }
+      const revealedAfterSuppression = tool?.included === true && !tool.publishedToolRow;
+      this.publishToolCallRow(
+        update.sessionUpdate === "tool_call" || revealedAfterSuppression,
+        nextState,
+        wasOpenQualifying,
+        wireSeq,
+        unchangedImageContent,
+      );
+    };
+
+    const extracted = extractAcpToolCallImages(state.presentation.content);
+    const digest = digestExtractedAcpImages(extracted);
+    if (digest === null) {
+      finalize(undefined, null, false);
       return;
     }
-    const revealedAfterSuppression = tool?.included === true && !tool.publishedToolRow;
-    this.publishToolCallRow(
-      update.sessionUpdate === "tool_call" || revealedAfterSuppression,
-      state,
-      wasOpenQualifying,
-      wireSeq,
-    );
+    if (tool && tool.imageContentDigest === digest) {
+      finalize(tool.images, digest, true);
+      return;
+    }
+    const attachments = this.options.attachments;
+    if (!attachments) {
+      finalize(undefined, digest, false);
+      return;
+    }
+    return saveExtractedAcpImages(extracted, attachments, (error) => {
+      console.error(
+        `[acp:${this.options.options.id}] failed to save tool call image: ${describeError(error)}`,
+      );
+    }).then((images) => {
+      finalize(images, digest, false);
+      return undefined;
+    });
   }
 
   /** Publishes a standard tool_call timeline row and updates live open-tool tracking. */
@@ -2988,9 +3053,20 @@ class AcpRuntime {
     state: AcpToolCallState,
     wasOpenQualifying: boolean,
     wireSeq: number,
+    unchangedImageContent = false,
   ): void {
     const snapshot = state.presentation;
-    this.toolCalls.set(snapshot.id, state);
+    const item = toolTimelineItem(snapshot, state.images);
+    if (
+      unchangedImageContent &&
+      state.lastEmittedItem !== undefined &&
+      isDeepStrictEqual(item, state.lastEmittedItem)
+    ) {
+      this.toolCalls.set(snapshot.id, state);
+      return;
+    }
+    const nextState: AcpToolCallState = { ...state, lastEmittedItem: item };
+    this.toolCalls.set(snapshot.id, nextState);
     if (clearsFallbackChunks) this.fallbackChunkIds.clear();
     this.recordLastAssistantMessage(undefined);
     this.replacedOpenToolIds.delete(snapshot.id);
@@ -3002,7 +3078,7 @@ class AcpRuntime {
     this.emit({
       type: "timeline.item",
       sessionId: this.options.boundarySessionId,
-      item: toolTimelineItem(snapshot),
+      item,
     });
     for (const observer of this.observers) {
       this.runObserverSync("onToolCall", () => observer.onToolCall?.(snapshot));
@@ -3161,9 +3237,16 @@ class AcpRuntime {
       return Promise.resolve();
     }
     const load = this.orderedLoad;
-    const run = () => {
-      beforeNotify?.();
+    const run = (): void | Promise<void> => {
+      const work = beforeNotify?.();
+      if (work && typeof (work as PromiseLike<void>).then === "function") {
+        return work.then(() => {
+          this.notifyOrBacklogObserver(method, params);
+          return undefined;
+        });
+      }
       this.notifyOrBacklogObserver(method, params);
+      return undefined;
     };
     const isPostResponse =
       load?.responseSequence !== undefined &&
@@ -3192,7 +3275,7 @@ class AcpRuntime {
           this.dropForeignToolPermission(notification);
           return;
         }
-        this.sessionUpdate(notification, wireSeq);
+        return this.sessionUpdate(notification, wireSeq);
       },
     });
   }
@@ -3336,7 +3419,7 @@ class AcpRuntime {
     }
   }
 
-  private enqueueNotification(operation: () => void): Promise<void> {
+  private enqueueNotification(operation: () => void | Promise<void>): Promise<void> {
     const result = this.notificationLane.then(operation);
     this.notificationLane = result.catch(() => undefined);
     return result;
@@ -4452,7 +4535,10 @@ function toolCallDetail(snapshot: AcpToolCallSnapshot): ProviderToolCallDetail {
   return snapshot.detail ?? standardToolCallDetail(snapshot);
 }
 
-function toolTimelineItem(snapshot: AcpToolCallSnapshot): ToolCallTimelineItem {
+function toolTimelineItem(
+  snapshot: AcpToolCallSnapshot,
+  images?: ToolCallImage[],
+): ToolCallTimelineItem {
   const detail = toolCallDetail(snapshot);
   const status =
     snapshot.status === "in_progress" || snapshot.status === "pending"
@@ -4465,6 +4551,7 @@ function toolTimelineItem(snapshot: AcpToolCallSnapshot): ToolCallTimelineItem {
     name: snapshot.name ?? snapshot.title,
     ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
     detail,
+    ...(images && images.length > 0 ? { images } : {}),
   };
   if (status === "failed") {
     return { ...base, status, error: snapshot.output ?? { message: "Tool failed" } };

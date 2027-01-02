@@ -511,6 +511,47 @@ export default function contribute(client: PluginClientContext) {
 The same renderer can display items emitted by a provider, a client timeline transformer, or a
 daemon timeline append. A renderer does not require a provider implementation.
 
+### Attach image previews to tool calls
+
+When a tool produces or captures an image, save raw raster bytes once through
+`request.attachments?.saveImage({ data, mimeType })` and attach the returned host path on the
+`tool_call` item's `images` array (`ToolCallImage`):
+
+```ts
+const saved = await request.attachments?.saveImage({
+  data: pngBytes, // Uint8Array, never base64
+  mimeType: "image/png",
+});
+
+emit({
+  type: "timeline.item",
+  sessionId,
+  item: {
+    type: "tool_call",
+    id: callId,
+    callId,
+    name: "screenshot",
+    status: "completed",
+    error: null,
+    detail: { type: "unknown", input: { target: "page" }, output: null },
+    images: saved
+      ? [{ source: saved.path, mimeType: saved.mimeType, alt: "Page screenshot" }]
+      : undefined,
+  },
+});
+```
+
+- `data` is a raw `Uint8Array` sent over binary worker IPC (no base64 encoding on timeline events).
+- Paseo deduplicates identical image bytes by SHA-256 and stores files privately under
+  `<PASEO_HOME>/paseo-attachments/` (`128 MiB` max per image).
+- Supported raster types are PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF, HEIC, HEIF, and ICO.
+  SVG (`image/svg+xml` / `.svg`) and unsafe URL schemes (`http://`, `data:`, `blob:`,
+  `javascript:`) are rejected.
+- You can also reference an existing host file path or `https://` URL directly in
+  `ToolCallImage.source` without calling `saveImage()`.
+- Providers built with `runAcpProvider()` extract ACP `ImageContent` and raster
+  `BlobResourceContents` blocks automatically using `request.attachments`.
+
 ## Report metrics
 
 Report what your provider measured as `label` and `value` pairs. Paseo shows each value as given,

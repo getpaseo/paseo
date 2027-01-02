@@ -5,6 +5,87 @@ import { projectTimelineRows, type TimelineLimitDirection } from "./timeline-pro
 import { TIMELINE_CONTRACT_BACKENDS, type InspectableTimelineBackend } from "./timeline/testing.js";
 
 describe("projectTimelineRows", () => {
+  test("preserves existing tool_call.images when a subsequent update omits images", () => {
+    const images = [{ source: "/tmp/paseo-attachments/a.png", mimeType: "image/png" }];
+    const rows: AgentTimelineRow[] = [
+      {
+        seq: 1,
+        timestamp: "2026-02-13T00:00:00.000Z",
+        item: {
+          type: "tool_call",
+          callId: "call-img-1",
+          name: "read",
+          status: "running",
+          error: null,
+          detail: { type: "read", filePath: "/tmp/a.png" },
+          images,
+        },
+      },
+      {
+        seq: 2,
+        timestamp: "2026-02-13T00:00:00.100Z",
+        item: {
+          type: "tool_call",
+          callId: "call-img-1",
+          name: "read",
+          status: "completed",
+          error: null,
+          detail: { type: "read", filePath: "/tmp/a.png" },
+        },
+      },
+    ];
+
+    const projected = projectTimelineRows({ rows, mode: "projected" });
+    expect(projected).toHaveLength(1);
+    expect(projected[0]?.item).toMatchObject({
+      type: "tool_call",
+      callId: "call-img-1",
+      status: "completed",
+      images,
+    });
+  });
+
+  test("replaces tool_call.images when a subsequent update supplies a new images array", () => {
+    const updatedImages = [{ source: "/tmp/paseo-attachments/b.webp", mimeType: "image/webp" }];
+    const rows: AgentTimelineRow[] = [
+      {
+        seq: 1,
+        timestamp: "2026-02-13T00:00:00.000Z",
+        item: {
+          type: "tool_call",
+          callId: "call-img-2",
+          name: "read",
+          status: "running",
+          error: null,
+          detail: { type: "read", filePath: "/tmp/a.png" },
+          images: [{ source: "/tmp/paseo-attachments/a.png", mimeType: "image/png" }],
+        },
+      },
+      {
+        seq: 2,
+        timestamp: "2026-02-13T00:00:00.100Z",
+        item: {
+          type: "tool_call",
+          callId: "call-img-2",
+          name: "read",
+          status: "completed",
+          error: null,
+          detail: { type: "read", filePath: "/tmp/a.png" },
+          images: updatedImages,
+        },
+      },
+    ];
+
+    const projected = projectTimelineRows({ rows, mode: "projected" });
+    expect(projected).toHaveLength(1);
+    expect(projected[0]?.item).toMatchObject({
+      type: "tool_call",
+      callId: "call-img-2",
+      status: "completed",
+      images: updatedImages,
+    });
+  });
+
   test("merges adjacent assistant chunks in projected mode", () => {
     const rows: AgentTimelineRow[] = [
       {

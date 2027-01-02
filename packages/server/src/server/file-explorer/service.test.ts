@@ -188,23 +188,42 @@ describe("file explorer service", () => {
     try {
       await writeFile(path.join(root, "notes.md"), "# Notes\n", "utf8");
       await writeFile(path.join(root, "pixel.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      await writeFile(path.join(root, "photo.avif"), Buffer.from([0x00, 0x00, 0x00, 0x18]));
+      await writeFile(path.join(root, "favicon.ico"), Buffer.from([0x00, 0x00, 0x01, 0x00]));
+      await writeFile(path.join(root, "scan.tif"), Buffer.from([0x49, 0x49, 0x2a, 0x00]));
+      await writeFile(path.join(root, "shot.heic"), Buffer.from([0x00, 0x00, 0x00, 0x18]));
+      await writeFile(path.join(root, "vector.svg"), "<svg/>", "utf8");
       await writeFile(path.join(root, "report.pdf"), "%PDF-1.4\n", "utf8");
       await writeFile(path.join(root, "blob.dat"), Buffer.from([0x00, 0x01, 0x02]));
       // A multi-byte character split by the sample boundary is still text.
       await writeFile(path.join(root, "wide.txt"), `${"a".repeat(8191)}é tail`, "utf8");
 
       const kinds = await Promise.all(
-        ["notes.md", "pixel.png", "report.pdf", "blob.dat", "wide.txt"].map(
-          async (relativePath) => {
-            const version = await getExplorerFileVersion({ root, relativePath });
-            return version.status === "ready" ? [version.kind, version.mimeType] : version.status;
-          },
-        ),
+        [
+          "notes.md",
+          "pixel.png",
+          "photo.avif",
+          "favicon.ico",
+          "scan.tif",
+          "shot.heic",
+          "vector.svg",
+          "report.pdf",
+          "blob.dat",
+          "wide.txt",
+        ].map(async (relativePath) => {
+          const version = await getExplorerFileVersion({ root, relativePath });
+          return version.status === "ready" ? [version.kind, version.mimeType] : version.status;
+        }),
       );
 
       expect(kinds).toEqual([
         ["text", "text/plain"],
         ["image", "image/png"],
+        ["image", "image/avif"],
+        ["image", "image/x-icon"],
+        ["image", "image/tiff"],
+        ["image", "image/heic"],
+        ["image", "image/svg+xml"],
         ["binary", "application/pdf"],
         ["binary", "application/octet-stream"],
         ["text", "text/plain"],

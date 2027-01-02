@@ -3,12 +3,21 @@ import {
   type AgentModePermissionTier,
   type JsonValue,
   type McpToolIdentity,
+  type ToolCallImage,
 } from "@getpaseo/protocol/agent-types";
 import { z, type ZodType } from "zod";
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
+import type { PluginAttachments, SavePluginImageInput, SavedPluginImage } from "./attachments.js";
 
-export type { McpToolIdentity, ProviderConfigField };
+export type {
+  McpToolIdentity,
+  PluginAttachments,
+  ProviderConfigField,
+  SavePluginImageInput,
+  SavedPluginImage,
+  ToolCallImage,
+};
 
 export const PROVIDER_PROTOCOL_VERSION = 1 as const;
 
@@ -294,6 +303,11 @@ export interface ProviderConnectRequest {
   clientInfo?: ProviderClientInfo;
   versions: readonly number[];
   capabilities: readonly string[];
+  /**
+   * Host-owned binary attachment storage capability. Always injected by the Paseo host and plugin
+   * worker; optional so standalone provider unit tests can omit it.
+   */
+  readonly attachments?: PluginAttachments;
 }
 
 export interface ProviderConnection {
@@ -803,6 +817,7 @@ type ProviderToolCallItem = ProviderTimelineIdentity & {
   /** Set when the call is to an MCP tool. */
   mcp?: McpToolIdentity;
   detail: ProviderToolCallDetail;
+  images?: ToolCallImage[];
   metadata?: Readonly<Record<string, JsonValue>>;
 } & (
     | { status: "running" | "completed" | "canceled"; error: null }
@@ -1555,6 +1570,13 @@ const toolCallDetailSchema: z.ZodType<ProviderToolCallDetail> = z.discriminatedU
   z.object({ type: z.literal("unknown"), input: z.json(), output: z.json() }).strip(),
 ]);
 const mcpToolIdentitySchema = z.object({ server: z.string(), tool: z.string() }).strip();
+const toolCallImageSchema = z
+  .object({
+    source: z.string(),
+    mimeType: z.string().optional(),
+    alt: z.string().optional(),
+  })
+  .strip();
 const timelineIdentityShape = { id: idSchema, revertToken: z.json().optional() };
 const toolCallBaseShape = {
   ...timelineIdentityShape,
@@ -1563,6 +1585,7 @@ const toolCallBaseShape = {
   name: z.string(),
   mcp: mcpToolIdentitySchema.optional(),
   detail: toolCallDetailSchema,
+  images: z.array(toolCallImageSchema).optional(),
   metadata: jsonObjectSchema.optional(),
 };
 const timelineItemSchema: z.ZodType<ProviderTimelineItem> = z.union([

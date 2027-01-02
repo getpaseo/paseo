@@ -1,5 +1,5 @@
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { JsonValue, ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 
 export const PLUGIN_TIMELINE_DATA_MAX_BYTES = 64 * 1024;
@@ -367,11 +367,107 @@ function fitValue(value: unknown, budget: number, depth: number): unknown {
   return value;
 }
 
+// Minimum bytes reserved for the non-image tool_call envelope (`type`, `callId`, `name`,
+// `detail`, `status`, `error`) when an extreme `images` list competes for the 64 KiB budget.
+const TOOL_CALL_NON_IMAGES_FLOOR = 8 * 1024;
+const IMAGES_FIELD_KEY_OVERHEAD = 1 + 3 + "images".length; // ,"images":
+const ALT_FIELD_KEY_OVERHEAD = 1 + 3 + "alt".length; // ,"alt":
+
+function fitToolCallImageEntry(image: ToolCallImage, budget: number): ToolCallImage | null {
+  if (measureJsonBytesUpTo(image, budget, 1) <= budget) {
+    return image;
+  }
+  if (image.alt === undefined) {
+    return null;
+  }
+  const withoutAlt: ToolCallImage = {
+    source: image.source,
+    ...(image.mimeType !== undefined ? { mimeType: image.mimeType } : {}),
+  };
+  const baseBytes = measureJsonBytesUpTo(withoutAlt, budget, 1);
+  if (baseBytes > budget) {
+    return null;
+  }
+  const availableForAlt = budget - baseBytes - ALT_FIELD_KEY_OVERHEAD;
+  if (availableForAlt < 2) {
+    return withoutAlt;
+  }
+  const fittedAlt = cutStringToBytes(image.alt, availableForAlt);
+  return fittedAlt.length > 0 ? { ...withoutAlt, alt: fittedAlt } : withoutAlt;
+}
+
+function fitToolCallImages(images: readonly ToolCallImage[], budget: number): ToolCallImage[] {
+  const inner = budget - 2; // [...]
+  if (inner <= 0) {
+    return [];
+  }
+  const kept: ToolCallImage[] = [];
+  let used = 0;
+  for (const image of images) {
+    const comma = kept.length > 0 ? 1 : 0;
+    const available = inner - used - comma;
+    if (available <= 0) {
+      break;
+    }
+    const fitted = fitToolCallImageEntry(image, available);
+    if (!fitted) {
+      break;
+    }
+    const size = measureJsonBytesUpTo(fitted, available, 1);
+    if (size > available) {
+      break;
+    }
+    kept.push(fitted);
+    used += comma + size;
+  }
+  return kept;
+}
+
+function limitToolCallItemWithImages(
+  item: Extract<AgentTimelineItem, { type: "tool_call" }>,
+): Extract<AgentTimelineItem, { type: "tool_call" }> {
+  const images = item.images;
+  if (!images || images.length === 0) {
+    return fitValue(item, TOOL_CALL_BUDGET, 0) as Extract<AgentTimelineItem, { type: "tool_call" }>;
+  }
+
+  const withoutImages = { ...item };
+  delete withoutImages.images;
+
+  const withoutImagesBytes = measureJsonBytesUpTo(withoutImages, TOOL_CALL_BUDGET, 0);
+  const reservedForRest = Math.min(withoutImagesBytes, TOOL_CALL_NON_IMAGES_FLOOR);
+  const maxImagesBudget = Math.max(
+    0,
+    TOOL_CALL_BUDGET - reservedForRest - IMAGES_FIELD_KEY_OVERHEAD,
+  );
+  const fittedImages = fitToolCallImages(images, maxImagesBudget);
+  const imagesFieldCost =
+    fittedImages.length > 0
+      ? IMAGES_FIELD_KEY_OVERHEAD + measureJsonBytesUpTo(fittedImages, maxImagesBudget, 1)
+      : 0;
+  const remainingForRest = Math.max(0, TOOL_CALL_BUDGET - imagesFieldCost);
+  const fittedRest =
+    withoutImagesBytes <= remainingForRest
+      ? withoutImages
+      : (fitValue(withoutImages, remainingForRest, 0) as Extract<
+          AgentTimelineItem,
+          { type: "tool_call" }
+        >);
+
+  if (fittedImages.length === 0) {
+    return fittedRest;
+  }
+  return { ...fittedRest, images: fittedImages };
+}
+
 /** Returns the item itself when it fits its serialized JSON UTF-8 byte budget; otherwise a copy
  * bounded strictly within that budget. */
 export function limitAgentTimelineItemContent(item: AgentTimelineItem): AgentTimelineItem {
   const budget = item.type === "tool_call" ? TOOL_CALL_BUDGET : ITEM_BUDGET;
   if (measureJsonBytesUpTo(item, budget, 0) <= budget) return item;
+  if (item.type === "tool_call" && item.images && item.images.length > 0) {
+    return limitToolCallItemWithImages(item);
+  }
   return fitValue(item, budget, 0) as AgentTimelineItem;
 }
 

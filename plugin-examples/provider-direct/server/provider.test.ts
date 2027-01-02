@@ -2,6 +2,10 @@ import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
 import { createDirectExampleProvider } from "./provider.js";
 
+function hasCompletedTurn(events: readonly ProviderEvent[]): boolean {
+  return events.some((event) => event.type === "session.turn" && event.state === "completed");
+}
+
 describe("direct provider example", () => {
   it("fails steering when no turn is active without creating a turn", async () => {
     const connection = await createDirectExampleProvider().connect({
@@ -214,6 +218,61 @@ describe("direct provider example", () => {
       expect.objectContaining({ type: "session.turn", state: "completed" }),
     );
     expect(events.filter((event) => event.type === "session.metrics")).toEqual([]);
+    await connection.close();
+  });
+
+  it("saves raw PNG bytes through request.attachments and attaches them to a tool_call", async () => {
+    const savedCalls: Array<{ byteLength: number; mimeType: string }> = [];
+    const connection = await createDirectExampleProvider().connect({
+      versions: [1],
+      capabilities: ["prompt.message", "prompt.command"],
+      attachments: {
+        async saveImage(input) {
+          savedCalls.push({ byteLength: input.data.byteLength, mimeType: input.mimeType });
+          return { path: "/tmp/paseo-attachments/example.png", mimeType: input.mimeType };
+        },
+      },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-preview",
+      sessionId: "session-preview",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: false },
+      history: "skip",
+    });
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-preview",
+      prompt: {
+        clientMessageId: "cmd-preview",
+        delivery: "auto",
+        input: { type: "command", name: "preview", arguments: "" },
+      },
+    });
+    await expect.poll(() => hasCompletedTurn(events), { timeout: 10_000 }).toBe(true);
+
+    expect(savedCalls).toEqual([{ byteLength: 67, mimeType: "image/png" }]);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline.item",
+        sessionId: "session-preview",
+        item: expect.objectContaining({
+          type: "tool_call",
+          name: "capture_preview",
+          status: "completed",
+          images: [
+            {
+              source: "/tmp/paseo-attachments/example.png",
+              mimeType: "image/png",
+              alt: "Example preview",
+            },
+          ],
+        }),
+      }),
+    );
     await connection.close();
   });
 
