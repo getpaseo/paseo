@@ -9,4 +9,9 @@ export function ChatFindExpansion({ children }: ChatFindExpansionProps) {
   return children(false);
 }
 /** Native has no chat find of its own, so nothing is selected unless a caller provides it. */
-export { ChatFindSelectionProvider, useChatFindSelectedMessageId } from "./selection";
+export {
+  ChatFindPendingJumpProvider,
+  ChatFindSelectionProvider,
+  useChatFindHasPendingJumpTarget,
+  useChatFindSelectedMessageId,
+} from "./selection";

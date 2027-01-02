@@ -46,6 +46,18 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+function createOutlineViewport() {
+  const scrollToMessage = vi.fn();
+  const viewport: StreamViewportHandle = {
+    scrollToBottom: vi.fn(),
+    prepareForViewportChange: vi.fn(),
+    holdRow: vi.fn(),
+    collapseRow: vi.fn(),
+    scrollToMessage,
+  };
+  return { viewportRef: { current: viewport }, scrollToMessage };
+}
+
 describe("useChatOutline", () => {
   beforeEach(() => {
     runtime.isConnected = true;
@@ -489,5 +501,145 @@ describe("useChatOutline", () => {
     await waitFor(() => expect(result.current.prompts).toHaveLength(1));
     await act(async () => result.current.jumpToPrompt(2));
     expect(scrollToMessage).toHaveBeenCalledWith("live-prompt");
+  });
+
+  it("reports hasPendingJumpTarget only on the commit where the fetched target is present and not yet scrolled", async () => {
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "prompt" }],
+    });
+    const fetch = deferred<void>();
+    runtime.fetchAgentTimeline.mockReturnValue(fetch.promise);
+    const seen: Array<{ hasTarget: boolean; scrolled: number }> = [];
+    const scrollToMessage = vi.fn();
+    const viewportRef = {
+      current: {
+        scrollToBottom: vi.fn(),
+        prepareForViewportChange: vi.fn(),
+        holdRow: vi.fn(),
+        collapseRow: vi.fn(),
+        scrollToMessage,
+      },
+    };
+    const fetchedPrompt = {
+      id: "fetched-prompt",
+      kind: "user_message" as const,
+      text: "prompt",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    };
+    const { result, rerender } = renderHook(
+      ({ tail }) => {
+        const outline = useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError: vi.fn(),
+        });
+        seen.push({
+          hasTarget: outline.hasPendingJumpTarget,
+          scrolled: scrollToMessage.mock.calls.length,
+        });
+        return outline;
+      },
+      { initialProps: { tail: [] as (typeof fetchedPrompt)[] } },
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    seen.length = 0;
+
+    act(() => result.current.jumpToPrompt(1));
+    expect(result.current.hasPendingJumpTarget).toBe(false);
+
+    rerender({ tail: [fetchedPrompt] });
+    expect(seen.some((entry) => entry.hasTarget && entry.scrolled === 0)).toBe(true);
+    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledWith("fetched-prompt"));
+    expect(result.current.hasPendingJumpTarget).toBe(false);
+    await act(async () => fetch.resolve());
+  });
+
+  it("clears pendingJump if an unmounted loaded target cannot be revealed", async () => {
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "prompt" }],
+    });
+    const fetch = deferred<void>();
+    runtime.fetchAgentTimeline.mockReturnValue(fetch.promise);
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
+    const revealLoadedMessage = vi.fn(() => false);
+    const fetchedPrompt = {
+      id: "unrevealable-prompt",
+      kind: "user_message" as const,
+      text: "prompt",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    };
+    const { result, rerender } = renderHook(
+      ({ tail }) =>
+        useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          mountedHistoryMessageIds: new Set<string>(),
+          revealLoadedMessage,
+          onJumpError: vi.fn(),
+        }),
+      { initialProps: { tail: [] as (typeof fetchedPrompt)[] } },
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => result.current.jumpToPrompt(1));
+    rerender({ tail: [fetchedPrompt] });
+
+    await waitFor(() => expect(revealLoadedMessage).toHaveBeenCalledWith("unrevealable-prompt"));
+    expect(result.current.hasPendingJumpTarget).toBe(false);
+    expect(scrollToMessage).not.toHaveBeenCalled();
+    await act(async () => fetch.resolve());
+  });
+
+  it("ignores stale-epoch items with the same seq in jumpToPrompt", async () => {
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-2",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "current prompt" }],
+    });
+    runtime.fetchAgentTimeline.mockResolvedValue(undefined);
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
+    const revealLoadedMessage = vi.fn(() => true);
+    const stalePrompt = {
+      id: "stale-prompt",
+      kind: "user_message" as const,
+      text: "stale",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    };
+    const { result } = renderHook(() =>
+      useChatOutline({
+        agentId: "agent-1",
+        serverId: "server-1",
+        timelineEpoch: "epoch-2",
+        tail: [stalePrompt],
+        head: [],
+        enabled: true,
+        viewportRef,
+        mountedHistoryMessageIds: new Set<string>(),
+        revealLoadedMessage,
+        onJumpError: vi.fn(),
+      }),
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => result.current.jumpToPrompt(1));
+
+    expect(revealLoadedMessage).not.toHaveBeenCalled();
+    expect(scrollToMessage).not.toHaveBeenCalled();
+    await waitFor(() => expect(runtime.fetchAgentTimeline).toHaveBeenCalledOnce());
   });
 });

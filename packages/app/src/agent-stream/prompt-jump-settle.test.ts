@@ -155,4 +155,77 @@ describe("prompt jump settle", () => {
 
     expect(viewport.requestedTargets()).toEqual(["new"]);
   });
+
+  it("waits without spending the frame budget while a prior scroll is still pending", () => {
+    const frames = createFakeFrames();
+    let pending = true;
+    const viewport: FakeViewport = {
+      ...createFakeViewport(),
+      isScrollPending: () => pending,
+    };
+    const controller = createController(viewport, frames);
+    viewport.setTargetTop("target", 8);
+
+    controller.start("target");
+    for (let frame = 0; frame < 30; frame += 1) frames.runNextFrame();
+
+    expect(controller.isActive()).toBe(true);
+    expect(viewport.requestedTargets()).toEqual([]);
+
+    pending = false;
+    frames.runNextFrame();
+    frames.runNextFrame();
+
+    expect(controller.isActive()).toBe(false);
+    expect(viewport.requestedTargets()).toEqual(["target", "target"]);
+  });
+
+  it("reports active transitions without bouncing when a newer jump supersedes an active one", () => {
+    const frames = createFakeFrames();
+    const viewport = createFakeViewport();
+    const transitions: boolean[] = [];
+    const controller = createPromptJumpSettleController({
+      viewport,
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+      onActiveChange: (active) => transitions.push(active),
+    });
+    viewport.setTargetTop("second", 8);
+
+    controller.start("first");
+    controller.start("second");
+    frames.runNextFrame();
+    frames.runNextFrame();
+    controller.cancel();
+
+    expect(transitions).toEqual([true, false]);
+  });
+
+  it("finishes and releases active state if isScrollPending stays true past the pending-frame cap", () => {
+    const frames = createFakeFrames();
+    const transitions: boolean[] = [];
+    const viewport: FakeViewport = {
+      ...createFakeViewport(),
+      isScrollPending: () => true,
+    };
+    const controller = createPromptJumpSettleController({
+      viewport,
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+      onActiveChange: (active) => transitions.push(active),
+    });
+
+    controller.start("target");
+    let ran = 0;
+    while (frames.pendingCount() > 0 && ran < 200) {
+      frames.runNextFrame();
+      ran += 1;
+    }
+
+    expect(controller.isActive()).toBe(false);
+    expect(frames.pendingCount()).toBe(0);
+    expect(ran).toBeLessThan(200);
+    expect(transitions).toEqual([true, false]);
+    expect(viewport.requestedTargets()).toEqual([]);
+  });
 });

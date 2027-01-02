@@ -75,6 +75,7 @@ export function renderNativeViewport(options: {
   onNearBottomChange?: (nearBottom: boolean) => void;
   onReadingPositionChange?: (rowId: string | null) => void;
   onRenderRow?: (item: StreamItem) => void;
+  hasPendingJumpTarget?: boolean;
 }) {
   const rowTestIdPrefix = options.rowTestIdPrefix ?? "native-row-";
   return options.strategy.render({
@@ -110,5 +111,6 @@ export function renderNativeViewport(options: {
     baseListContentContainerStyle: undefined,
     forwardListContentContainerStyle: undefined,
     contentMaxWidth: undefined,
+    hasPendingJumpTarget: options.hasPendingJumpTarget,
   });
 }

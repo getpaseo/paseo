@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AgentTimelinePromptIndexPayload } from "@getpaseo/client/internal/daemon-client";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import {
@@ -24,7 +24,6 @@ interface PendingPromptJump {
   requestId: number;
   seq: number;
   fetchSettled: boolean;
-  hasScrolled: boolean;
 }
 
 export interface UseChatOutlineInput {
@@ -44,6 +43,7 @@ export interface UseChatOutlineInput {
 export interface ChatOutline {
   prompts: ChatOutlinePrompt[];
   activePrompt: ActivePromptSource;
+  hasPendingJumpTarget: boolean;
   jumpToPrompt: (seq: number) => void;
   reportReadingPosition: (seq: number | null) => void;
 }
@@ -64,6 +64,10 @@ function findLoadedItem(
   predicate: (item: StreamItem) => boolean,
 ): StreamItem | undefined {
   return tail.find(predicate) ?? head.find(predicate);
+}
+
+function matchesPromptCursor(item: StreamItem, seq: number, timelineEpoch: string | null): boolean {
+  return item.timelineCursor?.seq === seq && item.timelineCursor?.epoch === timelineEpoch;
 }
 
 export function useChatOutline({
@@ -165,36 +169,39 @@ export function useChatOutline({
     publishActivePrompt();
   }, [prompts, publishActivePrompt]);
 
-  useEffect(() => {
+  const pendingTarget =
+    enabled && pendingJump !== null
+      ? findLoadedItem(loadedTail, loadedHead, (item) =>
+          matchesPromptCursor(item, pendingJump.seq, timelineEpoch),
+        )
+      : undefined;
+  const hasPendingJumpTarget = pendingTarget !== undefined;
+
+  // Hand off after child LegendList's layout effect has cleared didDataChange so scrollToIndex
+  // executes synchronously on the landing commit.
+  useLayoutEffect(() => {
     if (pendingJump === null) return;
-    const target = findLoadedItem(
-      loadedTail,
-      loadedHead,
-      (item) => item.timelineCursor?.seq === pendingJump.seq,
-    );
-    if (target) {
-      if (pendingJump.hasScrolled) return;
+    const finishJump = () =>
+      setPendingJump((current) => (current?.requestId === pendingJump.requestId ? null : current));
+    if (pendingTarget) {
       const isMounted =
         mountedHistoryMessageIds === undefined ||
-        mountedHistoryMessageIds.has(target.id) ||
-        loadedHead.includes(target);
+        mountedHistoryMessageIds.has(pendingTarget.id) ||
+        loadedHead.includes(pendingTarget);
       if (!isMounted) {
-        revealLoadedMessage?.(target.id);
+        if (!revealLoadedMessage?.(pendingTarget.id)) finishJump();
         return;
       }
-      viewportRef.current?.scrollToMessage(target.id);
-      setPendingJump((current) => {
-        if (current?.requestId !== pendingJump.requestId) return current;
-        return { ...current, hasScrolled: true };
-      });
+      viewportRef.current?.scrollToMessage(pendingTarget.id);
+      finishJump();
       return;
     }
-    if (pendingJump.fetchSettled) setPendingJump(null);
+    if (pendingJump.fetchSettled) finishJump();
   }, [
     loadedHead,
-    loadedTail,
     mountedHistoryMessageIds,
     pendingJump,
+    pendingTarget,
     revealLoadedMessage,
     viewportRef,
   ]);
@@ -202,15 +209,13 @@ export function useChatOutline({
   const jumpToPrompt = useStableEvent((seq: number) => {
     nextJumpRequestIdRef.current += 1;
     setPendingJump(null);
-    const loaded = findLoadedItem(
-      loadedTail,
-      loadedHead,
-      (item) => item.timelineCursor?.seq === seq,
+    const loaded = findLoadedItem(loadedTail, loadedHead, (item) =>
+      matchesPromptCursor(item, seq, timelineEpoch),
     );
     if (loaded) {
       if (revealLoadedMessage?.(loaded.id)) {
         const requestId = nextJumpRequestIdRef.current;
-        setPendingJump({ requestId, seq, fetchSettled: true, hasScrolled: false });
+        setPendingJump({ requestId, seq, fetchSettled: true });
         return;
       }
       viewportRef.current?.scrollToMessage(loaded.id);
@@ -218,7 +223,7 @@ export function useChatOutline({
     }
     if (!index) return;
     const requestId = nextJumpRequestIdRef.current;
-    setPendingJump({ requestId, seq, fetchSettled: false, hasScrolled: false });
+    setPendingJump({ requestId, seq, fetchSettled: false });
     void getHostRuntimeStore()
       .fetchAgentTimeline(serverId, agentId, planTimelinePromptJump({ epoch: index.epoch, seq }))
       .catch((error: unknown) => {
@@ -233,5 +238,5 @@ export function useChatOutline({
       });
   });
 
-  return { prompts, activePrompt, jumpToPrompt, reportReadingPosition };
+  return { prompts, activePrompt, hasPendingJumpTarget, jumpToPrompt, reportReadingPosition };
 }
