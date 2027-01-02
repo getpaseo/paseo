@@ -81,19 +81,83 @@ async function swipeTouch(
   fromX: number,
   toX: number,
   y: number,
-  options?: { beforeEnd?: () => void },
+  options?: { beforeEnd?: () => void | Promise<void>; stepMs?: number },
 ) {
   const session = cdp();
+  const baseTimeSec = Date.now() / 1000;
+  let stepIndex = 0;
+  const nextTimestamp = () =>
+    options?.stepMs !== undefined ? baseTimeSec + (stepIndex++ * options.stepMs) / 1000 : undefined;
   const touch = (type: "touchStart" | "touchMove", x: number) =>
-    session.send("Input.dispatchTouchEvent", { type, touchPoints: [toTopPage(x, y)] });
+    session.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: [toTopPage(x, y)],
+      ...(options?.stepMs !== undefined ? { timestamp: nextTimestamp() } : {}),
+    });
   await touch("touchStart", fromX);
   const steps = 8;
   for (let i = 1; i <= steps; i += 1) {
     const x = fromX + ((toX - fromX) * i) / steps;
     await touch("touchMove", x);
   }
-  options?.beforeEnd?.();
-  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await options?.beforeEnd?.();
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+    ...(options?.stepMs !== undefined ? { timestamp: nextTimestamp() } : {}),
+  });
+}
+
+async function mountTouchPanelHost(options: {
+  width: number;
+  height: number;
+  surface: React.ReactNode;
+}) {
+  const initial = usePanelStore.getState();
+  const host = document.createElement("div");
+  host.style.position = "fixed";
+  host.style.inset = "0";
+  host.style.width = `${options.width}px`;
+  host.style.height = `${options.height}px`;
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const touchCapabilities = createNativePointerCapabilitiesSource();
+
+  try {
+    await page.viewport(options.width, options.height);
+    await expect.poll(() => Dimensions.get("window").width).toBe(options.width);
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
+    await act(async () => {
+      root.render(
+        <GestureHandlerRootView style={FILL}>
+          <PointerCapabilitiesProvider value={touchCapabilities}>
+            <ViewportProvider>
+              <ShellLayoutProvider intent={COMPACT_INTENT} reconcileOverlayStore={false}>
+                <MobilePanelsProvider>{options.surface}</MobilePanelsProvider>
+              </ShellLayoutProvider>
+            </ViewportProvider>
+          </PointerCapabilitiesProvider>
+        </GestureHandlerRootView>,
+      );
+    });
+  } catch (error) {
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await act(async () => root.unmount());
+    host.remove();
+    usePanelStore.setState(initial, true);
+    throw error;
+  }
+
+  return {
+    host,
+    async unmount() {
+      await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await act(async () => root.unmount());
+      host.remove();
+      usePanelStore.setState(initial, true);
+    },
+  };
 }
 
 function createAnimationFrameGate() {
@@ -219,15 +283,6 @@ function waitForPanelTarget(target: "agent" | "agent-list" | "file-explorer"): P
 }
 
 it("accepts an immediate second swipe in both directions before the first swipe settles", async () => {
-  const initial = usePanelStore.getState();
-  const host = document.createElement("div");
-  host.style.position = "fixed";
-  host.style.inset = "0";
-  host.style.width = "390px";
-  host.style.height = "800px";
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  const touchCapabilities = createNativePointerCapabilitiesSource();
   let latestSettled = usePanelStore.getState().mobilePanel;
 
   function SidebarSurface() {
@@ -246,29 +301,15 @@ it("accepts an immediate second swipe in both directions before the first swipe 
     );
   }
 
+  const mounted = await mountTouchPanelHost({
+    width: 390,
+    height: 800,
+    surface: <SidebarSurface />,
+  });
+  const { host } = mounted;
   const rafGate = createAnimationFrameGate();
 
   try {
-    await page.viewport(390, 800);
-    await expect.poll(() => Dimensions.get("window").width).toBe(390);
-    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
-    await act(async () => {
-      root.render(
-        <GestureHandlerRootView style={FILL}>
-          <PointerCapabilitiesProvider value={touchCapabilities}>
-            <ViewportProvider>
-              <ShellLayoutProvider intent={COMPACT_INTENT} reconcileOverlayStore={false}>
-                <MobilePanelsProvider>
-                  <SidebarSurface />
-                </MobilePanelsProvider>
-              </ShellLayoutProvider>
-            </ViewportProvider>
-          </PointerCapabilitiesProvider>
-        </GestureHandlerRootView>,
-      );
-    });
-
     const sidebar = host.querySelector('[data-testid="sidebar-pane"]');
     expect(sidebar).not.toBeNull();
 
@@ -336,21 +377,11 @@ it("accepts an immediate second swipe in both directions before the first swipe 
     await expect.poll(() => latestSettled.target).toBe("agent");
   } finally {
     rafGate.restore();
-    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
-    await act(async () => root.unmount());
-    host.remove();
-    usePanelStore.setState(initial, true);
+    await mounted.unmount();
   }
 });
 
 it("puts the dimmed backdrop under a touch beside the wide drawer", async () => {
-  const initial = usePanelStore.getState();
-  const host = document.createElement("div");
-  host.style.position = "fixed";
-  host.style.inset = "0";
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  const touchCapabilities = createNativePointerCapabilitiesSource();
   let latestSettled = usePanelStore.getState().mobilePanel;
 
   function SidebarSurface() {
@@ -366,44 +397,42 @@ it("puts the dimmed backdrop under a touch beside the wide drawer", async () => 
     );
   }
 
+  const mounted = await mountTouchPanelHost({
+    width: 800,
+    height: 1100,
+    surface: <SidebarSurface />,
+  });
+  const { host } = mounted;
+
   try {
-    await page.viewport(800, 1100);
-    await expect.poll(() => Dimensions.get("window").width).toBe(800);
-    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
-    await act(async () => {
-      root.render(
-        <GestureHandlerRootView style={FILL}>
-          <PointerCapabilitiesProvider value={touchCapabilities}>
-            <ViewportProvider>
-              <ShellLayoutProvider intent={COMPACT_INTENT} reconcileOverlayStore={false}>
-                <MobilePanelsProvider>
-                  <SidebarSurface />
-                </MobilePanelsProvider>
-              </ShellLayoutProvider>
-            </ViewportProvider>
-          </PointerCapabilitiesProvider>
-        </GestureHandlerRootView>,
-      );
-    });
     await act(async () => {
       usePanelStore.getState().snapMobileAgentList();
     });
     await expect.poll(() => latestSettled.target).toBe("agent-list");
     await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBeGreaterThan(0);
-    expect(visiblePanelWidth(host, "agent-list")).toBeLessThan(700);
+    const openWidth = visiblePanelWidth(host, "agent-list");
+    expect(openWidth).toBeLessThan(700);
 
     // Android's Gesture Handler only counts a container as touched when it has a background, which
     // the browser does not require. A transparent target here is a dead zone for the close pan.
     const touched = document.elementFromPoint(750, 600) as HTMLElement;
     const backdrop = host.querySelector('[data-testid="agent-list-backdrop"]');
     expect(backdrop!.contains(touched)).toBe(true);
-    expect(getComputedStyle(touched).backgroundColor).toBe("rgba(0, 0, 0, 0.5)");
+    expect(getComputedStyle(touched).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
 
-    // A short drag on the dimmed backdrop springs back open instead of closing as a tap.
-    await swipeTouch(750, 720, 600);
-    await expect.poll(() => latestSettled.target).toBe("agent-list");
-    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBeGreaterThan(200);
+    // A slow short drag on the dimmed backdrop moves the drawer inward, then springs back open
+    // instead of closing as a tap.
+    let midDragWidth = openWidth;
+    await swipeTouch(750, 690, 600, {
+      stepMs: 60,
+      beforeEnd: async () => {
+        await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBeLessThan(openWidth - 10);
+        midDragWidth = visiblePanelWidth(host, "agent-list");
+      },
+    });
+    expect(midDragWidth).toBeLessThan(openWidth - 10);
+    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBe(openWidth);
+    expect(latestSettled.target).toBe("agent-list");
 
     // A full close drag starting on the dimmed backdrop closes the drawer.
     const closedByDrag = waitForPanelTarget("agent");
@@ -421,17 +450,14 @@ it("puts the dimmed backdrop under a touch beside the wide drawer", async () => 
       usePanelStore.getState().snapMobileAgentList();
     });
     await expect.poll(() => latestSettled.target).toBe("agent-list");
-    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBeGreaterThan(0);
+    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBe(openWidth);
     const touchedAfterReopen = document.elementFromPoint(750, 600) as HTMLElement;
     const closedByTap = waitForPanelTarget("agent");
     await act(async () => touchedAfterReopen.click());
     await closedByTap;
     await expect.poll(() => latestSettled.target).toBe("agent");
   } finally {
-    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
-    await act(async () => root.unmount());
-    host.remove();
-    usePanelStore.setState(initial, true);
+    await mounted.unmount();
   }
 });
 
