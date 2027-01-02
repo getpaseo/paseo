@@ -321,10 +321,13 @@ describe("AcpSubagentSessions children", () => {
   });
 });
 
-function upsert(
-  messageId: string,
-  fields: { sender?: string | null; recipient?: string | null; text?: string | null } = {},
-) {
+interface UpsertMessageFields {
+  sender?: string | null;
+  recipient?: string | null;
+  text?: string | null;
+}
+
+function upsert(messageId: string, fields: UpsertMessageFields = {}) {
   return {
     sessionUpdate: "session_message" as const,
     messageId,

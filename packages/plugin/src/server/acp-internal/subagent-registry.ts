@@ -82,11 +82,7 @@ interface MutableSubagentEntry {
 const STATE_UNKNOWN_SUBTITLE = "State unknown";
 const DISCONNECTED_SUBTITLE = "Disconnected";
 
-function formatDisplayLabel(entry: {
-  title: string | null;
-  description: string | null;
-  nativeSessionId: string;
-}): string {
+function formatDisplayLabel(entry: MutableSubagentEntry): string {
   const title = entry.title?.trim();
   if (title) return title;
   const description = entry.description?.trim();
@@ -139,6 +135,13 @@ interface ChangedFields {
   description: boolean;
   cwd: boolean;
   state: boolean;
+}
+
+/** Which metadata fields changed during an update patch. */
+interface MetadataPatchResult {
+  titlePatched: boolean;
+  descriptionPatched: boolean;
+  cwdChanged: boolean;
 }
 
 /**
@@ -324,7 +327,7 @@ export class AcpSubagentRegistry {
   private applyMetadataPatch(
     entry: MutableSubagentEntry,
     update: AcpSubagentUpdateInput,
-  ): { titlePatched: boolean; descriptionPatched: boolean; cwdChanged: boolean } {
+  ): MetadataPatchResult {
     let titlePatched = false;
     if (update.title !== undefined && entry.title !== update.title) {
       entry.title = update.title;

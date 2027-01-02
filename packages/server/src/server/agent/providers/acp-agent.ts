@@ -5675,12 +5675,14 @@ function mapPermissionRequest({
     ? extractToolText(params.toolCall.content)
     : undefined;
   const baseTitle = params.toolCall.title ?? snapshot.title;
-  const title = child ? `${child.displayLabel}: ${baseTitle}` : baseTitle;
+  let title = baseTitle;
   let description: string | undefined;
   if (child) {
-    description = child.description
-      ? `${child.displayLabel} (${child.description})`
-      : child.displayLabel;
+    title = `${child.displayLabel}: ${baseTitle}`;
+    description = child.displayLabel;
+    if (child.description) {
+      description = `${child.displayLabel} (${child.description})`;
+    }
   }
   return {
     id: requestId,
