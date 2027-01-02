@@ -4226,6 +4226,29 @@ function resolveCodexParentSubagentId(
   return parentCallId ? emittingThreadId : null;
 }
 
+// Older compatible app servers return processIds instead of a paginated inventory.
+// Validate both shapes and retain the runtime if either reports live work.
+const CodexBackgroundTerminalsInventorySchema = z
+  .object({
+    data: z.array(z.unknown()).optional(),
+    nextCursor: z.string().nullable().optional(),
+    processIds: z.array(z.string()).optional(),
+  })
+  .refine(
+    (value) =>
+      value.processIds !== undefined ||
+      (value.data !== undefined && value.nextCursor !== undefined),
+  );
+
+function hasLiveCodexBackgroundTerminals(raw: unknown): boolean {
+  const response = CodexBackgroundTerminalsInventorySchema.parse(raw);
+  return (
+    (response.data?.length ?? 0) > 0 ||
+    (response.processIds?.length ?? 0) > 0 ||
+    typeof response.nextCursor === "string"
+  );
+}
+
 interface CodexPendingPermissionHandler {
   resolve: (value: unknown) => void;
   kind: "command" | "file" | "question" | "mcp_elicitation" | "plan";
@@ -6634,26 +6657,13 @@ export class CodexAppServerAgentSession implements AgentSession {
       .parse(await this.client.request("thread/loaded/list", {}, 10_000));
     const threadIds = new Set([this.currentThreadId, ...loaded.data]);
     for (const threadId of threadIds) {
-      // Older compatible app servers return processIds instead of a paginated inventory.
-      // Validate both shapes and retain the runtime if either reports live work.
-      const response = z
-        .object({
-          data: z.array(z.unknown()).optional(),
-          nextCursor: z.string().nullable().optional(),
-          processIds: z.array(z.string()).optional(),
-        })
-        .refine(
-          (value) =>
-            value.processIds !== undefined ||
-            (value.data !== undefined && value.nextCursor !== undefined),
-        )
-        .parse(await this.client.request("thread/backgroundTerminals/list", { threadId }, 10_000));
       if (
-        (response.data?.length ?? 0) > 0 ||
-        (response.processIds?.length ?? 0) > 0 ||
-        (response.nextCursor !== undefined && response.nextCursor !== null)
-      )
+        hasLiveCodexBackgroundTerminals(
+          await this.client.request("thread/backgroundTerminals/list", { threadId }, 10_000),
+        )
+      ) {
         return false;
+      }
     }
     return !this.client.hasPendingRequests();
   }
