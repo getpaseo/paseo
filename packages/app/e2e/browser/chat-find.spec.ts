@@ -146,7 +146,7 @@ test("loads older history through prompt navigation and finds repeated rendered 
     await expectChatFindHighlight(page, "hello world");
     await expect(chatFindStatus(page)).toHaveText("1 of 90");
     await page.screenshot({ path: testInfo.outputPath("chat-find-highlight.png") });
-    expect(jumps.requests()[0]).toMatchObject({ limit: 40, mergeWindow: true });
+    expect(jumps.requests()[0]).toMatchObject({ limit: 12, mergeWindow: true });
     await nextMatch(page);
     await expect(chatFindStatus(page)).toHaveText("2 of 90");
     await expectChatFindHighlight(page, "hello world");

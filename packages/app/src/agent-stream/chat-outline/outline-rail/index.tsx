@@ -21,6 +21,8 @@ import { useOutlineInteraction } from "./use-outline-state";
 import { useOutsidePress } from "./use-outside-press";
 import { useRailWheel, type RailWheelEvent } from "./use-rail-wheel";
 
+const OUTLINE_PREFETCH_DWELL_MS = 65;
+
 /**
  * The conversation at a glance: a tick per prompt with a preview card, or 24 ticks for ranges of
  * prompts with a list that scrubs along with the pointer.
@@ -29,6 +31,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   prompts,
   activePrompt,
   onJumpToPrompt,
+  onPrefetchPrompt,
 }: ChatOutlineRailProps) {
   const outline = useMemo(() => buildOutline(prompts), [prompts]);
   const [interaction] = useState(createOutlineInteraction);
@@ -38,6 +41,42 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   const outlineRef = useRef<View>(null);
   const railRef = useRef<View>(null);
   const listRef = useRef<ChatOutlineListHandle>(null);
+  const prefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelPrefetchDwell = useCallback(() => {
+    if (prefetchTimerRef.current === null) return;
+    clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = null;
+  }, []);
+  const handleDismiss = useCallback(() => {
+    cancelPrefetchDwell();
+    interaction.dismiss();
+  }, [cancelPrefetchDwell, interaction]);
+  const handleSchedulePrefetch = useCallback(
+    (seq: number) => {
+      cancelPrefetchDwell();
+      if (!onPrefetchPrompt) return;
+      prefetchTimerRef.current = setTimeout(() => {
+        prefetchTimerRef.current = null;
+        onPrefetchPrompt(seq);
+      }, OUTLINE_PREFETCH_DWELL_MS);
+    },
+    [cancelPrefetchDwell, onPrefetchPrompt],
+  );
+  const handleImmediatePrefetch = useCallback(
+    (seq: number) => {
+      cancelPrefetchDwell();
+      onPrefetchPrompt?.(seq);
+    },
+    [cancelPrefetchDwell, onPrefetchPrompt],
+  );
+  const handleJump = useCallback(
+    (seq: number) => {
+      cancelPrefetchDwell();
+      onJumpToPrompt(seq);
+    },
+    [cancelPrefetchDwell, onJumpToPrompt],
+  );
 
   useLayoutEffect(
     () => interaction.setOpensList(outline.opensList),
@@ -45,11 +84,16 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   );
   // A hidden pane gets no pointer events, so the outline would still be open when it shows again.
   useEffect(() => {
-    if (!panelActive) interaction.dismiss();
-  }, [interaction, panelActive]);
-  useEffect(() => () => interaction.dispose(), [interaction]);
-  useWindowExit({ enabled: true, onExit: interaction.dismiss });
-  useOutsidePress({ insideRef: outlineRef, onOutsidePress: interaction.dismiss });
+    if (!panelActive) handleDismiss();
+  }, [handleDismiss, panelActive]);
+  useEffect(() => {
+    return () => {
+      cancelPrefetchDwell();
+      interaction.dispose();
+    };
+  }, [cancelPrefetchDwell, interaction]);
+  useWindowExit({ enabled: true, onExit: handleDismiss });
+  useOutsidePress({ insideRef: outlineRef, onOutsidePress: handleDismiss });
 
   const handleLayout = useCallback((event: LayoutChangeEvent) => {
     const { height } = event.nativeEvent.layout;
@@ -69,6 +113,10 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
     },
     [interaction],
   );
+  const handlePointerLeave = useCallback(() => {
+    cancelPrefetchDwell();
+    interaction.leaveRail();
+  }, [cancelPrefetchDwell, interaction]);
   const handleWheel = useCallback(
     (event: RailWheelEvent) => {
       interaction.freeze();
@@ -110,7 +158,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
         testID="chat-outline-rail"
         onPointerEnter={handlePointerEnter}
         onPointerMove={handlePointerMove}
-        onPointerLeave={interaction.leaveRail}
+        onPointerLeave={handlePointerLeave}
         {...wheelProps}
       >
         {outline.ticks.map((tick) => (
@@ -120,7 +168,10 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
             tick={tick}
             activePrompt={activePrompt}
             interaction={interaction}
-            onJumpToPrompt={onJumpToPrompt}
+            onJumpToPrompt={handleJump}
+            onSchedulePrefetch={handleSchedulePrefetch}
+            onImmediatePrefetch={handleImmediatePrefetch}
+            onDismiss={handleDismiss}
           />
         ))}
       </View>
@@ -131,7 +182,10 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
           activePrompt={activePrompt}
           interaction={interaction}
           position={listPosition}
-          onJumpToPrompt={onJumpToPrompt}
+          onJumpToPrompt={handleJump}
+          onSchedulePrefetch={handleSchedulePrefetch}
+          onImmediatePrefetch={handleImmediatePrefetch}
+          onCancelPrefetch={cancelPrefetchDwell}
         />
       ) : null}
     </View>

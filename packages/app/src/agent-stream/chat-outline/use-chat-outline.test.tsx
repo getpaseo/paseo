@@ -11,13 +11,15 @@ const runtime = vi.hoisted(() => ({
   connectionListeners: new Set<() => void>(),
   listAgentTimelinePrompts: vi.fn(),
   fetchAgentTimeline: vi.fn(),
+  prefetchAgentTimelinePage: vi.fn(),
+  applyAgentTimelinePage: vi.fn(),
   subscribeAgentTimeline: vi.fn(() => {
     throw new Error("The outline must reuse the viewed timeline");
   }),
 }));
 
 vi.mock("@/runtime/host-runtime", async () => {
-  const { useSyncExternalStore } = await import("react");
+  const { useMemo, useSyncExternalStore } = await import("react");
   const subscribe = (listener: () => void) => {
     runtime.connectionListeners.add(listener);
     return () => runtime.connectionListeners.delete(listener);
@@ -27,8 +29,18 @@ vi.mock("@/runtime/host-runtime", async () => {
     getHostRuntimeStore: () => ({
       getClient: () => runtime,
       fetchAgentTimeline: runtime.fetchAgentTimeline,
+      prefetchAgentTimelinePage: runtime.prefetchAgentTimelinePage,
+      applyAgentTimelinePage: runtime.applyAgentTimelinePage,
     }),
-    useHostRuntimeClient: () => runtime,
+    useHostRuntimeClient: (serverId: string) =>
+      useMemo(
+        () => ({
+          listAgentTimelinePrompts: runtime.listAgentTimelinePrompts,
+          subscribeAgentTimeline: runtime.subscribeAgentTimeline,
+          serverId,
+        }),
+        [serverId],
+      ),
     useHostRuntimeIsConnected: () => useSyncExternalStore(subscribe, isConnected),
   };
 });
@@ -63,6 +75,8 @@ describe("useChatOutline", () => {
     runtime.isConnected = true;
     runtime.listAgentTimelinePrompts.mockReset();
     runtime.fetchAgentTimeline.mockReset();
+    runtime.prefetchAgentTimelinePage.mockReset();
+    runtime.applyAgentTimelinePage.mockReset();
     runtime.subscribeAgentTimeline.mockClear();
   });
 
@@ -641,5 +655,653 @@ describe("useChatOutline", () => {
     expect(revealLoadedMessage).not.toHaveBeenCalled();
     expect(scrollToMessage).not.toHaveBeenCalled();
     await waitFor(() => expect(runtime.fetchAgentTimeline).toHaveBeenCalledOnce());
+  });
+
+  it("skips prefetch when a prompt is already loaded for the current epoch", async () => {
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [
+        { seq: 1, timestamp: new Date(1).toISOString(), preview: "tail prompt" },
+        { seq: 2, timestamp: new Date(2).toISOString(), preview: "head prompt" },
+      ],
+    });
+    const { viewportRef } = createOutlineViewport();
+    const { result } = renderHook(() =>
+      useChatOutline({
+        agentId: "agent-1",
+        serverId: "server-1",
+        timelineEpoch: "epoch-1",
+        tail: [
+          {
+            id: "tail-1",
+            kind: "user_message",
+            text: "tail",
+            timestamp: new Date(1),
+            timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+          },
+        ],
+        head: [
+          {
+            id: "head-2",
+            kind: "user_message",
+            text: "head",
+            timestamp: new Date(2),
+            timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+          },
+        ],
+        enabled: true,
+        viewportRef,
+        onJumpError: vi.fn(),
+      }),
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(2));
+    act(() => {
+      result.current.prefetchPromptJump(1);
+      result.current.prefetchPromptJump(2);
+    });
+    expect(runtime.prefetchAgentTimelinePage).not.toHaveBeenCalled();
+  });
+
+  it("buffers a prefetched page without mutating the store and applies it on click", async () => {
+    const page1 = { agentId: "agent-1", seq: 1 };
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "p1" }],
+    });
+    runtime.prefetchAgentTimelinePage.mockResolvedValue(page1);
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
+    const loadedPrompt = {
+      id: "prompt-1",
+      kind: "user_message" as const,
+      text: "p1",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    };
+    const { result, rerender } = renderHook(
+      ({ tail }) =>
+        useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError: vi.fn(),
+        }),
+      { initialProps: { tail: [] as (typeof loadedPrompt)[] } },
+    );
+    // Real applyAgentTimelinePage updates useSessionStore synchronously before React commits.
+    runtime.applyAgentTimelinePage.mockImplementation(() => {
+      rerender({ tail: [loadedPrompt] });
+      return "applied";
+    });
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    await act(async () => {
+      result.current.prefetchPromptJump(1);
+      result.current.prefetchPromptJump(1);
+    });
+    expect(runtime.prefetchAgentTimelinePage).toHaveBeenCalledTimes(1);
+    expect(runtime.prefetchAgentTimelinePage).toHaveBeenCalledWith("server-1", "agent-1", {
+      direction: "before",
+      cursor: { epoch: "epoch-1", seq: 2 },
+      limit: 12,
+      projection: "projected",
+      wholeTurns: true,
+      mergeWindow: true,
+    });
+    expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
+
+    // Re-prefetching a buffered page reuses the buffer without another RPC.
+    await act(async () => {
+      result.current.prefetchPromptJump(1);
+    });
+    expect(runtime.prefetchAgentTimelinePage).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      result.current.jumpToPrompt(1);
+    });
+    expect(runtime.applyAgentTimelinePage).toHaveBeenCalledWith("server-1", "agent-1", page1);
+    expect(runtime.fetchAgentTimeline).not.toHaveBeenCalled();
+    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledWith("prompt-1"));
+  });
+
+  it("joins an in-flight prefetch on click with a single RPC", async () => {
+    const inflight = deferred<{ agentId: string; seq: number }>();
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 10, timestamp: new Date(10).toISOString(), preview: "p10" }],
+    });
+    runtime.prefetchAgentTimelinePage.mockReturnValue(inflight.promise);
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
+    const loadedPrompt = {
+      id: "prompt-10",
+      kind: "user_message" as const,
+      text: "p10",
+      timestamp: new Date(10),
+      timelineCursor: { epoch: "epoch-1", seq: 10, anchorSeq: 10 },
+    };
+    const { result, rerender } = renderHook(
+      ({ tail }) =>
+        useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError: vi.fn(),
+        }),
+      { initialProps: { tail: [] as (typeof loadedPrompt)[] } },
+    );
+    runtime.applyAgentTimelinePage.mockImplementation(() => {
+      rerender({ tail: [loadedPrompt] });
+      return "applied";
+    });
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => {
+      result.current.prefetchPromptJump(10);
+      result.current.jumpToPrompt(10);
+    });
+    expect(runtime.prefetchAgentTimelinePage).toHaveBeenCalledTimes(1);
+    expect(runtime.fetchAgentTimeline).not.toHaveBeenCalled();
+
+    const page10 = { agentId: "agent-1", seq: 10 };
+    await act(async () => {
+      inflight.resolve(page10);
+    });
+    expect(runtime.applyAgentTimelinePage).toHaveBeenCalledWith("server-1", "agent-1", page10);
+    expect(runtime.fetchAgentTimeline).not.toHaveBeenCalled();
+    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledWith("prompt-10"));
+  });
+
+  it("evicts the least recently used entry when buffering more than 4 pages", async () => {
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [1, 2, 3, 4, 5].map((seq) => ({
+        seq,
+        timestamp: new Date(seq).toISOString(),
+        preview: `p${seq}`,
+      })),
+    });
+    runtime.prefetchAgentTimelinePage.mockImplementation(async (_s, _a, req) => ({
+      agentId: "agent-1",
+      seq: req.cursor.seq - 1,
+    }));
+    runtime.applyAgentTimelinePage.mockReturnValue("applied");
+    const { viewportRef } = createOutlineViewport();
+    const { result } = renderHook(() =>
+      useChatOutline({
+        agentId: "agent-1",
+        serverId: "server-1",
+        timelineEpoch: "epoch-1",
+        tail: [],
+        head: [],
+        enabled: true,
+        viewportRef,
+        onJumpError: vi.fn(),
+      }),
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(5));
+    await act(async () => {
+      result.current.prefetchPromptJump(1);
+      result.current.prefetchPromptJump(2);
+      result.current.prefetchPromptJump(3);
+      result.current.prefetchPromptJump(4);
+    });
+    // Touch 1 so 2 becomes the least recently used entry.
+    await act(async () => {
+      result.current.prefetchPromptJump(1);
+      result.current.prefetchPromptJump(5);
+    });
+    expect(runtime.prefetchAgentTimelinePage).toHaveBeenCalledTimes(5);
+
+    // 1 should still be buffered; 2 should have been evicted.
+    await act(async () => {
+      result.current.prefetchPromptJump(1);
+    });
+    expect(runtime.prefetchAgentTimelinePage).toHaveBeenCalledTimes(5);
+
+    await act(async () => {
+      result.current.prefetchPromptJump(2);
+    });
+    expect(runtime.prefetchAgentTimelinePage).toHaveBeenCalledTimes(6);
+  });
+
+  it("isolates clicking prompt B while prompt A's prefetch is still in flight", async () => {
+    const inflightA = deferred<{ agentId: string; seq: number }>();
+    const fetchB = deferred<void>();
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [
+        { seq: 1, timestamp: new Date(1).toISOString(), preview: "A" },
+        { seq: 2, timestamp: new Date(2).toISOString(), preview: "B" },
+      ],
+    });
+    runtime.prefetchAgentTimelinePage.mockReturnValue(inflightA.promise);
+    runtime.fetchAgentTimeline.mockReturnValue(fetchB.promise);
+    runtime.applyAgentTimelinePage.mockReturnValue("applied");
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
+    const promptB = {
+      id: "prompt-2",
+      kind: "user_message" as const,
+      text: "B",
+      timestamp: new Date(2),
+      timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+    };
+    const { result, rerender } = renderHook(
+      ({ tail }) =>
+        useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError: vi.fn(),
+        }),
+      { initialProps: { tail: [] as (typeof promptB)[] } },
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(2));
+    act(() => {
+      result.current.prefetchPromptJump(1);
+      result.current.jumpToPrompt(2);
+    });
+    expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(1);
+
+    // A resolves while B is in flight: buffer A only, do not apply or touch B.
+    const pageA = { agentId: "agent-1", seq: 1 };
+    await act(async () => {
+      inflightA.resolve(pageA);
+    });
+    expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
+
+    rerender({ tail: [promptB] });
+    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledWith("prompt-2"));
+    await act(async () => fetchB.resolve());
+
+    // Later clicking A hits the LRU buffer directly.
+    act(() => {
+      result.current.jumpToPrompt(1);
+    });
+    expect(runtime.applyAgentTimelinePage).toHaveBeenCalledWith("server-1", "agent-1", pageA);
+    expect(runtime.prefetchAgentTimelinePage).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to a live fetch when applying a prefetched page reports stale", async () => {
+    const stalePage = { agentId: "agent-1", seq: 1 };
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "p1" }],
+    });
+    runtime.prefetchAgentTimelinePage.mockResolvedValue(stalePage);
+    runtime.applyAgentTimelinePage.mockReturnValue("stale");
+    runtime.fetchAgentTimeline.mockResolvedValue({ agentId: "agent-1", seq: 1, fresh: true });
+    const { viewportRef } = createOutlineViewport();
+    const { result } = renderHook(() =>
+      useChatOutline({
+        agentId: "agent-1",
+        serverId: "server-1",
+        timelineEpoch: "epoch-1",
+        tail: [],
+        head: [],
+        enabled: true,
+        viewportRef,
+        onJumpError: vi.fn(),
+      }),
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    await act(async () => {
+      result.current.prefetchPromptJump(1);
+    });
+    await act(async () => {
+      result.current.jumpToPrompt(1);
+    });
+    expect(runtime.applyAgentTimelinePage).toHaveBeenCalledWith("server-1", "agent-1", stalePage);
+    expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears buffered and in-flight prefetches on chat, epoch, rewind changes, and unmount", async () => {
+    const latePage = deferred<{ agentId: string; seq: number }>();
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "p1" }],
+    });
+    runtime.prefetchAgentTimelinePage.mockReturnValueOnce(latePage.promise);
+    runtime.applyAgentTimelinePage.mockReturnValue("applied");
+    const { viewportRef } = createOutlineViewport();
+    const { result, rerender, unmount } = renderHook(
+      ({ serverId, agentId, timelineEpoch, rewindSeq }) =>
+        useChatOutline({
+          agentId,
+          serverId,
+          timelineEpoch,
+          rewindSeq,
+          tail: [],
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError: vi.fn(),
+        }),
+      {
+        initialProps: {
+          serverId: "server-1",
+          agentId: "agent-1",
+          timelineEpoch: "epoch-1" as string | null,
+          rewindSeq: null as number | null,
+        },
+      },
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => {
+      result.current.prefetchPromptJump(1);
+    });
+    expect(runtime.prefetchAgentTimelinePage).toHaveBeenCalledTimes(1);
+
+    // Rewind clears buffer and ignores late promise resolution from prior rewindSeq.
+    rerender({
+      serverId: "server-1",
+      agentId: "agent-1",
+      timelineEpoch: "epoch-1",
+      rewindSeq: 12,
+    });
+    await act(async () => {
+      latePage.resolve({ agentId: "agent-1", seq: 1 });
+    });
+    runtime.fetchAgentTimeline.mockResolvedValue(undefined);
+    act(() => {
+      result.current.jumpToPrompt(1);
+    });
+    expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
+    expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(1);
+
+    // Changing agentId, serverId, and timelineEpoch each clears buffered pages.
+    runtime.prefetchAgentTimelinePage.mockResolvedValue({ agentId: "agent-1", seq: 1 });
+    await act(async () => {
+      result.current.prefetchPromptJump(1);
+    });
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-2",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "p1" }],
+    });
+    rerender({
+      serverId: "server-1",
+      agentId: "agent-1",
+      timelineEpoch: "epoch-2",
+      rewindSeq: 12,
+    });
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => {
+      result.current.jumpToPrompt(1);
+    });
+    expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
+    expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(2);
+
+    // Changing serverId clears buffered pages.
+    runtime.prefetchAgentTimelinePage.mockResolvedValue({ agentId: "agent-1", seq: 1 });
+    await act(async () => {
+      result.current.prefetchPromptJump(1);
+    });
+    rerender({
+      serverId: "server-2",
+      agentId: "agent-1",
+      timelineEpoch: "epoch-2",
+      rewindSeq: 12,
+    });
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => {
+      result.current.jumpToPrompt(1);
+    });
+    expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
+    expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(3);
+
+    // Changing agentId clears buffered pages.
+    runtime.prefetchAgentTimelinePage.mockResolvedValue({ agentId: "agent-2", seq: 1 });
+    await act(async () => {
+      result.current.prefetchPromptJump(1);
+    });
+    rerender({
+      serverId: "server-2",
+      agentId: "agent-2",
+      timelineEpoch: "epoch-2",
+      rewindSeq: 12,
+    });
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => {
+      result.current.jumpToPrompt(1);
+    });
+    expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
+    expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(4);
+
+    // Unmount discards a joined in-flight jump without applying or starting a fallback fetch.
+    const afterUnmount = deferred<{ agentId: string; seq: number }>();
+    runtime.prefetchAgentTimelinePage.mockReturnValueOnce(afterUnmount.promise);
+    const fetchesBeforeUnmount = runtime.fetchAgentTimeline.mock.calls.length;
+    act(() => {
+      result.current.prefetchPromptJump(1);
+      result.current.jumpToPrompt(1);
+    });
+    unmount();
+    await act(async () => {
+      afterUnmount.resolve({ agentId: "agent-2", seq: 1 });
+    });
+    expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
+    expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(fetchesBeforeUnmount);
+  });
+
+  it("retries with a live fetch when a rewind lands after click joined an in-flight prefetch", async () => {
+    const joinedPrefetch = deferred<{ agentId: string; seq: number }>();
+    const retryFetch = deferred<void>();
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "p1" }],
+    });
+    runtime.prefetchAgentTimelinePage.mockReturnValueOnce(joinedPrefetch.promise);
+    runtime.fetchAgentTimeline.mockReturnValueOnce(retryFetch.promise);
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
+    const prompt1 = {
+      id: "prompt-1",
+      kind: "user_message" as const,
+      text: "p1",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    };
+    const { result, rerender } = renderHook(
+      ({ rewindSeq, tail }) =>
+        useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          rewindSeq,
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError: vi.fn(),
+        }),
+      {
+        initialProps: {
+          rewindSeq: null as number | null,
+          tail: [] as (typeof prompt1)[],
+        },
+      },
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => {
+      result.current.prefetchPromptJump(1);
+      result.current.jumpToPrompt(1);
+    });
+    expect(runtime.fetchAgentTimeline).not.toHaveBeenCalled();
+
+    // A rewind lands while the joined prefetch is still pending.
+    rerender({ rewindSeq: 20, tail: [] });
+    await act(async () => {
+      joinedPrefetch.resolve({ agentId: "agent-1", seq: 1 });
+    });
+
+    // Must not apply the pre-rewind page; must retry with a live fetch and complete the jump.
+    expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
+    expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(1);
+
+    rerender({ rewindSeq: 20, tail: [prompt1] });
+    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledWith("prompt-1"));
+    await act(async () => {
+      retryFetch.resolve();
+    });
+  });
+
+  it("retries with a live fetch when a joined in-flight prefetch rejects", async () => {
+    let rejectPrefetch!: (error: Error) => void;
+    const failedPrefetch = new Promise<{ agentId: string; seq: number }>((_resolve, reject) => {
+      rejectPrefetch = reject;
+    });
+    const retryFetch = deferred<void>();
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "p1" }],
+    });
+    runtime.prefetchAgentTimelinePage.mockReturnValueOnce(failedPrefetch);
+    runtime.fetchAgentTimeline.mockReturnValueOnce(retryFetch.promise);
+    const onJumpError = vi.fn();
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
+    const prompt1 = {
+      id: "prompt-1",
+      kind: "user_message" as const,
+      text: "p1",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    };
+    const { result, rerender } = renderHook(
+      ({ tail }) =>
+        useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError,
+        }),
+      { initialProps: { tail: [] as (typeof prompt1)[] } },
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => {
+      result.current.prefetchPromptJump(1);
+      result.current.jumpToPrompt(1);
+    });
+    await act(async () => {
+      rejectPrefetch(new Error("transient timeout"));
+    });
+
+    expect(onJumpError).not.toHaveBeenCalled();
+    expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(1);
+
+    rerender({ tail: [prompt1] });
+    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledWith("prompt-1"));
+    await act(async () => {
+      retryFetch.resolve();
+    });
+  });
+
+  it("ignores a late joined prefetch after an overlapping history load already completed the jump", async () => {
+    const latePrefetch = deferred<{ agentId: string; seq: number }>();
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "p1" }],
+    });
+    runtime.prefetchAgentTimelinePage.mockReturnValueOnce(latePrefetch.promise);
+    runtime.applyAgentTimelinePage.mockReturnValue("applied");
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
+    const prompt1 = {
+      id: "prompt-1",
+      kind: "user_message" as const,
+      text: "p1",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    };
+    const { result, rerender } = renderHook(
+      ({ tail }) =>
+        useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError: vi.fn(),
+        }),
+      { initialProps: { tail: [] as (typeof prompt1)[] } },
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => {
+      result.current.prefetchPromptJump(1);
+      result.current.jumpToPrompt(1);
+    });
+
+    // An overlapping older-history load delivers the target and finishes the jump first.
+    rerender({ tail: [prompt1] });
+    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledTimes(1));
+
+    // Late resolution must not apply the page, recreate pendingJump, or scroll again.
+    await act(async () => {
+      latePrefetch.resolve({ agentId: "agent-1", seq: 1 });
+    });
+    expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
+    expect(runtime.fetchAgentTimeline).not.toHaveBeenCalled();
+    expect(scrollToMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("suppresses onJumpError when a superseded or unmounted live retry fails", async () => {
+    let rejectRetry!: (error: Error) => void;
+    const retryFetch = new Promise<void>((_resolve, reject) => {
+      rejectRetry = reject;
+    });
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [
+        { seq: 1, timestamp: new Date(1).toISOString(), preview: "p1" },
+        { seq: 2, timestamp: new Date(2).toISOString(), preview: "p2" },
+      ],
+    });
+    runtime.fetchAgentTimeline.mockReturnValueOnce(retryFetch);
+    runtime.fetchAgentTimeline.mockResolvedValueOnce(undefined);
+    const onJumpError = vi.fn();
+    const { viewportRef } = createOutlineViewport();
+    const { result } = renderHook(() =>
+      useChatOutline({
+        agentId: "agent-1",
+        serverId: "server-1",
+        timelineEpoch: "epoch-1",
+        tail: [],
+        head: [],
+        enabled: true,
+        viewportRef,
+        onJumpError,
+      }),
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(2));
+    act(() => {
+      result.current.jumpToPrompt(1);
+      result.current.jumpToPrompt(2);
+    });
+    await act(async () => {
+      rejectRetry(new Error("timed out"));
+    });
+    expect(onJumpError).not.toHaveBeenCalled();
   });
 });
