@@ -13,6 +13,8 @@ export interface WorkspaceTabLayoutMetrics {
   tabGap: number;
   minTabWidth: number;
   maxTabWidth: number;
+  /** Browser flex shrink redistributes the space left by short labels. */
+  redistributeSpace?: boolean;
 }
 
 export interface WorkspaceTabLayoutInput {
@@ -31,7 +33,7 @@ export interface WorkspaceTabLayoutResult {
   closeButtonPolicy: WorkspaceTabCloseButtonPolicy;
   requiresHorizontalScrollFallback: boolean;
   /**
-   * The widest any tab may draw. In a row that fits it is each tab's equal share, so the maximums
+   * The widest any tab may draw. On native a fitting row uses equal shares, so the maximums
    * already sum to the space available and nothing has to shrink. React Native's Yoga resolves
    * `minWidth` during a shrink in one pass: with tabs of different widths it shrinks too little and
    * the row overflows into the pane actions.
@@ -80,7 +82,9 @@ export function computeWorkspaceTabLayout(
   return {
     closeButtonPolicy,
     requiresHorizontalScrollFallback: false,
-    maxTabWidth: Math.min(maxTabWidth, equalShare),
+    maxTabWidth: input.metrics.redistributeSpace
+      ? Math.floor(availableTabsWidth - (input.tabCount - 1) * minTabWidth)
+      : equalShare,
   };
 }
 
