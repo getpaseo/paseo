@@ -64,9 +64,8 @@ export function createGrokSessionState(): GrokSessionState {
 
   function report(work: SessionWork): SessionStateUpdate {
     const backgroundActive = hasBackgroundWork(work);
-    return work.running
-      ? { type: "session_state", state: "running", backgroundActive }
-      : { type: "session_state", state: "idle", backgroundActive };
+    if (work.running) return { type: "session_state", state: "running", backgroundActive };
+    return { type: "session_state", state: "idle", backgroundActive };
   }
 
   function taskBackgrounded(work: SessionWork, params: unknown): SessionStateUpdate | null {
@@ -104,7 +103,8 @@ export function createGrokSessionState(): GrokSessionState {
     const stopReason = stopReasons.get(update.stop_reason) ?? "end_turn";
     if (stopReason !== "error") return { ...ended, stopReason };
     const message = update.agent_result;
-    return { ...ended, stopReason, ...(message ? { error: { message } } : {}) };
+    if (!message) return { ...ended, stopReason };
+    return { ...ended, stopReason, error: { message } };
   }
 
   const readers = new Map<
@@ -126,7 +126,9 @@ export function createGrokSessionState(): GrokSessionState {
       if (update?.sessionUpdate === "turn_completed") {
         return turnCompleted(workIn(sessionId), update);
       }
-      return readers.get(method)?.(workIn(sessionId), params) ?? null;
+      const read = readers.get(method);
+      if (!read) return null;
+      return read(workIn(sessionId), params);
     },
     forgetSession(sessionId) {
       sessions.delete(sessionId);
