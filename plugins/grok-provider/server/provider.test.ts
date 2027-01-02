@@ -180,6 +180,8 @@ function fakeGrokSource(grok: FakeGrok): string {
             availableCommands: [
               { name: "compact", description: "Compact the conversation" },
               { name: "deep-research", description: "Research a topic" },
+              { name: "workflow", description: "Run a workflow" },
+              { name: "custom-skill", description: "A custom skill" },
             ],
           });
         } else if (method === "session/load") {
@@ -327,11 +329,13 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
   async function open({
     sessionId = "session",
     mode,
+    systemPrompt,
     persistence,
     history = "skip",
   }: {
     sessionId?: string;
     mode?: string;
+    systemPrompt?: string;
     persistence?: ProviderPersistence;
     history?: "replay" | "skip";
   } = {}) {
@@ -339,7 +343,15 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
       type: "session.open",
       requestId: `open-${sessionId}`,
       sessionId,
-      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, mode, persist: false },
+      config: {
+        cwd: directory,
+        env: {},
+        mcpServers: {},
+        settings: {},
+        mode,
+        systemPrompt,
+        persist: false,
+      },
       persistence,
       history,
     });
@@ -536,8 +548,47 @@ describe("Grok Build catalog", () => {
     ]);
     expect(commands.commands.map((command) => [command.name, command.kind])).toEqual([
       ["compact", "command"],
-      ["deep-research", "skill"],
+      ["deep-research", "command"],
+      ["workflow", "command"],
+      ["custom-skill", "skill"],
     ]);
+  });
+
+  async function requestParams(directory: string, method: string): Promise<unknown> {
+    const entry = (await readLog(directory)).find((item) => item.method === method);
+    if (!entry) throw new Error(`Expected ACP request ${method}`);
+    return entry.params;
+  }
+
+  it("passes systemPrompt as _meta.rules on a new session", async () => {
+    const session = await connect({});
+    await session.open({ systemPrompt: "Follow repository rules." });
+
+    expect(await requestParams(session.directory, "session/new")).toMatchObject({
+      _meta: { rules: "Follow repository rules." },
+    });
+  });
+
+  it.each([
+    ["absent", undefined],
+    ["whitespace-only", "   \n\t  "],
+  ])("omits _meta.rules when systemPrompt is %s", async (_case, systemPrompt) => {
+    const session = await connect({});
+    await session.open({ systemPrompt });
+
+    expect(await requestParams(session.directory, "session/new")).not.toHaveProperty("_meta.rules");
+  });
+
+  it("omits _meta.rules when reopening an existing session", async () => {
+    const session = await connect({});
+    await session.open({
+      systemPrompt: "Follow repository rules.",
+      persistence: { version: 1, data: { sessionId: "grok-session" } },
+    });
+
+    expect(await requestParams(session.directory, "session/load")).not.toHaveProperty(
+      "_meta.rules",
+    );
   });
 });
 
