@@ -91,10 +91,8 @@ function defaultContextWindow(metadata: z.infer<typeof metadataSchema>): number 
 }
 
 function formatContextWindowLabel(windowTokens: number): string {
-  if (windowTokens >= 1_000_000) {
-    return windowTokens % 1_000_000 === 0
-      ? `${windowTokens / 1_000_000}M`
-      : `${Math.round(windowTokens / 100_000) / 10}M`;
+  if (windowTokens >= 1_000_000 && windowTokens % 100_000 === 0) {
+    return `${windowTokens / 1_000_000}M`;
   }
   if (windowTokens % 1_000 === 0) return `${windowTokens / 1_000}k`;
   return `${windowTokens}`;
@@ -104,15 +102,19 @@ function contextWindowVariantId(baseId: string, windowTokens: number): string {
   return `${baseId}[${formatContextWindowLabel(windowTokens).toLowerCase()}]`;
 }
 
-function largerContextWindows(
+function contextWindowOptions(
   metadata: z.infer<typeof metadataSchema>,
-): { defaultWindow: number; larger: number[] } | null {
-  const defaultWindow = defaultContextWindow(metadata);
-  if (!defaultWindow) return null;
-  const larger = [...new Set(metadata.contextWindows ?? [])]
-    .filter((size) => size > defaultWindow)
-    .sort((left, right) => left - right);
-  return larger.length > 0 ? { defaultWindow, larger } : null;
+): { baseWindow: number; larger: number[]; reportedWindow: number | undefined } | null {
+  const sorted = [...new Set(metadata.contextWindows ?? [])].sort((left, right) => left - right);
+  const baseWindow = metadata.contextWindow ?? sorted[0] ?? metadata.totalContextTokens;
+  if (!baseWindow) return null;
+  const larger = sorted.filter((size) => size > baseWindow);
+  if (larger.length === 0) return null;
+  const reportedWindow =
+    metadata.totalContextTokens && larger.includes(metadata.totalContextTokens)
+      ? metadata.totalContextTokens
+      : undefined;
+  return { baseWindow, larger, reportedWindow };
 }
 
 function toWindowVariant(base: ProviderModel, windowTokens: number): ProviderModel {
@@ -154,9 +156,10 @@ export function expandGrokModel(model: ProviderModel): ProviderModel[] {
   const base = decorateGrokModel(model);
   const parsed = metadataSchema.safeParse(model.metadata ?? {});
   if (!parsed.success) return [base];
-  const windows = largerContextWindows(parsed.data);
+  const windows = contextWindowOptions(parsed.data);
   if (!windows) return [base];
-  return [base, ...windows.larger.map((windowTokens) => toWindowVariant(base, windowTokens))];
+  const baseEntry: ProviderModel = { ...base, contextWindowMaxTokens: windows.baseWindow };
+  return [baseEntry, ...windows.larger.map((windowTokens) => toWindowVariant(base, windowTokens))];
 }
 
 /** Resolves a model selection to its wire model and context window when the model offers multiple windows. */
@@ -167,10 +170,10 @@ export function resolveGrokModelSelection(
   for (const model of models) {
     const parsed = metadataSchema.safeParse(model.metadata ?? {});
     if (!parsed.success) continue;
-    const windows = largerContextWindows(parsed.data);
+    const windows = contextWindowOptions(parsed.data);
     if (!windows) continue;
     if (model.id === modelId) {
-      return { baseModelId: model.id, contextWindow: windows.defaultWindow, modelId: model.id };
+      return { baseModelId: model.id, contextWindow: windows.baseWindow, modelId: model.id };
     }
     for (const windowTokens of windows.larger) {
       const variantId = contextWindowVariantId(model.id, windowTokens);
@@ -182,20 +185,29 @@ export function resolveGrokModelSelection(
   return null;
 }
 
+/** Returns the active larger window a model's `_meta.totalContextTokens` reports, if any. */
+export function reportedGrokContextWindow(model: ProviderModel): number | undefined {
+  const parsed = metadataSchema.safeParse(model.metadata ?? {});
+  if (!parsed.success) return undefined;
+  return contextWindowOptions(parsed.data)?.reportedWindow;
+}
+
 /** Maps a base model ID and active context window back to its synthetic picker entry, when one matches. */
 export function projectGrokModelId(
   baseModelId: string | undefined,
   activeContextWindow: number | undefined,
   models: readonly ProviderModel[],
 ): string | undefined {
-  if (!baseModelId || !activeContextWindow) return baseModelId;
+  if (!baseModelId) return baseModelId;
   const model = models.find((entry) => entry.id === baseModelId);
   if (!model) return baseModelId;
   const parsed = metadataSchema.safeParse(model.metadata ?? {});
   if (!parsed.success) return baseModelId;
-  const windows = largerContextWindows(parsed.data);
-  if (!windows || !windows.larger.includes(activeContextWindow)) return baseModelId;
-  return contextWindowVariantId(baseModelId, activeContextWindow);
+  const windows = contextWindowOptions(parsed.data);
+  if (!windows) return baseModelId;
+  const effectiveWindow = activeContextWindow ?? windows.reportedWindow;
+  if (!effectiveWindow || !windows.larger.includes(effectiveWindow)) return baseModelId;
+  return contextWindowVariantId(baseModelId, effectiveWindow);
 }
 
 /** Resolves the context window size for either a base model ID or a synthetic window variant ID. */
