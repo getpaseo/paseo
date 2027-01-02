@@ -1,0 +1,318 @@
+{
+  "provenance": {
+    "package": "pi-subagents",
+    "version": "0.91.0",
+    "sourceCommit": "ada4dc147625ea31552940842c69357b9e1c5483",
+    "piVersion": "1.12.0",
+    "captureDate": "2026-12-28"
+  },
+  "events": [
+    {
+      "type": "tool_execution_start",
+      "toolCallId": "call_demo",
+      "toolName": "subagent_workflow",
+      "args": {
+        "script": "return await runs.all([\n  { key: \"alpha\", label: \"Check alpha notes\", agent: \"delegate\", task: \"Check the alpha notes and reply with one sentence.\" },\n  { key: \"beta\", label: \"Check beta notes\", agent: \"delegate\", task: \"Check the beta notes and reply with one sentence.\" },\n  { key: \"gamma\", label: \"Check gamma notes\", agent: \"delegate\", task: \"Check the gamma notes and reply with one sentence.\" },\n]);",
+        "options": {
+          "label": "Demo review"
+        }
+      }
+    },
+    {
+      "type": "tool_execution_end",
+      "toolCallId": "call_demo",
+      "toolName": "subagent_workflow",
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "Run fan-out: 0/64 used, 64 remaining\nAsync workflow [13112900-ea4b-47a6-a6d3-9e7bb009e833]\n\nDetached. Completion wakes you; keep working or end your turn. Do not sleep or poll for it.\nOne-shot check: subagent_status({id:\"...\"}).\nMission: bf60aae2-bbdf-4004-b744-66f197fa961f (active)"
+          }
+        ],
+        "details": {
+          "mode": "workflow",
+          "runId": "13112900-ea4b-47a6-a6d3-9e7bb009e833",
+          "toolCallId": "call_demo",
+          "asyncId": "13112900-ea4b-47a6-a6d3-9e7bb009e833",
+          "asyncDir": "/tmp/paseo-pi-fixture/async-subagent-runs/13112900-ea4b-47a6-a6d3-9e7bb009e833",
+          "results": []
+        }
+      },
+      "isError": false,
+      "durationMs": 1307
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "custom",
+        "customType": "subagent-notify",
+        "content": "Background task completed: **workflow**\nWorkflow receipt: /tmp/paseo-pi-fixture/async-subagent-runs/13112900-ea4b-47a6-a6d3-9e7bb009e833/workflow-receipt.json\n\nWorkflow completed with 3 child run(s). Return: [\n  {\n    \"key\": \"alpha\",\n    \"ok\": true,\n    \"asyncDir\": \"/tmp/paseo-pi-fixture/async-subagent-runs/f7db0545-98e1-471a-bb48-34e7afe41783\",\n    \"agent\": \"delegate\",\n    \"runId\": \"f7db0545-98e1-471a-bb48-34e7afe41783\",\n    \"output\": \"The alpha demo notes look fine.\",\n    \"resolvedContext\": \"fresh\",\n    \"outputArtifactPath\": \"/tmp/paseo-pi-fixture/sessions/subagent-artifacts/f7db0545-98e1-471a-bb48-34e7afe41783_delegate_output.md\",\n    \"resumability\": {\n      \"state\": \"resumable\"\n    },\n    \"continuation\": {\n      \"runIds\": [\n        \"f7db0545-98e1-471a-bb48-34e7afe41783\"\n      ]\n    },\n    \"artifactPaths\": [\n      \"/tmp/paseo-pi-fixture/async-subagent-runs/f7db0545-98e1-471a-bb48-34e7afe41783\",\n      \"/tmp/paseo-pi-fixture/sessions/2026-12-29T02-12-39-167Z_01a2bf92-326f-73f6-aba5-3db03b026a44/f7db0545-98e1-471a-bb48-34e7a\u2026 (truncated; full return value and emits: /tmp/paseo-pi-fixture/async-subagent-runs/13112900-ea4b-47a6-a6d3-9e7bb009e833/status.json (workflow.value, workflow.emits)) Trace: 6 event(s).\n\nChild outputs:\n- key=alpha run=f7db0545-98e1-471a-bb48-34e7afe41783 status=completed\n  Saved output: unavailable\n  Output artifact (retention-managed): /tmp/paseo-pi-fixture/sessions/subagent-artifacts/f7db0545-98e1-471a-bb48-34e7afe41783_delegate_output.md\n  Preview:\n    | The alpha demo notes look fine.\n- key=beta run=589bbc1f-abba-4891-962d-b90461fe7d58 status=completed\n  Saved output: unavailable\n  Output artifact (retention-managed): /tmp/paseo-pi-fixture/sessions/subagent-artifacts/589bbc1f-abba-4891-962d-b90461fe7d58_delegate_output.md\n  Preview:\n    | The beta demo notes look fine.\n- key=gamma run=d2c7f572-d0d0-492f-864e-82984b080155 status=failed\n  Saved output: unavailable\n  Output artifact (retention-managed): /tmp/paseo-pi-fixture/sessions/subagent-artifacts/d2c7f572-d0d0-492f-864e-82984b080155_delegate_output.md\n  Error: 400: {\"message\":\"scripted failure for gamma\",\"type\":\"invalid_request_error\"}\n  Preview:\n    | 400: {\"message\":\"scripted failure for gamma\",\"type\":\"invalid_request_error\"}\n\nRetention-managed async directory: /tmp/paseo-pi-fixture/async-subagent-runs/13112900-ea4b-47a6-a6d3-9e7bb009e833\nWorkflow run: 13112900-ea4b-47a6-a6d3-9e7bb009e833\nChild runs: alpha=f7db0545-98e1-471a-bb48-34e7afe41783 (completed), beta=589bbc1f-abba-4891-962d-b90461fe7d58 (completed), gamma=d2c7f572-d0d0-492f-864e-82984b080155 (failed)\n\nParent action: Read the saved results above and resume the already-authorized parent task, or report completion. If approval is required, explicitly ask the user. Do not silently yield, rerun completed work, or infer new authorization.",
+        "display": false,
+        "timestamp": 1798510397737
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "toolCall",
+          "id": "call_demo",
+          "name": "subagent_workflow",
+          "arguments": {
+            "script": "return await runs.all([\n  { key: \"alpha\", label: \"Check alpha notes\", agent: \"delegate\", task: \"Check the alpha notes and reply with one sentence.\" },\n  { key: \"beta\", label: \"Check beta notes\", agent: \"delegate\", task: \"Check the beta notes and reply with one sentence.\" },\n  { key: \"gamma\", label: \"Check gamma notes\", agent: \"delegate\", task: \"Check the gamma notes and reply with one sentence.\" },\n]);",
+            "options": {
+              "label": "Demo review"
+            }
+          }
+        }
+      ],
+      "api": "openai-completions",
+      "provider": "fake",
+      "model": "scripted",
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 0,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0
+        }
+      },
+      "stopReason": "toolUse",
+      "timestamp": 1798510373518,
+      "responseId": "c1",
+      "rawStopReason": "tool_calls",
+      "durationMs": 1087,
+      "thinkingLevel": "off"
+    },
+    {
+      "role": "toolResult",
+      "toolCallId": "call_demo",
+      "toolName": "subagent_workflow",
+      "content": [
+        {
+          "type": "text",
+          "text": "Run fan-out: 0/64 used, 64 remaining\nAsync workflow [13112900-ea4b-47a6-a6d3-9e7bb009e833]\n\nDetached. Completion wakes you; keep working or end your turn. Do not sleep or poll for it.\nOne-shot check: subagent_status({id:\"...\"}).\nMission: bf60aae2-bbdf-4004-b744-66f197fa961f (active)"
+        }
+      ],
+      "details": {
+        "mode": "workflow",
+        "runId": "13112900-ea4b-47a6-a6d3-9e7bb009e833",
+        "toolCallId": "call_demo",
+        "asyncId": "13112900-ea4b-47a6-a6d3-9e7bb009e833",
+        "asyncDir": "/tmp/paseo-pi-fixture/async-subagent-runs/13112900-ea4b-47a6-a6d3-9e7bb009e833",
+        "results": []
+      },
+      "isError": false,
+      "durationMs": 1307,
+      "timestamp": 1798510376033
+    },
+    {
+      "role": "custom",
+      "customType": "subagent-notify",
+      "content": "Background task completed: **workflow**\nWorkflow receipt: /tmp/paseo-pi-fixture/async-subagent-runs/13112900-ea4b-47a6-a6d3-9e7bb009e833/workflow-receipt.json\n\nWorkflow completed with 3 child run(s). Return: [\n  {\n    \"key\": \"alpha\",\n    \"ok\": true,\n    \"asyncDir\": \"/tmp/paseo-pi-fixture/async-subagent-runs/f7db0545-98e1-471a-bb48-34e7afe41783\",\n    \"agent\": \"delegate\",\n    \"runId\": \"f7db0545-98e1-471a-bb48-34e7afe41783\",\n    \"output\": \"The alpha demo notes look fine.\",\n    \"resolvedContext\": \"fresh\",\n    \"outputArtifactPath\": \"/tmp/paseo-pi-fixture/sessions/subagent-artifacts/f7db0545-98e1-471a-bb48-34e7afe41783_delegate_output.md\",\n    \"resumability\": {\n      \"state\": \"resumable\"\n    },\n    \"continuation\": {\n      \"runIds\": [\n        \"f7db0545-98e1-471a-bb48-34e7afe41783\"\n      ]\n    },\n    \"artifactPaths\": [\n      \"/tmp/paseo-pi-fixture/async-subagent-runs/f7db0545-98e1-471a-bb48-34e7afe41783\",\n      \"/tmp/paseo-pi-fixture/sessions/2026-12-29T02-12-39-167Z_01a2bf92-326f-73f6-aba5-3db03b026a44/f7db0545-98e1-471a-bb48-34e7a\u2026 (truncated; full return value and emits: /tmp/paseo-pi-fixture/async-subagent-runs/13112900-ea4b-47a6-a6d3-9e7bb009e833/status.json (workflow.value, workflow.emits)) Trace: 6 event(s).\n\nChild outputs:\n- key=alpha run=f7db0545-98e1-471a-bb48-34e7afe41783 status=completed\n  Saved output: unavailable\n  Output artifact (retention-managed): /tmp/paseo-pi-fixture/sessions/subagent-artifacts/f7db0545-98e1-471a-bb48-34e7afe41783_delegate_output.md\n  Preview:\n    | The alpha demo notes look fine.\n- key=beta run=589bbc1f-abba-4891-962d-b90461fe7d58 status=completed\n  Saved output: unavailable\n  Output artifact (retention-managed): /tmp/paseo-pi-fixture/sessions/subagent-artifacts/589bbc1f-abba-4891-962d-b90461fe7d58_delegate_output.md\n  Preview:\n    | The beta demo notes look fine.\n- key=gamma run=d2c7f572-d0d0-492f-864e-82984b080155 status=failed\n  Saved output: unavailable\n  Output artifact (retention-managed): /tmp/paseo-pi-fixture/sessions/subagent-artifacts/d2c7f572-d0d0-492f-864e-82984b080155_delegate_output.md\n  Error: 400: {\"message\":\"scripted failure for gamma\",\"type\":\"invalid_request_error\"}\n  Preview:\n    | 400: {\"message\":\"scripted failure for gamma\",\"type\":\"invalid_request_error\"}\n\nRetention-managed async directory: /tmp/paseo-pi-fixture/async-subagent-runs/13112900-ea4b-47a6-a6d3-9e7bb009e833\nWorkflow run: 13112900-ea4b-47a6-a6d3-9e7bb009e833\nChild runs: alpha=f7db0545-98e1-471a-bb48-34e7afe41783 (completed), beta=589bbc1f-abba-4891-962d-b90461fe7d58 (completed), gamma=d2c7f572-d0d0-492f-864e-82984b080155 (failed)\n\nParent action: Read the saved results above and resume the already-authorized parent task, or report completion. If approval is required, explicitly ask the user. Do not silently yield, rerun completed work, or infer new authorization.",
+      "display": false,
+      "timestamp": 1798510397785
+    }
+  ],
+  "status": {
+    "runId": "13112900-ea4b-47a6-a6d3-9e7bb009e833",
+    "toolCallId": "call_demo",
+    "mode": "workflow",
+    "state": "complete",
+    "steps": [
+      {
+        "agent": "delegate",
+        "label": "Check alpha notes",
+        "workflowKey": "alpha",
+        "status": "completed",
+        "sessionFile": "/tmp/paseo-pi-fixture/sessions/2026-12-29T02-12-39-167Z_01a2bf92-326f-73f6-aba5-3db03b026a44/f7db0545-98e1-471a-bb48-34e7afe41783/run-0/session.jsonl"
+      },
+      {
+        "agent": "delegate",
+        "label": "Check beta notes",
+        "workflowKey": "beta",
+        "status": "completed",
+        "sessionFile": "/tmp/paseo-pi-fixture/sessions/2026-12-29T02-12-39-167Z_01a2bf92-326f-73f6-aba5-3db03b026a44/589bbc1f-abba-4891-962d-b90461fe7d58/run-0/session.jsonl"
+      },
+      {
+        "agent": "delegate",
+        "label": "Check gamma notes",
+        "workflowKey": "gamma",
+        "status": "failed",
+        "sessionFile": "/tmp/paseo-pi-fixture/sessions/2026-12-29T02-12-39-167Z_01a2bf92-326f-73f6-aba5-3db03b026a44/d2c7f572-d0d0-492f-864e-82984b080155/run-0/session.jsonl"
+      }
+    ]
+  },
+  "childSessions": [
+    [
+      {
+        "type": "message",
+        "id": "8a0844ef",
+        "parentId": "c644d012",
+        "timestamp": "2026-12-29T02:13:13.321Z",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Task: Check the alpha notes and reply with one sentence."
+            }
+          ],
+          "timestamp": 1798510393293
+        }
+      },
+      {
+        "type": "message",
+        "id": "c57f1007",
+        "parentId": "8a0844ef",
+        "timestamp": "2026-12-29T02:13:14.466Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "The alpha demo notes look fine."
+            }
+          ],
+          "api": "openai-completions",
+          "provider": "fake",
+          "model": "scripted",
+          "usage": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 0,
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            }
+          },
+          "stopReason": "stop",
+          "timestamp": 1798510393867,
+          "responseId": "c3",
+          "rawStopReason": "stop",
+          "durationMs": 597,
+          "thinkingLevel": "off"
+        }
+      }
+    ],
+    [
+      {
+        "type": "message",
+        "id": "03fd7d17",
+        "parentId": "8c3d455b",
+        "timestamp": "2026-12-29T02:13:14.699Z",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Task: Check the beta notes and reply with one sentence."
+            }
+          ],
+          "timestamp": 1798510394660
+        }
+      },
+      {
+        "type": "message",
+        "id": "0c5530e6",
+        "parentId": "03fd7d17",
+        "timestamp": "2026-12-29T02:13:16.598Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "The beta demo notes look fine."
+            }
+          ],
+          "api": "openai-completions",
+          "provider": "fake",
+          "model": "scripted",
+          "usage": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 0,
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            }
+          },
+          "stopReason": "stop",
+          "timestamp": 1798510395916,
+          "responseId": "c4",
+          "rawStopReason": "stop",
+          "durationMs": 656,
+          "thinkingLevel": "off"
+        }
+      }
+    ],
+    [
+      {
+        "type": "message",
+        "id": "2ac499d5",
+        "parentId": "5103a1c7",
+        "timestamp": "2026-12-29T02:13:14.710Z",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Task: Check the gamma notes and reply with one sentence."
+            }
+          ],
+          "timestamp": 1798510394653
+        }
+      },
+      {
+        "type": "message",
+        "id": "e25b9513",
+        "parentId": "2ac499d5",
+        "timestamp": "2026-12-29T02:13:16.582Z",
+        "message": {
+          "role": "assistant",
+          "content": [],
+          "api": "openai-completions",
+          "provider": "fake",
+          "model": "scripted",
+          "usage": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 0,
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            }
+          },
+          "stopReason": "error",
+          "timestamp": 1798510395934,
+          "errorMessage": "400: {\"message\":\"scripted failure for gamma\",\"type\":\"invalid_request_error\"}",
+          "durationMs": 625,
+          "thinkingLevel": "off"
+        }
+      }
+    ]
+  ]
+}

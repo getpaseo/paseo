@@ -1,8 +1,8 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { fileURLToPath } from "node:url";
 import { mkdtemp, writeFile, appendFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createPiExtensionHost } from "../index.js";
 import {
   parseToolArgs,
@@ -11,7 +11,12 @@ import {
   type PiTrackedToolCall,
 } from "../../tool-call-mapper.js";
 import { mapPiChildSession } from "../child-session.js";
-import { readPiCapture } from "../../test-utils/capture-playback.js";
+import {
+  playPiEvents,
+  readPiCapture,
+  replayPiMessages,
+  type PiCapture,
+} from "../../test-utils/capture-playback.js";
 import { verifySubagentFixture } from "../subagent-fixture-test.js";
 import pino from "pino";
 import { PiRpcAgentClient } from "../../agent.js";
@@ -701,5 +706,452 @@ describe("pi-subagents adapter", () => {
         status: "failed",
       },
     ]);
+  });
+});
+
+/** The child rows a client ends up with: later upserts keep the fields they omit. */
+function childRows(events: AgentStreamEvent[]) {
+  const rows = new Map<string, Record<string, unknown>>();
+  for (const event of events) {
+    if (event.type !== "provider_subagent" || event.event.type !== "upsert") continue;
+    rows.set(event.event.id, { ...rows.get(event.event.id), ...event.event });
+  }
+  return [...rows.values()].map((row) => [row.id, row.title, row.description, row.status]);
+}
+
+function childStatuses(events: AgentStreamEvent[]) {
+  return childRows(events).map((row) => row[3]);
+}
+
+describe("pi-subagents background workflows", () => {
+  const scripted = { async: true, label: "Review", options: { script: "return runs.all([])" } };
+
+  async function backgroundRun() {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-pi-background-workflow-"));
+    const host = createPiExtensionHost();
+    const received: AgentStreamEvent[] = [];
+    host.follow((event) => received.push(event));
+    onTestFinished(async () => {
+      host.close();
+      await rm(dir, { recursive: true, force: true });
+    });
+    const result = {
+      content: [{ type: "text" as const, text: "Async workflow started" }],
+      details: { mode: "workflow", runId: "run-1", asyncId: "run-1", asyncDir: dir, results: [] },
+    };
+    return {
+      dir,
+      host,
+      received,
+      result,
+      launch: (args: unknown = scripted, toolName = "subagent") =>
+        host.mapToolCall({
+          callId: "call",
+          toolName,
+          args,
+          status: "completed",
+          result,
+        }),
+      writeStatus: (state: string, steps: unknown[]) =>
+        writeFile(join(dir, "status.json"), JSON.stringify({ mode: "workflow", state, steps })),
+    };
+  }
+
+  const step = (label: string, status: string, sessionFile?: string) => ({
+    agent: "worker",
+    label,
+    status,
+    ...(sessionFile ? { sessionFile } : {}),
+  });
+
+  const childSession = (text: string) =>
+    JSON.stringify({
+      type: "message",
+      message: { role: "assistant", content: [{ type: "text", text }] },
+    }) + "\n";
+
+  test.each([
+    { shape: "options.script", args: scripted, card: "Review" },
+    { shape: "workflow: true", args: { workflow: true }, card: "Workflow" },
+    {
+      shape: "a named workflow with args.tasks",
+      args: { workflow: "parallel", args: { tasks: [] } },
+      card: "parallel",
+    },
+    { shape: "top-level tasks", args: { tasks: [{ agent: "worker" }] }, card: "Workflow" },
+    {
+      shape: "subagent_workflow and a script",
+      tool: "subagent_workflow",
+      args: { script: "return runs.all([])", options: { label: "Review" } },
+      card: "Review",
+    },
+    {
+      shape: "subagent_workflow and a named workflow",
+      tool: "subagent_workflow",
+      args: { name: "review" },
+      card: "review",
+    },
+  ])("shows each child of a background launch with $shape", async ({ args, card, tool }) => {
+    const run = await backgroundRun();
+    await run.writeStatus("running", []);
+    expect(run.launch(args, tool)?.detail).toEqual({
+      type: "sub_agent",
+      subAgentType: "workflow",
+      description: card,
+      log: "",
+    });
+    await run.writeStatus("running", [step("first", "running"), step("second", "running")]);
+    await expect
+      .poll(() => childRows(run.received))
+      .toEqual([
+        ["call", "worker", "first", "running"],
+        ["call:1", "worker", "second", "running"],
+      ]);
+  });
+
+  test("shows the children of a live session and follows their transcripts", async () => {
+    const run = await backgroundRun();
+    const file = join(run.dir, "first.jsonl");
+    await writeFile(file, childSession("BEGIN"));
+    await run.writeStatus("running", [step("first", "running", file)]);
+    const live = await playPiEvents([
+      { type: "tool_execution_start", toolCallId: "call", toolName: "subagent", args: scripted },
+      {
+        type: "tool_execution_end",
+        toolCallId: "call",
+        toolName: "subagent",
+        result: run.result,
+        isError: false,
+      },
+    ]);
+    await expect.poll(() => childAssistantTexts(live, "call")).toEqual(["BEGIN"]);
+    await appendFile(file, childSession("DONE"));
+    await run.writeStatus("complete", [step("first", "completed", file)]);
+    await expect.poll(() => childRows(live)).toEqual([["call", "worker", "first", "completed"]]);
+    await expect.poll(() => childAssistantTexts(live, "call")).toEqual(["BEGIN", "DONE"]);
+  });
+
+  test("keeps each row's identity while children are added, reporting only changes", async () => {
+    const run = await backgroundRun();
+    await run.writeStatus("running", []);
+    run.launch();
+    await expect
+      .poll(() => childRows(run.received))
+      .toEqual([["call", "workflow", "Review", "running"]]);
+    await run.writeStatus("running", [step("first", "running")]);
+    await expect
+      .poll(() => childRows(run.received))
+      .toEqual([["call", "worker", "first", "running"]]);
+    await run.writeStatus("running", [step("first", "running"), step("second", "running")]);
+    await expect
+      .poll(() => childRows(run.received))
+      .toEqual([
+        ["call", "worker", "first", "running"],
+        ["call:1", "worker", "second", "running"],
+      ]);
+    const upserts = run.received.flatMap((event) =>
+      event.type === "provider_subagent" && event.event.type === "upsert" ? [event.event.id] : [],
+    );
+    expect(upserts).toEqual(["call", "call", "call:1"]);
+  });
+
+  test("finishes each child with its own outcome, then the rest with the run's", async () => {
+    const run = await backgroundRun();
+    await run.writeStatus("running", []);
+    run.launch();
+    const steps = [step("passed", "completed"), step("broke", "failed")];
+    await run.writeStatus("running", [...steps, step("busy", "running")]);
+    await expect
+      .poll(() => childStatuses(run.received))
+      .toEqual(["completed", "failed", "running"]);
+    await run.writeStatus("failed", [...steps, step("busy", "running")]);
+    await expect.poll(() => childStatuses(run.received)).toEqual(["completed", "failed", "failed"]);
+  });
+
+  test.each([
+    ["failed", "failed"],
+    ["stopped", "canceled"],
+  ])("finishes the launch row of a run that %s before any child", async (state, status) => {
+    const run = await backgroundRun();
+    await run.writeStatus("running", []);
+    run.launch();
+    await expect.poll(() => childRows(run.received).length).toBe(1);
+    await run.writeStatus(state, []);
+    await expect
+      .poll(() => childRows(run.received))
+      .toEqual([["call", "workflow", "Review", status]]);
+  });
+
+  test("keeps each child's outcome when the run's completion notice arrives", async () => {
+    const run = await backgroundRun();
+    await run.writeStatus("running", []);
+    run.launch();
+    await run.writeStatus("failed", [step("passed", "completed"), step("broke", "failed")]);
+    const notice = run.host.mapCustomMessage({
+      role: "custom",
+      customType: "subagent-notify",
+      content: `Background task failed: **workflow**\n\nRetention-managed async directory: ${run.dir}`,
+    });
+    expect(notice?.subagents.map((row) => row.type === "upsert" && [row.id, row.status])).toEqual([
+      ["call", "completed"],
+      ["call:1", "failed"],
+    ]);
+  });
+
+  test("declares a nested launch at once so its rows belong to the outer card", async () => {
+    const run = await backgroundRun();
+    await run.writeStatus("running", []);
+    const launched = run.host.mapToolCall({
+      callId: "nested",
+      rowCallId: "outer",
+      toolName: "subagent",
+      args: scripted,
+      status: "completed",
+      result: run.result,
+    });
+    expect(launched?.subagents).toEqual([
+      expect.objectContaining({ id: "nested", toolCallId: "outer", status: "running" }),
+    ]);
+    await run.writeStatus("running", [step("first", "running"), step("second", "running")]);
+    await expect.poll(() => childRows(run.received).length).toBe(2);
+    expect(
+      run.received.flatMap((event) =>
+        event.type === "provider_subagent" && event.event.type === "upsert"
+          ? [event.event.toolCallId]
+          : [],
+      ),
+    ).toEqual(["outer", "outer"]);
+  });
+
+  function savedSession(result: { content: unknown; details: { asyncDir: string } }) {
+    return [
+      {
+        role: "assistant" as const,
+        content: [{ type: "toolCall" as const, id: "call", name: "subagent", arguments: scripted }],
+      },
+      {
+        role: "toolResult" as const,
+        toolCallId: "call",
+        toolName: "subagent",
+        content: result.content,
+        details: result.details,
+        isError: false,
+      },
+    ];
+  }
+
+  test("replays only finished children of an unfinished run, leaving none running", async () => {
+    const run = await backgroundRun();
+    await run.writeStatus("running", [step("first", "running"), step("second", "completed")]);
+    const replay = await replayPiMessages(savedSession(run.result));
+    expect(childRows(replay)).toEqual([["call:1", "worker", "second", "completed"]]);
+  });
+
+  test("settles one row from the notice when the run's files are gone", async () => {
+    const run = await backgroundRun();
+    const replay = await replayPiMessages([
+      ...savedSession(run.result),
+      {
+        role: "custom",
+        customType: "subagent-notify",
+        content: `Background task completed: **workflow**\n\nRetention-managed async directory: ${run.dir}`,
+      },
+    ]);
+    expect(childRows(replay)).toEqual([["call", "workflow", "Review", "completed"]]);
+  });
+
+  /**
+   * A real run of three children, the last of which failed, with the files it left behind. Whole
+   * fields that nothing reads are dropped from the capture.
+   */
+  async function capturedRun() {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-pi-captured-workflow-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const capture = readPiCapture(new URL("./fixtures/background-workflow.json", import.meta.url), {
+      from: "/tmp/paseo-pi-fixture",
+      to: dir,
+    }) as PiCapture & {
+      status: { runId: string; state: string; steps: { status: string; sessionFile: string }[] };
+      childSessions: unknown[][];
+    };
+    const asyncDir = join(dir, "async-subagent-runs", capture.status.runId);
+    const statusFile = join(asyncDir, "status.json");
+    const [, end, notice] = capture.events;
+    if (end.type !== "tool_execution_end" || notice.type !== "message_end") {
+      throw new Error("unexpected capture");
+    }
+    const message = notice.message;
+    if (message.role !== "custom") throw new Error("unexpected capture");
+    await mkdir(asyncDir, { recursive: true });
+    return {
+      capture,
+      statusFile,
+      notice: message,
+      launch: (host: ReturnType<typeof createPiExtensionHost>) =>
+        host.mapToolCall({
+          callId: "call_demo",
+          toolName: "subagent_workflow",
+          args: { options: { label: "Demo review" } },
+          status: "completed",
+          result: end.result as PiToolResult,
+        }),
+      writeRunFiles: async (status: unknown = capture.status) => {
+        for (const [index, { sessionFile }] of capture.status.steps.entries()) {
+          await mkdir(dirname(sessionFile), { recursive: true });
+          const lines = capture.childSessions[index].map((entry) => JSON.stringify(entry) + "\n");
+          await writeFile(sessionFile, lines.join(""));
+        }
+        await writeFile(statusFile, JSON.stringify(status));
+      },
+    };
+  }
+
+  const capturedRows = [
+    ["call_demo", "delegate", "Check alpha notes", "completed"],
+    ["call_demo:1", "delegate", "Check beta notes", "completed"],
+    ["call_demo:2", "delegate", "Check gamma notes", "failed"],
+  ];
+
+  test.each(["live", "replay"])(
+    "shows a captured run's children and transcripts (%s)",
+    async (mode) => {
+      const run = await capturedRun();
+      await run.writeRunFiles();
+      const events =
+        mode === "live"
+          ? await playPiEvents(run.capture.events)
+          : await replayPiMessages(run.capture.messages);
+      await expect.poll(() => childRows(events)).toEqual(capturedRows);
+      await expect
+        .poll(() => childAssistantTexts(events, "call_demo"))
+        .toEqual(["The alpha demo notes look fine."]);
+      await expect
+        .poll(() => childAssistantTexts(events, "call_demo:1"))
+        .toEqual(["The beta demo notes look fine."]);
+    },
+  );
+
+  test("finds a captured run's transcripts through its completion notice", async () => {
+    const run = await capturedRun();
+    const host = createPiExtensionHost();
+    // Nothing is on disk at launch, so only the notice can lead to the children.
+    expect(run.launch(host)?.subagents).toEqual([]);
+    await run.writeRunFiles();
+    const output = host.mapCustomMessage(run.notice);
+    expect(output?.subagents.map((row) => row.type === "upsert" && [row.id, row.status])).toEqual(
+      capturedRows.map(([id, , , status]) => [id, status]),
+    );
+    expect(childAssistantTexts(await output!.hydration, "call_demo:1")).toEqual([
+      "The beta demo notes look fine.",
+    ]);
+  });
+
+  test.each([
+    { problem: "missing", damage: (file: string) => rm(file) },
+    { problem: "half written", damage: (file: string) => writeFile(file, '{"state":') },
+  ])("closes only the open rows when status.json is $problem at the notice", async ({ damage }) => {
+    const run = await capturedRun();
+    const [alpha, beta, gamma] = run.capture.status.steps;
+    await run.writeRunFiles({
+      ...run.capture.status,
+      state: "running",
+      steps: [alpha, { ...beta, status: "running" }, gamma],
+    });
+    const host = createPiExtensionHost();
+    onTestFinished(() => host.close());
+    const received: AgentStreamEvent[] = [];
+    host.follow((event) => received.push(event));
+    // The two ended children come with the launch, the open one with the first poll.
+    expect(run.launch(host)?.subagents).toHaveLength(2);
+    await expect.poll(() => childStatuses(received)).toEqual(["running"]);
+    await damage(run.statusFile);
+    expect(host.mapCustomMessage(run.notice)?.subagents).toEqual([
+      { type: "upsert", id: "call_demo:1", status: "completed" },
+    ]);
+  });
+
+  test("leaves a child that ended before the launch was mapped alone at the notice", async () => {
+    const run = await capturedRun();
+    const [, , gamma] = run.capture.status.steps;
+    await run.writeRunFiles({ ...run.capture.status, state: "running", steps: [gamma] });
+    const host = createPiExtensionHost();
+    expect(run.launch(host)?.subagents).toEqual([
+      expect.objectContaining({ id: "call_demo", status: "failed" }),
+    ]);
+    await rm(run.statusFile);
+    expect(host.mapCustomMessage(run.notice)).toBeUndefined();
+  });
+
+  test("waits out a status.json that is missing or half written", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const run = await backgroundRun();
+    const halfWrite = () => writeFile(join(run.dir, "status.json"), '{"state":"running","steps":[');
+    run.launch();
+    await vi.advanceTimersByTimeAsync(1000);
+    await halfWrite();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(childRows(run.received)).toEqual([]);
+    await run.writeStatus("running", [step("first", "running")]);
+    await vi.advanceTimersByTimeAsync(250);
+    await halfWrite();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(childRows(run.received)).toEqual([["call", "worker", "first", "running"]]);
+    await run.writeStatus("complete", [step("first", "completed")]);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(childRows(run.received)).toEqual([["call", "worker", "first", "completed"]]);
+  });
+
+  test.each([
+    ["complete", "completed"],
+    ["partial", "failed"],
+  ])("stops reading a run once it is %s", async (state, status) => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const run = await backgroundRun();
+    await run.writeStatus("running", [step("first", "running")]);
+    run.launch();
+    await vi.advanceTimersByTimeAsync(250);
+    await run.writeStatus(state, [step("first", "running")]);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(childStatuses(run.received)).toEqual([status]);
+    await run.writeStatus("running", [step("first", "running"), step("second", "running")]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(childStatuses(run.received)).toEqual([status]);
+  });
+
+  test("stops reading a single background run once it ends", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const run = await backgroundRun();
+    run.host.mapToolCall({
+      callId: "call",
+      toolName: "subagent",
+      args: { agent: "worker", task: "Inspect", async: true },
+      status: "completed",
+      result: { details: { ...run.result.details, mode: "single" } },
+    });
+    await run.writeStatus("complete", [step("first", "completed")]);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(childStatuses(run.received)).toEqual(["completed"]);
+    await run.writeStatus("running", [step("first", "running")]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(childStatuses(run.received)).toEqual(["completed"]);
+  });
+
+  test.each([
+    { call: "a management action", args: { action: "status", id: "run-1" }, status: "completed" },
+    { call: "a failed launch", args: scripted, status: "failed" },
+  ] as const)("adds no rows for $call", async ({ args, status }) => {
+    const run = await backgroundRun();
+    await run.writeStatus("running", [step("first", "completed")]);
+    const output = run.host.mapToolCall({
+      callId: "call",
+      toolName: "subagent",
+      args,
+      status,
+      result: run.result,
+    });
+    expect(output).toBeUndefined();
   });
 });
