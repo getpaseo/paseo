@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import { z } from "zod";
+import { resolveStructuredGenerationProviders } from "./structured-generation-providers.js";
 import {
   clearRejectedStructuredGenerationModels,
   getStructuredAgentResponse,
@@ -702,6 +703,8 @@ describe("generateStructuredAgentResponseWithFallback", () => {
       new Error('Pi turn failed (stopReason=error, model=pi/foo, partial="HTTP 403")'),
       new Error('unexpected status 503 Service Unavailable (partial="HTTP 403")'),
       new Error("Tools are not allowed in this workspace"),
+      new Error("Tools are not allowed in this workspace.\n\ncode: 403"),
+      new Error("HTTP 403 Forbidden: invalid session"),
       new Error("Feature is not supported when using tools"),
     ];
 
@@ -1017,6 +1020,60 @@ describe("generateStructuredAgentResponseWithFallback", () => {
     ).resolves.toEqual({ summary: "still-cooled-down" });
     expect(calls).toEqual(["antigravity"]);
   });
+
+  it.each(["haiku", "custom-selection"])(
+    "scopes a derived OpenCode provider by project for %s",
+    async (model) => {
+      const root = createTempDirSync("paseo-derived-scope-");
+      const provider = "work-profile";
+      const manager = createManager([{ provider, available: true, error: null }]);
+      const calls: string[] = [];
+      try {
+        const a = join(root, "a");
+        const b = join(root, "b");
+        for (const cwd of [a, b]) {
+          mkdirSync(cwd);
+          writeFileSync(join(cwd, "opencode.jsonc"), "{}");
+        }
+        const run = async (cwd: string) => {
+          const providers = await resolveStructuredGenerationProviders({
+            cwd,
+            currentSelection: { provider, model },
+            providerSnapshotManager: {
+              listProviders: async () => [
+                {
+                  provider,
+                  extends: "opencode",
+                  enabled: true,
+                  status: "ready",
+                  models: [{ provider, id: model, label: model }],
+                },
+              ],
+            },
+          });
+          return generateStructuredAgentResponseWithFallback({
+            manager,
+            cwd,
+            schema,
+            prompt: "Return JSON",
+            rememberRejectedModels: true,
+            providers,
+            runner: async ({ agentConfig }) => {
+              calls.push(agentConfig.cwd);
+              if (cwd === a) throw new Error("Model access is disabled");
+              return { summary: "available" };
+            },
+          });
+        };
+        await expect(run(a)).rejects.toBeInstanceOf(StructuredAgentFallbackError);
+        await expect(run(a)).rejects.toBeInstanceOf(StructuredAgentFallbackError);
+        await expect(run(b)).resolves.toEqual({ summary: "available" });
+        expect(calls).toEqual([a, b]);
+      } finally {
+        removeTempDirSync(root);
+      }
+    },
+  );
 
   it("isolates OpenCode cooldowns across repositories with distinct project-local opencode.json files while sharing global scope", async () => {
     const tempRoot = createTempDirSync("paseo-opencode-cooldown-scope-");

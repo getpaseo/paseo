@@ -31,6 +31,7 @@ export class StructuredAgentResponseError extends Error {
 
 export interface StructuredGenerationProvider {
   provider: AgentProvider;
+  baseProvider?: AgentProvider;
   model?: string;
   thinkingOptionId?: string;
 }
@@ -176,7 +177,10 @@ function rejectedCandidateKey(
     return null;
   }
   const thinking = candidate.thinkingOptionId?.trim() ?? "";
-  const scope = resolveCooldownScopeKey(candidate.provider, openCodeScope);
+  const scope = resolveCooldownScopeKey(
+    candidate.baseProvider ?? candidate.provider,
+    openCodeScope,
+  );
   return `${candidate.provider}\0${scope}\0${model}\0${thinking}`;
 }
 
@@ -194,8 +198,7 @@ const NON_TRANSIENT_MODEL_REJECTION_PATTERNS: readonly RegExp[] = [
   /\bmodel\s+["'`]?[^\s"'`]+["'`]?\s+not\s+found\b/i,
   /\bmodel is not (?:supported|enabled)\b/i,
   /\bmodel\b[^.\n]*\bnot (?:allowed|enabled) (?:for|in) this (?:workspace|account|organization)\b/i,
-  /\b(?:code|status(?:\s+code)?)\s*[:=]\s*403\b/i,
-  /\b(?:HTTP|status)\s+403\b/i,
+  /^\s*(?:unexpected\s+)?(?:HTTP|status(?:\s+code)?|code)\s*[:=]?\s+403(?:\s+Forbidden)?\s*$/i,
 ];
 
 function stripPartialResponseDiagnostic(message: string): string {

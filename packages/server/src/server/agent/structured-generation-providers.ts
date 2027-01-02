@@ -102,7 +102,8 @@ export async function resolveStructuredGenerationProviders(
     entriesByProvider,
   );
   if (currentSelection) {
-    providers.push(currentSelection);
+    const baseProvider = entriesByProvider.get(currentSelection.provider)?.extends;
+    providers.push(baseProvider ? { ...currentSelection, baseProvider } : currentSelection);
   }
 
   return dedupeProviders(providers);
@@ -259,6 +260,7 @@ function resolveByModelSubstring(
       const thinkingOptionId = resolveThinkingOptionId(model, identifier.thinkingOptionId);
       const candidate: StructuredGenerationProvider = {
         provider: entry.provider,
+        ...(entry.extends ? { baseProvider: entry.extends } : {}),
         model: model.id,
         ...(thinkingOptionId ? { thinkingOptionId } : {}),
       };
