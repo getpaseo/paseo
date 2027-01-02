@@ -680,42 +680,40 @@ describe("ClaudeAgentClient binary resolution", () => {
   });
 });
 
-function createQueryMock() {
-  let endQuery: (() => void) | null = null;
-  const queryEnded = new Promise<void>((resolve) => {
-    endQuery = resolve;
-  });
-  const queryReturn = vi.fn(async () => {
-    endQuery?.();
-  });
-  const queryMock = {
-    close: vi.fn(() => {
-      endQuery?.();
-    }),
-    return: queryReturn,
-    applyFlagSettings: vi.fn(async () => undefined),
-    setModel: vi.fn(async () => undefined),
-    getContextUsage: vi.fn(async () => undefined),
-    supportedCommands: vi.fn(async () => []),
-    [Symbol.asyncIterator](): AsyncIterator<SDKMessage, void> {
-      return {
-        next: async () => {
-          await queryEnded;
-          return { value: undefined, done: true };
-        },
-      };
-    },
-  };
-  const launches: Array<{ options: Record<string, unknown> }> = [];
-  const queryFactory = vi.fn((input) => {
-    launches.push(input);
-    return queryMock;
-  });
-  return { queryFactory, queryMock, launches };
-}
-
 describe("ClaudeAgentSession features", () => {
   const logger = createTestLogger();
+
+  function createQueryMock() {
+    let endQuery: (() => void) | null = null;
+    const queryEnded = new Promise<void>((resolve) => {
+      endQuery = resolve;
+    });
+    const queryReturn = vi.fn(async () => {
+      endQuery?.();
+    });
+    const queryMock = {
+      close: vi.fn(),
+      return: queryReturn,
+      applyFlagSettings: vi.fn(async () => undefined),
+      setModel: vi.fn(async () => undefined),
+      getContextUsage: vi.fn(async () => undefined),
+      supportedCommands: vi.fn(async () => []),
+      [Symbol.asyncIterator](): AsyncIterator<SDKMessage, void> {
+        return {
+          next: async () => {
+            await queryEnded;
+            return { value: undefined, done: true };
+          },
+        };
+      },
+    };
+    const launches: Array<{ options: Record<string, unknown> }> = [];
+    const queryFactory = vi.fn((input) => {
+      launches.push(input);
+      return queryMock;
+    });
+    return { queryFactory, queryMock, launches };
+  }
 
   function createStreamingQueryMock() {
     const mock = createQueryMock();
@@ -6007,7 +6005,29 @@ describe("Claude question permission notifications", () => {
     input: unknown,
     options: Record<string, unknown> = {},
   ): Promise<Extract<AgentStreamEvent, { type: "permission_requested" }>["request"]> {
-    const { queryFactory } = createQueryMock();
+    let endQuery: (() => void) | null = null;
+    const queryEnded = new Promise<void>((resolve) => {
+      endQuery = resolve;
+    });
+    const finishQuery = () => {
+      endQuery?.();
+    };
+    const queryFactory = vi.fn((_launch: { options?: { canUseTool?: unknown } }) => ({
+      close: vi.fn(finishQuery),
+      return: vi.fn(async () => finishQuery()),
+      applyFlagSettings: vi.fn(async () => undefined),
+      setModel: vi.fn(async () => undefined),
+      getContextUsage: vi.fn(async () => undefined),
+      supportedCommands: vi.fn(async () => []),
+      [Symbol.asyncIterator](): AsyncIterator<SDKMessage, void> {
+        return {
+          next: async () => {
+            await queryEnded;
+            return { value: undefined, done: true };
+          },
+        };
+      },
+    }));
     const client = new ClaudeAgentClient({
       logger: createTestLogger(),
       queryFactory,
@@ -6034,7 +6054,7 @@ describe("Claude question permission notifications", () => {
 
     try {
       await session.startTurn("run the tool");
-      const canUseTool = queryFactory.mock.calls[0]?.[0].options.canUseTool as
+      const canUseTool = queryFactory.mock.calls[0]?.[0]?.options?.canUseTool as
         | ((toolName: string, input: unknown, options: Record<string, unknown>) => Promise<unknown>)
         | undefined;
       if (!canUseTool) {
