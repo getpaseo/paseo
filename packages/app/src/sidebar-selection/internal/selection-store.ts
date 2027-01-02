@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import {
+  type AvailableWorkspaceKeys,
   enterWorkspaceSelection,
   exitWorkspaceSelection,
   INITIAL_WORKSPACE_SELECTION_STATE,
@@ -31,7 +32,7 @@ interface SidebarSelectionStoreState extends WorkspaceSelectionState {
   enter: (workspaceKey: string) => void;
   /** Shift+click selects a range from the anchor; any other press toggles the workspace. */
   pressWorkspace: (workspaceKey: string, options: { range: boolean }) => void;
-  reconcile: (availableKeys: ReadonlySet<string>) => void;
+  reconcile: (availableKeys: AvailableWorkspaceKeys) => void;
   setArchiving: (archiving: boolean) => void;
   exit: () => void;
 }
