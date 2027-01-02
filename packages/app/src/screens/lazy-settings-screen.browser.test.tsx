@@ -7,17 +7,19 @@ import {
   StackRouter,
   useNavigationBuilder,
 } from "expo-router/react-navigation";
-import React, { act, type ComponentType, type ReactNode } from "react";
+import React, { act, useCallback, useState, type ComponentType, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import { i18n } from "@/i18n/i18next";
 import type { SettingsView } from "@/navigation/settings-navigation";
 import { RouteLocationProvider } from "@/navigation/route-location";
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
+import { RetainedChatContent } from "@/panels/retained-chat-content.web";
 import { createLazySettingsScreen, type LoadSettingsScreen } from "@/screens/lazy-settings-screen";
 import type { SettingsScreenProps } from "@/screens/settings-screen";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
@@ -26,7 +28,9 @@ import {
   recordCommittedWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { usePanelStore } from "@/stores/panel-store";
+import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import type { StreamItem } from "@/types/stream";
 
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 const TEST_NAVIGATION = {
@@ -241,6 +245,116 @@ describe("LazySettingsScreen recovery", () => {
       unregisterNav();
       usePanelStore.setState(initialPanelState);
       useWorkspaceLayoutStore.setState(initialLayoutState);
+    }
+  });
+
+  it("mounts Settings while a retained chat panel is hidden and streaming updates from useSessionStore", async () => {
+    const serverId = "srv-streaming-settings";
+    const agentId = "agent-streaming";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null);
+
+    let resolveChunk!: (screen: ComponentType<SettingsScreenProps>) => void;
+    const SettingsScreen = createLazySettingsScreen(
+      () =>
+        new Promise<ComponentType<SettingsScreenProps>>((resolve) => {
+          resolveChunk = resolve;
+        }),
+    );
+
+    function burnRenderMs(durationMs: number) {
+      const start = performance.now();
+      while (performance.now() - start < durationMs) {
+        // Mirror multi-section mount cost so React 19 concurrent RetryLane slices yield at 5 ms.
+      }
+    }
+
+    function BusySettingsSection({ index }: { index: number }) {
+      burnRenderMs(2);
+      return <View testID={`settings-section-${index}`} />;
+    }
+
+    function RealisticSettingsScreen({ view }: SettingsScreenProps) {
+      return (
+        <View>
+          {Array.from({ length: 12 }, (_, index) => (
+            <BusySettingsSection key={index} index={index} />
+          ))}
+          <Text testID="loaded-settings-screen">{view.kind}</Text>
+        </View>
+      );
+    }
+
+    function RetainedStreamingChat() {
+      const head = useSessionStore((state) =>
+        state.sessions[serverId]?.agentStreamHead.get(agentId),
+      );
+      return <Text testID="chat-head-count">{head?.length ?? 0}</Text>;
+    }
+
+    function AppHarness() {
+      const [settingsOpen, setSettingsOpen] = useState(false);
+      const handleOpenSettings = useCallback(() => {
+        setSettingsOpen(true);
+      }, []);
+      return (
+        <NavigationContext.Provider value={TEST_NAVIGATION}>
+          <I18nextProvider i18n={i18n}>
+            <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+              <ViewportProvider>
+                <button type="button" onClick={handleOpenSettings}>
+                  Open Settings
+                </button>
+                <RetainedPanelActivity active={!settingsOpen}>
+                  <RetainedChatContent>
+                    <RetainedStreamingChat />
+                  </RetainedChatContent>
+                </RetainedPanelActivity>
+                {settingsOpen ? <SettingsScreen view={APPEARANCE_VIEW} /> : null}
+              </ViewportProvider>
+            </SafeAreaInsetsContext.Provider>
+          </I18nextProvider>
+        </NavigationContext.Provider>
+      );
+    }
+
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    root.render(<AppHarness />);
+    await expect.element(page.getByTestId("chat-head-count")).toHaveTextContent("0");
+
+    let streaming = true;
+    let rafId = 0;
+    let seq = 0;
+    const publishStreamTick = () => {
+      if (!streaming) return;
+      seq += 1;
+      const item: StreamItem = {
+        id: `msg-${seq}`,
+        kind: "assistant_message",
+        text: `chunk ${seq}`,
+        timestamp: new Date(),
+      };
+      useSessionStore.getState().setAgentStreamState(serverId, agentId, {
+        head: [item],
+        tail: [item],
+      });
+      rafId = requestAnimationFrame(publishStreamTick);
+    };
+    rafId = requestAnimationFrame(publishStreamTick);
+
+    try {
+      await page.getByRole("button", { name: "Open Settings" }).click();
+      await expect.element(page.getByTestId("settings-screen-loading")).toBeVisible();
+      resolveChunk(RealisticSettingsScreen);
+      await expect
+        .element(page.getByTestId("loaded-settings-screen"), { timeout: 1500 })
+        .toHaveTextContent("section");
+    } finally {
+      streaming = false;
+      cancelAnimationFrame(rafId);
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      act(() => root.render(null));
+      store.clearSession(serverId);
     }
   });
 });
