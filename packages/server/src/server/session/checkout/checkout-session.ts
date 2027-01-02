@@ -785,9 +785,10 @@ export class CheckoutSession {
   async handleStashPopRequest(
     msg: Extract<SessionInboundMessage, { type: "stash_pop_request" }>,
   ): Promise<void> {
-    const { cwd, stashIndex, requestId } = msg;
+    const { cwd, requestId } = msg;
     try {
       await this.ensureCheckoutGitRepository(cwd);
+      const stashIndex = await this.resolveStashIndex(msg);
       await popStash(cwd, stashIndex, { paseoHome: this.paseoHome });
       await this.gitMutation.notifyGitMutation(cwd, "stash-pop");
       await this.scheduleDiffRefresh(cwd);
@@ -801,6 +802,21 @@ export class CheckoutSession {
         payload: { cwd, success: false, error: toCheckoutError(error), requestId },
       });
     }
+  }
+
+  private async resolveStashIndex(
+    msg: Extract<SessionInboundMessage, { type: "stash_pop_request" }>,
+  ): Promise<number> {
+    const { cwd, stashIndex, stashCommit } = msg;
+    if (stashCommit === undefined) {
+      return stashIndex;
+    }
+    const entries = await this.workspaceGitService.listStashes(cwd, { paseoOnly: false });
+    const entry = entries.find(({ commit }) => commit === stashCommit);
+    if (!entry) {
+      throw new Error("These stashed changes were already restored or dropped somewhere else.");
+    }
+    return entry.index;
   }
 
   async handleStashListRequest(
