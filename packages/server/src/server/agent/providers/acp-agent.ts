@@ -4049,6 +4049,16 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     // close the process even when the ACP handshake itself rejects.
     this.child = child;
     this.connection = connection;
+    // Clear pending permissions across all sessions when the transport closes even if the
+    // subprocess has not exited yet (e.g. stdout EOF while idle or mid-turn).
+    connection.signal.addEventListener(
+      "abort",
+      () => {
+        if (this.connection !== connection || this.closed || this.retiringForInterrupt) return;
+        this.cancelPendingPermissions();
+      },
+      { once: true },
+    );
     const initRequest: InitializeRequest = {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: buildACPClientCapabilities(

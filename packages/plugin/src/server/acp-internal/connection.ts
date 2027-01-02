@@ -2441,7 +2441,7 @@ class AcpRuntime {
     await this.notificationLane;
     const ownerSessionId =
       "sessionId" in request && typeof request.sessionId === "string" ? request.sessionId : null;
-    if (request.mode !== "form" || !ownerSessionId || !this.nativeSessionId) {
+    if (request.mode !== "form" || !ownerSessionId || !this.nativeSessionId || !this.isOpen) {
       return { action: "decline" };
     }
     const isRootSession = ownerSessionId === this.nativeSessionId;
@@ -3284,11 +3284,16 @@ class AcpRuntime {
 
   private cancelPendingPermissions(): boolean {
     if (this.permissions.size === 0) return false;
-    const pending = [...this.permissions.values()];
+    const entries = [...this.permissions.entries()];
     this.permissions.clear();
-    for (const permission of pending) {
+    for (const [permissionId, permission] of entries) {
       permission.cleanup?.();
       permission.cancel();
+      this.emit({
+        type: "session.permission_resolved",
+        sessionId: this.options.boundarySessionId,
+        permissionId,
+      });
     }
     return true;
   }

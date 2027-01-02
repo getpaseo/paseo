@@ -15166,4 +15166,86 @@ describe("ACP permission ownership, auto-accept, elicitations, and post-prompt u
       ),
     ).resolves.toBeDefined();
   });
+
+  it("declines form elicitations during session/load before session.ready", async () => {
+    let duringLoadResult: unknown;
+    const harness = connectorHarness({
+      capabilities: { loadSession: true },
+      handleRequest(runtime, request) {
+        if (request.method !== "session/load") return false;
+        void runtime
+          .request("elicitation/create", {
+            sessionId: "connector-session",
+            mode: "form",
+            message: "Early form",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                choice: { type: "string", title: "Pick", oneOf: [{ const: "a", title: "Alpha" }] },
+              },
+            },
+          })
+          .then((result) => {
+            duringLoadResult = result;
+            runtime.respond(request, {});
+            return undefined;
+          });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission", "session.persistence"],
+    });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      ...openInput(),
+      requestId: "open-load",
+      persistence: { version: 1, data: { sessionId: "connector-session" } },
+      history: "skip",
+    });
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    expect(duringLoadResult).toEqual({ action: "decline" });
+    expect(events.some((event) => event.type === "session.permission")).toBe(false);
+  });
+
+  it("emits session.permission_resolved for a pending child permission on unexpected transport EOF", async () => {
+    const harness = connectorHarness();
+    const connection = await runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message", "permission"] });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    const agent = harness.instances[1]!;
+
+    void agent.request("session/request_permission", {
+      sessionId: "child-session",
+      toolCall: { toolCallId: "child-eof", title: "Child EOF", status: "pending" },
+      options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+    });
+    const childEvent = await waitForEvent(
+      events,
+      (event): event is Extract<ProviderEvent, { type: "session.permission" }> =>
+        event.type === "session.permission",
+    );
+
+    agent.closeFromAgent();
+    await waitForEvent(
+      events,
+      (event) =>
+        event.type === "session.permission_resolved" &&
+        event.permissionId === childEvent.request.id,
+    );
+  });
 });

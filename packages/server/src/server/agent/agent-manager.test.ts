@@ -23735,3 +23735,35 @@ test("preserves non-turn pending permissions on interrupt settlement and clears 
   await manager.closeAgent(agentId);
   expect(manager.getAgent(agentId)?.pendingPermissions.size ?? 0).toBe(0);
 });
+
+test("clears an untagged pending permission on turn_failed when the provider already dropped it silently", async () => {
+  const { manager, agentId, session } = await createPersistenceHarness();
+  const running = waitForAgentLifecycle(manager, agentId, "running");
+  session.pushEvent({ type: "turn_started", provider: "codex", turnId: "codex-turn" });
+  await running;
+
+  const request: AgentPermissionRequest = {
+    id: "codex-perm",
+    provider: "codex",
+    name: "Bash",
+    kind: "tool",
+  };
+  session.pendingRequests.push(request);
+  session.pushEvent({
+    type: "permission_requested",
+    provider: "codex",
+    request,
+  });
+  await expect.poll(() => manager.getPendingPermissions(agentId).length).toBe(1);
+
+  // Codex clears pending permissions silently before emitting turn_failed without permission_resolved.
+  session.pendingRequests.length = 0;
+  session.pushEvent({
+    type: "turn_failed",
+    provider: "codex",
+    turnId: "codex-turn",
+    error: "disconnected",
+  });
+
+  await expect.poll(() => manager.getPendingPermissions(agentId)).toEqual([]);
+});

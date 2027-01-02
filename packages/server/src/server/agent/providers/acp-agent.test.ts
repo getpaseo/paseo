@@ -8214,4 +8214,80 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  test("clears a pending child approval on stdout EOF even before subprocess exit", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-eof-child-"));
+    const scriptPath = path.join(dir, "eof-child-acp.mjs");
+    await writeFile(
+      scriptPath,
+      `
+import { createInterface } from "node:readline";
+const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    write({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    write({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "parent-session" } });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const text = msg.params?.prompt?.[0]?.text ?? "";
+    if (text === "end-stdout") {
+      write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      process.stdout.end();
+      setInterval(() => {}, 1000);
+      return;
+    }
+    write({
+      jsonrpc: "2.0",
+      id: "child-eof-perm",
+      method: "session/request_permission",
+      params: {
+        sessionId: "child-session",
+        toolCall: { toolCallId: "eof-call", title: "Child EOF", status: "pending" },
+        options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+      },
+    });
+    write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      "utf8",
+    );
+    const session = new ACPAgentSession(
+      { provider: "generic-acp", cwd: dir },
+      {
+        provider: "generic-acp",
+        logger: createTestLogger(),
+        defaultCommand: [process.execPath, scriptPath],
+        defaultModes: [],
+        waitForInitialCommands: false,
+        capabilities: {
+          supportsStreaming: true,
+          supportsSessionPersistence: false,
+          supportsDynamicModes: false,
+          supportsMcpServers: false,
+          supportsReasoningStream: true,
+          supportsToolInvocations: true,
+        },
+      },
+    );
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    try {
+      await session.initializeNewSession();
+      await session.startTurn("trigger-eof");
+      await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(1));
+      await session.startTurn("end-stdout");
+      await vi.waitFor(() => expect(session.getPendingPermissions()).toEqual([]));
+      expect(events).toContainEqual(expect.objectContaining({ type: "permission_resolved" }));
+    } finally {
+      await session.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

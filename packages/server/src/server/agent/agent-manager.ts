@@ -9664,9 +9664,24 @@ export class AgentManager {
     message: string,
     turnId?: string,
   ): boolean {
+    let providerPendingIds: Set<string> | null = null;
+    if (turnId !== undefined && !options?.fromHistory) {
+      try {
+        providerPendingIds = new Set(
+          agent.session.getPendingPermissions().map((request) => request.id),
+        );
+      } catch {
+        providerPendingIds = null;
+      }
+    }
     let resolvedAny = false;
     for (const [requestId] of agent.pendingPermissions) {
-      if (turnId !== undefined && agent.pendingPermissionTurnIds.get(requestId) !== turnId) {
+      const ownedByTurn =
+        turnId === undefined || agent.pendingPermissionTurnIds.get(requestId) === turnId;
+      // Providers that omit turnId on permission_requested (e.g. Codex) may clear approvals
+      // silently on turn failure/cancel without emitting permission_resolved.
+      const droppedByProvider = providerPendingIds !== null && !providerPendingIds.has(requestId);
+      if (!ownedByTurn && !droppedByProvider) {
         continue;
       }
       resolvedAny = true;
