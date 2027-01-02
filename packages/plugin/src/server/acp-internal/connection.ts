@@ -1035,7 +1035,7 @@ class AcpRuntime {
       .onNotification(
         UNKNOWN_SESSION_UPDATE_METHOD,
         (params) => params,
-        ({ params }) => this.enqueueBypassedSessionUpdate(params),
+        ({ params }) => this.enqueueObserverNotification(methods.client.session.update, params),
       )
       .onNotification("*", ({ method, params }) => this.receiveNotification(method, params));
     this.connection = app.connect(
@@ -2969,17 +2969,21 @@ class AcpRuntime {
     return this.options.options.acpOptions?.includeToolCall?.(snapshot) ?? true;
   }
 
-  private enqueueSessionUpdate(notification: SessionNotification): Promise<void> {
-    const pending = this.pendingSessionUpdate;
-    this.pendingSessionUpdate = null;
-    const wireSeq = pending?.wireSeq ?? ++this.incomingWireSeq;
-    const rawParams = pending?.rawParams ?? notification;
+  private enqueueObserverNotification(
+    method: string,
+    params: unknown,
+    wireSeq?: number,
+    beforeNotify?: () => void,
+  ): Promise<void> {
     const load = this.orderedLoad;
     const run = () => {
-      if (!this.belongsToOtherSession(notification)) this.sessionUpdate(notification, wireSeq);
-      this.notifyOrBacklogObserver(methods.client.session.update, rawParams);
+      beforeNotify?.();
+      this.notifyOrBacklogObserver(method, params);
     };
-    if (load?.responseSequence !== undefined && wireSeq > load.responseSequence) {
+    const isPostResponse =
+      load?.responseSequence !== undefined &&
+      (wireSeq === undefined || wireSeq > load.responseSequence);
+    if (isPostResponse) {
       return this.enqueueNotification(async () => {
         if (await load.liveReady) run();
       });
@@ -2989,20 +2993,19 @@ class AcpRuntime {
     return result;
   }
 
-  private enqueueBypassedSessionUpdate(params: unknown): Promise<void> {
-    const load = this.orderedLoad;
-    if (load?.responseSequence !== undefined) {
-      return this.enqueueNotification(async () => {
-        if (await load.liveReady) {
-          this.notifyOrBacklogObserver(methods.client.session.update, params);
-        }
-      });
-    }
-    const result = this.enqueueNotification(() => {
-      this.notifyOrBacklogObserver(methods.client.session.update, params);
-    });
-    if (load) load.historyLane = this.notificationLane;
-    return result;
+  private enqueueSessionUpdate(notification: SessionNotification): Promise<void> {
+    const pending = this.pendingSessionUpdate;
+    this.pendingSessionUpdate = null;
+    const wireSeq = pending?.wireSeq ?? ++this.incomingWireSeq;
+    const rawParams = pending?.rawParams ?? notification;
+    return this.enqueueObserverNotification(
+      methods.client.session.update,
+      rawParams,
+      wireSeq,
+      () => {
+        if (!this.belongsToOtherSession(notification)) this.sessionUpdate(notification, wireSeq);
+      },
+    );
   }
 
   private notifyOrBacklogObserver(method: string, params: unknown): void {
@@ -3011,14 +3014,11 @@ class AcpRuntime {
   }
 
   /**
-   * Forwards every notification in wire order to observers via the notification lane, then runs
-   * vendor notification transforms synchronously for non-standard methods on this session.
+   * Forwards every notification in wire order to observers via the single ordering point, then
+   * runs vendor notification transforms synchronously for non-standard methods on this session.
    */
   private receiveNotification(method: string, params: unknown): void {
-    if (this.observerBacklog) this.observerBacklog.push({ method, params });
-    else if (this.observers.length > 0) {
-      void this.enqueueNotification(() => this.notifyObservers(method, params));
-    }
+    void this.enqueueObserverNotification(method, params);
     this.routeNotification(method, params);
   }
 

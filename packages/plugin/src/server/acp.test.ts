@@ -14398,10 +14398,15 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(seen).toEqual(["agent_message_chunk:recovered"]);
   });
 
-  it("keeps post-response known and unknown session/update frames in FIFO order during ordered load", async () => {
+  it("keeps post-response tool calls, bypassed updates, and vendor notifications in FIFO order while config is pending", async () => {
     const observed: string[] = [];
     const { connection } = await openExtensionSession({
-      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+      capabilities: [
+        "prompt.message",
+        "session.configure",
+        "session.persistence",
+        "session.subsession",
+      ],
       acpOptions: {
         loadReplayQuietPeriodMs: 100,
         loadReplayEndsAtResponse: (agentInfo) => agentInfo?.version === "2.0.0",
@@ -14409,9 +14414,30 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       open: {
         history: "replay",
         persistence: { version: 1, data: { sessionId: "connector-session" } },
+        config: {
+          cwd: process.cwd(),
+          env: {},
+          mcpServers: {},
+          settings: {},
+          persist: true,
+          model: "b",
+        },
       },
       harness: {
         handleRequest(instance, request) {
+          const configOptions = [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "a",
+              options: [
+                { name: "A", value: "a" },
+                { name: "B", value: "b" },
+              ],
+            },
+          ];
           if (request.method === "initialize") {
             instance.respond(request, {
               protocolVersion: PROTOCOL_VERSION,
@@ -14420,35 +14446,64 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
             });
             return true;
           }
-          if (request.method !== "session/load") return false;
-          instance.respond(request, { configOptions: [] });
-          instance.notify("session/update", {
-            sessionId: "connector-session",
-            update: textChunk("Live first"),
-          });
-          instance.notify("session/update", {
-            sessionId: "connector-session",
-            update: { sessionUpdate: "subagent_finished", subagent_id: "child-1" },
-          });
-          return true;
+          if (request.method === "session/load") {
+            instance.respond(request, { configOptions });
+            return true;
+          }
+          if (request.method === "session/set_config_option") {
+            // Send all three post-response notification paths while observerBacklog is still active.
+            instance.notify("session/update", {
+              sessionId: "connector-session",
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "call-restore",
+                title: "restore",
+                status: "in_progress",
+              },
+            });
+            instance.notify("session/update", {
+              sessionId: "connector-session",
+              update: { sessionUpdate: "subagent_finished", subagent_id: "child-1" },
+            });
+            instance.notify("_x.ai/custom", {
+              sessionId: "connector-session",
+              seq: 3,
+            });
+            instance.respond(request, {
+              configOptions: [{ ...configOptions[0]!, currentValue: "b" }],
+            });
+            return true;
+          }
+          return false;
         },
       },
       transformers: [
         {
           createSessionObserver: () => ({
-            onNotification({ params }) {
+            onToolCall(call) {
+              observed.push(`toolCall:${call.id}:${call.status}`);
+            },
+            onNotification({ method, params }) {
               const p = params as {
-                update?: { sessionUpdate?: string; content?: { text?: string } };
+                seq?: number;
+                update?: { sessionUpdate?: string; toolCallId?: string; subagent_id?: string };
               };
-              observed.push(`${p.update?.sessionUpdate}:${p.update?.content?.text ?? "done"}`);
+              const detail = p.update?.toolCallId ?? p.update?.subagent_id ?? p.seq;
+              const tag = p.update?.sessionUpdate ?? "";
+              observed.push(`notify:${method}${tag ? `:${tag}` : ""}:${String(detail)}`);
             },
           }),
         },
       ],
     });
-    await vi.waitFor(() => expect(observed).toHaveLength(2));
+    await vi.waitFor(() => expect(observed).toHaveLength(4));
     await connection.close();
-    expect(observed).toEqual(["agent_message_chunk:Live first", "subagent_finished:done"]);
+    expect(observed).toEqual([
+      "toolCall:call-restore:in_progress",
+      "notify:session/update:tool_call:call-restore",
+      "notify:session/update:subagent_finished:child-1",
+      "notify:_x.ai/custom:3",
+    ]);
   });
 });
 
