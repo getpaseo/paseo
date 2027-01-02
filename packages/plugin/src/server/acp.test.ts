@@ -16034,11 +16034,18 @@ describe("ACP permission ownership, auto-accept, elicitations, and post-prompt u
   });
 
   it("deduplicates unchanged image updates and emits images: [] when updated content clears previous images", async () => {
-    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02]).toString("base64");
-    const saveImage = vi.fn(async (input: SavePluginImageInput) => ({
-      path: "/tmp/paseo-attachments/dedup.png",
-      mimeType: input.mimeType,
-    }));
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02]);
+    const pngBase64 = Buffer.from(pngBytes).toString("base64");
+    const savedInputs: SavePluginImageInput[] = [];
+    const attachments: PluginAttachments = {
+      async saveImage(input) {
+        savedInputs.push({ data: new Uint8Array(input.data), mimeType: input.mimeType });
+        return {
+          path: "/tmp/paseo-attachments/dedup.png",
+          mimeType: input.mimeType,
+        };
+      },
+    };
     const harness = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
@@ -16105,7 +16112,7 @@ describe("ACP permission ownership, auto-accept, elicitations, and post-prompt u
       id: "sdk-acp",
       label: "SDK ACP",
       connector: harness.connector,
-    }).connect({ versions: [1], capabilities: ["prompt.message"], attachments: { saveImage } });
+    }).connect({ versions: [1], capabilities: ["prompt.message"], attachments });
     onTestFinished(() => connection.close());
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -16125,7 +16132,9 @@ describe("ACP permission ownership, auto-accept, elicitations, and post-prompt u
       (event) => event.type === "session.turn" && event.state === "completed",
     );
 
-    expect(saveImage).toHaveBeenCalledTimes(1);
+    expect(savedInputs).toHaveLength(1);
+    expect(Array.from(savedInputs[0]!.data)).toEqual(Array.from(pngBytes));
+    expect(savedInputs[0]!.mimeType).toBe("image/png");
     const toolRows = events.filter(
       (event): event is Extract<ProviderEvent, { type: "timeline.item" }> =>
         event.type === "timeline.item" &&

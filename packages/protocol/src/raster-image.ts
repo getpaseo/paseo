@@ -64,13 +64,12 @@ const SCHEME_PREFIX = /^[a-z][a-z0-9+.-]*:/i;
 const WINDOWS_DRIVE_PREFIX = /^[a-z]:[\\/]/i;
 
 function getBasenameExtension(filePath: string): string {
-  const stripped = stripLocalImageQueryAndFragment(filePath);
-  const lastSlash = Math.max(stripped.lastIndexOf("/"), stripped.lastIndexOf("\\"));
-  const dotIndex = stripped.lastIndexOf(".");
+  const lastSlash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  const dotIndex = filePath.lastIndexOf(".");
   if (dotIndex < 0 || dotIndex < lastSlash) {
     return "";
   }
-  return stripped.slice(dotIndex).toLowerCase();
+  return filePath.slice(dotIndex).toLowerCase();
 }
 
 function hasDisallowedControlChar(value: string): boolean {
@@ -111,18 +110,18 @@ function resolveSafeImageSourcePath(source: string): string | null {
       return null;
     }
   }
-  if (
-    SCHEME_PREFIX.test(trimmed) &&
-    !WINDOWS_DRIVE_PREFIX.test(trimmed) &&
-    !lower.startsWith("file:")
-  ) {
+  const isFileUri = lower.startsWith("file:");
+  if (SCHEME_PREFIX.test(trimmed) && !WINDOWS_DRIVE_PREFIX.test(trimmed) && !isFileUri) {
     return null;
   }
   const parsed = parseLocalImagePath(trimmed);
   if (!parsed) {
     return null;
   }
-  return parsed.kind === "unc" ? parsed.canonical : parsed.path;
+  const resolved = parsed.kind === "unc" ? parsed.canonical : parsed.path;
+  // `file:` URIs already stripped query/fragment before decoding, so literal decoded `#`/`?`
+  // characters remain part of the filename; plain paths still strip trailing query/fragment syntax.
+  return isFileUri ? resolved : stripLocalImageQueryAndFragment(resolved);
 }
 
 /**
