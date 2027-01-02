@@ -23781,3 +23781,79 @@ test("clears an untagged pending permission on turn_failed when the provider alr
 
   await expect.poll(() => manager.getPendingPermissions(agentId)).toEqual([]);
 });
+
+test("does not emit a denial while an in-flight child approval races with parent turn_failed", async () => {
+  const { manager, agentId, session } = await createPersistenceHarness();
+  const running = waitForAgentLifecycle(manager, agentId, "running");
+  session.pushEvent({ type: "turn_started", provider: "codex", turnId: "parent-turn" });
+  await running;
+
+  const childRequest: AgentPermissionRequest = {
+    id: "child-race",
+    provider: "codex",
+    name: "Edit",
+    kind: "tool",
+  };
+  session.pendingRequests.push(childRequest);
+  session.pushEvent({
+    type: "permission_requested",
+    provider: "codex",
+    request: childRequest,
+  });
+  await expect.poll(() => manager.getPendingPermissions(agentId).length).toBe(1);
+
+  const responseEntered = deferred<void>();
+  const releaseResponse = deferred<void>();
+  const resolutions: Array<Extract<AgentStreamEvent, { type: "permission_resolved" }>> = [];
+  let parentFailed = false;
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type !== "agent_stream") return;
+      if (event.event.type === "turn_failed") parentFailed = true;
+      if (event.event.type === "permission_resolved" && event.event.requestId === "child-race") {
+        resolutions.push(event.event);
+      }
+    },
+    { agentId, replayState: false },
+  );
+
+  session.respondToPermission = async (requestId, response) => {
+    const index = session.pendingRequests.findIndex((request) => request.id === requestId);
+    if (index >= 0) session.pendingRequests.splice(index, 1);
+    responseEntered.resolve();
+    await releaseResponse.promise;
+    session.pushEvent({
+      type: "permission_resolved",
+      provider: "codex",
+      requestId,
+      resolution: response,
+    });
+  };
+
+  try {
+    const responding = manager.respondToPermission(agentId, "child-race", { behavior: "allow" });
+    await responseEntered.promise;
+
+    session.pushEvent({
+      type: "turn_failed",
+      provider: "codex",
+      turnId: "parent-turn",
+      error: "boom",
+    });
+    await expect.poll(() => parentFailed, { timeout: 10_000 }).toBe(true);
+    expect(resolutions).toEqual([]);
+
+    releaseResponse.resolve();
+    await responding;
+    await expect.poll(() => resolutions.length, { timeout: 10_000 }).toBe(1);
+    expect(resolutions).toEqual([
+      expect.objectContaining({
+        requestId: "child-race",
+        resolution: { behavior: "allow" },
+      }),
+    ]);
+  } finally {
+    releaseResponse.resolve();
+    unsubscribe();
+  }
+});
