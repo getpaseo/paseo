@@ -8,6 +8,7 @@ import type { AttachmentPreviewUrl } from "@/attachments/use-attachment-preview-
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { useOverlayLayer } from "@/lib/overlay-root";
 import { useOverlayRegistration } from "@/keyboard";
+import { systemBackPress } from "@/components/ui/system-back-press";
 import { AttachmentLightbox, type ImageLightboxSource } from "./attachment-lightbox";
 
 const { imageMetadata, useAttachmentPreviewUrlMock } = vi.hoisted(() => {
@@ -274,5 +275,32 @@ describe("AttachmentLightbox", () => {
 
     expect(closeMenu).toHaveBeenCalledTimes(1);
     expect(closeLightbox).not.toHaveBeenCalled();
+  });
+
+  it("forwards system Back to onClose only while the lightbox is open", () => {
+    const listeners: (() => boolean)[] = [];
+    const spy = vi.spyOn(systemBackPress, "subscribe").mockImplementation((onBackPress) => {
+      listeners.push(onBackPress);
+      return () => {
+        const index = listeners.indexOf(onBackPress);
+        if (index !== -1) listeners.splice(index, 1);
+      };
+    });
+    const onClose = vi.fn();
+
+    try {
+      render(<AttachmentLightbox source={null} onClose={onClose} />);
+      expect(listeners).toHaveLength(0);
+
+      render(<AttachmentLightbox source={attachmentSource} onClose={onClose} />);
+      expect(listeners).toHaveLength(1);
+      expect(listeners[0]?.()).toBe(true);
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      render(<AttachmentLightbox source={null} onClose={onClose} />);
+      expect(listeners).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
