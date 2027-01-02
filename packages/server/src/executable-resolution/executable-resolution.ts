@@ -56,6 +56,22 @@ async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promis
     PATH: absolutePathDirs.join(delimiter),
     PATHEXT: readEnvValue(env, "PATHEXT") ?? process.env.PATHEXT,
   };
+  if (process.platform !== "win32") {
+    // On proot/Android, emulated hard links can report as character devices (isFile() === false),
+    // which the `which` package skips before probing (#14897). Walk PATH directly using
+    // isLocalExecutable() so executable regular files and proot-emulated links keep PATH order.
+    const matches: string[] = [];
+    const seen = new Set<string>();
+    for (const dir of absolutePathDirs) {
+      const candidate = join(dir, name);
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      if (await isLocalExecutable(candidate)) {
+        matches.push(candidate);
+      }
+    }
+    return matches;
+  }
   if (process.platform === "win32") {
     // On Windows, `which` prepends process.cwd() and re-splits PATH on every semicolon
     // even inside quotes. Query each deduplicated directory directly so `which` only
@@ -149,10 +165,12 @@ export function executableExists(
 async function isLocalExecutable(candidate: string): Promise<boolean> {
   try {
     const info = await stat(candidate);
-    if (!info.isFile()) return false;
-    if (process.platform !== "win32") {
-      await access(candidate, fsConstants.X_OK);
+    if (info.isDirectory()) return false;
+    if (process.platform === "win32") {
+      return info.isFile();
     }
+    if (!info.isFile() && !info.isCharacterDevice()) return false;
+    await access(candidate, fsConstants.X_OK);
     return true;
   } catch {
     return false;
@@ -268,7 +286,8 @@ export async function findInstalledExecutable(name: string): Promise<string | nu
 
   for (const candidate of candidates) {
     try {
-      if ((await stat(candidate)).isFile()) {
+      const info = await stat(candidate);
+      if (info.isFile() || info.isCharacterDevice()) {
         return candidate;
       }
     } catch (error) {
