@@ -13,23 +13,26 @@ export interface HostAuth {
   /** This daemon's own signing key. */
   signingKey: DeviceKeypair;
   /**
-   * Every signing key known for the listener. It must match them all, so none can hold two that
-   * differ. Without one, any listener that proves a key passes.
+   * Every signing key known for the listener, asked once it has said who it is. It must match them
+   * all, so none can hold two that differ. Without one, any listener that proves a key passes.
    */
-  listenerSigningKeysB64?: readonly string[];
+  knownSigningKeysB64?: (listenerServerId: string) => readonly string[];
   /** Pairs with the listener. Sent only after the listener has proved its key. */
   pairing?: { token: string; serverId: string; label?: string };
 }
 
 /** What a client signs in with from the moment the listener has admitted it. */
 export function afterAdmission(hostAuth: HostAuth, listener: ProvedListener): HostAuth {
-  return { signingKey: hostAuth.signingKey, listenerSigningKeysB64: [listener.signingKeyB64] };
+  return {
+    signingKey: hostAuth.signingKey,
+    knownSigningKeysB64: () => [listener.signingKeyB64],
+  };
 }
 
 /** What the dialer already knows about the listener, and holds its challenge against. */
 export interface ExpectedListener {
   serverId: string | null;
-  signingKeysB64: readonly string[];
+  signingKeysB64: (serverId: string) => readonly string[];
   /** Every X25519 key known for the listener: the one in the link, and the encrypted channel's. */
   x25519KeysB64: readonly (string | null | undefined)[];
 }
@@ -72,7 +75,7 @@ export function verifyListener(input: {
   if (expected.serverId && challenge.serverId !== expected.serverId) {
     throw new DaemonConnectionError("Daemon serverId mismatch", "DAEMON_IDENTITY_MISMATCH");
   }
-  if (expected.signingKeysB64.some((key) => key !== proof.publicKeyB64)) {
+  if (expected.signingKeysB64(challenge.serverId).some((key) => key !== proof.publicKeyB64)) {
     throw hostKeyChanged();
   }
   const listener: ProvedListener = {

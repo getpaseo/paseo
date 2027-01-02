@@ -155,10 +155,6 @@ export class HostPairingStore {
     return this.findPairing("account_id", accountId);
   }
 
-  bySigningKey(signingKeyB64: string): HostPairing | null {
-    return this.findPairing("peer_signing_key_b64", signingKeyB64);
-  }
-
   private findPairing(
     column: "peer_server_id" | "peer_signing_key_b64" | "account_id",
     value: string,
@@ -336,7 +332,9 @@ export class HostPairingStore {
 
   /** The same host under the same key. Either one without the other belongs to another host. */
   private findPaired(peer: HostPeer): HostEnrollment | null {
-    const pairing = this.byServerId(peer.serverId) ?? this.bySigningKey(peer.signingKeyB64);
+    const pairing =
+      this.byServerId(peer.serverId) ??
+      this.findPairing("peer_signing_key_b64", peer.signingKeyB64);
     if (!pairing) return null;
     if (pairing.serverId !== peer.serverId || pairing.signingKeyB64 !== peer.signingKeyB64) {
       throw new AccessError(

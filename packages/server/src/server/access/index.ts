@@ -23,7 +23,7 @@ import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { intersectPermissions, OWNER_PERMISSIONS } from "../authorization/index.js";
 import { sanitizeClientDisplayText } from "../connected-clients.js";
 import type { DaemonDatabase } from "../database/index.js";
-import { HostPairings } from "./host-pairings.js";
+import { HostPairings, type HostPairing } from "./host-pairings.js";
 import {
   enforcePermissionCeiling,
   managesAccess,
@@ -771,9 +771,18 @@ export class AccessService {
   private findHostSignIn(device: ProvenDeviceIdentity): SignInAdmission | null {
     const signIn = this.store.resolveCredentialByPublicKey(device.publicKeyB64);
     if (!signIn) return null;
-    const pairing = this.hostPairings.byAccount(signIn.account.id);
-    if (pairing?.signingKeyB64 !== device.publicKeyB64) return null;
+    const { publicKeyB64 } = device;
+    if (!this.findHostSignedInBy({ accountId: signIn.account.id, publicKeyB64 })) return null;
     return this.buildDeviceAdmission(signIn, device);
+  }
+
+  /** The paired host this key signs in. Another key on the host's account is not the host. */
+  private findHostSignedInBy(credential: {
+    accountId: string;
+    publicKeyB64: string;
+  }): HostPairing | null {
+    const pairing = this.hostPairings.byAccount(credential.accountId);
+    return pairing?.signingKeyB64 === credential.publicKeyB64 ? pairing : null;
   }
 
   /**
@@ -1477,7 +1486,7 @@ export class AccessService {
       });
     }
     // A host has no other way in, so without its key its account and pairing go too.
-    const host = credential && this.hostPairings.bySigningKey(credential.publicKeyB64);
+    const host = credential && this.findHostSignedInBy(credential);
     const revoked = host
       ? this.store.revokeAccount(host.accountId)
       : this.store.revokeCredential(credentialId);

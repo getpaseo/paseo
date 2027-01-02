@@ -281,7 +281,6 @@ export class ConnectedHosts {
     let attempts = resume?.failures ?? 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const { platform: hostPlatform, osName: hostOsName } = resolveNodeHostOs(process.platform);
-    const pairing = row.serverId === null ? null : this.pairings.byServerId(row.serverId);
     const client = createHostClient(row.connection, {
       clientId: `host-link-${this.self.serverId}-${row.registrationId}`,
       connectTimeoutMs: 10000,
@@ -301,7 +300,7 @@ export class ConnectedHosts {
         signingKey: this.pairings.signingKey,
         serverId: this.self.serverId,
         label: this.self.label,
-        pairedSigningKeyB64: pairing?.signingKeyB64,
+        pairedSigningKeyB64: (serverId) => this.pairings.byServerId(serverId)?.signingKeyB64,
       },
       onHostPaired: ({ listenerSigningKeyB64 }) => {
         void retirePairingToken(listenerSigningKeyB64);

@@ -185,7 +185,7 @@ describe("host link sign-in", () => {
       reconnect: { enabled: true, baseDelayMs: 60_000, maxDelayMs: 60_000 },
       hostAuth: {
         signingKey: generateDeviceKeypair(),
-        listenerSigningKeysB64: [listener.signingKey.publicKeyB64],
+        knownSigningKeysB64: () => [listener.signingKey.publicKeyB64],
       },
       ...config,
     });
@@ -207,7 +207,7 @@ describe("host link sign-in", () => {
     const { connected } = dial(listener, {
       hostAuth: {
         signingKey,
-        listenerSigningKeysB64: [listener.signingKey.publicKeyB64],
+        knownSigningKeysB64: () => [listener.signingKey.publicKeyB64],
         pairing: { token: "paseo_pair_secret", serverId: "srv_dialer", label: "Laptop" },
       },
     });
@@ -333,7 +333,7 @@ describe("host link sign-in", () => {
     const { disconnected } = dial(listener, {
       hostAuth: {
         signingKey: generateDeviceKeypair(),
-        listenerSigningKeysB64: [generateDeviceKeypair().publicKeyB64],
+        knownSigningKeysB64: () => [generateDeviceKeypair().publicKeyB64],
       },
     });
     const state = await disconnected;

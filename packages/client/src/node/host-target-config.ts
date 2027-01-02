@@ -12,8 +12,8 @@ export interface DialingHost {
   signingKey: DeviceKeypair;
   serverId: string;
   label: string;
-  /** The signing key of the host it dials, when the two are paired already. */
-  pairedSigningKeyB64?: string;
+  /** The signing key of the host with this server ID, when the two are paired already. */
+  pairedSigningKeyB64?: (serverId: string) => string | undefined;
 }
 
 export type HostClientConfig = Omit<DaemonClientConfig, "url" | "hostAuth"> &
@@ -33,7 +33,9 @@ export function resolveHostClientConfig(
 ): DaemonClientConfig {
   const target = parseHostTarget(connection);
   const { webSocketAgent, sshEnv, transportFactory, dialingHost, ...clientConfig } = config;
-  const hostAuth = resolveHostAuth(target, dialingHost);
+  const offer = target.kind === "socket" ? target.offer : undefined;
+  const serverId = clientConfig.serverId ?? offer?.serverId;
+  const hostAuth = resolveHostAuth({ link: target, serverId, dialer: dialingHost });
   return {
     ...clientConfig,
     frameCodecs: clientConfig.frameCodecs ?? [createNodeDeflateRawCodec()],
@@ -42,11 +44,11 @@ export function resolveHostClientConfig(
     ...(target.kind === "socket" && target.invite && clientConfig.invite === undefined
       ? { invite: target.invite }
       : {}),
-    ...(target.kind === "socket" && target.offer
+    ...(offer
       ? {
-          serverId: clientConfig.serverId ?? target.offer.serverId,
+          serverId,
           pinnedDaemonPublicKeyB64:
-            clientConfig.pinnedDaemonPublicKeyB64 ?? target.offer.daemonPublicKeyB64,
+            clientConfig.pinnedDaemonPublicKeyB64 ?? offer.daemonPublicKeyB64,
         }
       : {}),
     ...(hostAuth ? { hostAuth } : {}),
@@ -57,16 +59,26 @@ export function resolveHostClientConfig(
 }
 
 /** How a link is signed in to as a host, or `undefined` when it is not one between two hosts. */
-function resolveHostAuth(link: HostPairingLink, dialer?: DialingHost): HostAuth | undefined {
-  const paired = dialer?.pairedSigningKeyB64;
-  // A token is meant for the key its link names. Without one, a paired host's key outlives the link.
-  const keys = link.pair ? [paired, link.signingKeyB64] : [paired ?? link.signingKeyB64];
-  const listenerSigningKeysB64 = keys.filter((key) => key !== undefined);
-  if (!link.pair && listenerSigningKeysB64.length === 0) return undefined;
+function resolveHostAuth(input: {
+  link: HostPairingLink;
+  /** The host the link leads to, when that is known before dialing. */
+  serverId?: string;
+  dialer?: DialingHost;
+}): HostAuth | undefined {
+  const { link, serverId, dialer } = input;
+  const pairedAtStart =
+    serverId === undefined ? undefined : dialer?.pairedSigningKeyB64?.(serverId);
+  if (!link.pair && !link.signingKeyB64 && !pairedAtStart) return undefined;
   if (!dialer) throw new Error("This link pairs two hosts. A client cannot sign in with it.");
   return {
     signingKey: dialer.signingKey,
-    listenerSigningKeysB64,
+    knownSigningKeysB64: (listenerServerId) => {
+      // A pairing that ends while this client runs must not leave it without a key to expect.
+      const paired = dialer.pairedSigningKeyB64?.(listenerServerId) ?? pairedAtStart;
+      // A token is meant for the key its link names. Without one, the paired key outlives the link.
+      const keys = link.pair ? [paired, link.signingKeyB64] : [paired ?? link.signingKeyB64];
+      return keys.filter((key) => key !== undefined);
+    },
     ...(link.pair
       ? {
           pairing: {

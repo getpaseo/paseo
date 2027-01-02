@@ -301,3 +301,24 @@ test("keeps a new token from the host it is paired with when the token is for an
   });
   expect(bridge.proofs()).toHaveLength(proofs);
 });
+
+test("keeps a new host's token from it when the two are paired under another key", async () => {
+  const pair = await startPair();
+  const bridge = await bridgeTo(pair.listener);
+  await withHostPairings(pair.dialer, (pairings) =>
+    pairings.enrollPeer({
+      serverId: pair.listener.serverId,
+      signingKeyB64: generateDeviceKeypair().publicKeyB64,
+      permissions: [],
+    }),
+  );
+
+  await addHost(pair.dialer, `tcp://${bridge.endpoint}?${pairingQuery(pair)}`);
+
+  await waitForHost(pair.dialer, {
+    status: "error",
+    nextRetryAt: null,
+    ...failedWith("host_key_changed"),
+  });
+  expect(bridge.proofs()).toEqual([]);
+});
