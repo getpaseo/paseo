@@ -520,7 +520,10 @@ async function* walkChildren({
     if (!budget.countDirectoriesOnly || entry.kind === "directory") {
       budget.scanned += 1;
     }
-    if (shouldYieldEntry(entry, input)) {
+    // Nonblank searches keep directory turns so a deep folder of subdirectories cannot exhaust
+    // the scan budget before sibling branches get a turn. Blank searches yield only eligible
+    // results so folders containing only subfolders still receive fair representation.
+    if (Boolean(input.plan.normalizedQuery) || isEligibleResult(entry, input)) {
       yield entry;
     }
     if (budget.scanned >= input.maxEntriesScanned) return;
@@ -543,9 +546,9 @@ async function* walkChildren({
   }
 }
 
-function shouldYieldEntry(entry: ChildEntry, input: SearchInput): boolean {
-  if (entry.kind === "file") return input.includeFiles;
-  return input.includeDirectories && !entry.name.startsWith(".");
+function isEligibleResult(entry: ChildEntry, input: SearchInput): boolean {
+  if (entry.name.startsWith(".")) return false;
+  return entry.kind === "directory" ? input.includeDirectories : input.includeFiles;
 }
 
 // Only a symlink can resolve outside the tree being walked. Every other child is its parent's
@@ -598,9 +601,7 @@ function isGitIgnoredPath(absolutePath: string, input: SearchInput): boolean {
 }
 
 function rankSuggestion(entry: TraversedEntry, input: SearchInput): RankedEntry | null {
-  if (entry.name.startsWith(".")) return null;
-  if (entry.kind === "directory" && !input.includeDirectories) return null;
-  if (entry.kind === "file" && !input.includeFiles) return null;
+  if (!isEligibleResult(entry, input)) return null;
   const query = input.plan.normalizedQuery;
   if (
     query &&

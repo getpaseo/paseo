@@ -69,7 +69,7 @@ async function searchRelativeDirectoryEntries(options: {
     includeDirectories: options.includeDirectories,
     matchMode: options.matchMode,
     pathQueryPolicy: "slashes",
-    blankQueryBehavior: "children",
+    blankQueryBehavior: "tree",
     traversableHiddenDirectoryNames: WORKSPACE_SEARCH_HIDDEN_DIRECTORIES,
     limit: options.limit,
     maxDepth: options.maxDepth,
@@ -290,13 +290,9 @@ describe("searchDirectoryEntries", () => {
     mkdirSync(path.join(repoRoot, "skills", "tdd"), { recursive: true });
     writeFileSync(path.join(repoRoot, "skills", "tdd", "SKILL.md"), "");
 
-    const files = await searchDirectoryEntries({
-      root: repoRoot,
+    const files = await searchRelativeDirectoryEntries({
+      cwd: repoRoot,
       query: "",
-      pathFormat: "relative",
-      pathQueryPolicy: "slashes",
-      blankQueryBehavior: "tree",
-      traversableHiddenDirectoryNames: WORKSPACE_SEARCH_HIDDEN_DIRECTORIES,
       respectGitIgnore: true,
       includeFiles: true,
       includeDirectories: false,
@@ -313,6 +309,25 @@ describe("searchDirectoryEntries", () => {
     ]);
   });
 
+  it("preserves round-robin sibling turns for typed file searches when directories are excluded", async () => {
+    const repoRoot = path.join(searchRoot, "typed-sibling-fairness");
+    for (let index = 0; index < 6; index += 1) {
+      mkdirSync(path.join(repoRoot, "a", `sub-${index}`), { recursive: true });
+    }
+    mkdirSync(path.join(repoRoot, "z"), { recursive: true });
+    writeFileSync(path.join(repoRoot, "z", "target.ts"), "");
+
+    const files = await searchRelativeDirectoryEntries({
+      cwd: repoRoot,
+      query: "target.ts",
+      includeFiles: true,
+      includeDirectories: false,
+      maxEntriesScanned: 8,
+    });
+
+    expect(files).toEqual([{ path: "z/target.ts", kind: "file" }]);
+  });
+
   it("yields files fairly across top-level folders that only contain subdirectories", async () => {
     const repoRoot = path.join(searchRoot, "fair-yield");
     mkdirSync(path.join(repoRoot, "docs"), { recursive: true });
@@ -324,12 +339,9 @@ describe("searchDirectoryEntries", () => {
     writeFileSync(path.join(repoRoot, "packages", "app", "index.ts"), "");
     writeFileSync(path.join(repoRoot, "packages", "server", "index.ts"), "");
 
-    const files = await searchDirectoryEntries({
-      root: repoRoot,
+    const files = await searchRelativeDirectoryEntries({
+      cwd: repoRoot,
       query: "",
-      pathFormat: "relative",
-      pathQueryPolicy: "slashes",
-      blankQueryBehavior: "tree",
       includeFiles: true,
       includeDirectories: false,
       limit: 6,
@@ -355,12 +367,9 @@ describe("searchDirectoryEntries", () => {
     writeFileSync(path.join(repoRoot, "src", "index.ts"), "");
     writeFileSync(path.join(repoRoot, "src", "components", "button.tsx"), "");
 
-    const entries = await searchDirectoryEntries({
-      root: repoRoot,
+    const entries = await searchRelativeDirectoryEntries({
+      cwd: repoRoot,
       query: "",
-      pathFormat: "relative",
-      pathQueryPolicy: "slashes",
-      blankQueryBehavior: "tree",
       includeFiles: true,
       includeDirectories: true,
       limit: 6,
