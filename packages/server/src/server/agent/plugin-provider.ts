@@ -40,7 +40,6 @@ import {
   type ProviderSessionConfig,
   type ProviderContent,
   type ProviderTimelineItem,
-  type ProviderToolCallImage,
 } from "@getpaseo/plugin/server/provider";
 import type {
   AgentCapabilityFlags,
@@ -99,8 +98,7 @@ import { preapprovedMcpTools } from "./tool-policy.js";
 import type { RegisteredProviderDefinition } from "./provider-registry.js";
 import {
   materializeProviderImage,
-  materializeToolCallImages,
-  resolveSyncToolCallImages,
+  resolveToolCallImages,
   type ProviderImageMaterializer,
 } from "./providers/provider-image-output.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
@@ -1582,10 +1580,11 @@ class PluginAgentClient implements AgentClient {
         if (owner === session) this.rootsBySession.delete(id);
       }
     };
-    const bind = (next: ProviderRuntimeSession) => {
+    const bind = (next: ProviderRuntimeSession, preReadyChildren?: ReadonlySet<string>) => {
       this.rootsBySession.set(next.id, session);
-      this.attachPendingChildren();
+      this.attachPendingChildren(preReadyChildren);
     };
+    const preReadyChildren = new Set(this.pendingChildren.map((pending) => pending.session.id));
     const config = mapSessionConfig(input.config, input.launchContext, input.persist);
     const session = new PluginAgentSession({
       provider: this.provider,
@@ -1623,8 +1622,7 @@ class PluginAgentClient implements AgentClient {
         : undefined,
     });
     this.liveSessions.add(session);
-    bind(bridge);
-    await session.finishOpen();
+    await session.finishOpen(() => bind(bridge, preReadyChildren));
     return session;
   }
 
@@ -1639,12 +1637,12 @@ class PluginAgentClient implements AgentClient {
       this.pendingChildren.push({ session, opened });
       return;
     }
-    root.attachChild(session, opened);
+    root.attachChild({ child: session, opened, live: true });
     this.rootsBySession.set(session.id, root);
     this.attachPendingChildren();
   }
 
-  private attachPendingChildren(): void {
+  private attachPendingChildren(preReadyChildren?: ReadonlySet<string>): void {
     let attached = true;
     while (attached) {
       attached = false;
@@ -1658,7 +1656,8 @@ class PluginAgentClient implements AgentClient {
           continue;
         }
         this.pendingChildren.splice(index, 1);
-        root.attachChild(pending.session, pending.opened);
+        const live = !preReadyChildren?.has(pending.session.id);
+        root.attachChild({ child: pending.session, opened: pending.opened, live });
         this.rootsBySession.set(pending.session.id, root);
         attached = true;
       }
@@ -1677,6 +1676,34 @@ function isTextSnapshotItem(
   return (
     item.type === "assistant_message" || item.type === "reasoning" || item.type === "user_message"
   );
+}
+
+interface AttachChildInput {
+  child: ProviderRuntimeSession;
+  opened: Extract<ProviderEvent, { type: "session.opened" }>;
+  live: boolean;
+}
+
+interface AcceptChildEventInput {
+  childId: string;
+  event: ProviderEvent;
+  snapshots: Map<string, TimelineTextSnapshot>;
+  live: boolean;
+}
+
+interface PublishOutputInput {
+  generation: number;
+  events: readonly AgentStreamEvent[];
+  live: boolean;
+}
+
+interface DeliverTimelineItemInput {
+  item: ProviderTimelineItem;
+  snapshots: Map<string, TimelineTextSnapshot>;
+  wrap: (resolved: AgentTimelineItem) => AgentStreamEvent;
+  live: boolean;
+  revertTokens?: Map<string, ProviderTimelineItem["revertToken"]>;
+  childId?: string;
 }
 
 interface PluginAgentSessionOptions {
@@ -1737,8 +1764,9 @@ class PluginAgentSession implements AgentSession {
   private closed = false;
   private closePromise: Promise<void> | null = null;
   private heldDuringClose: AgentStreamEvent[] | null = null;
-  /** Live events that arrived while `openSession` awaited replay image writes, flushed on first `subscribe`. */
-  private bufferedEarlyEvents: AgentStreamEvent[] | null = null;
+  /** Live events emitted while `openSession` drains opening root or child image writes, flushed on first `subscribe`. */
+  private opening = false;
+  private bufferedEarlyEvents: AgentStreamEvent[] = [];
   private replay: {
     persistence: ProviderPersistence;
     config: ProviderConfigState;
@@ -1779,21 +1807,23 @@ class PluginAgentSession implements AgentSession {
     return this._initialTimeline;
   }
 
-  async finishOpen(): Promise<void> {
-    if (this.unsubscribe !== null) {
+  async finishOpen(onReady: () => void): Promise<void> {
+    try {
+      if (this.unsubscribe === null) {
+        await this.drainOutput();
+        this._initialTimeline = this.timelineHistory().filter(
+          (entry) => entry.item.type === "notification",
+        );
+        const postReadyEvents = [...this.bridge.history];
+        this.unsubscribe = this.bridge.onEvent((event) => this.accept(event, true));
+        this.opening = true;
+        for (const event of postReadyEvents) this.accept(event, true);
+      }
+      this.opening = true;
+      onReady();
       await this.drainOutput();
-      return;
-    }
-    await this.drainOutput();
-    this._initialTimeline = this.timelineHistory().filter(
-      (entry) => entry.item.type === "notification",
-    );
-    const postReadyEvents = [...this.bridge.history];
-    this.unsubscribe = this.bridge.onEvent((event) => this.accept(event, true));
-    if (postReadyEvents.length > 0) {
-      this.bufferedEarlyEvents = [];
-      for (const event of postReadyEvents) this.accept(event, true);
-      await this.drainOutput();
+    } finally {
+      this.opening = false;
     }
   }
 
@@ -1899,9 +1929,9 @@ class PluginAgentSession implements AgentSession {
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
     this.listeners.add(callback);
-    if (this.bufferedEarlyEvents !== null) {
+    if (this.bufferedEarlyEvents.length > 0) {
       const early = this.bufferedEarlyEvents;
-      this.bufferedEarlyEvents = null;
+      this.bufferedEarlyEvents = [];
       for (const event of early) callback(event);
     }
     return () => this.listeners.delete(callback);
@@ -1997,7 +2027,8 @@ class PluginAgentSession implements AgentSession {
     await this.clearBinding();
     this.replay = null;
     this.heldDuringClose = null;
-    this.bufferedEarlyEvents = null;
+    this.opening = false;
+    this.bufferedEarlyEvents = [];
     this.listeners.clear();
     this.onClose();
     this.closed = true;
@@ -2093,10 +2124,8 @@ class PluginAgentSession implements AgentSession {
     return history.result();
   }
 
-  attachChild(
-    child: ProviderRuntimeSession,
-    opened: Extract<ProviderEvent, { type: "session.opened" }>,
-  ): void {
+  attachChild(input: AttachChildInput): void {
+    const { child, opened, live } = input;
     const parentSubagentId = opened.parentSessionId
       ? this.subagentIdsBySession.get(opened.parentSessionId)
       : undefined;
@@ -2105,26 +2134,35 @@ class PluginAgentSession implements AgentSession {
     }
     const childId = child.providerId;
     this.subagentIdsBySession.set(child.id, childId);
-    this.publish({
-      type: "provider_subagent",
-      provider: this.provider,
-      event: {
-        type: "upsert",
-        id: childId,
-        parentSubagentId,
-        toolCallId: opened.toolCallId ?? null,
-        title: opened.title ?? null,
-        description: opened.description ?? null,
-        status: "running",
-        cwd: opened.cwd,
-      },
-    });
+    this.deliver(
+      [
+        {
+          type: "provider_subagent",
+          provider: this.provider,
+          event: {
+            type: "upsert",
+            id: childId,
+            parentSubagentId,
+            toolCallId: opened.toolCallId ?? null,
+            title: opened.title ?? null,
+            description: opened.description ?? null,
+            status: "running",
+            cwd: opened.cwd,
+          },
+        },
+      ],
+      live,
+    );
     const snapshots = new Map<string, TimelineTextSnapshot>();
     this.childSnapshots.set(childId, snapshots);
-    for (const event of child.history) this.acceptChildEvent(childId, event, snapshots);
+    for (const event of child.history) {
+      this.acceptChildEvent({ childId, event, snapshots, live });
+    }
     this.children.set(child.id, {
       session: child,
-      unsubscribe: child.onEvent((event) => this.acceptChildEvent(childId, event, snapshots)),
+      unsubscribe: child.onEvent((event) =>
+        this.acceptChildEvent({ childId, event, snapshots, live: true }),
+      ),
     });
   }
 
@@ -2136,60 +2174,39 @@ class PluginAgentSession implements AgentSession {
     this.deliver(this.translate(event), live);
   }
 
+  private publishIfCurrent(input: PublishOutputInput): void {
+    if (input.generation !== this.outputGeneration) return;
+    for (const streamEvent of input.events) {
+      this.history.push(streamEvent);
+      if (input.live) this.emit(streamEvent);
+    }
+  }
+
+  private readonly handleOutputError = (error: unknown): void => {
+    this.logger.error({ err: error, provider: this.provider }, "Plugin output rendering failed");
+  };
+
   private deliver(events: readonly AgentStreamEvent[], live: boolean): void {
     if (events.length === 0) return;
     const generation = this.outputGeneration;
     this.outputQueue.runOrEnqueue(
-      () => {
-        if (generation !== this.outputGeneration) return;
-        for (const streamEvent of events) {
-          this.history.push(streamEvent);
-          if (live) this.emit(streamEvent);
-        }
-      },
-      (error) => {
-        this.logger.error(
-          { err: error, provider: this.provider },
-          "Plugin output rendering failed",
-        );
-      },
+      () => this.publishIfCurrent({ generation, events, live }),
+      this.handleOutputError,
     );
   }
 
   // Keep timeline and turn order while inline tool-call images materialize to disk.
   private enqueueOutput(render: () => Promise<AgentStreamEvent[]>, live: boolean): void {
     const generation = this.outputGeneration;
-    this.outputQueue.enqueue(
-      async () => {
-        if (generation !== this.outputGeneration) return;
-        const events = await render();
-        if (generation !== this.outputGeneration) return;
-        for (const streamEvent of events) {
-          this.history.push(streamEvent);
-          if (live) this.emit(streamEvent);
-        }
-      },
-      (error) => {
-        this.logger.error(
-          { err: error, provider: this.provider },
-          "Plugin output rendering failed",
-        );
-      },
-    );
+    this.outputQueue.enqueue(async () => {
+      if (generation !== this.outputGeneration) return;
+      this.publishIfCurrent({ generation, events: await render(), live });
+    }, this.handleOutputError);
   }
 
-  private deliverResolvedTimelineItem(
-    item: ProviderTimelineItem,
-    snapshots: Map<string, TimelineTextSnapshot>,
-    wrap: (resolved: AgentTimelineItem) => AgentStreamEvent,
-    options: {
-      live: boolean;
-      revertTokens?: Map<string, ProviderTimelineItem["revertToken"]>;
-      childId?: string;
-    },
-  ): void {
-    const resolved = resolveProviderTimelineItem(item, snapshots, {
-      revertTokens: options.revertTokens,
+  private deliverResolvedTimelineItem(input: DeliverTimelineItemInput): void {
+    const resolved = resolveProviderTimelineItem(input.item, input.snapshots, {
+      revertTokens: input.revertTokens,
       materializeImage: this.materializeImage,
       onImageError: (error, callId) => {
         this.logger.warn(
@@ -2197,7 +2214,7 @@ class PluginAgentSession implements AgentSession {
             err: error,
             provider: this.provider,
             callId,
-            ...(options.childId ? { childId: options.childId } : {}),
+            ...(input.childId ? { childId: input.childId } : {}),
           },
           "Failed to materialize plugin tool call image",
         );
@@ -2205,10 +2222,10 @@ class PluginAgentSession implements AgentSession {
     });
     if (!resolved) return;
     if (resolved.status === "ready") {
-      this.deliver([wrap(resolved.item)], options.live);
+      this.deliver([input.wrap(resolved.item)], input.live);
       return;
     }
-    this.enqueueOutput(async () => [wrap(await resolved.resolve())], options.live);
+    this.enqueueOutput(async () => [input.wrap(await resolved.resolve())], input.live);
   }
 
   private acceptTimelineEvent(
@@ -2217,12 +2234,13 @@ class PluginAgentSession implements AgentSession {
   ): void {
     const turnId = this.currentTurnId ?? undefined;
     const timestamp = event.timestamp;
-    this.deliverResolvedTimelineItem(
-      event.item,
-      this.timelineSnapshots,
-      (item) => ({ type: "timeline", provider: this.provider, item, turnId, timestamp }),
-      { live, revertTokens: this.revertTokens },
-    );
+    this.deliverResolvedTimelineItem({
+      item: event.item,
+      snapshots: this.timelineSnapshots,
+      wrap: (item) => ({ type: "timeline", provider: this.provider, item, turnId, timestamp }),
+      live,
+      revertTokens: this.revertTokens,
+    });
   }
 
   private translate(event: ProviderEvent): AgentStreamEvent[] {
@@ -2451,23 +2469,21 @@ class PluginAgentSession implements AgentSession {
     };
   }
 
-  private acceptChildEvent(
-    childId: string,
-    event: ProviderEvent,
-    snapshots: Map<string, TimelineTextSnapshot>,
-  ): void {
+  private acceptChildEvent(input: AcceptChildEventInput): void {
+    const { childId, event, snapshots, live } = input;
     if (event.type === "timeline.item") {
       const timestamp = event.timestamp;
-      this.deliverResolvedTimelineItem(
-        event.item,
+      this.deliverResolvedTimelineItem({
+        item: event.item,
         snapshots,
-        (item) => ({
+        wrap: (item) => ({
           type: "provider_subagent",
           provider: this.provider,
           event: { type: "timeline", id: childId, item, timestamp },
         }),
-        { live: true, childId },
-      );
+        live,
+        childId,
+      });
       return;
     }
     if (event.type === "session.turn") {
@@ -2476,30 +2492,40 @@ class PluginAgentSession implements AgentSession {
       } else {
         this.childTurnOutcomes.set(childId, event.state);
       }
-      this.publish({
-        type: "provider_subagent",
-        provider: this.provider,
-        event: {
-          type: "upsert",
-          id: childId,
-          status: event.state === "started" ? "running" : event.state,
-        },
-      });
+      this.deliver(
+        [
+          {
+            type: "provider_subagent",
+            provider: this.provider,
+            event: {
+              type: "upsert",
+              id: childId,
+              status: event.state === "started" ? "running" : event.state,
+            },
+          },
+        ],
+        live,
+      );
       return;
     }
     if (event.type === "session.runtime_failed" || event.type === "session.closed") {
-      this.publish({
-        type: "provider_subagent",
-        provider: this.provider,
-        event: {
-          type: "upsert",
-          id: childId,
-          status:
-            event.type === "session.runtime_failed" || event.error
-              ? "failed"
-              : (this.childTurnOutcomes.get(childId) ?? "completed"),
-        },
-      });
+      this.deliver(
+        [
+          {
+            type: "provider_subagent",
+            provider: this.provider,
+            event: {
+              type: "upsert",
+              id: childId,
+              status:
+                event.type === "session.runtime_failed" || event.error
+                  ? "failed"
+                  : (this.childTurnOutcomes.get(childId) ?? "completed"),
+            },
+          },
+        ],
+        live,
+      );
     }
   }
 
@@ -2514,7 +2540,7 @@ class PluginAgentSession implements AgentSession {
     this.unsubscribe = null;
     this.outputGeneration += 1;
     await this.drainOutput();
-    this.bufferedEarlyEvents = null;
+    this.bufferedEarlyEvents = [];
     this.subagentIdsBySession.clear();
     this.history.clear();
     this.timelineSnapshots.clear();
@@ -2623,8 +2649,8 @@ class PluginAgentSession implements AgentSession {
       this.heldDuringClose.push(event);
       return;
     }
-    if (this.listeners.size === 0 && this.bufferedEarlyEvents !== null) {
-      this.bufferedEarlyEvents.push(event);
+    if (this.listeners.size === 0) {
+      if (this.opening) this.bufferedEarlyEvents.push(event);
       return;
     }
     for (const listener of this.listeners) listener(event);
@@ -2818,27 +2844,16 @@ function resolveToolCallItem(
   if (images === undefined) {
     return { status: "ready", item: baseItem };
   }
-  if (images.length === 0) {
-    return { status: "ready", item: { ...baseItem, images: [] } };
+  const resolution = resolveToolCallImages(images, {
+    materialize: options.materializeImage,
+    onError: (error) => options.onImageError(error, baseItem.callId),
+  });
+  if (resolution.status === "ready") {
+    return { status: "ready", item: { ...baseItem, images: resolution.images } };
   }
-  if (images.some((image) => image.type === "inline")) {
-    return {
-      status: "deferred",
-      resolve: async () => {
-        const resolved = await materializeToolCallImages(images, {
-          materialize: options.materializeImage,
-          onError: (error) => options.onImageError(error, baseItem.callId),
-        });
-        return resolved.length > 0 ? { ...baseItem, images: resolved } : baseItem;
-      },
-    };
-  }
-  const resolved = resolveSyncToolCallImages(
-    images as readonly Extract<ProviderToolCallImage, { type: "path" | "url" }>[],
-  );
   return {
-    status: "ready",
-    item: resolved.length > 0 ? { ...baseItem, images: resolved } : baseItem,
+    status: "deferred",
+    resolve: async () => ({ ...baseItem, images: await resolution.resolve() }),
   };
 }
 

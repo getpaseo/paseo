@@ -19,6 +19,7 @@ import {
   isProviderImageMarkdown,
   materializeToolCallImages,
   renderProviderImageOutputAsAssistantMarkdown,
+  resolveToolCallImages,
   sanitizeToolCallImagePath,
   sanitizeToolCallImageUrl,
 } from "./provider-image-output.js";
@@ -740,5 +741,40 @@ describe("materializeToolCallImages and raster MIME alignment", () => {
     });
     expect(path.extname(resolved[2]!.source)).toBe(".avif");
     expect(existsSync(resolved[2]!.source)).toBe(true);
+  });
+
+  test("resolveToolCallImages stays synchronous for path/url/empty arrays and defers only for inline entries", async () => {
+    useTempPaseoHome();
+
+    expect(resolveToolCallImages([])).toEqual({ status: "ready", images: [] });
+    expect(
+      resolveToolCallImages([
+        { type: "path", path: "/workspace/a.png", mimeType: "image/png" },
+        { type: "url", url: "https://example.com/b.webp" },
+        { type: "url", url: "http://insecure.example.com/c.png" },
+      ]),
+    ).toEqual({
+      status: "ready",
+      images: [
+        { source: "/workspace/a.png", mimeType: "image/png" },
+        { source: "https://example.com/b.webp" },
+      ],
+    });
+
+    const deferred = resolveToolCallImages(
+      [
+        {
+          type: "inline",
+          data: Buffer.from("deferred-png").toString("base64"),
+          mimeType: "image/png",
+        },
+      ],
+      { materialize: materializeProviderImage },
+    );
+    expect(deferred.status).toBe("deferred");
+    if (deferred.status !== "deferred") throw new Error("expected deferred");
+    const images = await deferred.resolve();
+    expect(images).toHaveLength(1);
+    expect(path.extname(images[0]!.source)).toBe(".png");
   });
 });

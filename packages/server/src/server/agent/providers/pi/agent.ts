@@ -1936,10 +1936,11 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private emit(event: AgentStreamEvent): void {
-    this.outputQueue.runOrEnqueue(
-      () => this.publish(event),
-      (error) => this.logger.error({ err: error }, "Pi output rendering failed"),
-    );
+    if (this.outputQueue.isPending) {
+      this.emitAsync(async () => [event]);
+      return;
+    }
+    this.publish(event);
   }
 
   private publish(event: AgentStreamEvent): void {

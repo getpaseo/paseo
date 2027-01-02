@@ -5803,6 +5803,49 @@ test("Pi image rendering preserves turn ownership across an interrupt and follow
   await events.nextTurnCompletion();
 });
 
+test("closing Pi while a tool image write is pending suppresses queued events behind it", async () => {
+  const { pi, session } = await createSession();
+  const emitted: AgentStreamEvent[] = [];
+  session.subscribe((event) => emitted.push(event));
+  const native = pi.latestSession();
+  await session.startTurn("read large image");
+  emitted.length = 0;
+
+  native.emit({
+    type: "tool_execution_end",
+    toolCallId: "pending-close-image",
+    toolName: "screenshot",
+    result: {
+      content: [
+        {
+          type: "image",
+          data: Buffer.alloc(8 * 1024 * 1024, 73).toString("base64"),
+          mimeType: "image/png",
+        },
+      ],
+    },
+    isError: false,
+  });
+  native.emit({
+    type: "message_update",
+    assistantMessageEvent: { type: "text_delta", delta: "Should not publish after close" },
+  });
+  native.finishTurn();
+
+  await session.close();
+
+  expect(
+    emitted.some(
+      (event) =>
+        event.type === "turn_completed" ||
+        (event.type === "timeline" &&
+          event.item.type === "assistant_message" &&
+          (event.item.text.includes("![Image](") ||
+            event.item.text.includes("Should not publish after close"))),
+    ),
+  ).toBe(false);
+});
+
 describe("Pi native Paseo tools", () => {
   test("advertises supportsNativePaseoTools and bridges native tools across create, resume, and close", async () => {
     const pi = new FakePi();

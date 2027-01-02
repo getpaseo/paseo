@@ -4507,17 +4507,21 @@ function toolCallDetail(snapshot: AcpToolCallSnapshot): ProviderToolCallDetail {
   return snapshot.detail ?? standardToolCallDetail(snapshot);
 }
 
-function selectToolCallImages(input: {
+interface SelectToolCallImagesInput {
   presentation: AcpToolCallSnapshot;
   context: AcpToolCallContext;
   tool: AcpToolCallState | undefined;
   hadRow: boolean;
   willEmitRow: boolean;
-}): {
+}
+
+interface SelectedToolCallImages {
   images?: ProviderToolCallImage[];
   emittedContent?: JsonValue;
   emittedImagesDigest?: string;
-} {
+}
+
+function selectToolCallImages(input: SelectToolCallImagesInput): SelectedToolCallImages {
   const previousContent = input.tool?.emittedContent;
   const previousDigest = input.tool?.emittedImagesDigest;
   if (!input.willEmitRow) {

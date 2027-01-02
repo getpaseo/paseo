@@ -447,9 +447,8 @@ function limitToolCallWithImages(
   );
   const fittedImages = fitToolCallImages(images, maxImagesBudget);
   const imagesFieldBytes =
-    fittedImages.length > 0
-      ? TOOL_CALL_IMAGES_FIELD_OVERHEAD + measureJsonBytesUpTo(fittedImages, maxImagesBudget, 0)
-      : 0;
+    TOOL_CALL_IMAGES_FIELD_OVERHEAD +
+    (fittedImages.length > 0 ? measureJsonBytesUpTo(fittedImages, maxImagesBudget, 0) : 2);
   const restBudget = Math.max(0, TOOL_CALL_BUDGET - imagesFieldBytes);
   const fittedRest =
     measureJsonBytesUpTo(withoutImages, restBudget, 0) <= restBudget
@@ -459,9 +458,6 @@ function limitToolCallWithImages(
           "images"
         >);
 
-  if (fittedImages.length === 0) {
-    return fittedRest as Extract<AgentTimelineItem, { type: "tool_call" }>;
-  }
   return {
     ...fittedRest,
     images: fittedImages,

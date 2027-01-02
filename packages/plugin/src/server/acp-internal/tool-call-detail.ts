@@ -1,4 +1,5 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { isSupportedRasterImageMimeType, normalizeMimeType } from "@getpaseo/protocol/raster-image";
 import type { AcpToolCallSnapshot } from "../acp.js";
 import type { ProviderToolCallDetail, ProviderToolCallImage } from "../provider.js";
 
@@ -170,25 +171,10 @@ function contentText(content: JsonValue | undefined): string | undefined {
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
-const SUPPORTED_RASTER_IMAGE_MIMES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/jpg",
-  "image/gif",
-  "image/webp",
-  "image/bmp",
-  "image/x-ms-bmp",
-  "image/tiff",
-  "image/avif",
-  "image/heic",
-  "image/heif",
-  "image/x-icon",
-  "image/vnd.microsoft.icon",
-]);
-
 /**
  * Extracts inline raster images from ACP `ToolCallContent::Content(ImageContent)` blocks.
- * Rejects `image/svg+xml`, unsupported MIME types, and empty payloads.
+ * Rejects `image/svg+xml`, unsupported MIME types, and empty payloads using the shared
+ * raster image format registry.
  */
 export function contentImages(content: JsonValue | undefined): ProviderToolCallImage[] {
   const images: ProviderToolCallImage[] = [];
@@ -197,10 +183,8 @@ export function contentImages(content: JsonValue | undefined): ProviderToolCallI
     const body = record(block.content ?? null);
     if (body.type !== "image") continue;
     const data = typeof body.data === "string" ? body.data.trim() : "";
-    const rawMimeType = typeof body.mimeType === "string" ? body.mimeType.trim() : "";
-    if (!data || !rawMimeType) continue;
-    const mimeType = rawMimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-    if (!SUPPORTED_RASTER_IMAGE_MIMES.has(mimeType)) continue;
+    const mimeType = typeof body.mimeType === "string" ? normalizeMimeType(body.mimeType) : null;
+    if (!data || !mimeType || !isSupportedRasterImageMimeType(mimeType)) continue;
     images.push({ type: "inline", data, mimeType });
   }
   return images;

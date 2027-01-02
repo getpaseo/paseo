@@ -29,6 +29,7 @@ import type {
   ProviderStatus,
 } from "@getpaseo/plugin/server/provider";
 import { sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
+import { projectTimelineRows } from "./timeline-projection.js";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, test, vi } from "vitest";
@@ -7038,6 +7039,344 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
           }),
         }),
       );
+
+      await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("clears prior screenshot through projection when replacement materialization fails or validation rejects all sources", async () => {
+    const logger = createTestLogger();
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.prompt") return false;
+        const turnId = "turn-failed-replace";
+        emit({
+          type: "session.prompt_result",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: { type: "turn", turnId },
+        });
+        emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "started" });
+        // First tool call: inline replacement fails on disk write.
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: {
+            id: "replace-disk-fail",
+            type: "tool_call",
+            callId: "replace-disk-fail",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/a.png" },
+            images: [{ type: "path", path: "/repo/a.png", mimeType: "image/png" }],
+            status: "running",
+            error: null,
+          },
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: {
+            id: "replace-disk-fail",
+            type: "tool_call",
+            callId: "replace-disk-fail",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/b.png" },
+            images: [{ type: "inline", data: "YWJj", mimeType: "image/png" }],
+            status: "completed",
+            error: null,
+          },
+        });
+        // Second tool call: replacement supplies only rejected sources.
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: {
+            id: "replace-rejected",
+            type: "tool_call",
+            callId: "replace-rejected",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/c.png" },
+            images: [{ type: "path", path: "/repo/c.png", mimeType: "image/png" }],
+            status: "running",
+            error: null,
+          },
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: {
+            id: "replace-rejected",
+            type: "tool_call",
+            callId: "replace-rejected",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/d.svg" },
+            images: [{ type: "url", url: "http://insecure.example.com/bad.png" }],
+            status: "completed",
+            error: null,
+          },
+        });
+        emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "completed" });
+        return true;
+      },
+    });
+
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => {
+        throw new Error("disk full");
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const session = await client.createSession({ cwd: "/repo" });
+      const streamed: AgentStreamEvent[] = [];
+      const done = Promise.withResolvers<void>();
+      session.subscribe((event) => {
+        streamed.push(event);
+        if (event.type === "turn_completed") done.resolve();
+      });
+
+      await session.startTurn("replace images");
+      await done.promise;
+
+      const projected = projectTimelineRows({
+        rows: streamed.flatMap((event, index) =>
+          event.type === "timeline"
+            ? [
+                {
+                  seq: index + 1,
+                  timestamp: event.timestamp ?? "2027-01-02T00:00:00.000Z",
+                  item: event.item,
+                },
+              ]
+            : [],
+        ),
+        mode: "projected",
+      });
+      expect(projected).toEqual([
+        expect.objectContaining({
+          item: expect.objectContaining({
+            type: "tool_call",
+            callId: "replace-disk-fail",
+            status: "completed",
+            images: [],
+          }),
+        }),
+        expect.objectContaining({
+          item: expect.objectContaining({
+            type: "tool_call",
+            callId: "replace-rejected",
+            status: "completed",
+            images: [],
+          }),
+        }),
+      ]);
+
+      await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("buffers live root events arriving while openSession waits for a pending child inline image", async () => {
+    const logger = createTestLogger();
+    const childGate = Promise.withResolvers<{ path: string }>();
+    const childStarted = Promise.withResolvers<void>();
+    let openedRootId = "";
+
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.open") return false;
+        openedRootId = input.sessionId;
+        emit({
+          type: "session.opened",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          capabilities: CAPABILITIES,
+          restoration: "core",
+          persistence: input.persistence ?? { version: 1, data: { id: "child-replay-buffer" } },
+          cwd: input.config.cwd,
+        });
+        emit({
+          type: "session.opened",
+          sessionId: "child-early",
+          parentSessionId: input.sessionId,
+          toolCallId: "spawn-1",
+          capabilities: CAPABILITIES,
+          restoration: "parent",
+          cwd: input.config.cwd,
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: "child-early",
+          item: {
+            id: "child-img",
+            type: "tool_call",
+            callId: "child-img",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/child.png" },
+            images: [{ type: "inline", data: "Y2hpbGQ=", mimeType: "image/png" }],
+            status: "completed",
+            error: null,
+          },
+        });
+        emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+        return true;
+      },
+    });
+
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => {
+        childStarted.resolve();
+        return await childGate.promise;
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const opening = client.createSession({ cwd: "/repo" });
+      await childStarted.promise;
+
+      // Live root turn arrives while openSession is still awaiting the pending child's image write.
+      harness.emit({
+        type: "session.turn",
+        sessionId: openedRootId,
+        turnId: "live-root-turn",
+        state: "started",
+      });
+
+      childGate.resolve({ path: `/tmp/paseo-attachments/${"c".repeat(64)}.png` });
+      const session = await opening;
+
+      const received: AgentStreamEvent[] = [];
+      session.subscribe((event) => received.push(event));
+
+      expect(received).toContainEqual(
+        expect.objectContaining({ type: "turn_started", turnId: "live-root-turn" }),
+      );
+      const history: AgentStreamEvent[] = [];
+      for await (const event of session.streamHistory()) history.push(event);
+      const childTimelineIndex = history.findIndex(
+        (event) => event.type === "provider_subagent" && event.event.type === "timeline",
+      );
+      const rootTurnIndex = history.findIndex(
+        (event) => event.type === "turn_started" && event.turnId === "live-root-turn",
+      );
+      expect(childTimelineIndex).toBeGreaterThanOrEqual(0);
+      expect(rootTurnIndex).toBeGreaterThan(childTimelineIndex);
+
+      await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("orders root opening replay and post-ready launch tool ahead of pending child updates", async () => {
+    const logger = createTestLogger();
+    const rootGate = Promise.withResolvers<{ path: string }>();
+    const rootStarted = Promise.withResolvers<void>();
+    let openedRootId = "";
+
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.open") return false;
+        openedRootId = input.sessionId;
+        emit({
+          type: "session.opened",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          capabilities: CAPABILITIES,
+          restoration: "core",
+          persistence: input.persistence ?? { version: 1, data: { id: "root-before-child" } },
+          cwd: input.config.cwd,
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: {
+            id: "root-replayed",
+            type: "tool_call",
+            callId: "root-replayed",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/root.png" },
+            images: [{ type: "inline", data: "cm9vdA==", mimeType: "image/png" }],
+            status: "completed",
+            error: null,
+          },
+        });
+        emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+        return true;
+      },
+    });
+
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => {
+        rootStarted.resolve();
+        return await rootGate.promise;
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const opening = client.createSession({ cwd: "/repo" });
+      await rootStarted.promise;
+
+      // Post-ready launch tool AND live child arrive while opening replay still waits on the root image.
+      harness.emit({
+        type: "timeline.item",
+        sessionId: openedRootId,
+        item: {
+          id: "spawn-tool",
+          type: "tool_call",
+          callId: "spawn-tool",
+          name: "spawn_agent",
+          detail: { type: "unknown", input: null, output: null },
+          status: "running",
+          error: null,
+        },
+      });
+      harness.emit({
+        type: "session.opened",
+        sessionId: "child-queued",
+        parentSessionId: openedRootId,
+        toolCallId: "spawn-tool",
+        capabilities: CAPABILITIES,
+        restoration: "parent",
+        cwd: "/repo",
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId: "child-queued",
+        item: { type: "assistant_message", id: "child-msg", text: "Child ran" },
+      });
+
+      rootGate.resolve({ path: `/tmp/paseo-attachments/${"d".repeat(64)}.png` });
+      const session = await opening;
+
+      const received: AgentStreamEvent[] = [];
+      session.subscribe((event) => received.push(event));
+
+      const spawnIndex = received.findIndex(
+        (event) =>
+          event.type === "timeline" &&
+          event.item.type === "tool_call" &&
+          event.item.callId === "spawn-tool",
+      );
+      const childUpsertIndex = received.findIndex(
+        (event) => event.type === "provider_subagent" && event.event.type === "upsert",
+      );
+      const childMsgIndex = received.findIndex(
+        (event) => event.type === "provider_subagent" && event.event.type === "timeline",
+      );
+      expect(spawnIndex).toBeGreaterThanOrEqual(0);
+      expect(childUpsertIndex).toBeGreaterThan(spawnIndex);
+      expect(childMsgIndex).toBeGreaterThan(childUpsertIndex);
 
       await session.close();
     } finally {

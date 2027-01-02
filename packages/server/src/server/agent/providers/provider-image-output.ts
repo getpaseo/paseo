@@ -19,7 +19,7 @@ import {
   isSvgMimeType,
   isSvgPath,
   normalizeMimeType,
-} from "../../raster-image.js";
+} from "@getpaseo/protocol/raster-image";
 import type { AgentTimelineItem, ToolCallImage } from "../agent-sdk-types.js";
 
 export interface ProviderImageOutput {
@@ -430,18 +430,33 @@ function resolveNonInlineToolCallImage(
   };
 }
 
+export type ResolvedToolCallImages =
+  | { status: "ready"; images: ToolCallImage[] }
+  | { status: "deferred"; resolve: () => Promise<ToolCallImage[]> };
+
 /**
- * Synchronously validates non-inline (`path` / `url`) tool-call images without touching disk.
+ * Resolves provider-supplied tool-call images (`path`, `url`, `inline`), returning synchronously
+ * when no entry requires async materialization and deferring only when disk materialization is needed.
  */
-export function resolveSyncToolCallImages(
-  images: readonly Extract<ProviderToolCallImage, { type: "path" | "url" }>[],
-): ToolCallImage[] {
-  const resolved: ToolCallImage[] = [];
-  for (const image of images) {
-    const entry = resolveNonInlineToolCallImage(image);
-    if (entry) resolved.push(entry);
+export function resolveToolCallImages(
+  images: readonly ProviderToolCallImage[],
+  options: MaterializeToolCallImagesOptions = {},
+): ResolvedToolCallImages {
+  if (images.length === 0) {
+    return { status: "ready", images: [] };
   }
-  return resolved;
+  const syncResolved: ToolCallImage[] = [];
+  for (const image of images) {
+    if (image.type === "inline") {
+      return {
+        status: "deferred",
+        resolve: () => materializeToolCallImages(images, options),
+      };
+    }
+    const entry = resolveNonInlineToolCallImage(image);
+    if (entry) syncResolved.push(entry);
+  }
+  return { status: "ready", images: syncResolved };
 }
 
 function parseInlineToolCallImage(

@@ -5,7 +5,7 @@ import { randomUUID } from "crypto";
 import pLimit from "p-limit";
 import { createKeyedSerializer } from "../keyed-serializer.js";
 import { expandUserPath, resolvePathFromBase } from "../path-utils.js";
-import { RASTER_IMAGE_MIME_TYPES } from "../raster-image.js";
+import { RASTER_IMAGE_MIME_TYPES } from "@getpaseo/protocol/raster-image";
 import { runGitCommand } from "../../utils/run-git-command.js";
 
 export type ExplorerEntryKind = "file" | "directory";

@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
+import { projectTimelineRows } from "./timeline-projection.js";
 
 function serializedBytes(item: AgentTimelineItem): number {
   return Buffer.byteLength(JSON.stringify(item), "utf8");
@@ -383,5 +384,50 @@ describe("agent timeline content", () => {
     expect(serializedBytes(item)).toBeLessThanOrEqual(64 * 1024);
     expect(AgentTimelineItemPayloadSchema.safeParse(item).success).toBe(true);
     expect(limitAgentTimelineItemContent(item)).toBe(item);
+  });
+
+  test("preserves images: [] when every replacement image exceeds 64 KiB so projection clears prior previews", () => {
+    const initial: AgentTimelineItem = {
+      type: "tool_call",
+      callId: "call-oversized-replacement",
+      name: "capture",
+      status: "running",
+      error: null,
+      detail: { type: "read", filePath: "/repo/a.png" },
+      images: [{ source: "/repo/a.png", mimeType: "image/png" }],
+    };
+
+    const limitedReplacement = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "call-oversized-replacement",
+      name: "capture",
+      status: "completed",
+      error: null,
+      detail: { type: "read", filePath: "/repo/b.png" },
+      images: [
+        { source: `https://example.com/${"x".repeat(70 * 1024)}.png`, mimeType: "image/png" },
+      ],
+    });
+
+    if (limitedReplacement.type !== "tool_call") throw new Error("shape");
+    expect(limitedReplacement.images).toEqual([]);
+    expect(serializedBytes(limitedReplacement)).toBeLessThanOrEqual(64 * 1024);
+    expect(AgentTimelineItemPayloadSchema.safeParse(limitedReplacement).success).toBe(true);
+    expect(limitAgentTimelineItemContent(limitedReplacement)).toBe(limitedReplacement);
+
+    const projected = projectTimelineRows({
+      rows: [
+        { seq: 1, timestamp: "2027-01-02T00:00:01.000Z", item: initial },
+        { seq: 2, timestamp: "2027-01-02T00:00:02.000Z", item: limitedReplacement },
+      ],
+      mode: "projected",
+    });
+    expect(projected).toHaveLength(1);
+    expect(projected[0]?.item).toMatchObject({
+      type: "tool_call",
+      callId: "call-oversized-replacement",
+      status: "completed",
+      images: [],
+    });
   });
 });
