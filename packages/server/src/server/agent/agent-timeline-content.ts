@@ -372,19 +372,14 @@ function fitValue(value: unknown, budget: number, depth: number): unknown {
   return value;
 }
 
+const NORMAL_IMAGE_ALT_BYTES = 256;
+
 function fitToolCallImageEntry(
   image: ToolCallImage,
   available: number,
+  remaining: number,
+  hasKeptImages: boolean,
 ): { value: ToolCallImage; size: number } | null {
-  const fullSize = measureJsonBytesUpTo(image, available, 1);
-  if (fullSize <= available) {
-    return { value: image, size: fullSize };
-  }
-  if (image.alt === undefined) {
-    return null;
-  }
-
-  // Never slice `source` or `mimeType` mid-string; only shrink or omit `alt`.
   const base: ToolCallImage = {
     source: image.source,
     ...(image.mimeType !== undefined ? { mimeType: image.mimeType } : {}),
@@ -394,13 +389,41 @@ function fitToolCallImageEntry(
     return null;
   }
 
-  const altBudget = available - baseSize - TOOL_CALL_IMAGE_ALT_FIELD_OVERHEAD;
+  // Cap an oversized `alt` when more images follow so one long caption never evicts later screenshots,
+  // while leaving normal short captions intact.
+  const entryBudget =
+    remaining > 0
+      ? Math.min(
+          available,
+          Math.max(baseSize + NORMAL_IMAGE_ALT_BYTES, Math.floor(available / (remaining + 1))),
+        )
+      : available;
+
+  const fullSize = measureJsonBytesUpTo(image, entryBudget, 1);
+  if (fullSize <= entryBudget) {
+    return { value: image, size: fullSize };
+  }
+  if (image.alt === undefined) {
+    return null;
+  }
+  // When a normal short-captioned trailing entry no longer fits whole, drop it whole rather than
+  // stripping its caption on the boundary image.
+  if (
+    hasKeptImages &&
+    remaining > 0 &&
+    measureJsonBytesUpTo(image, baseSize + NORMAL_IMAGE_ALT_BYTES, 1) <=
+      baseSize + NORMAL_IMAGE_ALT_BYTES
+  ) {
+    return null;
+  }
+
+  const altBudget = entryBudget - baseSize - TOOL_CALL_IMAGE_ALT_FIELD_OVERHEAD;
   if (altBudget >= 2) {
     const truncatedAlt = cutStringToBytes(image.alt, altBudget);
     if (truncatedAlt.length > 0) {
       const candidate: ToolCallImage = { ...base, alt: truncatedAlt };
-      const candidateSize = measureJsonBytesUpTo(candidate, available, 1);
-      if (candidateSize <= available) {
+      const candidateSize = measureJsonBytesUpTo(candidate, entryBudget, 1);
+      if (candidateSize <= entryBudget) {
         return { value: candidate, size: candidateSize };
       }
     }
@@ -413,12 +436,13 @@ function fitToolCallImages(images: readonly ToolCallImage[], budget: number): To
   let used = 0;
   const output: ToolCallImage[] = [];
 
-  for (const image of images) {
+  for (let index = 0; index < images.length; index += 1) {
     const comma = output.length > 0 ? 1 : 0;
     const available = inner - used - comma;
     if (available <= 0) break;
 
-    const fitted = fitToolCallImageEntry(image, available);
+    const remaining = images.length - index - 1;
+    const fitted = fitToolCallImageEntry(images[index], available, remaining, output.length > 0);
     if (!fitted) {
       // Drop trailing entries whole once remaining space cannot hold another intact image.
       if (output.length > 0) break;

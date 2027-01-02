@@ -1,9 +1,19 @@
 import { getRasterImageExtension, RASTER_IMAGE_MIME_TYPES } from "@getpaseo/protocol/raster-image";
 
+// `.ico` is a displayable raster icon for previews and File Explorer, not a prompt image
+// attachment; keeping it out of prompt image detection preserves generic file attachment drops.
+const EXCLUDED_PROMPT_IMAGE_EXTENSIONS = new Set([".ico"]);
+
+const PROMPT_RASTER_IMAGE_MIME_TYPES: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(RASTER_IMAGE_MIME_TYPES).filter(
+    ([extension]) => !EXCLUDED_PROMPT_IMAGE_EXTENSIONS.has(extension),
+  ),
+);
+
 const GENERIC_FILE_MIME_TYPE = "application/octet-stream";
 
-export const RASTER_IMAGE_FILE_EXTENSIONS = Object.keys(RASTER_IMAGE_MIME_TYPES).map((extension) =>
-  extension.slice(1),
+export const RASTER_IMAGE_FILE_EXTENSIONS = Object.keys(PROMPT_RASTER_IMAGE_MIME_TYPES).map(
+  (extension) => extension.slice(1),
 );
 
 export function getFileExtension(path: string): string {
@@ -25,7 +35,7 @@ export function getMimeTypeFromPath(path: string): string {
 }
 
 export function getRasterImageMimeTypeFromPath(path: string): string | null {
-  return RASTER_IMAGE_MIME_TYPES[getFileExtension(path)] ?? null;
+  return PROMPT_RASTER_IMAGE_MIME_TYPES[getFileExtension(path)] ?? null;
 }
 
 export function resolveRasterImageMimeType(input: {
@@ -35,7 +45,7 @@ export function resolveRasterImageMimeType(input: {
   const suppliedMimeType = input.mimeType?.trim();
   if (suppliedMimeType) {
     const extension = getRasterImageExtension(suppliedMimeType);
-    return extension ? (RASTER_IMAGE_MIME_TYPES[`.${extension}`] ?? null) : null;
+    return extension ? (PROMPT_RASTER_IMAGE_MIME_TYPES[`.${extension}`] ?? null) : null;
   }
   return input.path ? getRasterImageMimeTypeFromPath(input.path) : null;
 }

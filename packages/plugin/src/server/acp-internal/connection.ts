@@ -831,8 +831,8 @@ interface AcpToolCallState extends AcpToolCallPresentation {
   included: boolean;
   /** True once a standard `tool_call` timeline row has been emitted for this call. */
   publishedToolRow: boolean;
-  /** Reference to `presentation.content` at the last emitted row, for O(1) change detection. */
-  emittedContent?: JsonValue;
+  /** True when `presentation.content` changed on a suppressed update and must be re-checked on the next emitted row. */
+  emittedContentStale?: boolean;
   /** Digest of the inline images last emitted for this call so unchanged updates never resend base64. */
   emittedImagesDigest?: string;
 }
@@ -2840,7 +2840,6 @@ class AcpRuntime {
         presentation: completed,
         included: true,
         publishedToolRow: true,
-        ...(tool.emittedContent !== undefined ? { emittedContent: tool.emittedContent } : {}),
         ...(tool.emittedImagesDigest !== undefined
           ? { emittedImagesDigest: tool.emittedImagesDigest }
           : {}),
@@ -2927,7 +2926,7 @@ class AcpRuntime {
     const willEmitRow = rowTakesUpdate || (hadRow && isSettled(presentation));
     const {
       images: imagesToEmit,
-      emittedContent,
+      emittedContentStale,
       emittedImagesDigest,
     } = selectToolCallImages({
       presentation,
@@ -2941,7 +2940,7 @@ class AcpRuntime {
       presentation,
       included,
       publishedToolRow,
-      ...(emittedContent !== undefined ? { emittedContent } : {}),
+      ...(emittedContentStale ? { emittedContentStale } : {}),
       ...(emittedImagesDigest !== undefined ? { emittedImagesDigest } : {}),
     };
     if (!included) return { kind: "excluded", state };
@@ -4520,39 +4519,41 @@ interface SelectToolCallImagesInput {
 
 interface SelectedToolCallImages {
   images?: ProviderToolCallImage[];
-  emittedContent?: JsonValue;
+  emittedContentStale?: boolean;
   emittedImagesDigest?: string;
 }
 
 function selectToolCallImages(input: SelectToolCallImagesInput): SelectedToolCallImages {
-  const previousContent = input.tool?.emittedContent;
   const previousDigest = input.tool?.emittedImagesDigest;
+  const contentDiffersFromPrevious =
+    input.context.contentUpdated === true ||
+    input.presentation.content !== input.tool?.presentation.content;
   if (!input.willEmitRow) {
-    return { emittedContent: previousContent, emittedImagesDigest: previousDigest };
+    return {
+      emittedContentStale: input.tool?.emittedContentStale === true || contentDiffersFromPrevious,
+      emittedImagesDigest: previousDigest,
+    };
   }
   const contentChanged =
-    !input.hadRow ||
-    input.context.contentUpdated === true ||
-    input.presentation.content !== previousContent;
+    !input.hadRow || input.tool?.emittedContentStale === true || contentDiffersFromPrevious;
   if (!contentChanged) {
-    return { emittedContent: previousContent, emittedImagesDigest: previousDigest };
+    return { emittedImagesDigest: previousDigest };
   }
 
-  const nextContent = input.presentation.content;
-  const extracted = contentImages(nextContent);
+  const extracted = contentImages(input.presentation.content);
   if (extracted.length === 0) {
     // Explicit content replacement without images clears any previously emitted preview once.
     if (previousDigest !== undefined) {
-      return { images: [], emittedContent: nextContent, emittedImagesDigest: undefined };
+      return { images: [], emittedImagesDigest: undefined };
     }
-    return { emittedContent: nextContent, emittedImagesDigest: undefined };
+    return { emittedImagesDigest: undefined };
   }
 
   const digest = digestInlineImages(extracted);
   if (digest === previousDigest) {
-    return { emittedContent: nextContent, emittedImagesDigest: previousDigest };
+    return { emittedImagesDigest: previousDigest };
   }
-  return { images: extracted, emittedContent: nextContent, emittedImagesDigest: digest };
+  return { images: extracted, emittedImagesDigest: digest };
 }
 
 function digestInlineImages(images: readonly ProviderToolCallImage[]): string {

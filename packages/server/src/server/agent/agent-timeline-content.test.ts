@@ -430,4 +430,35 @@ describe("agent timeline content", () => {
       images: [],
     });
   });
+
+  test("truncates an oversized alt caption on an earlier image without evicting later screenshots", () => {
+    const item = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "call-long-alt",
+      name: "capture",
+      status: "completed",
+      error: null,
+      detail: { type: "read", filePath: "/repo/a.png" },
+      images: [
+        {
+          source: "https://example.com/first.png",
+          mimeType: "image/png",
+          alt: "A".repeat(70 * 1024),
+        },
+        {
+          source: "https://example.com/second.png",
+          mimeType: "image/png",
+          alt: "Second shot",
+        },
+      ],
+    });
+    if (item.type !== "tool_call") throw new Error("shape");
+    expect(item.images?.map((image) => image.source)).toEqual([
+      "https://example.com/first.png",
+      "https://example.com/second.png",
+    ]);
+    expect(serializedBytes(item)).toBeLessThanOrEqual(64 * 1024);
+    expect(AgentTimelineItemPayloadSchema.safeParse(item).success).toBe(true);
+    expect(limitAgentTimelineItemContent(item)).toBe(item);
+  });
 });

@@ -40,7 +40,6 @@ import {
   type ProviderSessionConfig,
   type ProviderContent,
   type ProviderTimelineItem,
-  type ProviderToolCallImage,
 } from "@getpaseo/plugin/server/provider";
 import type {
   AgentCapabilityFlags,
@@ -141,16 +140,28 @@ interface Deferred<Value> {
   reject(error: Error): void;
 }
 
+type ResolvedProviderTimelineItem =
+  | Exclude<ProviderTimelineItem, { type: "tool_call" }>
+  | (Omit<Extract<ProviderTimelineItem, { type: "tool_call" }>, "images"> & {
+      images?: ToolCallImage[];
+    });
+
+type ResolvedProviderEvent =
+  | Exclude<ProviderEvent, { type: "timeline.item" }>
+  | (Omit<Extract<ProviderEvent, { type: "timeline.item" }>, "item"> & {
+      item: ResolvedProviderTimelineItem;
+    });
+
 interface PendingRequest {
   kind: ProviderInput["type"];
   sessionId?: string;
-  resolve(event: ProviderEvent): void;
+  resolve(event: ResolvedProviderEvent): void;
   reject(error: Error): void;
 }
 
 interface PendingOpenDescendantState {
   readonly providerSessionIds: Set<string>;
-  readonly events: ProviderEvent[];
+  readonly events: ResolvedProviderEvent[];
 }
 
 interface OpenProviderSessionInput {
@@ -181,9 +192,9 @@ function providerError(error: ProviderError): Error {
 }
 
 function isProviderRequestReply(
-  event: ProviderEvent,
+  event: ResolvedProviderEvent,
 ): event is Extract<
-  ProviderEvent,
+  ResolvedProviderEvent,
   { type: "request.completed" | "catalog" | "sessions" | "session.can_stop_runtime" }
 > {
   return (
@@ -223,16 +234,43 @@ function userLocalBinDirs(env: Readonly<Record<string, string>>): string[] {
 
 class SessionIngressTree {
   readonly queue = new OrderedAsyncQueue();
-  readonly providerSessionIds = new Set<string>();
+  private readonly memberCounts = new Map<string, number>();
   private postReadyGate: Deferred<void> | null = null;
   private queuedPostReadyCount = 0;
 
   constructor(readonly rootProviderSessionId: string) {
-    this.providerSessionIds.add(rootProviderSessionId);
+    this.memberCounts.set(rootProviderSessionId, 1);
   }
 
   get isPending(): boolean {
     return this.queue.isPending;
+  }
+
+  addMember(providerSessionId: string): void {
+    this.memberCounts.set(providerSessionId, (this.memberCounts.get(providerSessionId) ?? 0) + 1);
+  }
+
+  /** Decrements a member's active count and returns true once no open instance remains. */
+  releaseMember(providerSessionId: string): boolean {
+    const remaining = (this.memberCounts.get(providerSessionId) ?? 0) - 1;
+    if (remaining > 0) {
+      this.memberCounts.set(providerSessionId, remaining);
+      return false;
+    }
+    this.memberCounts.delete(providerSessionId);
+    return true;
+  }
+
+  get memberIds(): IterableIterator<string> {
+    return this.memberCounts.keys();
+  }
+
+  get isEmpty(): boolean {
+    return this.memberCounts.size === 0;
+  }
+
+  clearMembers(): void {
+    this.memberCounts.clear();
   }
 
   /**
@@ -635,11 +673,11 @@ class ProviderRuntime {
   async complete(
     input: ProviderInput & { requestId: string },
     signal?: AbortSignal,
-  ): Promise<ProviderEvent> {
+  ): Promise<ResolvedProviderEvent> {
     signal?.throwIfAborted();
     const connection = await this.getConnection();
     signal?.throwIfAborted();
-    const pending = deferred<ProviderEvent>();
+    const pending = deferred<ResolvedProviderEvent>();
     this.requests.set(input.requestId, {
       kind: input.type,
       sessionId:
@@ -678,16 +716,21 @@ class ProviderRuntime {
     this.providerSessions.delete(providerSessionId);
     const tree = this.ingressTrees.get(providerSessionId);
     if (!tree) return;
-    this.ingressTrees.delete(providerSessionId);
-    tree.providerSessionIds.delete(providerSessionId);
-    if (tree.rootProviderSessionId === providerSessionId || tree.providerSessionIds.size === 0) {
+    if (tree.rootProviderSessionId === providerSessionId) {
       tree.releasePostReady();
-      for (const memberId of tree.providerSessionIds) {
+      for (const memberId of tree.memberIds) {
         if (this.ingressTrees.get(memberId) === tree) {
           this.ingressTrees.delete(memberId);
         }
       }
-      tree.providerSessionIds.clear();
+      tree.clearMembers();
+      return;
+    }
+    if (tree.releaseMember(providerSessionId)) {
+      this.ingressTrees.delete(providerSessionId);
+    }
+    if (tree.isEmpty) {
+      tree.releasePostReady();
     }
   }
 
@@ -794,8 +837,8 @@ class ProviderRuntime {
   private resolveIngressTree(event: ProviderEvent): SessionIngressTree | undefined {
     if (event.type === "session.opened" && event.parentSessionId) {
       const parentTree = this.ingressTrees.get(event.parentSessionId);
-      if (parentTree && !this.ingressTrees.has(event.sessionId)) {
-        parentTree.providerSessionIds.add(event.sessionId);
+      if (parentTree) {
+        parentTree.addMember(event.sessionId);
         this.ingressTrees.set(event.sessionId, parentTree);
       }
     }
@@ -809,76 +852,120 @@ class ProviderRuntime {
     return undefined;
   }
 
+  private trackIngressPostReadyGate(
+    tree: SessionIngressTree,
+    event: ProviderEvent,
+  ): Promise<void> | null {
+    const isPendingRootReady =
+      event.type === "session.ready" &&
+      event.requestId !== undefined &&
+      this.sessionRequests.has(event.requestId);
+    if (isPendingRootReady) {
+      if (tree.isPending) tree.armPostReadyGate();
+      return null;
+    }
+    return tree.trackPostReadyGate();
+  }
+
+  private prepareIngressEvent(
+    event: ProviderEvent,
+  ):
+    | { status: "ready"; event: ResolvedProviderEvent }
+    | { status: "deferred"; sessionId: string; resolve: () => Promise<ResolvedProviderEvent> } {
+    if (event.type !== "timeline.item") {
+      return { status: "ready", event };
+    }
+    if (event.item.type !== "tool_call") {
+      return { status: "ready", event: { ...event, item: event.item } };
+    }
+    const timelineEvent = event;
+    const { images, ...toolCallWithoutImages } = event.item;
+    if (images === undefined) {
+      return { status: "ready", event: { ...timelineEvent, item: toolCallWithoutImages } };
+    }
+    const callId = toolCallWithoutImages.callId;
+    const resolution = resolveToolCallImages(images, {
+      materialize: this.materializeImage,
+      onError: (error) => {
+        this.logger.warn(
+          {
+            err: error,
+            provider: this.registration.id,
+            callId,
+            sessionId: timelineEvent.sessionId,
+          },
+          "Failed to materialize plugin tool call image",
+        );
+      },
+    });
+    if (resolution.status === "ready") {
+      return {
+        status: "ready",
+        event: { ...timelineEvent, item: { ...toolCallWithoutImages, images: resolution.images } },
+      };
+    }
+    return {
+      status: "deferred",
+      sessionId: timelineEvent.sessionId,
+      resolve: async () => ({
+        ...timelineEvent,
+        item: { ...toolCallWithoutImages, images: await resolution.resolve() },
+      }),
+    };
+  }
+
+  private enqueueIngressEvent(
+    tree: SessionIngressTree,
+    prepared: ReturnType<ProviderRuntime["prepareIngressEvent"]>,
+    postReadyGate: Promise<void> | null,
+  ): void {
+    if (prepared.status === "deferred") {
+      tree.queue.enqueue(async () => {
+        if (postReadyGate) await postReadyGate;
+        if (this.closed || !this.ingressTrees.has(prepared.sessionId)) return;
+        const resolved = await prepared.resolve();
+        if (this.closed) return;
+        this.accept(resolved);
+      }, this.handleIngressError);
+      return;
+    }
+    if (postReadyGate) {
+      tree.queue.enqueue(async () => {
+        await postReadyGate;
+        if (this.closed) return;
+        this.accept(prepared.event);
+      }, this.handleIngressError);
+      return;
+    }
+    tree.queue.runOrEnqueue(() => {
+      if (this.closed) return;
+      this.accept(prepared.event);
+    }, this.handleIngressError);
+  }
+
   private ingest(event: ProviderEvent): void {
-    // Non-session replies, failures, and idle-safety probes never wait behind a session's image writes.
+    // RPC replies, failures, and idle-safety probes never wait behind a session's image writes.
     if (
       event.type === "request.failed" ||
       event.type === "catalog" ||
       event.type === "sessions" ||
-      event.type === "session.can_stop_runtime"
+      event.type === "session.can_stop_runtime" ||
+      event.type === "session.prompt_result"
     ) {
       this.accept(event);
       return;
     }
     const tree = this.resolveIngressTree(event);
     if (!tree) {
-      this.accept(event);
+      if (event.type !== "timeline.item") this.accept(event);
       return;
     }
-
-    const isPendingRootReady =
-      event.type === "session.ready" &&
-      event.requestId !== undefined &&
-      this.sessionRequests.has(event.requestId);
-    const postReadyGate = isPendingRootReady ? null : tree.trackPostReadyGate();
-    if (isPendingRootReady && tree.isPending) {
-      tree.armPostReadyGate();
-    }
-
-    if (
-      event.type === "timeline.item" &&
-      event.item.type === "tool_call" &&
-      event.item.images !== undefined
-    ) {
-      const timelineEvent = event;
-      const images = event.item.images;
-      const callId = event.item.callId;
-      const resolution = resolveToolCallImages(images, {
-        materialize: this.materializeImage,
-        onError: (error) => {
-          this.logger.warn(
-            {
-              err: error,
-              provider: this.registration.id,
-              callId,
-              sessionId: timelineEvent.sessionId,
-            },
-            "Failed to materialize plugin tool call image",
-          );
-        },
-      });
-      if (resolution.status === "deferred") {
-        tree.queue.enqueue(async () => {
-          if (postReadyGate) await postReadyGate;
-          const resolvedImages = await resolution.resolve();
-          this.accept(replaceToolCallImages(timelineEvent, resolvedImages));
-        }, this.handleIngressError);
-        return;
-      }
-      event = replaceToolCallImages(timelineEvent, resolution.images);
-    }
-
-    if (postReadyGate) {
-      tree.queue.enqueue(async () => {
-        await postReadyGate;
-        this.accept(event);
-      }, this.handleIngressError);
-      return;
-    }
-    tree.queue.runOrEnqueue(() => this.accept(event), this.handleIngressError);
+    const postReadyGate = this.trackIngressPostReadyGate(tree, event);
+    const prepared = this.prepareIngressEvent(event);
+    this.enqueueIngressEvent(tree, prepared, postReadyGate);
   }
 
-  private accept(event: ProviderEvent): void {
+  private accept(event: ResolvedProviderEvent): void {
     if (event.type === "request.failed") {
       this.failRequest(event);
       return;
@@ -899,7 +986,7 @@ class ProviderRuntime {
         ...(event.type === "session.opened" && event.parentSessionId
           ? { parentSessionId: this.providerSessions.get(event.parentSessionId)?.id }
           : {}),
-      } as ProviderEvent;
+      } as ResolvedProviderEvent;
     }
     if (event.type === "session.runtime_failed") {
       this.failSessionRequests(event.sessionId, providerError(event.error));
@@ -919,7 +1006,7 @@ class ProviderRuntime {
     }
   }
 
-  private finishSessionReadyRequest(event: ProviderEvent): void {
+  private finishSessionReadyRequest(event: ResolvedProviderEvent): void {
     if (event.type !== "session.ready" || !event.requestId) return;
     this.sessionRequests.delete(event.requestId);
     const request = this.requests.get(event.requestId);
@@ -928,7 +1015,7 @@ class ProviderRuntime {
     request.resolve(event);
   }
 
-  private acceptProviderChild(event: ProviderEvent): boolean {
+  private acceptProviderChild(event: ResolvedProviderEvent): boolean {
     if (event.type !== "session.opened" || this.providerSessions.has(event.sessionId)) return false;
     const parent = event.parentSessionId
       ? this.providerSessions.get(event.parentSessionId)
@@ -951,7 +1038,7 @@ class ProviderRuntime {
     return true;
   }
 
-  private holdPendingOpenDescendant(event: ProviderEvent): boolean {
+  private holdPendingOpenDescendant(event: ResolvedProviderEvent): boolean {
     if (!("sessionId" in event)) return false;
     let state = this.pendingOpenDescendants.get(event.sessionId);
     if (event.type === "session.opened" && event.parentSessionId) {
@@ -1060,9 +1147,9 @@ class ProviderRuntime {
 }
 
 class ProviderRuntimeSession {
-  readonly history: ProviderEvent[] = [];
+  readonly history: ResolvedProviderEvent[] = [];
   private historyClaimed = false;
-  private readonly listeners = new Set<(event: ProviderEvent) => void>();
+  private readonly listeners = new Set<(event: ResolvedProviderEvent) => void>();
   private capabilities: readonly string[] = [];
   private openRequest: { requestId: string; deferred: Deferred<void> } | null = null;
   private readonly prompts = new Map<
@@ -1105,7 +1192,7 @@ class ProviderRuntimeSession {
     return this.ingressTree.drain();
   }
 
-  onEvent(listener: (event: ProviderEvent) => void): () => void {
+  onEvent(listener: (event: ResolvedProviderEvent) => void): () => void {
     // This buffer bridges session.open and adapter attachment. Once replayed,
     // the adapter owns history; retaining live cumulative snapshots is quadratic.
     this.historyClaimed = true;
@@ -1271,7 +1358,7 @@ class ProviderRuntimeSession {
     }
   }
 
-  accept(event: ProviderEvent): void {
+  accept(event: ResolvedProviderEvent): void {
     if (event.type === "session.opened") {
       event = { ...event, capabilities: this.normalizeSessionCapabilities(event.capabilities) };
     }
@@ -1349,7 +1436,7 @@ class ProviderRuntimeSession {
     return known;
   }
 
-  private publish(event: ProviderEvent): void {
+  private publish(event: ResolvedProviderEvent): void {
     if (event.type === "session.turn") {
       if (event.state === "started") this.activeTurnIds.add(event.turnId);
       else this.activeTurnIds.delete(event.turnId);
@@ -1869,8 +1956,8 @@ interface TimelineTextSnapshot {
 }
 
 function isTextSnapshotItem(
-  item: ProviderTimelineItem,
-): item is Extract<ProviderTimelineItem, { type: TimelineTextSnapshot["type"] }> {
+  item: ResolvedProviderTimelineItem,
+): item is Extract<ResolvedProviderTimelineItem, { type: TimelineTextSnapshot["type"] }> {
   return (
     item.type === "assistant_message" || item.type === "reasoning" || item.type === "user_message"
   );
@@ -2262,7 +2349,7 @@ class PluginAgentSession implements AgentSession {
     });
   }
 
-  private accept(event: ProviderEvent, live: boolean): void {
+  private accept(event: ResolvedProviderEvent, live: boolean): void {
     const translated = this.translate(event);
     for (const next of translated) {
       this.history.push(next);
@@ -2270,7 +2357,7 @@ class PluginAgentSession implements AgentSession {
     }
   }
 
-  private translate(event: ProviderEvent): AgentStreamEvent[] {
+  private translate(event: ResolvedProviderEvent): AgentStreamEvent[] {
     switch (event.type) {
       case "session.turn":
         return [this.translateTurn(event)];
@@ -2343,7 +2430,7 @@ class PluginAgentSession implements AgentSession {
   }
 
   private translateTimeline(
-    event: Extract<ProviderEvent, { type: "timeline.item" }>,
+    event: Extract<ResolvedProviderEvent, { type: "timeline.item" }>,
   ): AgentStreamEvent[] {
     const item = mapTimelineItem(event.item, this.timelineSnapshots, this.revertTokens);
     return item
@@ -2517,7 +2604,7 @@ class PluginAgentSession implements AgentSession {
 
   private acceptChildEvent(
     childId: string,
-    event: ProviderEvent,
+    event: ResolvedProviderEvent,
     snapshots: Map<string, TimelineTextSnapshot>,
   ): void {
     if (event.type === "timeline.item") {
@@ -2790,60 +2877,8 @@ function mapPromptContent(prompt: AgentPromptInput): ProviderContent[] {
   return toJsonValue(content, "prompt content") as ProviderContent[];
 }
 
-function toResolvedProviderImages(images: readonly ToolCallImage[]): ProviderToolCallImage[] {
-  return images.map((image) =>
-    /^https:/i.test(image.source)
-      ? {
-          type: "url",
-          url: image.source,
-          ...(image.mimeType ? { mimeType: image.mimeType } : {}),
-          ...(image.alt ? { alt: image.alt } : {}),
-        }
-      : {
-          type: "path",
-          path: image.source,
-          ...(image.mimeType ? { mimeType: image.mimeType } : {}),
-          ...(image.alt ? { alt: image.alt } : {}),
-        },
-  );
-}
-
-function replaceToolCallImages(
-  event: Extract<ProviderEvent, { type: "timeline.item" }>,
-  images: readonly ToolCallImage[],
-): Extract<ProviderEvent, { type: "timeline.item" }> {
-  if (event.item.type !== "tool_call") return event;
-  return {
-    ...event,
-    item: {
-      ...event.item,
-      images: toResolvedProviderImages(images),
-    },
-  };
-}
-
-function mapResolvedToolCallImages(images: readonly ProviderToolCallImage[]): ToolCallImage[] {
-  const mapped: ToolCallImage[] = [];
-  for (const image of images) {
-    if (image.type === "path") {
-      mapped.push({
-        source: image.path,
-        ...(image.mimeType ? { mimeType: image.mimeType } : {}),
-        ...(image.alt ? { alt: image.alt } : {}),
-      });
-    } else if (image.type === "url") {
-      mapped.push({
-        source: image.url,
-        ...(image.mimeType ? { mimeType: image.mimeType } : {}),
-        ...(image.alt ? { alt: image.alt } : {}),
-      });
-    }
-  }
-  return mapped;
-}
-
 function mapTimelineItem(
-  item: ProviderTimelineItem,
+  item: ResolvedProviderTimelineItem,
   snapshots: Map<string, TimelineTextSnapshot>,
   revertTokens?: Map<string, ProviderTimelineItem["revertToken"]>,
 ): AgentTimelineItem | null {
@@ -2886,20 +2921,11 @@ function mapTimelineItem(
       data: item.data,
     };
   }
-  if (item.type === "tool_call") {
-    const { images, ...toolCallWithoutImages } = withoutIdentity as Extract<
-      typeof withoutIdentity,
-      { type: "tool_call" }
-    >;
-    const baseItem = toolCallWithoutImages as Extract<AgentTimelineItem, { type: "tool_call" }>;
-    if (images === undefined) return baseItem;
-    return { ...baseItem, images: mapResolvedToolCallImages(images) };
-  }
   return withoutIdentity as AgentTimelineItem;
 }
 
 function rememberRevertToken(
-  item: ProviderTimelineItem,
+  item: ResolvedProviderTimelineItem,
   tokens?: Map<string, ProviderTimelineItem["revertToken"]>,
 ): void {
   if (item.revertToken === undefined || !tokens) return;

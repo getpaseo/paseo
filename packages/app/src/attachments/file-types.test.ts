@@ -33,23 +33,14 @@ describe("attachment file types", () => {
     expect(getMimeTypeFromPath("/tmp/export.anything")).toBe("application/octet-stream");
   });
 
-  it("does not offer SVG in the image picker extension list", () => {
+  it("does not offer SVG or ICO in the prompt image picker extension list", () => {
     expect(new Set(RASTER_IMAGE_FILE_EXTENSIONS)).toEqual(
-      new Set([
-        "png",
-        "jpg",
-        "jpeg",
-        "gif",
-        "webp",
-        "bmp",
-        "heic",
-        "heif",
-        "avif",
-        "tif",
-        "tiff",
-        "ico",
-      ]),
+      new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "avif", "tif", "tiff"]),
     );
+    expect(getMimeTypeFromPath("/tmp/favicon.ico")).toBe("application/octet-stream");
+    expect(isRasterImagePath("/tmp/favicon.ico")).toBe(false);
+    expect(isRasterImageMimeType("image/x-icon")).toBe(false);
+    expect(isRasterImageMimeType("image/vnd.microsoft.icon")).toBe(false);
   });
 
   it("uses explicit raster MIME metadata before the filename", () => {

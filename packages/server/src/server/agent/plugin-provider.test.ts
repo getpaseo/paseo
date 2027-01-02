@@ -6810,23 +6810,56 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
     const logger = createTestLogger();
     const tempHome = await mkdtemp(join(tmpdir(), "paseo-plugin-tool-image-e2e-"));
     const originalPaseoHome = process.env.PASEO_HOME;
-    process.env.PASEO_HOME = tempHome;
-    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
-    const pngBase64 = pngBytes.toString("base64");
+    let manager: AgentManager | null = null;
+    let plugins: PluginAgentClientRegistry | null = null;
+    let storage: AgentStorage | null = null;
+    try {
+      process.env.PASEO_HOME = tempHome;
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+      const pngBase64 = pngBytes.toString("base64");
 
-    const harness = createProviderHarness({
-      completeTurn: false,
-      handleInput: async (input, emit) => {
-        if (input.type === "session.open" && input.history === "replay") {
+      const harness = createProviderHarness({
+        completeTurn: false,
+        handleInput: async (input, emit) => {
+          if (input.type === "session.open" && input.history === "replay") {
+            emit({
+              type: "session.opened",
+              requestId: input.requestId,
+              sessionId: input.sessionId,
+              capabilities: CAPABILITIES,
+              restoration: "core",
+              persistence: input.persistence ?? { version: 1, data: { id: "live-image-native" } },
+              cwd: input.config.cwd,
+            });
+            emit({
+              type: "timeline.item",
+              sessionId: input.sessionId,
+              timestamp: "2027-01-02T00:00:01.000Z",
+              item: {
+                id: "live-shot",
+                type: "tool_call",
+                callId: "live-shot",
+                name: "capture",
+                detail: { type: "read", filePath: "/repo/shot.png" },
+                images: [
+                  { type: "inline", data: pngBase64, mimeType: "image/png", alt: "Live shot" },
+                ],
+                status: "completed",
+                error: null,
+              },
+            });
+            emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+            return true;
+          }
+          if (input.type !== "session.prompt") return false;
+          const turnId = "turn-live-image";
           emit({
-            type: "session.opened",
-            requestId: input.requestId,
+            type: "session.prompt_result",
             sessionId: input.sessionId,
-            capabilities: CAPABILITIES,
-            restoration: "core",
-            persistence: input.persistence ?? { version: 1, data: { id: "live-image-native" } },
-            cwd: input.config.cwd,
+            clientMessageId: input.prompt.clientMessageId,
+            result: { type: "turn", turnId },
           });
+          emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "started" });
           emit({
             type: "timeline.item",
             sessionId: input.sessionId,
@@ -6840,68 +6873,40 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
               images: [
                 { type: "inline", data: pngBase64, mimeType: "image/png", alt: "Live shot" },
               ],
+              status: "running",
+              error: null,
+            },
+          });
+          // Complete without re-sending images; daemon projection must retain the attachment.
+          emit({
+            type: "timeline.item",
+            sessionId: input.sessionId,
+            timestamp: "2027-01-02T00:00:02.000Z",
+            item: {
+              id: "live-shot",
+              type: "tool_call",
+              callId: "live-shot",
+              name: "capture",
+              detail: { type: "read", filePath: "/repo/shot.png" },
               status: "completed",
               error: null,
             },
           });
-          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "completed" });
           return true;
-        }
-        if (input.type !== "session.prompt") return false;
-        const turnId = "turn-live-image";
-        emit({
-          type: "session.prompt_result",
-          sessionId: input.sessionId,
-          clientMessageId: input.prompt.clientMessageId,
-          result: { type: "turn", turnId },
-        });
-        emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "started" });
-        emit({
-          type: "timeline.item",
-          sessionId: input.sessionId,
-          timestamp: "2027-01-02T00:00:01.000Z",
-          item: {
-            id: "live-shot",
-            type: "tool_call",
-            callId: "live-shot",
-            name: "capture",
-            detail: { type: "read", filePath: "/repo/shot.png" },
-            images: [{ type: "inline", data: pngBase64, mimeType: "image/png", alt: "Live shot" }],
-            status: "running",
-            error: null,
-          },
-        });
-        // Complete without re-sending images; daemon projection must retain the attachment.
-        emit({
-          type: "timeline.item",
-          sessionId: input.sessionId,
-          timestamp: "2027-01-02T00:00:02.000Z",
-          item: {
-            id: "live-shot",
-            type: "tool_call",
-            callId: "live-shot",
-            name: "capture",
-            detail: { type: "read", filePath: "/repo/shot.png" },
-            status: "completed",
-            error: null,
-          },
-        });
-        emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "completed" });
-        return true;
-      },
-    });
+        },
+      });
 
-    const storage = new AgentStorage(join(tempHome, "agents"), logger);
-    const plugins = new PluginAgentClientRegistry(logger);
-    plugins.replace([harness.registration]);
-    const manager = new AgentManager({
-      logger,
-      clients: plugins.clients(),
-      providerDefinitions: plugins.definitions(),
-      registry: storage,
-    });
+      storage = new AgentStorage(join(tempHome, "agents"), logger);
+      plugins = new PluginAgentClientRegistry(logger);
+      plugins.replace([harness.registration]);
+      manager = new AgentManager({
+        logger,
+        clients: plugins.clients(),
+        providerDefinitions: plugins.definitions(),
+        registry: storage,
+      });
 
-    try {
       const agent = await manager.createAgent(
         { provider: harness.registration.id, cwd: tempHome },
         undefined,
@@ -6910,7 +6915,7 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       const run = await startAgentRun(manager, agent.id, "Capture a screenshot", logger);
       if (run.disposition === "turn_started") await run.started;
       await expect
-        .poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 })
+        .poll(() => manager!.getAgent(agent.id)?.lifecycle, { timeout: 3_000 })
         .toBe("idle");
 
       const items = await readAllAgentTimelineItems(manager, agent.id);
@@ -6944,12 +6949,19 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
         replayedItems.find((item) => item.type === "tool_call" && item.callId === "live-shot"),
       ).toEqual(toolCall);
     } finally {
-      await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
-      await plugins.shutdown();
-      await storage.flush();
-      if (originalPaseoHome === undefined) delete process.env.PASEO_HOME;
-      else process.env.PASEO_HOME = originalPaseoHome;
-      await rm(tempHome, { recursive: true, force: true });
+      try {
+        if (manager) {
+          await Promise.allSettled(
+            manager.listAgents().map((item) => manager!.closeAgent(item.id)),
+          );
+        }
+        await plugins?.shutdown().catch(() => undefined);
+        await storage?.flush().catch(() => undefined);
+      } finally {
+        if (originalPaseoHome === undefined) delete process.env.PASEO_HOME;
+        else process.env.PASEO_HOME = originalPaseoHome;
+        await rm(tempHome, { recursive: true, force: true });
+      }
     }
   });
 
@@ -7840,6 +7852,313 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
 
       await sessionA.close();
       await sessionB.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("applies imported child history before subscribing so a post-ready child completion stays completed in AgentManager", async () => {
+    const logger = createTestLogger();
+    const tempDir = await mkdtemp(join(tmpdir(), "paseo-plugin-import-child-complete-"));
+    const rootGate = Promise.withResolvers<{ path: string }>();
+    const rootStarted = Promise.withResolvers<void>();
+
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.open") return false;
+        emit({
+          type: "session.opened",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          capabilities: CAPABILITIES,
+          restoration: "core",
+          persistence: input.persistence ?? { version: 1, data: { id: "import-child-complete" } },
+          cwd: input.config.cwd,
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: {
+            id: "root-import-img",
+            type: "tool_call",
+            callId: "root-import-img",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/shot.png" },
+            images: [{ type: "inline", data: "YWJj", mimeType: "image/png" }],
+            status: "completed",
+            error: null,
+          },
+        });
+        emit({
+          type: "session.opened",
+          sessionId: "import-running-child",
+          parentSessionId: input.sessionId,
+          toolCallId: "spawn-1",
+          title: "Background worker",
+          capabilities: CAPABILITIES,
+          restoration: "parent",
+          cwd: input.config.cwd,
+        });
+        emit({
+          type: "session.turn",
+          sessionId: "import-running-child",
+          turnId: "child-turn-1",
+          state: "started",
+        });
+        emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+        return true;
+      },
+    });
+
+    const storage = new AgentStorage(join(tempDir, "agents"), logger);
+    const plugins = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => {
+        rootStarted.resolve();
+        return await rootGate.promise;
+      },
+    });
+    plugins.replace([harness.registration]);
+    const manager = new AgentManager({
+      logger,
+      clients: plugins.clients(),
+      providerDefinitions: plugins.definitions(),
+      registry: storage,
+    });
+
+    try {
+      const importing = manager.importProviderSession({
+        provider: harness.registration.id,
+        providerHandleId: `plugin:${JSON.stringify({ version: 1, data: { id: "import-child-complete" } })}`,
+        cwd: tempDir,
+        assertWorkspaceActive: async () => {},
+      });
+      await rootStarted.promise;
+
+      // The first live event after session.ready completes the pre-ready running child
+      // while the root inline image is still writing to disk.
+      harness.emit({
+        type: "session.turn",
+        sessionId: "import-running-child",
+        turnId: "child-turn-1",
+        state: "completed",
+      });
+
+      rootGate.resolve({ path: `/tmp/paseo-attachments/${"5".repeat(64)}.png` });
+      const imported = await importing;
+
+      await expect
+        .poll(async () => (await manager.listProviderSubagents(imported.id))[0]?.status, {
+          timeout: 3_000,
+        })
+        .toBe("completed");
+    } finally {
+      try {
+        await Promise.allSettled(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+        await plugins.shutdown().catch(() => undefined);
+        await storage.flush().catch(() => undefined);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("acknowledges prompt_result without waiting on pending image writes, skips queued writes on shutdown, and preserves reopened child images", async () => {
+    const logger = createTestLogger();
+    const firstGate = Promise.withResolvers<{ path: string }>();
+    const firstStarted = Promise.withResolvers<void>();
+    let materializeCalls = 0;
+    let sessionId = "";
+
+    const harness = createProviderHarness({
+      completeTurn: false,
+      handleInput: async (input, emit) => {
+        if (input.type === "session.open") {
+          sessionId = input.sessionId;
+          return false;
+        }
+        if (input.type === "session.prompt") {
+          emit({
+            type: "session.prompt_result",
+            sessionId: input.sessionId,
+            clientMessageId: input.prompt.clientMessageId,
+            result: { type: "turn", turnId: "turn-fast-ack" },
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => {
+        materializeCalls += 1;
+        if (materializeCalls === 1) {
+          firstStarted.resolve();
+          return await firstGate.promise;
+        }
+        return { path: `/tmp/paseo-attachments/${"8".repeat(64)}.png` };
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const session = await client.createSession({
+        provider: harness.registration.id,
+        cwd: "/repo",
+      });
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+
+      // Stall ingress with an active image write, then queue a child close + reopen with the same ID.
+      harness.emit({
+        type: "timeline.item",
+        sessionId,
+        item: {
+          id: "slow-root",
+          type: "tool_call",
+          callId: "slow-root",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/a.png" },
+          images: [{ type: "inline", data: "YWJj", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      await firstStarted.promise;
+
+      // prompt_result must bypass the stalled image queue so startTurn resolves immediately.
+      await expect(session.startTurn("follow-up")).resolves.toEqual({ turnId: "turn-fast-ack" });
+
+      // Child opens, closes, and reopens with the same providerSessionId while the queue is blocked.
+      harness.emit({
+        type: "session.opened",
+        sessionId: "reused-child",
+        parentSessionId: sessionId,
+        capabilities: CAPABILITIES,
+        restoration: "parent",
+        cwd: "/repo",
+      });
+      harness.emit({ type: "session.closed", sessionId: "reused-child" });
+      harness.emit({
+        type: "session.opened",
+        sessionId: "reused-child",
+        parentSessionId: sessionId,
+        capabilities: CAPABILITIES,
+        restoration: "parent",
+        cwd: "/repo",
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId: "reused-child",
+        item: {
+          id: "reopened-child-img",
+          type: "tool_call",
+          callId: "reopened-child-img",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/b.png" },
+          images: [{ type: "inline", data: "ZGVm", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+
+      const reopenedDelivered = Promise.withResolvers<void>();
+      session.subscribe((event) => {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.id === "reused-child"
+        ) {
+          reopenedDelivered.resolve();
+        }
+      });
+      firstGate.resolve({ path: `/tmp/paseo-attachments/${"7".repeat(64)}.png` });
+      await reopenedDelivered.promise;
+
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            id: "reused-child",
+            item: expect.objectContaining({
+              type: "tool_call",
+              callId: "reopened-child-img",
+              images: [
+                { source: `/tmp/paseo-attachments/${"8".repeat(64)}.png`, mimeType: "image/png" },
+              ],
+            }),
+          }),
+        }),
+      );
+
+      // Verify shutdown skips queued-but-not-started inline image writes.
+      const shutdownGate = Promise.withResolvers<{ path: string }>();
+      const shutdownStarted = Promise.withResolvers<void>();
+      let shutdownWrites = 0;
+      let shutdownSessionId = "";
+      const shutdownHarness = createProviderHarness({
+        handleInput: async (input) => {
+          if (input.type === "session.open") shutdownSessionId = input.sessionId;
+          return false;
+        },
+      });
+      const shutdownRegistry = new PluginAgentClientRegistry(logger, {
+        materializeImage: async () => {
+          shutdownWrites += 1;
+          if (shutdownWrites === 1) {
+            shutdownStarted.resolve();
+            return await shutdownGate.promise;
+          }
+          return { path: `/tmp/paseo-attachments/${"6".repeat(64)}.png` };
+        },
+      });
+      shutdownRegistry.replace([shutdownHarness.registration]);
+      try {
+        const shutdownClient = shutdownRegistry.clients()[shutdownHarness.registration.id]!;
+        await shutdownClient.createSession({
+          provider: shutdownHarness.registration.id,
+          cwd: "/repo",
+        });
+        shutdownHarness.emit({
+          type: "timeline.item",
+          sessionId: shutdownSessionId,
+          item: {
+            id: "active-write",
+            type: "tool_call",
+            callId: "active-write",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/1.png" },
+            images: [{ type: "inline", data: "YWJj", mimeType: "image/png" }],
+            status: "completed",
+            error: null,
+          },
+        });
+        shutdownHarness.emit({
+          type: "timeline.item",
+          sessionId: shutdownSessionId,
+          item: {
+            id: "queued-write",
+            type: "tool_call",
+            callId: "queued-write",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/2.png" },
+            images: [{ type: "inline", data: "ZGVm", mimeType: "image/png" }],
+            status: "completed",
+            error: null,
+          },
+        });
+        await shutdownStarted.promise;
+        await shutdownRegistry.shutdown();
+        shutdownGate.resolve({ path: `/tmp/paseo-attachments/${"5".repeat(64)}.png` });
+        await nextTurn();
+        expect(shutdownWrites).toBe(1);
+      } finally {
+        await shutdownRegistry.shutdown();
+      }
+
+      await session.close();
     } finally {
       await registry.shutdown();
     }

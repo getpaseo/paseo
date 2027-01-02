@@ -42,19 +42,24 @@ export type ProviderImageMaterializer = (image: {
 const PRIVATE_ATTACHMENT_DIR_MODE = 0o700;
 const MATERIALIZED_IMAGE_FILE_MODE = 0o600;
 
-let attachmentDirectory: Promise<string> | undefined;
+const attachmentDirectories = new Map<string, Promise<string>>();
 const pendingWrites = new Map<string, Promise<MaterializedProviderImage>>();
 
-function getMaterializedImageAttachmentDir(): Promise<string> {
-  attachmentDirectory ??= createAttachmentDirectory().catch((error) => {
-    attachmentDirectory = undefined;
+function getMaterializedImageAttachmentDir(paseoHome = resolvePaseoHome()): Promise<string> {
+  const existing = attachmentDirectories.get(paseoHome);
+  if (existing) return existing;
+  const created = createAttachmentDirectory(paseoHome).catch((error) => {
+    if (attachmentDirectories.get(paseoHome) === created) {
+      attachmentDirectories.delete(paseoHome);
+    }
     throw error;
   });
-  return attachmentDirectory;
+  attachmentDirectories.set(paseoHome, created);
+  return created;
 }
 
-async function createAttachmentDirectory(): Promise<string> {
-  const dir = providerImagesRoot(resolvePaseoHome());
+async function createAttachmentDirectory(paseoHome: string): Promise<string> {
+  const dir = providerImagesRoot(paseoHome);
   await fs.mkdir(dir, { recursive: true, mode: PRIVATE_ATTACHMENT_DIR_MODE });
   return dir;
 }
@@ -131,15 +136,18 @@ export async function materializeProviderImage(image: {
   const hash = createHash("sha256");
   for await (const bytes of decodeImage(data)) hash.update(bytes);
   const filename = providerImageFileName(hash.digest("hex"), getImageExtension(mimeType));
-  const directory = getMaterializedImageAttachmentDir();
+  const paseoHome = resolvePaseoHome();
+  const directory = getMaterializedImageAttachmentDir(paseoHome);
   const dir = await directory;
   try {
     return await materializeInDirectory(dir, filename, data);
   } catch (error) {
     if (!isMissingPath(error)) throw error;
     // Other requests may have already replaced the directory after the same deletion.
-    if (attachmentDirectory === directory) attachmentDirectory = undefined;
-    const replacement = await getMaterializedImageAttachmentDir();
+    if (attachmentDirectories.get(paseoHome) === directory) {
+      attachmentDirectories.delete(paseoHome);
+    }
+    const replacement = await getMaterializedImageAttachmentDir(paseoHome);
     return materializeInDirectory(replacement, filename, data);
   }
 }
