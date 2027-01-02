@@ -2,6 +2,8 @@ import { useMemo, type ComponentProps, type PropsWithChildren, type ReactNode } 
 import { useTranslation } from "react-i18next";
 import type { GestureResponderEvent, PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import FolderInput from "lucide-react-native/icons/folder-input";
+import { MOVE_AGENT_PAGE, useSidebarMoveAgent } from "@/screens/workspace/sidebar-move-agent";
 import Archive from "lucide-react-native/icons/archive";
 import CheckSquare from "lucide-react-native/icons/square-check-big";
 import Circle from "lucide-react-native/icons/circle";
@@ -70,6 +72,9 @@ const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
 const ThemedTag = withUnistyles(Tag);
+
+const ThemedFolderInput = withUnistyles(FolderInput);
+const moveLeadingIcon = <ThemedFolderInput size={14} uniProps={foregroundMutedColorMapping} />;
 
 const copyLeadingIcon = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
 const renameLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />;
@@ -155,6 +160,7 @@ interface SidebarWorkspaceMenuItemsProps extends Omit<
   "onArchive" | "open" | "onOpenChange"
 > {
   onArchive?: () => void;
+  moveAgent?: ReturnType<typeof useSidebarMoveAgent>;
 }
 
 type MenuSurface = "context" | "dropdown";
@@ -176,6 +182,7 @@ function WorkspaceMenuItem({
 
 function SidebarWorkspaceMenuItems({
   surface,
+  moveAgent,
   workspaceKey,
   serverId,
   workspaceId,
@@ -234,6 +241,21 @@ function SidebarWorkspaceMenuItems({
           onSelect={onRename}
         >
           {t("sidebar.workspace.actions.rename")}
+        </WorkspaceMenuItem>
+      ) : null}
+      {moveAgent?.page ? (
+        <DropdownMenuSubTrigger id={MOVE_AGENT_PAGE} leading={moveLeadingIcon}>
+          {t("workspace.tabs.menu.moveAgent")}
+        </DropdownMenuSubTrigger>
+      ) : null}
+      {moveAgent?.onSelect ? (
+        <WorkspaceMenuItem
+          surface={surface}
+          testID={`sidebar-workspace-menu-move-agent-${workspaceKey}`}
+          leading={moveLeadingIcon}
+          onSelect={moveAgent.onSelect}
+        >
+          {t("workspace.tabs.menu.moveAgent")}
         </WorkspaceMenuItem>
       ) : null}
       {onMarkAsRead ? (
@@ -336,7 +358,12 @@ export function SidebarWorkspaceMenu({
       serverId && workspaceId ? { serverId, workspaceId, labels: workspaceLabels ?? [] } : null,
     [serverId, workspaceId, workspaceLabels],
   );
-  const pages = useWorkspaceLabelMenuPages(workspaceTarget);
+  const labels = useWorkspaceLabelMenuPages(workspaceTarget);
+  const moveAgent = useSidebarMoveAgent(workspaceTarget?.serverId, workspaceTarget?.workspaceId);
+  const pages = useMemo(
+    () => (moveAgent?.page ? [...labels, moveAgent.page] : labels),
+    [labels, moveAgent],
+  );
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger
@@ -356,6 +383,7 @@ export function SidebarWorkspaceMenu({
       >
         <SidebarWorkspaceMenuItems
           surface="dropdown"
+          moveAgent={moveAgent}
           workspaceKey={workspaceKey}
           serverId={serverId}
           workspaceId={workspaceId}
@@ -524,7 +552,12 @@ function SidebarWorkspaceContextMenuContent({
     }),
     [workspace],
   );
-  const pages = useWorkspaceLabelMenuPages(workspaceTarget);
+  const labels = useWorkspaceLabelMenuPages(workspaceTarget);
+  const moveAgent = useSidebarMoveAgent(workspaceTarget?.serverId, workspaceTarget?.workspaceId);
+  const pages = useMemo(
+    () => (moveAgent?.page ? [...labels, moveAgent.page] : labels),
+    [labels, moveAgent],
+  );
   return (
     <ContextMenuContent
       align="start"
@@ -535,6 +568,7 @@ function SidebarWorkspaceContextMenuContent({
       <SidebarWorkspaceMenuItems
         {...items}
         surface="context"
+        moveAgent={moveAgent}
         workspaceKey={workspaceKey}
         serverId={workspace.serverId}
         workspaceId={workspace.workspaceId}

@@ -28,7 +28,8 @@ export function WorkspaceDialogs({ visible }: { visible: boolean }) {
 }
 
 function Dialogs({ visible, state }: { visible: boolean; state: WorkspaceDialogsState }) {
-  const { serverId, workspaceId } = useWorkspaceRef();
+  const workspace = useWorkspaceRef();
+  const { serverId, workspaceId } = workspace;
   const { commands, dialogs } = useWorkspaceScreenModel();
   const client = useHostRuntimeClient(serverId);
   const directory = getWorkspaceDirectory(useWorkspace(serverId, workspaceId));
@@ -54,6 +55,7 @@ function Dialogs({ visible, state }: { visible: boolean; state: WorkspaceDialogs
         <MoveAgentSheet
           key={state.movingAgentId}
           agentId={state.movingAgentId}
+          workspace={workspace}
           onClose={dialogs.closeMoveAgent}
         />
       ) : null}

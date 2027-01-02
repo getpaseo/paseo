@@ -1,9 +1,15 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useHostFeature } from "@/runtime/host-features";
-import { useSessionStore } from "@/stores/session-store";
+import { useSessionStore, type Agent } from "@/stores/session-store";
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceTabDescriptor } from "./workspace-tabs-types";
+
+export function canMoveAgent(agent: Agent | null | undefined): boolean {
+  return (
+    !!agent?.persistence?.sessionId && (agent.provider === "claude" || agent.provider === "codex")
+  );
+}
 
 export function useMoveAgentAction(
   { serverId }: WorkspaceRef,
@@ -16,9 +22,7 @@ export function useMoveAgentAction(
   const agentId = tab.target.kind === "agent" ? tab.target.agentId : null;
   const eligible = useSessionStore((state) => {
     const agent = agentId ? state.sessions[serverId]?.agents.get(agentId) : null;
-    return (
-      !!agent?.persistence?.sessionId && (agent.provider === "claude" || agent.provider === "codex")
-    );
+    return canMoveAgent(agent);
   });
   return useMemo(
     () =>

@@ -12,10 +12,17 @@ import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
-import { useWorkspaceRef } from "@/workspace/context";
+import type { WorkspaceRef } from "@/workspace/ref";
 
-export function MoveAgentSheet({ agentId, onClose }: { agentId: string; onClose: () => void }) {
-  const { serverId, workspaceId: sourceWorkspaceId } = useWorkspaceRef();
+export function MoveAgentSheet({
+  agentId,
+  workspace: { serverId, workspaceId: sourceWorkspaceId },
+  onClose,
+}: {
+  agentId: string;
+  workspace: WorkspaceRef;
+  onClose: () => void;
+}) {
   const client = useHostRuntimeClient(serverId);
   const toast = useToast();
   const { t } = useTranslation();
