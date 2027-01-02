@@ -202,6 +202,96 @@ test("a steer an older Claude Code has read no longer counts as pending", async 
 });
 
 describe("Stop", () => {
+  test("a rejected interrupt keeps the active prompt visible and allows Stop to retry", async () => {
+    const { claude, session, events } = await connectDuringAlpha();
+    claude.interrupt.mockImplementationOnce(async () => {
+      claude.emit(says("DURING STOP"));
+      await claude.drained();
+      throw new Error("stop refused");
+    });
+    const stopResults = await Promise.allSettled([session.interrupt(), session.interrupt()]);
+    expect(stopResults).toEqual([
+      { status: "rejected", reason: new Error("stop refused") },
+      { status: "rejected", reason: new Error("stop refused") },
+    ]);
+    expect(claude.interrupt).toHaveBeenCalledTimes(1);
+    expect(events.some((e) => e.type === "turn_canceled")).toBe(false);
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({ type: "assistant_message", text: "DURING STOP" }),
+      }),
+    );
+    claude.emit(says("STILL WORKING"));
+    await claude.drained();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({ type: "assistant_message", text: "STILL WORKING" }),
+      }),
+    );
+    const retry = session.interrupt();
+    await vi.waitFor(() => expect(claude.interrupt).toHaveBeenCalledTimes(2));
+    claude.emit(createAbortedResult());
+    await retry;
+    expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(1);
+  });
+
+  test.each([
+    { errors: ["Request was aborted."], outcome: "turn_canceled" },
+    { errors: stoppedBeforePromptCheck.errors, outcome: "turn_canceled" },
+    { errors: ["Provider failed"], outcome: "turn_failed" },
+  ])("routes a terminal $outcome before the interrupt reply", async ({ errors, outcome }) => {
+    const { claude, session, events } = await connectDuringAlpha();
+    claude.interrupt.mockImplementationOnce(async () => {
+      claude.emit(createAbortedResult({ errors }));
+      await claude.drained();
+    });
+    await session.interrupt();
+    expect(
+      events
+        .filter((event) => event.type === "turn_canceled" || event.type === "turn_failed")
+        .map((event) => event.type),
+    ).toEqual([outcome]);
+  });
+
+  test.each([
+    { reply: "pending", outcome: "turn_canceled" },
+    { reply: "accepted", outcome: "turn_canceled" },
+    { reply: "refused", outcome: "turn_failed" },
+  ])(
+    "routes an abort after local timeout with the interrupt $reply",
+    async ({ reply, outcome }) => {
+      const { claude, session, events } = await connectDuringAlpha();
+      let accept!: () => void;
+      let refuse!: (error: Error) => void;
+      claude.interrupt.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            accept = resolve;
+            refuse = reject;
+          }),
+      );
+      vi.useFakeTimers();
+      const timeout = expect(session.interrupt()).rejects.toThrow("Timed out");
+      await vi.advanceTimersByTimeAsync(3_000);
+      await timeout;
+      if (reply === "refused") refuse(new Error("Stop refused"));
+      if (reply === "accepted") accept();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+      claude.emit(createAbortedResult());
+      await claude.drained();
+      accept();
+      expect(
+        events
+          .filter((event) => event.type === "turn_canceled" || event.type === "turn_failed")
+          .map((event) => event.type),
+      ).toEqual([outcome]);
+    },
+  );
+
   test("waits until Claude has finished the stopped turn", async () => {
     const { claude, session } = await connectDuringAlpha();
 
@@ -289,6 +379,37 @@ describe("Stop", () => {
       [alpha.turnId, expect.objectContaining({ text: "", ends: ["turn_canceled"] })],
       [beta.turnId, completed("ANSWER")],
     ]);
+  });
+
+  test("a late Stop acknowledgement settles a legacy run reporting only idle", async () => {
+    const claude = new FakeClaude();
+    const { session, events } = await connect(claude);
+    const alpha = await session.startTurn("ALPHA");
+    await claude.received("ALPHA");
+    claude.emit(init, says("WORKING"));
+    await claude.drained();
+    let accept!: () => void;
+    claude.interrupt.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          accept = resolve;
+        }),
+    );
+    vi.useFakeTimers();
+    const timeout = expect(session.interrupt()).rejects.toThrow("Timed out");
+    await vi.advanceTimersByTimeAsync(3_000);
+    await timeout;
+    accept();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+    claude.emit(idle);
+    await claude.drained();
+    expect(recordedTurns(events).get(alpha.turnId)?.ends).toEqual(["turn_canceled"]);
+    const { turnId } = await session.startTurn("BETA");
+    await claude.received("BETA");
+    claude.emit(init, says("ANSWER"), success, idle);
+    await claude.drained();
+    expect(recordedTurns(events).get(turnId)).toEqual(completed("ANSWER"));
   });
 
   test("settles on idle when an older Claude Code reports nothing else for the prompt", async () => {

@@ -463,6 +463,7 @@ interface ForegroundPrompt {
   messageId: string;
   /** Stops waiting for Claude to start up. */
   cancelStart: () => void;
+  stop?: Promise<void>;
 }
 
 interface AsyncMessageInput<T> {
@@ -3368,22 +3369,53 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async interrupt(): Promise<void> {
-    // Stop Claude before announcing it: the announcement can bring the next prompt, which must run.
-    const stopped = this.stopMainSession();
-    if (this.autonomousTurn) {
-      this.flushPendingToolCalls();
-      this.completeAutonomousTurn();
+    const prompt = this.foregroundPrompt;
+    if (!prompt) return this.interruptPrompt(null);
+    if (prompt.stop) return prompt.stop;
+    prompt.stop = this.interruptPrompt(prompt);
+    try {
+      await prompt.stop;
+    } finally {
+      delete prompt.stop;
     }
-    if (this.foregroundPrompt) {
-      this.foregroundPrompt.cancelStart();
+  }
+
+  private async interruptPrompt(prompt: ForegroundPrompt | null): Promise<void> {
+    const owner = this.runs.owner;
+    const needsAck = prompt && owner.kind === "prompt" && owner.promptId === prompt.messageId;
+    const cancelPrompt = () => {
+      if (!prompt || this.foregroundPrompt !== prompt) return;
+      prompt.cancelStart();
       this.rejectAllPendingPermissions(new Error("Permission request canceled"));
       this.finishForegroundTurn({
         type: "turn_canceled",
         provider: "claude",
         reason: "Interrupted",
       });
+    };
+
+    // A prompt running in Claude can still produce output if Claude refuses Stop.
+    // A prompt held back during startup must be canceled before it can be sent.
+    const stopped = this.stopMainSession(
+      needsAck ? { promptId: prompt.messageId, acknowledge: cancelPrompt } : undefined,
+    );
+    if (this.autonomousTurn) {
+      this.flushPendingToolCalls();
+      this.completeAutonomousTurn();
     }
-    await stopped;
+    if (!needsAck) cancelPrompt();
+    try {
+      await stopped;
+    } catch (error) {
+      if (needsAck && this.foregroundPrompt === prompt) {
+        if (this.runs.resumeAfterRejectedStop(prompt.messageId)) throw error;
+        // A terminal event may beat a lost control reply.
+        cancelPrompt();
+        if (!this.runs.hasStoppedWork) return;
+      }
+      throw error;
+    }
+    cancelPrompt();
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
@@ -5835,23 +5867,46 @@ class ClaudeAgentSession implements AgentSession {
    * interrupt with nothing to stop reaches only background subagents and no result follows (and
    * kills them on a CLI that ignores perTaskStopAffordance).
    */
-  private async stopMainSession(): Promise<void> {
-    const messageIds = this.runs.stop();
+  private async stopMainSession(pending?: {
+    promptId: string;
+    acknowledge: () => void;
+  }): Promise<void> {
+    const messageIds = this.runs.stop(pending?.promptId);
     const query = this.query;
     if (!query || !this.runs.hasStoppedWork) return;
+    let current = true;
     const stop = async (): Promise<void> => {
       await this.withdrawMessages(query, messageIds);
+      if (!current || this.query !== query) return;
       if (!this.runs.hasStoppedWork) {
         if (this.query === query && this.runs.isIdle) this.runtimeSafety.notePromptWithdrawn();
         return;
       }
-      await Promise.all([query.interrupt(), this.runs.stoppedWorkSettled()]);
+      const settled = this.runs.stoppedWorkSettled();
+      const refused = pending && this.runs.trackInterrupt(pending.promptId);
+      try {
+        await query.interrupt();
+      } catch (error) {
+        refused?.();
+        throw error;
+      }
+      // Timing out the wait does not cancel an interrupt already sent to Claude.
+      // Both the run and the acknowledgement are scoped to the originating prompt.
+      if (pending && this.query === query) {
+        this.runs.confirmStop(pending.promptId);
+        pending.acknowledge();
+      }
+      await settled;
     };
-    await withTimeout({
-      promise: stop(),
-      timeoutMs: STOP_SETTLEMENT_TIMEOUT_MS,
-      label: "Claude finishing the interrupted turn",
-    });
+    try {
+      await withTimeout({
+        promise: stop(),
+        timeoutMs: STOP_SETTLEMENT_TIMEOUT_MS,
+        label: "Claude finishing the interrupted turn",
+      });
+    } finally {
+      current = false;
+    }
   }
 
   /**
