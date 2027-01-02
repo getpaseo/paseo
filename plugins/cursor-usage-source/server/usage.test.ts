@@ -66,12 +66,12 @@ function writeCursorAuthJsonAt(dir: string, accessToken: string): void {
   writeFileSync(join(dir, "auth.json"), JSON.stringify({ accessToken }));
 }
 
-function mockFetch(handlers: Map<string, () => Response>): typeof fetch {
-  return vi.fn(async (url: RequestInfo | URL) => {
+function mockFetch(handlers: Map<string, (init?: RequestInit) => Response>): typeof fetch {
+  return vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const key = url.toString();
     const handler = handlers.get(key);
     if (!handler) throw new Error(`Unmocked fetch: ${key}`);
-    return handler();
+    return handler(init);
   }) as unknown as typeof fetch;
 }
 
@@ -188,7 +188,7 @@ describe("cursor usage source", () => {
     });
   });
 
-  function usageWithPlan(planHandler: () => Response, apiPercentUsed = 0) {
+  function usageWithPlan(planHandler: (init?: RequestInit) => Response, apiPercentUsed = 0) {
     return mockFetch(
       new Map([
         [
@@ -212,7 +212,11 @@ describe("cursor usage source", () => {
     "suppresses the Third Party window on verified %s plans",
     async (planName, expectedLabel, apiPercentUsed) => {
       process.env["CURSOR_ACCESS_TOKEN"] = "fixture-token";
-      const api = usageWithPlan(() => jsonResponse({ planInfo: { planName } }), apiPercentUsed);
+      const planRequests: Array<RequestInit | undefined> = [];
+      const api = usageWithPlan((init) => {
+        planRequests.push(init);
+        return jsonResponse({ planInfo: { planName } });
+      }, apiPercentUsed);
 
       const report = await fetchFirst(api);
 
@@ -224,13 +228,7 @@ describe("cursor usage source", () => {
           expect.objectContaining({ id: "cursor_usage", usedPct: 100 }),
         ],
       });
-      expect(
-        report.status === "available"
-          ? report.windows.find((window) => window.id === "third_party_usage")
-          : undefined,
-      ).toBeUndefined();
-      expect(api).toHaveBeenCalledWith(
-        planEndpoint,
+      expect(planRequests).toEqual([
         expect.objectContaining({
           method: "POST",
           headers: expect.objectContaining({ Authorization: "Bearer fixture-token" }),
@@ -238,7 +236,7 @@ describe("cursor usage source", () => {
           redirect: "error",
           signal: expect.any(AbortSignal),
         }),
-      );
+      ]);
     },
   );
 
