@@ -13671,6 +13671,39 @@ describe("ACP promptFormElicitation", () => {
     expect(permissionRequests(session.events)).toEqual([]);
     finishClose?.();
   });
+
+  it("declines a form tagged for another nativeSessionId and accepts matching or omitted ids", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [formElicitingTransformer().transformer],
+    });
+    await sendPrompt(connection, "m-owner");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+
+    await expect(
+      agent().request("_vendor/elicit", {
+        nativeSessionId: "child-session",
+        message: "Subagent form",
+        requestedSchema: richSchema,
+      }),
+    ).resolves.toEqual({ action: "decline" });
+    expect(permissionRequests(events)).toEqual([]);
+
+    const matched = agent().request("_vendor/elicit", {
+      nativeSessionId: "connector-session",
+      message: "Root form",
+      requestedSchema: richSchema,
+    });
+    await waitForEvent(events, (event) => event.type === "session.permission");
+    const [permission] = permissionRequests(events);
+    await connection.send({
+      type: "session.permission",
+      sessionId: "session-1",
+      permissionId: permission.id,
+      response: { behavior: "deny" },
+    });
+    await expect(matched).resolves.toEqual({ action: "decline" });
+  });
 });
 
 describe("ACP notifications from other native sessions", () => {

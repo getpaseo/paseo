@@ -1946,6 +1946,10 @@ class AcpRuntime {
     };
   }
 
+  private matchesNativeSession(sessionId: string): boolean {
+    return this.nativeSessionId.length > 0 && sessionId === this.nativeSessionId;
+  }
+
   private promptFormElicitationForRequest(captured: {
     turn: ActivePrompt | null;
     stops: number;
@@ -1956,6 +1960,12 @@ class AcpRuntime {
         return Promise.resolve({ action: "cancel" });
       }
       if (!this.isOpen || !captured.turn || this.activePrompt !== captured.turn) {
+        return Promise.resolve({ action: "decline" });
+      }
+      if (
+        request.nativeSessionId !== undefined &&
+        !this.matchesNativeSession(request.nativeSessionId)
+      ) {
         return Promise.resolve({ action: "decline" });
       }
       return this.promptForm(

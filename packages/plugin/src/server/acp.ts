@@ -215,6 +215,8 @@ export interface AcpFormElicitationRequest {
   message: string;
   requestedSchema: Readonly<Record<string, JsonValue>>;
   title?: string;
+  /** When provided, declines unless it matches this session's native ACP session ID. */
+  readonly nativeSessionId?: string;
 }
 
 export type AcpFormElicitationResult =

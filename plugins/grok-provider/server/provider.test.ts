@@ -1679,6 +1679,8 @@ describe("Grok Build MCP form elicitation", () => {
     ["non-object requestedSchema", elicit({ requestedSchema: "invalid" })],
     ["missing serverName", elicit({ serverName: undefined })],
     ["missing message", elicit({ message: undefined })],
+    ["non-string sessionId", elicit({ sessionId: 42 })],
+    ["mismatched sessionId", elicit({ sessionId: "child-session" })],
     [
       "unsupported number field",
       elicit({
@@ -1693,6 +1695,14 @@ describe("Grok Build MCP form elicitation", () => {
     const log = await readLog(session.directory);
     expect(log.find((entry) => entry.id === "ask-0")?.result).toEqual({ outcome: "decline" });
     expect(session.events.some((event) => event.type === "session.permission")).toBe(false);
+  });
+
+  it("prompts when sessionId is omitted on an active turn", async () => {
+    const session = await asked(elicit({ sessionId: undefined }));
+
+    await expect(session.answer({ behavior: "deny" })).resolves.toEqual({
+      outcome: "decline",
+    });
   });
 });
 

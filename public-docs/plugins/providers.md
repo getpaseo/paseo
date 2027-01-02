@@ -833,8 +833,9 @@ export const vendorExtensions: AcpTransformer = {
   `{ behavior: "deny" }` when the turn stops, the session closes, or the agent disconnects.
   `promptFormElicitation` shows an MCP form schema on the question card during an active turn,
   resolves `{ action: "accept", content }` with validated answers, `{ action: "decline" }` when
-  denied, unsupported, or outside an active turn, and `{ action: "cancel" }` when the turn ends
-  or is stopped, the session closes, or the agent disconnects.
+  denied, unsupported, outside an active turn, or tagged for a different `nativeSessionId`, and
+  `{ action: "cancel" }` when the turn ends or is stopped, the session closes, or the agent
+  disconnects.
 - `steer` delivers a follow-up into the running turn. Return `"steered"` once the agent has
   accepted it. Implementing the hook advertises `prompt.steer`.
 - `notification` can return `usage` and `metrics` updates as well as commands, config, timeline
