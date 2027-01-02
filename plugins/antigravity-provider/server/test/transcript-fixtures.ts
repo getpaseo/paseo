@@ -102,6 +102,33 @@ export function subagentErrorNoticeRecord(
   };
 }
 
+export function allSubagentsStoppedNoticeRecord(
+  stepIndex: number,
+  reason: string,
+  options?: {
+    timestamp?: string;
+    sender?: string;
+  },
+): {
+  step_index: number;
+  source: "SYSTEM";
+  type: "SYSTEM_MESSAGE";
+  status: "DONE";
+  created_at: string;
+  content: string;
+} {
+  const timestamp = options?.timestamp ?? "2026-12-23T06:41:39Z";
+  const sender = options?.sender ?? "system";
+  return {
+    step_index: stepIndex,
+    source: "SYSTEM",
+    type: "SYSTEM_MESSAGE",
+    status: "DONE",
+    created_at: timestamp,
+    content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=${timestamp} sender=${sender} priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to ${reason}. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>`,
+  };
+}
+
 export function killSubagentRecords(
   stepIndex: number,
   conversationId: string,
