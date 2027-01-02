@@ -11,6 +11,7 @@ import {
 } from "../src/server/speech/providers/local/sherpa/sherpa-runtime-env.js";
 import { spawnIsolatedSupervisor } from "../src/test-utils/isolated-supervisor.js";
 import { createTempDir } from "../src/test-utils/temp-dir.js";
+import { signalProcessTree } from "../src/utils/tree-kill.js";
 
 const loaderKey = sherpaLoaderEnvKey();
 const loaderEnv = resolveSherpaLoaderEnv();
@@ -93,7 +94,7 @@ async function reportFromDaemonWorker({
       cause: error,
     });
   } finally {
-    child.kill("SIGTERM");
+    await signalProcessTree(child, "SIGKILL");
     await closed;
   }
 }
