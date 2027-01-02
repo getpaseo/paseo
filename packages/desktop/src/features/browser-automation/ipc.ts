@@ -1,4 +1,3 @@
-import { nativeImage } from "electron";
 import { BrowserAutomationExecuteRequestSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type {
   BrowserAutomationConsoleLogEntry,
@@ -20,7 +19,7 @@ import {
   promptShimInstallScript,
   promptShimRestoreScript,
 } from "./dialog-handling.js";
-import { BrowserTabClosedError, executeAutomationCommand, hasPaintedPixels } from "./service.js";
+import { BrowserTabClosedError, executeAutomationCommand } from "./service.js";
 import {
   guardHostPointerFocus,
   type FocusGuardHostWebContents,
@@ -83,6 +82,14 @@ interface WebContentsDebugger {
   on?(event: "detach", listener: () => void): void;
 }
 
+interface BrowserAutomationFrame {
+  executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
+}
+
+interface BrowserAutomationMainFrame {
+  readonly framesInSubtree: ReadonlyArray<BrowserAutomationFrame>;
+}
+
 interface BrowserAutomationWebContents {
   on(
     event: "console-message",
@@ -104,6 +111,7 @@ interface BrowserAutomationWebContents {
   removeListener(event: "destroyed", listener: () => void): void;
   readonly id: number;
   readonly debugger: WebContentsDebugger;
+  readonly mainFrame?: BrowserAutomationMainFrame;
   getURL(): string;
   getTitle(): string;
   canGoBack(): boolean;
@@ -143,12 +151,18 @@ export function adaptWebContents(
     isDestroyed: () => contents.isDestroyed(),
     executeJavaScript: (code: string) =>
       executePageScript({ contents, contentsId, cdpQueue, code }),
+    executeJavaScriptInAllFrames: async (code: string) => {
+      const frames = contents.mainFrame?.framesInSubtree;
+      if (!frames || frames.length === 0) {
+        return [await executePageScript({ contents, contentsId, cdpQueue, code })];
+      }
+      return Promise.all(frames.map((frame) => frame.executeJavaScript(code).catch(() => false)));
+    },
     loadURL: (url: string) => contents.loadURL(url),
     goBack: () => contents.goBack(),
     goForward: () => contents.goForward(),
     reload: () => contents.reload(),
     captureFrame: (signal) => captureViewportFrame(contents, signal),
-    decodePng: (png) => nativeImage.createFromBuffer(Buffer.from(png)),
     invalidate: () => contents.invalidate(),
     withFrameProduction: async (capture) => {
       const previous = contents.getBackgroundThrottling();
@@ -333,9 +347,6 @@ function captureViewportFrame(
       // A resized resident guest can paint while capturePage's surface-copy
       // request remains pending. Subscribe to its rendered frames instead.
       contents.beginFrameSubscription(false, (image) => {
-        // Keep the subscription open until the page has painted; the capture
-        // budget turns a page that never paints into screenshot_no_frame.
-        if (!hasPaintedPixels(image)) return;
         stop();
         resolve(image);
       });

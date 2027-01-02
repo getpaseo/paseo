@@ -59,6 +59,42 @@ export function isPaseoBrowserWebviewAttach(input: {
   return parsed.route === "local" || (input.isAllowedHostPartition?.(input.partition) ?? false);
 }
 
+export interface PaseoBrowserWebviewPreferenceFields {
+  readonly nodeIntegration: boolean;
+  readonly nodeIntegrationInSubFrames: boolean;
+  readonly nodeIntegrationInWorker: boolean;
+  readonly contextIsolation: boolean;
+  readonly sandbox: boolean;
+  readonly webSecurity: boolean;
+  readonly webviewTag: boolean;
+  readonly allowRunningInsecureContent: boolean;
+  readonly transparent: boolean;
+}
+
+// Security baseline main.ts applies to every Paseo browser <webview> guest in its
+// will-attach-webview hook. Kept pure so the values stay unit-testable without Electron.
+export function buildPaseoBrowserWebviewPreferences(
+  existing: Partial<PaseoBrowserWebviewPreferenceFields> = {},
+): PaseoBrowserWebviewPreferenceFields {
+  return {
+    ...existing,
+    nodeIntegration: false,
+    // The sandboxed keyboard preload must run in every frame so focused iframes keep
+    // the same page-first shortcut boundary. Node integration remains disabled.
+    nodeIntegrationInSubFrames: true,
+    nodeIntegrationInWorker: false,
+    contextIsolation: true,
+    sandbox: true,
+    webSecurity: true,
+    webviewTag: false,
+    allowRunningInsecureContent: false,
+    // Guest pages paint their own opaque canvas. A transparent guest base shows
+    // the dark app shell through light pages that leave html/body background
+    // unset; opaque guests keep white pages white and color-scheme: dark pages dark.
+    transparent: false,
+  };
+}
+
 export function listRegisteredPaseoBrowserIds(): string[] {
   return browserRegistry.listBrowserIds();
 }

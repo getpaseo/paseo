@@ -5,18 +5,12 @@ import { adaptWebContents, HostSnapshotEngineRegistry } from "./ipc.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
 
 class FakeImage implements TabImage {
-  public constructor(private readonly alpha = 255) {}
-
   public toPNG(): Uint8Array {
     return new Uint8Array([137, 80, 78, 71]);
   }
 
   public getSize(): { width: number; height: number } {
     return { width: 640, height: 480 };
-  }
-
-  public toBitmap(): Uint8Array {
-    return new Uint8Array([0, 0, 0, 0, 10, 20, 30, this.alpha]);
   }
 }
 
@@ -144,6 +138,13 @@ class FakeWebContents {
   public readonly destroyedListeners = new Set<() => void>();
   public url = "https://example.com";
   public destroyed = false;
+  public mainFrame:
+    | {
+        readonly framesInSubtree: ReadonlyArray<{
+          executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
+        }>;
+      }
+    | undefined;
 
   public constructor(private readonly webContentsId: number) {}
 
@@ -181,7 +182,7 @@ class FakeWebContents {
     return this.destroyed;
   }
 
-  public executeJavaScript = async (_code: string): Promise<unknown> => null;
+  public executeJavaScript = async (_code: string): Promise<unknown> => true;
 
   public async loadURL(url: string): Promise<void> {
     this.loadedUrls.push(url);
@@ -312,6 +313,36 @@ describe("browser automation IPC adapter", () => {
     ]);
   });
 
+  test("runs scripts across every frame in the subtree and skips disposed frames", async () => {
+    const contents = new FakeWebContents(2101);
+    const calls: string[] = [];
+    const frame = (name: string, result: unknown, fail = false) => ({
+      executeJavaScript: async (): Promise<unknown> => {
+        calls.push(name);
+        if (fail) throw new Error("Render frame was disposed");
+        return result;
+      },
+    });
+    contents.mainFrame = {
+      framesInSubtree: [frame("main", false), frame("child", true), frame("disposed", false, true)],
+    };
+    const tab = adaptWebContents(contents);
+
+    await expect(tab.executeJavaScriptInAllFrames?.("probe")).resolves.toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect(calls).toEqual(["main", "child", "disposed"]);
+  });
+
+  test("falls back to the main frame when no frame tree is exposed", async () => {
+    const contents = new FakeWebContents(2102);
+    const tab = adaptWebContents(contents);
+
+    await expect(tab.executeJavaScriptInAllFrames?.("probe")).resolves.toEqual([true]);
+  });
+
   test("captures one rendered frame and releases the subscription", async () => {
     const contents = new FakeWebContents(20);
     const tab = adaptWebContents(contents);
@@ -325,19 +356,18 @@ describe("browser automation IPC adapter", () => {
     expect(contents.endedFrameSubscriptions).toBe(1);
   });
 
-  test("skips frames with no painted pixels and captures the first painted frame", async () => {
+  test("resolves the first rendered frame without inspecting its pixels", async () => {
     const contents = new FakeWebContents(2004);
     const tab = adaptWebContents(contents);
     const controller = new AbortController();
     const capture = tab.captureFrame(controller.signal);
-    const unpainted = new FakeImage(0);
-    const painted = new FakeImage(255);
+    const first = new FakeImage();
+    const later = new FakeImage();
 
-    contents.frameListener?.(unpainted);
-    expect(contents.frameListener).not.toBeNull();
-    contents.frameListener?.(painted);
+    contents.frameListener?.(first);
+    expect(await capture).toBe(first);
+    contents.frameListener?.(later);
 
-    expect(await capture).toBe(painted);
     expect(contents.frameListener).toBeNull();
     controller.abort();
     expect(contents.endedFrameSubscriptions).toBe(1);
@@ -440,7 +470,7 @@ describe("browser automation IPC adapter", () => {
   });
 
   test("attaches the debugger before sending a CDP command", async () => {
-    const contents = new FakeWebContents(22);
+    const contents = new FakeWebContents(2102);
     const tab = adaptWebContents(contents);
 
     const result = await tab.sendDebugCommand?.("Page.captureScreenshot", {
