@@ -682,8 +682,8 @@ export const vendorExtensions: AcpTransformer = {
   “method not found”。回合停止、会话关闭或 Agent 断开连接时，`promptPermission` 会以
   `{ behavior: "deny" }` 结束。`promptFormElicitation({ message, requestedSchema, title? })` 会把
   MCP 表单 schema 显示在提问卡片上：接受时返回 `{ action: "accept", content }`（已校验答案）；用户拒绝、
-  schema 不受支持或请求到达时没有正在运行的回合时返回 `{ action: "decline" }`；回合结束或停止、会话关闭或
-  Agent 断开连接时返回 `{ action: "cancel" }`。`context.nativeSessionId` 是 Agent 自己的会话 ID，
+  schema 不受支持或请求到达时没有正在运行的回合时返回 `{ action: "decline" }`；回合结束或停止、会话关闭、
+  Agent 断开连接或撤回请求时返回 `{ action: "cancel" }`。`context.nativeSessionId` 是 Agent 自己的会话 ID，
   在 Agent 打开会话之前不存在。询问用户前，请将它与请求中的会话 ID 比较，避免把其他会话的请求显示在
   当前会话里。
 - `steer` 把后续提示词送进正在运行的回合。Agent 接受后返回 `"steered"`。实现该钩子会声明

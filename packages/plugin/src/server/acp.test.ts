@@ -13467,6 +13467,47 @@ describe("ACP promptFormElicitation", () => {
     await expect.poll(() => outcomes).toEqual([{ action: "cancel" }]);
   });
 
+  it("cancels an open form when the agent withdraws the request", async () => {
+    const { events, agent, reply, permission } = await openPendingForm();
+
+    agent().notify("$/cancel_request", { requestId: agent().lastRequestId });
+
+    await expect(reply).resolves.toEqual({ action: "cancel" });
+    expect(events).toContainEqual({
+      type: "session.permission_resolved",
+      sessionId: "session-1",
+      permissionId: permission.id,
+    });
+  });
+
+  it("shows no form for a request withdrawn while the handler is still working", async () => {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [
+        formElicitingTransformer({ onEnter: entered.resolve, beforePrompt: () => gate.promise })
+          .transformer,
+      ],
+    });
+    await sendPrompt(connection, "m-1");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+    const reply = agent().request("_vendor/elicit", {
+      message: "Withdrawn form",
+      requestedSchema: richSchema,
+    });
+    const requestId = agent().lastRequestId;
+    await entered.promise;
+
+    agent().notify("$/cancel_request", { requestId });
+    // A later round trip proves the client has read the withdrawal.
+    await expect(agent().request("_vendor/unhandled", {})).rejects.toThrow();
+    gate.resolve();
+
+    await expect(reply).resolves.toEqual({ action: "cancel" });
+    expect(permissionRequests(events)).toEqual([]);
+  });
+
   it("auto-declines unsupported schemas and out-of-turn requests without prompting", async () => {
     let duringOpen: Promise<unknown> | undefined;
     const openSessionResult = await openExtensionSession({

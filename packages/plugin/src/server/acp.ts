@@ -236,9 +236,9 @@ export interface AcpRequestContext extends AcpContext {
   ): Promise<ProviderPermissionResponse>;
   /**
    * Shows an MCP form elicitation on the question card and resolves with the user's answer.
-   * Resolves `{ action: "cancel" }` when the turn ends or is stopped, the session closes, or the
-   * agent disconnects, including when that happens before this is called. Declines at once when no
-   * turn was running as the request arrived or when `requestedSchema` is unsupported.
+   * Resolves `{ action: "cancel" }` when the turn ends or is stopped, the session closes, the agent
+   * disconnects, or the agent withdraws the request, including before this is called. Declines at
+   * once when no turn was running as the request arrived or when `requestedSchema` is unsupported.
    */
   promptFormElicitation(request: AcpFormElicitationRequest): Promise<AcpFormElicitationResult>;
   /** Publishes an update to the session. */

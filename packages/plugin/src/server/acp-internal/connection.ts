@@ -1056,7 +1056,7 @@ class AcpRuntime {
       .onRequest(methods.client.elicitation.create, ({ params, signal }) =>
         this.createElicitation(params, signal),
       )
-      .onRequest("*", ({ method, params }) => this.incomingRequest(method, params))
+      .onRequest("*", ({ method, params, signal }) => this.incomingRequest(method, params, signal))
       .onNotification(methods.client.session.update, ({ params }) =>
         this.enqueueSessionUpdate(params),
       )
@@ -1964,9 +1964,11 @@ class AcpRuntime {
 
   private promptFormElicitationForRequest(
     arrival: RequestArrival,
+    signal: AbortSignal,
   ): AcpRequestContext["promptFormElicitation"] {
     return (request) => {
-      if (arrival.isExpired() || this.isInteractionClosed() || this.activePrompt?.cancelling) {
+      const withdrawn = signal.aborted || arrival.isExpired();
+      if (withdrawn || this.isInteractionClosed() || this.activePrompt?.cancelling) {
         return Promise.resolve({ action: "cancel" });
       }
       if (!this.isOpen || arrival.turnId === undefined) {
@@ -1983,14 +1985,19 @@ class AcpRuntime {
           title: request.title,
           turnId: arrival.turnId,
         },
+        signal,
       );
     };
   }
 
-  private async incomingRequest(method: string, params: unknown): Promise<Record<string, unknown>> {
+  private async incomingRequest(
+    method: string,
+    params: unknown,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown>> {
     const arrival = this.captureArrival();
     const promptPermission = this.promptPermissionForRequest(arrival);
-    const promptFormElicitation = this.promptFormElicitationForRequest(arrival);
+    const promptFormElicitation = this.promptFormElicitationForRequest(arrival, signal);
     await this.notificationLane;
     const request = { method, params: jsonValue(params ?? null) };
     const context: AcpRequestContext = {

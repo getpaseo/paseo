@@ -835,7 +835,7 @@ export const vendorExtensions: AcpTransformer = {
   question card. It resolves `{ action: "accept", content }` with validated answers,
   `{ action: "decline" }` when the user denies, the schema is unsupported, or no turn was running as
   the request arrived, and `{ action: "cancel" }` when the turn ends or is stopped, the session
-  closes, or the agent disconnects. `context.nativeSessionId` is the agent's own id for the session,
+  closes, or the agent disconnects or withdraws the request. `context.nativeSessionId` is the agent's own id for the session,
   absent until the agent has opened it. Compare it with the session id in a request before you ask
   the user, so that another session's request is not shown in this one.
 - `steer` delivers a follow-up into the running turn. Return `"steered"` once the agent has
