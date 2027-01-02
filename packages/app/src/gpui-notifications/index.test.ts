@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { normalizeNotificationPreferences } from "@getpaseo/protocol/notification-preferences";
-import { deliverAgentAttentionOsNotification } from "@/contexts/session-notifications";
+import {
+  createAgentAttentionDedupe,
+  deliverAgentAttentionOsNotification,
+} from "@/contexts/session-notifications";
 import {
   createNotificationOpenRouter,
   type NotificationOpenSource,
@@ -271,7 +274,7 @@ describe("agent attention end to end", () => {
       },
       isActivelyVisible: false,
       session: undefined,
-      attentionNotified: new Map(),
+      attentionDedupe: createAgentAttentionDedupe(),
       preferences: normalizeNotificationPreferences(undefined),
       sendNotification: gpui.sendNotification,
     });

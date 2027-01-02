@@ -5,11 +5,14 @@ import {
 } from "@getpaseo/protocol/notification-preferences";
 import { describe, expect, it } from "vitest";
 import { APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings/storage";
+import { createDeferred } from "@/test-utils/deferred";
 import {
+  createAgentAttentionDedupe,
   deliverAgentAttentionOsNotification,
   deliverPluginOsNotification,
   deliverTerminalAttentionOsNotification,
   getCurrentNotificationPreferences,
+  type OsNotificationSender,
 } from "./session-notifications";
 
 function createNotificationRecorder() {
@@ -45,6 +48,30 @@ function makeAgentAttentionParams(reason: "permission" | "error" | "finished", i
   };
 }
 
+function createAttentionDeliveryHarness(
+  reason: "permission" | "error" | "finished",
+  index: number,
+  sendNotification: OsNotificationSender,
+) {
+  const attentionDedupe = createAgentAttentionDedupe();
+  const base = makeAgentAttentionParams(reason, index);
+  const baseMs = new Date(base.timestamp).getTime();
+  return {
+    base,
+    timestampAt: (offsetMs: number) => new Date(baseMs + offsetMs).toISOString(),
+    deliver: (timestamp: string) =>
+      deliverAgentAttentionOsNotification({
+        serverId: "srv-1",
+        params: { ...base, timestamp },
+        isActivelyVisible: false,
+        session: undefined,
+        attentionDedupe,
+        preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+        sendNotification,
+      }),
+  };
+}
+
 describe("session OS notification filtering", () => {
   it("normalizes notification preferences from query cache or falls back to defaults", () => {
     const emptyClient = new QueryClient();
@@ -69,7 +96,7 @@ describe("session OS notification filtering", () => {
 
   it("with default preferences, notifies on permission, error, and terminalNeedsInput, and skips finished and terminalFinished", () => {
     const recorder = createNotificationRecorder();
-    const attentionNotified = new Map<string, number>();
+    const attentionDedupe = createAgentAttentionDedupe();
     const preferences = DEFAULT_NOTIFICATION_PREFERENCES;
 
     expect(
@@ -78,7 +105,7 @@ describe("session OS notification filtering", () => {
         params: makeAgentAttentionParams("permission", 1),
         isActivelyVisible: false,
         session: undefined,
-        attentionNotified,
+        attentionDedupe,
         preferences,
         sendNotification: recorder.sendNotification,
       }),
@@ -90,7 +117,7 @@ describe("session OS notification filtering", () => {
         params: makeAgentAttentionParams("error", 2),
         isActivelyVisible: false,
         session: undefined,
-        attentionNotified,
+        attentionDedupe,
         preferences,
         sendNotification: recorder.sendNotification,
       }),
@@ -102,7 +129,7 @@ describe("session OS notification filtering", () => {
         params: makeAgentAttentionParams("finished", 3),
         isActivelyVisible: false,
         session: undefined,
-        attentionNotified,
+        attentionDedupe,
         preferences,
         sendNotification: recorder.sendNotification,
       }),
@@ -153,7 +180,7 @@ describe("session OS notification filtering", () => {
 
   it("delivers finished notifications when agentFinished and terminalFinished are enabled", () => {
     const recorder = createNotificationRecorder();
-    const attentionNotified = new Map<string, number>();
+    const attentionDedupe = createAgentAttentionDedupe();
     const preferences: NotificationPreferences = {
       ...DEFAULT_NOTIFICATION_PREFERENCES,
       events: {
@@ -169,7 +196,7 @@ describe("session OS notification filtering", () => {
         params: makeAgentAttentionParams("finished", 1),
         isActivelyVisible: false,
         session: undefined,
-        attentionNotified,
+        attentionDedupe,
         preferences,
         sendNotification: recorder.sendNotification,
       }),
@@ -198,7 +225,7 @@ describe("session OS notification filtering", () => {
 
   it("does not consume the dedupe when the notification cannot be resolved, so a later resolvable call delivers", () => {
     const recorder = createNotificationRecorder();
-    const attentionNotified = new Map<string, number>();
+    const attentionDedupe = createAgentAttentionDedupe();
     const preferences = DEFAULT_NOTIFICATION_PREFERENCES;
     const params = makeAgentAttentionParams("permission", 7);
 
@@ -208,12 +235,11 @@ describe("session OS notification filtering", () => {
         params: { ...params, notification: undefined },
         isActivelyVisible: false,
         session: undefined,
-        attentionNotified,
+        attentionDedupe,
         preferences,
         sendNotification: recorder.sendNotification,
       }),
     ).toBe(false);
-    expect(attentionNotified.has(params.agentId)).toBe(false);
 
     expect(
       deliverAgentAttentionOsNotification({
@@ -221,7 +247,7 @@ describe("session OS notification filtering", () => {
         params,
         isActivelyVisible: false,
         session: undefined,
-        attentionNotified,
+        attentionDedupe,
         preferences,
         sendNotification: recorder.sendNotification,
       }),
@@ -262,11 +288,7 @@ describe("session OS notification filtering", () => {
       const recorder = createNotificationRecorder();
       let attempts = 0;
       const firstAttemptResults: Promise<boolean>[] = [];
-      const sendNotification = (payload: {
-        title: string;
-        body?: string;
-        data?: Record<string, unknown>;
-      }) => {
+      const harness = createAttentionDeliveryHarness(reason, index, (payload) => {
         attempts += 1;
         if (attempts === 1) {
           const result = firstOutcome();
@@ -274,23 +296,12 @@ describe("session OS notification filtering", () => {
           return result;
         }
         return recorder.sendNotification(payload);
-      };
-      const attentionNotified = new Map<string, number>();
-      const input = {
-        serverId: "srv-1",
-        params: makeAgentAttentionParams(reason, index),
-        isActivelyVisible: false,
-        session: undefined,
-        attentionNotified,
-        preferences: DEFAULT_NOTIFICATION_PREFERENCES,
-        sendNotification,
-      };
+      });
 
-      expect(deliverAgentAttentionOsNotification(input)).toBe(expectedFirstReturn);
+      expect(harness.deliver(harness.base.timestamp)).toBe(expectedFirstReturn);
       await Promise.allSettled(firstAttemptResults);
-      expect(attentionNotified.has(input.params.agentId)).toBe(false);
 
-      expect(deliverAgentAttentionOsNotification(input)).toBe(true);
+      expect(harness.deliver(harness.base.timestamp)).toBe(true);
       expect(attempts).toBe(2);
       expect(recorder.sent).toEqual([expect.objectContaining({ title: expectedTitle })]);
     },
@@ -298,133 +309,83 @@ describe("session OS notification filtering", () => {
 
   it("restores the prior dedupe timestamp when a newer send fails, keeping earlier events deduped", async () => {
     let attempts = 0;
-    let secondResult: Promise<boolean> | null = null;
-    const sendNotification = () => {
+    const secondSend = createDeferred<boolean>();
+    const harness = createAttentionDeliveryHarness("error", 12, () => {
       attempts += 1;
-      if (attempts === 2) {
-        secondResult = Promise.resolve(false);
-        return secondResult;
-      }
-      return Promise.resolve(true);
-    };
-    const attentionNotified = new Map<string, number>();
-    const first = makeAgentAttentionParams("error", 12);
-    const secondTimestamp = new Date(new Date(first.timestamp).getTime() + 1000).toISOString();
-    const deliver = (timestamp: string) =>
-      deliverAgentAttentionOsNotification({
-        serverId: "srv-1",
-        params: { ...first, timestamp },
-        isActivelyVisible: false,
-        session: undefined,
-        attentionNotified,
-        preferences: DEFAULT_NOTIFICATION_PREFERENCES,
-        sendNotification,
-      });
+      return attempts === 2 ? secondSend.promise : Promise.resolve(true);
+    });
+    const tFirst = harness.timestampAt(0);
+    const tSecond = harness.timestampAt(1000);
 
-    expect(deliver(first.timestamp)).toBe(true);
-    expect(deliver(secondTimestamp)).toBe(true);
-    await secondResult;
+    expect(harness.deliver(tFirst)).toBe(true);
+    expect(harness.deliver(tSecond)).toBe(true);
+    secondSend.resolve(false);
+    await secondSend.promise;
 
     // Prior delivered timestamp stays deduped; failed newer timestamp can retry.
-    expect(attentionNotified.get(first.agentId)).toBe(new Date(first.timestamp).getTime());
-    expect(deliver(first.timestamp)).toBe(false);
-    expect(deliver(secondTimestamp)).toBe(true);
+    expect(harness.deliver(tFirst)).toBe(false);
+    expect(harness.deliver(tSecond)).toBe(true);
     expect(attempts).toBe(3);
   });
 
   it("keeps only the prior confirmed timestamp when two overlapping sends fail in order", async () => {
-    let resolveFirstFailure: (delivered: boolean) => void = () => {};
-    let resolveSecondFailure: (delivered: boolean) => void = () => {};
-    const firstFailure = new Promise<boolean>((resolve) => {
-      resolveFirstFailure = resolve;
-    });
-    const secondFailure = new Promise<boolean>((resolve) => {
-      resolveSecondFailure = resolve;
-    });
+    const firstFailure = createDeferred<boolean>();
+    const secondFailure = createDeferred<boolean>();
     let attempts = 0;
-    const sendNotification = () => {
+    const harness = createAttentionDeliveryHarness("error", 13, () => {
       attempts += 1;
-      if (attempts === 2) return firstFailure;
-      if (attempts === 3) return secondFailure;
+      if (attempts === 2) return firstFailure.promise;
+      if (attempts === 3) return secondFailure.promise;
       return Promise.resolve(true);
-    };
-    const attentionNotified = new Map<string, number>();
-    const base = makeAgentAttentionParams("error", 13);
-    const baseMs = new Date(base.timestamp).getTime();
-    const tConfirmed = base.timestamp;
-    const tFirstFailure = new Date(baseMs + 1000).toISOString();
-    const tSecondFailure = new Date(baseMs + 2000).toISOString();
-    const deliver = (timestamp: string) =>
-      deliverAgentAttentionOsNotification({
-        serverId: "srv-1",
-        params: { ...base, timestamp },
-        isActivelyVisible: false,
-        session: undefined,
-        attentionNotified,
-        preferences: DEFAULT_NOTIFICATION_PREFERENCES,
-        sendNotification,
-      });
+    });
+    const tConfirmed = harness.timestampAt(0);
+    const tFirstFailure = harness.timestampAt(1000);
+    const tSecondFailure = harness.timestampAt(2000);
 
     // Initial delivery succeeds; two later sends overlap and both fail in FIFO order.
-    expect(deliver(tConfirmed)).toBe(true);
-    expect(deliver(tFirstFailure)).toBe(true);
-    expect(deliver(tSecondFailure)).toBe(true);
+    expect(harness.deliver(tConfirmed)).toBe(true);
+    expect(harness.deliver(tFirstFailure)).toBe(true);
+    expect(harness.deliver(tSecondFailure)).toBe(true);
 
-    resolveFirstFailure(false);
-    await firstFailure;
-    resolveSecondFailure(false);
-    await secondFailure;
+    firstFailure.resolve(false);
+    await firstFailure.promise;
+    secondFailure.resolve(false);
+    await secondFailure.promise;
 
-    expect(attentionNotified.get(base.agentId)).toBe(baseMs);
-    expect(deliver(tConfirmed)).toBe(false);
-    expect(deliver(tFirstFailure)).toBe(true);
+    expect(harness.deliver(tConfirmed)).toBe(false);
+    expect(harness.deliver(tFirstFailure)).toBe(true);
     expect(attempts).toBe(4);
   });
 
   it("dedupes a concurrent delivery while the first send is pending and never rolls back a newer entry", async () => {
-    let resolveFirst: (delivered: boolean) => void = () => {};
-    const firstSend = new Promise<boolean>((resolve) => {
-      resolveFirst = resolve;
-    });
+    const firstSend = createDeferred<boolean>();
     let attempts = 0;
-    const sendNotification = () => {
+    const harness = createAttentionDeliveryHarness("error", 10, () => {
       attempts += 1;
-      return attempts === 1 ? firstSend : Promise.resolve(true);
-    };
-    const attentionNotified = new Map<string, number>();
-    const base = makeAgentAttentionParams("error", 10);
-    const laterTimestamp = new Date(new Date(base.timestamp).getTime() + 1000).toISOString();
-    const deliver = (timestamp: string) =>
-      deliverAgentAttentionOsNotification({
-        serverId: "srv-1",
-        params: { ...base, timestamp },
-        isActivelyVisible: false,
-        session: undefined,
-        attentionNotified,
-        preferences: DEFAULT_NOTIFICATION_PREFERENCES,
-        sendNotification,
-      });
+      return attempts === 1 ? firstSend.promise : Promise.resolve(true);
+    });
+    const tFirst = harness.timestampAt(0);
+    const tLater = harness.timestampAt(1000);
 
     // First delivery is in flight; the same timestamp is deduped without a second send.
-    expect(deliver(base.timestamp)).toBe(true);
-    expect(deliver(base.timestamp)).toBe(false);
+    expect(harness.deliver(tFirst)).toBe(true);
+    expect(harness.deliver(tFirst)).toBe(false);
     expect(attempts).toBe(1);
 
     // A newer timestamp supersedes the pending entry and delivers.
-    expect(deliver(laterTimestamp)).toBe(true);
+    expect(harness.deliver(tLater)).toBe(true);
     expect(attempts).toBe(2);
 
     // The first send now reports failure: its rollback must not delete the newer entry.
-    resolveFirst(false);
-    await firstSend;
-    expect(attentionNotified.get(base.agentId)).toBe(new Date(laterTimestamp).getTime());
-    expect(deliver(laterTimestamp)).toBe(false);
+    firstSend.resolve(false);
+    await firstSend.promise;
+    expect(harness.deliver(tLater)).toBe(false);
     expect(attempts).toBe(2);
   });
 
   it("blocks all agent and terminal notifications when master enabled is false", () => {
     const recorder = createNotificationRecorder();
-    const attentionNotified = new Map<string, number>();
+    const attentionDedupe = createAgentAttentionDedupe();
     const preferences: NotificationPreferences = {
       enabled: false,
       hidePreviews: false,
@@ -448,7 +409,7 @@ describe("session OS notification filtering", () => {
           params: makeAgentAttentionParams(reason),
           isActivelyVisible: false,
           session: undefined,
-          attentionNotified,
+          attentionDedupe,
           preferences,
           sendNotification: recorder.sendNotification,
         }),
