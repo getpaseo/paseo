@@ -1,43 +1,60 @@
 /* oxlint-disable import/no-unassigned-import -- Install runtime globals before app modules evaluate. */
 import "./bootstrap";
 import "../src/styles/unistyles";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { useCallback, useEffect, useState } from "react";
 import { AppRegistry, Modal, Pressable, Text, TextInput, View } from "react-native";
 import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
-import { KeyboardRoot } from "../src/keyboard/internal/keyboard-root.gpui";
-import { useOverlayKeys } from "../src/keyboard/internal/overlay-registration.gpui";
-import { overlays } from "../src/keyboard/internal/overlays";
-import { subscribeHardwareKeyboard } from "../src/keyboard/internal/sources/hardware.gpui";
+import { CoreActionsProvider } from "../src/core-actions";
+import {
+  KeyboardRoot,
+  dispatchTopOverlayKeyDown,
+  subscribeHardwareKeyboard,
+  useOverlayRegistration,
+} from "../src/keyboard";
 import { UnistylesProvider } from "./adapters/unistyles";
 
 UnistylesRuntime.setAdaptiveThemes(false);
 UnistylesRuntime.setTheme("dark");
 
 const INITIAL_TITLE = "Initial Title";
+const DEFAULT_OVERLAY_KEYS = ["Escape"];
 
-function CommandCenterOverlay({ onOpenRename, onClose }) {
-  const [query, setQuery] = useState("");
+function useEscapeOverlay(onEscape, keys = DEFAULT_OVERLAY_KEYS) {
   const onKeyDown = useCallback(
     (event) => {
       if (event.code === "Escape" || event.key === "Escape") {
-        onClose();
+        onEscape();
         return true;
       }
       return false;
     },
-    [onClose],
+    [onEscape],
   );
-  useOverlayKeys({
+  return useOverlayRegistration({
     active: true,
     layer: 100,
-    keys: ["Escape", "Enter"],
+    manageFocus: true,
+    keys,
     onKeyDown,
   });
+}
+
+function CommandCenterOverlay({ onOpenRename, onOverlayEscape, onRequestClose }) {
+  const [query, setQuery] = useState("");
+  const overlay = useEscapeOverlay(onOverlayEscape, ["Escape", "Enter"]);
 
   return (
-    <Modal visible transparent animationType="none" onRequestClose={onClose}>
+    <Modal visible transparent animationType="none" onRequestClose={onRequestClose}>
       <View style={styles.backdrop}>
-        <View testID="cc-dialog" role="dialog" aria-modal tabIndex={-1} style={styles.dialog}>
+        <View
+          ref={overlay.ref}
+          testID="cc-dialog"
+          role="dialog"
+          aria-modal
+          tabIndex={-1}
+          style={styles.dialog}
+        >
           <Text style={styles.label}>Command Center</Text>
           <TextInput
             testID="cc-input"
@@ -54,24 +71,9 @@ function CommandCenterOverlay({ onOpenRename, onClose }) {
   );
 }
 
-function RenameOverlay({ onSubmit, onClose }) {
+function RenameOverlay({ onSubmit, onOverlayEscape, onRequestClose }) {
   const [value, setValue] = useState(INITIAL_TITLE);
-  const onKeyDown = useCallback(
-    (event) => {
-      if (event.code === "Escape" || event.key === "Escape") {
-        onClose();
-        return true;
-      }
-      return false;
-    },
-    [onClose],
-  );
-  useOverlayKeys({
-    active: true,
-    layer: 100,
-    keys: ["Escape"],
-    onKeyDown,
-  });
+  const overlay = useEscapeOverlay(onOverlayEscape);
 
   const handleSubmit = useCallback(() => {
     // Match RenameModal: keep modal open when title is unchanged.
@@ -82,9 +84,16 @@ function RenameOverlay({ onSubmit, onClose }) {
   }, [onSubmit, value]);
 
   return (
-    <Modal visible transparent animationType="none" onRequestClose={onClose}>
+    <Modal visible transparent animationType="none" onRequestClose={onRequestClose}>
       <View style={styles.backdrop}>
-        <View testID="rename-dialog" role="dialog" aria-modal tabIndex={-1} style={styles.dialog}>
+        <View
+          ref={overlay.ref}
+          testID="rename-dialog"
+          role="dialog"
+          aria-modal
+          tabIndex={-1}
+          style={styles.dialog}
+        >
           <Text style={styles.label}>Rename</Text>
           <TextInput
             testID="rename-input"
@@ -105,27 +114,19 @@ function RenameOverlay({ onSubmit, onClose }) {
 
 // Sibling View (no <Modal> wrapper) so Tab isolation depends strictly on `aria-modal`
 // being forwarded to `accessibilityViewIsModal` by View.desktop.js.
-function AriaModalSibling({ onClose }) {
+function AriaModalSibling({ onOverlayEscape, onPressClose }) {
   const [text, setText] = useState("modal");
-  const onKeyDown = useCallback(
-    (event) => {
-      if (event.code === "Escape" || event.key === "Escape") {
-        onClose();
-        return true;
-      }
-      return false;
-    },
-    [onClose],
-  );
-  useOverlayKeys({
-    active: true,
-    layer: 100,
-    keys: ["Escape"],
-    onKeyDown,
-  });
+  const overlay = useEscapeOverlay(onOverlayEscape);
 
   return (
-    <View testID="aria-modal-dialog" role="dialog" aria-modal tabIndex={-1} style={styles.dialog}>
+    <View
+      ref={overlay.ref}
+      testID="aria-modal-dialog"
+      role="dialog"
+      aria-modal
+      tabIndex={-1}
+      style={styles.dialog}
+    >
       <Text style={styles.label}>Isolated Dialog</Text>
       <TextInput
         testID="aria-modal-input"
@@ -134,7 +135,7 @@ function AriaModalSibling({ onClose }) {
         onChangeText={setText}
         style={styles.input}
       />
-      <Pressable testID="aria-modal-close-btn" onPress={onClose} style={styles.button}>
+      <Pressable testID="aria-modal-close-btn" onPress={onPressClose} style={styles.button}>
         <Text style={styles.buttonText}>Close</Text>
       </Pressable>
     </View>
@@ -145,12 +146,22 @@ function UnfocusedKeyboardRegression() {
   const [plainValue, setPlainValue] = useState("");
   const [activeOverlay, setActiveOverlay] = useState("none");
   const [cmdkCount, setCmdkCount] = useState(0);
-  const [escapeCount, setEscapeCount] = useState(0);
+  const [overlayEscapeCount, setOverlayEscapeCount] = useState(0);
+  const [requestCloseCount, setRequestCloseCount] = useState(0);
   const [renamedTitle, setRenamedTitle] = useState(INITIAL_TITLE);
   const [plainSubmitCount, setPlainSubmitCount] = useState(0);
 
-  const handleCloseOverlay = useCallback(() => {
-    setEscapeCount((count) => count + 1);
+  const handleOverlayEscape = useCallback(() => {
+    setOverlayEscapeCount((count) => count + 1);
+    setActiveOverlay("none");
+  }, []);
+
+  const handleRequestClose = useCallback(() => {
+    setRequestCloseCount((count) => count + 1);
+    setActiveOverlay("none");
+  }, []);
+
+  const handleCloseAriaModal = useCallback(() => {
     setActiveOverlay("none");
   }, []);
 
@@ -189,7 +200,7 @@ function UnfocusedKeyboardRegression() {
         preventDefault() {},
         stopPropagation() {},
       };
-      if (overlays.dispatch(synthetic)) {
+      if (dispatchTopOverlayKeyDown(synthetic)) {
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.code === "KeyK") {
@@ -204,7 +215,8 @@ function UnfocusedKeyboardRegression() {
       <View testID="scene" style={styles.root}>
         <View style={styles.statusRow}>
           <Text testID="cmdk-count">{String(cmdkCount)}</Text>
-          <Text testID="escape-count">{String(escapeCount)}</Text>
+          <Text testID="overlay-escape-count">{String(overlayEscapeCount)}</Text>
+          <Text testID="request-close-count">{String(requestCloseCount)}</Text>
           <Text testID="active-overlay">{activeOverlay}</Text>
           <Text testID="renamed-title">{renamedTitle}</Text>
           <Text testID="plain-submit-count">{String(plainSubmitCount)}</Text>
@@ -226,12 +238,25 @@ function UnfocusedKeyboardRegression() {
           </Pressable>
         </View>
         {activeOverlay === "command-center" ? (
-          <CommandCenterOverlay onOpenRename={handleOpenRename} onClose={handleCloseOverlay} />
+          <CommandCenterOverlay
+            onOpenRename={handleOpenRename}
+            onOverlayEscape={handleOverlayEscape}
+            onRequestClose={handleRequestClose}
+          />
         ) : null}
         {activeOverlay === "rename" ? (
-          <RenameOverlay onSubmit={handleRenameSubmit} onClose={handleCloseOverlay} />
+          <RenameOverlay
+            onSubmit={handleRenameSubmit}
+            onOverlayEscape={handleOverlayEscape}
+            onRequestClose={handleRequestClose}
+          />
         ) : null}
-        {activeOverlay === "aria-modal" ? <AriaModalSibling onClose={handleCloseOverlay} /> : null}
+        {activeOverlay === "aria-modal" ? (
+          <AriaModalSibling
+            onOverlayEscape={handleOverlayEscape}
+            onPressClose={handleCloseAriaModal}
+          />
+        ) : null}
       </View>
     </KeyboardRoot>
   );
@@ -272,10 +297,16 @@ const styles = StyleSheet.create({
   buttonText: { color: "#ffffff" },
 });
 
+const queryClient = new QueryClient();
+
 function UnfocusedKeyboardRegressionRoot() {
   return (
     <UnistylesProvider>
-      <UnfocusedKeyboardRegression />
+      <QueryClientProvider client={queryClient}>
+        <CoreActionsProvider>
+          <UnfocusedKeyboardRegression />
+        </CoreActionsProvider>
+      </QueryClientProvider>
     </UnistylesProvider>
   );
 }
