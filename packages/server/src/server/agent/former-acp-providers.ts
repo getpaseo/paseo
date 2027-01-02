@@ -11,6 +11,8 @@ export const BUNDLED_FORMER_ACP_PROVIDERS: ReadonlyArray<{
   { id: "mistral-vibe", defaultCommand: ["vibe-acp"] },
   // COMPAT(grokProvider): added in v0.24.0, remove after 2028-01-01 once legacy configs and handles have migrated.
   { id: "grok", defaultCommand: ["grok", "agent", "stdio"] },
+  // COMPAT(cursorProvider): added in v0.24.0, remove after 2028-01-01 once legacy configs and handles have migrated.
+  { id: "cursor", defaultCommand: ["cursor-agent", "acp"] },
 ];
 
 export const FORMER_ACP_PROVIDER_IDS: ReadonlySet<string> = new Set(

@@ -164,11 +164,12 @@ describe("ACP provider catalog", () => {
 });
 
 it.each([
-  { id: "goose", feature: "gooseProvider" },
-  { id: "hermes", feature: "hermesProvider" },
+  { id: "goose", feature: "gooseProvider", command: ["goose", "acp"] },
+  { id: "hermes", feature: "hermesProvider", command: ["hermes", "acp"] },
+  { id: "cursor", feature: "cursorProvider", command: ["cursor-agent", "acp"] },
 ] as const)(
   "adds bundled $id on capable hosts and uses the ACP config on older hosts",
-  ({ id, feature }) => {
+  ({ id, feature, command }) => {
     const entry = findProvider(id);
     expect(buildAcpProviderConfigPatch(entry, (supported) => supported === feature)).toEqual({
       providers: { [id]: { enabled: true } },
@@ -179,7 +180,7 @@ it.each([
           extends: "acp",
           label: entry.title,
           description: entry.description,
-          command: [id, "acp"],
+          command,
           env: {},
         },
       },

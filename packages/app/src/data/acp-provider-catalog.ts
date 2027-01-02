@@ -103,6 +103,7 @@ const CATALOG_DATA = [
   },
   {
     id: "cursor",
+    bundledProvider: { hostFeature: "cursorProvider" },
     title: "Cursor",
     description: "Cursor's coding agent",
     version: "2026.03.30",

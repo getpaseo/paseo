@@ -23,10 +23,6 @@ const mockState = vi.hoisted(() => {
       claude: [] as ConstructorEntry[],
       codex: [] as ConstructorEntry[],
       copilot: [] as ConstructorEntry[],
-      cursor: [] as Array<{
-        command: string[];
-        env?: Record<string, string>;
-      }>,
       trae: [] as Array<{
         command: string[];
         env?: Record<string, string>;
@@ -45,13 +41,12 @@ const mockState = vi.hoisted(() => {
     },
     isCommandAvailable: vi.fn(async (_command: string) => false),
     runtimeModels: new Map<string, AgentModelDefinition[]>(),
-    cursorListFeaturesConfigs: [] as AgentSessionConfig[],
+    kimiListFeaturesConfigs: [] as AgentSessionConfig[],
     codexNativeArchiveCalls: [] as Array<{ state: "archive" | "restore"; handle: unknown }>,
     reset() {
       this.constructorArgs.claude = [];
       this.constructorArgs.codex = [];
       this.constructorArgs.copilot = [];
-      this.constructorArgs.cursor = [];
       this.constructorArgs.trae = [];
       this.constructorArgs.kimi = [];
       this.constructorArgs.pi = [];
@@ -59,7 +54,7 @@ const mockState = vi.hoisted(() => {
       this.isCommandAvailable.mockReset();
       this.isCommandAvailable.mockImplementation(async (_command: string) => false);
       this.runtimeModels.clear();
-      this.cursorListFeaturesConfigs = [];
+      this.kimiListFeaturesConfigs = [];
       this.codexNativeArchiveCalls = [];
     },
   };
@@ -339,70 +334,6 @@ vi.mock("./providers/generic-acp-agent.js", () => ({
   },
 }));
 
-vi.mock("./providers/cursor-acp-agent.js", () => ({
-  CursorACPAgentClient: class CursorACPAgentClient {
-    readonly capabilities = {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-    };
-    readonly provider = "acp";
-    readonly runtimeSettings?: unknown;
-
-    constructor(options: { command: string[]; env?: Record<string, string> }) {
-      this.runtimeSettings = {
-        command: {
-          mode: "replace",
-          argv: options.command,
-        },
-        env: options.env,
-      };
-      mockState.constructorArgs.cursor.push({
-        command: options.command,
-        env: options.env,
-      });
-    }
-
-    async createSession(): Promise<never> {
-      throw new Error("not implemented");
-    }
-
-    async resumeSession(): Promise<never> {
-      throw new Error("not implemented");
-    }
-
-    async fetchCatalog(): Promise<ProviderCatalog> {
-      return {
-        models: mockState.runtimeModels.get(this.provider) ?? [],
-        modes: [],
-      };
-    }
-
-    async isAvailable(): Promise<boolean> {
-      return true;
-    }
-
-    async listControls(config: AgentSessionConfig): Promise<AgentDraftControls> {
-      mockState.cursorListFeaturesConfigs.push(config);
-      return {
-        options: config.providerOptions ?? {},
-        controls: [
-          {
-            type: "select",
-            key: "fast",
-            label: "Fast",
-            defaultValue: "false",
-            choices: [{ value: "false", label: "Off" }],
-          },
-        ],
-      };
-    }
-  },
-}));
-
 vi.mock("./providers/trae-acp-agent.js", () => ({
   TraeACPAgentClient: class TraeACPAgentClient {
     readonly capabilities = {
@@ -495,6 +426,22 @@ vi.mock("./providers/kimi-acp-agent.js", () => ({
 
     async isAvailable(): Promise<boolean> {
       return true;
+    }
+
+    async listControls(config: AgentSessionConfig): Promise<AgentDraftControls> {
+      mockState.kimiListFeaturesConfigs.push(config);
+      return {
+        options: config.providerOptions ?? {},
+        controls: [
+          {
+            type: "select",
+            key: "fast",
+            label: "Fast",
+            defaultValue: "false",
+            choices: [{ value: "false", label: "Off" }],
+          },
+        ],
+      };
     }
   },
 }));
@@ -771,7 +718,7 @@ test("a configured legacy Codex Fast default supplies the service_tier default",
   });
 });
 
-test("cursor provider extending acp uses CursorACPAgentClient", () => {
+test("cursor provider extending acp falls through to GenericACPAgentClient without a hardcoded branch", () => {
   const registry = buildProviderRegistry(logger, {
     providerOverrides: {
       cursor: {
@@ -786,40 +733,43 @@ test("cursor provider extending acp uses CursorACPAgentClient", () => {
   });
 
   expect(registry.cursor.createClient(logger).provider).toBe("cursor");
-  expect(mockState.constructorArgs.cursor).toEqual([
+  expect(mockState.constructorArgs.genericAcp).toEqual([
     {
       command: ["cursor-agent", "acp"],
       env: {
         CURSOR_AGENT_LOG: "debug",
       },
+      providerId: "cursor",
+      label: "Cursor",
     },
     {
       command: ["cursor-agent", "acp"],
       env: {
         CURSOR_AGENT_LOG: "debug",
       },
+      providerId: "cursor",
+      label: "Cursor",
     },
   ]);
-  expect(mockState.constructorArgs.genericAcp).toEqual([]);
 });
 
-test("wrapped cursor client lists ACP controls through the inner provider", async () => {
+test("wrapped custom ACP client lists ACP controls through the inner provider", async () => {
   const registry = buildProviderRegistry(logger, {
     providerOverrides: {
-      cursor: {
+      kimi: {
         extends: "acp",
-        label: "Cursor",
-        command: ["cursor-agent", "acp"],
+        label: "Kimi",
+        command: ["kimi", "acp"],
       },
     },
   });
 
-  const client = registry.cursor.createClient(logger);
+  const client = registry.kimi.createClient(logger);
 
   await expect(
     client.listControls?.({
-      provider: "cursor",
-      cwd: "/tmp/cursor",
+      provider: "kimi",
+      cwd: "/tmp/kimi",
     }),
   ).resolves.toEqual({
     controls: [
@@ -833,10 +783,10 @@ test("wrapped cursor client lists ACP controls through the inner provider", asyn
     ],
     options: {},
   });
-  expect(mockState.cursorListFeaturesConfigs).toEqual([
+  expect(mockState.kimiListFeaturesConfigs).toEqual([
     {
       provider: "acp",
-      cwd: "/tmp/cursor",
+      cwd: "/tmp/kimi",
     },
   ]);
 });

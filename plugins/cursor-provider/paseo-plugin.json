@@ -1,0 +1,1 @@
+{ "id": "cursor-provider", "requirements": { "paseo": ">=0.23.3" } }

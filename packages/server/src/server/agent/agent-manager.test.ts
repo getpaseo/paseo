@@ -108,7 +108,7 @@ import { buildProviderRegistry, type ProviderDefinition } from "./provider-regis
 import { mergeProviderOptions } from "./provider-options.js";
 
 import { OpenCodeV2AgentClient } from "./providers/opencode/v2/agent.js";
-import { CursorACPAgentClient } from "./providers/cursor-acp-agent.js";
+import { GenericACPAgentClient } from "./providers/generic-acp-agent.js";
 import { fileURLToPath } from "node:url";
 import { V2Harness } from "./providers/opencode/test-utils/v2-harness.js";
 
@@ -3584,8 +3584,8 @@ test("listDraftControls uses explicit model config without default model fetchin
   ]);
 });
 
-test("listDraftControls reports the Fast selection a fresh Cursor draft opens with", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-cursor-"));
+test("listDraftControls reports the Fast selection a fresh ACP draft opens with", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-acp-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const fakeAgentPath = fileURLToPath(
     new URL("./providers/test-utils/fake-acp-agent.mjs", import.meta.url),
@@ -3604,10 +3604,19 @@ test("listDraftControls reports the Fast selection a fresh Cursor draft opens wi
       },
     ],
   };
-  // The registry maps "cursor" onto the generic ACP provider id; this manager has no registry.
-  const client = new CursorACPAgentClient({
+  const client = new GenericACPAgentClient({
     logger,
     command: [process.execPath, fakeAgentPath, JSON.stringify(scenario)],
+    configFeatureOptions: [
+      {
+        id: "fast",
+        configId: "fast",
+        label: "Fast",
+        description: "Fast mode",
+        tooltip: "Select fast mode",
+        icon: "zap",
+      },
+    ],
   });
   const manager = new AgentManager({ clients: { acp: client }, registry: storage, logger });
   const controls = [
