@@ -2,7 +2,6 @@ import { DaemonConfigStore } from "../../daemon-config-store.js";
 import type { PaseoServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
 import { buildServiceTunnelExposureId } from "../../tunnels/index.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pino } from "pino";
@@ -20,6 +19,7 @@ import type {
   WorkspaceRegistry,
 } from "../../workspace-registry.js";
 import { createNoGitWorkspaceRuntimeSnapshot } from "../../test-utils/workspace-git-service-stub.js";
+import { listenOnIpv6LoopbackOnly } from "../../test-utils/loopback-listener.js";
 import {
   createStubScriptTerminalManager,
   type StubCreateTerminalCall,
@@ -335,24 +335,6 @@ describe("stop", () => {
 });
 
 describe("tunnels", () => {
-  function listenOnIpv6Loopback(): Promise<{ port: number; close(): Promise<void> }> {
-    return new Promise((resolve, reject) => {
-      const server = net.createServer((socket) => socket.destroy());
-      server.once("error", reject);
-      server.listen(0, "::1", () => {
-        const address = server.address();
-        if (address === null || typeof address === "string") {
-          reject(new Error("Server has no TCP address"));
-          return;
-        }
-        resolve({
-          port: address.port,
-          close: () => new Promise<void>((done) => server.close(() => done())),
-        });
-      });
-    });
-  }
-
   function createTunnelManager(targets: TunnelTarget[]): TunnelManager {
     const tunnelManager = new TunnelManager();
     tunnelManager.registerProvider({
@@ -388,7 +370,7 @@ describe("tunnels", () => {
   }
 
   test("opens a tunnel to the loopback address the service listens on, then closes it", async () => {
-    const listener = await listenOnIpv6Loopback();
+    const listener = await listenOnIpv6LoopbackOnly();
     try {
       const dir = writeServiceConfig(listener.port);
       const runtimeStore = new WorkspaceScriptRuntimeStore();
