@@ -8,6 +8,7 @@ import {
   type AgentStepStartResult,
   type WorkflowIntegration,
   type WorkflowIR,
+  type WorkflowRunEnd,
   type WorkflowStore,
 } from "../src/index.js";
 import {
@@ -604,8 +605,8 @@ describe("the memory store", () => {
     const accepted = await store.acceptRun({
       workflowId: "w",
       initialState: "work",
-      subjectData: {},
       inputs: {},
+      onConflict: { active: "keep", success: "replace" },
       now,
     });
     if (accepted.action !== "started") {
@@ -615,36 +616,72 @@ describe("the memory store", () => {
     const attempt = await store.beginStepAttempt({
       runId,
       stepId: "work",
-      incrementLoop: true,
       now,
     });
     return { store, runId, attemptId: attempt.id, now };
   }
 
-  it.each(["succeeded", "failed", "skipped", "cancelled"] as const)(
-    "changes neither a %s run nor its attempts",
-    async (status) => {
-      const { store, runId, attemptId, now } = await endedRun();
-      const ended = await store.transitionRun({ runId, status, now });
+  const ends: WorkflowRunEnd[] = [
+    { status: "succeeded", finishOutcome: "success" },
+    { status: "failed" },
+    { status: "skipped", finishOutcome: "skipped" },
+    { status: "cancelled" },
+  ];
 
-      await store.transitionRun({ runId, status: "running", currentState: "other", now });
-      await store.completeStepAttempt({
-        runId,
-        attemptId,
-        status: "completed",
-        outcome: "ok",
-        now,
-      });
+  it.each(ends)("changes neither a $status run nor its attempts", async (end) => {
+    const { store, runId, attemptId, now } = await endedRun();
+    const { status } = end;
+    await store.transitionState({
+      runId,
+      expectedStatus: ["running"],
+      next: { kind: "end", end },
+      now,
+    });
+    const ended = await store.loadRun(runId);
 
-      expect(await store.loadRun(runId)).toEqual(ended);
-    },
-  );
+    const moved = await store.transitionState({
+      runId,
+      expectedStatus: ["running", "waiting", status],
+      next: { kind: "continue", stateId: "other" },
+      now,
+    });
+    expect(moved).toBeUndefined();
+    const again = await store.transitionState({
+      runId,
+      expectedStatus: [status],
+      next: { kind: "end", end: { status: "failed" } },
+      now,
+    });
+    expect(again).toBeUndefined();
+    const settled = await store.settleStepAttempt({
+      runId,
+      attemptId,
+      attempt: { status: "completed", outcome: "ok" },
+      next: { kind: "continue", stateId: "other" },
+      now,
+    });
+    expect(settled).toBeUndefined();
+
+    expect(await store.loadRun(runId)).toEqual(ended);
+  });
 
   it("does not rewrite an attempt that already ended", async () => {
     const { store, runId, attemptId, now } = await endedRun();
-    await store.completeStepAttempt({ runId, attemptId, status: "cancelled", error: "stop", now });
+    await store.settleStepAttempt({
+      runId,
+      attemptId,
+      attempt: { status: "cancelled", error: "stop" },
+      next: { kind: "none" },
+      now,
+    });
 
-    await store.completeStepAttempt({ runId, attemptId, status: "completed", outcome: "ok", now });
+    await store.settleStepAttempt({
+      runId,
+      attemptId,
+      attempt: { status: "completed", outcome: "ok" },
+      next: { kind: "continue", stateId: "other" },
+      now,
+    });
 
     const run = await store.loadRun(runId);
     expect(run?.attempts[0]).toMatchObject({ status: "cancelled", error: "stop" });
@@ -667,7 +704,7 @@ states:
     on: { ok: success }
 `);
 
-  /** Runs `interrupt` once, just before or just after the store saves the branch's end. */
+  /** Runs `interrupt` once, just before or just after the store saves the branch's settlement. */
   function startInterrupted(
     moment: "before" | "after",
     interrupt: (
@@ -680,13 +717,13 @@ states:
     let interrupted = false;
     const store: WorkflowStore = {
       ...memory,
-      async completeStepAttempt(input) {
+      async settleStepAttempt(input) {
         const first = !interrupted;
         interrupted = true;
         if (first && moment === "before") {
           await interrupt(host.engine, input.runId, memory);
         }
-        const saved = await memory.completeStepAttempt(input);
+        const saved = await memory.settleStepAttempt(input);
         if (first && moment === "after") {
           await interrupt(host.engine, input.runId, memory);
         }
@@ -726,57 +763,37 @@ states:
       expect(host.runner.requests.map((request) => request.stepId)).toEqual(["work"]);
     },
   );
-
-  it("continues when the pause had read the run while it was still waiting", async () => {
-    const host = startInterrupted("after", (_engine, runId, store) =>
-      store.transitionRun({
-        runId,
-        status: "paused",
-        pausedFromStatus: "waiting",
-        now: new Date(0),
-      }),
-    );
-    const run = await host.start();
-
-    const resumed = await host.engine.resume(run.id);
-
-    expect(resumed.status).toBe("succeeded");
-  });
 });
 
 describe("a run that ended while it was being cancelled", () => {
-  it("publishes its output once", async () => {
+  it("keeps the end that landed first", async () => {
     const memory = createMemoryWorkflowStore();
-    let published = 0;
     const store: WorkflowStore = {
       ...memory,
-      async transitionRun(input) {
-        // The run succeeds after the cancel has read it and before the cancel writes.
-        if (input.status === "cancelled") {
-          await memory.transitionRun({ ...input, status: "succeeded" });
-        }
-        return memory.transitionRun(input);
-      },
-      async publishWorkflowOutput(output) {
-        published += 1;
-        return memory.publishWorkflowOutput(output);
+      async cancelRun(input) {
+        // The run succeeds after the cancel starts and before cancelRun commits.
+        await memory.transitionState({
+          runId: input.runId,
+          expectedStatus: ["running"],
+          next: { kind: "end", end: { status: "succeeded", finishOutcome: "success" } },
+          now: input.now,
+        });
+        return memory.cancelRun(input);
       },
     };
     const workflow = defineWorkflow({
-      id: "publishes",
+      id: "races",
       on: [{ event: "manual.run", next: "work" }],
-      publish: { key: "only", payload: { done: true } },
       steps: { work: step.agent({ prompt: "work", on: { ok: finish.success() } }) },
     });
     const { engine } = createEngine(workflow, {
       store,
       handler: () => ({ status: "running" }),
     });
-    const run = await engine.start({ workflowId: "publishes" });
+    const run = await engine.start({ workflowId: "races" });
 
     const cancelled = await engine.cancel(run.id);
 
     expect(cancelled.status).toBe("succeeded");
-    expect(published).toBe(0);
   });
 });

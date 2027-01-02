@@ -18,7 +18,7 @@ const sampleContext: ExpressionContext = {
   },
   prompt: "Please inspect this issue",
   inputs: { repo: "acme/override", retries: 3 },
-  subject: { key: "acme/widget#42", data: { priority: "p0" } },
+  run: { key: "acme/widget#42" },
   steps: {
     reproduce: {
       outcome: "reproduced",
@@ -67,10 +67,7 @@ describe("expressions and templates", () => {
     expect(evaluateExpression(parseExpression("paseo.prompt"), sampleContext)).toBe(
       "Please inspect this issue",
     );
-    expect(evaluateExpression(parseExpression("subject.key"), sampleContext)).toBe(
-      "acme/widget#42",
-    );
-    expect(evaluateExpression(parseExpression("subject.data.priority"), sampleContext)).toBe("p0");
+    expect(evaluateExpression(parseExpression("run.key"), sampleContext)).toBe("acme/widget#42");
     expect(evaluateExpression(parseExpression("steps.fix.attempts"), sampleContext)).toBe(2);
     expect(evaluateExpression(parseExpression("steps.fix.outcome"), sampleContext)).toBe(
       "pr_ready",

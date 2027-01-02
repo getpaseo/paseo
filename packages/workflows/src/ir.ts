@@ -18,6 +18,18 @@ import {
   type StepEvalState,
 } from "./internal/expression.js";
 import {
+  conflictPolicyRefusal,
+  mergeConflictPolicy,
+  readCallConflictPolicy,
+  readConflictPolicy,
+  type ActiveConflictRule,
+  type CallConflictPolicyIR,
+  type ConflictPolicy,
+  type ConflictPolicyIR,
+  type RefuseConflictPolicy,
+  type SuccessConflictRule,
+} from "./internal/conflict-policy.js";
+import {
   compileJsonSchema,
   findUndeclaredProperty,
   isZodSchema,
@@ -50,7 +62,13 @@ export { evaluateExpression, evaluateStringExpression, parseDurationMs };
 
 /** How a workflow can end its own run. Cancellation is external and is never one of them. */
 export type FinishStatus = "success" | "failed" | "skipped";
-export type SubjectConflictPolicy = "signal" | "queue" | "ignore" | "cancel_previous";
+export type {
+  ActiveConflictRule,
+  CallConflictPolicyIR,
+  ConflictPolicy,
+  ConflictPolicyIR,
+  SuccessConflictRule,
+};
 
 export type FinishTargetIR =
   | {
@@ -76,6 +94,10 @@ export interface TriggerIR {
   readonly connection?: string;
   readonly filters?: JsonObject;
   readonly recurrence?: TriggerRecurrenceIR;
+  /** Fills the workflow's inputs from the event. Inputs the caller passes win. */
+  readonly inputs?: Readonly<Record<string, ExprNode>>;
+  /** Overrides the workflow's `onConflict` for runs this trigger starts. */
+  readonly onConflict?: ConflictPolicyIR;
   readonly next: string;
 }
 
@@ -213,12 +235,13 @@ export interface IntegrationStepIR extends TimedStepBaseIR, StepLimitsIR {
   readonly auth?: Readonly<Record<string, AuthGrantIR>>;
 }
 
-export interface WaitWorkflowStepIR extends TimedStepBaseIR {
-  readonly kind: "wait_workflow";
+/** Runs another workflow and routes on how it ends. `on` maps that workflow's finish outcomes. */
+export interface WorkflowStepIR extends TimedStepBaseIR {
+  readonly kind: "workflow";
   readonly workflow: string;
-  readonly outputKey: ExprNode;
-  readonly dispatchIfMissing?: boolean;
-  readonly inputs?: Readonly<Record<string, ExprNode>>;
+  readonly inputs: Readonly<Record<string, ExprNode>>;
+  readonly onConflict?: CallConflictPolicyIR;
+  readonly onError?: TransitionTargetIR;
 }
 
 export interface GateStepIR extends TimedStepBaseIR {
@@ -250,21 +273,10 @@ export interface BranchStepIR extends StepCommonIR {
 export type StepIR =
   | AgentStepIR
   | IntegrationStepIR
-  | WaitWorkflowStepIR
+  | WorkflowStepIR
   | GateStepIR
   | SleepStepIR
   | BranchStepIR;
-
-export interface WorkflowSubjectIR {
-  readonly key: ExprNode;
-  readonly onConflict: SubjectConflictPolicy;
-}
-
-export interface WorkflowPublishIR {
-  readonly key: ExprNode;
-  readonly schema?: JsonSchema;
-  readonly payload: Readonly<Record<string, ExprNode>> | ExprNode;
-}
 
 export interface WorkflowIR {
   readonly version: 1;
@@ -274,10 +286,11 @@ export interface WorkflowIR {
   readonly intake?: JsonObject;
   readonly inputs?: Readonly<Record<string, InputSpecIR>>;
   readonly values?: Readonly<Record<string, ExprNode>>;
-  readonly subject?: WorkflowSubjectIR;
+  /** Identifies the unit of work a run is about. Absent means every run is its own. */
+  readonly key?: ExprNode;
+  readonly onConflict?: ConflictPolicyIR;
   readonly maxRuntimeMs?: number;
   readonly states: Readonly<Record<string, StepIR>>;
-  readonly publish?: WorkflowPublishIR;
 }
 
 export interface WorkflowValidationIssue {
@@ -305,14 +318,7 @@ const JsonObjectSchema: z.ZodType<JsonObject> = z.custom<JsonObject>(isJsonObjec
 const ExprPathSchema: z.ZodType<ExprPath> = z.union([
   z.object({ namespace: z.literal("event"), path: z.array(z.string().min(1)) }).strict(),
   z.object({ namespace: z.literal("inputs"), name: z.string().min(1) }).strict(),
-  z.object({ namespace: z.literal("subject"), field: z.literal("key") }).strict(),
-  z
-    .object({
-      namespace: z.literal("subject"),
-      field: z.literal("data"),
-      path: z.array(z.string().min(1)).min(1),
-    })
-    .strict(),
+  z.object({ namespace: z.literal("run"), field: z.literal("key") }).strict(),
   z
     .object({
       namespace: z.literal("steps"),
@@ -361,7 +367,8 @@ export const ExprNodeSchema: z.ZodType<ExprNode> = z.lazy(() =>
   ]),
 );
 
-class TargetRefusal extends Error {
+/** How a shared reader, which reports to whoever called it, stops reading a field of the IR. */
+class FieldRefusal extends Error {
   constructor(
     readonly field: string,
     message: string,
@@ -370,8 +377,22 @@ class TargetRefusal extends Error {
   }
 }
 
-function refuseTarget(field: string, message: string): never {
-  throw new TargetRefusal(field, message);
+function refuseField(field: string, message: string): never {
+  throw new FieldRefusal(field, message);
+}
+
+/** Turns what `read` refuses into an issue at that field. */
+function reportRefusal<Value>(context: z.RefinementCtx, read: () => Value): Value {
+  try {
+    return read();
+  } catch (error) {
+    if (!(error instanceof FieldRefusal)) {
+      throw error;
+    }
+    const path = error.field === "" ? [] : error.field.split(".");
+    context.addIssue({ code: "custom", path, message: error.message });
+    return z.NEVER;
+  }
 }
 
 function targetOutput(value: unknown, name: string): ExprNode {
@@ -379,30 +400,20 @@ function targetOutput(value: unknown, name: string): ExprNode {
   if (parsed.success) {
     return parsed.data;
   }
-  return refuseTarget(`outputs.${name}`, "an output must be an expression");
+  return refuseField(`outputs.${name}`, "an output must be an expression");
 }
 
 const TransitionTargetSchema: z.ZodType<TransitionTargetIR> = z
   .unknown()
-  .transform((value, context) => {
-    try {
+  .transform((value, context) =>
+    reportRefusal(context, () => {
       // IR spells every target out; the string shorthand belongs to the authoring forms.
       if (typeof value === "string") {
-        refuseTarget("", "a transition target is an object");
+        refuseField("", "a transition target is an object");
       }
-      return readTransitionTarget(value, { refuse: refuseTarget, output: targetOutput });
-    } catch (error) {
-      if (!(error instanceof TargetRefusal)) {
-        throw error;
-      }
-      let path: string[] = [];
-      if (error.field !== "") {
-        path = error.field.split(".");
-      }
-      context.addIssue({ code: "custom", path, message: error.message });
-      return z.NEVER;
-    }
-  });
+      return readTransitionTarget(value, { refuse: refuseField, output: targetOutput });
+    }),
+  );
 
 const TriggerRecurrenceSchema = z
   .object({
@@ -412,12 +423,23 @@ const TriggerRecurrenceSchema = z
   })
   .strict();
 
+/** IR holds the expanded rules, so only the object form reaches the shared reader. */
+function conflictRulesSchema<Rules>(
+  read: (raw: unknown, refuse: RefuseConflictPolicy) => Rules,
+): z.ZodType<Rules> {
+  return z
+    .record(z.string(), z.unknown())
+    .transform((raw, context) => reportRefusal(context, () => read(raw, refuseField)));
+}
+
 const TriggerIRSchema: z.ZodType<TriggerIR> = z
   .object({
     event: z.string().min(1),
     connection: z.string().min(1).optional(),
     filters: JsonObjectSchema.optional(),
     recurrence: TriggerRecurrenceSchema.optional(),
+    inputs: z.record(z.string().min(1), ExprNodeSchema).optional(),
+    onConflict: conflictRulesSchema(readConflictPolicy).optional(),
     next: z.string().min(1),
   })
   .strict();
@@ -564,14 +586,14 @@ const IntegrationStepSchema = z
   })
   .strict();
 
-const WaitWorkflowStepSchema = z
+const WorkflowStepSchema = z
   .object({
     ...TimedStepBaseFields,
-    kind: z.literal("wait_workflow"),
+    kind: z.literal("workflow"),
     workflow: z.string().min(1),
-    outputKey: ExprNodeSchema,
-    dispatchIfMissing: z.boolean().optional(),
-    inputs: z.record(z.string().min(1), ExprNodeSchema).optional(),
+    inputs: z.record(z.string().min(1), ExprNodeSchema),
+    onConflict: conflictRulesSchema(readCallConflictPolicy).optional(),
+    onError: TransitionTargetSchema.optional(),
   })
   .strict();
 
@@ -611,7 +633,7 @@ const BranchStepSchema = z
 const StepIRSchema: z.ZodType<StepIR> = z.discriminatedUnion("kind", [
   AgentStepSchema,
   IntegrationStepSchema,
-  WaitWorkflowStepSchema,
+  WorkflowStepSchema,
   GateStepSchema,
   SleepStepSchema,
   BranchStepSchema,
@@ -626,23 +648,10 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
     intake: JsonObjectSchema.optional(),
     inputs: z.record(z.string().min(1), InputSpecSchema).optional(),
     values: z.record(z.string().min(1), ExprNodeSchema).optional(),
-    subject: z
-      .object({
-        key: ExprNodeSchema,
-        onConflict: z.enum(["signal", "queue", "ignore", "cancel_previous"]),
-      })
-      .strict()
-      .optional(),
+    key: ExprNodeSchema.optional(),
+    onConflict: conflictRulesSchema(readConflictPolicy).optional(),
     maxRuntimeMs: z.number().int().positive().optional(),
     states: z.record(z.string().min(1), StepIRSchema),
-    publish: z
-      .object({
-        key: ExprNodeSchema,
-        schema: JsonObjectSchema.optional(),
-        payload: z.union([ExprNodeSchema, z.record(z.string().min(1), ExprNodeSchema)]),
-      })
-      .strict()
-      .optional(),
   })
   .strict();
 
@@ -656,7 +665,9 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
  * - All `steps.<id>.*` expression references point to existing states
  * - Gate choices are unique and `recommended` matches a declared choice
  * - Sleep steps declare either `durationMs` or `until` (not neither, not both)
- * - Output and publish JSON Schemas compile under strict AJV
+ * - `onConflict` rules can hold together, and no `workflow.call` trigger has conditions
+ * - No step calls its own workflow
+ * - Output JSON Schemas compile under strict AJV
  */
 function validateStateName(key: string, step: StepIR, issues: WorkflowValidationIssue[]): void {
   if ((FINISH_STATUSES as readonly string[]).includes(key)) {
@@ -768,19 +779,18 @@ export function validateWorkflowIR(
     issues.push({ path: "states", message: "workflow must declare at least one state" });
   }
   validateTriggers(ir.on, stateIds, issues);
+  validateConflictPolicies(ir, issues);
 
   const integrations = toIntegrationLookup(options.integrations);
   for (const [key, step] of Object.entries(ir.states)) {
     validateStepDefinition(key, step, integrations, issues);
   }
 
-  if (ir.publish?.schema !== undefined) {
-    try {
-      compileJsonSchema(ir.publish.schema);
-    } catch (error) {
+  for (const [key, step] of Object.entries(ir.states)) {
+    if (step.kind === "workflow" && step.workflow === ir.id) {
       issues.push({
-        path: "publish.schema",
-        message: error instanceof Error ? error.message : String(error),
+        path: `states.${key}.workflow`,
+        message: `step "${key}": workflow "${ir.id}" calls itself`,
       });
     }
   }
@@ -795,6 +805,22 @@ export function validateWorkflowIR(
   return ir;
 }
 
+function validateConflictPolicies(ir: WorkflowIR, issues: WorkflowValidationIssue[]): void {
+  const check = (path: string, trigger?: TriggerIR): void => {
+    const policy = mergeConflictPolicy(ir.onConflict, trigger?.onConflict);
+    const refusal = conflictPolicyRefusal(policy);
+    if (refusal !== undefined) {
+      issues.push({ path, message: refusal });
+    }
+  };
+  check("onConflict");
+  ir.on.forEach((trigger, index) => {
+    if (trigger.onConflict !== undefined) {
+      check(`on.${index}.onConflict`, trigger);
+    }
+  });
+}
+
 function validateTriggers(
   triggers: readonly TriggerIR[],
   stateIds: ReadonlySet<string>,
@@ -807,6 +833,13 @@ function validateTriggers(
       issues.push({
         path: `on.${i}.next`,
         message: `step "${trigger.next}" does not exist in states`,
+      });
+    }
+    // A call names the workflow it wants, so there is no event to match conditions against.
+    if (trigger.event === "workflow.call" && hasTriggerConditions(trigger)) {
+      issues.push({
+        path: `on.${i}`,
+        message: "a workflow.call trigger cannot have a connection or filters",
       });
     }
     if (unconditionedEvents.has(trigger.event)) {
@@ -865,12 +898,9 @@ function validateStepExpressionReferences(
         checkExpr(inputExpr, `${prefix}.input.${inputKey}`);
       }
       break;
-    case "wait_workflow":
-      checkExpr(step.outputKey, `${prefix}.outputKey`);
-      if (step.inputs !== undefined) {
-        for (const [inputKey, inputExpr] of Object.entries(step.inputs)) {
-          checkExpr(inputExpr, `${prefix}.inputs.${inputKey}`);
-        }
+    case "workflow":
+      for (const [inputKey, inputExpr] of Object.entries(step.inputs)) {
+        checkExpr(inputExpr, `${prefix}.inputs.${inputKey}`);
       }
       break;
     case "gate":
@@ -952,20 +982,15 @@ function validateExpressionReferences(
     }
   };
 
-  checkExpr(ir.subject?.key, "subject.key");
+  checkExpr(ir.key, "key");
   for (const [name, valueExpr] of Object.entries(ir.values ?? {})) {
     checkExpr(valueExpr, `values.${name}`);
   }
-  if (ir.publish !== undefined) {
-    checkExpr(ir.publish.key, "publish.key");
-    if ("kind" in ir.publish.payload) {
-      checkExpr(ir.publish.payload as ExprNode, "publish.payload");
-    } else {
-      for (const [field, fieldExpr] of Object.entries(ir.publish.payload)) {
-        checkExpr(fieldExpr, `publish.payload.${field}`);
-      }
+  ir.on.forEach((trigger, index) => {
+    for (const [name, inputExpr] of Object.entries(trigger.inputs ?? {})) {
+      checkExpr(inputExpr, `on.${index}.inputs.${name}`);
     }
-  }
+  });
 
   for (const [stateId, step] of Object.entries(ir.states)) {
     validateStepExpressionReferences(`states.${stateId}`, step, checkExpr);

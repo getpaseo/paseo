@@ -1,5 +1,11 @@
 import { load as parseYaml } from "js-yaml";
 import { assembleWorkflowIR, canonicalizeStep } from "./dsl.js";
+import {
+  readCallConflictPolicy,
+  readConflictPolicy,
+  type ConflictPolicyIR,
+  type RefuseConflictPolicy,
+} from "./internal/conflict-policy.js";
 import { parseDurationMs } from "./internal/duration.js";
 import {
   isJsonObject,
@@ -36,11 +42,10 @@ import {
   type StepLimitsIR,
   type StepPaceIR,
   type StepRetryIR,
-  type SubjectConflictPolicy,
   type TransitionTargetIR,
   type TriggerIR,
-  type WaitWorkflowStepIR,
   type WorkflowIR,
+  type WorkflowStepIR,
   type WorktreeTargetIR,
 } from "./ir.js";
 
@@ -93,6 +98,11 @@ const KNOWN_AGENT_STEP_KEYS = new Set([
 
 const REMOVED_STEP_KEYS = ["when", "if", "on_skipped", "onSkipped"];
 
+const REMOVED_WORKFLOW_KEYS = {
+  subject: 'use top-level "key" and "on_conflict"',
+  publish: 'give the finish "outputs" and call the workflow from a "kind: workflow" step',
+};
+
 const BRANCH_STEP_KEYS = new Set([
   "kind",
   "cases",
@@ -101,6 +111,32 @@ const BRANCH_STEP_KEYS = new Set([
   "maxLoops",
   "on_max_loops_exceeded",
   "onMaxLoopsExceeded",
+]);
+
+const WORKFLOW_STEP_KEYS = new Set([
+  "kind",
+  "workflow",
+  "inputs",
+  "on_conflict",
+  "onConflict",
+  "timeout",
+  "max_loops",
+  "maxLoops",
+  "on",
+  "on_error",
+  "onError",
+  "on_timeout",
+  "onTimeout",
+  "on_max_loops_exceeded",
+  "onMaxLoopsExceeded",
+]);
+
+/** Keys a workflow step is likely to be given by mistake, or from before 0.7.0. */
+const WORKFLOW_STEP_KEY_HINTS = new Map([
+  ["input", 'a workflow step passes its inputs under "inputs"; use "inputs"'],
+  ["output_key", '"output_key" was removed; the called workflow\'s "key" finds its run'],
+  ["correlation_key", '"correlation_key" was removed; the called workflow\'s "key" finds its run'],
+  ["dispatch_if_missing", '"dispatch_if_missing" was removed; a call always starts a missing run'],
 ]);
 
 const KNOWN_RETRY_KEYS = new Set(["max", "backoff", "strategy", "max_backoff", "maxBackoff"]);
@@ -130,6 +166,8 @@ export function compileWorkflowObject(raw: unknown): WorkflowIR {
   if (id === undefined || id.trim().length === 0) {
     throw new WorkflowYamlError("$", 'workflow requires a non-empty "id" or "name"');
   }
+
+  refuseRemovedWorkflowKeys(raw);
 
   const enabled = readOptionalBoolean(raw, "enabled", "$") ?? true;
   const intake = parseOptionalJsonObject(raw["intake"], "intake");
@@ -168,8 +206,9 @@ export function compileWorkflowObject(raw: unknown): WorkflowIR {
     }
   }
 
-  const subject = parseOptionalSubject(raw["subject"], "subject");
-  const publish = parseOptionalPublish(raw["publish"], "publish");
+  const keyRaw = readOptionalString(raw, "key", "$");
+  const key = keyRaw === undefined ? undefined : parseTemplateExpression(keyRaw);
+  const onConflict = parseOptionalConflictPolicy(readRawConflictPolicy(raw), "on_conflict");
 
   const ir = assembleWorkflowIR({
     id,
@@ -178,13 +217,21 @@ export function compileWorkflowObject(raw: unknown): WorkflowIR {
     intake,
     inputs,
     values,
-    subject,
+    key,
+    onConflict,
     maxRuntimeMs,
     states,
-    publish,
   });
 
   return validateWorkflowIR(ir);
+}
+
+function refuseRemovedWorkflowKeys(raw: Record<string, unknown>): void {
+  for (const [removed, instead] of Object.entries(REMOVED_WORKFLOW_KEYS)) {
+    if (raw[removed] !== undefined) {
+      throw new WorkflowYamlError(removed, `"${removed}" was removed; ${instead}`);
+    }
+  }
 }
 
 function parseOnList(value: unknown, path: string, shorthandNext?: string): readonly TriggerIR[] {
@@ -209,8 +256,21 @@ function parseOnList(value: unknown, path: string, shorthandNext?: string): read
       connection?: string;
       filters?: JsonObject;
       recurrence?: TriggerIR["recurrence"];
+      inputs?: TriggerIR["inputs"];
+      onConflict?: ConflictPolicyIR;
       next: string;
     } = { event, next };
+    const inputs = parseOptionalExprRecord(rawTrigger["inputs"], `${itemPath}.inputs`);
+    if (inputs !== undefined) {
+      trigger.inputs = inputs;
+    }
+    const onConflict = parseOptionalConflictPolicy(
+      readRawConflictPolicy(rawTrigger),
+      `${itemPath}.on_conflict`,
+    );
+    if (onConflict !== undefined) {
+      trigger.onConflict = onConflict;
+    }
     const connection = readOptionalString(rawTrigger, "connection", itemPath);
     if (connection !== undefined) {
       trigger.connection = connection;
@@ -246,8 +306,13 @@ function parseStep(stateId: string, raw: unknown, path: string): StepIR {
   if (kind === "agent") {
     return parseAgentStep(stateId, raw, path, false);
   }
+  if (kind === "workflow") {
+    return parseWorkflowStep(stateId, raw, path);
+  }
+  // Before the dotted form, which would read "wait.workflow" as an integration step.
   if (kind === "wait.workflow" || kind === "wait_workflow") {
-    return parseWaitWorkflowStep(stateId, raw, path);
+    const message = `"${kind}" was removed; call the other workflow with "kind: workflow"`;
+    throw new WorkflowYamlError(`${path}.kind`, message);
   }
   if (kind === "gate") {
     return parseGateStep(stateId, raw, path);
@@ -436,62 +501,41 @@ function parseIntegrationStep(
   }) as IntegrationStepIR;
 }
 
-function parseWaitWorkflowStep(
+function parseWorkflowStep(
   stateId: string,
   raw: Record<string, unknown>,
   path: string,
-): WaitWorkflowStepIR {
+): WorkflowStepIR {
   refuseStepLimits(raw, path);
-  refuseStepRetry(raw, path);
-  const maxLoops = parseOptionalPositiveInt(
-    raw["max_loops"] ?? raw["maxLoops"],
-    `${path}.max_loops`,
-  );
-  const workflow = readRequiredString(raw, "workflow", path);
-  const outputKeyRaw =
-    readOptionalString(raw, "output_key", path) ??
-    readOptionalString(raw, "outputKey", path) ??
-    readOptionalString(raw, "correlation_key", path) ??
-    readOptionalString(raw, "correlationKey", path);
-  if (outputKeyRaw === undefined) {
+  refuseStepRetry(raw, path, ["retry"]);
+  const unknown = Object.keys(raw).find((key) => !WORKFLOW_STEP_KEYS.has(key));
+  if (unknown !== undefined) {
+    const hint = WORKFLOW_STEP_KEY_HINTS.get(unknown);
     throw new WorkflowYamlError(
-      path,
-      'wait.workflow step requires "output_key" or "correlation_key"',
+      `${path}.${unknown}`,
+      hint ?? `"${unknown}" does not apply to a workflow step`,
     );
   }
-  const dispatchRaw = raw["dispatch_if_missing"] ?? raw["dispatchIfMissing"];
-  if (dispatchRaw !== undefined && typeof dispatchRaw !== "boolean") {
-    throw new WorkflowYamlError(`${path}.dispatch_if_missing`, "must be a boolean");
-  }
   const inputs =
-    raw["inputs"] === undefined ? undefined : parseExprRecord(raw["inputs"], `${path}.inputs`);
-  const timeoutRaw = raw["timeout"];
-  const timeoutMs =
-    timeoutRaw === undefined ? undefined : parseYamlDuration(timeoutRaw, `${path}.timeout`);
-  const on = parseTransitions(raw["on"] ?? {}, `${path}.on`);
+    raw["inputs"] === undefined ? {} : parseExprRecord(raw["inputs"], `${path}.inputs`);
+  const onConflictRaw = readRawConflictPolicy(raw);
+  const onConflict =
+    onConflictRaw === undefined
+      ? undefined
+      : readCallConflictPolicy(onConflictRaw, conflictRefusal(`${path}.on_conflict`));
 
-  const step: {
-    id: string;
-    kind: "wait_workflow";
-    maxLoops?: number;
-    workflow: string;
-    outputKey: ExprNode;
-    dispatchIfMissing?: boolean;
-    inputs?: Readonly<Record<string, ExprNode>>;
-    timeoutMs?: number;
-    on: Readonly<Record<string, TransitionTargetIR>>;
-  } = {
+  return canonicalizeStep({
     id: stateId,
-    kind: "wait_workflow",
-    workflow,
-    outputKey: parseTemplateExpression(outputKeyRaw),
-    on,
-  };
-  if (maxLoops !== undefined) step.maxLoops = maxLoops;
-  if (dispatchRaw !== undefined) step.dispatchIfMissing = dispatchRaw;
-  if (inputs !== undefined) step.inputs = inputs;
-  if (timeoutMs !== undefined) step.timeoutMs = timeoutMs;
-  return canonicalizeStep({ ...step, ...parseTimedEngineRoutes(raw, path) }) as WaitWorkflowStepIR;
+    kind: "workflow",
+    maxLoops: parseOptionalPositiveInt(raw["max_loops"] ?? raw["maxLoops"], `${path}.max_loops`),
+    workflow: readRequiredString(raw, "workflow", path),
+    inputs,
+    onConflict,
+    timeoutMs: parseOptionalYamlDuration(raw["timeout"], `${path}.timeout`),
+    on: parseTransitions(raw["on"] ?? {}, `${path}.on`),
+    ...parseTimedEngineRoutes(raw, path),
+    onError: parseOptionalRoute(raw["on_error"] ?? raw["onError"], `${path}.on_error`),
+  }) as WorkflowStepIR;
 }
 
 function parseGateStep(stateId: string, raw: Record<string, unknown>, path: string): GateStepIR {
@@ -595,8 +639,12 @@ function parseStepLimits(raw: Record<string, unknown>, path: string): StepLimits
   };
 }
 
-function refuseStepRetry(raw: Record<string, unknown>, path: string): void {
-  const field = ["retry", "on_error", "onError"].find((key) => raw[key] !== undefined);
+function refuseStepRetry(
+  raw: Record<string, unknown>,
+  path: string,
+  fields: readonly string[] = ["retry", "on_error", "onError"],
+): void {
+  const field = fields.find((key) => raw[key] !== undefined);
   if (field !== undefined) {
     throw new WorkflowYamlError(`${path}.${field}`, UNRETRYABLE_STEP_REFUSAL);
   }
@@ -935,71 +983,19 @@ function parseOptionalAllowOutputs(
   throw new WorkflowYamlError(path, "outputs must be a mapping or array");
 }
 
-function parseOptionalSubject(
-  raw: unknown,
-  path: string,
-): { readonly key: ExprNode; readonly onConflict: SubjectConflictPolicy } | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (!isPlainObject(raw)) {
-    throw new WorkflowYamlError(path, "subject must be a mapping");
-  }
-  const key = readRequiredString(raw, "key", path);
-  const policyRaw = raw["on_conflict"] ?? raw["onConflict"] ?? "ignore";
-  if (
-    policyRaw !== "signal" &&
-    policyRaw !== "queue" &&
-    policyRaw !== "ignore" &&
-    policyRaw !== "cancel_previous"
-  ) {
-    throw new WorkflowYamlError(
-      `${path}.on_conflict`,
-      `invalid subject conflict policy ${JSON.stringify(policyRaw)}`,
-    );
-  }
-  return {
-    key: parseTemplateExpression(key),
-    onConflict: policyRaw,
+function conflictRefusal(path: string): RefuseConflictPolicy {
+  return (field, message) => {
+    throw new WorkflowYamlError(field === "" ? path : `${path}.${field}`, message);
   };
 }
 
-function parseOptionalPublish(raw: unknown, path: string): WorkflowIR["publish"] {
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (!isPlainObject(raw)) {
-    throw new WorkflowYamlError(path, "publish must be a mapping");
-  }
-  const key = readRequiredString(raw, "key", path);
-  const schemaRaw = raw["schema"];
-  let schema: JsonSchema | undefined;
-  if (schemaRaw !== undefined) {
-    if (!isJsonObject(schemaRaw)) {
-      throw new WorkflowYamlError(`${path}.schema`, "publish.schema must be a JSON Schema object");
-    }
-    schema = normalizeJsonSchema(schemaRaw);
-  }
-  const payloadRaw = raw["payload"];
-  if (payloadRaw === undefined) {
-    throw new WorkflowYamlError(`${path}.payload`, "publish requires a payload");
-  }
-  const payload = isPlainObject(payloadRaw)
-    ? parseExprRecord(payloadRaw, `${path}.payload`)
-    : parseYamlExprValue(payloadRaw, `${path}.payload`);
+/** An empty `on_conflict:` is YAML `null`, which the policy reader refuses. It is not absence. */
+function readRawConflictPolicy(raw: Readonly<Record<string, unknown>>): unknown {
+  return raw["on_conflict"] === undefined ? raw["onConflict"] : raw["on_conflict"];
+}
 
-  const result: {
-    key: ExprNode;
-    schema?: JsonSchema;
-    payload: ExprNode | Readonly<Record<string, ExprNode>>;
-  } = {
-    key: parseTemplateExpression(key),
-    payload,
-  };
-  if (schema !== undefined) {
-    result.schema = schema;
-  }
-  return result;
+function parseOptionalConflictPolicy(raw: unknown, path: string): ConflictPolicyIR | undefined {
+  return raw === undefined ? undefined : readConflictPolicy(raw, conflictRefusal(path));
 }
 
 function parseOptionalInputs(
