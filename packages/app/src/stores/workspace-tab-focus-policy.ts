@@ -27,7 +27,7 @@ export interface PaneFocusSnapshot {
 export interface TabDepartureContext {
   pane: PaneFocusSnapshot;
   departingTabId: string;
-  openTabIds: ReadonlySet<string>;
+
   parentTabIdByTabId?: Record<string, string>;
   paneFocusHistory?: PaneTabFocusHistory;
 }
@@ -43,7 +43,9 @@ const mostRecentlyFocusedInSourcePane: TabSuccessorRule = (context) => {
   return recent?.find((tabId) => isRemainingInSourcePane(context, tabId)) ?? null;
 };
 
-const openParentTabAnywhere: TabSuccessorRule = (context) => {
+type LastTabContext = TabDepartureContext & { openTabIds: Pick<ReadonlySet<string>, "has"> };
+
+const openParentTabAnywhere = (context: LastTabContext) => {
   const parentTabId = context.parentTabIdByTabId?.[context.departingTabId] ?? null;
   return parentTabId &&
     parentTabId !== context.departingTabId &&
@@ -69,19 +71,23 @@ const adjacentNeighborInSourcePane: TabSuccessorRule = (context) => {
   );
 };
 
-export const TAB_DEPARTURE_POLICIES: Record<TabDepartureReason, readonly TabSuccessorRule[]> = {
+const TAB_DEPARTURE_POLICIES: Record<
+  Exclude<TabDepartureReason, "close-last-tab">,
+  readonly TabSuccessorRule[]
+> = {
   close: [parentTabInSourcePane, adjacentNeighborInSourcePane],
-  "close-last-tab": [openParentTabAnywhere],
   relocate: [mostRecentlyFocusedInSourcePane, parentTabInSourcePane, adjacentNeighborInSourcePane],
 };
 
 export function resolveTabDepartureSuccessor(
-  reason: TabDepartureReason,
-  context: TabDepartureContext,
+  ...[reason, context]:
+    | [Exclude<TabDepartureReason, "close-last-tab">, TabDepartureContext]
+    | ["close-last-tab", LastTabContext]
 ): string | null {
   if (context.pane.focusedTabId !== context.departingTabId) {
     return null;
   }
+  if (reason === "close-last-tab") return openParentTabAnywhere(context);
   for (const rule of TAB_DEPARTURE_POLICIES[reason]) {
     const candidate = rule(context);
     if (candidate) {
