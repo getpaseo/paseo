@@ -818,14 +818,14 @@ function CompactSheetBody({
 
 const MAX_LIFTABLE_SNAP_PERCENT = 50;
 
-// A single short snap point cannot extend above the Android keyboard, so lift the sheet by the
-// keyboard inset instead. Tall sheets would reach the window top and put the handle under the
-// status bar, so they keep `extend`.
+// A single short snap point cannot extend above the keyboard on Android or iOS, so lift the sheet
+// by the keyboard inset instead. Tall sheets would reach the window top and put the handle under
+// the status bar, so they keep `extend`.
 export function getCompactSheetKeyboardBehavior(
   snapPoints: readonly string[],
   platform: typeof Platform.OS = Platform.OS,
 ) {
-  if (platform !== "android" || snapPoints.length !== 1) return "extend";
+  if ((platform !== "android" && platform !== "ios") || snapPoints.length !== 1) return "extend";
   const percent = /^(\d+(?:\.\d+)?)%$/.exec(snapPoints[0]);
   const isShort = percent !== null && Number(percent[1]) <= MAX_LIFTABLE_SNAP_PERCENT;
   return isShort ? "interactive" : "extend";
