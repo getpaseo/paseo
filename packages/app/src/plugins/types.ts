@@ -26,6 +26,7 @@ import type {
   PluginScreenContribution as SDKPluginScreenContribution,
   PluginSettingsScreenContribution as SDKPluginSettingsScreenContribution,
   PluginChatFooterItemContribution,
+  PluginUserMessageActionContribution,
   PluginCodeBlockRendererContribution,
   PluginTimelineRendererContribution,
   PluginTimelineTransformerContribution,
@@ -121,6 +122,7 @@ export interface EvaluatedPlugin {
   attachmentSources: PluginAttachmentSourceContribution[];
   themes: PluginThemeContribution[];
   chatFooterItems: PluginChatFooterItemContribution[];
+  userMessageActions: PluginUserMessageActionContribution[];
   codeBlockRenderers: PluginCodeBlockRendererContribution[];
   markdownMatchers: PluginMarkdownMatcher[];
   timelineTransformers: PluginTimelineTransformerContribution[];

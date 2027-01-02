@@ -929,6 +929,22 @@ export function runPluginClientBundle(
         () => chatFooterItemIds.delete(normalizedId),
       );
     },
+    addUserMessageAction(contribution) {
+      const normalizedId = requireId(contribution.id, "user message action id");
+      if (collector.userMessageActions.some((action) => action.id === normalizedId))
+        throw new Error(`Duplicate user message action: ${normalizedId}`);
+      const title = normalizePluginText(contribution.title);
+      if (!title) throw new Error(`User message action ${normalizedId} has no title`);
+      const icon = parsePluginIcon(`User message action ${normalizedId}`, contribution.icon);
+      if (typeof contribution.onPress !== "function")
+        throw new Error(`User message action ${normalizedId} has no callback`);
+      return register(collector.userMessageActions, {
+        ...contribution,
+        id: normalizedId,
+        title,
+        icon,
+      });
+    },
     addCodeBlockRenderer(contribution) {
       const normalizedId = requireId(contribution.id, "code block renderer id");
       if (collector.codeBlockRenderers.some((renderer) => renderer.id === normalizedId))
@@ -1097,6 +1113,7 @@ export function runPluginClientBundle(
     attachmentSources: collector.attachmentSources,
     themes: collector.themes,
     chatFooterItems: collector.chatFooterItems,
+    userMessageActions: collector.userMessageActions,
     codeBlockRenderers: collector.codeBlockRenderers,
     markdownMatchers: collector.markdownMatchers,
     timelineTransformers: collector.timelineTransformers,

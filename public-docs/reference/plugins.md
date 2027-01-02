@@ -21,6 +21,7 @@ Local plugins are directory sources installed into one Paseo daemon. A plugin ca
 - [buttons](#header-buttons) in the workspace header and [fields](#new-workspace-items) on the New workspace screen;
 - [settings screens](#settings-screens) and light and dark themes in Settings → Appearance;
 - transformed and daemon-pushed agent timeline rows, and [chat footer items](#chat-footer-items) at the bottom of scrolling chats;
+- [user message actions](#user-message-actions), buttons under the messages a person sent;
 - [code block renderers](#code-block-renderers) for fenced blocks in Markdown;
 - [notifications](#notifications) delivered to desktop, web, and mobile clients with custom tap routing;
 - schema-validated RPC handlers and event streams running beside the daemon;
@@ -3470,6 +3471,55 @@ export default function contribute(client: PluginClientContext) {
   };
 }
 ```
+
+## User message actions {#user-message-actions}
+
+`client.addUserMessageAction(contribution)` adds an icon button to the row under each message a person sent, between its time and Paseo's own buttons, and returns a cleanup function. Use it for something a person does with one of their own messages: edit it, send it again, bookmark it, or copy it somewhere else.
+
+```tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+
+export default function contribute(client: PluginClientContext) {
+  // Apps older than this API have no addUserMessageAction.
+  if (!client.addUserMessageAction) return () => {};
+  return client.addUserMessageAction({
+    id: "use-again",
+    title: "Use this text again",
+    icon: "CornerDownLeft",
+    isVisible: ({ message }) => message.text.trim() !== "",
+    async onPress({ agent, message, composers }) {
+      const composer = composers({ agentId: agent.id })[0];
+      if (!composer) throw new Error("This chat has no message box here.");
+      composer.insertText(message.text);
+      await composer.focus();
+    },
+  });
+}
+```
+
+| Field       | Meaning                                                                                                                                                                  |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`        | Unique among this plugin's message actions.                                                                                                                              |
+| `title`     | The button's tooltip and accessible name.                                                                                                                                |
+| `icon`      | A Lucide icon name or inline SVG.                                                                                                                                        |
+| `isVisible` | Optional. Receives `{ agentId, message }` when the row shows. Return `false` to leave the button off that message. Keep it quick, and read no hooks in it.               |
+| `onPress`   | Receives the agent command context and `message`. While the row stays in view, the button is disabled until a returned promise settles. A thrown error shows as a toast. |
+
+`message` is a `PluginUserMessage`:
+
+| Field             | Meaning                                                                                              |
+| ----------------- | ---------------------------------------------------------------------------------------------------- |
+| `messageId`       | The message's ID in the agent's timeline.                                                            |
+| `clientMessageId` | The ID its sender gave it. Absent on imported history.                                               |
+| `text`, `sentAt`  | What the row shows.                                                                                  |
+| `fileNames`       | Names of the pictures and files sent with it. Empty when there are none.                             |
+| `author`          | `{ accountId, label }` of the account the host recorded as the sender. Absent when it recorded none. |
+
+Buttons work with every provider. On desktop they appear with the row, when the pointer is over the message. On phones and other touch screens the row always shows, so they do too. Nothing of your plugin runs for a message whose row is hidden, so a long chat costs nothing.
+
+On desktop the row hides when the pointer leaves the message, and its buttons are new when it comes back. A slow action can then be pressed again while the first press still runs, so guard an action that must not run twice yourself.
+
+Messages from another agent, messages still being sent, and messages without an ID get no buttons. Buttons appear in plugin order, then registration order.
 
 ## Timeline items
 

@@ -1,0 +1,5 @@
+{
+  "id": "user-message-actions",
+  "requirements": { "paseo": ">=0.8.0" },
+  "description": "Puts the text of a message you sent back into the message box"
+}

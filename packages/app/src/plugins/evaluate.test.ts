@@ -125,6 +125,7 @@ describe("evaluatePluginClientBundle", () => {
           plugin.addAttachmentSource({ id: "issues", title: "Issues", icon: "Blocks", pickerTitle: "Attach issue", searchPlaceholder: "Search", search: { name: "issues.search", input: {}, output: {} } }),
           plugin.addTheme({ id: "night", name: "Night", appearance: "dark", colors: { background: "#000", foreground: "#fff", raised: "#111", control: "#222", border: "#333", mutedForeground: "#aaa", ring: "#555" } }),
           plugin.addChatFooterItem({ id: "footer", Component }),
+          plugin.addUserMessageAction({ id: "resend", title: "Send again", icon: "RotateCw", onPress() {} }),
           plugin.addCodeBlockRenderer({ id: "table", languages: ["csv"], render() { return null; } }),
           plugin.addTimelineTransformer({ id: "transformer", query: { itemType: "tool_call" }, transform() { return { items: [] }; } }),
           plugin.addTimelineRenderer({ kind: "card", version: 1, schema, Component }),
@@ -163,6 +164,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.attachmentSources,
         plugin.themes,
         plugin.chatFooterItems,
+        plugin.userMessageActions,
         plugin.codeBlockRenderers,
         plugin.timelineTransformers,
         plugin.timelineRenderers,
@@ -190,6 +192,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.attachmentSources,
         plugin.themes,
         plugin.chatFooterItems,
+        plugin.userMessageActions,
         plugin.codeBlockRenderers,
         plugin.timelineTransformers,
         plugin.timelineRenderers,
@@ -1688,6 +1691,37 @@ describe("actions and keybindings", () => {
         `),
       ),
     ).toThrow("Duplicate chat footer item: dup");
+  });
+});
+
+describe("user message action registration", () => {
+  it("keeps the order of registration and lets an id be used again after cleanup", () => {
+    const plugin = evaluatePluginClientBundle(
+      "messages",
+      bundle(`
+        const action = { title: "Edit", icon: "Pencil", onPress() {} };
+        plugin.addUserMessageAction({ ...action, id: "gone" })();
+        plugin.addUserMessageAction({ ...action, id: "edit" });
+        plugin.addUserMessageAction({ ...action, id: "gone" });
+      `),
+    );
+    expect(plugin.userMessageActions.map((action) => action.id)).toEqual(["edit", "gone"]);
+  });
+
+  it("rejects a duplicate id, an empty title, an unknown icon, and a missing callback", () => {
+    const contribute = (source: string) => () =>
+      evaluatePluginClientBundle("messages", bundle(source));
+    const valid = `id: "edit", title: "Edit", icon: "Pencil", onPress() {}`;
+    expect(
+      contribute(
+        `plugin.addUserMessageAction({ ${valid} }); plugin.addUserMessageAction({ ${valid} });`,
+      ),
+    ).toThrow("Duplicate user message action: edit");
+    expect(contribute(`plugin.addUserMessageAction({ ${valid}, title: " " })`)).toThrow();
+    expect(contribute(`plugin.addUserMessageAction({ ${valid}, icon: 1 })`)).toThrow();
+    expect(contribute(`plugin.addUserMessageAction({ ${valid}, onPress: null })`)).toThrow(
+      "User message action edit has no callback",
+    );
   });
 });
 
