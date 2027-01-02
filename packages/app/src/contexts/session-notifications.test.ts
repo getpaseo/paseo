@@ -229,101 +229,72 @@ describe("session OS notification filtering", () => {
     expect(recorder.sent.map((item) => item.title)).toEqual(["Agent permission"]);
   });
 
-  it("rolls back the dedupe when sending fails, so a retry delivers", async () => {
-    const sent: Array<{ title: string }> = [];
-    let attempts = 0;
-    let firstResult: Promise<boolean> | null = null;
-    const sendNotification = (payload: { title: string }) => {
-      attempts += 1;
-      if (attempts === 1) {
-        firstResult = Promise.resolve(false);
-        return firstResult;
-      }
-      sent.push(payload);
-      return Promise.resolve(true);
-    };
-    const attentionNotified = new Map<string, number>();
-    const input = {
-      serverId: "srv-1",
-      params: makeAgentAttentionParams("error", 8),
-      isActivelyVisible: false,
-      session: undefined,
-      attentionNotified,
-      preferences: DEFAULT_NOTIFICATION_PREFERENCES,
-      sendNotification,
-    };
-
-    expect(deliverAgentAttentionOsNotification(input)).toBe(true);
-    await firstResult;
-    expect(attentionNotified.has(input.params.agentId)).toBe(false);
-
-    expect(deliverAgentAttentionOsNotification(input)).toBe(true);
-    expect(attempts).toBe(2);
-    expect(sent).toEqual([expect.objectContaining({ title: "Agent error" })]);
-  });
-
-  it("rolls back the dedupe when sending rejects, so a retry delivers", async () => {
-    const sent: Array<{ title: string }> = [];
-    let attempts = 0;
-    let firstResult: Promise<boolean> | null = null;
-    const sendNotification = (payload: { title: string }) => {
-      attempts += 1;
-      if (attempts === 1) {
-        firstResult = Promise.reject(new Error("os notification failed"));
-        return firstResult;
-      }
-      sent.push(payload);
-      return Promise.resolve(true);
-    };
-    const attentionNotified = new Map<string, number>();
-    const input = {
-      serverId: "srv-1",
-      params: makeAgentAttentionParams("permission", 9),
-      isActivelyVisible: false,
-      session: undefined,
-      attentionNotified,
-      preferences: DEFAULT_NOTIFICATION_PREFERENCES,
-      sendNotification,
-    };
-
-    expect(deliverAgentAttentionOsNotification(input)).toBe(true);
-    await expect(firstResult).rejects.toThrow("os notification failed");
-    expect(attentionNotified.has(input.params.agentId)).toBe(false);
-
-    expect(deliverAgentAttentionOsNotification(input)).toBe(true);
-    expect(attempts).toBe(2);
-    expect(sent).toEqual([expect.objectContaining({ title: "Agent permission" })]);
-  });
-
-  it("rolls back the dedupe and returns false when sending throws synchronously", () => {
-    const sent: Array<{ title: string }> = [];
-    let attempts = 0;
-    const sendNotification = (payload: { title: string }) => {
-      attempts += 1;
-      if (attempts === 1) {
+  it.each([
+    {
+      name: "returns false",
+      reason: "error" as const,
+      index: 8,
+      firstOutcome: () => Promise.resolve(false),
+      expectedFirstReturn: true,
+      expectedTitle: "Agent error",
+    },
+    {
+      name: "rejects",
+      reason: "permission" as const,
+      index: 9,
+      firstOutcome: () => Promise.reject(new Error("os notification failed")),
+      expectedFirstReturn: true,
+      expectedTitle: "Agent permission",
+    },
+    {
+      name: "throws synchronously",
+      reason: "error" as const,
+      index: 11,
+      firstOutcome: () => {
         throw new Error("sync notification failure");
-      }
-      sent.push(payload);
-      return Promise.resolve(true);
-    };
-    const attentionNotified = new Map<string, number>();
-    const input = {
-      serverId: "srv-1",
-      params: makeAgentAttentionParams("error", 11),
-      isActivelyVisible: false,
-      session: undefined,
-      attentionNotified,
-      preferences: DEFAULT_NOTIFICATION_PREFERENCES,
-      sendNotification,
-    };
+      },
+      expectedFirstReturn: false,
+      expectedTitle: "Agent error",
+    },
+  ])(
+    "rolls back the dedupe when sending $name, so a retry delivers",
+    async ({ reason, index, firstOutcome, expectedFirstReturn, expectedTitle }) => {
+      const recorder = createNotificationRecorder();
+      let attempts = 0;
+      const firstAttemptResults: Promise<boolean>[] = [];
+      const sendNotification = (payload: {
+        title: string;
+        body?: string;
+        data?: Record<string, unknown>;
+      }) => {
+        attempts += 1;
+        if (attempts === 1) {
+          const result = firstOutcome();
+          firstAttemptResults.push(result);
+          return result;
+        }
+        return recorder.sendNotification(payload);
+      };
+      const attentionNotified = new Map<string, number>();
+      const input = {
+        serverId: "srv-1",
+        params: makeAgentAttentionParams(reason, index),
+        isActivelyVisible: false,
+        session: undefined,
+        attentionNotified,
+        preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+        sendNotification,
+      };
 
-    expect(deliverAgentAttentionOsNotification(input)).toBe(false);
-    expect(attentionNotified.has(input.params.agentId)).toBe(false);
+      expect(deliverAgentAttentionOsNotification(input)).toBe(expectedFirstReturn);
+      await Promise.allSettled(firstAttemptResults);
+      expect(attentionNotified.has(input.params.agentId)).toBe(false);
 
-    expect(deliverAgentAttentionOsNotification(input)).toBe(true);
-    expect(attempts).toBe(2);
-    expect(sent).toEqual([expect.objectContaining({ title: "Agent error" })]);
-  });
+      expect(deliverAgentAttentionOsNotification(input)).toBe(true);
+      expect(attempts).toBe(2);
+      expect(recorder.sent).toEqual([expect.objectContaining({ title: expectedTitle })]);
+    },
+  );
 
   it("restores the prior dedupe timestamp when a newer send fails, keeping earlier events deduped", async () => {
     let attempts = 0;
@@ -359,6 +330,55 @@ describe("session OS notification filtering", () => {
     expect(deliver(first.timestamp)).toBe(false);
     expect(deliver(secondTimestamp)).toBe(true);
     expect(attempts).toBe(3);
+  });
+
+  it("keeps only the prior confirmed timestamp when two overlapping sends fail in order", async () => {
+    let resolveFirstFailure: (delivered: boolean) => void = () => {};
+    let resolveSecondFailure: (delivered: boolean) => void = () => {};
+    const firstFailure = new Promise<boolean>((resolve) => {
+      resolveFirstFailure = resolve;
+    });
+    const secondFailure = new Promise<boolean>((resolve) => {
+      resolveSecondFailure = resolve;
+    });
+    let attempts = 0;
+    const sendNotification = () => {
+      attempts += 1;
+      if (attempts === 2) return firstFailure;
+      if (attempts === 3) return secondFailure;
+      return Promise.resolve(true);
+    };
+    const attentionNotified = new Map<string, number>();
+    const base = makeAgentAttentionParams("error", 13);
+    const baseMs = new Date(base.timestamp).getTime();
+    const tConfirmed = base.timestamp;
+    const tFirstFailure = new Date(baseMs + 1000).toISOString();
+    const tSecondFailure = new Date(baseMs + 2000).toISOString();
+    const deliver = (timestamp: string) =>
+      deliverAgentAttentionOsNotification({
+        serverId: "srv-1",
+        params: { ...base, timestamp },
+        isActivelyVisible: false,
+        session: undefined,
+        attentionNotified,
+        preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+        sendNotification,
+      });
+
+    // Initial delivery succeeds; two later sends overlap and both fail in FIFO order.
+    expect(deliver(tConfirmed)).toBe(true);
+    expect(deliver(tFirstFailure)).toBe(true);
+    expect(deliver(tSecondFailure)).toBe(true);
+
+    resolveFirstFailure(false);
+    await firstFailure;
+    resolveSecondFailure(false);
+    await secondFailure;
+
+    expect(attentionNotified.get(base.agentId)).toBe(baseMs);
+    expect(deliver(tConfirmed)).toBe(false);
+    expect(deliver(tFirstFailure)).toBe(true);
+    expect(attempts).toBe(4);
   });
 
   it("dedupes a concurrent delivery while the first send is pending and never rolls back a newer entry", async () => {

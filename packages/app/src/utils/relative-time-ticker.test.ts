@@ -1,9 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { activeRelativeTimeTickerCount, subscribeToRelativeTimeTick } from "./relative-time-ticker";
+import {
+  activeRelativeTimeTickerCount,
+  subscribeToRelativeTimeTick,
+  type TickResolution,
+} from "./relative-time-ticker";
 
 const MINUTE = 60_000;
 
 describe("subscribeToRelativeTimeTick", () => {
+  const cleanups: Array<() => void> = [];
+
+  function subscribe(resolution: TickResolution, listener: () => void): () => void {
+    const unsubscribe = subscribeToRelativeTimeTick(resolution, listener);
+    cleanups.push(unsubscribe);
+    return unsubscribe;
+  }
+
   beforeEach(() => {
     vi.useFakeTimers();
     // Align the clock so the first tick lands a whole period later, not part-way through one.
@@ -11,6 +23,9 @@ describe("subscribeToRelativeTimeTick", () => {
   });
 
   afterEach(() => {
+    while (cleanups.length > 0) {
+      cleanups.pop()?.();
+    }
     vi.useRealTimers();
   });
 
@@ -81,7 +96,7 @@ describe("subscribeToRelativeTimeTick", () => {
 
   it("leaves no timer when the only listener unsubscribes on the first tick", () => {
     let unsubscribe = () => {};
-    unsubscribe = subscribeToRelativeTimeTick("minute", () => unsubscribe());
+    unsubscribe = subscribe("minute", () => unsubscribe());
 
     vi.advanceTimersByTime(MINUTE);
 
@@ -92,21 +107,19 @@ describe("subscribeToRelativeTimeTick", () => {
     const replacement = vi.fn();
     let unsubReplacement = () => {};
     let unsubFirst = () => {};
-    unsubFirst = subscribeToRelativeTimeTick("minute", () => {
+    unsubFirst = subscribe("minute", () => {
       unsubFirst();
-      unsubReplacement = subscribeToRelativeTimeTick("minute", replacement);
+      unsubReplacement = subscribe("minute", replacement);
     });
 
-    try {
-      vi.advanceTimersByTime(MINUTE);
-      expect(activeRelativeTimeTickerCount()).toBe(1);
+    vi.advanceTimersByTime(MINUTE);
+    expect(activeRelativeTimeTickerCount()).toBe(1);
 
-      replacement.mockClear();
-      vi.advanceTimersByTime(MINUTE);
-      expect(replacement).toHaveBeenCalledTimes(1);
-    } finally {
-      unsubReplacement();
-    }
+    replacement.mockClear();
+    vi.advanceTimersByTime(MINUTE);
+    expect(replacement).toHaveBeenCalledTimes(1);
+
+    unsubReplacement();
     expect(activeRelativeTimeTickerCount()).toBe(0);
   });
 
@@ -119,8 +132,8 @@ describe("subscribeToRelativeTimeTick", () => {
       }
     });
     const survivor = vi.fn();
-    const unsubThrower = subscribeToRelativeTimeTick("minute", thrower);
-    const unsubSurvivor = subscribeToRelativeTimeTick("minute", survivor);
+    const unsubThrower = subscribe("minute", thrower);
+    const unsubSurvivor = subscribe("minute", survivor);
 
     expect(() => vi.advanceTimersByTime(MINUTE)).toThrow("listener boom");
     expect(activeRelativeTimeTickerCount()).toBe(1);
@@ -138,7 +151,7 @@ describe("subscribeToRelativeTimeTick", () => {
     const thrower = vi.fn(() => {
       throw new Error("listener boom");
     });
-    const unsubscribe = subscribeToRelativeTimeTick("minute", thrower);
+    const unsubscribe = subscribe("minute", thrower);
 
     expect(() => vi.advanceTimersByTime(MINUTE)).toThrow("listener boom");
     expect(activeRelativeTimeTickerCount()).toBe(1);
@@ -147,7 +160,7 @@ describe("subscribeToRelativeTimeTick", () => {
     expect(activeRelativeTimeTickerCount()).toBe(0);
 
     const replacement = vi.fn();
-    const unsubReplacement = subscribeToRelativeTimeTick("minute", replacement);
+    const unsubReplacement = subscribe("minute", replacement);
     vi.advanceTimersByTime(MINUTE);
     expect(replacement).toHaveBeenCalledTimes(1);
     expect(activeRelativeTimeTickerCount()).toBe(1);
