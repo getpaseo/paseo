@@ -7437,10 +7437,10 @@ rl.on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
   if (msg.method === "initialize") {
-    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
     return;
   }
-  if (msg.method === "session/new") {
+  if (msg.method === "session/new" || msg.method === "session/load") {
     currentLevel = MODELS[currentModel].defaultLevel;
     send({
       jsonrpc: "2.0",
@@ -7515,7 +7515,7 @@ rl.on("line", (line) => {
       defaultCommand: [process.execPath, scriptPath],
       capabilities: {
         supportsStreaming: true,
-        supportsSessionPersistence: false,
+        supportsSessionPersistence: true,
         supportsDynamicModes: false,
         supportsMcpServers: false,
         supportsReasoningStream: false,
@@ -7534,6 +7534,29 @@ rl.on("line", (line) => {
     onTestFinished(() => session.close());
     return session;
   }
+
+  test("resumes a model without a thinking selector after saving a startup level", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-resume-"));
+    onTestFinished(() =>
+      rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+    );
+    const client = createModelThinkingClient(await writeModelDependentThinkingAcpScript(dir));
+    const session = await client.createSession({
+      provider: "acp",
+      cwd: dir,
+      model: "non-reasoning",
+      thinkingOptionId: "medium",
+    });
+    const handle = session.describePersistence()!;
+    await session.close();
+
+    const resumed = await client.resumeSession(handle);
+    onTestFinished(() => resumed.close());
+    await expect(resumed.getRuntimeInfo()).resolves.toMatchObject({
+      model: "non-reasoning",
+      thinkingOptionId: null,
+    });
+  });
 
   test("uses the active model's effort selector and publishes its removal", async () => {
     const session = await openModelSession();
