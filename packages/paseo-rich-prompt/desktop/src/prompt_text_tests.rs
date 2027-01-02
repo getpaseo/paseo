@@ -1493,6 +1493,50 @@ fn shared_lru_cache_reuses_entry_when_yoga_shrinks_prompt_to_measured_width() {
     assert!(cache.get_verified(&pill_shrunk, pill_src, &one_pill).is_none());
 }
 
+#[test]
+fn kerning_narrowed_prefix_preserves_measured_width_so_pill_height_fits() {
+    // Models a prefix whose char-sum wrap width (310px) exceeds its exact shaped width (300px),
+    // followed by a pill that wraps at 320px.
+    struct NarrowPrefixBackend;
+    impl crate::text_core::LineWrapBackend for NarrowPrefixBackend {
+        fn wrap_plain_line(&mut self, _line: &str, _max_width: f32) -> Vec<usize> {
+            Vec::new()
+        }
+        fn measure_chars_width(&mut self, text: &str) -> f32 {
+            text.chars().count() as f32 * 10.0
+        }
+        fn measure_exact_advance(&self, text: &str) -> f32 {
+            if text == "aaaaaaaaaaaaaaaaaaaa bbbbbbbbb " {
+                300.0
+            } else {
+                text.chars().count() as f32 * 10.0
+            }
+        }
+    }
+
+    let source = "aaaaaaaaaaaaaaaaaaaa bbbbbbbbb /plan";
+    let tokens = resolve_tokens_json(
+        source,
+        &tokens_json_for(source, &[("plan", "command", "/plan", "/plan", None)]),
+    );
+    let mut backend = NarrowPrefixBackend;
+    let at_320 = layout_prompt_text_with_wrapper(source, &tokens, Vec::new(), 20.0, Some(320.0), &mut backend);
+    assert_eq!(at_320.lines.len(), 2);
+    assert_eq!(at_320.width, 310.0, "measured width must preserve unrefined prefix width");
+
+    // Re-laying out at the returned measured width (310px) must fit within the measured height (2 lines).
+    let at_measured = layout_prompt_text_with_wrapper(
+        source,
+        &tokens,
+        Vec::new(),
+        20.0,
+        Some(at_320.width),
+        &mut backend,
+    );
+    assert_eq!(at_measured.lines.len(), at_320.lines.len());
+    assert_eq!(at_measured.height, at_320.height);
+}
+
 #[gpui::test]
 fn shared_lru_cache_reuses_layout_from_measure_to_prepaint_and_layers_highlights(
     cx: &mut TestAppContext,

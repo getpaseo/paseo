@@ -376,6 +376,9 @@ fn layout_prompt_text_inner(
     let mut current_runs: Vec<LaidOutRun> = Vec::new();
     let mut cursor_x = 0.0f32;
     let mut line_start_offset = 0usize;
+    // Tracks unrefined char-sum line ends before exact shaping narrows a pre-pill run,
+    // so `LaidOutPrompt.width` stays wide enough to reproduce the same line breaks.
+    let mut min_wrap_width = 0.0f32;
 
     for segment in build_segments(source, tokens) {
         match segment {
@@ -401,9 +404,11 @@ fn layout_prompt_text_inner(
                     width: prev_w,
                 }) = current_runs.last_mut()
                 {
+                    let unrefined_end = *prev_x + *prev_w;
                     let exact_w = engine.measure_exact(&source[prev_range.clone()]);
                     *prev_w = exact_w;
                     cursor_x = *prev_x + exact_w;
+                    min_wrap_width = min_wrap_width.max(unrefined_end);
                 }
                 let tok = &tokens[token_index];
                 let icon_w = if tok.kind == PillKind::File {
@@ -446,7 +451,10 @@ fn layout_prompt_text_inner(
         lh,
     );
 
-    let max_line_w = lines.iter().map(|line| line.width).fold(0.0f32, f32::max);
+    let max_line_w = lines
+        .iter()
+        .map(|line| line.width)
+        .fold(min_wrap_width, f32::max);
     let width = match wrap_width {
         Some(mw) => max_line_w.min(mw),
         None => max_line_w,
