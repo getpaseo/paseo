@@ -22,6 +22,12 @@ interface ServiceHealthState {
   registeredAt: number;
 }
 
+interface ProbeSocket {
+  setTimeout(timeout: number): unknown;
+  once(event: "connect" | "timeout" | "error" | "close", listener: () => void): unknown;
+  destroy(): unknown;
+}
+
 function toServiceKey(workspaceId: string, scriptName: string): string {
   return `${workspaceId}\0${scriptName}`;
 }
@@ -30,7 +36,7 @@ export class ScriptHealthMonitor {
   private readonly runtimeStore: WorkspaceScriptRuntimeStore;
   private readonly onChange: (workspaceId: string, scripts: ScriptHealthEntry[]) => void;
   private readonly logger?: Pick<Logger, "warn">;
-  private readonly probePortFn: (port: number) => Promise<boolean>;
+  private readonly connectToService: (port: number) => ProbeSocket;
   private readonly pollIntervalMs: number;
   private readonly probeTimeoutMs: number;
   private readonly graceMs: number;
@@ -47,7 +53,7 @@ export class ScriptHealthMonitor {
     runtimeStore,
     onChange,
     logger,
-    probePort,
+    connectToService = connectToLocalService,
     pollIntervalMs = 3_000,
     probeTimeoutMs = 500,
     graceMs = 5_000,
@@ -56,7 +62,7 @@ export class ScriptHealthMonitor {
     runtimeStore: WorkspaceScriptRuntimeStore;
     onChange: (workspaceId: string, scripts: ScriptHealthEntry[]) => void;
     logger?: Pick<Logger, "warn">;
-    probePort?: (port: number) => Promise<boolean>;
+    connectToService?: (port: number) => ProbeSocket;
     pollIntervalMs?: number;
     probeTimeoutMs?: number;
     graceMs?: number;
@@ -65,7 +71,7 @@ export class ScriptHealthMonitor {
     this.runtimeStore = runtimeStore;
     this.onChange = onChange;
     this.logger = logger;
-    this.probePortFn = probePort ?? ((port) => this.connectProbePort(port));
+    this.connectToService = connectToService;
     this.pollIntervalMs = pollIntervalMs;
     this.probeTimeoutMs = probeTimeoutMs;
     this.graceMs = graceMs;
@@ -153,7 +159,7 @@ export class ScriptHealthMonitor {
         .map((service) => ({ service, state: this.getOrCreateState(service, now) }))
         .filter(({ state }) => now - state.registeredAt >= this.graceMs);
       const healthResults = await Promise.all(
-        probeTargets.map(({ service }) => this.probePortFn(service.port)),
+        probeTargets.map(({ service }) => this.probePort(service.port)),
       );
       if (!this.intervalHandle || this.lifecycleGeneration !== generation) {
         return;
@@ -251,11 +257,11 @@ export class ScriptHealthMonitor {
     });
   }
 
-  private connectProbePort(port: number): Promise<boolean> {
+  private probePort(port: number): Promise<boolean> {
     return new Promise((resolve) => {
-      let socket: ReturnType<typeof connectToLocalService>;
+      let socket: ProbeSocket;
       try {
-        socket = connectToLocalService(port);
+        socket = this.connectToService(port);
       } catch {
         resolve(false);
         return;
@@ -275,12 +281,14 @@ export class ScriptHealthMonitor {
 
       const cancel = () => finish(false);
 
-      this.activeProbeCancels.add(cancel);
       socket.setTimeout(this.probeTimeoutMs);
       socket.once("connect", () => finish(true));
       socket.once("timeout", () => finish(false));
       socket.once("error", () => finish(false));
       socket.once("close", () => finish(false));
+      if (!settled) {
+        this.activeProbeCancels.add(cancel);
+      }
     });
   }
 }
