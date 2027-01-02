@@ -1,7 +1,8 @@
-import { mapOpencodeToolCall } from "../tool-call-mapper.js";
+import type { ToolCallImage } from "@getpaseo/protocol/agent-types";
+import { mapOpencodeToolCall, readOpencodeToolFallbackFilePath } from "../tool-call-mapper.js";
 import {
-  materializeProviderImage,
-  renderProviderImageOutputAsAssistantMarkdown,
+  materializeToolCallImages,
+  type ProviderImageOutput,
 } from "../../provider-image-output.js";
 import type { SessionMessageAssistantTool } from "@opencode/client";
 import { STRUCTURED_OUTPUT_TOOL } from "./structured-output.js";
@@ -265,15 +266,6 @@ export class V2Timeline {
       const key = `${message.id}:${partIndex}`;
       this.content.delete(key);
       this.toolParts.delete(key);
-      if ("content" in part.state && part.state.content) {
-        let imageIndex = 0;
-        for (const item of part.state.content) {
-          if (item.type === "file" && item.uri.startsWith("data:image/")) {
-            this.content.delete(`${key}:image:${imageIndex}`);
-            imageIndex += 1;
-          }
-        }
-      }
     }
     for (const key of this.streams.keys()) {
       if (key.startsWith(prefix)) this.streams.delete(key);
@@ -376,21 +368,18 @@ export class V2Timeline {
     const previous = this.toolParts.get(key);
     if (previous !== undefined && jsonValueEqual(previous, part)) return;
     this.toolParts.set(key, structuredClone(part));
-    const { output, images } = splitToolContent(part.state);
-    const item = toolFromV2(part, output, this.mcp?.identify(part.name));
-    if (item) push(item);
-    // Images follow their tool call as markdown, as Claude and Codex emit them,
-    // so base64 never reaches the tool output.
-    for (const [index, image] of images.entries()) {
-      const imageKey = `${key}:image:${index}`;
-      if (this.content.has(imageKey)) continue;
-      this.content.set(imageKey, "");
-      const imageItem = await renderProviderImageOutputAsAssistantMarkdown(
-        { url: image.uri, mimeType: image.mime },
-        { materialize: materializeProviderImage, toolCallId: part.id, imageIndex: index },
-      );
-      if (imageItem) push(imageItem);
+    const { outputWithoutImages, outputWithPlaceholders, rawImages } = splitToolContent(part.state);
+    let attachedImages: ToolCallImage[] | undefined;
+    if (rawImages.length > 0) {
+      attachedImages = await materializeToolCallImages(rawImages, {
+        fallbackFilePath: readOpencodeToolFallbackFilePath(part.state.input),
+        callId: part.id,
+      });
     }
+    const output =
+      attachedImages && attachedImages.length > 0 ? outputWithoutImages : outputWithPlaceholders;
+    const item = toolFromV2(part, output, this.mcp?.identify(part.name), attachedImages);
+    if (item) push(item);
   }
 
   private compactionMessage(
@@ -471,27 +460,45 @@ interface TextPartIdentity {
 interface TextPartDelta extends TextPartIdentity {
   delta: string;
 }
+
 function splitToolContent(state: SessionMessageAssistantTool["state"]): {
-  output: string | undefined;
-  images: { uri: string; mime: string }[];
+  outputWithoutImages: string | undefined;
+  outputWithPlaceholders: string | undefined;
+  rawImages: ProviderImageOutput[];
 } {
-  if (!("content" in state) || !state.content) return { output: undefined, images: [] };
-  const images: { uri: string; mime: string }[] = [];
-  const output = state.content
-    .map((part) => {
-      if (part.type === "text") return part.text;
-      if (!part.uri.startsWith("data:image/")) return part.uri;
-      images.push(part);
-      return "[image]";
-    })
-    .join("\n");
-  return { output, images };
+  if (!("content" in state) || !state.content) {
+    return { outputWithoutImages: undefined, outputWithPlaceholders: undefined, rawImages: [] };
+  }
+  const rawImages: ProviderImageOutput[] = [];
+  const partsWithoutImages: string[] = [];
+  const partsWithPlaceholders: string[] = [];
+  for (const part of state.content) {
+    if (part.type === "text") {
+      partsWithoutImages.push(part.text);
+      partsWithPlaceholders.push(part.text);
+      continue;
+    }
+    if (part.uri.toLowerCase().startsWith("data:image/")) {
+      rawImages.push({ url: part.uri, mimeType: part.mime });
+      partsWithPlaceholders.push("[image]");
+      continue;
+    }
+    partsWithoutImages.push(part.uri);
+    partsWithPlaceholders.push(part.uri);
+  }
+  return {
+    outputWithoutImages: partsWithoutImages.length > 0 ? partsWithoutImages.join("\n") : undefined,
+    outputWithPlaceholders:
+      partsWithPlaceholders.length > 0 ? partsWithPlaceholders.join("\n") : undefined,
+    rawImages,
+  };
 }
 
 function toolFromV2(
   tool: SessionMessageAssistantTool,
   output: string | undefined,
   mcp: McpToolIdentity | undefined,
+  images?: ToolCallImage[],
 ): AgentTimelineItem | null {
   const state = tool.state;
   return mapOpencodeToolCall({
@@ -503,5 +510,6 @@ function toolFromV2(
     output,
     error: state.status === "error" ? state.error : undefined,
     metadata: "metadata" in state ? state.metadata : undefined,
+    images,
   });
 }

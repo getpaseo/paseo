@@ -1,4 +1,4 @@
-import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type { ProviderOptions, ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import {
@@ -89,7 +89,11 @@ import {
 import { withTimeout } from "../../../utils/promise-timeout.js";
 import { execCommand } from "../../../utils/spawn.js";
 import type { LaunchWrap } from "../../../utils/launch-wrap.js";
-import { mapOpencodeToolCall, readOpenCodeMcpTool } from "./opencode/tool-call-mapper.js";
+import {
+  mapOpencodeToolCall,
+  readOpenCodeMcpTool,
+  readOpencodeToolFallbackFilePath,
+} from "./opencode/tool-call-mapper.js";
 import {
   OPENCODE_EVENT_STREAM_READY_TIMEOUT_MS,
   OpenCodeServerManager,
@@ -112,10 +116,7 @@ import {
   buildCommandResolutionDiagnosticRows,
   toDiagnosticErrorMessage,
 } from "./diagnostic-utils.js";
-import {
-  materializeProviderImage,
-  renderProviderImageOutputAsAssistantMarkdown,
-} from "./provider-image-output.js";
+import { materializeToolCallImages, type ProviderImageOutput } from "./provider-image-output.js";
 import { runProviderTurn } from "./provider-runner.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeAgentSystemPrompt } from "../system-prompt.js";
@@ -497,19 +498,44 @@ const OpencodeToolPartTimelineEnvelopeSchema = OpencodeToolPartSchema.transform(
   metadata: part.metadata,
 }));
 
+function stripSyntheticImagePlaceholderLines(output: unknown): unknown {
+  if (typeof output !== "string") {
+    return output;
+  }
+  const lines = output.split(/\r?\n/).filter((line) => line.trim() !== "[image]");
+  const cleaned = lines.join("\n");
+  return cleaned.trim().length > 0 ? cleaned : undefined;
+}
+
+function enrichOpenCodeToolCallWithImages(
+  item: ToolCallTimelineItem,
+  rebuilt: ToolCallTimelineItem | null,
+  images: ToolCallImage[],
+): ToolCallTimelineItem {
+  const detail = item.detail.type !== "sub_agent" && rebuilt ? rebuilt.detail : item.detail;
+  return { ...item, detail, images };
+}
+
 function mapOpenCodeToolPart(
   part: unknown,
   mcpServerNames: readonly string[],
+  images?: ToolCallImage[],
 ): ToolCallTimelineItem | null {
   const parsed = OpencodeToolPartTimelineEnvelopeSchema.safeParse(part);
   if (!parsed.success) {
     return null;
   }
   const mcp = readOpenCodeMcpTool(parsed.data.toolName, mcpServerNames);
-  return mapOpencodeToolCall({ ...parsed.data, mcp });
+  const output =
+    images && images.length > 0
+      ? stripSyntheticImagePlaceholderLines(parsed.data.output)
+      : parsed.data.output;
+  return mapOpencodeToolCall({ ...parsed.data, output, mcp, images });
 }
 
-function getCompletedToolWithAttachments(event: OpenCodeEvent) {
+function getCompletedToolWithAttachments(
+  event: OpenCodeEvent,
+): Extract<OpenCodePart, { type: "tool" }> | null {
   if (event.type !== "message.part.updated") return null;
   const part = event.properties.part;
   return part.type === "tool" &&
@@ -519,18 +545,22 @@ function getCompletedToolWithAttachments(event: OpenCodeEvent) {
     : null;
 }
 
-async function renderOpenCodeToolImages(part: OpenCodePart): Promise<AgentTimelineItem[]> {
-  if (part.type !== "tool" || part.state?.status !== "completed") return [];
-  const images: AgentTimelineItem[] = [];
-  for (const [imageIndex, file] of (part.state.attachments ?? []).entries()) {
-    if (!file.url.startsWith("data:image/")) continue;
-    const item = await renderProviderImageOutputAsAssistantMarkdown(
-      { url: file.url, mimeType: file.mime },
-      { materialize: materializeProviderImage, toolCallId: part.callID, imageIndex },
-    );
-    if (item) images.push(item);
+async function materializeOpenCodeToolImages(
+  part: OpenCodePart,
+  logger?: Pick<Logger, "warn">,
+): Promise<ToolCallImage[] | undefined> {
+  if (part.type !== "tool" || part.state?.status !== "completed") return undefined;
+  const rawImages: ProviderImageOutput[] = [];
+  for (const file of part.state.attachments ?? []) {
+    if (!file.url.toLowerCase().startsWith("data:image/")) continue;
+    rawImages.push({ url: file.url, mimeType: file.mime });
   }
-  return images;
+  if (rawImages.length === 0) return undefined;
+  return materializeToolCallImages(rawImages, {
+    fallbackFilePath: readOpencodeToolFallbackFilePath(part.state.input),
+    logger,
+    callId: part.callID || part.id,
+  });
 }
 
 function toOpenCodeMcpConfig(config: McpServerConfig): OpenCodeMcpConfig {
@@ -1186,7 +1216,7 @@ function buildOpenCodeReplayTimelineEvent(params: {
   };
 }
 
-function buildOpenCodeReplayPartTimelineEvent(params: {
+async function buildOpenCodeReplayPartTimelineEvent(params: {
   part: OpenCodePart;
   message: {
     id: string;
@@ -1194,8 +1224,9 @@ function buildOpenCodeReplayPartTimelineEvent(params: {
     time?: { created?: number; completed?: number } | undefined;
   };
   mcpServerNames: readonly string[];
-}): Extract<AgentStreamEvent, { type: "timeline" }> | null {
-  const { part, message, mcpServerNames } = params;
+  logger?: Pick<Logger, "warn">;
+}): Promise<Extract<AgentStreamEvent, { type: "timeline" }> | null> {
+  const { part, message, mcpServerNames, logger } = params;
   if (part.type === "text" && part.text) {
     return buildOpenCodeReplayTimelineEvent({
       item: { type: "assistant_message", text: part.text, messageId: message.id },
@@ -1224,7 +1255,8 @@ function buildOpenCodeReplayPartTimelineEvent(params: {
       part,
     });
   }
-  const toolCall = mapOpenCodeToolPart(part, mcpServerNames);
+  const images = await materializeOpenCodeToolImages(part, logger);
+  const toolCall = mapOpenCodeToolPart(part, mcpServerNames, images);
   if (!toolCall) {
     return null;
   }
@@ -1354,6 +1386,7 @@ function readOpenCodeMessageModel(
 async function buildOpenCodeReplayTimelineEvents(
   message: OpenCodeSessionMessage,
   mcpServerNames: readonly string[] = [],
+  logger?: Pick<Logger, "warn">,
 ): Promise<Extract<AgentStreamEvent, { type: "timeline" }>[]> {
   const { info, parts } = message;
   if (isOpenCodeCompactionSummaryMessage(info)) {
@@ -1384,18 +1417,14 @@ async function buildOpenCodeReplayTimelineEvents(
     if (part.type === "text" && part.text) {
       emittedAssistantText = true;
     }
-    const event = buildOpenCodeReplayPartTimelineEvent({
+    const event = await buildOpenCodeReplayPartTimelineEvent({
       part,
       message: info,
       mcpServerNames,
+      logger,
     });
     if (event) {
       events.push(event);
-      if (part.type === "tool") {
-        for (const item of await renderOpenCodeToolImages(part)) {
-          events.push(buildOpenCodeReplayTimelineEvent({ item, message: info, part }));
-        }
-      }
     }
   }
 
@@ -3711,7 +3740,6 @@ class OpenCodeAgentSession implements AgentSession {
   private childHydrationPromise: Promise<void> | null = null;
   private childHydrationCompleted = false;
   private readonly unrelatedSessionIds = new Set<string>();
-  private readonly emittedToolImageIds = new Set<string>();
   private selectedModelContextWindowMaxTokens: number | undefined;
   private releaseBridge: (() => void) | null;
   private ingress = Promise.resolve();
@@ -4660,6 +4688,7 @@ class OpenCodeAgentSession implements AgentSession {
       for (const timelineEvent of await buildOpenCodeReplayTimelineEvents(
         message,
         this.mcpServerNames(),
+        this.logger,
       )) {
         const event: AgentStreamEvent = {
           type: "provider_subagent",
@@ -5300,7 +5329,11 @@ class OpenCodeAgentSession implements AgentSession {
 
     const messages = filterOpenCodeRevertedMessages(response.data, sessionResponse.data.revert);
     for (const message of messages) {
-      for (const event of await buildOpenCodeReplayTimelineEvents(message, this.mcpServerNames())) {
+      for (const event of await buildOpenCodeReplayTimelineEvents(
+        message,
+        this.mcpServerNames(),
+        this.logger,
+      )) {
         yield event;
       }
     }
@@ -5851,26 +5884,59 @@ class OpenCodeAgentSession implements AgentSession {
     });
   }
 
-  private async appendToolImages(
-    part: OpenCodePart,
+  private async attachToolImagesInPlace(
+    part: Extract<OpenCodePart, { type: "tool" }>,
     translated: AgentStreamEvent[],
   ): Promise<void> {
-    if (!translated.length) return;
-    for (const item of await renderOpenCodeToolImages(part)) {
-      // A replayed completed part (e.g. after a stream gap) must not show its screenshot twice.
-      if (item.type === "assistant_message" && item.messageId) {
-        if (this.emittedToolImageIds.has(item.messageId)) continue;
-        this.emittedToolImageIds.add(item.messageId);
+    const callId = (part.callID || part.id)?.trim();
+    if (!callId || translated.length === 0) {
+      return;
+    }
+    const matchIndex = translated.findIndex((event) => {
+      if (part.sessionID === this.sessionId) {
+        return (
+          event.type === "timeline" &&
+          event.item.type === "tool_call" &&
+          event.item.callId === callId
+        );
       }
-      translated.push(
-        part.sessionID === this.sessionId
-          ? { type: "timeline", provider: "opencode", item }
-          : {
-              type: "provider_subagent",
-              provider: "opencode",
-              event: { type: "timeline", id: part.sessionID, item },
-            },
+      return (
+        event.type === "provider_subagent" &&
+        event.event.type === "timeline" &&
+        event.event.id === part.sessionID &&
+        event.event.item.type === "tool_call" &&
+        event.event.item.callId === callId
       );
+    });
+    if (matchIndex < 0) {
+      return;
+    }
+
+    const images = await materializeOpenCodeToolImages(part, this.logger);
+    if (!images || images.length === 0) {
+      return;
+    }
+    const rebuilt = mapOpenCodeToolPart(part, this.mcpServerNames(), images);
+    const target = translated[matchIndex];
+    if (target.type === "timeline" && target.item.type === "tool_call") {
+      translated[matchIndex] = {
+        ...target,
+        item: enrichOpenCodeToolCallWithImages(target.item, rebuilt, images),
+      };
+      return;
+    }
+    if (
+      target.type === "provider_subagent" &&
+      target.event.type === "timeline" &&
+      target.event.item.type === "tool_call"
+    ) {
+      translated[matchIndex] = {
+        ...target,
+        event: {
+          ...target.event,
+          item: enrichOpenCodeToolCallWithImages(target.event.item, rebuilt, images),
+        },
+      };
     }
   }
 
@@ -5941,7 +6007,7 @@ class OpenCodeAgentSession implements AgentSession {
     this.appendProviderSubagentEvents(event, translated);
     const part = getCompletedToolWithAttachments(event);
     if (part) {
-      await this.appendToolImages(part, translated);
+      await this.attachToolImagesInPlace(part, translated);
     }
 
     const events: AgentStreamEvent[] = [];

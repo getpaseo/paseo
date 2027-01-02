@@ -273,46 +273,85 @@ export function parseToolResult(rawResult: unknown): PiToolResult {
   return rawResult as PiToolResultObject;
 }
 
-// Pi returns images inside tool-result content as base64 blocks. Left in place they reach the
-// tool-output stringifier, which dumps base64 into the tool output. We pull those blocks out to
-// render them as image markdown and leave a "[image]" placeholder so image-only results still
-// produce non-empty output (mirroring splitClaudeToolResultImages).
-export function splitPiToolResultImages(result: PiToolResult): {
+export interface PiToolResultImagesSplit {
   images: ProviderImageOutput[];
   result: PiToolResult;
-} {
+  resultWithPlaceholders: PiToolResult;
+}
+
+function toNullablePiToolResult(result: PiToolResultObject): PiToolResult {
+  for (const value of Object.values(result)) {
+    if (value !== undefined) {
+      return result;
+    }
+  }
+  return null;
+}
+
+export function readPiToolFallbackFilePath(toolCall: PiTrackedToolCall): string | null {
+  if (toolCall.kind === "read") {
+    return toolCall.args.path;
+  }
+  return null;
+}
+
+// Pi returns images inside tool-result content as base64 blocks. Left in place they reach the
+// tool-output stringifier, which dumps base64 into the tool output. We pull those blocks out to
+// attach them onto tool_call.images, omitting synthetic "[image]" placeholders when images attach
+// while keeping a placeholder fallback if materialization fails.
+export function splitPiToolResultImages(result: PiToolResult): PiToolResultImagesSplit {
   if (!result || typeof result === "string" || !result.content) {
-    return { images: [], result };
+    return { images: [], result, resultWithPlaceholders: result };
   }
   const content = result.content;
   let images: ProviderImageOutput[] | undefined;
-  let nextContent: PiToolResultContent[] | undefined;
+  let contentWithoutImages: PiToolResultContent[] | undefined;
+  let contentWithPlaceholders: PiToolResultContent[] | undefined;
   for (let i = 0; i < content.length; i += 1) {
     const block = content[i];
     const image = toPiImageOutput(block);
     if (image) {
       if (!images) {
         images = [image];
-        nextContent = content.slice(0, i);
+        contentWithoutImages = content.slice(0, i);
+        contentWithPlaceholders = content.slice(0, i);
       } else {
         images.push(image);
       }
-      nextContent!.push({ type: "text", text: "[image]" });
-    } else if (nextContent) {
-      nextContent.push(block);
+      contentWithPlaceholders!.push({ type: "text", text: "[image]" });
+    } else if (contentWithoutImages && contentWithPlaceholders) {
+      contentWithoutImages.push(block);
+      contentWithPlaceholders.push(block);
     }
   }
-  if (!images || !nextContent) {
-    return { images: [], result };
+  if (!images || !contentWithoutImages || !contentWithPlaceholders) {
+    return { images: [], result, resultWithPlaceholders: result };
+  }
+  const cleanedStructuredContent =
+    result.structuredContent === undefined
+      ? {}
+      : { structuredContent: withoutImageData(result.structuredContent) };
+  let resultWithoutImages: PiToolResult;
+  if (contentWithoutImages.length > 0) {
+    resultWithoutImages = {
+      ...result,
+      content: contentWithoutImages,
+      ...cleanedStructuredContent,
+    };
+  } else {
+    const { content: _omittedContent, ...rest } = result;
+    resultWithoutImages = toNullablePiToolResult({
+      ...rest,
+      ...cleanedStructuredContent,
+    });
   }
   return {
     images,
-    result: {
+    result: resultWithoutImages,
+    resultWithPlaceholders: {
       ...result,
-      content: nextContent,
-      ...(result.structuredContent === undefined
-        ? {}
-        : { structuredContent: withoutImageData(result.structuredContent) }),
+      content: contentWithPlaceholders,
+      ...cleanedStructuredContent,
     },
   };
 }

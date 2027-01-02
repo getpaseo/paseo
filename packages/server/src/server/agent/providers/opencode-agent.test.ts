@@ -4656,7 +4656,7 @@ describe("OpenCodeAgentClient env", () => {
 });
 
 describe("OpenCode persisted sessions", () => {
-  test("shows the screenshot after the tool summary live and in history", async () => {
+  test("attaches screenshots onto tool_call.images live and in history without standalone assistant markdown", async () => {
     const sessionID = "ses_screenshot";
     const { parent, openCode } = await createParentSession(sessionID);
     const png =
@@ -4672,11 +4672,25 @@ describe("OpenCode persisted sessions", () => {
       state: {
         status: "completed",
         input: {},
-        output: "Captured browser screenshot.",
+        output: "Captured browser screenshot.\n[image]",
         attachments: [{ type: "file", mime: "image/png", url: `data:image/png;base64,${png}` }],
       },
     };
-    openCode.sessionMessagesResponse = { data: [{ info, parts: [part] }] };
+    const imageOnlyPart = {
+      type: "tool",
+      id: "part_capture_only",
+      sessionID,
+      messageID: info.id,
+      callID: "call_capture_only",
+      tool: "paseo_browser_screenshot",
+      state: {
+        status: "completed",
+        input: {},
+        output: "[image]",
+        attachments: [{ type: "file", mime: "image/png", url: `data:image/png;base64,${png}` }],
+      },
+    };
+    openCode.sessionMessagesResponse = { data: [{ info, parts: [part, imageOnlyPart] }] };
     const live: AgentStreamEvent[] = [];
     try {
       openCode.sessionPromptAsyncEvents = [];
@@ -4686,26 +4700,109 @@ describe("OpenCode persisted sessions", () => {
       });
       openCode.emitEvent({ type: "message.part.updated", properties: { part } });
       openCode.emitEvent({ type: "message.part.updated", properties: { part } });
+      openCode.emitEvent({ type: "message.part.updated", properties: { part: imageOnlyPart } });
       const history = await Array.fromAsync(parent.streamHistory());
       expect(history).toMatchObject([
-        { item: { type: "tool_call", detail: { output: part.state.output } } },
         {
           item: {
-            type: "assistant_message",
-            messageId: "tool-image:call_capture:0",
-            text: expect.stringMatching(/!\[Image\]\(file:.*paseo-attachments.*\.png\)/),
+            type: "tool_call",
+            callId: "call_capture",
+            detail: { output: "Captured browser screenshot." },
+            images: [
+              {
+                source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+                mimeType: "image/png",
+              },
+            ],
+          },
+        },
+        {
+          item: {
+            type: "tool_call",
+            callId: "call_capture_only",
+            detail: { output: null },
+            images: [
+              {
+                source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+                mimeType: "image/png",
+              },
+            ],
           },
         },
       ]);
       expect(JSON.stringify(history)).not.toContain(png);
       const liveItemCount = (type: string) =>
         live.filter((e) => e.type === "timeline" && e.item.type === type).length;
-      await vi.waitFor(() => expect(liveItemCount("tool_call")).toBe(2));
-      expect(liveItemCount("assistant_message")).toBe(1);
+      await vi.waitFor(() => expect(liveItemCount("tool_call")).toBe(3));
+      expect(liveItemCount("assistant_message")).toBe(0);
       expect(live[0]).toMatchObject(history[0]);
-      expect(
-        live.find((e) => e.type === "timeline" && e.item.type === "assistant_message"),
-      ).toMatchObject(history[1]);
+      expect(live[1]).toMatchObject(history[0]);
+      expect(live[2]).toMatchObject(history[1]);
+    } finally {
+      await parent.close();
+    }
+  });
+
+  test("attaches screenshots in place onto provider_subagent tool calls live", async () => {
+    const parentId = "ses_parent_subagent_img";
+    const childId = "ses_child_subagent_img";
+    const { parent, openCode } = await createParentSession(parentId);
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const childPart = {
+      type: "tool",
+      id: "part_child_capture",
+      sessionID: childId,
+      messageID: "msg_child_capture",
+      callID: "call_child_capture",
+      tool: "paseo_browser_screenshot",
+      state: {
+        status: "completed",
+        input: {},
+        output: "Child screenshot.\n[image]",
+        attachments: [{ type: "file", mime: "image/png", url: `data:image/png;base64,${png}` }],
+      },
+    };
+    const subagentEvents: AgentStreamEvent[] = [];
+    try {
+      parent.subscribe((event) => {
+        if (event.type === "provider_subagent") subagentEvents.push(event);
+      });
+      openCode.emitEvent({
+        type: "session.created",
+        properties: { info: { id: childId, parentID: parentId, title: "Child worker" } },
+      });
+      openCode.emitEvent({ type: "message.part.updated", properties: { part: childPart } });
+      const hasChildToolCall = () =>
+        subagentEvents.some(
+          (event) =>
+            event.type === "provider_subagent" &&
+            event.event.type === "timeline" &&
+            event.event.id === childId &&
+            event.event.item.type === "tool_call",
+        );
+      await vi.waitFor(() => expect(hasChildToolCall()).toBe(true));
+      const childTimelineItems = subagentEvents.flatMap((event) =>
+        event.type === "provider_subagent" &&
+        event.event.type === "timeline" &&
+        event.event.id === childId
+          ? [event.event.item]
+          : [],
+      );
+      expect(childTimelineItems).toMatchObject([
+        {
+          type: "tool_call",
+          callId: "call_child_capture",
+          detail: { output: "Child screenshot." },
+          images: [
+            {
+              source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+              mimeType: "image/png",
+            },
+          ],
+        },
+      ]);
+      expect(JSON.stringify(childTimelineItems)).not.toContain(png);
     } finally {
       await parent.close();
     }

@@ -108,17 +108,20 @@ describe("Pi tool call mapper", () => {
 });
 
 describe("splitPiToolResultImages", () => {
-  test("extracts image blocks and replaces them with [image] placeholders", () => {
+  test("extracts image blocks, omits placeholders from result, and keeps placeholder fallback", () => {
     const parsed = parseToolResult({
       content: [
         { type: "text", text: "shot taken" },
         { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
       ],
     });
-    const { images, result } = splitPiToolResultImages(parsed);
+    const { images, result, resultWithPlaceholders } = splitPiToolResultImages(parsed);
 
     expect(images).toEqual([{ data: "aGVsbG8=", mimeType: "image/png" }]);
     expect(result).toEqual({
+      content: [{ type: "text", text: "shot taken" }],
+    });
+    expect(resultWithPlaceholders).toEqual({
       content: [
         { type: "text", text: "shot taken" },
         { type: "text", text: "[image]" },
@@ -126,24 +129,35 @@ describe("splitPiToolResultImages", () => {
     });
   });
 
-  test("replaces image-only results with a non-empty placeholder", () => {
+  test("omits synthetic [image] text for image-only results while keeping placeholder fallback", () => {
     const parsed = parseToolResult({
       content: [{ type: "image", data: "aGVsbG8=", mimeType: "image/jpeg" }],
     });
-    const { images, result } = splitPiToolResultImages(parsed);
+    const { images, result, resultWithPlaceholders } = splitPiToolResultImages(parsed);
 
     expect(images).toHaveLength(1);
-    expect(extractTextFromToolResult(result)).toBe("[image]");
+    expect(result).toBeNull();
+    expect(extractTextFromToolResult(result)).toBeUndefined();
+    expect(extractTextFromToolResult(resultWithPlaceholders)).toBe("[image]");
   });
 
   test("passes through string results and results without images", () => {
     expect(splitPiToolResultImages("plain output")).toEqual({
       images: [],
       result: "plain output",
+      resultWithPlaceholders: "plain output",
     });
     const textOnly = parseToolResult({ content: [{ type: "text", text: "no images" }] });
-    expect(splitPiToolResultImages(textOnly)).toEqual({ images: [], result: textOnly });
-    expect(splitPiToolResultImages(null)).toEqual({ images: [], result: null });
+    expect(splitPiToolResultImages(textOnly)).toEqual({
+      images: [],
+      result: textOnly,
+      resultWithPlaceholders: textOnly,
+    });
+    expect(splitPiToolResultImages(null)).toEqual({
+      images: [],
+      result: null,
+      resultWithPlaceholders: null,
+    });
   });
 
   test("keeps other fields on the result object", () => {
@@ -152,7 +166,7 @@ describe("splitPiToolResultImages", () => {
       content: [{ type: "image", data: "aGVsbG8=" }],
     });
     const { result } = splitPiToolResultImages(parsed);
-    expect(result).toMatchObject({ exitCode: 0 });
+    expect(result).toEqual({ exitCode: 0 });
   });
 });
 
@@ -207,10 +221,7 @@ test("splitPiToolResultImages scrubs top-level structuredContent.image.data on p
 
   expect(split.images).toEqual([{ data, mimeType: "image/png" }]);
   expect(split.result).toMatchObject({
-    content: [
-      { type: "text", text: "Captured screenshot (640x480)." },
-      { type: "text", text: "[image]" },
-    ],
+    content: [{ type: "text", text: "Captured screenshot (640x480)." }],
     structuredContent: {
       ok: true,
       result: {
@@ -358,6 +369,10 @@ describe("Pi tool call mapper edge cases", () => {
         { type: "image", data: "abc", mimeType: 123 },
       ],
     });
-    expect(splitPiToolResultImages(parsed)).toEqual({ images: [], result: parsed });
+    expect(splitPiToolResultImages(parsed)).toEqual({
+      images: [],
+      result: parsed,
+      resultWithPlaceholders: parsed,
+    });
   });
 });

@@ -219,11 +219,15 @@ test.each([
       if (event.type === "timeline") items.push(event.item);
     }
     for (const timeline of [imported.timeline.map(({ item }) => item), items]) {
-      const screenshot = timeline.find((item) => item.type === "assistant_message");
-      expect(screenshot?.text).toContain(`${hash}.png`);
-      const url = screenshot?.text.match(/\(([^()]+)\)/)?.[1];
-      if (!url) throw new Error("Missing screenshot URL");
-      expect(await readFile(new URL(url))).toEqual(png);
+      const screenshot = timeline.find(
+        (item) => item.type === "tool_call" && item.callId === "shot-1",
+      );
+      if (screenshot?.type !== "tool_call") throw new Error("Missing screenshot tool_call");
+      expect(screenshot.detail).toMatchObject({ output: null });
+      const imagePath = screenshot.images?.[0]?.source;
+      expect(imagePath).toContain(`${hash}.png`);
+      expect(await readFile(imagePath!)).toEqual(png);
+      expect(timeline.some((item) => item.type === "assistant_message")).toBe(false);
     }
   },
 );
@@ -1660,25 +1664,29 @@ describe("OMP agent client and session", () => {
       }),
     );
     await expect
-      .poll(() => omp.timeline().slice(-2), { timeout: 500 })
+      .poll(() => omp.timeline().slice(-1), { timeout: 500 })
       .toMatchObject([
         {
           type: "tool_call",
+          callId: "shot-1",
           status: "completed",
           detail: {
             output: {
-              content: [
-                { type: "text", text: "Captured browser screenshot (1x1)." },
-                { type: "text", text: "[image]" },
-              ],
+              content: [{ type: "text", text: "Captured browser screenshot (1x1)." }],
             },
           },
+          images: [
+            {
+              source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+              mimeType: "image/png",
+            },
+          ],
         },
-        { type: "assistant_message", text: expect.stringMatching(/!\[.*\]\(.*\.png\)/) },
       ]);
+    expect(omp.timeline().some((item) => item.type === "assistant_message")).toBe(false);
   });
 
-  test("publishes the queued OMP browser screenshot and reply before close returns", async () => {
+  test("publishes the queued OMP browser screenshot and reply in order before close returns", async () => {
     const omp = new OmpHarness();
     await omp.start();
     onTestFinished(() => omp.close());
@@ -1701,10 +1709,67 @@ describe("OMP agent client and session", () => {
     omp.runtime().acceptCustomMessage("Output after shutdown started");
     await closing;
 
-    expect(omp.timeline().slice(-3)).toMatchObject([
-      { type: "tool_call", status: "completed" },
-      { type: "assistant_message", text: expect.stringMatching(/!\[.*\]\(.*\.png\)/) },
+    expect(omp.timeline().slice(-2)).toMatchObject([
+      {
+        type: "tool_call",
+        callId: "shot-1",
+        status: "completed",
+        detail: { output: null },
+        images: [
+          {
+            source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+            mimeType: "image/png",
+          },
+        ],
+      },
       { type: "assistant_message", text: "Here is the captured page." },
+    ]);
+  });
+
+  test("keeps failed OMP tool_call.images ordered ahead of assistant text and turn_completed", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    onTestFinished(() => omp.close());
+    await omp.startTurn("capture failing screenshot");
+    omp.emit({ type: "agent_start" });
+    omp.emit(
+      OmpRuntimeEventSchema.parse({
+        type: "tool_execution_end",
+        toolCallId: "shot-failed",
+        toolName: "browser_screenshot",
+        isError: true,
+        result: {
+          content: [
+            { type: "text", text: "Partial screenshot before timeout" },
+            { type: "image", mimeType: "image/png", data: ONE_PIXEL_PNG },
+          ],
+        },
+      }),
+    );
+    omp.runtime().streamAssistantText("Captured before error.");
+    omp.runtime().finishTurn();
+
+    await expect.poll(() => omp.completedTurnCount(), { timeout: 1000 }).toBe(1);
+    const tail = omp.timeline().slice(-2);
+    expect(tail).toMatchObject([
+      {
+        type: "tool_call",
+        callId: "shot-failed",
+        status: "failed",
+        error: "Partial screenshot before timeout",
+        detail: {
+          output: {
+            content: [{ type: "text", text: "Partial screenshot before timeout" }],
+          },
+        },
+        images: [
+          {
+            source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+            mimeType: "image/png",
+          },
+        ],
+      },
+      { type: "assistant_message", text: "Captured before error." },
     ]);
   });
 

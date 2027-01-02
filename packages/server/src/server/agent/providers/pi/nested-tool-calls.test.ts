@@ -158,7 +158,7 @@ test("a captured script that threw shows its error once, live and imported", asy
   expect(timelineRows(await replayPiMessages(messages))).toEqual(rows);
 });
 
-test("an image the script itself returns still renders", async () => {
+test("an image the script itself returns attaches onto tool_call.images", async () => {
   const image = { type: "image" as const, data: PNG, mimeType: "image/png" };
   const { events, messages } = capture("./extensions/codemode/fixtures/completed.json");
   const end = events.at(-1);
@@ -168,15 +168,23 @@ test("an image the script itself returns still renders", async () => {
   }
   (end.result as { content: unknown[] }).content.push(image);
   saved.content.push(image);
-  const kinds = (rows: AgentTimelineItem[]) => rows.map((row) => row.type);
-  expect(kinds(timelineRows(await playPiEvents(events)))).toEqual([
-    "tool_call",
-    "assistant_message",
+  const liveRows = timelineRows(await playPiEvents(events));
+  const replayRows = timelineRows(await replayPiMessages(messages));
+  expect(liveRows).toMatchObject([
+    {
+      type: "tool_call",
+      callId: PARENT_ID,
+      name: "codemode",
+      status: "completed",
+      images: [
+        {
+          source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+          mimeType: "image/png",
+        },
+      ],
+    },
   ]);
-  expect(kinds(timelineRows(await replayPiMessages(messages)))).toEqual([
-    "tool_call",
-    "assistant_message",
-  ]);
+  expect(replayRows).toEqual(liveRows);
 });
 
 test("a nested shell command reports that it finished without adding a row", async () => {

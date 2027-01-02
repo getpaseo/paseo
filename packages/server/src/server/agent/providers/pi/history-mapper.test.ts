@@ -389,24 +389,34 @@ describe("Pi tool-result image replay", () => {
         ],
       },
     ]);
-    expect(events.map((event) => event.item?.type)).toEqual([
-      "tool_call",
-      "tool_call",
-      "assistant_message",
-    ]);
-    const image = events.find(
-      (event) => event.type === "timeline" && event.item.type === "assistant_message",
-    );
-    expect(image).toMatchObject({
+    expect(events.map((event) => event.item?.type)).toEqual(["tool_call", "tool_call"]);
+    const completed = events[1];
+    expect(completed).toMatchObject({
       type: "timeline",
-      item: { type: "assistant_message", text: expect.stringContaining("![Image](file://") },
+      item: {
+        type: "tool_call",
+        callId: "image-read",
+        status: "completed",
+        detail: {
+          type: "read",
+          filePath: "missing-preview.png",
+          content: "Read image file [image/png]",
+        },
+        images: [
+          {
+            source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+            mimeType: "image/png",
+          },
+        ],
+      },
     });
-    if (image?.type !== "timeline" || image.item.type !== "assistant_message")
-      throw new Error("Missing image");
-    const url = image.item.text.match(/\((file:[^)]+)\)/)![1];
+    if (completed?.type !== "timeline" || completed.item.type !== "tool_call")
+      throw new Error("Missing completed tool call");
+    const imagePath = completed.item.images?.[0]?.source;
+    if (!imagePath) throw new Error("Missing tool_call.images");
     const { readFile, unlink } = await import("node:fs/promises");
-    expect(await readFile(new URL(url))).toEqual(Buffer.from("hello"));
-    await unlink(new URL(url));
+    expect(await readFile(imagePath)).toEqual(Buffer.from("hello"));
+    await unlink(imagePath);
     const replay = await collectHistory([
       {
         role: "toolResult",
@@ -415,12 +425,23 @@ describe("Pi tool-result image replay", () => {
         content: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
       },
     ]);
-    expect(replay).toContainEqual(image);
-    expect(await readFile(new URL(url))).toEqual(Buffer.from("hello"));
+    expect(replay).toMatchObject([
+      {
+        type: "timeline",
+        item: {
+          type: "tool_call",
+          callId: "image-read",
+          status: "completed",
+          detail: { output: null },
+          images: [{ source: imagePath, mimeType: "image/png" }],
+        },
+      },
+    ]);
+    expect(await readFile(imagePath)).toEqual(Buffer.from("hello"));
   });
 });
 
-test("replayed Pi images keep their position before the following reply", async () => {
+test("replayed Pi images attach onto tool_call before the following reply", async () => {
   const events = await collectHistory([
     {
       role: "toolResult",
@@ -430,11 +451,21 @@ test("replayed Pi images keep their position before the following reply", async 
     },
     { role: "assistant", content: [{ type: "text", text: "Image read complete." }] },
   ]);
-  expect(
-    events.map((event) =>
-      event.item?.type === "assistant_message" ? event.item.text : event.item?.type,
-    ),
-  ).toEqual(["tool_call", expect.stringContaining("![Image]("), "Image read complete."]);
+  expect(events.map((event) => event.item)).toMatchObject([
+    {
+      type: "tool_call",
+      callId: "image-position",
+      status: "completed",
+      detail: { output: null },
+      images: [
+        {
+          source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+          mimeType: "image/png",
+        },
+      ],
+    },
+    { type: "assistant_message", text: "Image read complete." },
+  ]);
 });
 
 test("replays both sides of compaction with native IDs and isolates rewound branches", async () => {

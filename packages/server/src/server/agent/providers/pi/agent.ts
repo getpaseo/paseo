@@ -1,3 +1,4 @@
+import type { ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
@@ -89,11 +90,7 @@ import {
   streamPiHistory,
   type PiCapturedUserMessageEntry,
 } from "./history-mapper.js";
-import {
-  materializeProviderImage,
-  renderProviderImageOutputAsAssistantMarkdown,
-  type ProviderImageOutput,
-} from "../provider-image-output.js";
+import { materializeProviderImage, materializeToolCallImages } from "../provider-image-output.js";
 import { PiCliRuntime } from "./cli-runtime.js";
 import {
   createPiExtensionHost,
@@ -146,6 +143,7 @@ import {
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
+  readPiToolFallbackFilePath,
   resolvePiToolMcpIdentity,
   splitPiToolResultImages,
   type PiToolResult,
@@ -2049,11 +2047,8 @@ export class PiRpcAgentSession implements AgentSession {
     });
   }
 
-  private emitExtensionOutput(output: PiExtensionEventOutput | undefined, turnId?: string): void {
+  private trackExtensionHydration(output: PiExtensionEventOutput | undefined): void {
     if (!output || this.closed) return;
-    for (const event of output.events) {
-      this.emit(event.type === "timeline" ? { ...event, turnId } : event);
-    }
     const pending = output.hydration
       .then((events) => {
         if (this.closeController.signal.aborted) return;
@@ -2065,6 +2060,22 @@ export class PiRpcAgentSession implements AgentSession {
       });
     this.pendingExtensionHydrations.add(pending);
     void pending.then(() => this.pendingExtensionHydrations.delete(pending));
+  }
+
+  private extensionImmediateEvents(
+    output: PiExtensionEventOutput | undefined,
+    turnId?: string,
+  ): AgentStreamEvent[] {
+    if (!output || this.closed) return [];
+    return output.events.map((event) => (event.type === "timeline" ? { ...event, turnId } : event));
+  }
+
+  private emitExtensionOutput(output: PiExtensionEventOutput | undefined, turnId?: string): void {
+    if (!output || this.closed) return;
+    for (const event of this.extensionImmediateEvents(output, turnId)) {
+      this.emit(event);
+    }
+    this.trackExtensionHydration(output);
   }
 
   private currentTurnIdForEvent(): string | undefined {
@@ -2661,10 +2672,11 @@ export class PiRpcAgentSession implements AgentSession {
     const { toolCall } = call;
     this.activeToolCalls.delete(event.toolCallId);
 
-    // Pull image blocks out of the result so base64 never reaches the tool output, then render
-    // each one as an assistant_message markdown image after the tool_call (mirroring the Claude
-    // provider, upstream #1717).
-    const { images, result } = splitPiToolResultImages(parseToolResult(event.result));
+    // Pull image blocks out of the result so base64 never reaches the tool output, then attach
+    // materialized references directly onto tool_call.images inside emitAsync to preserve ordering.
+    const { images, result, resultWithPlaceholders } = splitPiToolResultImages(
+      parseToolResult(event.result),
+    );
     const status = event.isError ? "failed" : "completed";
     this.extensionHost.onToolEnd({
       callId: event.toolCallId,
@@ -2673,34 +2685,48 @@ export class PiRpcAgentSession implements AgentSession {
       status,
       result,
     });
-    this.emitToolCallEvent(call, status, result);
-    if (images.length === 0 || isNested(call)) return;
+    if (images.length === 0 || isNested(call)) {
+      this.emitToolCallEvent(call, status, result);
+      return;
+    }
     const turnId = this.currentTurnIdForEvent();
-    this.emitAsync(() => this.renderToolResultImages(images, turnId, event.toolCallId));
-  }
-
-  private async renderToolResultImages(
-    images: ProviderImageOutput[],
-    turnId: string | undefined,
-    toolCallId: string,
-  ): Promise<AgentStreamEvent[]> {
-    const events: AgentStreamEvent[] = [];
-    for (const [imageIndex, image] of images.entries()) {
-      const imageItem = await renderProviderImageOutputAsAssistantMarkdown(image, {
-        materialize: materializeProviderImage,
-        toolCallId,
-        imageIndex,
+    const mapping = this.extensionHost.mapToolCall({
+      callId: call.callId,
+      rowCallId: call.rowCallId,
+      toolName: toolCall.toolName,
+      args: toolCall.args,
+      status,
+      result,
+    });
+    this.emitAsync(async () => {
+      const attachedImages = await materializeToolCallImages(images, {
+        fallbackFilePath: readPiToolFallbackFilePath(toolCall),
+        logger: this.logger,
+        callId: call.callId,
       });
-      if (imageItem && !this.closed) {
-        events.push({
+      const effectiveResult =
+        attachedImages && attachedImages.length > 0 ? result : resultWithPlaceholders;
+      const item = this.buildToolCallTimelineItem({
+        call,
+        status,
+        result: effectiveResult,
+        mapping,
+        images: attachedImages,
+      });
+      if (!item) {
+        return [];
+      }
+      return [
+        {
           type: "timeline",
           provider: this.provider,
           turnId,
-          item: imageItem,
-        });
-      }
-    }
-    return events;
+          item,
+        },
+        ...this.extensionImmediateEvents(mapping, turnId),
+      ];
+    });
+    this.trackExtensionHydration(mapping);
   }
 
   private emitCompactionTimeline(input: {
@@ -2919,6 +2945,43 @@ export class PiRpcAgentSession implements AgentSession {
     };
   }
 
+  private buildToolCallTimelineItem(input: {
+    call: ActivePiToolCall;
+    status: "running" | "completed" | "failed";
+    result: PiToolResult;
+    mapping: ReturnType<ReturnType<typeof createPiExtensionHost>["mapToolCall"]>;
+    images?: ToolCallImage[];
+  }): AgentTimelineItem | null {
+    const { call, status, result, mapping, images } = input;
+    const { toolCall } = call;
+    const detail = mapping?.detail ?? mapToolDetail(toolCall, result);
+    if (!detail) {
+      return null;
+    }
+    const mcp = resolvePiToolMcpIdentity({
+      toolName: toolCall.toolName,
+      result,
+      extensionMcp: mapping?.mcp,
+      paseoToolNames: this.paseoToolNames,
+    });
+    const baseItem = {
+      type: "tool_call" as const,
+      callId: call.callId,
+      name: mapping?.name ?? toolCall.toolName,
+      ...(mcp ? { mcp } : {}),
+      detail,
+      ...(images !== undefined ? { images } : {}),
+    };
+    if (status === "failed") {
+      let error = mapping?.error ?? result;
+      if (!mapping?.error && detail.type === "search") {
+        error = extractTextFromToolResult(result) ?? result;
+      }
+      return { ...baseItem, status, error, detail: failedToolDetail(detail, error) };
+    }
+    return { ...baseItem, status, error: null };
+  }
+
   private emitToolCallEvent(
     call: ActivePiToolCall,
     status: "running" | "completed" | "failed",
@@ -2947,28 +3010,9 @@ export class PiRpcAgentSession implements AgentSession {
       this.emitExtensionOutput(mapping, turnId);
       return true;
     }
-    const mcp = resolvePiToolMcpIdentity({
-      toolName: toolCall.toolName,
-      result,
-      extensionMcp: mapping?.mcp,
-      paseoToolNames: this.paseoToolNames,
-    });
-    const baseItem = {
-      type: "tool_call" as const,
-      callId: call.callId,
-      name: mapping?.name ?? toolCall.toolName,
-      ...(mcp ? { mcp } : {}),
-      detail,
-    };
-    let item: AgentTimelineItem;
-    if (status === "failed") {
-      let error = mapping?.error ?? result;
-      if (!mapping?.error && detail.type === "search") {
-        error = extractTextFromToolResult(result) ?? result;
-      }
-      item = { ...baseItem, status, error, detail: failedToolDetail(detail, error) };
-    } else {
-      item = { ...baseItem, status, error: null };
+    const item = this.buildToolCallTimelineItem({ call, status, result, mapping });
+    if (!item) {
+      return false;
     }
     this.emit({
       type: "timeline",

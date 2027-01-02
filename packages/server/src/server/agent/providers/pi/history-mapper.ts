@@ -1,3 +1,4 @@
+import type { ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import type {
@@ -9,10 +10,7 @@ import type {
 } from "../../agent-sdk-types.js";
 import type { MeasuredStep } from "../turn-metrics.js";
 import { piReplayedTurns } from "./metrics.js";
-import {
-  materializeProviderImage,
-  renderProviderImageOutputAsAssistantMarkdown,
-} from "../provider-image-output.js";
+import { materializeToolCallImages } from "../provider-image-output.js";
 import {
   createPiExtensionHost,
   type PiExtensionEventOutput,
@@ -24,6 +22,7 @@ import {
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
+  readPiToolFallbackFilePath,
   resolvePiToolMcpIdentity,
   splitPiToolResultImages,
   type PiToolResult,
@@ -262,29 +261,37 @@ export class PiHistoryMapper {
       this.pendingToolCalls.get(message.toolCallId) ?? parseToolArgs(message.toolName, null);
     this.pendingToolCalls.delete(message.toolCallId);
     const result = parseToolResult({ content: message.content, details: message.details });
-    // Pull image blocks out of the result so base64 never reaches the tool output, then render
-    // each one as an assistant_message markdown image after the tool_call (mirroring the live
-    // path and the Claude provider, upstream #1717).
-    const { images, result: splitResult } = splitPiToolResultImages(result);
+    // Pull image blocks out of the result so base64 never reaches the tool output, and attach
+    // materialized references directly onto tool_call.images.
+    const {
+      images: rawImages,
+      result: splitResult,
+      resultWithPlaceholders,
+    } = splitPiToolResultImages(result);
+    let attachedImages: ToolCallImage[] | undefined;
+    if (rawImages.length > 0) {
+      attachedImages = await materializeToolCallImages(rawImages, {
+        fallbackFilePath: readPiToolFallbackFilePath(tracked),
+        callId: message.toolCallId,
+      });
+    }
+    const effectiveResult =
+      attachedImages && attachedImages.length > 0 ? splitResult : resultWithPlaceholders;
     const mapping = this.extensionHost.mapToolCall({
       callId: message.toolCallId,
       toolName: tracked.toolName,
       args: tracked.args,
       status: message.isError ? "failed" : "completed",
-      result: splitResult,
+      result: effectiveResult,
     });
-    const detail = this.mapToolDetail(message.toolCallId, tracked, splitResult, mapping?.detail);
+    const detail = this.mapToolDetail(
+      message.toolCallId,
+      tracked,
+      effectiveResult,
+      mapping?.detail,
+    );
     if (!detail) {
       return [];
-    }
-    const imageEvents: AgentStreamEvent[] = [];
-    for (const [imageIndex, image] of images.entries()) {
-      const item = await renderProviderImageOutputAsAssistantMarkdown(image, {
-        materialize: materializeProviderImage,
-        toolCallId: message.toolCallId,
-        imageIndex,
-      });
-      if (item) imageEvents.push({ type: "timeline", provider: this.provider, item });
     }
     return [
       {
@@ -295,16 +302,17 @@ export class PiHistoryMapper {
           name: mapping?.name ?? tracked.toolName,
           mcp: resolvePiToolMcpIdentity({
             toolName: tracked.toolName,
-            result: splitResult,
+            result: effectiveResult,
             extensionMcp: mapping?.mcp,
             paseoToolNames: this.hooks.paseoToolNames,
           }),
           isError: Boolean(message.isError),
           detail,
-          errorText: mapping?.error ?? extractTextFromToolResult(splitResult) ?? "Tool call failed",
+          errorText:
+            mapping?.error ?? extractTextFromToolResult(effectiveResult) ?? "Tool call failed",
+          images: attachedImages,
         }),
       },
-      ...imageEvents,
       ...this.extensionEvents(mapping),
     ];
   }
@@ -403,6 +411,7 @@ function toToolResultTimelineItem(input: {
   isError: boolean;
   detail: ToolCallDetail;
   errorText: string;
+  images?: ToolCallImage[];
 }): AgentTimelineItem {
   if (input.isError) {
     return {
@@ -413,6 +422,7 @@ function toToolResultTimelineItem(input: {
       status: "failed",
       detail: failedToolDetail(input.detail, input.errorText),
       error: input.errorText,
+      ...(input.images !== undefined ? { images: input.images } : {}),
     };
   }
   return {
@@ -423,5 +433,6 @@ function toToolResultTimelineItem(input: {
     status: "completed",
     detail: input.detail,
     error: null,
+    ...(input.images !== undefined ? { images: input.images } : {}),
   };
 }

@@ -63,7 +63,7 @@ test("a completed edit carries the replaced and replacement text", async () => {
   ]);
 });
 
-test("a tool's image output is shown as an image, not as base64 in the tool output", async () => {
+test("a tool's image output attaches onto tool_call.images without base64 or synthetic placeholders", async () => {
   const png =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
   const screenshot = assistant([
@@ -92,16 +92,105 @@ test("a tool's image output is shown as an image, not as base64 in the tool outp
   expect(events.map((event) => event.type === "timeline" && event.item)).toMatchObject([
     {
       type: "tool_call",
+      callId: "call-screenshot",
       name: "paseo_browser_screenshot",
       status: "completed",
-      detail: { output: "Captured browser screenshot (1x1).\n[image]" },
-    },
-    {
-      type: "assistant_message",
-      text: expect.stringMatching(/^\n\n!\[Image\]\(file:\/\/.*paseo-attachments.*\.png\)\n\n$/),
+      detail: { output: "Captured browser screenshot (1x1)." },
+      images: [
+        {
+          source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+          mimeType: "image/png",
+        },
+      ],
     },
   ]);
   expect(await collectTimelineSnapshot(timeline, [screenshot])).toEqual([]);
+});
+
+test("multi-image tool output omits [image] placeholders and stays ordered before following text", async () => {
+  const pngOne = Buffer.from("first v2 screenshot").toString("base64");
+  const pngTwo = Buffer.from("second v2 screenshot").toString("base64");
+  const message = assistant([
+    {
+      type: "tool",
+      id: "call-multi",
+      name: "paseo_browser_screenshot",
+      executed: false,
+      state: {
+        status: "completed",
+        input: {},
+        content: [
+          { type: "file", uri: `data:image/png;base64,${pngOne}`, mime: "image/png" },
+          { type: "file", uri: `data:image/webp;base64,${pngTwo}`, mime: "image/webp" },
+        ],
+        metadata: {},
+      },
+      time: { created: 2, ran: 2, completed: 2 },
+    },
+    { type: "text", text: "Both captures are ready." },
+  ]);
+
+  const events = await collectTimelineSnapshot(new V2Timeline(), [message]);
+  expect(JSON.stringify(events)).not.toContain(pngOne);
+  expect(JSON.stringify(events)).not.toContain(pngTwo);
+  expect(events.map((event) => event.type === "timeline" && event.item)).toMatchObject([
+    {
+      type: "tool_call",
+      callId: "call-multi",
+      status: "completed",
+      detail: { output: null },
+      images: [
+        {
+          source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+          mimeType: "image/png",
+        },
+        {
+          source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.webp$/),
+          mimeType: "image/webp",
+        },
+      ],
+    },
+    {
+      type: "assistant_message",
+      text: "Both captures are ready.",
+    },
+  ]);
+});
+
+test("SVG data URI attachments are rejected from tool_call.images without breaking tool output", async () => {
+  const svg = Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'></svg>").toString("base64");
+  const message = assistant([
+    {
+      type: "tool",
+      id: "call-svg",
+      name: "paseo_browser_screenshot",
+      executed: false,
+      state: {
+        status: "completed",
+        input: {},
+        content: [
+          { type: "text", text: "Vector output" },
+          { type: "file", uri: `data:image/svg+xml;base64,${svg}`, mime: "image/svg+xml" },
+        ],
+        metadata: {},
+      },
+      time: { created: 2, ran: 2, completed: 2 },
+    },
+  ]);
+
+  const events = await collectTimelineSnapshot(new V2Timeline(), [message]);
+  expect(JSON.stringify(events)).not.toContain(svg);
+  expect(events).toHaveLength(1);
+  const item = events[0]?.type === "timeline" ? events[0].item : null;
+  expect(item).toMatchObject({
+    type: "tool_call",
+    callId: "call-svg",
+    status: "completed",
+    detail: { output: "Vector output\n[image]" },
+  });
+  if (item?.type === "tool_call") {
+    expect(item.images).toBeUndefined();
+  }
 });
 
 test("a completed websearch is a web search with its results", async () => {
