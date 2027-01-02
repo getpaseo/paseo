@@ -28,6 +28,7 @@ function placement(workspaceKey: string): SidebarWorkspacePlacement {
 function project(projectKey: string, workspaces: SidebarWorkspacePlacement[]): SidebarProjectEntry {
   return {
     viewKey: projectKey,
+    projectKey,
     projectName: projectKey,
     projectKind: "git",
     iconWorkingDir: "",

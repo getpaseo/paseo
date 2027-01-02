@@ -5,14 +5,17 @@ import { selectPrHintFromStatus } from "@/git/pr-hint";
 import { type HostProjectListItem } from "@/projects/host-project-model";
 import type { PendingCreateAttempt } from "@/stores/create-flow-store";
 import { resolveWorkspaceBranch, type WorkspaceDescriptor } from "@/stores/session-store";
-import {
-  getFallbackProjectViewKeys,
-  mergeMissingProjectOrderKeys,
-  type WorkspaceStructureHostPlacement,
-  type WorkspaceStructureProject,
+import type {
+  WorkspaceStructureHostPlacement,
+  WorkspaceStructureProject,
 } from "@/projects/workspace-structure";
 import { projectNameForWorkspace } from "@/components/sidebar/workspace-meta-row/workspace-meta-facts";
 import { aggregateSidebarStateBuckets } from "@/utils/sidebar-agent-state";
+import {
+  prependMissingOrderKeys,
+  reconcileProjectOrder,
+  reconcileWorkspaceOrders,
+} from "@/utils/sidebar-reorder";
 import { shortenPath } from "@/utils/shorten-path";
 import type { WorkspaceAgentActivity } from "@/utils/workspace-agent-activity";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
@@ -69,7 +72,7 @@ export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
 
 export interface SidebarProjectEntry {
   viewKey: string;
-  projectKey?: string | null;
+  projectKey: string | null;
   projectName: string;
   projectKind: WorkspaceStructureProject["projectKind"];
   iconWorkingDir: string;
@@ -573,130 +576,11 @@ export function appendMissingOrderKeys(input: {
   return [...input.currentOrder, ...missingKeys];
 }
 
-export function prependMissingOrderKeys(input: {
-  currentOrder: string[];
-  visibleKeys: string[];
-}): string[] {
-  if (input.visibleKeys.length === 0) {
-    return input.currentOrder;
-  }
-
-  const existingKeys = new Set(input.currentOrder);
-  const missingKeys = input.visibleKeys.filter((key) => !existingKeys.has(key));
-  if (missingKeys.length === 0) {
-    return input.currentOrder;
-  }
-
-  return [...missingKeys, ...input.currentOrder];
-}
+export { prependMissingOrderKeys };
 
 export interface SidebarOrderUpdates {
   projectOrder: string[] | null;
   workspaceOrders: Array<{ projectViewKey: string; order: string[] }>;
-}
-
-function areStringArraysEqual(left: readonly string[], right: readonly string[]): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
-}
-
-function claimFallbackWorkspaces(input: {
-  project: SidebarProjectEntry;
-  uncoveredOwnedSet: ReadonlySet<string>;
-  activeProjectByViewKey: ReadonlyMap<string, SidebarProjectEntry>;
-  readOrder: (viewKey: string) => string[];
-  writeOrder: (viewKey: string, order: string[]) => void;
-}): string[] {
-  if (input.uncoveredOwnedSet.size === 0) return [];
-  const migrated: string[] = [];
-  const seenMigrated = new Set<string>();
-
-  for (const fallbackKey of getFallbackProjectViewKeys(input.project)) {
-    const activeOwner = input.activeProjectByViewKey.get(fallbackKey);
-    if (activeOwner && activeOwner.projectKey !== input.project.projectKey) continue;
-
-    const fallbackOrder = input.readOrder(fallbackKey);
-    if (fallbackOrder.length === 0) continue;
-
-    const remaining: string[] = [];
-    let claimedAny = false;
-    for (const workspaceKey of fallbackOrder) {
-      if (!input.uncoveredOwnedSet.has(workspaceKey)) {
-        remaining.push(workspaceKey);
-        continue;
-      }
-      claimedAny = true;
-      if (!seenMigrated.has(workspaceKey)) {
-        seenMigrated.add(workspaceKey);
-        migrated.push(workspaceKey);
-      }
-    }
-    if (claimedAny) {
-      input.writeOrder(fallbackKey, remaining);
-    }
-  }
-
-  return migrated;
-}
-
-function computeWorkspaceOrderUpdates(input: {
-  projects: SidebarProjectEntry[];
-  getWorkspaceOrder: (projectViewKey: string) => string[];
-}): Array<{ projectViewKey: string; order: string[] }> {
-  const activeProjectByViewKey = new Map<string, SidebarProjectEntry>();
-  for (const project of input.projects) {
-    if (!activeProjectByViewKey.has(project.viewKey)) {
-      activeProjectByViewKey.set(project.viewKey, project);
-    }
-  }
-
-  const originalOrders = new Map<string, string[]>();
-  const workingOrders = new Map<string, string[]>();
-  const readOrder = (viewKey: string): string[] => {
-    const existing = workingOrders.get(viewKey);
-    if (existing) return existing;
-    const persisted = input.getWorkspaceOrder(viewKey);
-    originalOrders.set(viewKey, persisted);
-    workingOrders.set(viewKey, persisted);
-    return persisted;
-  };
-  const writeOrder = (viewKey: string, order: string[]) => {
-    workingOrders.set(viewKey, order);
-  };
-
-  for (const project of input.projects) {
-    const currentOrder = readOrder(project.viewKey);
-    const visibleWorkspaceKeys = project.workspaces.map((workspace) => workspace.workspaceKey);
-    const currentSet = new Set(currentOrder);
-    const uncoveredOwnedSet = new Set(
-      visibleWorkspaceKeys.filter((workspaceKey) => !currentSet.has(workspaceKey)),
-    );
-    const migrated = claimFallbackWorkspaces({
-      project,
-      uncoveredOwnedSet,
-      activeProjectByViewKey,
-      readOrder,
-      writeOrder,
-    });
-    const baseOrder = migrated.length > 0 ? [...currentOrder, ...migrated] : currentOrder;
-    const nextOrder = prependMissingOrderKeys({
-      currentOrder: baseOrder,
-      visibleKeys: visibleWorkspaceKeys,
-    });
-    writeOrder(project.viewKey, nextOrder);
-  }
-
-  const workspaceOrders: Array<{ projectViewKey: string; order: string[] }> = [];
-  for (const [projectViewKey, nextOrder] of workingOrders) {
-    const original = originalOrders.get(projectViewKey) ?? [];
-    if (!areStringArraysEqual(nextOrder, original)) {
-      workspaceOrders.push({ projectViewKey, order: nextOrder });
-    }
-  }
-  return workspaceOrders;
 }
 
 export function computeSidebarOrderUpdates(input: {
@@ -708,17 +592,21 @@ export function computeSidebarOrderUpdates(input: {
     return { projectOrder: null, workspaceOrders: [] };
   }
 
-  const projectOrder = mergeMissingProjectOrderKeys({
+  const projectOrder = reconcileProjectOrder({
     currentOrder: input.persistedProjectOrder,
     projects: input.projects,
-    appendUnanchored: true,
   });
 
   const workspaceOrders = input.getWorkspaceOrder
-    ? computeWorkspaceOrderUpdates({
-        projects: input.projects,
+    ? reconcileWorkspaceOrders({
+        projects: input.projects.map((project) => ({
+          viewKey: project.viewKey,
+          projectKey: project.projectKey,
+          hosts: project.hosts,
+          workspaceKeys: project.workspaces.map((workspace) => workspace.workspaceKey),
+        })),
         getWorkspaceOrder: input.getWorkspaceOrder,
-      })
+      }).updates
     : [];
 
   return { projectOrder, workspaceOrders };

@@ -152,19 +152,20 @@ export function createProjectViewKey(
 
 export interface ProjectOrderIdentity {
   viewKey: string;
-  projectKey?: string | null;
-  hosts?: readonly Pick<WorkspaceStructureHostPlacement, "serverId" | "projectId">[];
+  projectKey: string | null;
+  hosts: readonly Pick<WorkspaceStructureHostPlacement, "serverId" | "projectId">[];
 }
 
+/**
+ * Returns the previous view key(s) a project may have persisted sidebar order under
+ * before transitioning between its shared `projectKey` and per-host placement keys.
+ */
 export function getFallbackProjectViewKeys(project: ProjectOrderIdentity): string[] {
   if (!project.projectKey) {
     return [];
   }
   if (project.projectKey !== project.viewKey) {
     return [project.projectKey];
-  }
-  if (!project.hosts) {
-    return [];
   }
   const keys: string[] = [];
   for (const host of project.hosts) {
@@ -178,166 +179,6 @@ export function getFallbackProjectViewKeys(project: ProjectOrderIdentity): strin
     }
   }
   return keys;
-}
-
-function buildOrderIndex(order: readonly string[]): Map<string, number> {
-  const indexByKey = new Map<string, number>();
-  for (let index = 0; index < order.length; index += 1) {
-    const key = order[index];
-    if (key !== undefined && !indexByKey.has(key)) {
-      indexByKey.set(key, index);
-    }
-  }
-  return indexByKey;
-}
-
-function findFallbackAnchor(input: {
-  project: ProjectOrderIdentity;
-  indexByKey: ReadonlyMap<string, number>;
-  activeProjectByViewKey: ReadonlyMap<string, ProjectOrderIdentity>;
-}): { index: number; key: string } | null {
-  let best: { index: number; key: string } | null = null;
-  for (const fallbackKey of getFallbackProjectViewKeys(input.project)) {
-    const activeOwner = input.activeProjectByViewKey.get(fallbackKey);
-    if (activeOwner && activeOwner.projectKey !== input.project.projectKey) {
-      continue;
-    }
-    const candidateIndex = input.indexByKey.get(fallbackKey);
-    if (candidateIndex !== undefined && (!best || candidateIndex < best.index)) {
-      best = { index: candidateIndex, key: fallbackKey };
-    }
-  }
-  return best;
-}
-
-function indexActiveProjects(
-  projects: readonly ProjectOrderIdentity[],
-  indexByKey: ReadonlyMap<string, number>,
-): {
-  activeProjectByViewKey: Map<string, ProjectOrderIdentity>;
-  siblingAnchorIndexByProjectKey: Map<string, number>;
-} {
-  const activeProjectByViewKey = new Map<string, ProjectOrderIdentity>();
-  const siblingAnchorIndexByProjectKey = new Map<string, number>();
-  for (const project of projects) {
-    if (!activeProjectByViewKey.has(project.viewKey)) {
-      activeProjectByViewKey.set(project.viewKey, project);
-    }
-    const existingIndex = project.projectKey ? indexByKey.get(project.viewKey) : undefined;
-    if (project.projectKey && existingIndex !== undefined) {
-      const prior = siblingAnchorIndexByProjectKey.get(project.projectKey);
-      if (prior === undefined || existingIndex < prior) {
-        siblingAnchorIndexByProjectKey.set(project.projectKey, existingIndex);
-      }
-    }
-  }
-  return { activeProjectByViewKey, siblingAnchorIndexByProjectKey };
-}
-
-/**
- * Merges unseen project view keys into a stored order, keeping a project at its
- * saved position when its view key transitions between a shared `projectKey` and
- * a per-host placement key. Dormant fallback keys replaced by an active view key
- * are substituted in place; active fallback keys (e.g. another host still using
- * the shared key) are preserved. Returns `null` when no keys need to be inserted.
- */
-export function mergeMissingProjectOrderKeys(input: {
-  currentOrder: readonly string[];
-  projects: readonly ProjectOrderIdentity[];
-  appendUnanchored?: boolean;
-}): string[] | null {
-  if (input.projects.length === 0) {
-    return null;
-  }
-
-  const indexByKey = buildOrderIndex(input.currentOrder);
-  const { activeProjectByViewKey, siblingAnchorIndexByProjectKey } = indexActiveProjects(
-    input.projects,
-    indexByKey,
-  );
-
-  const seenMissing = new Set<string>();
-  const anchoredByIndex = new Map<number, string[]>();
-  const replacedIndices = new Set<number>();
-  const unanchoredMissing: string[] = [];
-
-  for (const project of input.projects) {
-    const key = project.viewKey;
-    if (indexByKey.has(key) || seenMissing.has(key)) {
-      continue;
-    }
-    seenMissing.add(key);
-
-    const fallbackAnchor = findFallbackAnchor({ project, indexByKey, activeProjectByViewKey });
-    if (fallbackAnchor) {
-      getOrCreate(anchoredByIndex, fallbackAnchor.index, () => []).push(key);
-      if (!activeProjectByViewKey.has(fallbackAnchor.key)) {
-        replacedIndices.add(fallbackAnchor.index);
-      }
-      continue;
-    }
-
-    const siblingAnchorIndex = project.projectKey
-      ? siblingAnchorIndexByProjectKey.get(project.projectKey)
-      : undefined;
-    if (siblingAnchorIndex !== undefined) {
-      getOrCreate(anchoredByIndex, siblingAnchorIndex, () => []).push(key);
-    } else if (input.appendUnanchored) {
-      unanchoredMissing.push(key);
-    }
-  }
-
-  if (anchoredByIndex.size === 0 && unanchoredMissing.length === 0) {
-    return null;
-  }
-
-  const nextOrder: string[] = [];
-  for (let index = 0; index < input.currentOrder.length; index += 1) {
-    const key = input.currentOrder[index];
-    if (key === undefined) continue;
-    if (!replacedIndices.has(index)) {
-      nextOrder.push(key);
-    }
-    const anchored = anchoredByIndex.get(index);
-    if (anchored) {
-      nextOrder.push(...anchored);
-    }
-  }
-  nextOrder.push(...unanchoredMissing);
-  return nextOrder;
-}
-
-/**
- * Carries over saved workspace order for a project whose view key transitioned
- * between its shared `projectKey` and a per-host placement key, keeping only
- * workspaces that belong to this project entry.
- */
-export function resolveInheritedProjectWorkspaceOrder(input: {
-  project: ProjectOrderIdentity;
-  workspaceKeys: readonly string[];
-  getWorkspaceOrder: (projectViewKey: string) => readonly string[] | undefined;
-  activeProjectByViewKey?: ReadonlyMap<string, ProjectOrderIdentity>;
-}): string[] {
-  if (input.workspaceKeys.length === 0) {
-    return [];
-  }
-  const ownedKeys = new Set(input.workspaceKeys);
-  const inherited: string[] = [];
-  const seen = new Set<string>();
-  for (const fallbackKey of getFallbackProjectViewKeys(input.project)) {
-    const activeOwner = input.activeProjectByViewKey?.get(fallbackKey);
-    if (activeOwner && activeOwner.projectKey !== input.project.projectKey) {
-      continue;
-    }
-    const saved = input.getWorkspaceOrder(fallbackKey);
-    if (!saved) continue;
-    for (const workspaceKey of saved) {
-      if (!ownedKeys.has(workspaceKey) || seen.has(workspaceKey)) continue;
-      seen.add(workspaceKey);
-      inherited.push(workspaceKey);
-    }
-  }
-  return inherited;
 }
 
 function allocatePlacementViewKey(

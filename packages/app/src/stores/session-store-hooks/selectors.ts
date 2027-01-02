@@ -1,12 +1,11 @@
 import equal from "fast-deep-equal";
 import {
   buildWorkspaceStructure,
-  mergeMissingProjectOrderKeys,
-  resolveInheritedProjectWorkspaceOrder,
   type WorkspaceSort,
   type WorkspaceStructure,
   type WorkspaceStructureProject,
 } from "@/projects/workspace-structure";
+import { reconcileProjectOrder, reconcileWorkspaceOrders } from "@/utils/sidebar-reorder";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import type { ProjectDescriptor, WorkspaceDescriptor } from "../session-store";
 
@@ -284,7 +283,7 @@ export function composeWorkspaceStructure(input: {
   }
 
   const effectiveProjectOrder =
-    mergeMissingProjectOrderKeys({
+    reconcileProjectOrder({
       currentOrder: input.projectOrder,
       projects: input.structure.projects,
     }) ?? input.projectOrder;
@@ -294,35 +293,24 @@ export function composeWorkspaceStructure(input: {
     getKey: (project) => project.viewKey,
   });
 
-  if (!input.workspaceOrderByProject) {
+  const workspaceOrderByProject = input.workspaceOrderByProject;
+  if (!workspaceOrderByProject) {
     return orderedProjects === input.structure.projects
       ? input.structure
       : { projects: orderedProjects, unownedWorkspaceKeys: input.structure.unownedWorkspaceKeys };
   }
 
-  const activeProjectByViewKey = new Map(
-    orderedProjects.map((project) => [project.viewKey, project]),
-  );
+  const reconciledWorkspaces = reconcileWorkspaceOrders({
+    projects: orderedProjects,
+    getWorkspaceOrder: (projectViewKey) => workspaceOrderByProject[projectViewKey] ?? [],
+  });
 
   return {
     // Keep the shared automatic projection immutable when applying a sidebar preference.
     // eslint-disable-next-line oxc/no-map-spread
     projects: orderedProjects.map((project) => {
-      const directOrder = input.workspaceOrderByProject?.[project.viewKey] ?? [];
-      const directSet = new Set(directOrder);
-      const uncoveredWorkspaceKeys = project.workspaceKeys.filter((key) => !directSet.has(key));
-      const inheritedOrder =
-        uncoveredWorkspaceKeys.length > 0
-          ? resolveInheritedProjectWorkspaceOrder({
-              project,
-              workspaceKeys: uncoveredWorkspaceKeys,
-              getWorkspaceOrder: (key) => input.workspaceOrderByProject?.[key],
-              activeProjectByViewKey,
-            })
-          : [];
-      const storedOrder =
-        inheritedOrder.length > 0 ? [...directOrder, ...inheritedOrder] : directOrder;
-      if (storedOrder.length === 0) return project;
+      const storedOrder = reconciledWorkspaces.orderByProjectViewKey.get(project.viewKey);
+      if (!storedOrder || storedOrder.length === 0) return project;
       const orderedProject = { ...project };
       orderedProject.workspaceKeys = applyStoredOrdering({
         items: project.workspaceKeys,
