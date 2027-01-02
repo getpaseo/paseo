@@ -153,7 +153,14 @@ function useProviderSubagentTimelineState(input: {
 
   useEffect(() => {
     if (!client || !isConnected || !supported) return;
-    void refreshProviderSubagents(client, serverId, parentAgentId).catch(() => undefined);
+    // The open child pane is the only observer that keeps the parent listed on reconnect.
+    useProviderSubagentStore.getState().trackParent(serverId, parentAgentId);
+    void refreshProviderSubagents(client, serverId, parentAgentId, { track: false }).catch(
+      () => undefined,
+    );
+    return () => {
+      useProviderSubagentStore.getState().untrackParent(serverId, parentAgentId);
+    };
   }, [client, isConnected, serverId, supported, parentAgentId]);
 
   useEffect(() => {
