@@ -255,6 +255,10 @@ export function toAgentPayload(
     payload.lastUsage = usage;
   }
 
+  if (agent.promptSuggestion) {
+    payload.promptSuggestion = agent.promptSuggestion;
+  }
+
   if (agent.lastError !== undefined) {
     payload.lastError = agent.lastError;
   }

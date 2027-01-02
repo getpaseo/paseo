@@ -163,6 +163,10 @@ import type { ActionDeclined, ActionInvocation } from "@/actions";
 import { submitAgentInput, type DraftSendHold } from "@/composer/submit";
 import { ComposerRecall, recallArrowsFromKey, type RecallArrowsKey } from "@/composer/recall";
 import type { PromptReservedKey } from "@/rich-text";
+import {
+  resolveActivePromptSuggestion,
+  resolvePromptSuggestionKeyAction,
+} from "@/composer/prompt-suggestion";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import {
   ComposerKeyboardScopeProvider,
@@ -341,6 +345,7 @@ const EMPTY_AGENT_STATE = {
   contextWindowUsedTokens: null,
   totalCostUsd: null,
   sessionMetrics: EMPTY_METRICS,
+  promptSuggestion: null as string | null,
   model: null,
 };
 
@@ -369,6 +374,7 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
       contextWindowUsedTokens: usage?.contextWindowUsedTokens ?? null,
       totalCostUsd: usage?.totalCostUsd ?? null,
       sessionMetrics: agent.sessionMetrics ?? EMPTY_METRICS,
+      promptSuggestion: agent.promptSuggestion ?? null,
       model: agent.model ?? null,
     };
   };
@@ -1146,6 +1152,10 @@ function ComposerContentImpl({
   const targetKey = buildComposerTargetKey(serverId, agentId);
   const isTargetShown = useCommittedKeyGuard(targetKey);
   const [sendError, setKeyedSendError] = useKeyedState<string | null>(targetKey, null);
+  const [dismissedPromptSuggestion, setDismissedPromptSuggestion] = useKeyedState<string | null>(
+    targetKey,
+    null,
+  );
   const reloadFailure = useReloadFailure(serverId, agentId);
   // Whatever the composer reports next, a send starting included, replaces what Reload agent said.
   const setSendError = useCallback(
@@ -1239,7 +1249,12 @@ function ComposerContentImpl({
   const isDesktopWebBreakpoint = resolveIsDesktopWebBreakpoint(isCompactFormFactor);
   const { finePointer: hasFinePointer } = usePointerCapabilities();
   const isDesktopLayout = resolveIsDesktopWebBreakpoint(isCompactLayout);
-  const messagePlaceholder = resolveMessagePlaceholder(inputMode, isDesktopLayout, t, placeholder);
+  const defaultMessagePlaceholder = resolveMessagePlaceholder(
+    inputMode,
+    isDesktopLayout,
+    t,
+    placeholder,
+  );
   const setUserInput = onChangeText;
   const workspaceAttachments = useWorkspaceAttachmentsForScopes(attachmentScopeKeys);
   const {
@@ -1339,10 +1354,6 @@ function ComposerContentImpl({
     sync();
     return textSource.subscribe(sync);
   }, [recall, syncRecallArrows, textSource]);
-  const reservedKeys = useMemo<readonly PromptReservedKey[]>(() => {
-    if (autocompleteKeys.length > 0) return autocompleteKeys;
-    return recallArrowsFromKey(recallArrowsKey);
-  }, [autocompleteKeys, recallArrowsKey]);
   // Sends, uploads and pastes outlive a switch, so each is tracked under the target that began it.
   const [processingTargets, setProcessingTargets] = useState<ReadonlySet<string>>(() => new Set());
   const isProcessing = processingTargets.has(targetKey);
@@ -1769,6 +1780,25 @@ function ComposerContentImpl({
     (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isCancelling,
   );
   const isAgentRunning = hasActiveTurn;
+  const activePromptSuggestion = resolveActivePromptSuggestion({
+    inputMode,
+    placeholderOverride: placeholder,
+    isAgentRunning,
+    readOnly,
+    suggestion: agentState.promptSuggestion,
+    dismissedSuggestion: dismissedPromptSuggestion,
+  });
+  const reserveSuggestionKeys = useSyncExternalStore(
+    textSource.subscribe,
+    () => activePromptSuggestion !== null && textSource.getSnapshot().length === 0,
+    () => activePromptSuggestion !== null && textSource.getSnapshot().length === 0,
+  );
+  const reservedKeys = useMemo<readonly PromptReservedKey[]>(() => {
+    if (autocompleteKeys.length > 0) return autocompleteKeys;
+    const arrows = recallArrowsFromKey(recallArrowsKey);
+    return reserveSuggestionKeys ? [...arrows, "Tab", "Escape"] : arrows;
+  }, [autocompleteKeys, recallArrowsKey, reserveSuggestionKeys]);
+  const messagePlaceholder = activePromptSuggestion ?? defaultMessagePlaceholder;
   // Queueing behind a permission prompt would strand the message: the turn is
   // parked until the request is answered.
   const hasPendingPermission = useSessionStore((state) => {
@@ -2149,10 +2179,21 @@ function ComposerContentImpl({
     [attachments, buildOutgoingAttachments, runComposerClientCommand, sendMessageWithContent],
   );
 
-  // An open autocomplete owns the arrows; otherwise they may recall sent messages.
+  // An open autocomplete owns the arrows; otherwise Tab accepts an active prompt suggestion,
+  // Escape dismisses it, and Up/Down may recall sent messages.
   const handleCommandKeyPress = useCallback(
     (event: ComposerKeyPressEvent) => {
       if (autocompleteRef.current?.onKeyPress(event)) return true;
+      const suggestionAction = resolvePromptSuggestionKeyAction(event, activePromptSuggestion);
+      if (suggestionAction) {
+        event.preventDefault();
+        if (suggestionAction.type === "accept") {
+          replaceUserInput(suggestionAction.text, undefined, { undoable: true });
+        } else {
+          setDismissedPromptSuggestion(suggestionAction.text);
+        }
+        return true;
+      }
       const recalledText = recall.handleKeyPress(event, () =>
         selectAgentSentMessages(useSessionStore.getState().sessions[serverId], agentId),
       );
@@ -2165,7 +2206,15 @@ function ComposerContentImpl({
       syncRecallArrows(recalledText, lastSelectionRef.current);
       return true;
     },
-    [agentId, recall, replaceUserInput, serverId, syncRecallArrows],
+    [
+      activePromptSuggestion,
+      agentId,
+      recall,
+      replaceUserInput,
+      serverId,
+      syncRecallArrows,
+      setDismissedPromptSuggestion,
+    ],
   );
 
   const cancelButtonStyle = useCallback(

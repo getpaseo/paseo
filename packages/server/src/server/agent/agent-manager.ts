@@ -1136,6 +1136,8 @@ interface ManagedAgentBase {
   lastUsage?: AgentUsage;
   /** Provider-owned session metrics, replaced whole on every provider update. */
   sessionMetrics?: AgentMetric[];
+  /** Provider-suggested next user prompt after a completed turn; cleared when a new turn starts. */
+  promptSuggestion?: string;
   lastError?: string;
   lastSettledTurnId?: string | null;
   /**
@@ -1269,9 +1271,12 @@ function streamEventRecordsActivity({
   event: AgentStreamEvent;
   lifecycle: ActiveManagedAgent["lifecycle"];
 }): boolean {
-  // A reopened runtime can announce its thread and replay its token count without a turn.
+  // A reopened runtime can announce its thread and replay its token count without a turn,
+  // and post-turn composer predictions arrive after the turn has already settled.
   return (
-    event.type !== "thread_started" && (event.type !== "usage_updated" || lifecycle === "running")
+    event.type !== "thread_started" &&
+    event.type !== "prompt_suggestion_updated" &&
+    (event.type !== "usage_updated" || lifecycle === "running")
   );
 }
 
@@ -6869,6 +6874,7 @@ export class AgentManager {
   ): void {
     agent.activeTurnId = turnId;
     agent.activeTurnStartedAt = startedAt;
+    agent.promptSuggestion = undefined;
     agent.turnCallers.set(turnId, caller ?? SYSTEM_PLUGIN_CALLER);
   }
 
@@ -9531,6 +9537,43 @@ export class AgentManager {
     this.emitState(agent);
   }
 
+  private onStreamPromptSuggestionUpdated(
+    agent: ActiveManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "prompt_suggestion_updated" }>,
+    flags: StreamEventFlags,
+  ): void {
+    // Clients read this from the agent snapshot; the event itself is not on the wire.
+    flags.shouldDispatchEvent = false;
+    flags.shouldNotifyWaiters = false;
+    const trimmed = event.text?.trim() ?? "";
+    const next = trimmed.length > 0 ? trimmed : undefined;
+    if (next !== undefined && agent.lifecycle === "running") {
+      return;
+    }
+    if (agent.promptSuggestion !== next) {
+      agent.promptSuggestion = next;
+      this.emitState(agent);
+    }
+  }
+
+  private onStreamModelChanged(
+    agent: ActiveManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "model_changed" }>,
+    flags: StreamEventFlags,
+  ): void {
+    agent.runtimeInfo = event.runtimeInfo;
+    agent.config.model = event.runtimeInfo.model ?? agent.config.model;
+    if (!agent.persistence && event.runtimeInfo.sessionId) {
+      agent.persistence = normalizePersistenceForConfig(
+        { provider: agent.provider, sessionId: event.runtimeInfo.sessionId },
+        agent.config,
+      );
+    }
+    this.applyObservedMode(agent, event.runtimeInfo.modeId ?? agent.currentModeId);
+    flags.shouldDispatchEvent = false;
+    this.emitState(agent);
+  }
+
   private onStreamThinkingOptionChanged(params: {
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "thinking_option_changed" }>;
@@ -9590,21 +9633,14 @@ export class AgentManager {
         flags.shouldDispatchEvent = false;
         this.emitState(agent);
         return undefined;
+      case "prompt_suggestion_updated":
+        this.onStreamPromptSuggestionUpdated(agent, event, flags);
+        return undefined;
       case "mode_changed":
         this.onStreamModeChanged(agent, event, flags);
         return undefined;
       case "model_changed":
-        agent.runtimeInfo = event.runtimeInfo;
-        agent.config.model = event.runtimeInfo.model ?? agent.config.model;
-        if (!agent.persistence && event.runtimeInfo.sessionId) {
-          agent.persistence = normalizePersistenceForConfig(
-            { provider: agent.provider, sessionId: event.runtimeInfo.sessionId },
-            agent.config,
-          );
-        }
-        this.applyObservedMode(agent, event.runtimeInfo.modeId ?? agent.currentModeId);
-        flags.shouldDispatchEvent = false;
-        this.emitState(agent);
+        this.onStreamModelChanged(agent, event, flags);
         return undefined;
       case "thinking_option_changed":
         this.onStreamThinkingOptionChanged({ agent, event, flags });
@@ -9759,6 +9795,7 @@ export class AgentManager {
       "handleStreamEvent: turn_failed",
     );
     if (terminalDisposition === "stale") return;
+    agent.promptSuggestion = undefined;
     if (!isForegroundEvent && !agent.activeForegroundTurnId) {
       agent.lifecycle = "error";
     }
@@ -9803,6 +9840,7 @@ export class AgentManager {
       "agent.manager.turn.canceled",
     );
     if (terminalDisposition === "stale") return;
+    agent.promptSuggestion = undefined;
     agent.lastError = agent.historySaveError;
     this.resolvePendingPermissionsForAgent(
       agent,

@@ -930,6 +930,7 @@ export interface PaseoAgentHandle {
   readonly attentionReason: NonNullable<PaseoAgent["attentionReason"]> | null;
   readonly attentionTimestamp: string | null;
   readonly sessionMetrics: NonNullable<PaseoAgent["sessionMetrics"]> | null;
+  readonly promptSuggestion: string | null;
   readonly createdAt: string | null;
   readonly updatedAt: string | null;
   readonly lastUserMessageAt: string | null;
@@ -2000,6 +2001,9 @@ function createAgentHandleFactory(
       },
       get sessionMetrics() {
         return current?.sessionMetrics ?? null;
+      },
+      get promptSuggestion() {
+        return current?.promptSuggestion ?? null;
       },
       get createdAt() {
         return current?.createdAt ?? null;
