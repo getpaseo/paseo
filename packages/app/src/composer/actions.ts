@@ -2,9 +2,11 @@ import type { SelectedFile } from "@/attachments/selected-file";
 import {
   type ImageSendClient,
   type ImageUploadClient,
+  type PreparedImagePayload,
   prepareImageAttachmentsForSend,
   withRetainedAttachments,
 } from "@/attachments/service";
+import { isAmbiguousDeliveryError } from "@/utils/daemon-connection-error";
 import { assertUploadSize, getUploadMaxBytes } from "@/attachments/upload-limit";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
@@ -208,9 +210,12 @@ export interface DispatchComposerAgentMessageInput {
   client: ComposerSendClient;
   agentId: string;
   text: string;
+  clientMessageId?: string;
   attachments: ComposerAttachment[];
   attachmentSubmitFormat?: ComposerAttachmentSubmitFormat;
   uploadImages?: (images: AttachmentMetadata[]) => Promise<UploadedFileAttachment[] | undefined>;
+  preparedImages?: PreparedImagePayload;
+  onPreparedImages?: (payload: PreparedImagePayload) => void;
   submission: MessageSubmissionWriter;
   activeTurnBehavior?: ActiveTurnBehavior;
   currentProvider?: AgentProvider | null;
@@ -311,7 +316,7 @@ export async function dispatchComposerAgentMessage(
   const wirePayload = splitComposerAttachmentsForSubmit(input.attachments, {
     format: input.attachmentSubmitFormat,
   });
-  const clientMessageId = generateMessageId();
+  const clientMessageId = input.clientMessageId ?? generateMessageId();
   const timestamp = new Date();
   const sent = separateUploadedImages(wirePayload.attachments);
   const userMessage = createUserMessage({
@@ -329,7 +334,9 @@ export async function dispatchComposerAgentMessage(
   );
   try {
     await input.waitForAgentArchiveSettled?.();
-    const imagePayload = await prepareImagePayload(input, wirePayload.images);
+    const imagePayload =
+      input.preparedImages ?? (await prepareImagePayload(input, wirePayload.images));
+    if (!input.preparedImages) input.onPreparedImages?.(imagePayload);
     const message: ComposerMessagePayload = {
       messageId: clientMessageId,
       ...(imagePayload.images ? { images: imagePayload.images } : {}),
@@ -347,7 +354,10 @@ export async function dispatchComposerAgentMessage(
     }
     input.submission.accept(input.agentId, clientMessageId);
   } catch (error) {
-    input.submission.reject(input.agentId, clientMessageId);
+    const outcome = input.submission.reject(input.agentId, clientMessageId);
+    if (outcome === "accepted" && isAmbiguousDeliveryError(error)) {
+      return;
+    }
     if (error instanceof AgentProviderSwitchError && error.agent) {
       await input.onProviderSwitchCommitted?.(error.agent);
     }
@@ -449,7 +459,7 @@ export async function enqueueComposerAgentMessage(
   const wirePayload = splitComposerAttachmentsForSubmit(input.attachments, {
     format: input.attachmentSubmitFormat,
   });
-  const messageId = generateMessageId();
+  const messageId = input.clientMessageId ?? generateMessageId();
   const optimistic = input.client.sync
     ? optimisticEnqueueAgentMessage(
         { sync: input.client.sync },
@@ -464,7 +474,9 @@ export async function enqueueComposerAgentMessage(
     : null;
   try {
     await input.waitForAgentArchiveSettled?.();
-    const imagePayload = await prepareImagePayload(input, wirePayload.images);
+    const imagePayload =
+      input.preparedImages ?? (await prepareImagePayload(input, wirePayload.images));
+    if (!input.preparedImages) input.onPreparedImages?.(imagePayload);
     await input.client.sendAgentMessage(input.agentId, text, {
       messageId,
       activeTurnBehavior: "queue",

@@ -11075,6 +11075,7 @@ export class DaemonClientCore {
         ? `No response to ${options.requestType} after ${timeout}ms`
         : `Timeout waiting for message (${timeout}ms)`,
       "DAEMON_REQUEST_TIMEOUT",
+      { serverId: this.destinationServerId },
     );
 
     let waiter: Waiter<T> | null = null;
@@ -11097,10 +11098,24 @@ export class DaemonClientCore {
       const timeoutHandle =
         timeout > 0
           ? setTimeout(() => {
+              const wasSubmitted = waiter?.submitted === true;
               if (waiter) {
                 this.waiters.delete(waiter);
               }
-              wrappedReject(timeoutError);
+              if (wasSubmitted) {
+                const unknownError = new DaemonConnectionError(
+                  timeoutError.message,
+                  timeoutError.code,
+                  {
+                    serverId: this.destinationServerId,
+                    outcome: "unknown",
+                  },
+                );
+                unknownError.stack = timeoutError.stack;
+                wrappedReject(unknownError);
+              } else {
+                wrappedReject(timeoutError);
+              }
             }, timeout)
           : null;
 

@@ -7743,9 +7743,15 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
       idleOnly: boolean;
     }> = [];
     const setTitles: Array<[string, string]> = [];
+    const messageReceipts = createTestMessageReceipts(receiptDir);
     const agentMessages = createAgentMessageDelivery({
       store: createMemoryAgentMessageQueueStore(),
       paseoHome: receiptDir,
+      onDelivered: async ({ recipientId, id, fingerprint }) => {
+        if (fingerprint) {
+          await messageReceipts.complete({ agentId: recipientId, messageId: id, fingerprint });
+        }
+      },
       isRunning: () => running,
       canSteer: () => true,
       subscribe: (listener) => {
@@ -7769,7 +7775,7 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
     const session = createSessionForTest({
       messages,
       agentMessages,
-      messageReceipts: createTestMessageReceipts(receiptDir),
+      messageReceipts,
       paseoHome: receiptDir,
       agentManager: {
         waitForAgentClose: async () => undefined,
@@ -7823,6 +7829,7 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
       running = false;
       for (const listener of listeners) listener("agent-1");
       await expect.poll(() => dispatched.length).toBe(1);
+      await expect.poll(async () => (await agentMessages.list("agent-1")).items).toEqual([]);
 
       expect(dispatched[0]).toEqual({
         prompt: [
@@ -7834,26 +7841,29 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
         idleOnly: true,
       });
 
-      // Replaying the same messageId deduplicates without dispatching a second turn.
-      messages.length = 0;
-      await session.handleMessage({
-        type: "send_agent_message_request",
-        requestId: "req-2",
-        agentId: "agent-1",
-        text: "Approve decision D4",
-        messageId: "msg-d4",
-        sessionMode: "plan",
-        activeTurnBehavior: "queue",
-        images: [{ data: "aW1n", mimeType: "image/png" }],
-      });
-      expect(findByType(messages, "send_agent_message_response")).toMatchObject({
-        payload: {
-          requestId: "req-2",
+      // Replaying the same messageId deduplicates without dispatching a second turn,
+      // even when activeTurnBehavior changes between attempts.
+      for (const retryBehavior of ["queue", "steer"] as const) {
+        messages.length = 0;
+        await session.handleMessage({
+          type: "send_agent_message_request",
+          requestId: `req-2-${retryBehavior}`,
           agentId: "agent-1",
-          accepted: true,
-          error: null,
-        },
-      });
+          text: "Approve decision D4",
+          messageId: "msg-d4",
+          sessionMode: "plan",
+          activeTurnBehavior: retryBehavior,
+          images: [{ data: "aW1n", mimeType: "image/png" }],
+        });
+        expect(findByType(messages, "send_agent_message_response")).toMatchObject({
+          payload: {
+            requestId: `req-2-${retryBehavior}`,
+            agentId: "agent-1",
+            accepted: true,
+            error: null,
+          },
+        });
+      }
       expect(dispatched).toHaveLength(1);
     } finally {
       await agentMessages.close();

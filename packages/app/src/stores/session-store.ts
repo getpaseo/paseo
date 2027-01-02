@@ -1583,9 +1583,13 @@ export const useSessionStore = create<SessionStore>()(
             message,
             providerSwitch: options?.providerSwitch,
           });
+          const alreadyCanonical = stream.tail === currentTail && stream.head === currentHead;
           const submissions = beginMessageSubmission(
             session.messageSubmissions.get(agentId) ?? [],
-            { clientMessageId: message.clientMessageId },
+            {
+              clientMessageId: message.clientMessageId,
+              ...(alreadyCanonical ? { providerAcknowledged: true } : {}),
+            },
           );
           const messageSubmissions = new Map(session.messageSubmissions);
           messageSubmissions.set(agentId, submissions);

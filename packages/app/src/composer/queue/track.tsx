@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, type ReactElement, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -54,6 +54,10 @@ interface ComposerQueueTrackProps {
   onRestore: (message: RestoredQueuedMessage) => void;
   onAlreadySending: () => void;
   onError: (error: unknown) => void;
+  /** Retried direct-send id awaiting confirmation after an ambiguous failure. */
+  pendingRetryMessageId?: string | null;
+  /** Called once the host's synced queue already holds `pendingRetryMessageId`. */
+  onRetryObservedInQueue?: (messageId: string) => void;
 }
 
 /** The messages the host holds for this agent, in the order it will send them. */
@@ -66,10 +70,18 @@ export function ComposerQueueTrack({
   onRestore,
   onAlreadySending,
   onError,
+  pendingRetryMessageId,
+  onRetryObservedInQueue,
 }: ComposerQueueTrackProps): ReactElement | null {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const { model, queue } = useAgentQueue(serverId, agentId);
+  useEffect(() => {
+    if (!pendingRetryMessageId || !onRetryObservedInQueue) return;
+    if (queue.items.some((item) => item.id === pendingRetryMessageId)) {
+      onRetryObservedInQueue(pendingRetryMessageId);
+    }
+  }, [onRetryObservedInQueue, pendingRetryMessageId, queue.items]);
   const titles = useSessionStore(useShallow(selectSenderTitles(queue.items, serverId)));
   const deliveredIds = useSessionStore((state) =>
     queue.items.length > 0

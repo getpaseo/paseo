@@ -1,8 +1,13 @@
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { describe, expect, it, vi } from "vitest";
 import { createAgentQueueModel } from "@/agent-queue/model";
 import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
 import { queuedItem, startAgentQueueDaemon } from "@/test/agent-queue-daemon";
-import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachments/service";
+import {
+  garbageCollectAttachments,
+  persistAttachmentFromBytes,
+  type PreparedImagePayload,
+} from "@/attachments/service";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
 import { FileUploadTooLargeError, RELAY_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
@@ -1523,5 +1528,88 @@ describe("file upload preparation", () => {
     expect(client.uploadCalls.map((call) => call.bytes.byteLength)).toEqual([
       RELAY_UPLOAD_MAX_BYTES + 1,
     ]);
+  });
+});
+
+describe("direct-send retry identity and ambiguous failure settlement", () => {
+  it("reuses provided clientMessageId and preparedImages without re-uploading", async () => {
+    const firstClient = createFakeSendClient();
+    const image = imageWithId("img-retry");
+    let capturedImages: PreparedImagePayload | undefined;
+    let uploads = 0;
+
+    await dispatchComposerAgentMessage({
+      client: firstClient,
+      agentId: "agent",
+      text: "first try",
+      clientMessageId: "stable-cmsg-1",
+      attachments: [{ kind: "image", metadata: image }],
+      uploadImages: async (images) => {
+        uploads += 1;
+        return passthroughUploadImages(images);
+      },
+      onPreparedImages: (payload) => {
+        capturedImages = payload;
+      },
+      submission: createFakeStream(),
+    });
+
+    expect(uploads).toBe(1);
+    expect(capturedImages).toBeDefined();
+    expect(firstClient.calls[0]?.options.messageId).toBe("stable-cmsg-1");
+
+    const retryClient = createFakeSendClient();
+    await dispatchComposerAgentMessage({
+      client: retryClient,
+      agentId: "agent",
+      text: "first try",
+      clientMessageId: "stable-cmsg-1",
+      attachments: [{ kind: "image", metadata: image }],
+      uploadImages: async () => {
+        uploads += 1;
+        throw new Error("should not re-upload on retry");
+      },
+      preparedImages: capturedImages,
+      submission: createFakeStream(),
+    });
+
+    expect(uploads).toBe(1);
+    expect(retryClient.calls[0]?.options.messageId).toBe("stable-cmsg-1");
+    expect(retryClient.calls[0]?.options.attachments).toEqual(
+      firstClient.calls[0]?.options.attachments,
+    );
+  });
+
+  it("settles without throwing on ambiguous delivery errors after canonical acceptance", async () => {
+    for (const error of [
+      new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST", {
+        outcome: "unknown",
+        serverId: "srv-1",
+      }),
+      new DaemonConnectionError(
+        "No response to send_agent_message_request after 150000ms",
+        "DAEMON_REQUEST_TIMEOUT",
+        { outcome: "unknown", serverId: "srv-1" },
+      ),
+      new Error("agent_request_outcome_unknown"),
+    ]) {
+      const client = createFakeSendClient({ rejection: error });
+      const submission: MessageSubmissionWriter = {
+        begin: () => {},
+        accept: () => {},
+        reject: () => "accepted",
+      };
+
+      await expect(
+        dispatchComposerAgentMessage({
+          client,
+          agentId: "agent",
+          text: "already accepted",
+          attachments: [],
+          uploadImages: passthroughUploadImages,
+          submission,
+        }),
+      ).resolves.toBeUndefined();
+    }
   });
 });

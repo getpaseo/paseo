@@ -128,6 +128,12 @@ import {
   uploadFileAttachments,
   type AttachmentPersister,
 } from "@/composer/actions";
+import type { PreparedImagePayload } from "@/attachments/service";
+import {
+  isAmbiguousDeliveryError,
+  isPreSendConnectionError,
+} from "@/utils/daemon-connection-error";
+import { generateMessageId, isUnreconciledLocalUserMessage } from "@/types/stream";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -1567,10 +1573,94 @@ function ComposerContentImpl({
         text: string,
         attachments: ComposerAttachment[],
         activeTurnBehavior: "interrupt" | "steer",
+        retry?: {
+          clientMessageId: string;
+          preparedImages?: PreparedImagePayload;
+          onPreparedImages: (payload: PreparedImagePayload) => void;
+        },
       ) => Promise<void>)
     | null
   >(null);
   const onSubmitMessageRef = useRef(onSubmitMessage);
+  const pendingRetryByTargetRef = useRef<
+    Map<
+      string,
+      {
+        clientMessageId: string;
+        text: string;
+        preparedImages?: PreparedImagePayload;
+        restoredDraftRevision: number;
+      }
+    >
+  >(new Map());
+  const [pendingRetryIds, setPendingRetryIds] = useState<Record<string, string>>({});
+  const pendingRetryMessageId = pendingRetryIds[targetKey] ?? null;
+  const setPendingRetry = useCallback(
+    (
+      key: string,
+      entry: {
+        clientMessageId: string;
+        text: string;
+        preparedImages?: PreparedImagePayload;
+        restoredDraftRevision: number;
+      },
+    ) => {
+      pendingRetryByTargetRef.current.set(key, entry);
+      setPendingRetryIds((prev) =>
+        prev[key] === entry.clientMessageId ? prev : { ...prev, [key]: entry.clientMessageId },
+      );
+    },
+    [],
+  );
+  const clearPendingRetry = useCallback((key: string) => {
+    pendingRetryByTargetRef.current.delete(key);
+    setPendingRetryIds((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
+  const isPendingRetryCanonical = useSessionStore((state) => {
+    if (!pendingRetryMessageId) return false;
+    const session = state.sessions[serverId];
+    if (!session) return false;
+    if (session.observedDeliveredQueueIds.get(agentId)?.has(pendingRetryMessageId)) return true;
+    const tail = session.agentStreamTail.get(agentId) ?? [];
+    const head = session.agentStreamHead.get(agentId) ?? [];
+    return [...tail, ...head].some(
+      (item) =>
+        item.kind === "user_message" &&
+        item.clientMessageId === pendingRetryMessageId &&
+        !isUnreconciledLocalUserMessage(item),
+    );
+  });
+  const reconcileObservedRetry = useCallback(
+    (observedMessageId: string) => {
+      const pending = pendingRetryByTargetRef.current.get(targetKey);
+      if (!pending || pending.clientMessageId !== observedMessageId) return;
+      clearPendingRetry(targetKey);
+      if (getDraftRevision() !== pending.restoredDraftRevision) return;
+      replaceUserInput("");
+      setSelectedAttachments([]);
+      clearDraft("sent");
+      setSendError(null);
+    },
+    [
+      clearDraft,
+      clearPendingRetry,
+      getDraftRevision,
+      replaceUserInput,
+      setSendError,
+      setSelectedAttachments,
+      targetKey,
+    ],
+  );
+  useEffect(() => {
+    if (isPendingRetryCanonical && pendingRetryMessageId) {
+      reconcileObservedRetry(pendingRetryMessageId);
+    }
+  }, [isPendingRetryCanonical, pendingRetryMessageId, reconcileObservedRetry]);
 
   const addImages = useCallback(
     (images: ImageAttachment[]) => {
@@ -1615,7 +1705,15 @@ function ComposerContentImpl({
   }, [focusInput, onFocusInput]);
 
   const submitMessage = useCallback(
-    async (text: string, submitAttachments: ComposerAttachment[]) => {
+    async (
+      text: string,
+      submitAttachments: ComposerAttachment[],
+      retry?: {
+        clientMessageId: string;
+        preparedImages?: PreparedImagePayload;
+        onPreparedImages: (payload: PreparedImagePayload) => void;
+      },
+    ) => {
       onMessageSent?.();
       if (onSubmitMessageRef.current) {
         await onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
@@ -1629,6 +1727,7 @@ function ComposerContentImpl({
         text,
         submitAttachments,
         appSettings.sendBehavior === "steer" ? "steer" : "interrupt",
+        retry,
       );
     },
     [appSettings.sendBehavior, cwd, onMessageSent, t],
@@ -1645,6 +1744,11 @@ function ComposerContentImpl({
       text: string,
       sendAttachments: ComposerAttachment[],
       activeTurnBehavior: "interrupt" | "steer",
+      retry?: {
+        clientMessageId: string;
+        preparedImages?: PreparedImagePayload;
+        onPreparedImages: (payload: PreparedImagePayload) => void;
+      },
     ) => {
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -1661,10 +1765,13 @@ function ComposerContentImpl({
           client,
           agentId: targetAgentId,
           text,
+          clientMessageId: retry?.clientMessageId,
           attachments: sendAttachments,
           attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
             supportsForgeAttachments: supportsForgeSearch,
           }),
+          preparedImages: retry?.preparedImages,
+          onPreparedImages: retry?.onPreparedImages,
           submission: createMessageSubmissionWriter(serverId),
           currentProvider,
           currentModel,
@@ -1744,7 +1851,15 @@ function ComposerContentImpl({
   const hasAgent = agentState.status !== null;
 
   const enqueueMessage = useCallback(
-    async (text: string, queuedAttachments: ComposerAttachment[]) => {
+    async (
+      text: string,
+      queuedAttachments: ComposerAttachment[],
+      retry?: {
+        clientMessageId: string;
+        preparedImages?: PreparedImagePayload;
+        onPreparedImages: (payload: PreparedImagePayload) => void;
+      },
+    ) => {
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
@@ -1754,10 +1869,13 @@ function ComposerContentImpl({
         client,
         agentId: targetAgentId,
         text,
+        clientMessageId: retry?.clientMessageId,
         attachments: queuedAttachments,
         attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
           supportsForgeAttachments: supportsForgeSearch,
         }),
+        preparedImages: retry?.preparedImages,
+        onPreparedImages: retry?.onPreparedImages,
         stagedProviderSwitch: sent?.snapshot,
         waitForAgentArchiveSettled: () =>
           getHostRuntimeStore().whenAgentArchiveSettled(serverId, targetAgentId),
@@ -1770,12 +1888,85 @@ function ComposerContentImpl({
     [client, serverId, supportsForgeSearch, t],
   );
 
+  const recordSubmitRetryOutcome = useCallback(
+    (input: {
+      submitTargetKey: string;
+      result: string;
+      retryContext: boolean;
+      reuseRetry: boolean;
+      submitError: unknown;
+      attemptMessageId: string;
+      trimmedOutgoing: string;
+      capturedImages?: PreparedImagePayload;
+    }) => {
+      if (input.result === "submitted" || input.result === "queued") {
+        clearPendingRetry(input.submitTargetKey);
+        return;
+      }
+      if (
+        input.result !== "failed" ||
+        !input.retryContext ||
+        submitBehavior === "preserve-and-lock"
+      ) {
+        return;
+      }
+      const keepIdentity =
+        isAmbiguousDeliveryError(input.submitError) ||
+        (input.reuseRetry && (isPreSendConnectionError(input.submitError) || !client));
+      if (
+        keepIdentity &&
+        isTargetShown() &&
+        textSource.getSnapshot().trim() === input.trimmedOutgoing
+      ) {
+        setPendingRetry(input.submitTargetKey, {
+          clientMessageId: input.attemptMessageId,
+          text: input.trimmedOutgoing,
+          preparedImages: input.capturedImages,
+          restoredDraftRevision: getDraftRevision(),
+        });
+      } else {
+        clearPendingRetry(input.submitTargetKey);
+      }
+    },
+    [
+      clearPendingRetry,
+      client,
+      getDraftRevision,
+      isTargetShown,
+      setPendingRetry,
+      submitBehavior,
+      textSource,
+    ],
+  );
+
   const sendMessageWithContent = useCallback(
     async (
       outgoingMessage: string,
       outgoingAttachments: ComposerAttachment[],
       forceSend?: boolean,
     ) => {
+      const submitTargetKey = buildComposerTargetKey(serverId, agentIdRef.current);
+      const trimmedOutgoing = outgoingMessage.trim();
+      const existingRetry = pendingRetryByTargetRef.current.get(submitTargetKey);
+      const reuseRetry =
+        existingRetry !== undefined &&
+        existingRetry.text === trimmedOutgoing &&
+        getDraftRevision() === existingRetry.restoredDraftRevision;
+      const attemptMessageId = reuseRetry ? existingRetry.clientMessageId : generateMessageId();
+      const attemptPreparedImages = reuseRetry ? existingRetry.preparedImages : undefined;
+      let capturedImages: PreparedImagePayload | undefined = attemptPreparedImages;
+      let submitError: unknown;
+      const retryContext = onSubmitMessageRef.current
+        ? undefined
+        : {
+            clientMessageId: attemptMessageId,
+            preparedImages: attemptPreparedImages,
+            onPreparedImages: (payload: PreparedImagePayload) => {
+              capturedImages = payload;
+            },
+          };
+      if (!reuseRetry) clearPendingRetry(submitTargetKey);
+
       const result = await submitAgentInput({
         message: outgoingMessage,
         attachments: outgoingAttachments,
@@ -1791,13 +1982,13 @@ function ComposerContentImpl({
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(queuedAttachments);
           }
-          await enqueueMessage(queuedText, queuedAttachments);
+          await enqueueMessage(queuedText, queuedAttachments, retryContext);
         },
         submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);
           }
-          await submitMessage(submitText, submitAttachments);
+          await submitMessage(submitText, submitAttachments, retryContext);
         },
         clearDraft,
         getDraftRevision,
@@ -1808,9 +1999,20 @@ function ComposerContentImpl({
         setSendError,
         setIsProcessing,
         onSubmitError: (error) => {
+          submitError = error;
           console.error("[AgentInput] Failed to send message:", error);
         },
         failedToSendMessage: t("composer.errors.failedToSend"),
+      });
+      recordSubmitRetryOutcome({
+        submitTargetKey,
+        result,
+        retryContext: Boolean(retryContext),
+        reuseRetry,
+        submitError,
+        attemptMessageId,
+        trimmedOutgoing,
+        capturedImages,
       });
       completeSubmit({
         result,
@@ -1821,16 +2023,19 @@ function ComposerContentImpl({
       allowEmptySubmit,
       beginSubmit,
       clearDraft,
+      clearPendingRetry,
       completeSubmit,
       enqueueMessage,
       getDraftRevision,
       hasExternalContent,
       isAgentRunning,
+      recordSubmitRetryOutcome,
       supportsQueue,
       setSelectedAttachments,
       replaceUserInput,
       setIsProcessing,
       setSendError,
+      serverId,
       stagedSwitch,
       submitBehavior,
       submitMessage,
@@ -2655,6 +2860,8 @@ function ComposerContentImpl({
                 onRestore={handleRestoreQueuedMessage}
                 onAlreadySending={handleQueuedMessageAlreadySending}
                 onError={handleQueueError}
+                pendingRetryMessageId={pendingRetryMessageId}
+                onRetryObservedInQueue={reconcileObservedRetry}
               />
             ) : null}
             {isFullscreen ? null : stagedSwitchBannerNode}
