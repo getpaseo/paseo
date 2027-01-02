@@ -789,8 +789,7 @@ describe("materializeToolCallImages and raster MIME alignment", () => {
       { materialize: materializeProviderImage },
     );
     expect(deferred.status).toBe("deferred");
-    if (deferred.status !== "deferred") throw new Error("expected deferred");
-    const images = await deferred.resolve();
+    const images = await (deferred as Extract<typeof deferred, { status: "deferred" }>).resolve();
     expect(images).toHaveLength(1);
     expect(path.extname(images[0]!.source)).toBe(".png");
   });

@@ -6929,11 +6929,9 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
         status: "completed",
         images: [{ mimeType: "image/png", alt: "Live shot" }],
       });
-      if (!toolCall || toolCall.type !== "tool_call" || !toolCall.images?.[0]) {
-        throw new Error("Expected materialized tool_call image");
-      }
 
-      const attachmentPath = toolCall.images[0].source;
+      const attachmentPath = (toolCall as Extract<AgentTimelineItem, { type: "tool_call" }>)
+        .images![0]!.source;
       expect(isAttachmentFile(tempHome, attachmentPath)).toBe(true);
       const readBack = await readExplorerFileBytes({
         root: dirname(attachmentPath),
