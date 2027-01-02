@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import type { StreamItem, ToolCallItem } from "@/types/stream";
+import { describeToolCall } from "./grouping";
 import {
   prepareToolCallHistory,
   projectToolCallDetailLevel,
@@ -600,4 +601,28 @@ it("shows one thought as itself until another groupable item arrives", () => {
   });
   expect(grouped.tail.map((item) => item.id)).toEqual([thought.id]);
   expect(grouped.groupsByHostId.get(thought.id)?.run.calls).toHaveLength(2);
+});
+
+it("propagates tool_call images through describeToolCall", () => {
+  const images = [
+    { source: "/paseo-attachments/gen.png", mimeType: "image/png", alt: "Generated" },
+  ];
+  const item: ToolCallItem = {
+    kind: "tool_call",
+    id: "img-1",
+    timestamp: new Date(0),
+    payload: {
+      source: "agent",
+      data: {
+        provider: "codex",
+        callId: "img-1",
+        name: "image_generation",
+        status: "completed",
+        error: null,
+        detail: { type: "unknown", input: null, output: null },
+        images,
+      },
+    },
+  };
+  expect(describeToolCall(item).images).toEqual(images);
 });

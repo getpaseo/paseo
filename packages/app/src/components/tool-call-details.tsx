@@ -11,11 +11,23 @@ import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
+import type {
+  ToolCallDetail,
+  ToolCallImage,
+  McpToolIdentity,
+} from "@getpaseo/protocol/agent-types";
 import {
   buildPaseoToolDetailSections,
   type PaseoToolDetailSection,
 } from "@getpaseo/protocol/paseo-tool-presentation/index";
+import {
+  resolveToolCallImages,
+  sanitizeDetailForRenderedImages,
+  type ToolCallImageStatus,
+} from "@/tool-calls/images";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { RasterImageDimensions } from "@/assistant-image/raster-dimensions";
+import { ToolCallImagePreviews } from "./tool-call-image-previews";
 import { buildLineDiff, parseUnifiedDiff, type DiffLine } from "@/utils/tool-call-parsers";
 import { useHighlightedDiffLines } from "@/utils/diff-highlight";
 import { hasMeaningfulToolCallDetail } from "@/utils/tool-call-detail-state";
@@ -62,6 +74,18 @@ interface ToolCallDetailsContentProps {
   toolName?: string;
   mcp?: McpToolIdentity;
   detail?: ToolCallDetail;
+  images?: readonly ToolCallImage[];
+  status?: ToolCallImageStatus;
+  serverId?: string;
+  cwd?: string;
+  occurrenceKey?: string;
+  itemTimestampMs?: number;
+  /** Explicitly disables image previews (for example on permission request cards). */
+  disableImagePreviews?: boolean;
+  /** Optional client override for image acquisition tests. */
+  imageClient?: Pick<DaemonClient, "readFileConditional"> | null;
+  /** Optional dimension measurer override for image preview tests. */
+  measureImage?: (uri: string) => Promise<RasterImageDimensions>;
   errorText?: string;
   maxHeight?: number;
   fillAvailableHeight?: boolean;
@@ -87,12 +111,13 @@ function resolveIsFullBleed(detail: ToolCallDetail | undefined): boolean {
   return detail?.type === "edit" || detail?.type === "shell" || detail?.type === "write";
 }
 
-function resolveShouldFill(
-  detail: ToolCallDetail | undefined,
-  fillAvailableHeight: boolean,
-): boolean {
-  if (!fillAvailableHeight) return false;
-  const t = detail?.type;
+function resolveShouldFill(input: {
+  detail: ToolCallDetail | undefined;
+  fillAvailableHeight: boolean;
+  hasImages: boolean;
+}): boolean {
+  if (!input.fillAvailableHeight || input.hasImages) return false;
+  const t = input.detail?.type;
   return t === "shell" || t === "edit" || t === "write" || t === "read";
 }
 
@@ -100,13 +125,16 @@ function useDetailStyles({
   detail,
   fillAvailableHeight,
   borderless,
+  hasImages,
 }: {
   detail: ToolCallDetail | undefined;
   fillAvailableHeight: boolean;
   borderless: boolean;
+  hasImages: boolean;
 }): DetailStyles {
   const isFullBleed = resolveIsFullBleed(detail);
-  const shouldFill = resolveShouldFill(detail, fillAvailableHeight);
+  const shouldFill = resolveShouldFill({ detail, fillAvailableHeight, hasImages });
+  const sectionScrollsVertically = fillAvailableHeight && !hasImages;
   const codeBlockStyle = isFullBleed ? styles.fullBleedBlock : styles.diffContainer;
 
   const sectionFillStyle = useMemo(
@@ -143,7 +171,7 @@ function useDetailStyles({
   );
 
   return {
-    fillAvailableHeight,
+    fillAvailableHeight: sectionScrollsVertically,
     sectionFillStyle,
     codeBlockFillStyle,
     codeVerticalScrollStyle,
@@ -571,6 +599,15 @@ export function ToolCallDetailsContent({
   toolName,
   mcp,
   detail,
+  images,
+  status,
+  serverId,
+  cwd,
+  occurrenceKey,
+  itemTimestampMs,
+  disableImagePreviews = false,
+  imageClient,
+  measureImage,
   errorText,
   maxHeight,
   borderless = false,
@@ -578,11 +615,46 @@ export function ToolCallDetailsContent({
   showLoadingSkeleton = false,
 }: ToolCallDetailsContentProps) {
   const { t } = useTranslation();
+  const resolvedImages = useMemo(
+    () =>
+      resolveToolCallImages({
+        images,
+        detail,
+        status,
+        serverId,
+        disableImagePreviews,
+      }),
+    [detail, disableImagePreviews, images, serverId, status],
+  );
+  const hasImages = resolvedImages.length > 0;
+  const detailForText = useMemo(
+    () => sanitizeDetailForRenderedImages({ detail, hasRenderedImages: hasImages }),
+    [detail, hasImages],
+  );
   const resolvedMaxHeight = fillAvailableHeight ? undefined : (maxHeight ?? 300);
   // The allowance belongs to the whole disclosure, rather than each section.
-  const ds = useDetailStyles({ detail, fillAvailableHeight, borderless });
+  const ds = useDetailStyles({ detail: detailForText, fillAvailableHeight, borderless, hasImages });
 
-  const sections: ReactNode[] = buildDetailSections(toolName, mcp, detail, ds, t);
+  const detailSections = buildDetailSections(toolName, mcp, detailForText, ds, t);
+  const sections: ReactNode[] = [];
+
+  if (hasImages) {
+    sections.push(
+      <ToolCallImagePreviews
+        key="images"
+        images={resolvedImages}
+        serverId={serverId}
+        cwd={cwd}
+        occurrenceKey={occurrenceKey}
+        itemTimestampMs={itemTimestampMs}
+        hasFollowingSections={detailSections.length > 0 || Boolean(errorText)}
+        client={imageClient}
+        measureImage={measureImage}
+      />,
+    );
+  }
+
+  sections.push(...detailSections);
 
   if (errorText) {
     sections.push(<ErrorSection key="error" errorText={errorText} ds={ds} />);

@@ -3,11 +3,17 @@ import { ScrollView } from "react-native";
 import Wrench from "lucide-react-native/icons/wrench";
 import { StyleSheet } from "react-native-unistyles";
 import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
+import type { StreamPresentation } from "@/agent-stream/presentation";
 import { IndentRail } from "@/components/indent-rail";
 import { ExpandableBadge } from "@/components/message";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
-import { useToolCallSheet } from "@/components/tool-call-sheet";
+import {
+  buildToolCallSheetData,
+  useToolCallSheet,
+  type ToolCallSheetData,
+} from "@/components/tool-call-sheet";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import { useToolCallExpanded, useToolCallExpansion } from "@/tool-calls/expansion-context";
@@ -15,6 +21,8 @@ import {
   useToolCallPresentation,
   type ToolCallRowPresentation,
 } from "@/tool-calls/use-tool-call-presentation";
+import { buildToolCallPresentation } from "@/tool-calls/presentation";
+import { resolveToolCallIcon } from "@/utils/tool-call-icon";
 import type { StreamItem, ThoughtItem, ToolCallItem } from "@/types/stream";
 import { describeToolCall } from "../grouping";
 import { useOverviewSummaryLabel } from "./label";
@@ -38,6 +46,7 @@ export interface ToolCallRunRowProps {
   group: OverviewToolCallGroup | undefined;
   isGroupExpanded: boolean;
   isLastInSequence: boolean;
+  agentId?: string;
   cwd?: string;
   serverId?: string;
   autoExpandReasoning: boolean;
@@ -60,6 +69,7 @@ function getLoneItemDescriptor(item: ToolCallItem | ThoughtItem, revealedThought
       status: item.status === "ready" ? ("completed" as const) : ("executing" as const),
       error: null as unknown,
       detail,
+      images: undefined,
       metadata: undefined,
     };
   }
@@ -70,6 +80,7 @@ function getLoneItemDescriptor(item: ToolCallItem | ThoughtItem, revealedThought
     status: descriptor.status,
     error: descriptor.error,
     detail: descriptor.detail,
+    images: descriptor.images,
     metadata: descriptor.metadata,
   };
 }
@@ -127,6 +138,7 @@ function useToolCallRunPresentation(input: {
     status: loneDescriptor.status,
     error: loneDescriptor.error ?? null,
     detail: loneDescriptor.detail,
+    images: loneDescriptor.images,
     metadata: loneDescriptor.metadata,
     cwd,
   });
@@ -136,6 +148,60 @@ function useToolCallRunPresentation(input: {
     lonePresentation,
     aggregateSummary,
   };
+}
+
+export function resolveLiveToolCallFromPresentation(input: {
+  presentation: Pick<StreamPresentation, "findProjectedToolCall">;
+  itemId: string;
+  agentId?: string;
+  cwd?: string;
+  serverId?: string;
+}): ToolCallSheetData | null {
+  const item = input.presentation.findProjectedToolCall(input.itemId);
+  if (!item) return null;
+  const descriptor = getLoneItemDescriptor(item, item.kind === "thought" ? item.text : "");
+  const presentation = buildToolCallPresentation({
+    toolName: descriptor.toolName,
+    mcp: descriptor.mcp,
+    status: descriptor.status,
+    error: descriptor.error ?? null,
+    detail: descriptor.detail,
+    images: descriptor.images,
+    cwd: input.cwd,
+    metadata: descriptor.metadata,
+    resolveIcon: resolveToolCallIcon,
+  });
+  const occurrenceKey = input.agentId
+    ? createAssistantImageOccurrenceKey({ agentId: input.agentId, itemId: item.id })
+    : undefined;
+  return buildToolCallSheetData({
+    itemId: item.id,
+    toolName: descriptor.toolName,
+    mcp: descriptor.mcp,
+    images: descriptor.images,
+    status: descriptor.status,
+    presentation,
+    serverId: input.serverId,
+    cwd: input.cwd,
+    occurrenceKey,
+    itemTimestampMs: item.timestamp.getTime(),
+  });
+}
+
+function resolveRowExpansionState(input: {
+  isGrouped: boolean;
+  isCompact: boolean;
+  isThought: boolean;
+  autoExpandReasoning: boolean;
+  isGroupExpanded: boolean;
+  loneExpanded: boolean;
+}) {
+  const isThoughtForceInline = !input.isGrouped && input.isThought && input.autoExpandReasoning;
+  const shouldRenderInline = !input.isCompact || isThoughtForceInline;
+  const isExpanded =
+    shouldRenderInline && (input.isGrouped ? input.isGroupExpanded : input.loneExpanded);
+  const isInlineLoneExpanded = shouldRenderInline && !input.isGrouped && input.loneExpanded;
+  return { shouldRenderInline, isExpanded, isInlineLoneExpanded };
 }
 
 /**
@@ -148,6 +214,7 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
   group,
   isGroupExpanded,
   isLastInSequence,
+  agentId,
   cwd,
   serverId,
   autoExpandReasoning,
@@ -160,6 +227,10 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
   const hold = useDisclosureHold();
   const { openToolCall } = useToolCallSheet();
   const expansion = useToolCallExpansion();
+  const itemTimestampMs = item.timestamp.getTime();
+  const occurrenceKey = agentId
+    ? createAssistantImageOccurrenceKey({ agentId, itemId: item.id })
+    : undefined;
 
   const { expanded: loneExpanded, toggle: toggleLoneExpanded } = useToolCallExpanded({
     callId: item.id,
@@ -175,13 +246,14 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
   });
 
   const isGrouped = group !== undefined;
-  const isThoughtForceInline = !isGrouped && item.kind === "thought" && autoExpandReasoning;
-  const shouldRenderInline = !isCompact || isThoughtForceInline;
-  const isExpanded = isGrouped
-    ? shouldRenderInline && isGroupExpanded
-    : shouldRenderInline && loneExpanded;
-
-  const isInlineLoneExpanded = shouldRenderInline && !isGrouped && loneExpanded;
+  const { shouldRenderInline, isExpanded, isInlineLoneExpanded } = resolveRowExpansionState({
+    isGrouped,
+    isCompact,
+    isThought: item.kind === "thought",
+    autoExpandReasoning,
+    isGroupExpanded,
+    loneExpanded,
+  });
   useEffect(() => {
     onInlineDetailsExpandedChangeByItemId?.(item.id, isInlineLoneExpanded);
   }, [isInlineLoneExpanded, item.id, onInlineDetailsExpandedChangeByItemId]);
@@ -198,6 +270,23 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
     return () => onOpenFilePath(openFilePath);
   }, [isGrouped, lonePresentation.openFilePath, onOpenFilePath]);
 
+  const loneSheetData = useMemo(
+    () =>
+      buildToolCallSheetData({
+        itemId: item.id,
+        toolName: loneDescriptor.toolName,
+        mcp: loneDescriptor.mcp,
+        images: loneDescriptor.images,
+        status: loneDescriptor.status,
+        presentation: lonePresentation,
+        serverId,
+        cwd,
+        occurrenceKey,
+        itemTimestampMs,
+      }),
+    [cwd, item.id, itemTimestampMs, loneDescriptor, lonePresentation, occurrenceKey, serverId],
+  );
+
   const groupId = group?.run.id ?? item.id;
   const handleToggle = useCallback(() => {
     if (isGrouped) {
@@ -207,16 +296,7 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
       return;
     }
     if (!shouldRenderInline) {
-      openToolCall({
-        toolName: loneDescriptor.toolName,
-        mcp: loneDescriptor.mcp,
-        displayName: lonePresentation.displayName,
-        summary: lonePresentation.summary,
-        detail: lonePresentation.detail,
-        errorText: lonePresentation.errorText,
-        icon: lonePresentation.icon,
-        showLoadingSkeleton: lonePresentation.isLoadingDetails,
-      });
+      openToolCall(loneSheetData);
     } else {
       hold(toggleLoneExpanded);
     }
@@ -226,14 +306,7 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
     isCompact,
     isGroupExpanded,
     isGrouped,
-    loneDescriptor.mcp,
-    loneDescriptor.toolName,
-    lonePresentation.detail,
-    lonePresentation.displayName,
-    lonePresentation.errorText,
-    lonePresentation.icon,
-    lonePresentation.isLoadingDetails,
-    lonePresentation.summary,
+    loneSheetData,
     onGroupExpandedChange,
     openToolCall,
     shouldRenderInline,
@@ -267,6 +340,12 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
         toolName={loneDescriptor.toolName}
         mcp={loneDescriptor.mcp}
         detail={lonePresentation.detail}
+        images={loneDescriptor.images}
+        status={loneDescriptor.status}
+        serverId={serverId}
+        cwd={cwd}
+        occurrenceKey={occurrenceKey}
+        itemTimestampMs={itemTimestampMs}
         errorText={lonePresentation.errorText}
         maxHeight={TOOL_CALL_RUN_DETAIL_MAX_HEIGHT}
         showLoadingSkeleton={lonePresentation.isLoadingDetails}
@@ -274,14 +353,20 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
     );
   }, [
     children,
+    cwd,
     hasExpandedEarlierCall,
     isGrouped,
+    itemTimestampMs,
     latestCallId,
+    loneDescriptor.images,
     loneDescriptor.mcp,
+    loneDescriptor.status,
     loneDescriptor.toolName,
     lonePresentation.detail,
     lonePresentation.errorText,
     lonePresentation.isLoadingDetails,
+    occurrenceKey,
+    serverId,
     shouldRenderInline,
   ]);
 

@@ -14,7 +14,7 @@ import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { markInlineImages } from "react-native-enriched-markdown/src/web/utils";
 import type { ASTNode } from "react-native-enriched-markdown/src/web/types";
 import { QueryClient } from "@tanstack/react-query";
-import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
+import { resolveAcquiredImageStatus } from "@/assistant-image/use-acquired-images";
 import { describe, expect, it } from "vitest";
 import {
   SYNTAX_THEME_IDS,
@@ -1474,18 +1474,17 @@ it("preserves literal Markdown punctuation in unsupported and failed image label
 it("retries transient image decoding failures instead of caching an unavailable image", async () => {
   const client = new QueryClient();
   let attempts = 0;
-  const decoded = await client.fetchQuery({
+  const dimensions = await client.fetchQuery({
     queryKey: ["markdownImageDecode", "transient.png"],
     retry: 1,
     retryDelay: 0,
-    queryFn: () =>
-      decodeMarkdownImage("transient.png", (_uri, success, failure) => {
-        attempts += 1;
-        if (attempts === 1) failure(new Error("temporarily unavailable"));
-        else success(20, 20);
-      }),
+    queryFn: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("temporarily unavailable");
+      return { width: 20, height: 20 };
+    },
   });
-  expect(decoded).toBe(true);
+  expect(dimensions).toEqual({ width: 20, height: 20 });
   expect(attempts).toBe(2);
   client.clear();
 });
@@ -1609,7 +1608,7 @@ it("keeps prose and inline-code recognition enabled through the native regex ada
 it.each([undefined, "file:///cache/shot.png"])(
   "reserves a native workspace image while acquiring or decoding %s",
   (url) => {
-    const status = getMarkdownImageStatus({
+    const status = resolveAcquiredImageStatus({
       canAcquire: true,
       url,
       acquisitionFailed: false,
@@ -1640,7 +1639,7 @@ it.each([
   { acquisitionFailed: false, decodeFailed: true },
 ])("collapses confirmed native image failures to alt text: %s", (failure) => {
   expect(
-    getMarkdownImageStatus({
+    resolveAcquiredImageStatus({
       canAcquire: true,
       url: "file:///cache/shot.png",
       decoded: false,
@@ -1658,7 +1657,7 @@ it.each([
 it("replaces the native placeholder only after the resolved URL decodes", () => {
   const url = "file:///cache/shot.png";
   expect(
-    getMarkdownImageStatus({
+    resolveAcquiredImageStatus({
       canAcquire: true,
       url,
       acquisitionFailed: false,

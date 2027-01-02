@@ -17,6 +17,8 @@ import {
   isAgentToolCallItem,
   type AgentToolCallItem,
   type StreamItem,
+  type ThoughtItem,
+  type ToolCallItem,
   type UserMessageItem,
 } from "@/types/stream";
 import { collapseTurns, type TurnCollapse } from "./turn-collapse/model";
@@ -42,6 +44,27 @@ interface PresentationInput {
 export interface StreamPresentation extends ToolCallDetailProjection {
   turns: Omit<TurnCollapse, "tail">;
   readingRowReplacements: ReadingRowReplacements;
+  /** Looks up the latest projected tool call or thought across live head and history. */
+  findProjectedToolCall: (itemId: string) => ToolCallItem | ThoughtItem | null;
+}
+
+function findProjectedToolCallInSlices(
+  slices: readonly (readonly StreamItem[])[],
+  itemId: string,
+): ToolCallItem | ThoughtItem | null {
+  for (const slice of slices) {
+    for (let i = slice.length - 1; i >= 0; i -= 1) {
+      const candidate = slice[i];
+      if (
+        candidate &&
+        candidate.id === itemId &&
+        (candidate.kind === "tool_call" || candidate.kind === "thought")
+      ) {
+        return candidate;
+      }
+    }
+  }
+  return null;
 }
 
 function groupedRowHosts(
@@ -175,7 +198,7 @@ export function createStreamPresentation() {
   function collapse(
     projection: ToolCallDetailProjection,
     input: PresentationInput,
-  ): Omit<StreamPresentation, "readingRowReplacements"> {
+  ): Omit<StreamPresentation, "readingRowReplacements" | "findProjectedToolCall"> {
     if (input.display !== "collapseTurns") {
       return { ...projection, turns: NO_COLLAPSED_TURNS };
     }
@@ -276,8 +299,12 @@ export function createStreamPresentation() {
       projection.groupsByHostId,
     );
     const retainedGroupHosts = historyGroupHosts;
+    const projectedTail = historyRows;
+    const projectedHead = head;
     return {
       ...result,
+      findProjectedToolCall: (itemId: string) =>
+        findProjectedToolCallInSlices([projectedHead, projectedTail], itemId),
       readingRowReplacements: {
         get(id) {
           if (result.turns.nestedItemIds.has(id)) return undefined;

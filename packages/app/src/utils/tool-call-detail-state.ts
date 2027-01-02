@@ -1,4 +1,5 @@
-import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import type { ToolCallDetail, ToolCallImage } from "@getpaseo/protocol/agent-types";
+import { filterSafeToolCallImages } from "@/tool-calls/images";
 
 function hasMeaningfulUnknownValue(value: unknown): boolean {
   if (value === null || value === undefined) {
@@ -83,10 +84,16 @@ export function hasMeaningfulToolCallDetail(detail: ToolCallDetail | undefined):
 
 export function isPendingToolCallDetail(params: {
   detail: ToolCallDetail | undefined;
+  images?: readonly ToolCallImage[];
   status: "executing" | "running" | "completed" | "failed" | "canceled";
   error: unknown;
 }): boolean {
   if (params.detail?.type === "worktree_setup" || params.detail?.type === "sub_agent") return false;
   const isRunning = params.status === "running" || params.status === "executing";
-  return isRunning && params.error == null && !hasMeaningfulToolCallDetail(params.detail);
+  return (
+    isRunning &&
+    params.error == null &&
+    !hasMeaningfulToolCallDetail(params.detail) &&
+    filterSafeToolCallImages(params.images).length === 0
+  );
 }

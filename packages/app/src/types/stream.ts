@@ -6,6 +6,7 @@ import type {
   JsonValue,
   ProviderSwitchContextSummary,
   ToolCallDetail,
+  ToolCallImage,
   UploadedImage,
   UserMessageAuthor,
   McpToolIdentity,
@@ -1166,6 +1167,7 @@ export interface AgentToolCallData {
   status: AgentToolCallStatus;
   error: unknown;
   detail: ToolCallDetail;
+  images?: ToolCallImage[];
   metadata?: Record<string, unknown>;
 }
 
@@ -1703,6 +1705,39 @@ function mergeAgentToolCallStatus(
   return "running";
 }
 
+function areToolCallImagesEqual(
+  existing: readonly ToolCallImage[] | undefined,
+  incoming: readonly ToolCallImage[] | undefined,
+): boolean {
+  if (existing === incoming) {
+    return true;
+  }
+  if (!existing || !incoming || existing.length !== incoming.length) {
+    return false;
+  }
+  for (let i = 0; i < existing.length; i += 1) {
+    const prev = existing[i]!;
+    const next = incoming[i]!;
+    if (prev.source !== next.source || prev.mimeType !== next.mimeType || prev.alt !== next.alt) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function mergeToolCallImages(
+  existing: ToolCallImage[] | undefined,
+  incoming: ToolCallImage[] | undefined,
+): ToolCallImage[] | undefined {
+  if (incoming === undefined) {
+    return existing;
+  }
+  if (existing !== undefined && areToolCallImagesEqual(existing, incoming)) {
+    return existing;
+  }
+  return incoming;
+}
+
 export function mergeAgentToolCallItem(
   existing: AgentToolCallItem,
   data: AgentToolCallData,
@@ -1716,6 +1751,8 @@ export function mergeAgentToolCallItem(
       : null;
   const mergedMetadata = mergeToolCallMetadata(existing.payload.data.metadata, data.metadata);
   const mergedDetail = mergeToolCallDetail(existing.payload.data.detail, data.detail);
+  const mergedImages = mergeToolCallImages(existing.payload.data.images, data.images);
+  const { images: _incomingImages, ...restData } = data;
 
   return {
     ...existing,
@@ -1725,11 +1762,12 @@ export function mergeAgentToolCallItem(
       source: "agent",
       data: {
         ...existing.payload.data,
-        ...data,
+        ...restData,
         status: mergedStatus,
         error: mergedError,
         detail: mergedDetail,
         metadata: mergedMetadata,
+        ...(mergedImages !== undefined ? { images: mergedImages } : {}),
       },
     },
   };
@@ -1747,6 +1785,7 @@ function isUnchangedAgentToolCall(existing: AgentToolCallItem, merged: AgentTool
     after.status === before.status &&
     after.error === before.error &&
     after.detail === before.detail &&
+    after.images === before.images &&
     after.metadata === before.metadata &&
     merged.timelineCursor === existing.timelineCursor
   );
@@ -2082,6 +2121,7 @@ function reduceTimelineToolCall(
       error: item.error,
       detail: item.detail,
       metadata: item.metadata,
+      ...(item.images !== undefined ? { images: item.images } : {}),
       ...(item.mcp ? { mcp: item.mcp } : {}),
       ...(item.agentMessage ? { agentMessage: item.agentMessage } : {}),
     },
