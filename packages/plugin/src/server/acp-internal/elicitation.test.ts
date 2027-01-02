@@ -429,19 +429,16 @@ describe("AcpFormElicitation.parse and respond", () => {
 
     expect(questions[0]!.options).toEqual([
       { label: "Dev" },
-      { label: "Prod", description: "Live cluster (Default)" },
+      { label: "Prod", description: "Live cluster", selected: true },
     ]);
     expect(questions[1]!.options).toEqual([
       { label: "US" },
-      { label: "EU", description: "Default" },
-      { label: "None" },
+      { label: "EU", selected: true },
+      { label: "None", exclusive: true },
     ]);
-    expect(questions[2]!.options).toEqual([
-      { label: "Yes", description: "Default" },
-      { label: "No" },
-    ]);
+    expect(questions[2]!.options).toEqual([{ label: "Yes", selected: true }, { label: "No" }]);
     expect(questions[3]).toMatchObject({
-      options: [{ label: "v1.0.0", description: "Default" }],
+      options: [{ label: "v1.0.0", selected: true }],
       allowOther: true,
       allowEmpty: true,
     });
@@ -466,6 +463,102 @@ describe("AcpFormElicitation.parse and respond", () => {
         dryRun: false,
         tag: "v1.0.0",
       },
+    });
+  });
+
+  it("resolves an explicit empty answer without falling back to defaults, while a missing key keeps the default", () => {
+    const parsed = AcpFormElicitation.parse(
+      formRequest({
+        env: {
+          type: "string",
+          title: "Env",
+          description: "Target environment",
+          default: "prod",
+          oneOf: [
+            { const: "dev", title: "Dev" },
+            { const: "prod", title: "Prod" },
+          ],
+        },
+        regions: {
+          type: "array",
+          title: "Regions",
+          description: "Deploy regions",
+          default: ["eu"],
+          items: { type: "string", enum: ["us", "eu"] },
+        },
+        dryRun: {
+          type: "boolean",
+          title: "Dry run",
+          description: "Run without applying changes?",
+          default: true,
+        },
+        tag: {
+          type: "string",
+          title: "Tag",
+          description: "Release tag",
+          default: "v1.0.0",
+        },
+      }),
+    )!;
+
+    // Missing keys keep the documented fallback to defaults.
+    expect(parsed.respond({ behavior: "allow", updatedInput: { answers: {} } })).toEqual({
+      action: "accept",
+      content: { env: "prod", regions: ["eu"], dryRun: true, tag: "v1.0.0" },
+    });
+
+    // Explicit empty answers clear each field without taking the default.
+    expect(
+      parsed.respond({
+        behavior: "allow",
+        updatedInput: { answers: { Env: "", Regions: "", "Dry run": "", Tag: "" } },
+      }),
+    ).toEqual({ action: "accept", content: { regions: [] } });
+  });
+
+  it("rejects clearing a required field with an explicit empty answer", () => {
+    const parsed = AcpFormElicitation.parse(
+      formRequest(
+        {
+          env: {
+            type: "string",
+            title: "Env",
+            description: "Target environment",
+            default: "prod",
+            oneOf: [
+              { const: "dev", title: "Dev" },
+              { const: "prod", title: "Prod" },
+            ],
+          },
+          regions: {
+            type: "array",
+            title: "Regions",
+            description: "Deploy regions",
+            default: ["eu"],
+            items: { type: "string", enum: ["us", "eu"] },
+          },
+          dryRun: { type: "boolean", title: "Dry run", description: "Run?", default: true },
+          tag: { type: "string", title: "Tag", description: "Release tag", default: "v1.0.0" },
+        },
+        { required: ["env", "regions", "dryRun", "tag"] },
+      ),
+    )!;
+
+    const questions = (parsed.request.input as { questions: Array<{ allowEmpty: boolean }> })
+      .questions;
+    expect(questions.every((q) => q.allowEmpty === false)).toBe(true);
+
+    expect(parsed.respond({ behavior: "allow", updatedInput: { answers: { Env: "" } } })).toEqual({
+      action: "decline",
+    });
+    expect(
+      parsed.respond({ behavior: "allow", updatedInput: { answers: { Regions: "" } } }),
+    ).toEqual({ action: "decline" });
+    expect(
+      parsed.respond({ behavior: "allow", updatedInput: { answers: { "Dry run": "" } } }),
+    ).toEqual({ action: "decline" });
+    expect(parsed.respond({ behavior: "allow", updatedInput: { answers: { Tag: "" } } })).toEqual({
+      action: "decline",
     });
   });
 
@@ -499,6 +592,81 @@ describe("AcpFormElicitation.parse and respond", () => {
         updatedInput: { answers: { Extras: "None" } },
       }),
     ).toEqual({ action: "accept", content: { extras: ["None"] } });
+  });
+
+  it("gives a blank enum value a non-empty label so selecting it round-trips instead of clearing", () => {
+    const parsed = AcpFormElicitation.parse(
+      formRequest({
+        mode: {
+          type: "string",
+          title: "Mode",
+          description: "Execution mode",
+          enum: ["", "dev"],
+          default: "",
+        },
+      }),
+    )!;
+
+    const question = (
+      parsed.request.input as {
+        questions: Array<{
+          options: Array<{ label: string; selected?: boolean }>;
+          allowEmpty: boolean;
+        }>;
+      }
+    ).questions[0]!;
+    expect(question.allowEmpty).toBe(true);
+    expect(question.options.map((option) => option.label)).toEqual(["(empty)", "dev"]);
+    expect(question.options[0]?.selected).toBe(true);
+
+    // Picking the blank option sends the valid empty-string value, not an omission.
+    expect(
+      parsed.respond({
+        behavior: "allow",
+        updatedInput: { answers: { Mode: "(empty)" } },
+      }),
+    ).toEqual({ action: "accept", content: { mode: "" } });
+
+    // An explicit empty answer still clears the optional field.
+    expect(
+      parsed.respond({
+        behavior: "allow",
+        updatedInput: { answers: { Mode: "" } },
+      }),
+    ).toEqual({ action: "accept", content: {} });
+  });
+
+  it("marks the synthetic None choice exclusive for preselected multi-select defaults", () => {
+    const parsed = AcpFormElicitation.parse(
+      formRequest({
+        regions: {
+          type: "array",
+          title: "Regions",
+          description: "Deploy regions",
+          default: ["eu"],
+          items: { type: "string", enum: ["us", "eu"] },
+        },
+      }),
+    )!;
+
+    const options = (
+      parsed.request.input as {
+        questions: Array<{
+          options: Array<{ label: string; selected?: boolean; exclusive?: boolean }>;
+        }>;
+      }
+    ).questions[0]!.options;
+    expect(options).toEqual([
+      { label: "us" },
+      { label: "eu", selected: true },
+      { label: "None", exclusive: true },
+    ]);
+    expect(
+      parsed.respond({
+        behavior: "allow",
+        updatedInput: { answers: { Regions: "None" } },
+      }),
+    ).toEqual({ action: "accept", content: { regions: [] } });
   });
 
   it("sets dismissLabel 'Skip' when every field is optional free text, and omits it otherwise", () => {

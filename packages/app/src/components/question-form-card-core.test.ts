@@ -2,6 +2,8 @@ import { describe, expect, test } from "vitest";
 import {
   areQuestionsAnswered,
   buildQuestionFormAnswers,
+  initialQuestionSelections,
+  isQuestionAnswered,
   parseQuestionFormQuestions,
   questionShowsTextInput,
   resolveDismissLabel,
@@ -162,6 +164,82 @@ describe("question form card core", () => {
     });
   });
 
+  test("parses selected options and builds the initial selection set from them", () => {
+    const questions = parseQuestionFormQuestions({
+      questions: [
+        {
+          question: "Which tools?",
+          header: "Tools",
+          options: [
+            { label: "Lint", selected: true },
+            { label: "Test" },
+            { label: "Build", selected: true },
+          ],
+          multiSelect: true,
+          allowEmpty: true,
+        },
+        {
+          question: "Which color?",
+          header: "Color",
+          options: [{ label: "Red" }, { label: "Blue" }],
+          multiSelect: false,
+        },
+      ],
+    });
+
+    if (!questions) throw new Error("questions did not parse");
+    expect(questions[0]?.options).toEqual([
+      { label: "Lint", selected: true },
+      { label: "Test", selected: undefined },
+      { label: "Build", selected: true },
+    ]);
+    expect(initialQuestionSelections(questions)).toEqual({ 0: new Set([0, 2]) });
+    expect(isQuestionAnswered(questions[0]!, 0, initialQuestionSelections(questions), {})).toBe(
+      true,
+    );
+  });
+
+  test("carries an explicit empty answer only when the selection key exists", () => {
+    const questions = parseQuestionFormQuestions({
+      questions: [
+        {
+          question: "Which fruits?",
+          header: "Fruits",
+          options: [{ label: "Apple", selected: true }, { label: "Banana" }],
+          multiSelect: true,
+          allowEmpty: true,
+        },
+      ],
+    });
+
+    if (!questions) throw new Error("questions did not parse");
+    expect(buildQuestionFormAnswers(questions, { 0: new Set() }, {})).toEqual({
+      Fruits: "",
+      "Which fruits?": "",
+    });
+    expect(buildQuestionFormAnswers(questions, {}, {})).toEqual({});
+  });
+
+  test("lets an allowEmpty question with a preselected option submit zero selections", () => {
+    const questions = parseQuestionFormQuestions({
+      questions: [
+        {
+          question: "Which color?",
+          header: "Color",
+          options: [{ label: "Red", selected: true }, { label: "Blue" }],
+          multiSelect: false,
+          allowEmpty: true,
+        },
+      ],
+    });
+
+    if (!questions) throw new Error("questions did not parse");
+    const [question] = questions;
+    if (!question) throw new Error("question missing");
+    expect(isQuestionAnswered(question, 0, { 0: new Set() }, {})).toBe(true);
+    expect(isQuestionAnswered(question, 0, {}, {})).toBe(true);
+  });
+
   test("keeps option previews so options can be compared", () => {
     const questions = parseQuestionFormQuestions({
       questions: [
@@ -186,6 +264,35 @@ describe("question form card core", () => {
       { label: "Single page", description: undefined, preview: undefined },
     ]);
   });
+  test("keeps the exclusive marker of a synthetic no-selection choice", () => {
+    const questions = parseQuestionFormQuestions({
+      questions: [
+        {
+          question: "Which regions?",
+          header: "Regions",
+          options: [
+            { label: "US" },
+            { label: "EU", selected: true },
+            { label: "None", exclusive: true },
+          ],
+          multiSelect: true,
+          allowEmpty: true,
+        },
+      ],
+    });
+
+    if (!questions) throw new Error("questions did not parse");
+    const [question] = questions;
+    if (!question) throw new Error("question missing");
+    expect(question.options[2]?.exclusive).toBe(true);
+    expect(question.options[0]?.exclusive).toBeUndefined();
+    expect(initialQuestionSelections(questions)).toEqual({ 0: new Set([1]) });
+    expect(buildQuestionFormAnswers(questions, { 0: new Set([2]) }, {})).toEqual({
+      Regions: "None",
+      "Which regions?": "None",
+    });
+  });
+
   test("keeps each answer when questions share a header", () => {
     const questions = parseQuestionFormQuestions({
       questions: [

@@ -31,7 +31,9 @@ import { MarkdownRenderer } from "@/components/markdown/renderer";
 import {
   areQuestionsAnswered,
   buildQuestionFormAnswers,
+  initialQuestionSelections,
   isQuestionAnswered,
+  nextQuestionSelection,
   parseQuestionFormQuestions,
   questionShowsTextInput,
   resolveDismissLabel,
@@ -376,7 +378,9 @@ export function QuestionFormCard({
     [permission.request.input],
   );
 
-  const [selections, setSelections] = useState<Record<number, Set<number>>>({});
+  const [selections, setSelections] = useState<Record<number, Set<number>>>(() =>
+    questions ? initialQuestionSelections(questions) : {},
+  );
   const [otherTexts, setOtherTexts] = useState<Record<number, string>>({});
   const otherInputRef = useRef<EditingTextInputHandle | null>(null);
   const [respondingAction, setRespondingAction] = useState<"submit" | "dismiss" | null>(null);
@@ -385,19 +389,7 @@ export function QuestionFormCard({
   const toggleOption = useCallback(
     (qIndex: number, optIndex: number, multiSelect: boolean) => {
       const current = selections[qIndex] ?? new Set<number>();
-      const next = new Set(current);
-      if (multiSelect) {
-        if (next.has(optIndex)) {
-          next.delete(optIndex);
-        } else {
-          next.add(optIndex);
-        }
-      } else if (next.has(optIndex)) {
-        next.clear();
-      } else {
-        next.clear();
-        next.add(optIndex);
-      }
+      const next = nextQuestionSelection(questions?.[qIndex], current, optIndex, multiSelect);
 
       setSelections((prev) => ({ ...prev, [qIndex]: next }));
 
@@ -414,7 +406,7 @@ export function QuestionFormCard({
         otherInputRef.current?.replaceText("");
       }
     },
-    [otherTexts, selections],
+    [otherTexts, questions, selections],
   );
 
   const setOtherText = useCallback(
