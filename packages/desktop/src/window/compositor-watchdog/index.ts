@@ -1,4 +1,4 @@
-import { app, type BrowserWindow, powerMonitor } from "electron";
+import { app, powerMonitor } from "electron";
 
 // COMPAT(darwinCompositorWatchdog): added in v0.1.78, target removal after
 // 2026-11-19. Workaround for Electron/Chromium macOS display-sleep compositor
@@ -38,6 +38,47 @@ interface FrameStallState {
   consecutiveRecoveries: number;
 }
 
+interface WatchdogWebContents {
+  executeJavaScript(code: string): Promise<unknown>;
+}
+
+interface WatchdogWindow {
+  isDestroyed(): boolean;
+  isVisible(): boolean;
+  isMinimized(): boolean;
+  on(event: "hide" | "minimize", listener: () => void): unknown;
+  off(event: "hide" | "minimize", listener: () => void): unknown;
+  once(event: "closed", listener: () => void): unknown;
+  webContents: WatchdogWebContents;
+}
+
+interface WatchdogPowerMonitor {
+  on(event: "lock-screen" | "unlock-screen", listener: () => void): unknown;
+  off(event: "lock-screen" | "unlock-screen", listener: () => void): unknown;
+}
+
+interface WatchdogProcessMetric {
+  type: string;
+  pid: number;
+}
+
+interface CompositorWatchdogOptions {
+  platform?: NodeJS.Platform;
+  powerMonitor?: WatchdogPowerMonitor;
+  getAppMetrics?: () => ReadonlyArray<WatchdogProcessMetric>;
+  killProcess?: (pid: number, signal: NodeJS.Signals) => void;
+  now?: () => number;
+}
+
+interface FrameProbeResult {
+  producedFrame?: unknown;
+  visibilityState?: unknown;
+}
+
+function isFrameProbeResult(value: unknown): value is FrameProbeResult {
+  return typeof value === "object" && value !== null;
+}
+
 export function shouldRecoverFromFrameStall(state: FrameStallState): boolean {
   return (
     state.stalledChecks >= FRAME_STALL_CHECKS_TO_RECOVER &&
@@ -47,8 +88,10 @@ export function shouldRecoverFromFrameStall(state: FrameStallState): boolean {
   );
 }
 
-function findGpuProcessPid(): number | null {
-  for (const metric of app.getAppMetrics()) {
+function findGpuProcessPid(
+  getAppMetrics: () => ReadonlyArray<WatchdogProcessMetric>,
+): number | null {
+  for (const metric of getAppMetrics()) {
     if (metric.type === "GPU") {
       return metric.pid;
     }
@@ -62,10 +105,19 @@ function findGpuProcessPid(): number | null {
 // clicks and keys even though the renderer and every process stay alive. This
 // watchdog polls the renderer for frame production and, on a sustained stall,
 // restarts the GPU process so Chromium rebuilds the display link.
-export function setupDarwinCompositorWatchdog(win: BrowserWindow): void {
-  if (process.platform !== "darwin") {
+export function setupDarwinCompositorWatchdog(
+  win: WatchdogWindow,
+  options: CompositorWatchdogOptions = {},
+): void {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "darwin" || win.isDestroyed()) {
     return;
   }
+
+  const monitor = options.powerMonitor ?? powerMonitor;
+  const getAppMetrics = options.getAppMetrics ?? (() => app.getAppMetrics());
+  const killProcess = options.killProcess ?? ((pid, signal) => process.kill(pid, signal));
+  const now = options.now ?? Date.now;
 
   // Deliberately do NOT call win.webContents.setBackgroundThrottling(false) here.
   // Disabling background throttling keeps Chromium's compositor producing frames
@@ -78,51 +130,80 @@ export function setupDarwinCompositorWatchdog(win: BrowserWindow): void {
   // focused (just after display wake), where background throttling never applies.
 
   let stalledChecks = 0;
+  let probing = false;
   let recovering = false;
-  let lastRecoveryAt = 0;
+  let disposed = false;
+  let lastRecoveryAt: number | null = null;
   let consecutiveRecoveries = 0;
   let screenLocked = false;
+  let probeEpoch = 0;
+  let recoveryGraceTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const recoverCompositor = async () => {
+  const isWindowProbeable = (): boolean => !screenLocked && win.isVisible() && !win.isMinimized();
+
+  const invalidateProbes = () => {
+    stalledChecks = 0;
+    probeEpoch += 1;
+  };
+
+  const recoverCompositor = () => {
     recovering = true;
-    lastRecoveryAt = Date.now();
+    lastRecoveryAt = now();
     consecutiveRecoveries += 1;
     stalledChecks = 0;
-    const gpuPid = findGpuProcessPid();
+    const gpuPid = findGpuProcessPid(getAppMetrics);
     console.warn(
       `[compositor-watchdog] Desktop window stopped producing frames; restarting GPU process ` +
         `(pid=${gpuPid ?? "unknown"}, attempt ${consecutiveRecoveries}) to recover`,
     );
     if (gpuPid !== null) {
       try {
-        process.kill(gpuPid, "SIGKILL");
+        killProcess(gpuPid, "SIGKILL");
       } catch (error) {
         console.warn("[compositor-watchdog] Could not restart GPU process", error);
       }
     }
-    await new Promise((resolve) => setTimeout(resolve, GPU_RELAUNCH_GRACE_MS));
-    recovering = false;
+    recoveryGraceTimer = setTimeout(() => {
+      recoveryGraceTimer = null;
+      recovering = false;
+    }, GPU_RELAUNCH_GRACE_MS);
+    recoveryGraceTimer.unref?.();
   };
 
   const probeFrameProduction = async () => {
-    if (win.isDestroyed() || recovering) {
+    if (disposed || recovering || win.isDestroyed()) {
       return;
     }
     // A freeze is only meaningful, and only distinguishable from a normal idle
     // window, while the window is actually on screen. A locked screen, a
     // minimized window, or a hidden one legitimately stops producing frames.
-    if (screenLocked || !win.isVisible() || win.isMinimized()) {
-      stalledChecks = 0;
+    if (!isWindowProbeable()) {
+      invalidateProbes();
+      return;
+    }
+    if (probing) {
       return;
     }
 
-    let result: { producedFrame?: unknown; visibilityState?: unknown } | null;
+    const epoch = probeEpoch;
+    probing = true;
+    let result: unknown;
     try {
       result = await win.webContents.executeJavaScript(FRAME_PROBE_SOURCE);
     } catch {
       return;
+    } finally {
+      probing = false;
     }
-    if (!result || result.visibilityState !== "visible") {
+
+    if (disposed || recovering || win.isDestroyed()) {
+      return;
+    }
+    if (epoch !== probeEpoch || !isWindowProbeable()) {
+      stalledChecks = 0;
+      return;
+    }
+    if (!isFrameProbeResult(result) || result.visibilityState !== "visible") {
       stalledChecks = 0;
       return;
     }
@@ -133,33 +214,47 @@ export function setupDarwinCompositorWatchdog(win: BrowserWindow): void {
     }
 
     stalledChecks += 1;
+    const msSinceLastRecovery = lastRecoveryAt === null ? Infinity : now() - lastRecoveryAt;
     if (
       shouldRecoverFromFrameStall({
         stalledChecks,
         recovering,
-        msSinceLastRecovery: Date.now() - lastRecoveryAt,
+        msSinceLastRecovery,
         consecutiveRecoveries,
       })
     ) {
-      void recoverCompositor();
+      recoverCompositor();
     }
   };
 
-  const probeTimer = setInterval(() => void probeFrameProduction(), FRAME_PROBE_INTERVAL_MS);
+  const probeTimer = setInterval(() => {
+    void probeFrameProduction();
+  }, FRAME_PROBE_INTERVAL_MS);
+  probeTimer.unref?.();
+
   const handleScreenLocked = () => {
     screenLocked = true;
-    stalledChecks = 0;
+    invalidateProbes();
   };
   const handleScreenUnlocked = () => {
     screenLocked = false;
-    stalledChecks = 0;
+    invalidateProbes();
   };
-  powerMonitor.on("lock-screen", handleScreenLocked);
-  powerMonitor.on("unlock-screen", handleScreenUnlocked);
+  monitor.on("lock-screen", handleScreenLocked);
+  monitor.on("unlock-screen", handleScreenUnlocked);
+  win.on("hide", invalidateProbes);
+  win.on("minimize", invalidateProbes);
 
   win.once("closed", () => {
+    disposed = true;
     clearInterval(probeTimer);
-    powerMonitor.off("lock-screen", handleScreenLocked);
-    powerMonitor.off("unlock-screen", handleScreenUnlocked);
+    if (recoveryGraceTimer !== null) {
+      clearTimeout(recoveryGraceTimer);
+      recoveryGraceTimer = null;
+    }
+    monitor.off("lock-screen", handleScreenLocked);
+    monitor.off("unlock-screen", handleScreenUnlocked);
+    win.off("hide", invalidateProbes);
+    win.off("minimize", invalidateProbes);
   });
 }
