@@ -199,7 +199,6 @@ describe("Session heartbeat.live sync & scoping", () => {
     agentStorage = new TestAgentStorage(path.join(tempDir, "agents"), logger, { database });
     await agentStorage.initialize();
     ({ scheduleService } = createTestScheduleService(tempDir, agentStorage));
-    await scheduleService.start();
     liveHeartbeats = createLiveHeartbeatsBackend({ scheduleService });
   });
 
@@ -539,6 +538,7 @@ describe("Session heartbeat.live sync & scoping", () => {
   });
 
   test("emits live heartbeat updates before schedule mutation RPC responses on a subscribed session", async () => {
+    await scheduleService.start();
     await agentStorage.upsert(makeStoredAgent(AGENT_A, WS_A, path.join(tempDir, "ws-a")));
     const { send, emitted } = createHarness();
 
@@ -564,6 +564,7 @@ describe("Session heartbeat.live sync & scoping", () => {
         requestId: "1",
         prompt: "Initial",
         cadence: { type: "every", everyMs: 60_000 },
+        runOnCreate: false,
         target: { type: "agent", agentId: AGENT_A },
       },
       "schedule/create/response",
@@ -647,6 +648,7 @@ describe("LiveHeartbeatCollection client-to-daemon integration", () => {
       const created = await client.scheduleCreate({
         prompt: "Check repo",
         cadence: { type: "every", everyMs: 60_000 },
+        runOnCreate: false,
         target: { type: "agent", agentId: agent.id },
       });
       const afterCreate = await waitForState((state) => state.byId.has(created.schedule.id));
