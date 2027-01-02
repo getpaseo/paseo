@@ -518,3 +518,117 @@ test.skipIf(!endpoint || !markdownFixture)(
     await expect.poll(() => changedSince(before, view.tag)).toBeLessThan(50);
   },
 );
+
+test.skipIf(!endpoint || !markdownFixture)(
+  "selection highlight paints above inline-code chip backgrounds and below foreground glyphs",
+  async () => {
+    const directory = path.resolve(
+      import.meta.dirname,
+      "../../../.artifacts/gpui/markdown-selection",
+    );
+    mkdirSync(directory, { recursive: true });
+
+    const view = await nodeWithId("selection-inline-code-md");
+    const [match] = await driver.query("testID", "selection-inline-code-md");
+    const { x: left, y: top, width, height } = match!.frame;
+
+    const before = await captureRaw(view.tag);
+    writeFileSync(path.join(directory, "06-inline-code-before.png"), before.bytes);
+
+    const near = (img: Raw, x: number, y: number, target: Rgb, tolerance: number): boolean => {
+      const i = (y * img.width + x) * img.channels;
+      return (
+        Math.abs(img.data[i]! - target.r) <= tolerance &&
+        Math.abs(img.data[i + 1]! - target.g) <= tolerance &&
+        Math.abs(img.data[i + 2]! - target.b) <= tolerance
+      );
+    };
+
+    // Unselected inline-code chips are opaque Paseo Dark surface2 (#272a29).
+    const chipBg: Rgb = { r: 0x27, g: 0x2a, b: 0x29 };
+    // Translucent selection rgba(255, 255, 255, 0.2) blended over #272a29 -> #525554.
+    const selectedChipBg: Rgb = { r: 0x52, g: 0x55, b: 0x54 };
+
+    // Collect interior chip pixels (excluding glyph/edge anti-aliasing via 4-neighbor check)
+    // and cluster them by vertical row across paragraph, heading, blockquote, link, and table cell.
+    const interiorPoints: Array<{ x: number; y: number }> = [];
+    for (let y = 1; y < before.height - 1; y++) {
+      for (let x = 1; x < before.width - 1; x++) {
+        if (
+          near(before, x, y, chipBg, 6) &&
+          near(before, x - 1, y, chipBg, 6) &&
+          near(before, x + 1, y, chipBg, 6) &&
+          near(before, x, y - 1, chipBg, 6) &&
+          near(before, x, y + 1, chipBg, 6)
+        ) {
+          interiorPoints.push({ x, y });
+        }
+      }
+    }
+
+    const rowClusters: Array<Array<{ x: number; y: number }>> = [];
+    for (const pt of interiorPoints) {
+      const last = rowClusters[rowClusters.length - 1];
+      if (!last || pt.y - last[last.length - 1]!.y > 4) {
+        rowClusters.push([pt]);
+      } else {
+        last.push(pt);
+      }
+    }
+    expect(
+      rowClusters.length,
+      "expected 5 inline-code chip rows (paragraph, heading, blockquote, link, table cell)",
+    ).toBe(5);
+    for (const [idx, cluster] of rowClusters.entries()) {
+      expect(cluster.length, `row ${idx} interior chip pixels`).toBeGreaterThanOrEqual(20);
+    }
+
+    // Drag across all 5 blocks starting on prose ("before ") before the link.
+    const start = { x: left + 2, y: top + 6 };
+    const end = { x: left + width - 4, y: top + height - 4 };
+    await driver.request("mouseDown", start);
+    await driver.request("mouseMove", end);
+    await expect
+      .poll(async () => diffPixelCount(before, await captureRaw(view.tag)))
+      .toBeGreaterThan(2000);
+    await driver.request("mouseUp", end);
+
+    const after = await captureRaw(view.tag);
+    writeFileSync(path.join(directory, "07-inline-code-after.png"), after.bytes);
+
+    // Every chip row's interior pixels must alpha-blend from #272a29 toward #525554.
+    const surfaceNames = ["paragraph", "heading", "blockquote", "inline-code link", "table cell"];
+    for (const [idx, cluster] of rowClusters.entries()) {
+      let blended = 0;
+      for (const pt of cluster) {
+        if (near(after, pt.x, pt.y, selectedChipBg, 10)) {
+          blended++;
+        }
+      }
+      const ratio = blended / cluster.length;
+      expect(
+        ratio,
+        `${surfaceNames[idx]}: expected >=90% of ${cluster.length} interior chip pixels to blend to #525554, got ${blended} (${(ratio * 100).toFixed(1)}%)`,
+      ).toBeGreaterThanOrEqual(0.9);
+    }
+
+    // Foreground link glyph pixels (#2563eb) in the inline-code link row must remain unblended
+    // (selection over glyphs would brighten R from ~37 to ~81 and G from ~99 to ~130).
+    const linkRow = rowClusters[3]!;
+    const linkMinY = linkRow[0]!.y - 6;
+    const linkMaxY = linkRow[linkRow.length - 1]!.y + 6;
+    const sharpLinkInk = countMatchingPixels(
+      after,
+      (r, g, b, _x, y) => y >= linkMinY && y <= linkMaxY && r < 60 && g < 115 && b > 215,
+    );
+    expect(sharpLinkInk, "link glyphs should stay crisp #2563eb above selection").toBeGreaterThan(
+      20,
+    );
+
+    // Clear selection via a plain click outside.
+    await driver.click((await nodeWithId("selection-outside")).tag);
+    await expect
+      .poll(async () => diffPixelCount(before, await captureRaw(view.tag)))
+      .toBeLessThan(50);
+  },
+);

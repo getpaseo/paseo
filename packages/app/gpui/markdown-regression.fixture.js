@@ -22,6 +22,20 @@ const answer = 42;
 | --- | --- |
 | Ada | Maths |`;
 
+const INLINE_CODE_SELECTION_MARKDOWN = [
+  "before `inline_code` after",
+  "",
+  "## head `head_code` tail",
+  "",
+  "> quote `quote_code` end",
+  "",
+  "open [`link_code`](https://example.com/code) now",
+  "",
+  "| Col | Note |",
+  "| --- | --- |",
+  "| `cell_code` | ok |",
+].join("\n");
+
 const BASE_MARKDOWN = `# Phase 1 Heading
 
 ## Subhead \`code\`
@@ -176,6 +190,62 @@ const MARKDOWN_STYLE = {
     cellPaddingHorizontal: 6,
     cellPaddingVertical: 3,
     marginBottom: 4,
+  },
+};
+
+const DARK_INLINE_CODE_STYLE = {
+  ...MARKDOWN_STYLE,
+  paragraph: {
+    fontSize: 15,
+    lineHeight: 22,
+    color: "#e6ece9",
+    marginBottom: 8,
+  },
+  h2: {
+    fontSize: 18,
+    lineHeight: 24,
+    fontWeight: "600",
+    color: "#e6ece9",
+    marginTop: 0,
+    marginBottom: 8,
+  },
+  code: {
+    fontFamily: "monospace",
+    fontScale: 0.88,
+    color: "#e6ece9",
+    backgroundColor: "#272a29",
+  },
+  link: {
+    color: "#2563eb",
+    underline: true,
+  },
+  blockquote: {
+    ...MARKDOWN_STYLE.blockquote,
+    fontSize: 15,
+    lineHeight: 22,
+    color: "#e6ece9",
+    backgroundColor: "#181b1a",
+    borderColor: "#3a403e",
+    borderWidth: 3,
+    padding: 6,
+    gapWidth: 6,
+    marginBottom: 8,
+  },
+  table: {
+    ...MARKDOWN_STYLE.table,
+    fontSize: 15,
+    lineHeight: 22,
+    color: "#e6ece9",
+    headerTextColor: "#e6ece9",
+    headerBackgroundColor: "#181b1a",
+    rowEvenBackgroundColor: "#181b1a",
+    rowOddBackgroundColor: "#181b1a",
+    borderColor: "#3a403e",
+    borderWidth: 1,
+    borderRadius: 4,
+    cellPaddingHorizontal: 6,
+    cellPaddingVertical: 4,
+    marginBottom: 0,
   },
 };
 
@@ -513,6 +583,16 @@ function MarkdownRegression() {
           Outside text
         </Text>
         <TextInput testID="selection-composer" style={{ fontSize: 13, borderWidth: 1 }} />
+        <View style={{ width: 320, padding: 6, backgroundColor: "#181b1a" }}>
+          <EnrichedMarkdownText
+            testID="selection-inline-code-md"
+            flavor="github"
+            markdown={INLINE_CODE_SELECTION_MARKDOWN}
+            markdownStyle={DARK_INLINE_CODE_STYLE}
+            selectionColor="rgba(255, 255, 255, 0.2)"
+            allowTrailingMargin={false}
+          />
+        </View>
       </View>
     </View>
   );
