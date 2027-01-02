@@ -65,7 +65,7 @@ import {
   prepareTerminalWorkerRuntime,
   resolveTerminalWorkerEntry,
 } from "./terminal-worker-runtime.js";
-import { writeWindowsSlowStartPreload } from "./test-utils/windows-slow-start-preload.js";
+import { writeWindowsSlowStartGate } from "./test-utils/windows-slow-start-preload.js";
 import { makeTerminalWorkerSources } from "./test-utils/terminal-worker-sources.js";
 import { workerFrameCodecSnippet } from "./test-utils/worker-frame-fixture.js";
 import { TerminalCleanupNotConfirmedError } from "./terminal-cleanup-error.js";
@@ -3620,18 +3620,12 @@ it.runIf(isPlatform("win32"))(
   "keeps the worker and sibling terminal alive when closing a slow-starting Windows terminal",
   async () => {
     const paseoHome = createTemporaryHome();
-    const flagFile = join(paseoHome, "delay-conout.flag");
-    const preloadPath = writeWindowsSlowStartPreload({
-      dir: paseoHome,
-      flagFile,
-      delayMs: 7_000,
-      onlyInWorker: true,
-    });
+    const gate = writeWindowsSlowStartGate({ dir: paseoHome, onlyInWorker: true });
     const baseEntry = resolveTerminalWorkerEntry({ paseoHome, paseoVersion: "0.0.0-test" });
     const launched = await launchTerminalWorker({
       paseoHome,
       paseoVersion: "0.0.0-test",
-      entry: { ...baseEntry, execArgv: [...baseEntry.execArgv, "--require", preloadPath] },
+      entry: { ...baseEntry, execArgv: [...baseEntry.execArgv, "--require", gate.preloadPath] },
     });
 
     manager = await startWorkerTerminalManager({
@@ -3649,16 +3643,28 @@ it.runIf(isPlatform("win32"))(
     );
     await expectEcho(sibling, "sibling:", "before-slow");
 
-    writeFileSync(flagFile, "1");
+    writeFileSync(gate.holdFile, "1");
     const slow = await manager.createTerminal({
       workspaceId: "ws-win-slow-close",
       cwd: paseoHome,
-      ...echoTerminalCommand("slow:"),
+      ...nodeTerminalCommand("process.stdout.write('slow-ready\\n'); setInterval(() => {}, 1000);"),
     });
 
-    await manager.killTerminalAndWait(slow.id, { gracefulTimeoutMs: 500, forceTimeoutMs: 500 });
-    // Wait past the 7s ConPTY readiness delay so the deferred kill runs inside the worker.
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    // Confirm the preload actually held readiness and only the sibling is recorded before close.
+    expect(existsSync(gate.heldFile)).toBe(true);
+    const recordBeforeClose = await readTerminalWorkerRecord(launched.recordPath);
+    expect(recordBeforeClose.terminals.map((entry) => entry.id)).toEqual([sibling.id]);
+
+    await manager.killTerminalAndWait(slow.id, { gracefulTimeoutMs: 200, forceTimeoutMs: 200 });
+    // Explicitly release ConPTY readiness and observe the single deferred console close run.
+    writeFileSync(gate.releaseFile, "1");
+    await waitForCondition(() => existsSync(gate.releasedFile), 5_000);
+    await waitForCondition(() => existsSync(gate.nativeKillFile), 5_000);
+    const nativeKills = readFileSync(gate.nativeKillFile, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean);
+    expect(nativeKills).toHaveLength(1);
 
     // Worker and sibling must both survive, and the record must remain readable with no dead entry.
     await expectEcho(sibling, "sibling:", "after-slow-close");
@@ -3675,18 +3681,12 @@ it.runIf(isPlatform("win32"))(
   "keeps the worker record readable across daemon restart and records the late pid for a slow-starting Windows terminal",
   async () => {
     const paseoHome = createTemporaryHome();
-    const flagFile = join(paseoHome, "delay-conout.flag");
-    const preloadPath = writeWindowsSlowStartPreload({
-      dir: paseoHome,
-      flagFile,
-      delayMs: 7_500,
-      onlyInWorker: true,
-    });
+    const gate = writeWindowsSlowStartGate({ dir: paseoHome, onlyInWorker: true });
     const baseEntry = resolveTerminalWorkerEntry({ paseoHome, paseoVersion: "0.0.0-test" });
     const launched = await launchTerminalWorker({
       paseoHome,
       paseoVersion: "0.0.0-test",
-      entry: { ...baseEntry, execArgv: [...baseEntry.execArgv, "--require", preloadPath] },
+      entry: { ...baseEntry, execArgv: [...baseEntry.execArgv, "--require", gate.preloadPath] },
     });
 
     const first = await startWorkerTerminalManager({
@@ -3703,20 +3703,21 @@ it.runIf(isPlatform("win32"))(
     });
     await expectEcho(sibling, "sibling:", "ready");
 
-    writeFileSync(flagFile, "1");
+    writeFileSync(gate.holdFile, "1");
     const slow = await first.createTerminal({
       workspaceId: "ws-win-slow-restart",
       cwd: paseoHome,
       ...echoTerminalCommand("slow:"),
     });
 
-    // While the slow terminal is still starting, <pid>.json must remain readable with no pid: 0 entry.
+    // Confirm the slow terminal is actually pending: readiness is held and only sibling is recorded.
+    expect(existsSync(gate.heldFile)).toBe(true);
     const filesDuringStart = await listTerminalWorkerRecords(paseoHome);
     expect(filesDuringStart.filter((file) => "error" in file)).toEqual([]);
     const recordDuringStart = await readTerminalWorkerRecord(launched.recordPath);
-    expect(recordDuringStart.terminals.every((entry) => entry.pid > 0)).toBe(true);
+    expect(recordDuringStart.terminals.map((entry) => entry.id)).toEqual([sibling.id]);
 
-    // Restart the daemon while the slow terminal is still pending its pid.
+    // Restart the daemon while the slow terminal is still held pending its pid.
     await first.detach();
     const second = await startWorkerTerminalManager({
       paseoHome,
@@ -3728,7 +3729,9 @@ it.runIf(isPlatform("win32"))(
     const adopted = await second.getTerminals(paseoHome, { workspaceId: "ws-win-slow-restart" });
     expect(adopted.map((session) => session.id).sort()).toEqual([sibling.id, slow.id].sort());
 
-    // Once the slow terminal finishes starting, its real positive pid is recorded in <pid>.json.
+    // Release startup and verify the slow terminal's real positive pid is recorded into <pid>.json.
+    writeFileSync(gate.releaseFile, "1");
+    await waitForCondition(() => existsSync(gate.releasedFile), 5_000);
     await waitForCondition(async () => {
       const updated = await readTerminalWorkerRecord(launched.recordPath);
       const entry = updated.terminals.find((item) => item.id === slow.id);

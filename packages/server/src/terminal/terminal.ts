@@ -53,6 +53,9 @@ const TERMINAL_EXIT_OUTPUT_LINE_LIMIT = 12;
 const TERMINAL_EXIT_OUTPUT_CHAR_LIMIT = 16000;
 const WINDOWS_PTY_START_WAIT_MS = 5000;
 const WINDOWS_PTY_START_POLL_MS = 10;
+// Slightly above node-pty's patched 30s Windows ConPTY connection timeout so a permanently
+// wedged spawn whose error bypassed onExit cannot poll forever.
+const WINDOWS_PTY_START_MAX_POLL_MS = 35_000;
 
 export type { TerminalCommandFinishedInfo };
 
@@ -123,6 +126,8 @@ export interface LocalTerminalSession extends TerminalSession {
   setTitle(title: string): void;
   /** Positive OS pid of the terminal's program, or null until Windows reports it. Never 0. */
   readonly pid: number | null;
+  /** True once kill() or killAndWait() has been requested, or the session has exited. */
+  readonly isClosing: boolean;
   /** Resolves once the terminal's program has started with a positive pid or exited. */
   readonly started: Promise<void>;
   serializeReplay(options?: TerminalReplayOptions): {
@@ -720,6 +725,7 @@ export async function createTerminal(
   let inFlightForceKill: Promise<void> | null = null;
   let inFlightClose: Promise<void> | null = null;
   let startPollTimer: ReturnType<typeof setTimeout> | null = null;
+  let startWatchDeadline = 0;
   let startedSettled = false;
   let resolveStarted!: () => void;
   const started = new Promise<void>((resolve) => {
@@ -1039,7 +1045,7 @@ export async function createTerminal(
       triggerLateWindowsForceKillIfClosed();
       return;
     }
-    if (processExited) {
+    if (processExited || Date.now() >= startWatchDeadline) {
       settleStarted();
       return;
     }
@@ -1080,6 +1086,7 @@ export async function createTerminal(
       settleStarted();
       return;
     }
+    startWatchDeadline = Date.now() + WINDOWS_PTY_START_MAX_POLL_MS;
     pollPtyProcessStart();
   }
 
@@ -1393,14 +1400,23 @@ export async function createTerminal(
     }
 
     const exitedGracefully = await waitForProcessExit(gracefulTimeoutMs);
-    if (!exitedGracefully || (process.platform === "win32" && needsLateWindowsForceKill())) {
+    if (!exitedGracefully) {
       try {
         await forceKillPtyProcess();
       } catch {
         // process may already be gone
       }
-      if (!exitedGracefully) {
-        await waitForProcessExit(forceTimeoutMs);
+      await waitForProcessExit(forceTimeoutMs);
+    }
+
+    // On Windows, a slow-starting program can spawn during either the graceful or force wait
+    // and report console exit while its tree kill is still pending or in flight. Join it
+    // before resolving close.
+    if (process.platform === "win32" && needsLateWindowsForceKill()) {
+      try {
+        await forceKillPtyProcess();
+      } catch {
+        // process may already be gone
       }
     }
 
@@ -1430,6 +1446,9 @@ export async function createTerminal(
     createdAt: new Date().toISOString(),
     get pid() {
       return readLivePtyPid();
+    },
+    get isClosing() {
+      return closeRequested || killed || processExited;
     },
     started,
     name,

@@ -182,7 +182,6 @@ function runWorker(argv: string[]): void {
   const manager = createTerminalManager();
   const inspector = createTerminalWorkerProcessInspector();
   const sessionsById = new Map<string, LocalTerminalSession>();
-  const closingTerminalIds = new Set<string>();
   const unsubscribeByTerminalId = new Map<string, Array<() => void>>();
   const outputCoalescerByTerminalId = new Map<string, TerminalOutputCoalescer>();
   // A terminal is published (terminalCreated) only once its program is recorded. An exit that
@@ -255,9 +254,6 @@ function runWorker(argv: string[]): void {
 
   async function killEveryTerminalAndExit(): Promise<void> {
     const sessions = Array.from(sessionsById.values());
-    for (const session of sessions) {
-      closingTerminalIds.add(session.id);
-    }
     await Promise.all(
       sessions.map((session) =>
         session.killAndWait().catch((error: unknown) => {
@@ -374,7 +370,6 @@ function runWorker(argv: string[]): void {
       outputCoalescer.flush();
       clearTerminalSubscriptions(session.id);
       sessionsById.delete(session.id);
-      closingTerminalIds.delete(session.id);
       void persistRecord().catch((error) => {
         if (!exiting) console.error("Cannot publish terminal exit:", error);
       });
@@ -424,49 +419,13 @@ function runWorker(argv: string[]): void {
   }
 
   function isTerminalRecordable(session: LocalTerminalSession): boolean {
-    return (
-      !exiting &&
-      sessionsById.has(session.id) &&
-      !closingTerminalIds.has(session.id) &&
-      !session.getExitInfo()
-    );
+    return !exiting && sessionsById.has(session.id) && !session.isClosing;
   }
 
-  async function recordLateStartedTerminal(session: LocalTerminalSession): Promise<void> {
-    try {
-      await session.started;
-      if (!isTerminalRecordable(session)) {
-        return;
-      }
-      await recordTerminalProgram(session, { allowPending: false });
-    } catch (error: unknown) {
-      if (!exiting) {
-        console.error(`Cannot record late-started terminal ${session.id}:`, error);
-      }
-    }
-  }
-
-  // A terminal enters the record with its program's birth time, so cleanup can tell the
-  // program from a later process that reuses its pid. A program that already exited needs no
-  // entry. On Windows, a slow-starting terminal can return from createTerminal before node-pty
-  // reports its child pid; leave it out of the record until `session.started` resolves so
-  // `<pid>.json` never receives an invalid pid, and record it once started if still live.
-  async function recordTerminalProgram(
+  async function publishTerminalProgramPid(
     session: LocalTerminalSession,
-    options: { allowPending?: boolean } = {},
+    pid: number,
   ): Promise<void> {
-    const { allowPending = true } = options;
-    if (!isTerminalRecordable(session)) {
-      return;
-    }
-    // The manager drops a session as soon as its program exits, so only a live one has a pid.
-    const pid = manager.getTerminalProcessId(session.id);
-    if (pid === null || pid <= 0) {
-      if (allowPending) {
-        void recordLateStartedTerminal(session);
-      }
-      return;
-    }
     const inspection = inspector.reportsBirthTimes ? await inspector.inspect(pid) : null;
     if (inspection?.status === "not-found" || !isTerminalRecordable(session)) {
       return;
@@ -490,6 +449,41 @@ function runWorker(argv: string[]): void {
       ],
     };
     await persistRecord();
+  }
+
+  async function recordLateStartedTerminal(session: LocalTerminalSession): Promise<void> {
+    try {
+      await session.started;
+      if (!isTerminalRecordable(session)) {
+        return;
+      }
+      const pid = session.pid;
+      if (pid === null) {
+        return;
+      }
+      await publishTerminalProgramPid(session, pid);
+    } catch (error: unknown) {
+      if (!exiting) {
+        console.error(`Cannot record late-started terminal ${session.id}:`, error);
+      }
+    }
+  }
+
+  // A terminal enters the record with its program's birth time, so cleanup can tell the
+  // program from a later process that reuses its pid. A program that already exited or is
+  // closing needs no entry. On Windows, a slow-starting terminal can return from createTerminal
+  // before node-pty reports its child pid; leave it out of the record until `session.started`
+  // resolves so `<pid>.json` never receives an invalid pid, and record it once started if live.
+  async function recordTerminalProgram(session: LocalTerminalSession): Promise<void> {
+    if (!isTerminalRecordable(session)) {
+      return;
+    }
+    const pid = session.pid;
+    if (pid === null) {
+      void recordLateStartedTerminal(session);
+      return;
+    }
+    await publishTerminalProgramPid(session, pid);
   }
 
   function enqueueCreateTerminalRequest(message: TerminalCreateRequest): Promise<void> {
@@ -614,9 +608,6 @@ function runWorker(argv: string[]): void {
       }
 
       case "killTerminal": {
-        if (sessionsById.has(message.terminalId)) {
-          closingTerminalIds.add(message.terminalId);
-        }
         manager.killTerminal(message.terminalId);
         // Removal is owned by session.onExit -> terminalExit; the parent mirror
         // clears contribution and emits terminalsChanged from that single path.
@@ -625,16 +616,7 @@ function runWorker(argv: string[]): void {
       }
 
       case "killTerminalAndWait": {
-        if (sessionsById.has(message.terminalId)) {
-          closingTerminalIds.add(message.terminalId);
-        }
-        try {
-          await manager.killTerminalAndWait(message.terminalId, message.options);
-        } finally {
-          if (!sessionsById.has(message.terminalId)) {
-            closingTerminalIds.delete(message.terminalId);
-          }
-        }
+        await manager.killTerminalAndWait(message.terminalId, message.options);
         sendToController({ type: "response", requestId: message.requestId, ok: true });
         return;
       }
@@ -674,9 +656,6 @@ function runWorker(argv: string[]): void {
 
       case "shutdown": {
         const sessions = Array.from(sessionsById.values());
-        for (const session of sessions) {
-          closingTerminalIds.add(session.id);
-        }
         await Promise.all(sessions.map((session) => session.killAndWait().catch(() => undefined)));
         // Exit once the response frame is flushed, so the requester sees the confirmation.
         const requester = controller;
