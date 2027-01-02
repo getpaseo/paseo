@@ -2171,7 +2171,7 @@ export const ToolCall = memo(function ToolCall({
   itemId,
   standalone = true,
 }: ToolCallProps) {
-  const { openToolCall, syncToolCall } = useToolCallSheet();
+  const { openToolCall } = useToolCallSheet();
   const { expanded: isExpanded, toggle: toggleExpanded } = useToolCallExpanded({
     callId: itemId,
     defaultExpanded: defaultExpanded ?? false,
@@ -2251,12 +2251,6 @@ export const ToolCall = memo(function ToolCall({
       toolName,
     ],
   );
-
-  useEffect(() => {
-    if (!shouldRenderInline) {
-      syncToolCall(sheetData);
-    }
-  }, [sheetData, shouldRenderInline, syncToolCall]);
 
   const handleToggle = useCallback(() => {
     if (!shouldRenderInline) {

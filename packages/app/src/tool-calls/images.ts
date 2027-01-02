@@ -150,10 +150,11 @@ const MULTI_IMAGE_FALLBACK_FRAME = {
   aspectRatio: 180 / 128,
 } as const;
 
-export function computeToolCallImageFrameSize(
-  dimensions: { width: number; height: number } | null,
-  multiple: boolean,
-): { width: number; aspectRatio: number } {
+export function computeToolCallImageFrameSize(input: {
+  dimensions: { width: number; height: number } | null;
+  multiple: boolean;
+}): { width: number; aspectRatio: number } {
+  const { dimensions, multiple } = input;
   if (!dimensions || dimensions.width <= 0 || dimensions.height <= 0) {
     if (multiple) {
       return { ...MULTI_IMAGE_FALLBACK_FRAME };

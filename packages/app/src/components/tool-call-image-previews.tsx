@@ -61,8 +61,6 @@ export interface ToolCallImagePreviewsProps {
   client?: Pick<DaemonClient, "readFileConditional"> | null;
   /** Optional dimension measurer override (defaults to `measureImage`). */
   measureImage?: (uri: string) => Promise<RasterImageDimensions>;
-  /** Optional fetch implementation override for remote raster Content-Type verification. */
-  fetchRemoteImage?: typeof fetch;
 }
 
 export const ToolCallImagePreviews = memo(function ToolCallImagePreviews({
@@ -74,7 +72,6 @@ export const ToolCallImagePreviews = memo(function ToolCallImagePreviews({
   hasFollowingSections = false,
   client,
   measureImage,
-  fetchRemoteImage,
 }: ToolCallImagePreviewsProps) {
   const { t } = useTranslation();
   // External store lookup works across portals such as ToolCallSheetModal.
@@ -114,7 +111,6 @@ export const ToolCallImagePreviews = memo(function ToolCallImagePreviews({
     queryKeyPrefix: "toolCallImage",
     unavailableMessage: t("message.attachments.imageUnavailable"),
     measureImage,
-    fetchRemoteImage,
   });
 
   const [lightboxSource, setLightboxSource] = useState<ImageLightboxSource | null>(null);
@@ -214,7 +210,7 @@ const ToolCallImageTile = memo(function ToolCallImageTile({
     );
   }
 
-  const frame = computeToolCallImageFrameSize(entry.dimensions, multiple);
+  const frame = computeToolCallImageFrameSize({ dimensions: entry.dimensions, multiple });
   const frameStyle = inlineUnistylesStyle({
     width: frame.width,
     aspectRatio: frame.aspectRatio,

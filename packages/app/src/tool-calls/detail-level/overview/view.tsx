@@ -16,6 +16,8 @@ import {
   useToolCallPresentation,
   type ToolCallRowPresentation,
 } from "@/tool-calls/use-tool-call-presentation";
+import { buildToolCallPresentation } from "@/tool-calls/presentation";
+import { resolveToolCallIcon } from "@/utils/tool-call-icon";
 import type { StreamItem, ThoughtItem, ToolCallItem } from "@/types/stream";
 import { describeToolCall } from "../grouping";
 import { useOverviewSummaryLabel } from "./label";
@@ -171,6 +173,49 @@ function buildLoneToolCallSheetData(input: {
   };
 }
 
+export function buildToolCallSheetDataFromStreamItem(input: {
+  item: ToolCallItem | ThoughtItem;
+  agentId?: string;
+  cwd?: string;
+  serverId?: string;
+}): ToolCallSheetData {
+  const descriptor = getLoneItemDescriptor(
+    input.item,
+    input.item.kind === "thought" ? input.item.text : "",
+  );
+  const presentation = buildToolCallPresentation({
+    toolName: descriptor.toolName,
+    mcp: descriptor.mcp,
+    status: descriptor.status,
+    error: descriptor.error ?? null,
+    detail: descriptor.detail,
+    images: descriptor.images,
+    cwd: input.cwd,
+    metadata: descriptor.metadata,
+    resolveIcon: resolveToolCallIcon,
+  });
+  const occurrenceKey = input.agentId
+    ? createAssistantImageOccurrenceKey({ agentId: input.agentId, itemId: input.item.id })
+    : undefined;
+  return {
+    itemId: input.item.id,
+    toolName: descriptor.toolName,
+    mcp: descriptor.mcp,
+    displayName: presentation.displayName,
+    summary: presentation.summary,
+    detail: presentation.detail,
+    images: descriptor.images,
+    status: descriptor.status,
+    serverId: input.serverId,
+    cwd: input.cwd,
+    occurrenceKey,
+    itemTimestampMs: input.item.timestamp.getTime(),
+    errorText: presentation.errorText,
+    icon: presentation.icon,
+    showLoadingSkeleton: presentation.isLoadingDetails,
+  };
+}
+
 function resolveRowExpansionState(input: {
   isGrouped: boolean;
   isCompact: boolean;
@@ -208,7 +253,7 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
 }: ToolCallRunRowProps) {
   const isCompact = useIsCompactFormFactor();
   const hold = useDisclosureHold();
-  const { openToolCall, syncToolCall } = useToolCallSheet();
+  const { openToolCall } = useToolCallSheet();
   const expansion = useToolCallExpansion();
   const itemTimestampMs = item.timestamp.getTime();
   const occurrenceKey = agentId
@@ -266,12 +311,6 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
       }),
     [cwd, item.id, itemTimestampMs, loneDescriptor, lonePresentation, occurrenceKey, serverId],
   );
-
-  useEffect(() => {
-    if (!isGrouped && !shouldRenderInline) {
-      syncToolCall(loneSheetData);
-    }
-  }, [isGrouped, loneSheetData, shouldRenderInline, syncToolCall]);
 
   const groupId = group?.run.id ?? item.id;
   const handleToggle = useCallback(() => {

@@ -224,26 +224,45 @@ describe("tool-call image helpers", () => {
 
   describe("computeToolCallImageFrameSize", () => {
     it("caps single images at 280px height while preserving aspect ratio and avoiding upscaling", () => {
-      expect(computeToolCallImageFrameSize({ width: 1200, height: 800 }, false)).toEqual({
+      expect(
+        computeToolCallImageFrameSize({
+          dimensions: { width: 1200, height: 800 },
+          multiple: false,
+        }),
+      ).toEqual({
         width: 420,
         aspectRatio: 1.5,
       });
-      expect(computeToolCallImageFrameSize({ width: 600, height: 1200 }, false)).toEqual({
+      expect(
+        computeToolCallImageFrameSize({
+          dimensions: { width: 600, height: 1200 },
+          multiple: false,
+        }),
+      ).toEqual({
         width: 140,
         aspectRatio: 0.5,
       });
-      expect(computeToolCallImageFrameSize({ width: 64, height: 64 }, false)).toEqual({
+      expect(
+        computeToolCallImageFrameSize({ dimensions: { width: 64, height: 64 }, multiple: false }),
+      ).toEqual({
         width: 64,
         aspectRatio: 1,
       });
     });
 
     it("caps multi-image tiles at 160px height and 260px width while preserving aspect ratio", () => {
-      expect(computeToolCallImageFrameSize({ width: 1920, height: 1080 }, true)).toEqual({
+      expect(
+        computeToolCallImageFrameSize({
+          dimensions: { width: 1920, height: 1080 },
+          multiple: true,
+        }),
+      ).toEqual({
         width: 260,
         aspectRatio: 1920 / 1080,
       });
-      expect(computeToolCallImageFrameSize({ width: 600, height: 1200 }, true)).toEqual({
+      expect(
+        computeToolCallImageFrameSize({ dimensions: { width: 600, height: 1200 }, multiple: true }),
+      ).toEqual({
         width: 80,
         aspectRatio: 0.5,
       });

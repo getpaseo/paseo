@@ -86,8 +86,6 @@ interface ToolCallDetailsContentProps {
   imageClient?: Pick<DaemonClient, "readFileConditional"> | null;
   /** Optional dimension measurer override for image preview tests. */
   measureImage?: (uri: string) => Promise<RasterImageDimensions>;
-  /** Optional fetch implementation override for remote raster Content-Type verification. */
-  fetchRemoteImage?: typeof fetch;
   errorText?: string;
   maxHeight?: number;
   fillAvailableHeight?: boolean;
@@ -610,7 +608,6 @@ export function ToolCallDetailsContent({
   disableImagePreviews = false,
   imageClient,
   measureImage,
-  fetchRemoteImage,
   errorText,
   maxHeight,
   borderless = false,
@@ -653,7 +650,6 @@ export function ToolCallDetailsContent({
         hasFollowingSections={detailSections.length > 0 || Boolean(errorText)}
         client={imageClient}
         measureImage={measureImage}
-        fetchRemoteImage={fetchRemoteImage}
       />,
     );
   }

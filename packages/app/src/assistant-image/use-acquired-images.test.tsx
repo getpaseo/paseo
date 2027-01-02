@@ -2,7 +2,9 @@
 import type { ReactNode } from "react";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { __setAttachmentStoreForTests } from "@/attachments/store";
+import type { AttachmentStore } from "@/attachments/types";
 import type { RasterImageDimensions } from "./raster-dimensions";
 import { useAcquiredImages, type AcquiredImageRequest } from "./use-acquired-images";
 
@@ -14,9 +16,22 @@ function createQueryWrapper() {
   return { queryClient, wrapper };
 }
 
+function createValidPngBytes(width = 320, height = 240): Uint8Array {
+  const png = new Uint8Array(45);
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  const view = new DataView(png.buffer);
+  view.setUint32(8, 13, false);
+  png.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, width, false);
+  view.setUint32(20, height, false);
+  png.set([0x49, 0x45, 0x4e, 0x44], 37);
+  return png;
+}
+
 function makeFakeResponse(init: {
   status?: number;
   contentType?: string | null;
+  body?: Uint8Array | string | null;
   type?: ResponseType;
 }): Response {
   const status = init.status ?? 200;
@@ -24,7 +39,9 @@ function makeFakeResponse(init: {
   if (init.contentType) {
     headers.set("content-type", init.contentType);
   }
-  const response = new Response(null, { status, headers });
+  const payload =
+    init.body instanceof Uint8Array ? new Uint8Array(init.body).buffer : (init.body ?? null);
+  const response = new Response(payload, { status, headers });
   if (init.type) {
     Object.defineProperty(response, "type", { value: init.type });
   }
@@ -35,8 +52,48 @@ function getEntryStatuses(entries: readonly { status: string }[]): string[] {
   return entries.map((entry) => entry.status);
 }
 
+let savedCount = 0;
+const releasedPreviewUrls: string[] = [];
+
+const memoryStore: AttachmentStore = {
+  storageType: "web-indexeddb",
+  async save(input) {
+    savedCount += 1;
+    const id = input.id ?? `att_remote_${savedCount}`;
+    return {
+      id,
+      mimeType: input.mimeType ?? "image/png",
+      storageType: "web-indexeddb",
+      storageKey: id,
+      fileName: input.fileName,
+      createdAt: 1,
+    };
+  },
+  async encodeBase64() {
+    return "";
+  },
+  async readBytes() {
+    return new Uint8Array();
+  },
+  async resolvePreviewUrl({ attachment }) {
+    return `blob:verified/${attachment.id}`;
+  },
+  async releasePreviewUrl({ url }) {
+    releasedPreviewUrls.push(url);
+  },
+  async delete() {},
+  async garbageCollect() {},
+};
+
+beforeEach(() => {
+  savedCount = 0;
+  releasedPreviewUrls.length = 0;
+  __setAttachmentStoreForTests(memoryStore);
+});
+
 afterEach(() => {
   cleanup();
+  __setAttachmentStoreForTests(null);
   vi.restoreAllMocks();
 });
 
@@ -54,7 +111,11 @@ describe("useAcquiredImages", () => {
     };
     const fetchRemoteImage = (async (input: RequestInfo | URL, init?: RequestInit) => {
       fetchCalls.push({ url: String(input), method: init?.method ?? "GET" });
-      return makeFakeResponse({ status: 200, contentType: "image/png" });
+      return makeFakeResponse({
+        status: 200,
+        contentType: "image/png",
+        body: createValidPngBytes(),
+      });
     }) as typeof fetch;
     const measureImage = async (uri: string): Promise<RasterImageDimensions> => {
       measureCalls.push(uri);
@@ -92,101 +153,72 @@ describe("useAcquiredImages", () => {
     expect(measureCalls).toEqual([]);
   });
 
-  it("rejects extensionless remote HTTPS responses with image/svg+xml in rasterOnly mode before decoding", async () => {
+  it("acquires signed GET-only HTTPS rasters via a single GET and serves the verified local preview URL", async () => {
     const fetchCalls: Array<{ url: string; method: string }> = [];
     const measureCalls: string[] = [];
 
     const fetchRemoteImage = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      fetchCalls.push({ url, method: init?.method ?? "GET" });
-      if (url.endsWith("/svg-asset")) {
-        return makeFakeResponse({ status: 200, contentType: "image/svg+xml; charset=utf-8" });
-      }
-      return makeFakeResponse({ status: 200, contentType: "image/png" });
-    }) as typeof fetch;
-
-    const measureImage = async (uri: string): Promise<RasterImageDimensions> => {
-      measureCalls.push(uri);
-      return { width: 320, height: 240 };
-    };
-
-    const requests: AcquiredImageRequest[] = [
-      {
-        kind: "direct",
-        source: "https://cdn.example.test/svg-asset",
-        url: "https://cdn.example.test/svg-asset",
-      },
-      {
-        kind: "direct",
-        source: "https://cdn.example.test/png-asset",
-        url: "https://cdn.example.test/png-asset",
-      },
-    ];
-
-    const { wrapper } = createQueryWrapper();
-    const { result } = renderHook(
-      () =>
-        useAcquiredImages({
-          requests,
-          rasterOnly: true,
-          occurrenceKey: "raster-probe:1",
-          measureImage,
-          fetchRemoteImage,
-        }),
-      { wrapper },
-    );
-
-    await waitFor(() => {
-      expect(result.current[0]?.status).toBe("unavailable");
-      expect(result.current[1]?.status).toBe("ready");
-    });
-    expect(measureCalls).toEqual(["https://cdn.example.test/png-asset"]);
-    expect(fetchCalls).toEqual([
-      { url: "https://cdn.example.test/svg-asset", method: "HEAD" },
-      { url: "https://cdn.example.test/png-asset", method: "HEAD" },
-    ]);
-  });
-
-  it("falls back from 405 HEAD to Range GET and fails closed on non-OK or opaque responses", async () => {
-    const fetchCalls: Array<{ url: string; method: string; range: string | null }> = [];
-    const measureCalls: string[] = [];
-
-    const fetchRemoteImage = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
       const method = init?.method ?? "GET";
-      const range = new Headers(init?.headers).get("range");
-      fetchCalls.push({ url, method, range });
-
-      if (url.endsWith("/no-head-webp")) {
-        if (method === "HEAD") return makeFakeResponse({ status: 405 });
-        return makeFakeResponse({ status: 206, contentType: "image/webp" });
+      fetchCalls.push({ url, method });
+      // Signed URLs (e.g. S3/R2/GCS) commonly reject HEAD with 403 while permitting GET.
+      if (method !== "GET") {
+        return makeFakeResponse({ status: 403 });
+      }
+      if (url.endsWith("/svg-header")) {
+        return makeFakeResponse({
+          status: 200,
+          contentType: "image/svg+xml; charset=utf-8",
+          body: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        });
+      }
+      if (url.endsWith("/spoofed-svg")) {
+        return makeFakeResponse({
+          status: 200,
+          contentType: "image/png",
+          body: '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>',
+        });
       }
       if (url.endsWith("/opaque")) {
-        return makeFakeResponse({ status: 200, contentType: "image/png", type: "opaque" });
+        return makeFakeResponse({
+          status: 200,
+          contentType: "image/png",
+          body: createValidPngBytes(),
+          type: "opaque",
+        });
       }
-      return makeFakeResponse({ status: 403, contentType: "image/png" });
+      return makeFakeResponse({
+        status: 200,
+        contentType: "image/png",
+        body: createValidPngBytes(480, 320),
+      });
     }) as typeof fetch;
 
     const measureImage = async (uri: string): Promise<RasterImageDimensions> => {
       measureCalls.push(uri);
-      return { width: 200, height: 100 };
+      return { width: 480, height: 320 };
     };
 
     const requests: AcquiredImageRequest[] = [
       {
         kind: "direct",
-        source: "https://cdn.example.test/no-head-webp",
-        url: "https://cdn.example.test/no-head-webp",
+        source: "https://signed.example.test/asset?sig=abc",
+        url: "https://signed.example.test/asset?sig=abc",
       },
       {
         kind: "direct",
-        source: "https://cdn.example.test/opaque",
-        url: "https://cdn.example.test/opaque",
+        source: "https://signed.example.test/svg-header",
+        url: "https://signed.example.test/svg-header",
       },
       {
         kind: "direct",
-        source: "https://cdn.example.test/forbidden",
-        url: "https://cdn.example.test/forbidden",
+        source: "https://signed.example.test/spoofed-svg",
+        url: "https://signed.example.test/spoofed-svg",
+      },
+      {
+        kind: "direct",
+        source: "https://signed.example.test/opaque",
+        url: "https://signed.example.test/opaque",
       },
     ];
 
@@ -196,7 +228,7 @@ describe("useAcquiredImages", () => {
         useAcquiredImages({
           requests,
           rasterOnly: true,
-          occurrenceKey: "raster-fallback:1",
+          occurrenceKey: "signed-get:1",
           measureImage,
           fetchRemoteImage,
         }),
@@ -204,55 +236,98 @@ describe("useAcquiredImages", () => {
     );
 
     await waitFor(() => {
-      expect(getEntryStatuses(result.current)).toEqual(["ready", "unavailable", "unavailable"]);
+      expect(getEntryStatuses(result.current)).toEqual([
+        "ready",
+        "unavailable",
+        "unavailable",
+        "unavailable",
+      ]);
     });
-    expect(fetchCalls).toContainEqual({
-      url: "https://cdn.example.test/no-head-webp",
-      method: "HEAD",
-      range: null,
-    });
-    expect(fetchCalls).toContainEqual({
-      url: "https://cdn.example.test/no-head-webp",
-      method: "GET",
-      range: "bytes=0-63",
-    });
-    expect(measureCalls).toEqual(["https://cdn.example.test/no-head-webp"]);
+    // Every request used a single GET (zero HEAD probes).
+    expect(fetchCalls.every((call) => call.method === "GET")).toBe(true);
+    expect(fetchCalls).toHaveLength(4);
+    // Verified PNG renders from the local persisted blob URL, never the raw remote URL.
+    expect(result.current[0]?.uri?.startsWith("blob:verified/")).toBe(true);
+    expect(result.current[0]?.attachment?.mimeType).toBe("image/png");
+    expect(result.current[0]?.dimensions).toEqual({ width: 480, height: 320 });
+    // Rejected entries never expose a display URL or reach measureImage.
+    expect(result.current[1]?.uri).toBeUndefined();
+    expect(result.current[2]?.uri).toBeUndefined();
+    expect(result.current[3]?.uri).toBeUndefined();
+    expect(measureCalls).toEqual([]);
   });
 
-  it("does not seed rasterOnly consumers from an unverified non-rasterOnly decode cache entry", async () => {
-    const sharedUrl = "https://cdn.example.test/shared-extensionless-svg";
+  it("revalidates on reopen and rejects when the same URL switches from PNG to SVG or after a Markdown decode", async () => {
+    const sharedUrl = "https://cdn.example.test/mutable-asset";
     const request: AcquiredImageRequest = { kind: "direct", source: sharedUrl, url: sharedUrl };
+    let mode: "png" | "svg" = "png";
 
-    const measureImage = async (): Promise<RasterImageDimensions> => ({ width: 120, height: 120 });
-    const fetchSvg = (async () =>
-      makeFakeResponse({ status: 200, contentType: "image/svg+xml" })) as typeof fetch;
+    const fetchRemoteImage = (async () => {
+      if (mode === "png") {
+        return makeFakeResponse({
+          status: 200,
+          contentType: "image/png",
+          body: createValidPngBytes(200, 150),
+        });
+      }
+      return makeFakeResponse({
+        status: 200,
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg"/>',
+      });
+    }) as typeof fetch;
 
-    // 1. A non-rasterOnly consumer (e.g. Markdown) decodes the URL and warms the decoded cache.
+    const measureImage = async (): Promise<RasterImageDimensions> => ({ width: 200, height: 150 });
+
+    // 1. First rasterOnly open succeeds with PNG and produces a local verified preview URL.
     const first = createQueryWrapper();
-    const markdownHook = renderHook(
+    const firstHook = renderHook(
+      () =>
+        useAcquiredImages({
+          requests: [request],
+          rasterOnly: true,
+          occurrenceKey: "mutable:tool",
+          measureImage,
+          fetchRemoteImage,
+        }),
+      { wrapper: first.wrapper },
+    );
+    await waitFor(() => expect(firstHook.result.current[0]?.status).toBe("ready"));
+    const firstBlobUrl = firstHook.result.current[0]?.uri;
+    expect(firstBlobUrl?.startsWith("blob:verified/")).toBe(true);
+    firstHook.unmount();
+
+    // Unmounting evicts and releases the ephemeral local preview URL.
+    await waitFor(() => expect(releasedPreviewUrls).toContain(firstBlobUrl));
+
+    // 2. An unrestricted Markdown consumer decodes the same URL into decodedImageDimensions.
+    const mdWrapper = createQueryWrapper();
+    const mdHook = renderHook(
       () =>
         useAcquiredImages({
           requests: [request],
           rasterOnly: false,
-          occurrenceKey: "shared-cache:md",
+          occurrenceKey: "mutable:md",
           measureImage,
         }),
-      { wrapper: first.wrapper },
+      { wrapper: mdWrapper.wrapper },
     );
-    await waitFor(() => expect(markdownHook.result.current[0]?.status).toBe("ready"));
-    markdownHook.unmount();
+    await waitFor(() => expect(mdHook.result.current[0]?.status).toBe("ready"));
+    mdHook.unmount();
 
-    // 2. A rasterOnly consumer must start pending (not synchronously ready) and settle unavailable.
+    // 3. The endpoint now serves SVG. Reopening the rasterOnly consumer must start pending (never
+    // flashing ready from prior caches) and settle unavailable without rendering SVG.
+    mode = "svg";
     const second = createQueryWrapper();
     const observedStatuses: string[] = [];
-    const rasterHook = renderHook(
+    const secondHook = renderHook(
       () => {
         const entries = useAcquiredImages({
           requests: [request],
           rasterOnly: true,
-          occurrenceKey: "shared-cache:tool",
+          occurrenceKey: "mutable:tool",
           measureImage,
-          fetchRemoteImage: fetchSvg,
+          fetchRemoteImage,
         });
         observedStatuses.push(entries[0]?.status ?? "missing");
         return entries;
@@ -260,6 +335,7 @@ describe("useAcquiredImages", () => {
       { wrapper: second.wrapper },
     );
     expect(observedStatuses[0]).toBe("pending");
-    await waitFor(() => expect(rasterHook.result.current[0]?.status).toBe("unavailable"));
+    await waitFor(() => expect(secondHook.result.current[0]?.status).toBe("unavailable"));
+    expect(secondHook.result.current[0]?.uri).toBeUndefined();
   });
 });

@@ -52,8 +52,6 @@ export interface ToolCallSheetData {
 
 interface ToolCallSheetContextValue {
   openToolCall: (data: ToolCallSheetData) => void;
-  /** Updates the currently open sheet when its bound tool call receives live updates. */
-  syncToolCall: (data: ToolCallSheetData) => void;
   closeToolCall: () => void;
 }
 
@@ -103,40 +101,25 @@ export const ToolCallSheetModal = withUnistyles(IsolatedBottomSheetModal, (theme
   },
 }));
 
-const SHEET_DATA_KEYS = [
-  "itemId",
-  "toolName",
-  "mcp",
-  "displayName",
-  "summary",
-  "detail",
-  "images",
-  "status",
-  "serverId",
-  "cwd",
-  "occurrenceKey",
-  "itemTimestampMs",
-  "errorText",
-  "icon",
-  "showLoadingSkeleton",
-] as const satisfies readonly (keyof ToolCallSheetData)[];
-
-function areToolCallSheetDataEqual(previous: ToolCallSheetData, next: ToolCallSheetData): boolean {
-  return SHEET_DATA_KEYS.every((key) => previous[key] === next[key]);
-}
-
 // ----- Provider Component -----
 
 interface ToolCallSheetProviderProps {
   children: ReactNode;
+  /**
+   * Optional live lookup by timeline item ID so an open sheet reflects status, detail, and image
+   * updates even if its originating row unmounts or collapses into a grouped run.
+   */
+  resolveLiveToolCall?: (itemId: string) => ToolCallSheetData | null;
 }
 
-export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) {
+export function ToolCallSheetProvider({
+  children,
+  resolveLiveToolCall,
+}: ToolCallSheetProviderProps) {
   const [sheetData, setSheetData] = React.useState<ToolCallSheetData | null>(null);
   const [isSheetOpen, setIsSheetOpen] = React.useState(false);
   const [nestedOverlayCount, setNestedOverlayCount] = React.useState(0);
   const nestedOverlaysRef = useRef<Set<() => void>>(new Set());
-  const openItemIdRef = useRef<string | undefined>(undefined);
 
   const panelActive = useRetainedPanelActive({ subscribe: isSheetOpen });
   const sheetLayer = useGlobalOverlayLayer("modal", isSheetOpen);
@@ -145,31 +128,16 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
   const snapPoints = useMemo(() => ["60%", "95%"], []);
 
   const openToolCall = useCallback((data: ToolCallSheetData) => {
-    openItemIdRef.current = data.itemId;
     setSheetData(data);
     setIsSheetOpen(true);
   }, []);
 
-  const syncToolCall = useCallback((data: ToolCallSheetData) => {
-    if (!data.itemId || openItemIdRef.current !== data.itemId) {
-      return;
-    }
-    setSheetData((current) => {
-      if (!current || current.itemId !== data.itemId) {
-        return current;
-      }
-      return areToolCallSheetDataEqual(current, data) ? current : data;
-    });
-  }, []);
-
   const closeToolCall = useCallback(() => {
-    openItemIdRef.current = undefined;
     setIsSheetOpen(false);
   }, []);
 
   useEffect(() => {
     if (!panelActive && isSheetOpen) {
-      openItemIdRef.current = undefined;
       setIsSheetOpen(false);
     }
   }, [isSheetOpen, panelActive]);
@@ -223,7 +191,6 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
   });
 
   const handleToolCallSheetDismiss = useCallback(() => {
-    openItemIdRef.current = undefined;
     handleSheetDismiss();
     setSheetData(null);
   }, [handleSheetDismiss]);
@@ -241,9 +208,14 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
     [panelActive, registerNestedOverlay, sheetLayer],
   );
 
+  const activeSheetData =
+    isSheetOpen && sheetData?.itemId && resolveLiveToolCall
+      ? (resolveLiveToolCall(sheetData.itemId) ?? sheetData)
+      : sheetData;
+
   const contextValue = useMemo(
-    () => ({ openToolCall, syncToolCall, closeToolCall }),
-    [openToolCall, syncToolCall, closeToolCall],
+    () => ({ openToolCall, closeToolCall }),
+    [openToolCall, closeToolCall],
   );
 
   return (
@@ -260,7 +232,7 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
         backdropOpacity={0.5}
         enablePanDownToClose={!hasNestedOverlay}
       >
-        {sheetData && <ToolCallSheetContent data={sheetData} onClose={closeToolCall} />}
+        {activeSheetData && <ToolCallSheetContent data={activeSheetData} onClose={closeToolCall} />}
       </ToolCallSheetModal>
     </ToolCallSheetContext.Provider>
   );

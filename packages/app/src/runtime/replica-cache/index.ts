@@ -15,6 +15,7 @@ import type {
   WorkspaceScriptPayload,
 } from "@getpaseo/protocol/messages";
 import type { PluginTimelineData } from "@getpaseo/plugin";
+import { ToolCallImageSchema } from "@getpaseo/protocol/raster-image";
 import {
   normalizeProjectDescriptor,
   normalizeWorkspaceDescriptor,
@@ -322,14 +323,7 @@ function isStoredTimelinePosition(value: unknown): value is StoredTimelinePositi
 
 function isStoredToolCallImages(value: unknown): boolean {
   return (
-    Array.isArray(value) &&
-    value.every(
-      (entry) =>
-        isRecord(entry) &&
-        typeof entry.source === "string" &&
-        (entry.mimeType === undefined || typeof entry.mimeType === "string") &&
-        (entry.alt === undefined || typeof entry.alt === "string"),
-    )
+    Array.isArray(value) && value.every((entry) => ToolCallImageSchema.safeParse(entry).success)
   );
 }
 

@@ -81,6 +81,7 @@ import { createStreamPresentation } from "./presentation";
 import { useUserAttribution } from "./use-user-attribution";
 import { isGroupableToolCall } from "@/tool-calls/detail-level/grouping";
 import {
+  buildToolCallSheetDataFromStreamItem,
   TOOL_CALL_RUN_DETAIL_MAX_HEIGHT,
   ToolCallRunRow,
 } from "@/tool-calls/detail-level/overview/view";
@@ -1389,6 +1390,27 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
       [effectiveStreamItems, effectiveStreamHead],
     );
+    const resolveLiveToolCall = useCallback(
+      (itemId: string) => {
+        for (let i = findItems.length - 1; i >= 0; i -= 1) {
+          const candidate = findItems[i];
+          if (
+            candidate &&
+            candidate.id === itemId &&
+            (candidate.kind === "tool_call" || candidate.kind === "thought")
+          ) {
+            return buildToolCallSheetDataFromStreamItem({
+              item: candidate,
+              agentId,
+              cwd: context.cwd,
+              serverId: resolvedServerId,
+            });
+          }
+        }
+        return null;
+      },
+      [agentId, context.cwd, findItems, resolvedServerId],
+    );
     return (
       <PluginMarkdownSurface
         serverId={resolvedServerId}
@@ -1404,7 +1426,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           revealLoadedMessage={revealLoadedMessage}
           visibleMessageIds={mountedMessageIds}
         >
-          <ToolCallSheetProvider>
+          <ToolCallSheetProvider resolveLiveToolCall={resolveLiveToolCall}>
             <AssistantSelectionCopySurface style={stylesheet.container}>
               <MessageOuterSpacingProvider disableOuterSpacing>
                 <ToolCallExpansionContext.Provider value={toolCallExpansion}>
