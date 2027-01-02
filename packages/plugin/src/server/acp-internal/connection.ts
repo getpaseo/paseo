@@ -3024,8 +3024,10 @@ class AcpRuntime {
 
     const extracted = extractAcpToolCallImages(state.presentation.content);
     const digest = digestExtractedAcpImages(extracted);
+    const hadImages = (tool?.images?.length ?? 0) > 0;
     if (digest === null) {
-      finalize(undefined, null, false);
+      // Emit an explicit empty array when updated content clears previously saved images.
+      finalize(hadImages ? [] : undefined, null, false);
       return;
     }
     if (tool && tool.imageContentDigest === digest) {
@@ -3034,7 +3036,7 @@ class AcpRuntime {
     }
     const attachments = this.options.attachments;
     if (!attachments) {
-      finalize(undefined, digest, false);
+      finalize(hadImages ? [] : undefined, digest, false);
       return;
     }
     return saveExtractedAcpImages(extracted, attachments, (error) => {
@@ -3042,7 +3044,7 @@ class AcpRuntime {
         `[acp:${this.options.options.id}] failed to save tool call image: ${describeError(error)}`,
       );
     }).then((images) => {
-      finalize(images, digest, false);
+      finalize(images ?? (hadImages ? [] : undefined), digest, false);
       return undefined;
     });
   }
@@ -3239,7 +3241,7 @@ class AcpRuntime {
     const load = this.orderedLoad;
     const run = (): void | Promise<void> => {
       const work = beforeNotify?.();
-      if (work && typeof (work as PromiseLike<void>).then === "function") {
+      if (work instanceof Promise) {
         return work.then(() => {
           this.notifyOrBacklogObserver(method, params);
           return undefined;
@@ -4551,7 +4553,7 @@ function toolTimelineItem(
     name: snapshot.name ?? snapshot.title,
     ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
     detail,
-    ...(images && images.length > 0 ? { images } : {}),
+    ...(images !== undefined ? { images } : {}),
   };
   if (status === "failed") {
     return { ...base, status, error: snapshot.output ?? { message: "Tool failed" } };

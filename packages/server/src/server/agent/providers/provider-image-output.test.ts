@@ -614,6 +614,7 @@ describe("materializeProviderImageBytes", () => {
 describe("sanitizeToolCallImages", () => {
   test("keeps safe local/HTTPS raster references and drops unsafe schemes, SVG, and non-raster MIME types", () => {
     expect(sanitizeToolCallImages(undefined)).toBeUndefined();
+    expect(sanitizeToolCallImages([])).toEqual([]);
     expect(
       sanitizeToolCallImages([
         { source: "  /tmp/paseo-attachments/a.png  ", mimeType: "IMAGE/PNG", alt: "Shot" },

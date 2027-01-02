@@ -258,7 +258,19 @@ function fitContainerEntry(
   return nextSize <= available ? { value: next, size: nextSize } : null;
 }
 
-function fitArray(value: readonly unknown[], budget: number, depth: number): unknown[] {
+type ArrayEntryFitter = (
+  element: unknown,
+  available: number,
+  depth: number,
+  hasKeptEntries: boolean,
+) => { value: unknown; size: number } | null;
+
+function fitArray(
+  value: readonly unknown[],
+  budget: number,
+  depth: number,
+  fitEntry: ArrayEntryFitter = fitContainerEntry,
+): unknown[] {
   const inner = Math.max(0, budget - 2);
   let used = 0;
   let changed = false;
@@ -270,7 +282,7 @@ function fitArray(value: readonly unknown[], budget: number, depth: number): unk
       changed = true;
       break;
     }
-    const fitted = fitContainerEntry(element, available, depth, output.length > 0);
+    const fitted = fitEntry(element, available, depth, output.length > 0);
     if (!fitted) {
       changed = true;
       break;
@@ -373,8 +385,12 @@ const TOOL_CALL_NON_IMAGES_FLOOR = 8 * 1024;
 const IMAGES_FIELD_KEY_OVERHEAD = 1 + 3 + "images".length; // ,"images":
 const ALT_FIELD_KEY_OVERHEAD = 1 + 3 + "alt".length; // ,"alt":
 
-function fitToolCallImageEntry(image: ToolCallImage, budget: number): ToolCallImage | null {
-  if (measureJsonBytesUpTo(image, budget, 1) <= budget) {
+function fitToolCallImageEntry(
+  image: ToolCallImage,
+  budget: number,
+  depth: number,
+): ToolCallImage | null {
+  if (measureJsonBytesUpTo(image, budget, depth) <= budget) {
     return image;
   }
   if (image.alt === undefined) {
@@ -384,7 +400,7 @@ function fitToolCallImageEntry(image: ToolCallImage, budget: number): ToolCallIm
     source: image.source,
     ...(image.mimeType !== undefined ? { mimeType: image.mimeType } : {}),
   };
-  const baseBytes = measureJsonBytesUpTo(withoutAlt, budget, 1);
+  const baseBytes = measureJsonBytesUpTo(withoutAlt, budget, depth);
   if (baseBytes > budget) {
     return null;
   }
@@ -396,31 +412,17 @@ function fitToolCallImageEntry(image: ToolCallImage, budget: number): ToolCallIm
   return fittedAlt.length > 0 ? { ...withoutAlt, alt: fittedAlt } : withoutAlt;
 }
 
-function fitToolCallImages(images: readonly ToolCallImage[], budget: number): ToolCallImage[] {
-  const inner = budget - 2; // [...]
-  if (inner <= 0) {
-    return [];
+function fitToolCallImageContainerEntry(
+  element: unknown,
+  available: number,
+  depth: number,
+): { value: ToolCallImage; size: number } | null {
+  const fitted = fitToolCallImageEntry(element as ToolCallImage, available, depth + 1);
+  if (!fitted) {
+    return null;
   }
-  const kept: ToolCallImage[] = [];
-  let used = 0;
-  for (const image of images) {
-    const comma = kept.length > 0 ? 1 : 0;
-    const available = inner - used - comma;
-    if (available <= 0) {
-      break;
-    }
-    const fitted = fitToolCallImageEntry(image, available);
-    if (!fitted) {
-      break;
-    }
-    const size = measureJsonBytesUpTo(fitted, available, 1);
-    if (size > available) {
-      break;
-    }
-    kept.push(fitted);
-    used += comma + size;
-  }
-  return kept;
+  const size = measureJsonBytesUpTo(fitted, available, depth + 1);
+  return size <= available ? { value: fitted, size } : null;
 }
 
 function limitToolCallItemWithImages(
@@ -440,7 +442,12 @@ function limitToolCallItemWithImages(
     0,
     TOOL_CALL_BUDGET - reservedForRest - IMAGES_FIELD_KEY_OVERHEAD,
   );
-  const fittedImages = fitToolCallImages(images, maxImagesBudget);
+  const fittedImages = fitArray(
+    images,
+    maxImagesBudget,
+    0,
+    fitToolCallImageContainerEntry,
+  ) as ToolCallImage[];
   const imagesFieldCost =
     fittedImages.length > 0
       ? IMAGES_FIELD_KEY_OVERHEAD + measureJsonBytesUpTo(fittedImages, maxImagesBudget, 1)

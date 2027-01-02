@@ -6275,6 +6275,20 @@ test("plugin provider injects in-process attachments and sanitizes tool_call.ima
         sessionId: input.sessionId,
         item: {
           type: "tool_call",
+          id: "tc-cleared",
+          callId: "tc-cleared",
+          name: "capture",
+          status: "completed",
+          error: null,
+          detail: { type: "read", filePath: saved.path },
+          images: [],
+        },
+      });
+      emit({
+        type: "timeline.item",
+        sessionId: input.sessionId,
+        item: {
+          type: "tool_call",
           id: "tc-all-dropped",
           callId: "tc-all-dropped",
           name: "capture",
@@ -6335,6 +6349,17 @@ test("plugin provider injects in-process attachments and sanitizes tool_call.ima
           mimeType: "image/webp",
         },
       ]);
+    }
+
+    const cleared = events.find(
+      (event) =>
+        event.type === "timeline" &&
+        event.item.type === "tool_call" &&
+        event.item.callId === "tc-cleared",
+    );
+    expect(cleared).toBeDefined();
+    if (cleared?.type === "timeline" && cleared.item.type === "tool_call") {
+      expect(cleared.item.images).toEqual([]);
     }
 
     const dropped = events.find(

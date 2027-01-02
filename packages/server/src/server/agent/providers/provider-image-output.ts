@@ -5,9 +5,9 @@ import path from "node:path";
 import type { ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
 import {
-  getRasterImageExtension,
   isSafeToolCallImageSource,
   normalizeRasterImageMimeType,
+  resolveRasterImageFormat,
 } from "@getpaseo/protocol/raster-image";
 import { createProviderImageMessageId } from "@getpaseo/protocol/timeline-turn";
 
@@ -59,10 +59,6 @@ function isMissingPath(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
-function getImageExtension(mimeType: string): string | null {
-  return getRasterImageExtension(mimeType);
-}
-
 // 128 MiB admits the measured 64 MiB fixture with headroom while bounding disk
 // and decoding per image. This is materialization admission, not a wire schema limit.
 export const MAX_PROVIDER_IMAGE_BYTES = 128 * 1024 * 1024;
@@ -104,16 +100,32 @@ async function hashImageBytes(bytes: Uint8Array): Promise<string> {
   return hash.digest("hex");
 }
 
+async function materializeHashedImage(input: {
+  digest: string;
+  mimeType: string;
+  extension: string;
+  writeContent: (file: fs.FileHandle) => Promise<void>;
+}): Promise<MaterializedProviderImage> {
+  const filename = providerImageFileName(input.digest, input.extension);
+  const directory = getMaterializedImageAttachmentDir();
+  const dir = await directory;
+  try {
+    return await materializeInDirectory(dir, filename, input.mimeType, input.writeContent);
+  } catch (error) {
+    if (!isMissingPath(error)) throw error;
+    // Other requests may have already replaced the directory after the same deletion.
+    if (attachmentDirectory === directory) attachmentDirectory = undefined;
+    const replacement = await getMaterializedImageAttachmentDir();
+    return materializeInDirectory(replacement, filename, input.mimeType, input.writeContent);
+  }
+}
+
 export async function materializeProviderImageBytes(input: {
   bytes: Uint8Array;
   mimeType: string;
 }): Promise<MaterializedProviderImage> {
-  const canonicalMimeType = normalizeRasterImageMimeType(input.mimeType);
-  if (!canonicalMimeType) {
-    throw new Error(`Unsupported image MIME type: ${input.mimeType}`);
-  }
-  const extension = getImageExtension(canonicalMimeType);
-  if (!extension) {
+  const format = resolveRasterImageFormat(input.mimeType);
+  if (!format) {
     throw new Error(`Unsupported image MIME type: ${input.mimeType}`);
   }
   if (input.bytes.byteLength === 0) {
@@ -124,18 +136,12 @@ export async function materializeProviderImageBytes(input: {
   }
 
   const digest = await hashImageBytes(input.bytes);
-  const filename = providerImageFileName(digest, extension);
-  const directory = getMaterializedImageAttachmentDir();
-  const dir = await directory;
-  try {
-    return await materializeInDirectory(dir, filename, canonicalMimeType, input.bytes);
-  } catch (error) {
-    if (!isMissingPath(error)) throw error;
-    // Other requests may have already replaced the directory after the same deletion.
-    if (attachmentDirectory === directory) attachmentDirectory = undefined;
-    const replacement = await getMaterializedImageAttachmentDir();
-    return materializeInDirectory(replacement, filename, canonicalMimeType, input.bytes);
-  }
+  return materializeHashedImage({
+    digest,
+    mimeType: format.mimeType,
+    extension: format.extension,
+    writeContent: (file) => file.writeFile(input.bytes),
+  });
 }
 
 export async function materializeProviderImage(image: {
@@ -159,28 +165,43 @@ export async function materializeProviderImage(image: {
   if (data.length > maxEncodedCharacters) {
     throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
   }
-  if (!normalizeRasterImageMimeType(mimeType)) {
+  const format = resolveRasterImageFormat(mimeType);
+  if (!format) {
     throw new Error(`Unsupported image MIME type: ${mimeType}`);
   }
-  const chunks: Buffer[] = [];
+  const hash = createHash("sha256");
+  let decodedBytes = 0;
   for await (const chunk of decodeImage(data)) {
-    chunks.push(chunk);
+    decodedBytes += chunk.byteLength;
+    hash.update(chunk);
   }
-  const bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
-  return materializeProviderImageBytes({ bytes, mimeType });
+  if (decodedBytes === 0) {
+    throw new Error("Image attachment is empty");
+  }
+  return materializeHashedImage({
+    digest: hash.digest("hex"),
+    mimeType: format.mimeType,
+    extension: format.extension,
+    writeContent: async (file) => {
+      // Decode again only for new content, retaining one chunk at a time.
+      for await (const chunk of decodeImage(data)) {
+        await file.writeFile(chunk);
+      }
+    },
+  });
 }
 
 function materializeInDirectory(
   dir: string,
   filename: string,
   mimeType: string,
-  bytes: Uint8Array,
+  writeContent: (file: fs.FileHandle) => Promise<void>,
 ): Promise<MaterializedProviderImage> {
   const filePath = path.join(dir, filename);
   const pending = pendingWrites.get(filePath);
   if (pending) return pending;
 
-  const write = publishImage(dir, filePath, mimeType, bytes).finally(() => {
+  const write = publishImage(dir, filePath, mimeType, writeContent).finally(() => {
     pendingWrites.delete(filePath);
   });
   pendingWrites.set(filePath, write);
@@ -191,7 +212,7 @@ async function publishImage(
   dir: string,
   filePath: string,
   mimeType: string,
-  bytes: Uint8Array,
+  writeContent: (file: fs.FileHandle) => Promise<void>,
 ): Promise<MaterializedProviderImage> {
   const [directory, existing] = await Promise.allSettled([fs.lstat(dir), fs.stat(filePath)]);
   if (directory.status === "rejected") throw directory.reason;
@@ -214,7 +235,7 @@ async function publishImage(
     try {
       // Restore owner permissions if the umask masked them at open.
       await file.chmod(MATERIALIZED_IMAGE_FILE_MODE);
-      await file.writeFile(bytes);
+      await writeContent(file);
     } finally {
       await file.close();
     }
@@ -256,12 +277,16 @@ async function* decodeImage(data: string): AsyncGenerator<Buffer> {
 /**
  * Filters a tool call's image references synchronously, keeping only safe local paths, `file:`
  * URIs, and `https://` URLs with non-SVG sources and (when provided) supported raster MIME types.
+ * Preserves an explicit empty array (`[]`) so updates can clear previously attached images.
  */
 export function sanitizeToolCallImages(
   images: readonly ToolCallImage[] | undefined,
 ): ToolCallImage[] | undefined {
   if (images === undefined) {
     return undefined;
+  }
+  if (images.length === 0) {
+    return [];
   }
   const kept: ToolCallImage[] = [];
   for (const image of images) {

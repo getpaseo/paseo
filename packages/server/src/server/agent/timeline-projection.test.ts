@@ -86,6 +86,46 @@ describe("projectTimelineRows", () => {
     });
   });
 
+  test("clears existing tool_call.images when a subsequent update sends an explicit empty array", () => {
+    const rows: AgentTimelineRow[] = [
+      {
+        seq: 1,
+        timestamp: "2026-02-13T00:00:00.000Z",
+        item: {
+          type: "tool_call",
+          callId: "call-img-clear",
+          name: "read",
+          status: "running",
+          error: null,
+          detail: { type: "read", filePath: "/tmp/a.png" },
+          images: [{ source: "/tmp/paseo-attachments/a.png", mimeType: "image/png" }],
+        },
+      },
+      {
+        seq: 2,
+        timestamp: "2026-02-13T00:00:00.100Z",
+        item: {
+          type: "tool_call",
+          callId: "call-img-clear",
+          name: "read",
+          status: "completed",
+          error: null,
+          detail: { type: "read", filePath: "/tmp/a.png" },
+          images: [],
+        },
+      },
+    ];
+
+    const projected = projectTimelineRows({ rows, mode: "projected" });
+    expect(projected).toHaveLength(1);
+    expect(projected[0]?.item).toMatchObject({
+      type: "tool_call",
+      callId: "call-img-clear",
+      status: "completed",
+      images: [],
+    });
+  });
+
   test("merges adjacent assistant chunks in projected mode", () => {
     const rows: AgentTimelineRow[] = [
       {

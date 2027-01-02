@@ -8,6 +8,7 @@ import {
 import { z, type ZodType } from "zod";
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
+import { ToolCallImageSchema } from "@getpaseo/protocol/raster-image";
 import type { PluginAttachments, SavePluginImageInput, SavedPluginImage } from "./attachments.js";
 
 export type {
@@ -1570,13 +1571,6 @@ const toolCallDetailSchema: z.ZodType<ProviderToolCallDetail> = z.discriminatedU
   z.object({ type: z.literal("unknown"), input: z.json(), output: z.json() }).strip(),
 ]);
 const mcpToolIdentitySchema = z.object({ server: z.string(), tool: z.string() }).strip();
-const toolCallImageSchema = z
-  .object({
-    source: z.string(),
-    mimeType: z.string().optional(),
-    alt: z.string().optional(),
-  })
-  .strip();
 const timelineIdentityShape = { id: idSchema, revertToken: z.json().optional() };
 const toolCallBaseShape = {
   ...timelineIdentityShape,
@@ -1585,7 +1579,7 @@ const toolCallBaseShape = {
   name: z.string(),
   mcp: mcpToolIdentitySchema.optional(),
   detail: toolCallDetailSchema,
-  images: z.array(toolCallImageSchema).optional(),
+  images: z.array(ToolCallImageSchema).optional(),
   metadata: jsonObjectSchema.optional(),
 };
 const timelineItemSchema: z.ZodType<ProviderTimelineItem> = z.union([

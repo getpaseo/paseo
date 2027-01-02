@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   RASTER_IMAGE_MIME_TYPE_BY_EXTENSION,
-  getRasterImageExtension,
+  ToolCallImageSchema,
   getRasterImageMimeTypeFromPath,
   isSafeToolCallImageSource,
   normalizeRasterImageMimeType,
+  resolveRasterImageFormat,
 } from "./raster-image.js";
 
 describe("raster-image", () => {
-  it("covers the full unified raster extension and MIME table", () => {
+  it("covers the full unified raster extension, MIME, and canonical extension table", () => {
     expect(RASTER_IMAGE_MIME_TYPE_BY_EXTENSION).toEqual({
       ".png": "image/png",
       ".jpg": "image/jpeg",
@@ -24,10 +25,26 @@ describe("raster-image", () => {
       ".ico": "image/x-icon",
     });
 
+    const expectedCanonicalExtensionByMime: Record<string, string> = {
+      "image/png": "png",
+      "image/jpeg": "jpg",
+      "image/gif": "gif",
+      "image/webp": "webp",
+      "image/bmp": "bmp",
+      "image/tiff": "tiff",
+      "image/avif": "avif",
+      "image/heic": "heic",
+      "image/heif": "heif",
+      "image/x-icon": "ico",
+    };
+
     for (const [ext, mime] of Object.entries(RASTER_IMAGE_MIME_TYPE_BY_EXTENSION)) {
       expect(normalizeRasterImageMimeType(mime)).toBe(mime);
       expect(getRasterImageMimeTypeFromPath(`/tmp/sample${ext}`)).toBe(mime);
-      expect(getRasterImageExtension(mime)).toBeTruthy();
+      expect(resolveRasterImageFormat(mime)).toEqual({
+        mimeType: mime,
+        extension: expectedCanonicalExtensionByMime[mime],
+      });
     }
   });
 
@@ -35,21 +52,36 @@ describe("raster-image", () => {
     expect(normalizeRasterImageMimeType("IMAGE/PNG; charset=binary")).toBe("image/png");
     expect(normalizeRasterImageMimeType("image/jpg")).toBe("image/jpeg");
     expect(normalizeRasterImageMimeType("image/vnd.microsoft.icon")).toBe("image/x-icon");
-    expect(getRasterImageExtension("image/jpg")).toBe("jpg");
-    expect(getRasterImageExtension("image/vnd.microsoft.icon")).toBe("ico");
-    expect(getRasterImageExtension("image/avif")).toBe("avif");
-    expect(getRasterImageExtension("image/heic")).toBe("heic");
-    expect(getRasterImageExtension("image/heif")).toBe("heif");
+    expect(resolveRasterImageFormat("image/jpg")).toEqual({
+      mimeType: "image/jpeg",
+      extension: "jpg",
+    });
+    expect(resolveRasterImageFormat("image/vnd.microsoft.icon")).toEqual({
+      mimeType: "image/x-icon",
+      extension: "ico",
+    });
+    expect(resolveRasterImageFormat("image/avif")).toEqual({
+      mimeType: "image/avif",
+      extension: "avif",
+    });
+    expect(resolveRasterImageFormat("image/heic")).toEqual({
+      mimeType: "image/heic",
+      extension: "heic",
+    });
+    expect(resolveRasterImageFormat("image/heif")).toEqual({
+      mimeType: "image/heif",
+      extension: "heif",
+    });
 
     expect(normalizeRasterImageMimeType("image/svg+xml")).toBeNull();
     expect(normalizeRasterImageMimeType("image/svg+xml; charset=utf-8")).toBeNull();
     expect(normalizeRasterImageMimeType("application/pdf")).toBeNull();
     expect(normalizeRasterImageMimeType("text/plain")).toBeNull();
     expect(normalizeRasterImageMimeType("")).toBeNull();
-    expect(getRasterImageExtension("image/svg+xml")).toBeNull();
+    expect(resolveRasterImageFormat("image/svg+xml")).toBeNull();
   });
 
-  it("resolves raster paths including file URIs and HTTPS URLs while rejecting unsafe schemes and SVG", () => {
+  it("resolves raster paths including file URIs and HTTPS URLs while rejecting unsafe schemes, device paths, and SVG", () => {
     expect(getRasterImageMimeTypeFromPath("/tmp/screenshot.PNG?v=1#top")).toBe("image/png");
     expect(getRasterImageMimeTypeFromPath("C:\\Users\\me\\photo.HEIC")).toBe("image/heic");
     expect(getRasterImageMimeTypeFromPath("file:///tmp/my%20shot.webp?v=1")).toBe("image/webp");
@@ -60,6 +92,7 @@ describe("raster-image", () => {
 
     expect(getRasterImageMimeTypeFromPath("/tmp/logo.svg")).toBeNull();
     expect(getRasterImageMimeTypeFromPath("file:///tmp/logo%2esvg")).toBeNull();
+    expect(getRasterImageMimeTypeFromPath("\\\\.\\pipe\\shot.png")).toBeNull();
     expect(getRasterImageMimeTypeFromPath("http://example.com/a.png")).toBeNull();
     expect(getRasterImageMimeTypeFromPath("data:image/png;base64,AAAA")).toBeNull();
     expect(getRasterImageMimeTypeFromPath("blob:https://example.com/abc")).toBeNull();
@@ -92,5 +125,20 @@ describe("raster-image", () => {
     expect(isSafeToolCallImageSource("https://example.com/logo%2Esvg")).toBe(false);
     expect(isSafeToolCallImageSource("\\\\.\\pipe\\foo")).toBe(false);
     expect(isSafeToolCallImageSource("file:/tmp/shot.png")).toBe(false);
+  });
+
+  it("shares structural ToolCallImageSchema parsing and strips unknown keys", () => {
+    expect(
+      ToolCallImageSchema.parse({
+        source: "/tmp/a.png",
+        mimeType: "image/png",
+        alt: "Preview",
+        extra: "stripped",
+      }),
+    ).toEqual({
+      source: "/tmp/a.png",
+      mimeType: "image/png",
+      alt: "Preview",
+    });
   });
 });

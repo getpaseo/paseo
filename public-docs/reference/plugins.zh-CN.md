@@ -1012,6 +1012,28 @@ Paseo 会等返回的 Promise 完成后才认为插件已就绪。Promise 被拒
 
 `server.host` 是运行该插件的 daemon 的 `{ id, label }`。`id` 与客户端代码读到的 `host.id` 相同。`label` 是 `paseo.hosts.list()` 报告的主机名称。每个应用都可以重命名自己保存的主机，因此客户端的 `host.label` 可能不同。
 
+## 附件 {#attachments}
+
+在服务端入口调用 `server.attachments.saveImage({ data, mimeType })`，或在 Provider 的 `connect(request)` 中调用 `request.attachments?.saveImage(...)`，可将原始栅格图片字节存入 Paseo 私有内容寻址附件目录（`<PASEO_HOME>/paseo-attachments/`）：
+
+```ts
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+
+export default async function contribute(server: PluginServerContext) {
+  // 传入原始 Uint8Array 字节；Paseo 会做哈希去重并原子写入（POSIX 权限 0600）。
+  const saved = await server.attachments.saveImage({
+    data: pngBytes,
+    mimeType: "image/png",
+  });
+  // saved: { path: string; mimeType: string }
+  return () => {};
+}
+```
+
+- `data`：编码后的栅格图片 `Uint8Array` 字节（非空，最大 `128 MiB`），通过 worker IPC 直接按二进制传输，不经过 base64 编码。
+- `mimeType`：受支持的栅格 MIME 类型（`image/png`、`image/jpeg`、`image/gif`、`image/webp`、`image/bmp`、`image/tiff`、`image/avif`、`image/heic`、`image/heif`、`image/x-icon`）。`image/svg+xml` 与非栅格类型会拒绝 Promise。
+- 返回包含规范主机文件路径与归一化 MIME 类型的 `{ path, mimeType }`，可直接附加到 `tool_call` 条目的 `images` 字段（`ToolCallImage`）。
+
 ## 通知 {#notifications}
 
 **需要 Paseo 0.18**。在服务端钩子、RPC 处理函数或后台监听器中调用 `server.notifications.send()`，或在 [Agent 工具](#attach-tools-to-agents) 中通过 `AgentToolContext` 的 `notifications.send()` 调用，可在用户当前活跃的桌面/Web 客户端上发送系统通知，或在用户离开时发送移动端推送通知。

@@ -157,6 +157,45 @@ function validateProviderInstallation(
     throw new Error(`Invalid installation update callback for plugin provider ${id}`);
 }
 
+function createPendingHostRequests<Result>() {
+  const pending = new Map<
+    string,
+    { resolve: (value: Result) => void; reject: (error: Error) => void }
+  >();
+  return {
+    request(dispatch: (requestId: string) => void): Promise<Result> {
+      const requestId = randomUUID();
+      return new Promise<Result>((resolve, reject) => {
+        pending.set(requestId, { resolve, reject });
+        try {
+          dispatch(requestId);
+        } catch (error) {
+          pending.delete(requestId);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+    },
+    resolve(requestId: string, value: Result): void {
+      const entry = pending.get(requestId);
+      if (!entry) return;
+      pending.delete(requestId);
+      entry.resolve(value);
+    },
+    reject(requestId: string, error: string): void {
+      const entry = pending.get(requestId);
+      if (!entry) return;
+      pending.delete(requestId);
+      entry.reject(new Error(error));
+    },
+    rejectAll(reason: string): void {
+      for (const entry of pending.values()) {
+        entry.reject(new Error(reason));
+      }
+      pending.clear();
+    },
+  };
+}
+
 export interface PluginWorkerChannel {
   send(message: PluginProcessMessage, callback?: () => void): void;
   onMessage(handler: (message: PluginProcessRequest) => void): () => void;
@@ -220,20 +259,8 @@ export function createPluginWorker(options: {
   >();
   const pendingProviderConnections = new Map<string, { tombstoned: boolean }>();
   const installationRequests = new Map<string, AbortController>();
-  const attachmentRequests = new Map<
-    string,
-    {
-      resolve: (image: SavedPluginImage) => void;
-      reject: (error: Error) => void;
-    }
-  >();
-  const notificationRequests = new Map<
-    string,
-    {
-      resolve: (result: PluginNotificationSendResult) => void;
-      reject: (error: Error) => void;
-    }
-  >();
+  const attachmentRequests = createPendingHostRequests<SavedPluginImage>();
+  const notificationRequests = createPendingHostRequests<PluginNotificationSendResult>();
   let cleanup: (() => void | Promise<void>) | null = null;
   let daemonClient: DaemonClient | null = null;
   let paseo: PaseoApi | null = null;
@@ -499,9 +526,7 @@ export function createPluginWorker(options: {
       if (typeof input.mimeType !== "string") {
         return Promise.reject(new Error("Image attachment mimeType must be a string"));
       }
-      const requestId = randomUUID();
-      return new Promise<SavedPluginImage>((resolve, reject) => {
-        attachmentRequests.set(requestId, { resolve, reject });
+      return attachmentRequests.request((requestId) => {
         send({
           type: "attachment.save_image",
           requestId,
@@ -523,9 +548,7 @@ export function createPluginWorker(options: {
       } catch (error) {
         return Promise.reject(error instanceof Error ? error : new Error(String(error)));
       }
-      const requestId = randomUUID();
-      return new Promise<PluginNotificationSendResult>((resolve, reject) => {
-        notificationRequests.set(requestId, { resolve, reject });
+      return notificationRequests.request((requestId) => {
         send({
           type: "notification.send",
           requestId,
@@ -936,12 +959,8 @@ export function createPluginWorker(options: {
     }
     await Promise.allSettled(closingTunnels);
     tunnelProviders.clear();
-    for (const pending of attachmentRequests.values())
-      pending.reject(new Error("Plugin is stopping"));
-    attachmentRequests.clear();
-    for (const pending of notificationRequests.values())
-      pending.reject(new Error("Plugin is stopping"));
-    notificationRequests.clear();
+    attachmentRequests.rejectAll("Plugin is stopping");
+    notificationRequests.rejectAll("Plugin is stopping");
     worktreeManager = null;
     for (const controller of accessAuthRequests.values()) {
       controller.abort(new Error("Plugin is stopping"));
@@ -1182,11 +1201,11 @@ export function createPluginWorker(options: {
     if (message.type !== "attachment.saved_image" && message.type !== "attachment.error") {
       return false;
     }
-    const pending = attachmentRequests.get(message.requestId);
-    if (!pending) return true;
-    attachmentRequests.delete(message.requestId);
-    if (message.type === "attachment.saved_image") pending.resolve(message.image);
-    else pending.reject(new Error(message.error));
+    if (message.type === "attachment.saved_image") {
+      attachmentRequests.resolve(message.requestId, message.image);
+    } else {
+      attachmentRequests.reject(message.requestId, message.error);
+    }
     return true;
   }
 
@@ -1199,11 +1218,11 @@ export function createPluginWorker(options: {
     if (message.type !== "notification.result" && message.type !== "notification.error") {
       return false;
     }
-    const pending = notificationRequests.get(message.requestId);
-    if (!pending) return true;
-    notificationRequests.delete(message.requestId);
-    if (message.type === "notification.result") pending.resolve(message.result);
-    else pending.reject(new Error(message.error));
+    if (message.type === "notification.result") {
+      notificationRequests.resolve(message.requestId, message.result);
+    } else {
+      notificationRequests.reject(message.requestId, message.error);
+    }
     return true;
   }
 
