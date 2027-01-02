@@ -72,7 +72,7 @@ paseo daemon stop
 
 - `--keep-terminals`：保留工作区终端继续运行，下次为同一 home 启动 daemon 时会重新接管它们。
 - `--force`：在平滑关闭失败时强制结束本地 daemon 进程。要求目标为本地 home，且不能与 `--keep-terminals` 同时使用。
-- `--timeout <seconds>`：平滑退出超时时间（默认 `15`）。
+- `--timeout <seconds>`：默认等待 `30` 秒，让本地 daemon 退出并关闭终端。使用 `--host` 或 `--keep-terminals` 时默认等待 `15` 秒。
 
 ### 重启 daemon {#restart-the-daemon}
 

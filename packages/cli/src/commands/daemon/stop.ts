@@ -12,7 +12,10 @@ import { parseTimeoutMs } from "./local-daemon.js";
 
 export function daemonStopCommand(): Command {
   return addJsonAndDaemonHostOptions(new Command("stop").description("Stop the selected daemon"))
-    .option("--timeout <seconds>", "Graceful exit deadline (default: 15)")
+    .option(
+      "--timeout <seconds>",
+      "Graceful exit deadline (default: 30 locally, 15 with --host or --keep-terminals)",
+    )
     .option("--force", "Permit forced local process cleanup")
     .option(
       "--keep-terminals",
@@ -41,8 +44,9 @@ export function createStopCommandRunner(deps: StopCommandDeps) {
 
 async function runStop(options: CommandOptions, deps: StopCommandDeps) {
   const target = options.daemonTarget;
-  const timeoutMs = parseTimeoutMs(options.timeout, 15_000);
-  const deadline = Date.now() + timeoutMs;
+  // Let stopDaemonInstance budget for local cleanup. The shutdown RPC only waits for an ack.
+  const timeoutMs = options.timeout === undefined ? undefined : parseTimeoutMs(options.timeout);
+  const deadline = Date.now() + (timeoutMs ?? 15_000);
   const remaining = () => Math.max(1, deadline - Date.now());
   const keepTerminals = options.keepTerminals === true;
   const requestShutdown = async (instance?: DaemonInstance) => {

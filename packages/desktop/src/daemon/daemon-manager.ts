@@ -486,7 +486,6 @@ export async function stopCapturedDaemon(input: StopCapturedDaemonInput): Promis
   const stop = (keep: boolean) =>
     stopInstance(input.home, {
       instance: input.instance,
-      timeoutMs: 15_000,
       keepTerminals: keep,
       requestShutdown: async (ready) => {
         await runCliJson([
