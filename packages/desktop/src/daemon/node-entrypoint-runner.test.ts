@@ -1,5 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,25 +127,29 @@ globalThis.__PASEO_NODE_ENTRYPOINT_RUNNER_FIXTURE__ = {
           "utf8",
         );
 
-        const unpackedRoot = path.join(
+        const resourcesDir = path.join(
           homeDir,
           "AppData",
           "Local",
-          "Programs",
-          "Paseo",
+          "My Programs",
+          "Paseo App",
           "resources",
-          "app.asar.unpacked",
         );
+        const unpackedRoot = path.join(resourcesDir, "app.asar.unpacked");
         compileRunnerToUnpackedDir(unpackedRoot);
 
-        const unpackedRunnerPath = path.join(
-          unpackedRoot,
-          ...resolveUnpackedRunnerRelativePath().split("/"),
-        );
+        const runnerRelParts = resolveUnpackedRunnerRelativePath().split("/");
+        const unpackedRunnerPath = path.join(unpackedRoot, ...runnerRelParts);
         expect(existsSync(unpackedRunnerPath)).toBe(true);
 
+        // Pass a non-normalized `bin/..` path matching bin/paseo.cmd so isMainModule()
+        // canonicalization is exercised alongside spaces in the install directory.
+        const binDir = path.join(resourcesDir, "bin");
+        mkdirSync(binDir, { recursive: true });
+        const nonNormalizedRunnerPath = `${binDir}${path.sep}..${path.sep}app.asar.unpacked${path.sep}${runnerRelParts.join(path.sep)}`;
+
         const resultPath = path.join(homeDir, "result.json");
-        const targetEntrypointPath = path.join(homeDir, "target-entrypoint.mjs");
+        const targetEntrypointPath = path.join(homeDir, "target entrypoint.mjs");
         writeFileSync(
           targetEntrypointPath,
           [
@@ -151,7 +165,7 @@ globalThis.__PASEO_NODE_ENTRYPOINT_RUNNER_FIXTURE__ = {
 
         const run = spawnSync(
           process.execPath,
-          [unpackedRunnerPath, "node-script", targetEntrypointPath, "daemon", "start"],
+          [nonNormalizedRunnerPath, "node-script", targetEntrypointPath, "daemon", "start"],
           {
             cwd: homeDir,
             encoding: "utf8",
@@ -174,6 +188,70 @@ globalThis.__PASEO_NODE_ENTRYPOINT_RUNNER_FIXTURE__ = {
       } finally {
         rmSync(homeDir, { recursive: true, force: true });
       }
+    }
+  });
+
+  it("executes the POSIX CLI shim with spaces in the install path beneath an ancestor ESM package.json", () => {
+    if (process.platform === "win32") return;
+
+    const homeDir = mkdtempSync(path.join(tmpdir(), "paseo-shim-ancestor-esm-"));
+    try {
+      writeFileSync(path.join(homeDir, "package.json"), JSON.stringify({ type: "module" }), "utf8");
+
+      const installDir = path.join(homeDir, "My Apps", "Paseo Desktop");
+      const resourcesDir = path.join(installDir, "resources");
+      const shimPath = path.join(resourcesDir, "bin", "paseo");
+      const unpackedRoot = path.join(resourcesDir, "app.asar.unpacked");
+      const cliPackageDir = path.join(resourcesDir, "app.asar", "node_modules", "@getpaseo", "cli");
+      const cliEntrypointPath = path.join(cliPackageDir, "dist", "index.js");
+      const resultPath = path.join(homeDir, "shim-result.json");
+
+      mkdirSync(path.dirname(shimPath), { recursive: true });
+      mkdirSync(path.dirname(cliEntrypointPath), { recursive: true });
+      copyFileSync(path.join(desktopRoot, "bin", "paseo"), shimPath);
+      chmodSync(shimPath, 0o755);
+      symlinkSync(process.execPath, path.join(installDir, "Paseo"));
+      compileRunnerToUnpackedDir(unpackedRoot);
+
+      writeFileSync(
+        path.join(cliPackageDir, "package.json"),
+        JSON.stringify({ name: "@getpaseo/cli", type: "module" }),
+        "utf8",
+      );
+      writeFileSync(
+        cliEntrypointPath,
+        [
+          'import { writeFileSync } from "node:fs";',
+          `writeFileSync(${JSON.stringify(resultPath)}, JSON.stringify({`,
+          "  argv: process.argv.slice(2),",
+          "  electronRunAsNode: process.env.ELECTRON_RUN_AS_NODE,",
+          "  paseoNodeEnv: process.env.PASEO_NODE_ENV,",
+          "  paseoCli: process.env.PASEO_CLI,",
+          "}));",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const userBinDir = path.join(homeDir, "local bin");
+      const symlinkedShim = path.join(userBinDir, "paseo");
+      mkdirSync(userBinDir, { recursive: true });
+      symlinkSync(shimPath, symlinkedShim);
+
+      const run = spawnSync(symlinkedShim, ["daemon", "status"], {
+        cwd: homeDir,
+        encoding: "utf8",
+      });
+
+      expect({ status: run.status, stderr: run.stderr }).toEqual({ status: 0, stderr: "" });
+      expect(JSON.parse(readFileSync(resultPath, "utf8"))).toEqual({
+        argv: ["daemon", "status"],
+        electronRunAsNode: "1",
+        paseoNodeEnv: "production",
+        paseoCli: shimPath,
+      });
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
     }
   });
 });

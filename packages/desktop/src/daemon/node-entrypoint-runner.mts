@@ -25,9 +25,12 @@ function isMainModule(): boolean {
   }
   const modulePath = fileURLToPath(import.meta.url);
   try {
-    return realpathSync(modulePath) === realpathSync(argvPath);
+    return realpathSync.native(modulePath) === realpathSync.native(argvPath);
   } catch {
-    return modulePath === path.resolve(argvPath);
+    const resolvedArgv = path.resolve(argvPath);
+    return process.platform === "win32"
+      ? modulePath.toLowerCase() === resolvedArgv.toLowerCase()
+      : modulePath === resolvedArgv;
   }
 }
 
