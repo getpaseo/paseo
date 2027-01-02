@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
-import { fileURLToPath } from "node:url";
+import path from "node:path";
 
+import { bundledDirectory } from "../../../../../runtime-assets/index.js";
 import { pcm16leToFloat32 } from "../../../audio.js";
 import type { TurnDetectionSession } from "../../../turn-detection-provider.js";
 import { loadSherpaOnnxNode } from "./sherpa-onnx-node-loader.js";
@@ -42,7 +43,7 @@ interface SherpaVadModule {
 }
 
 export function resolveBundledSileroVadModelPath(): string {
-  return fileURLToPath(new URL("./assets/silero_vad.onnx", import.meta.url));
+  return path.join(bundledDirectory("speech"), "silero_vad.onnx");
 }
 
 export interface SherpaSileroVadSessionConfig {

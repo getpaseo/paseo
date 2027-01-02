@@ -202,7 +202,7 @@ test("repository config guards request paths while allowing startup APIs and tes
   assert.equal(request.failed, true, request.output);
   assert.match(request.output, /Synchronous Node IO/);
   for (const filename of [
-    "packages/server/src/server/config.ts",
+    "packages/server/src/server/compile-cache.ts",
     "packages/server/src/server/probe.test.ts",
     "packages/app/src/probe.ts",
   ]) {

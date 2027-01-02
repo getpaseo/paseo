@@ -93,13 +93,7 @@ describe("server runtime-assets manifest", () => {
       await copyServerRuntimeAssets("lib", { packageRoot });
 
       expect(
-        await readFile(
-          path.join(
-            packageRoot,
-            "dist/server/server/speech/providers/local/sherpa/assets/silero_vad.onnx",
-          ),
-          "utf8",
-        ),
+        await readFile(path.join(packageRoot, "dist/server/speech/silero_vad.onnx"), "utf8"),
       ).toBe("fake-onnx");
       expect(
         await readFile(

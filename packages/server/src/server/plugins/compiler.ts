@@ -6,11 +6,7 @@ import type * as build from "./compiler-build.js";
 import type { PluginManifest } from "./manifest.js";
 import type { CompilerReply } from "./compiler-worker.js";
 
-export {
-  SERVER_HOST_MODULES,
-  resolveExistingAsarUnpackedEsbuildBinary,
-  unpackedEsbuildBinaryFromPackageDir,
-} from "./compiler-esbuild.js";
+export { SERVER_HOST_MODULES } from "./compiler-esbuild.js";
 
 export type CompilerTask =
   | { kind: "entries"; entries: Parameters<typeof build.compilePlugin>[0] }

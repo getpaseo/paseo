@@ -11,16 +11,11 @@ import * as esbuild from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createRuntimeBoundaryPlugin } from "./compiler-build.js";
-import {
-  PluginCompiler,
-  compilePlugin,
-  compileDirectoryPlugin,
-  resolveExistingAsarUnpackedEsbuildBinary,
-  unpackedEsbuildBinaryFromPackageDir,
-} from "./compiler.js";
+import { createEsbuildLoader, resolveEsbuildBinaryPath } from "./compiler-esbuild.js";
+import { PluginCompiler, compilePlugin, compileDirectoryPlugin } from "./compiler.js";
 
-const asarEsbuildDir = path.join("Resources", "app.asar", "node_modules", "esbuild");
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
@@ -33,57 +28,114 @@ afterEach(async () => {
   );
 });
 
-describe("asar esbuild binary resolution", () => {
-  it("rewrites an asar package path to the unpacked platform binary", () => {
-    expect(unpackedEsbuildBinaryFromPackageDir(asarEsbuildDir, "darwin", "arm64")).toBe(
-      path.join(
-        "Resources",
-        "app.asar.unpacked",
-        "node_modules",
-        "@esbuild",
-        "darwin-arm64",
-        "bin",
-        "esbuild",
-      ),
+describe("esbuild loader", () => {
+  it("resolves unpacked platform binaries for Unix (bin/esbuild), Windows (esbuild.exe), and returns null when missing", async () => {
+    const resourcesDir = await createTempDir("paseo-esbuild-resolve-");
+    const asarNodeModules = path.join(resourcesDir, "app.asar", "node_modules");
+    const unpackedNodeModules = path.join(resourcesDir, "app.asar.unpacked", "node_modules");
+    const serverEntry = path.join(
+      asarNodeModules,
+      "@getpaseo",
+      "server",
+      "dist",
+      "server",
+      "index.js",
     );
-    expect(unpackedEsbuildBinaryFromPackageDir(asarEsbuildDir, "win32", "x64")).toBe(
-      path.join(
-        "Resources",
-        "app.asar.unpacked",
-        "node_modules",
-        "@esbuild",
-        "win32-x64",
-        "esbuild.exe",
-      ),
-    );
+    await mkdir(path.dirname(serverEntry), { recursive: true });
+    await writeFile(serverEntry, "");
+
+    const writePkg = async (pkgRel: string, name: string) => {
+      const dir = path.join(asarNodeModules, pkgRel);
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, "package.json"), JSON.stringify({ name, version: "0.25.12" }));
+    };
+
+    await writePkg("esbuild", "esbuild");
+    await writePkg(path.join("@esbuild", "darwin-arm64"), "@esbuild/darwin-arm64");
+    await writePkg(path.join("@esbuild", "win32-x64"), "@esbuild/win32-x64");
+    await writePkg(path.join("@esbuild", "linux-x64"), "@esbuild/linux-x64");
+
+    const unixBinary = path.join(unpackedNodeModules, "@esbuild", "darwin-arm64", "bin", "esbuild");
+    await mkdir(path.dirname(unixBinary), { recursive: true });
+    await writeFile(unixBinary, "unix-bin");
+
+    const winBinary = path.join(unpackedNodeModules, "@esbuild", "win32-x64", "esbuild.exe");
+    await mkdir(path.dirname(winBinary), { recursive: true });
+    await writeFile(winBinary, "win-bin");
+
+    // Create unpacked directory for linux-x64 without the binary itself.
+    await mkdir(path.join(unpackedNodeModules, "@esbuild", "linux-x64"), { recursive: true });
+
+    await expect(
+      resolveEsbuildBinaryPath({ platform: "darwin", arch: "arm64", resolveFrom: serverEntry }),
+    ).resolves.toBe(unixBinary);
+    await expect(
+      resolveEsbuildBinaryPath({ platform: "win32", arch: "x64", resolveFrom: serverEntry }),
+    ).resolves.toBe(winBinary);
+    await expect(
+      resolveEsbuildBinaryPath({ platform: "linux", arch: "x64", resolveFrom: serverEntry }),
+    ).resolves.toBeNull();
+    await expect(
+      resolveEsbuildBinaryPath({ platform: "linux", arch: "arm64", resolveFrom: serverEntry }),
+    ).resolves.toBeNull();
   });
 
-  it("ignores package paths that are not inside app.asar", () => {
-    expect(
-      unpackedEsbuildBinaryFromPackageDir(path.join("node_modules", "esbuild"), "darwin", "arm64"),
-    ).toBeNull();
+  it("shares one in-flight load across overlapping callers and restores ESBUILD_BINARY_PATH", async () => {
+    const env: NodeJS.ProcessEnv = {};
+    const gate = Promise.withResolvers<typeof esbuild>();
+    let resolveCalls = 0;
+    let importCalls = 0;
+    let observedEnvDuringImport: string | undefined;
+
+    const load = createEsbuildLoader({
+      env,
+      resolveBinaryPath: async () => {
+        resolveCalls += 1;
+        return "/unpacked/@esbuild/linux-x64/bin/esbuild";
+      },
+      importEsbuild: async () => {
+        importCalls += 1;
+        observedEnvDuringImport = env.ESBUILD_BINARY_PATH;
+        return gate.promise;
+      },
+    });
+
+    const first = load();
+    const second = load();
+    expect(second).toBe(first);
+
+    gate.resolve(esbuild);
+    const [firstMod, secondMod] = await Promise.all([first, second]);
+
+    expect(firstMod).toBe(esbuild);
+    expect(secondMod).toBe(esbuild);
+    expect(resolveCalls).toBe(1);
+    expect(importCalls).toBe(1);
+    expect(observedEnvDuringImport).toBe("/unpacked/@esbuild/linux-x64/bin/esbuild");
+    expect(env.ESBUILD_BINARY_PATH).toBeUndefined();
   });
 
-  it("returns null when the unpacked binary is missing", () => {
-    expect(
-      resolveExistingAsarUnpackedEsbuildBinary(asarEsbuildDir, "darwin", "arm64", () => false),
-    ).toBeNull();
-  });
+  it("preserves a pre-existing ESBUILD_BINARY_PATH and retries after a failed load", async () => {
+    const env: NodeJS.ProcessEnv = { ESBUILD_BINARY_PATH: "/custom/esbuild" };
+    let attempts = 0;
+    const load = createEsbuildLoader({
+      env,
+      resolveBinaryPath: async () => {
+        throw new Error("should not resolve when ESBUILD_BINARY_PATH is already set");
+      },
+      importEsbuild: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("transient load failure");
+        return esbuild;
+      },
+    });
 
-  it("returns the unpacked path when the binary exists", () => {
-    expect(
-      resolveExistingAsarUnpackedEsbuildBinary(asarEsbuildDir, "linux", "x64", () => true),
-    ).toBe(
-      path.join(
-        "Resources",
-        "app.asar.unpacked",
-        "node_modules",
-        "@esbuild",
-        "linux-x64",
-        "bin",
-        "esbuild",
-      ),
-    );
+    await expect(load()).rejects.toThrow("transient load failure");
+    expect(env.ESBUILD_BINARY_PATH).toBe("/custom/esbuild");
+
+    await expect(load()).resolves.toBe(esbuild);
+    expect(attempts).toBe(2);
+    expect(env.ESBUILD_BINARY_PATH).toBe("/custom/esbuild");
   });
 });
 

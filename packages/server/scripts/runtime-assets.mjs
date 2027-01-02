@@ -94,7 +94,7 @@ export const SERVER_RUNTIME_ASSETS = Object.freeze([
   Object.freeze({
     id: "silero-vad-model",
     source: "src/server/speech/providers/local/sherpa/assets/silero_vad.onnx",
-    destination: "dist/server/server/speech/providers/local/sherpa/assets/silero_vad.onnx",
+    destination: "dist/server/speech/silero_vad.onnx",
     kind: "file",
     reader: "in-process",
     placement: "copy-lib",
@@ -104,7 +104,7 @@ export const SERVER_RUNTIME_ASSETS = Object.freeze([
   Object.freeze({
     id: "opencode-bridge-v1",
     source: "src/server/agent/providers/opencode/bridge-plugin.mjs",
-    destination: "dist/server/server/agent/providers/opencode/bridge-plugin.bundle.mjs",
+    destination: "dist/server/opencode-bridge/bridge-plugin.bundle.mjs",
     kind: "file",
     reader: "in-process",
     placement: "build-script",
@@ -114,7 +114,7 @@ export const SERVER_RUNTIME_ASSETS = Object.freeze([
   Object.freeze({
     id: "opencode-bridge-v2",
     source: "src/server/agent/providers/opencode/v2/bridge-plugin.mjs",
-    destination: "dist/server/server/agent/providers/opencode/v2/bridge-plugin.bundle.mjs",
+    destination: "dist/server/opencode-bridge/v2/bridge-plugin.bundle.mjs",
     kind: "file",
     reader: "in-process",
     placement: "build-script",
@@ -124,7 +124,7 @@ export const SERVER_RUNTIME_ASSETS = Object.freeze([
   Object.freeze({
     id: "opencode-bridge-v2-state",
     source: "src/server/agent/providers/opencode/v2/state.mjs",
-    destination: "dist/server/server/agent/providers/opencode/v2/state.mjs",
+    destination: "dist/server/opencode-bridge/v2/state.mjs",
     kind: "file",
     reader: "in-process",
     placement: "build-script",

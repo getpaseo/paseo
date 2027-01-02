@@ -1,5 +1,5 @@
-import { createRequire } from "node:module";
 import path from "node:path";
+import { nativePackageDirectory } from "../../../../../runtime-assets/index.js";
 
 export type SherpaLoaderEnvKey = "LD_LIBRARY_PATH" | "DYLD_LIBRARY_PATH" | "PATH";
 
@@ -58,21 +58,20 @@ export function resolveSherpaLoaderEnv(
   }
 
   const packageName = sherpaPlatformPackageName(platform, arch);
-  const serverRequire = createRequire(options?.resolveFrom ?? import.meta.url);
-  try {
-    // Anchor resolution on sherpa-onnx-node so strict package managers (pnpm, Yarn PnP)
-    // resolve its optional platform package from sherpa-onnx-node's own dependency graph.
-    const sherpaManifest = serverRequire.resolve("sherpa-onnx-node/package.json");
-    const sherpaRequire = createRequire(sherpaManifest);
-    const pkgJson = sherpaRequire.resolve(`${packageName}/package.json`);
-    return {
-      key,
-      libDir: path.dirname(pkgJson),
-      packageName,
-    };
-  } catch {
+  // Anchor resolution on sherpa-onnx-node so strict package managers (pnpm, Yarn PnP)
+  // resolve its optional platform package from sherpa-onnx-node's own dependency graph.
+  const libDir = nativePackageDirectory(packageName, {
+    from: "sherpa-onnx-node",
+    resolveFrom: options?.resolveFrom,
+  });
+  if (!libDir) {
     return null;
   }
+  return {
+    key,
+    libDir,
+    packageName,
+  };
 }
 
 /**

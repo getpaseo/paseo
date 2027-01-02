@@ -23,6 +23,7 @@
     "sourceMap": true
   },
   "include": [
+    "src/runtime-assets/**/*",
     "src/server/**/*",
     "src/services/**/*",
     "src/terminal/**/*",

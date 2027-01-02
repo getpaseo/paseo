@@ -1,64 +1,91 @@
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
+import { access } from "node:fs/promises";
 import path from "node:path";
+import { nativePackageDirectory } from "../../runtime-assets/index.js";
 import { PLUGIN_SDK_SPECIFIERS } from "./plugin-sdk-specifiers.js";
-const nodeRequire = createRequire(import.meta.url);
+
 export const SERVER_HOST_MODULES = [...PLUGIN_SDK_SPECIFIERS, "zod"];
 const ESBUILD_BINARY_PATH = "ESBUILD_BINARY_PATH";
 
-// esbuild resolves its own platform binary via require.resolve() the first time its
-// module is evaluated. Inside the packaged desktop app that resolves to a path under
-// app.asar even though electron-builder unpacks the real binary to app.asar.unpacked.
-// child_process.spawn bypasses Electron's asar fs shim, so the OS rejects that path
-// with ENOTDIR. Point esbuild at the real unpacked binary before its module loads.
-export function unpackedEsbuildBinaryFromPackageDir(
-  esbuildPackageDir: string,
-  platform: NodeJS.Platform,
-  arch: string,
-): string | null {
-  const asarSegment = `${path.sep}app.asar${path.sep}`;
-  const asarIndex = esbuildPackageDir.indexOf(asarSegment);
-  if (asarIndex === -1) return null;
-  return path.join(
-    esbuildPackageDir.slice(0, asarIndex),
-    "app.asar.unpacked",
-    "node_modules",
-    `@esbuild/${platform}-${arch}`,
-    ...(platform === "win32" ? ["esbuild.exe"] : ["bin", "esbuild"]),
-  );
+type EsbuildModule = typeof import("esbuild");
+
+export interface EsbuildLoaderDependencies {
+  resolveBinaryPath?: () => Promise<string | null>;
+  importEsbuild?: () => Promise<EsbuildModule>;
+  env?: NodeJS.ProcessEnv;
 }
 
-export function resolveExistingAsarUnpackedEsbuildBinary(
-  esbuildPackageDir: string,
-  platform: NodeJS.Platform = process.platform,
-  arch: string = process.arch,
-  exists: (file: string) => boolean = existsSync,
-): string | null {
-  const binaryPath = unpackedEsbuildBinaryFromPackageDir(esbuildPackageDir, platform, arch);
-  return binaryPath && exists(binaryPath) ? binaryPath : null;
-}
-
-function resolveAsarUnpackedEsbuildBinary(): string | null {
-  let esbuildDir: string;
+async function fileExists(filePath: string): Promise<boolean> {
   try {
-    esbuildDir = path.dirname(nodeRequire.resolve("esbuild/package.json"));
+    await access(filePath);
+    return true;
   } catch {
+    return false;
+  }
+}
+
+export interface ResolveEsbuildBinaryOptions {
+  platform?: NodeJS.Platform;
+  arch?: string;
+  resolveFrom?: string;
+}
+
+export async function resolveEsbuildBinaryPath(
+  options: ResolveEsbuildBinaryOptions = {},
+): Promise<string | null> {
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const platformPkgDir = nativePackageDirectory(`@esbuild/${platform}-${arch}`, {
+    from: "esbuild",
+    resolveFrom: options.resolveFrom,
+  });
+  if (!platformPkgDir) {
     return null;
   }
-  return resolveExistingAsarUnpackedEsbuildBinary(esbuildDir);
+  const binaryPath = path.join(
+    platformPkgDir,
+    ...(platform === "win32" ? ["esbuild.exe"] : ["bin", "esbuild"]),
+  );
+  return (await fileExists(binaryPath)) ? binaryPath : null;
 }
 
-export function loadEsbuild(): typeof import("esbuild") {
-  const previousBinaryPath = process.env[ESBUILD_BINARY_PATH];
-  const unpackedBinary = resolveAsarUnpackedEsbuildBinary();
-  if (unpackedBinary) process.env[ESBUILD_BINARY_PATH] = unpackedBinary;
+/**
+ * Creates a single-flight `esbuild` loader that shares one in-flight promise so
+ * overlapping async loads cannot interleave `ESBUILD_BINARY_PATH` set/restore.
+ */
+export function createEsbuildLoader(deps: EsbuildLoaderDependencies = {}) {
+  const resolveBinary = deps.resolveBinaryPath ?? resolveEsbuildBinaryPath;
+  const importEsbuild = deps.importEsbuild ?? (() => import("esbuild"));
+  const env = deps.env ?? process.env;
+  let inFlight: Promise<EsbuildModule> | null = null;
 
-  try {
-    // esbuild reads this variable while its CommonJS module is evaluated. Keep
-    // the compatibility bridge local so it cannot become an agent's environment.
-    return nodeRequire("esbuild") as typeof import("esbuild");
-  } finally {
-    if (previousBinaryPath === undefined) delete process.env[ESBUILD_BINARY_PATH];
-    else process.env[ESBUILD_BINARY_PATH] = previousBinaryPath;
-  }
+  return function load(): Promise<EsbuildModule> {
+    if (!inFlight) {
+      inFlight = (async () => {
+        const previousBinaryPath = env[ESBUILD_BINARY_PATH];
+        const resolvedBinary = previousBinaryPath ? null : await resolveBinary();
+        if (resolvedBinary) {
+          env[ESBUILD_BINARY_PATH] = resolvedBinary;
+        }
+        try {
+          // esbuild reads ESBUILD_BINARY_PATH while its module is evaluated. Keep
+          // the compatibility bridge local so it cannot leak into an agent's environment.
+          return await importEsbuild();
+        } finally {
+          if (resolvedBinary) {
+            if (previousBinaryPath === undefined) {
+              delete env[ESBUILD_BINARY_PATH];
+            } else {
+              env[ESBUILD_BINARY_PATH] = previousBinaryPath;
+            }
+          }
+        }
+      })().catch((error) => {
+        inFlight = null;
+        throw error;
+      });
+    }
+    return inFlight;
+  };
 }
+
+export const loadEsbuild = createEsbuildLoader();

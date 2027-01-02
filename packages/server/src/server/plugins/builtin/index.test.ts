@@ -11,12 +11,8 @@ import { PluginRuntime } from "../runtime.js";
 import { createTestSessionHost } from "../test-fixtures/test-session-host.js";
 import { DaemonClient } from "../../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../../test-utils/paseo-daemon.js";
-import {
-  BuiltinPluginLoader,
-  builtinPlugins,
-  prebuildBuiltinPlugin,
-  resolveBuiltinPluginsRoot,
-} from "./index.js";
+import { onDiskDirectory } from "../../../runtime-assets/index.js";
+import { BuiltinPluginLoader, builtinPlugins, prebuildBuiltinPlugin } from "./index.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -206,7 +202,7 @@ test("starts every built-in at once and hands out publish turns in list order", 
 });
 
 test("listed built-ins resolve to matching manifests and compile", async () => {
-  const root = resolveBuiltinPluginsRoot();
+  const root = onDiskDirectory("builtin-plugins");
   for (const id of builtinPlugins) {
     const directory = path.join(root, id);
     expect((await readPluginManifest(directory)).id).toBe(id);

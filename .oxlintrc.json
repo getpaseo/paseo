@@ -96,6 +96,8 @@
             "allow": {
               // TODO: literal executableExists is a synchronous public capability; move its callers and Windows existence predicates to async together.
               "executable-resolution/executable-resolution.ts": ["existsSync"],
+              // Startup and package-layout resolution: locate shipped asset directories, native packages, and server package metadata.
+              "runtime-assets/internal/layout.ts": ["existsSync", "readFileSync"],
               // TODO: live file-change classification is a synchronous event mapper; move the probe to async event ingestion.
               "server/agent/providers/claude/agent.ts": ["existsSync"],
               // TODO: new-session construction still resolves its project directory synchronously; move preparation before construction.
@@ -126,8 +128,6 @@
               "server/agent/providers/pi/extensions/pi-subagents/index.ts": ["readFileSync"],
               // Process start, before the program loads: enable the compile cache only inside an existing Paseo home.
               "server/compile-cache.ts": ["existsSync"],
-              // Startup configuration resolution: detect the bundled app distribution before the daemon listens.
-              "server/config.ts": ["existsSync"],
               // Startup identity: load or create the daemon keypair before accepting connections.
               "server/daemon-keypair.ts": ["existsSync", "readFileSync"],
               // Fatal exit diagnostics: synchronously flush the exit reason when the worker is about to terminate.
@@ -143,20 +143,12 @@
               ],
               // Startup logger construction: create the log directory before opening the logging destination.
               "server/logger.ts": ["mkdirSync"],
-              // TODO: runtime skill commands resolve their bundled source through a synchronous targets capability; migrate the capability and controller together.
-              "server/orchestration-skills/internal/paths.ts": ["existsSync"],
-              // Module initialization: the package version is resolved once and cached at import.
-              "server/package-version.ts": ["existsSync", "readFileSync"],
               // Startup config and exported synchronous configuration API; runtime DaemonConfigStore uses the async load/save capabilities.
               "server/persisted-config.ts": ["existsSync", "readFileSync"],
               // Startup pid identity: read and memoize the Linux boot id for the daemon lock.
               "server/pid-lock.ts": ["readFileSync"],
-              // Startup builtin loader construction: select the bundled plugin root before loading plugins.
-              "server/plugins/builtin/index.ts": ["existsSync"],
               // Build child process: plugin graph traversal and esbuild preparation run in the isolated compiler process.
               "server/plugins/compiler-build.ts": ["existsSync", "readFileSync", "realpathSync"],
-              // Build child process: select the esbuild binary for the isolated plugin compiler.
-              "server/plugins/compiler-esbuild.ts": ["existsSync"],
               // Build child process: TypeScript resolution and source reads run in the isolated plugin compiler.
               "server/plugins/compiler-imports.ts": ["readFileSync", "realpathSync"],
               // TODO: plugin install/update/remove commits sources.json synchronously; preserve record/write ordering with an async mutation queue.
@@ -176,8 +168,6 @@
               "server/server-id.ts": ["existsSync", "readFileSync"],
               // Listener lifecycle only: unlink the Unix socket before binding or after stopping the proxy.
               "server/service-proxy.ts": ["existsSync", "unlinkSync"],
-              // TODO: self-update origin validation exposes synchronous package-root and realpath checks; migrate validation and its runtime interface together.
-              "server/session/daemon/install-origin.ts": ["existsSync", "readFileSync"],
               // TODO: npm self-update inspection probes the reported install path; move the probe into bounded async installation inspection.
               "server/session/daemon/npm-global-cli.ts": ["lstatSync"],
               // Speech child process: native addon discovery and patchelf run outside the daemon.
@@ -695,7 +685,6 @@
               "server/network/network.test.ts": ["mkdtemp", "rm"],
               "server/orchestration-skills/internal/controller.test.ts": ["mkdtemp", "rm"],
               "server/orchestration-skills/internal/operations.test.ts": ["mkdtemp", "rm"],
-              "server/orchestration-skills/internal/paths.test.ts": ["mkdtemp", "rm"],
               "server/orchestration-skills/internal/selection-store.test.ts": ["mkdtemp", "rm"],
               "server/orchestration-skills/internal/sync.test.ts": ["mkdtemp", "rm"],
               "server/owner-ipc.test.ts": ["mkdtemp", "rm"],

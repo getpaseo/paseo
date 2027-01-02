@@ -5,10 +5,8 @@ import os from "node:os";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
-import {
-  builtinPlugins,
-  resolveBuiltinPluginsRoot,
-} from "../packages/server/dist/server/server/plugins/builtin/index.js";
+import { onDiskDirectory } from "../packages/server/dist/server/runtime-assets/index.js";
+import { builtinPlugins } from "../packages/server/dist/server/server/plugins/builtin/index.js";
 import { compileDirectoryPlugin } from "../packages/server/dist/server/server/plugins/compiler.js";
 import { readPluginProviderIcon } from "../packages/server/dist/server/server/plugins/provider-icon.js";
 import { PluginRuntime } from "../packages/server/dist/server/server/plugins/runtime.js";
@@ -17,7 +15,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const packagedRoot = path.join(repoRoot, "packages/server/dist/server/builtin-plugins");
 
 test("built output starts every listed built-in from its prebuilt bundles", async () => {
-  assert.equal(resolveBuiltinPluginsRoot(), packagedRoot);
+  assert.equal(onDiskDirectory("builtin-plugins"), packagedRoot);
   const { version } = JSON.parse(
     await readFile(path.join(repoRoot, "packages/server/package.json"), "utf8"),
   );
