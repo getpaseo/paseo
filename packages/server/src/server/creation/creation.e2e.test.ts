@@ -7,7 +7,7 @@ import { SessionInboundMessageSchema, WSOutboundMessageSchema } from "@getpaseo/
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { expect, test, vi } from "vitest";
 import pino from "pino";
 import photon from "@silvia-odwyer/photon-node";
@@ -1066,13 +1066,27 @@ test.each(
         config: { provider: "codex", cwd: directory },
       });
       expect(failedCreationErrorCode(result)).toBe(errorCode);
-      // The workspace and project allocated for the agent are rolled back with it.
+      // The workspace allocated for the agent is archived (matching worktree creation failures),
+      // while the pre-existing user directory on disk stays untouched.
       expect(
         await peer.request({ type: "fetch_workspaces_request", requestId: "after-failure" }),
       ).toMatchObject({
         type: "fetch_workspaces_response",
-        payload: { entries: [], emptyProjects: [] },
+        payload: { entries: [] },
       });
+      expect(
+        await peer.request({
+          type: "workspace.archive.list.request",
+          requestId: "archived-after-failure",
+          limit: 10,
+        }),
+      ).toMatchObject({
+        type: "workspace.archive.list.response",
+        payload: {
+          workspaces: [expect.objectContaining({ name: basename(directory), agents: [] })],
+        },
+      });
+      expect(await readdir(directory)).toEqual([]);
     } finally {
       peer.close();
       await daemon.close();
@@ -1081,6 +1095,217 @@ test.each(
   },
   60000,
 );
+
+test("failed agent creation leaves pre-existing workspaces, projects, and files on disk untouched", async () => {
+  const root = await mkdtemp(join(tmpdir(), "creation-preserve-existing-"));
+  const existingWorkspaceDir = join(root, "existing-workspace");
+  const existingProjectDir = join(root, "existing-project");
+  await mkdir(existingWorkspaceDir);
+  await mkdir(existingProjectDir);
+  await writeFile(join(existingWorkspaceDir, "keep.txt"), "workspace-data\n");
+  await writeFile(join(existingProjectDir, "keep.txt"), "project-data\n");
+
+  const daemon = await createCreationDaemon({
+    agentClients: createTestAgentClients({
+      beforeCreateSession: async (config) => {
+        if (!config.internal) throw new Error("Provider crashed");
+      },
+    }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const peer = await connectCreationPeer(daemon.port);
+  try {
+    await client.connect();
+    // 1. Pre-existing workspace explicitly targeted by workspaceId stays active.
+    const createdWorkspace = await client.createWorkspace({
+      source: { kind: "directory", path: existingWorkspaceDir },
+    });
+    if (!createdWorkspace.workspace) throw new Error("Expected pre-existing workspace");
+
+    const explicitResult = await peer.request({
+      type: "create_agent_request",
+      requestId: "fail-explicit-workspace",
+      workspaceId: createdWorkspace.workspace.id,
+      config: { provider: "codex", cwd: existingWorkspaceDir },
+    });
+    expect(failedCreationErrorCode(explicitResult)).toBe("unknown");
+
+    // 2. Pre-existing empty project; agent creation allocates a fresh workspace and fails.
+    const addedProject = await peer.request({
+      type: "project.add.request",
+      requestId: "add-existing-project",
+      cwd: existingProjectDir,
+    });
+    if (addedProject.type !== "project.add.response" || !addedProject.payload.project) {
+      throw new Error(`Expected project.add.response, got ${JSON.stringify(addedProject)}`);
+    }
+
+    const emptyProjectResult = await peer.request({
+      type: "create_agent_request",
+      requestId: "fail-existing-project",
+      config: { provider: "codex", cwd: existingProjectDir },
+    });
+    expect(failedCreationErrorCode(emptyProjectResult)).toBe("unknown");
+
+    expect(
+      await peer.request({ type: "fetch_workspaces_request", requestId: "after-both-failures" }),
+    ).toMatchObject({
+      type: "fetch_workspaces_response",
+      payload: {
+        entries: [expect.objectContaining({ id: createdWorkspace.workspace.id })],
+        emptyProjects: [
+          expect.objectContaining({ projectId: addedProject.payload.project.projectId }),
+        ],
+      },
+    });
+    expect(await readFile(join(existingWorkspaceDir, "keep.txt"), "utf8")).toBe("workspace-data\n");
+    expect(await readFile(join(existingProjectDir, "keep.txt"), "utf8")).toBe("project-data\n");
+  } finally {
+    peer.close();
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}, 60000);
+
+async function withConcurrentMintedWorkspaceCreates(
+  options: { secondFails: boolean },
+  verify: (run: {
+    workspaceId: string;
+    secondResult: SessionOutboundMessage;
+    secondPeer: Awaited<ReturnType<typeof connectCreationPeer>>;
+    client: DaemonClient;
+  }) => Promise<void>,
+) {
+  const directory = await mkdtemp(join(tmpdir(), "creation-concurrent-archive-"));
+  const firstEntered = deferred<void>();
+  const failFirst = deferred<void>();
+  const secondEntered = deferred<void>();
+  const releaseSecond = deferred<void>();
+  let createCalls = 0;
+
+  const daemon = await createCreationDaemon({
+    agentClients: createTestAgentClients({
+      beforeCreateSession: async (config) => {
+        if (config.internal) return;
+        const call = ++createCalls;
+        if (call === 1) {
+          firstEntered.resolve(undefined);
+          await failFirst.promise;
+          throw new Error("First provider crashed");
+        }
+        secondEntered.resolve(undefined);
+        await releaseSecond.promise;
+        if (options.secondFails) {
+          throw new Error("Second provider crashed");
+        }
+      },
+    }),
+  });
+  let firstPeer: Awaited<ReturnType<typeof connectCreationPeer>> | undefined;
+  let secondPeer: Awaited<ReturnType<typeof connectCreationPeer>> | undefined;
+  let client: DaemonClient | undefined;
+  try {
+    firstPeer = await connectCreationPeer(daemon.port);
+    secondPeer = await connectCreationPeer(daemon.port);
+    client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    await client.connect();
+
+    const firstRequest = firstPeer.request({
+      type: "create_agent_request",
+      requestId: "first-create",
+      config: { provider: "codex", cwd: directory },
+    });
+    await firstEntered.promise;
+
+    const listed = await secondPeer.request({
+      type: "fetch_workspaces_request",
+      requestId: "discover-workspace",
+    });
+    if (listed.type !== "fetch_workspaces_response" || listed.payload.entries.length !== 1) {
+      throw new Error(`Expected one allocated workspace, got ${JSON.stringify(listed)}`);
+    }
+    const workspaceId = listed.payload.entries[0]!.id;
+
+    const secondRequest = secondPeer.request({
+      type: "create_agent_request",
+      requestId: "second-create",
+      workspaceId,
+      config: { provider: "codex", cwd: directory },
+    });
+    await secondEntered.promise;
+
+    failFirst.resolve(undefined);
+    const firstResult = await firstRequest;
+    expect(failedCreationErrorCode(firstResult)).toBe("unknown");
+
+    releaseSecond.resolve(undefined);
+    const secondResult = await secondRequest;
+    await verify({ workspaceId, secondResult, secondPeer, client });
+  } finally {
+    failFirst.resolve(undefined);
+    releaseSecond.resolve(undefined);
+    firstPeer?.close();
+    secondPeer?.close();
+    await client?.close();
+    await daemon.close();
+    await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}
+
+test("failed agent creation archives the workspace without stranding a concurrent second client's agent", async () => {
+  await withConcurrentMintedWorkspaceCreates({ secondFails: false }, async (run) => {
+    expect(run.secondResult).toMatchObject({
+      type: "status",
+      payload: { status: "agent_created", agent: { workspaceId: run.workspaceId } },
+    });
+    if (run.secondResult.type !== "status" || run.secondResult.payload.status !== "agent_created") {
+      throw new Error(`Expected agent_created, got ${JSON.stringify(run.secondResult)}`);
+    }
+    const secondAgentId = run.secondResult.payload.agent.id;
+    expect(await run.client.listArchivedWorkspaces({ limit: 10 })).toMatchObject({
+      workspaces: [expect.objectContaining({ workspaceId: run.workspaceId })],
+    });
+
+    await run.client.restoreWorkspace(run.workspaceId);
+
+    expect(
+      await run.secondPeer.request({
+        type: "fetch_workspaces_request",
+        requestId: "after-restore",
+      }),
+    ).toMatchObject({
+      type: "fetch_workspaces_response",
+      payload: {
+        entries: [expect.objectContaining({ id: run.workspaceId })],
+      },
+    });
+    expect(
+      await run.client.fetchAgents({ filter: { workspaceId: run.workspaceId } }),
+    ).toMatchObject({
+      entries: [
+        expect.objectContaining({
+          agent: expect.objectContaining({ id: secondAgentId, workspaceId: run.workspaceId }),
+        }),
+      ],
+    });
+  });
+}, 60000);
+
+test("two concurrent failed agent creations in a newly minted workspace both end archived with no active leak", async () => {
+  await withConcurrentMintedWorkspaceCreates({ secondFails: true }, async (run) => {
+    expect(failedCreationErrorCode(run.secondResult)).toBe("unknown");
+    expect(
+      await run.secondPeer.request({ type: "fetch_workspaces_request", requestId: "after-both" }),
+    ).toMatchObject({
+      type: "fetch_workspaces_response",
+      payload: { entries: [] },
+    });
+    expect(await run.client.listArchivedWorkspaces({ limit: 10 })).toMatchObject({
+      workspaces: [expect.objectContaining({ workspaceId: run.workspaceId })],
+    });
+  });
+}, 60000);
 
 test("a keyed creation without a prompt that a shutdown interrupts after the agent is saved completes when retried", async () => {
   const root = await mkdtemp(join(tmpdir(), "creation-shutdown-"));
@@ -1145,8 +1370,22 @@ test("a keyed creation without a prompt that a shutdown interrupts after the age
     });
     const retryPeer = await connectCreationPeer(second.port);
     const retried = await retryPeer.request(createRequest("after-restart"));
-    retryPeer.close();
     expect(retried).toMatchObject({ type: "status", payload: { status: "agent_created" } });
+    if (retried.type !== "status" || retried.payload.status !== "agent_created") {
+      throw new Error("Expected agent_created");
+    }
+    expect(
+      await retryPeer.request({
+        type: "fetch_workspaces_request",
+        requestId: "adopted-workspaces",
+      }),
+    ).toMatchObject({
+      type: "fetch_workspaces_response",
+      payload: {
+        entries: [expect.objectContaining({ id: retried.payload.agent.workspaceId })],
+      },
+    });
+    retryPeer.close();
   } finally {
     await second?.close();
     await first.close();

@@ -725,87 +725,46 @@ test("does not unarchive either record when checkout refresh fails", async () =>
   expect(await workspaceRegistry.get(created.workspaceId)).toEqual(archivedWorkspace);
 });
 
-test("resolveOrCreateWorkspaceForCreateAgent returns a created worktree's id without touching the registry", async () => {
+test("resolveOrCreateWorkspaceIdForCreateAgent returns a created worktree's id without touching the registry", async () => {
   // The branch only reads workspace.workspaceId off the worktree result.
   const createdWorktree = {
     workspace: { workspaceId: "ws-from-worktree" },
   } as unknown as CreatePaseoWorktreeWorkflowResult;
 
-  const { workspaceId, rollback } = await provisioning.resolveOrCreateWorkspaceForCreateAgent({
+  const id = await provisioning.resolveOrCreateWorkspaceIdForCreateAgent({
     createdWorktree,
     cwd: path.join(tmpDir, "x"),
     initialTitle: null,
   });
-  await rollback();
 
-  expect(workspaceId).toBe("ws-from-worktree");
+  expect(id).toBe("ws-from-worktree");
   expect(await workspaceRegistry.listAll()).toHaveLength(0);
 });
 
-test("resolveOrCreateWorkspaceForCreateAgent honors an explicitly requested workspace and never rolls it back", async () => {
-  const requested = await provisioning.createWorkspaceForDirectory(path.join(tmpDir, "requested"));
-
-  const { workspaceId, rollback } = await provisioning.resolveOrCreateWorkspaceForCreateAgent({
+test("resolveOrCreateWorkspaceIdForCreateAgent honors an explicitly requested workspace id", async () => {
+  const id = await provisioning.resolveOrCreateWorkspaceIdForCreateAgent({
     createdWorktree: null,
-    requestedWorkspaceId: requested.workspaceId,
+    requestedWorkspaceId: "ws-requested",
     cwd: path.join(tmpDir, "x"),
     initialTitle: null,
   });
-  await rollback();
 
-  expect(workspaceId).toBe(requested.workspaceId);
-  expect(await workspaceRegistry.listAll()).toEqual([requested]);
+  expect(id).toBe("ws-requested");
+  expect(await workspaceRegistry.listAll()).toHaveLength(0);
 });
 
-test("resolveOrCreateWorkspaceForCreateAgent creates a titled workspace when nothing is provided", async () => {
+test("resolveOrCreateWorkspaceIdForCreateAgent creates a titled workspace when nothing is provided", async () => {
   const dir = path.join(tmpDir, "plain");
 
-  const { workspaceId } = await provisioning.resolveOrCreateWorkspaceForCreateAgent({
+  const id = await provisioning.resolveOrCreateWorkspaceIdForCreateAgent({
     createdWorktree: null,
     cwd: dir,
     initialTitle: "My Title",
   });
 
-  const created = await workspaceRegistry.get(workspaceId);
+  const created = await workspaceRegistry.get(id);
   expect(created?.cwd).toBe(dir);
   expect(created?.title).toBe("My Title");
-});
-
-test("rolling back a create-agent workspace removes it and the project it created", async () => {
-  const dir = path.join(tmpDir, "failed-create");
-  mkdirSync(dir);
-
-  const { rollback } = await provisioning.resolveOrCreateWorkspaceForCreateAgent({
-    createdWorktree: null,
-    cwd: dir,
-    initialTitle: null,
-  });
-  expect(await workspaceRegistry.listAll()).toHaveLength(1);
-  expect(await projectRegistry.list()).toHaveLength(1);
-
-  await rollback();
-
-  expect(await workspaceRegistry.listAll()).toEqual([]);
-  expect(await projectRegistry.list()).toEqual([]);
-});
-
-test("rolling back a create-agent workspace keeps its project's other workspaces", async () => {
-  const dir = path.join(tmpDir, "busy-project");
-  mkdirSync(dir);
-  const existing = await provisioning.createWorkspaceForDirectory(dir);
-  const project = await projectRegistry.get(existing.projectId);
-
-  const { workspaceId, rollback } = await provisioning.resolveOrCreateWorkspaceForCreateAgent({
-    createdWorktree: null,
-    cwd: dir,
-    initialTitle: null,
-  });
-  expect(workspaceId).not.toBe(existing.workspaceId);
-
-  await rollback();
-
-  expect(await workspaceRegistry.listAll()).toEqual([existing]);
-  expect(await projectRegistry.list()).toEqual([project]);
 });
 
 test("createWorkspaceForDirectory always mints a fresh workspace even when one already occupies the cwd", async () => {

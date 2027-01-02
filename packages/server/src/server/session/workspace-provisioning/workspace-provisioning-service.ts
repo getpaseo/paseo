@@ -43,16 +43,6 @@ export interface ResolveOrCreateWorkspaceIdInput {
   callerWorkspaceId?: string;
 }
 
-/** The workspace a new agent goes into, and how to undo it if the agent is never created. */
-export interface CreateAgentWorkspace {
-  workspaceId: string;
-  /**
-   * Removes the workspace, and its project when this call created that too. Does nothing when
-   * the workspace already existed. Never throws: a failed rollback is logged.
-   */
-  rollback(): Promise<void>;
-}
-
 export interface ImportWorkspaceInput {
   cwd: string;
   requestedWorkspaceId?: string;
@@ -87,8 +77,6 @@ export interface CreateManagedDirectoryWorkspaceInput {
 
 export { resolveManagedWorkspaceDirectory };
 
-async function noRollback(): Promise<void> {}
-
 export interface CreateWorktreeWorkspaceInput {
   sourceCwd: string;
   projectId?: string;
@@ -121,9 +109,7 @@ export interface WorkspaceProvisioningService {
   ): Promise<ImportWorkspaceResult<T>>;
   findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord>;
   isProjectlessDirectory(cwd: string, projectId?: string): Promise<boolean>;
-  resolveOrCreateWorkspaceForCreateAgent(
-    input: ResolveOrCreateWorkspaceIdInput,
-  ): Promise<CreateAgentWorkspace>;
+  resolveOrCreateWorkspaceIdForCreateAgent(input: ResolveOrCreateWorkspaceIdInput): Promise<string>;
   createWorkspaceForDirectory(
     cwd: string,
     title?: string | null,
@@ -248,7 +234,7 @@ export function createWorkspaceProvisioningService(deps: {
       value = await operation(workspace, () => assertActive(workspace.workspaceId));
     } catch (error) {
       if (createdWorkspace && !archiveObserved) {
-        await rollbackCreatedWorkspace(createdWorkspace, previousProject);
+        await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
       }
       throw error;
     }
@@ -297,7 +283,7 @@ export function createWorkspaceProvisioningService(deps: {
     );
   }
 
-  async function rollbackCreatedWorkspace(
+  async function rollbackFailedImportWorkspace(
     workspace: PersistedWorkspaceRecord,
     previousProject: PersistedProjectRecord | null,
   ): Promise<void> {
@@ -323,7 +309,7 @@ export function createWorkspaceProvisioningService(deps: {
     } catch (error) {
       logger.error(
         { err: error, workspaceId: workspace.workspaceId, projectId: workspace.projectId },
-        "Failed to remove a workspace created for a failed import or agent creation",
+        "Failed to restore workspace state after provider import failure",
       );
     }
   }
@@ -723,28 +709,18 @@ export function createWorkspaceProvisioningService(deps: {
     });
   }
 
-  async function resolveOrCreateWorkspaceForCreateAgent(
+  async function resolveOrCreateWorkspaceIdForCreateAgent(
     input: ResolveOrCreateWorkspaceIdInput,
-  ): Promise<CreateAgentWorkspace> {
-    // A created worktree is rolled back by its own cleanup, which also removes the checkout.
-    if (input.createdWorktree) {
-      return { workspaceId: input.createdWorktree.workspace.workspaceId, rollback: noRollback };
-    }
-    if (input.requestedWorkspaceId) {
-      return { workspaceId: input.requestedWorkspaceId, rollback: noRollback };
-    }
-    const projectsBeforeCreate = await projectRegistry.list();
-    const workspace = await createWorkspaceForDirectory(input.cwd, input.initialTitle, undefined, {
-      expectsInitialAgent: true,
-      background: input.background,
-      callerWorkspaceId: input.callerWorkspaceId,
-    });
-    const previousProject =
-      projectsBeforeCreate.find((project) => project.projectId === workspace.projectId) ?? null;
-    return {
-      workspaceId: workspace.workspaceId,
-      rollback: () => rollbackCreatedWorkspace(workspace, previousProject),
-    };
+  ): Promise<string> {
+    if (input.createdWorktree) return input.createdWorktree.workspace.workspaceId;
+    if (input.requestedWorkspaceId) return input.requestedWorkspaceId;
+    return (
+      await createWorkspaceForDirectory(input.cwd, input.initialTitle, undefined, {
+        expectsInitialAgent: true,
+        background: input.background,
+        callerWorkspaceId: input.callerWorkspaceId,
+      })
+    ).workspaceId;
   }
 
   async function resolveCheckoutUntrustedSource(
@@ -949,7 +925,7 @@ export function createWorkspaceProvisioningService(deps: {
     runInImportWorkspace,
     findOrCreateWorkspaceForDirectory,
     isProjectlessDirectory,
-    resolveOrCreateWorkspaceForCreateAgent,
+    resolveOrCreateWorkspaceIdForCreateAgent,
     createWorkspaceForDirectory,
     createWorkspaceForManagedDirectory,
     createWorkspaceForWorktree,
