@@ -2447,6 +2447,14 @@ function admittedWithoutCheckingPassword(client: DaemonClient): boolean {
   );
 }
 
+/** Whether a host missing from `directory` was removed, and not just left out for now. */
+function showsRemovedHosts({ hosts, hostCount }: HostDirectory): boolean {
+  if (hostCount !== undefined && hostCount !== hosts.length) return false;
+  // Replacing a registration's identity clears its serverId until it reconnects, so it may be the
+  // one that is missing.
+  return !hosts.some((host) => host.serverId === null && host.lastOnlineAt !== null);
+}
+
 export class HostRuntimeStore {
   private controllers = new Map<string, HostRuntimeController>();
   private hostObservations = new Map<
@@ -3350,6 +3358,10 @@ export class HostRuntimeStore {
   async removeHost(serverId: string): Promise<void> {
     await this.revokePushNotifications({ client: this.getClient(serverId), serverId });
     await this.controllers.get(serverId)?.stopAndRevokeCredential();
+    await this.forgetHost(serverId);
+  }
+
+  private async forgetHost(serverId: string): Promise<void> {
     this.onHostTrustReset(serverId);
     const remaining = this.hosts.filter((daemon) => daemon.serverId !== serverId);
     this.unreadableHosts = forgetUnreadableHost(this.unreadableHosts, serverId);
@@ -3533,6 +3545,8 @@ export class HostRuntimeStore {
       this.connectionStatusStartedAtByServer.set(host.serverId, Date.now());
       controller.subscribe(() => {
         const snapshot = controller.getSnapshot();
+        // A removed host's controller still reports while it stops.
+        if (this.controllers.get(snapshot.serverId) !== controller) return;
         this.syncSessionReplica(snapshot.serverId, snapshot);
         this.syncDirectoryConnection(snapshot.serverId);
         this.syncHostDiscovery(snapshot.serverId);
@@ -3551,6 +3565,16 @@ export class HostRuntimeStore {
           controller.markStartupError(message);
         });
       this.emit(host.serverId);
+    }
+    for (const { serverId, connections } of hosts) {
+      const routed = connections.some((connection) => connection.type === "routed");
+      const release = this.fleetDirectoryDemand.get(serverId);
+      if (routed && !release) {
+        this.fleetDirectoryDemand.set(serverId, this.acquireDirectoryDemand(serverId));
+      } else if (!routed && release) {
+        release();
+        this.fleetDirectoryDemand.delete(serverId);
+      }
     }
   }
 
@@ -3574,6 +3598,8 @@ export class HostRuntimeStore {
     const observation = client.observeHosts();
     const apply = (directory: HostDirectory) => {
       if (this.hostObservations.get(serverId)?.client !== client) return;
+      // A daemon decides only which hosts are reached through itself.
+      if (directory.self.serverId !== serverId) return;
       for (const target of directory.hosts) {
         if (!target.serverId || target.serverId === serverId) continue;
         const { profiles: next } = upsertHostConnectionInProfiles({
@@ -3590,12 +3616,10 @@ export class HostRuntimeStore {
           this.setHostsAndSync(next);
           void this.persistHosts();
         }
-        if (!this.fleetDirectoryDemand.has(target.serverId))
-          this.fleetDirectoryDemand.set(
-            target.serverId,
-            this.acquireDirectoryDemand(target.serverId),
-          );
       }
+      void this.dropUnlistedRoutes(directory).catch((error) =>
+        console.error("[HostRuntime] Failed to save the removal of unlisted hosts", error),
+      );
     };
     const unsubscribe = observation.subscribe({
       snapshot: apply,
@@ -3605,6 +3629,27 @@ export class HostRuntimeStore {
     });
     this.hostObservations.set(serverId, { client, observation, unsubscribe });
     void observation.ready.then(apply).catch(() => undefined);
+  }
+
+  private async dropUnlistedRoutes(directory: HostDirectory): Promise<void> {
+    if (!showsRemovedHosts(directory)) return;
+    const routeId = `via:${directory.self.serverId}`;
+    const listed = new Set(directory.hosts.map((host) => host.serverId));
+    const unlisted = this.hosts.filter(
+      (host) =>
+        !listed.has(host.serverId) &&
+        host.connections.some((connection) => connection.id === routeId),
+    );
+    await Promise.all(
+      unlisted.map(async ({ serverId, connections }) => {
+        if (connections.length === 1) {
+          // The origin already refuses routes to this host, so it is not asked to revoke anything.
+          await this.forgetHost(serverId);
+          return this.revokePushNotifications({ client: null, serverId });
+        }
+        return this.removeConnection(serverId, routeId);
+      }),
+    );
   }
 
   private syncSessionReplica(serverId: string, snapshot: HostRuntimeSnapshot): void {
