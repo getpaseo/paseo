@@ -45,6 +45,7 @@ import {
 } from "@/components/message";
 import { PlanCard } from "@/components/plan-card";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
+import { usePluginAssistantSelectionActions } from "@/plugins/assistant-selection";
 import type { PendingMessageSubmission } from "@/composer/submission/model";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
 import type { PendingPermission } from "@/types/shared";
@@ -562,6 +563,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const workspaceId = resolveStreamWorkspaceId({ context, workspace });
     const workspaceRoot = context.cwd?.trim() || "";
+    const assistantSelectionActions = usePluginAssistantSelectionActions({
+      serverId: resolvedServerId,
+      workspaceId: context.workspaceId,
+      agentId,
+    });
     const agentHistoryPagination = useLoadOlderAgentHistory({
       serverId: resolvedServerId,
       agentId,
@@ -951,12 +957,21 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 client={client}
                 spacing={layoutItem.assistantSpacing}
                 phase={layoutItem.phase}
+                messageId={getStreamItemMessageId(item)}
+                assistantSelectionActions={assistantSelectionActions}
               />
             )}
           </ChatFindExpansion>,
         );
       },
-      [agentId, client, renderWithFileLinks, resolvedServerId, workspaceRoot],
+      [
+        agentId,
+        assistantSelectionActions,
+        client,
+        renderWithFileLinks,
+        resolvedServerId,
+        workspaceRoot,
+      ],
     );
 
     const renderSingleToolCallItem = useCallback(

@@ -20,6 +20,7 @@ import {
   type ImageContextMenuEvent,
   type LinkPressEvent,
   type MarkdownStyle,
+  type TextContextMenuItem,
 } from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
 import { useFindSurface } from "@/agent-stream/chat-find/surface";
@@ -205,6 +206,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   /** Whether `text` may still grow, because more arrives or paced text is not all shown. */
   streaming?: boolean;
   agentCommands?: boolean;
+  /** Extra items for the native selection menu. */
+  contextMenuItems?: TextContextMenuItem[];
   /**
    * Which link and image destinations are allowed.
    * - `"host"` (default): host/workspace file links, host images, and web URLs.
@@ -415,6 +418,8 @@ interface MarkdownPartBodyProps {
   messagePhase: MarkdownPhase;
   httpsOnly: boolean;
   softBreaks: MarkdownSoftBreaks;
+  /** Extra items for the native selection menu. */
+  contextMenuItems?: TextContextMenuItem[];
   revealedText?: string;
   commandHints: CommandHints | null;
   activeForgeShorthand: ReturnType<typeof useForgeShorthand>;
@@ -433,6 +438,7 @@ function MarkdownPartBody({
   messagePhase,
   httpsOnly,
   softBreaks,
+  contextMenuItems,
   revealedText,
   commandHints,
   activeForgeShorthand,
@@ -578,6 +584,7 @@ function MarkdownPartBody({
                     enableTaskListItemToggle={false}
                     enableLinkPreview={false}
                     enableBlockContextMenu={false}
+                    contextMenuItems={contextMenuItems}
                     // JS reveal owns pacing; native fade animation is a separate experiment.
                     streamingAnimation={false}
                     onLinkPress={pressLink}
@@ -650,6 +657,7 @@ const MarkdownPart = memo(function MarkdownPart({
   destinations = "host",
   forgeShorthand = true,
   softBreaks = "break",
+  contextMenuItems,
   matchers,
   revealedText,
   commandHints = null,
@@ -701,6 +709,7 @@ const MarkdownPart = memo(function MarkdownPart({
         messagePhase={messagePhase}
         httpsOnly={httpsOnly}
         softBreaks={softBreaks}
+        contextMenuItems={contextMenuItems}
         revealedText={revealedText}
         commandHints={commandHints}
         activeForgeShorthand={activeForgeShorthand}
@@ -724,6 +733,7 @@ const MarkdownPart = memo(function MarkdownPart({
       messagePhase={messagePhase}
       httpsOnly={httpsOnly}
       softBreaks={softBreaks}
+      contextMenuItems={contextMenuItems}
       revealedText={revealedText}
       commandHints={commandHints}
       activeForgeShorthand={activeForgeShorthand}

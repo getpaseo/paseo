@@ -385,6 +385,9 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
     contribution: PluginCommandCenterItemContribution<PluginText> | PluginCommandCenterActionItem,
   ): PluginCleanup;
   addSlashCommand(contribution: PluginClientSlashCommandContribution<PluginText>): PluginCleanup;
+  addAssistantSelectionAction(
+    contribution: PluginAssistantSelectionActionContribution<PluginText>,
+  ): PluginCleanup;
   addMarkdownMatcher(contribution: PluginMarkdownMatcherContribution): PluginCleanup;
   addHeaderButton(
     contribution: PluginHeaderButtonContribution<PluginText>,
@@ -711,6 +714,20 @@ export type PluginClientSlashCommandContribution<Text extends PluginText = strin
       context: "agent";
       onSubmit(context: PluginAgentCommandContext & { args: string }): void | Promise<void>;
     });
+
+export interface PluginAssistantSelection {
+  /** Rendered text of the selection, not its Markdown source. */
+  text: string;
+  messageId: string;
+}
+
+export interface PluginAssistantSelectionActionContribution<Text extends PluginText = string> {
+  id: string;
+  title: Text;
+  onSelect(
+    context: PluginAgentCommandContext & { selection: PluginAssistantSelection },
+  ): void | Promise<void>;
+}
 
 /** How a matched run of text looks. Any style replaces the link color and underline. */
 export interface PluginMarkdownMatcherStyle {

@@ -56,6 +56,8 @@ export type {
   PluginCommandCenterActionItem,
   PluginCommandCenterItemContribution,
   PluginClientSlashCommandContribution,
+  PluginAssistantSelection,
+  PluginAssistantSelectionActionContribution,
   PluginMarkdownMatcherStyle,
   PluginMarkdownMatcherPressContext,
   PluginMarkdownMatcherContribution,
