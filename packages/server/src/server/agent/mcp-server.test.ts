@@ -90,7 +90,8 @@ import { createGitMutationService } from "../session/git-mutation/git-mutation-s
 import type { GeneratedWorkspaceName } from "../worktree-branch-name-generator.js";
 import type { ForgeService } from "../../services/forge-service.js";
 import { areEquivalentPaths } from "../../utils/path.js";
-import { createTerminalManager, type TerminalManager } from "../../terminal/terminal-manager.js";
+import type { TerminalManager } from "../../terminal/terminal-manager.js";
+import { createNodePtyTerminalManager as createTerminalManager } from "../../terminal/test-utils/node-pty-terminal.js";
 import { startWorkerTerminalManager } from "../../terminal/worker-terminal-manager.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/index";

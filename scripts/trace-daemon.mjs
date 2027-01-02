@@ -173,7 +173,8 @@ async function main() {
   );
 
   const traceDesktop = process.env.PASEO_TRACE_DESKTOP === "1";
-  const terminalModule = "packages/server/dist/server/terminal/terminal.js";
+  const nodePtySpawnHelperModule =
+    "packages/server/dist/server/terminal/pty/internal/node-pty/spawn-helper.js";
   const sherpaModule =
     "packages/server/dist/server/server/speech/providers/local/sherpa/sherpa-onnx-node-loader.js";
   const sherpaEnvModule =
@@ -190,7 +191,7 @@ async function main() {
   // manifests and workspace symlinks used by Node's resolution.
   const runtimeDependencies = new Map([
     ["packages/cli/dist/index.js", ["@getpaseo/server", "@getpaseo/cli/bin/paseo"]],
-    [terminalModule, ["node-pty/package.json"]],
+    [nodePtySpawnHelperModule, ["node-pty/package.json"]],
     [sherpaModule, ["sherpa-onnx-node"]],
     [sherpaEnvModule, ["sherpa-onnx-node/package.json"]],
     [sherpaPackageEntry, [`${sherpaPlatformPackageName()}/package.json`]],
@@ -207,9 +208,9 @@ async function main() {
   // prebuild/build layout are owned by the package, not this trace. Retain the
   // full native directory recursively (e.g. Darwin's spawn-helper and Windows'
   // conpty/conpty.dll + OpenConsole.exe).
-  const terminalRequire = requireFrom(repoRoot, terminalModule);
-  const ptyLoader = terminalRequire.resolve("node-pty/lib/utils");
-  const { dir: ptyNativeDir } = terminalRequire(ptyLoader).loadNativeModule("pty");
+  const nodePtyRequire = requireFrom(repoRoot, nodePtySpawnHelperModule);
+  const ptyLoader = nodePtyRequire.resolve("node-pty/lib/utils");
+  const { dir: ptyNativeDir } = nodePtyRequire(ptyLoader).loadNativeModule("pty");
   const ptyNativeRoot = path.resolve(path.dirname(ptyLoader), ptyNativeDir);
   const ptyNativeFiles = await listNativeFiles(ptyNativeRoot);
 

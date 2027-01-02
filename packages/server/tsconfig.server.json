@@ -43,6 +43,7 @@
     "src/**/*-test.ts",
     "src/**/*-test.tsx",
     "src/**/testing.ts",
+    "src/**/testing/**",
     "src/**/test-fixtures/**",
     "src/**/test/**"
   ]

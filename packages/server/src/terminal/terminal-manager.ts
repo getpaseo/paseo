@@ -10,6 +10,7 @@ import {
   type TerminalActivityTransition,
   type TerminalSession,
 } from "./terminal.js";
+import type { PtyBackend } from "./pty/index.js";
 import { createTerminalId } from "@getpaseo/protocol/terminal-id";
 import { TerminalIdInUseError } from "./terminal-id-in-use-error.js";
 import { type CaptureTerminalLinesResult } from "./terminal-capture.js";
@@ -128,7 +129,14 @@ export interface LocalTerminalManager extends TerminalManager {
   getTerminal(id: string): LocalTerminalSession | undefined;
 }
 
-export function createTerminalManager(): LocalTerminalManager {
+export interface CreateTerminalManagerOptions {
+  ptyBackend: PtyBackend;
+}
+
+export function createTerminalManager(
+  managerOptions: CreateTerminalManagerOptions,
+): LocalTerminalManager {
+  const { ptyBackend } = managerOptions;
   const terminalsByCwd = new Map<string, TerminalSession[]>();
   const terminalsById = new Map<string, LocalTerminalSession>();
   const terminalExitUnsubscribeById = new Map<string, () => void>();
@@ -371,6 +379,7 @@ export function createTerminalManager(): LocalTerminalManager {
       try {
         session = registerSession(
           await createTerminal({
+            ptyBackend,
             id: terminalId,
             cwd: options.cwd,
             workspaceId: options.workspaceId,

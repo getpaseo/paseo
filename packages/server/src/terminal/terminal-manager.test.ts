@@ -1,7 +1,8 @@
 import { it, expect, afterEach } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
-import { createTerminalManager, type TerminalManager } from "./terminal-manager.js";
+import type { TerminalManager } from "./terminal-manager.js";
 import type { TerminalWorkspaceContributionChangedEvent } from "./terminal-manager.js";
+import { createNodePtyTerminalManager as createTerminalManager } from "./test-utils/node-pty-terminal.js";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";

@@ -1,5 +1,5 @@
 import { createFixedRelayControl } from "./test-utils/relay-control.js";
-import { createTerminalManager } from "../terminal/terminal-manager.js";
+import { createNodePtyTerminalManager as createTerminalManager } from "../terminal/test-utils/node-pty-terminal.js";
 import {
   createWorkspaceRuntimeStore,
   type WorkspaceRuntimeStore,

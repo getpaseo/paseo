@@ -13,33 +13,29 @@ import { describe, it, expect, afterEach, onTestFinished, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import {
   buildTerminalEnvironment,
-  assertTerminalCommandCanStart,
-  createTerminal,
-  ensureNodePtySpawnHelperExecutableForCurrentPlatform,
-  resolveTerminalSpawnCommand,
   humanizeProcessTitle,
   normalizeProcessTitle,
   type LocalTerminalSession as TerminalSession,
   exitOutputLines,
 } from "./terminal.js";
+import { createNodePtyBackend } from "./pty/index.js";
+import { resolveTerminalCommand } from "./terminal-command.js";
+import { createNodePtyTerminal as createTerminal } from "./test-utils/node-pty-terminal.js";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
-import * as pty from "node-pty";
 import xterm from "@xterm/headless";
 import { randomUUID } from "node:crypto";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
-import { stripVTControlCharacters } from "node:util";
 import { waitForProcessExit } from "../test-utils/process-probe.js";
 import {
   buildTcpTestProgramScript,
@@ -243,24 +239,6 @@ describe("createTerminal", () => {
     expect(humanizeProcessTitle("/bin/bash /tmp/dev.sh")).toBe("dev.sh");
   });
 
-  // macOS-only: node-pty ships the spawn-helper prebuild only for darwin.
-  it.runIf(isPlatform("darwin"))("ensures darwin prebuild spawn-helper is executable", () => {
-    const packageRoot = createManagedTempDir("terminal-node-pty-helper-");
-    const prebuildDir = join(packageRoot, "prebuilds", `darwin-${process.arch}`);
-    mkdirSync(prebuildDir, { recursive: true });
-    const helperPath = join(prebuildDir, "spawn-helper");
-    writeFileSync(helperPath, "#!/bin/sh\necho helper\n");
-    chmodSync(helperPath, 0o644);
-
-    ensureNodePtySpawnHelperExecutableForCurrentPlatform({
-      packageRoot,
-      platform: "darwin",
-      force: true,
-    });
-
-    expect(statSync(helperPath).mode & 0o111).toBe(0o111);
-  });
-
   it("uses cmd.exe-compatible default shell on Windows", () => {
     expect(resolveDefaultTerminalShell({ platform: "win32", env: {} })).toBe(
       "C:\\Windows\\System32\\cmd.exe",
@@ -275,134 +253,39 @@ describe("createTerminal", () => {
 
   it("passes profile commands through untouched on non-Windows", async () => {
     const resolveExecutable = vi.fn(async () => "/usr/local/bin/claude");
-    const resolved = await resolveTerminalSpawnCommand("claude", ["--foo"], {
+    const resolved = await resolveTerminalCommand("claude", {
       platform: "linux",
       resolveExecutable,
     });
 
-    expect(resolved).toEqual({ command: "claude", args: ["--foo"] });
+    expect(resolved).toBe("claude");
     // Non-Windows must not pay the executable-resolution cost.
     expect(resolveExecutable).not.toHaveBeenCalled();
   });
 
-  it.runIf(isPlatform("linux", "darwin"))(
-    "passes an unescaped multi-line prompt through byte-for-byte on POSIX",
-    async () => {
-      // node-pty spawns directly via execve on POSIX (no shell), so a prompt
-      // substituted into `args` is never re-parsed by anything -- it must
-      // reach the target process exactly as typed, including raw newlines,
-      // quotes, and shell metacharacters that would be dangerous under a
-      // shell but are inert here.
-      const nastyPrompt =
-        'fix the bug\nwhere `git commit -m "wip"` fails\nif $HOME contains a & or | char';
-      const resolveExecutable = vi.fn(async () => "/usr/local/bin/claude");
-
-      const resolvedLinux = await resolveTerminalSpawnCommand("claude", [nastyPrompt], {
-        platform: "linux",
-        resolveExecutable,
-      });
-      const resolvedDarwin = await resolveTerminalSpawnCommand("claude", [nastyPrompt], {
-        platform: "darwin",
-        resolveExecutable,
-      });
-
-      expect(resolvedLinux).toEqual({ command: "claude", args: [nastyPrompt] });
-      expect(resolvedDarwin).toEqual({ command: "claude", args: [nastyPrompt] });
-      expect(resolveExecutable).not.toHaveBeenCalled();
-    },
-  );
-
   it("keeps the original command when it cannot be resolved on Windows", async () => {
-    const resolved = await resolveTerminalSpawnCommand("claude", [], {
+    const resolved = await resolveTerminalCommand("claude", {
       platform: "win32",
       resolveExecutable: async () => null,
     });
 
     // Falls back to the bare command so the terminal surfaces the error itself.
-    expect(resolved).toEqual({ command: "claude", args: [] });
+    expect(resolved).toBe("claude");
   });
 
-  it("routes resolved .cmd shims through cmd.exe on Windows", async () => {
-    const resolved = await resolveTerminalSpawnCommand("claude", ["--foo"], {
-      platform: "win32",
-      env: { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
-      resolveExecutable: async () => "C:\\npm\\claude.cmd",
-    });
-
-    // The `.cmd` branch hands node-pty one cmd.exe command line (a string) instead of an argv
-    // array, so node-pty's own array quoting never runs over it. An argument without a cmd.exe
-    // metacharacter stays as given.
-    expect(resolved).toEqual({
-      command: "C:\\Windows\\System32\\cmd.exe",
-      args: '/d /s /c "C:\\npm\\claude.cmd --foo"',
-    });
-  });
-
-  // The escaping itself is the SDK's shared cmd.exe dialect, tested in
-  // packages/plugin/src/server/process-internal/windows-command.test.ts. These cases pin what a
-  // terminal adds: a prompt line break becomes a space, and a `.cmd` shim counts as a batch script.
-  describe(".cmd shim argument escaping on Windows", () => {
-    async function resolveCmdShimArgs(promptArg: string): Promise<string> {
-      const resolved = await resolveTerminalSpawnCommand("claude", [promptArg], {
+  it("resolves .cmd and .exe paths on Windows while leaving cmd.exe quoting to the PTY backend", async () => {
+    expect(
+      await resolveTerminalCommand("claude", {
         platform: "win32",
-        env: { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
         resolveExecutable: async () => "C:\\npm\\claude.cmd",
-      });
-      const { args } = resolved;
-      if (typeof args !== "string") {
-        throw new Error(`expected a cmd.exe command line, got ${JSON.stringify(args)}`);
-      }
-      return args;
-    }
-
-    it("escapes cmd.exe metacharacters so they reach the shim as text", async () => {
-      expect(await resolveCmdShimArgs("a & b | c")).toBe(
-        '/d /s /c "C:\\npm\\claude.cmd ^"a^ ^&^ b^ ^|^ c^""',
-      );
-      // A caret before each `%` keeps cmd.exe from expanding %PATH%.
-      expect(await resolveCmdShimArgs("100% done %PATH%")).toBe(
-        '/d /s /c "C:\\npm\\claude.cmd ^"100^%^ done^ ^%PATH^%^""',
-      );
-      expect(await resolveCmdShimArgs("a^b")).toBe('/d /s /c "C:\\npm\\claude.cmd ^"a^^b^""');
-    });
-
-    // The shim reads its arguments again when it forwards `%*`, so an argument with a quote is
-    // escaped twice; its quotes would otherwise leave the rest of the line outside a quoted region.
-    it("escapes an argument with a double quote twice for the shim", async () => {
-      expect(await resolveCmdShimArgs('say "hello" now')).toBe(
-        '/d /s /c "C:\\npm\\claude.cmd ^^^"say^^^ \\^^^"hello\\^^^"^^^ now^^^""',
-      );
-      expect(await resolveCmdShimArgs('C:\\path\\ "quoted"')).toBe(
-        '/d /s /c "C:\\npm\\claude.cmd ^^^"C:\\path\\^^^ \\^^^"quoted\\^^^"^^^""',
-      );
-    });
-
-    // cmd.exe ends a command at a line break whatever the quoting. A terminal prompt often has
-    // several lines, so the terminal starts with each line break as a space instead of refusing.
-    it("joins the lines of a prompt with spaces", async () => {
-      expect(await resolveCmdShimArgs("line one\nline two")).toBe(
-        '/d /s /c "C:\\npm\\claude.cmd ^"line^ one^ line^ two^""',
-      );
-      expect(await resolveCmdShimArgs("line one\r\nline two")).toBe(
-        '/d /s /c "C:\\npm\\claude.cmd ^"line^ one^ line^ two^""',
-      );
-    });
-
-    it("handles a multi-line prompt combining quotes, backslashes, and every cmd.exe metacharacter", async () => {
-      const prompt = 'multi\nline "quoted \\path\\" & piped | percent %VAR% ^caret';
-      expect(await resolveCmdShimArgs(prompt)).toBe(
-        '/d /s /c "C:\\npm\\claude.cmd ^^^"multi^^^ line^^^ \\^^^"quoted^^^ \\path\\\\\\^^^"^^^ ^^^&^^^ piped^^^ ^^^|^^^ percent^^^ ^^^%VAR^^^%^^^ ^^^^caret^^^""',
-      );
-    });
-  });
-
-  it("uses the resolved .exe path directly on Windows", async () => {
-    const resolved = await resolveTerminalSpawnCommand("claude", ["--foo"], {
-      platform: "win32",
-      resolveExecutable: async () => "C:\\tools\\claude.exe",
-    });
-
-    expect(resolved).toEqual({ command: "C:\\tools\\claude.exe", args: ["--foo"] });
+      }),
+    ).toBe("C:\\npm\\claude.cmd");
+    expect(
+      await resolveTerminalCommand("claude", {
+        platform: "win32",
+        resolveExecutable: async () => "C:\\tools\\claude.exe",
+      }),
+    ).toBe("C:\\tools\\claude.exe");
   });
 
   it.runIf(isPlatform("linux", "darwin"))(
@@ -689,23 +572,36 @@ describe("createTerminal", () => {
       // that long; blocking the event loop for 6 s makes the delay certain. Spawning and
       // blocking inside a check-phase callback makes the next loop iteration start with the
       // timers phase, so the old 5 s timer always runs before the worker message is delivered.
-      const child = await new Promise<pty.IPty>((resolve) => {
+      const backend = createNodePtyBackend();
+      const env = Object.fromEntries(
+        Object.entries(process.env).filter(
+          (entry): entry is [string, string] => entry[1] !== undefined,
+        ),
+      );
+      let output = "";
+      let resolveExit!: (exitCode: number | null) => void;
+      const exited = new Promise<number | null>((resolve) => {
+        resolveExit = resolve;
+      });
+      await new Promise<void>((resolve) => {
         setImmediate(() => {
-          const spawned = pty.spawn(process.execPath, ["-e", "process.stdout.write('STARTED')"], {
+          backend.spawn({
+            command: process.execPath,
+            args: ["-e", "process.stdout.write('STARTED')"],
             cols: 80,
             rows: 24,
             cwd: realpathSync(tmpdir()),
+            env,
+            onOutput(data) {
+              output += data;
+            },
+            onExit({ exitCode }) {
+              resolveExit(exitCode);
+            },
           });
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);
-          resolve(spawned);
+          resolve();
         });
-      });
-      let output = "";
-      child.onData((data) => {
-        output += data;
-      });
-      const exited = new Promise<number>((resolve) => {
-        child.onExit(({ exitCode }) => resolve(exitCode));
       });
 
       expect(await exited).toBe(0);
@@ -854,19 +750,6 @@ describe("createTerminal", () => {
 
     await waitForLines(session, ["paseo-launch-ok"]);
     expect(getLines(await readTerminalState(session))[0]).toBe("paseo-launch-ok");
-  });
-
-  it("leaves the command check to the terminal itself on Windows", async () => {
-    // Windows resolves inside resolveTerminalSpawnCommand, which has its own
-    // shim handling and its own fallback for an unresolved command.
-    await expect(
-      assertTerminalCommandCanStart({
-        command: "paseo-qa-absent-codex",
-        cwd: realpathSync(tmpdir()),
-        env: { PATH: "/paseo-qa-empty" },
-        platform: "win32",
-      }),
-    ).resolves.toBeUndefined();
   });
 
   it.runIf(isPlatform("linux", "darwin"))(
@@ -1317,13 +1200,16 @@ describe("killAndWait", () => {
     const portFile = join(dir, "program.port");
     const script = join(dir, "kill-and-exit.mts");
     const terminalModule = pathToFileURL(join(import.meta.dirname, "terminal.ts")).href;
+    const ptyModule = pathToFileURL(join(import.meta.dirname, "pty/index.ts")).href;
     const program = buildTcpTestProgramScript(portFile, { ignoreSighup: true });
     writeFileSync(
       script,
       `import { existsSync } from "node:fs";
        import { setTimeout as delay } from "node:timers/promises";
        const { createTerminal } = await import(${JSON.stringify(terminalModule)});
+       const { createNodePtyBackend } = await import(${JSON.stringify(ptyModule)});
        const session = await createTerminal({
+         ptyBackend: createNodePtyBackend(),
          workspaceId: "ws-test",
          cwd: ${JSON.stringify(dir)},
          name: "Stubborn",
@@ -1429,12 +1315,16 @@ describe.runIf(isPlatform("win32"))("Windows slow-start terminal close", () => {
     const gate = writeWindowsSlowStartGate({ dir });
     const script = join(dir, "slow-close.mts");
     const terminalModule = pathToFileURL(join(import.meta.dirname, "terminal.ts")).href;
+    const ptyModule = pathToFileURL(join(import.meta.dirname, "pty/index.ts")).href;
     writeFileSync(
       script,
       `import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
        import { setTimeout as delay } from "node:timers/promises";
        const { createTerminal } = await import(${JSON.stringify(terminalModule)});
+       const { createNodePtyBackend } = await import(${JSON.stringify(ptyModule)});
+       const ptyBackend = createNodePtyBackend();
        const sibling = await createTerminal({
+         ptyBackend,
          workspaceId: "ws-test",
          cwd: ${JSON.stringify(dir)},
          name: "Sibling",
@@ -1443,6 +1333,7 @@ describe.runIf(isPlatform("win32"))("Windows slow-start terminal close", () => {
        });
        writeFileSync(${JSON.stringify(gate.holdFile)}, "1");
        const slow = await createTerminal({
+         ptyBackend,
          workspaceId: "ws-test",
          cwd: ${JSON.stringify(dir)},
          name: "Slow",
@@ -1509,6 +1400,7 @@ describe.runIf(isPlatform("win32"))("Windows slow-start terminal close", () => {
     writeFileSync(gate.holdFile, "1");
     const script = join(dir, `slow-stubborn-${phase}.mts`);
     const terminalModule = pathToFileURL(join(import.meta.dirname, "terminal.ts")).href;
+    const ptyModule = pathToFileURL(join(import.meta.dirname, "pty/index.ts")).href;
     const program = buildTcpTestProgramScript(portFile, {
       ignoreSighup: true,
       body: 'process.stdout.write("stubborn-ready\\n");',
@@ -1582,7 +1474,9 @@ describe.runIf(isPlatform("win32"))("Windows slow-start terminal close", () => {
       `import { existsSync, writeFileSync } from "node:fs";
        import { setTimeout as delay } from "node:timers/promises";
        const { createTerminal } = await import(${JSON.stringify(terminalModule)});
+       const { createNodePtyBackend } = await import(${JSON.stringify(ptyModule)});
        const session = await createTerminal({
+         ptyBackend: createNodePtyBackend(),
          workspaceId: "ws-test",
          cwd: ${JSON.stringify(dir)},
          name: "SlowStubborn",
@@ -1633,91 +1527,6 @@ describe.runIf(isPlatform("win32"))("Windows slow-start terminal close", () => {
   it("does not leave a stubborn program alive when it finishes starting during force wait", async () => {
     await runStubbornLateStartScenario("during-force");
   }, 60_000);
-});
-
-// The escaping tests above assert the command line we generate. This one runs
-// it: a real cmd.exe launches a real .cmd shim, which echoes the argv it was
-// handed. It is the only check that proves cmd.exe's tokenizer reconstructs
-// the prompt instead of executing part of it, which is the failure the
-// escaping exists to prevent (the CVE-2024-27980 class).
-describe.runIf(isPlatform("win32"))(".cmd shim argv round-trip on Windows", () => {
-  const argvMarker = "__PASEO_ARGV__";
-
-  function writeArgvEchoShim(): { dir: string; cmdPath: string } {
-    const dir = createManagedTempDir("paseo-cmd-shim-");
-    const cmdPath = join(dir, "echoargv.cmd");
-    const scriptPath = join(dir, "echoargv.js");
-    writeFileSync(
-      scriptPath,
-      `process.stdout.write(${JSON.stringify(argvMarker)} + JSON.stringify(process.argv.slice(2)) + "\\n");\n`,
-    );
-    writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`);
-    return { dir, cmdPath };
-  }
-
-  function runCommandLine(command: string, args: string, cwd: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const terminal = pty.spawn(command, args, { cwd, cols: 500, rows: 30 });
-      let output = "";
-      const dataDisposable = terminal.onData((data) => {
-        output += data;
-      });
-      const timeout = setTimeout(() => {
-        terminal.kill();
-        reject(new Error("Timed out waiting for cmd.exe fixture"));
-      }, 10_000);
-      timeout.unref();
-      terminal.onExit(({ exitCode }) => {
-        clearTimeout(timeout);
-        dataDisposable.dispose();
-        if (exitCode !== 0) {
-          reject(new Error(`cmd.exe fixture exited ${exitCode}: ${output}`));
-          return;
-        }
-        resolve(output);
-      });
-    });
-  }
-
-  async function roundTrip(promptArg: string): Promise<string[]> {
-    const { dir, cmdPath } = writeArgvEchoShim();
-    const resolved = await resolveTerminalSpawnCommand("echoargv", [promptArg], {
-      platform: "win32",
-      env: process.env,
-      resolveExecutable: async () => cmdPath,
-    });
-    if (typeof resolved.args !== "string") {
-      throw new Error(`expected a cmd.exe command line, got ${JSON.stringify(resolved.args)}`);
-    }
-    const output = await runCommandLine(resolved.command, resolved.args, dir);
-    const cleanOutput = stripVTControlCharacters(output);
-    const markerIndex = cleanOutput.lastIndexOf(argvMarker);
-    if (markerIndex === -1) {
-      throw new Error(`expected argv marker, got ${output}`);
-    }
-    const argvJson = cleanOutput.slice(markerIndex + argvMarker.length).split(/\r?\n/, 1)[0];
-    const argv: unknown = JSON.parse(argvJson);
-    if (!Array.isArray(argv) || !argv.every((arg) => typeof arg === "string")) {
-      throw new Error(`expected string argv, got ${output}`);
-    }
-    return argv;
-  }
-
-  it("passes cmd.exe metacharacters through as literal text", async () => {
-    expect(await roundTrip("a & b | c")).toEqual(["a & b | c"]);
-    expect(await roundTrip("100% done %PATH%")).toEqual(["100% done %PATH%"]);
-    expect(await roundTrip("a^b")).toEqual(["a^b"]);
-    expect(await roundTrip('say "hi"')).toEqual(['say "hi"']);
-    expect(await roundTrip("c:\\path\\to\\thing")).toEqual(["c:\\path\\to\\thing"]);
-  });
-
-  it("does not let a metacharacter start a second command", async () => {
-    expect(await roundTrip("safe & echo pwned")).toEqual(["safe & echo pwned"]);
-  });
-
-  it("normalizes newlines to spaces rather than splitting the command", async () => {
-    expect(await roundTrip("first\nsecond")).toEqual(["first second"]);
-  });
 });
 
 describe("OSC 7501 program status", () => {

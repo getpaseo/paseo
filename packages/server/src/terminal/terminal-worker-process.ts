@@ -6,6 +6,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { currentBootId } from "../server/pid-lock.js";
 import { PRIVATE_FILE_MODE } from "../server/private-files.js";
+import { createNodePtyBackend } from "./pty/index.js";
 import { createTerminalManager } from "./terminal-manager.js";
 import { TerminalOutputCoalescer } from "./terminal-output-coalescer.js";
 import type { TerminalExitInfo, LocalTerminalSession } from "./terminal.js";
@@ -179,7 +180,7 @@ function runWorker(argv: string[]): void {
   // PASEO_TERMINAL_WORKER_PROTOCOL_OVERRIDE <= 9 select the legacy v8 codec so
   // live-upgrade and reap tests exercise real cross-codec handshakes.
   const frameCodec = frameCodecForProtocolVersion(protocolVersion);
-  const manager = createTerminalManager();
+  const manager = createTerminalManager({ ptyBackend: createNodePtyBackend() });
   const inspector = createTerminalWorkerProcessInspector();
   const sessionsById = new Map<string, LocalTerminalSession>();
   const unsubscribeByTerminalId = new Map<string, Array<() => void>>();
@@ -206,10 +207,9 @@ function runWorker(argv: string[]): void {
   // creates keeps an async spawn failure attributable to exactly one request.
   let createTerminalQueue: Promise<void> = Promise.resolve();
 
-  // node-pty completes its Windows conpty spawn asynchronously on a separate
-  // conout worker thread. When that spawn fails (bad cwd, missing command, etc.)
-  // it throws an exception there that cannot be caught at the call site and would
-  // otherwise crash this worker process and sever every existing terminal.
+  // Windows ConPTY completes part of its startup on an internal worker thread, so an
+  // unexpected native spawn failure can surface as an uncaught exception outside the
+  // call site. Keep the worker alive and attribute the failure to the serialized create.
   process.on("uncaughtException", (error) => {
     console.error("Terminal worker uncaught exception (kept alive):", error);
     reportInFlightTerminalCreateFailure(error);
