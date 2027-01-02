@@ -13,6 +13,7 @@ import { basename, join } from "node:path";
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
+import { createIdleRuntimeSweep } from "../test-utils/idle-runtime-sweep.js";
 import { relative } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -3918,6 +3919,67 @@ test("plugin without a runtime safety capability uses baseline collection withou
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test.each(["fails during a turn", "closes while idle"] as const)(
+  "idle cleanup releases a plugin session whose runtime %s",
+  async (ending) => {
+    const home = await mkdtemp(join(tmpdir(), "plugin-dead-cleanup-"));
+    const logger = createTestLogger();
+    const storage = new AgentStorage(join(home, "agents"), logger);
+    let sessionId = "";
+    const harness = createProviderHarness({
+      capabilities: [...CAPABILITIES, "session.can_stop_runtime"],
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.prompt") return false;
+        sessionId = input.sessionId;
+        const turn = { type: "session.turn", sessionId, turnId: "turn-1" } as const;
+        emit({
+          type: "session.prompt_result",
+          sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: { type: "turn", turnId: turn.turnId },
+        });
+        emit({ ...turn, state: "started" });
+        if (ending === "fails during a turn") {
+          emit({
+            type: "session.runtime_failed",
+            sessionId,
+            error: { message: "Process exited" },
+          });
+        } else emit({ ...turn, state: "completed" });
+        return true;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(logger);
+    registry.replace([harness.registration]);
+    const manager = new AgentManager({ clients: registry.clients(), registry: storage, logger });
+    const agent = await manager.createAgent(
+      { provider: harness.registration.id, cwd: home },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const cleanup = createIdleRuntimeSweep(manager, logger);
+    try {
+      await manager.runAgent(agent.id, "work").catch(() => undefined);
+      if (ending === "closes while idle") harness.emit({ type: "session.closed", sessionId });
+
+      const sweep = await cleanup.sweep();
+
+      expect(sweep.failures).toEqual([]);
+      expect(sweep.collected).toHaveLength(1);
+      expect(manager.getAgent(agent.id)).toBeNull();
+      expect(harness.inputs.filter((input) => input.type === "session.can_stop_runtime")).toEqual(
+        [],
+      );
+    } finally {
+      await cleanup.close();
+      await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+      await registry.shutdown();
+      await storage.flush();
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
 
 test("plugin provider import launches with runtime MCP servers and returns only saved configuration", async () => {
   const harness = createProviderHarness();

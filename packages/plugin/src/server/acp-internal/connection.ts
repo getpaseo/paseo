@@ -3389,14 +3389,10 @@ class AcpRuntime {
    * when they hold turns open: the others, such as daemons, outlive turns by design.
    */
   canStopRuntime(): boolean {
-    return !(
-      this.hasPendingWork() ||
-      this.activeInterrupt !== null ||
-      this.activeRetirement !== null ||
-      this.pendingCompactions.size > 0 ||
-      this.vendorToolCalls.size > 0 ||
-      this.hasQualifyingOpenTools()
-    );
+    const isStopping = this.activeInterrupt !== null || this.activeRetirement !== null;
+    const hasUnfinishedRows = this.pendingCompactions.size > 0 || this.vendorToolCalls.size > 0;
+    const hasWorkInFlight = this.hasPendingWork() || this.hasQualifyingOpenTools();
+    return !(isStopping || hasUnfinishedRows || hasWorkInFlight);
   }
 
   private cancelPendingPermissions(): boolean {
