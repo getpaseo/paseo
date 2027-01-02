@@ -960,6 +960,7 @@ interface ToggleRealtimeVoiceContext {
     | {
         isVoiceSwitching: boolean;
         isVoiceModeForAgent: (serverId: string, agentId: string) => boolean;
+        ownsVoiceForAgent: (serverId: string, agentId: string) => boolean;
         startVoice: (serverId: string, agentId: string) => Promise<unknown>;
       }
     | null
@@ -980,10 +981,12 @@ function toggleRealtimeVoiceImpl(ctx: ToggleRealtimeVoiceContext): void {
     return;
   }
   if (ctx.voice.isVoiceSwitching) return;
-  if (ctx.voice.isVoiceModeForAgent(ctx.voiceServerId, ctx.voiceAgentId)) {
+  // Only this client's own capture may be stopped here; another device armed the agent otherwise.
+  if (ctx.voice.ownsVoiceForAgent(ctx.voiceServerId, ctx.voiceAgentId)) {
     void ctx.handleStopRealtimeVoice();
     return;
   }
+  if (ctx.voice.isVoiceModeForAgent(ctx.voiceServerId, ctx.voiceAgentId)) return;
   if (ctx.isAgentRunning) {
     ctx.toast.error(ctx.interruptBeforeVoiceMessage);
     return;
@@ -1087,12 +1090,12 @@ function queueMessageImpl(ctx: QueueMessageContext): void {
 }
 
 function computeIsRealtimeVoiceForAgent(
-  voice: { isVoiceModeForAgent: (serverId: string, agentId: string) => boolean } | null | undefined,
+  voice: { ownsVoiceForAgent: (serverId: string, agentId: string) => boolean } | null | undefined,
   voiceServerId: string | undefined,
   voiceAgentId: string | undefined,
 ): boolean {
   if (!voice || !voiceServerId || !voiceAgentId) return false;
-  return voice.isVoiceModeForAgent(voiceServerId, voiceAgentId);
+  return voice.ownsVoiceForAgent(voiceServerId, voiceAgentId);
 }
 
 function isDictationCapturing(status: DictationStatus): boolean {

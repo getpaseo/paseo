@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import type { VoiceSpeakHandler } from "../../voice-types.js";
+import { VoiceModeActiveOnAnotherDeviceError, type VoiceSpeakHandler } from "../../voice-types.js";
 import { EventEmitter } from "node:events";
 import pino from "pino";
 import { describe, expect, test, vi } from "vitest";
@@ -703,5 +703,128 @@ describe("VoiceSession streaming transcription", () => {
     await voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-off");
 
     expect(reloads[1]?.toolPolicy).toEqual(ownPolicy);
+  });
+});
+
+describe("VoiceSession cross-client voice ownership", () => {
+  test("second session arming an agent another session already holds gets a typed error and keeps the holder's handler", async () => {
+    const shared = new Map<string, { handler: VoiceSpeakHandler; sessionId: string }>();
+    const makeSession = (sessionId: string) => {
+      const host = createFakeHost();
+      const detector = new FakeVoiceTurnDetectionSession();
+      const sttSession = new FakeVoiceSttSession();
+      const voiceSession = new VoiceSession({
+        host,
+        logger: pino({ level: "silent" }),
+        sessionId,
+        sttLanguage: "en",
+        tts: null,
+        stt: { id: "local", createSession: vi.fn(() => sttSession) },
+        voice: {
+          turnDetection: { id: "local", createSession: vi.fn(() => detector) },
+        },
+        voiceBridge: {
+          registerVoiceSpeakHandler: (agentId, handler, ownerSessionId) => {
+            const existing = shared.get(agentId);
+            if (existing && existing.sessionId !== ownerSessionId) {
+              throw new VoiceModeActiveOnAnotherDeviceError();
+            }
+            shared.set(agentId, { handler, sessionId: ownerSessionId });
+          },
+          unregisterVoiceSpeakHandler: (agentId, ownerSessionId) => {
+            const existing = shared.get(agentId);
+            if (existing?.sessionId === ownerSessionId) shared.delete(agentId);
+          },
+        },
+      });
+      return { voiceSession, host };
+    };
+
+    const sessionA = makeSession("session-a");
+    const sessionB = makeSession("session-b");
+
+    await sessionA.voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-a-on");
+    expect(sessionA.voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(true);
+    expect(shared.get(VOICE_AGENT_ID)?.sessionId).toBe("session-a");
+
+    await sessionB.voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-b-on");
+    expect(sessionB.voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(false);
+    expect(shared.get(VOICE_AGENT_ID)?.sessionId).toBe("session-a");
+    expect(sessionB.host.emitted).toContainEqual({
+      type: "set_voice_mode_response",
+      payload: {
+        requestId: "req-b-on",
+        enabled: false,
+        agentId: null,
+        accepted: false,
+        error: "Voice mode is active on another device",
+        reasonCode: "VOICE_MODE_ACTIVE_ON_ANOTHER_DEVICE",
+      },
+    });
+    expect(
+      sessionA.host.emitted.filter(
+        (message) =>
+          message.type === "set_voice_mode_response" && message.payload.accepted === false,
+      ),
+    ).toEqual([]);
+
+    await sessionA.voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-a-off");
+    expect(shared.has(VOICE_AGENT_ID)).toBe(false);
+  });
+});
+
+describe("VoiceSession voice owner tokens", () => {
+  test("two sources sharing a logical sessionId still own voice separately", async () => {
+    const shared = new Map<string, { handler: VoiceSpeakHandler; ownerId: string }>();
+    const makeSession = (voiceOwnerId: string) => {
+      const host = createFakeHost();
+      const detector = new FakeVoiceTurnDetectionSession();
+      const sttSession = new FakeVoiceSttSession();
+      const voiceSession = new VoiceSession({
+        host,
+        logger: pino({ level: "silent" }),
+        // Direct and relay sockets of one client share the logical session id.
+        sessionId: "shared-session",
+        voiceOwnerId,
+        sttLanguage: "en",
+        tts: null,
+        stt: { id: "local", createSession: vi.fn(() => sttSession) },
+        voice: {
+          turnDetection: { id: "local", createSession: vi.fn(() => detector) },
+        },
+        voiceBridge: {
+          registerVoiceSpeakHandler: (agentId, handler, ownerId) => {
+            const existing = shared.get(agentId);
+            if (existing && existing.ownerId !== ownerId) {
+              throw new VoiceModeActiveOnAnotherDeviceError();
+            }
+            shared.set(agentId, { handler, ownerId });
+          },
+          unregisterVoiceSpeakHandler: (agentId, ownerId) => {
+            const existing = shared.get(agentId);
+            if (existing?.ownerId === ownerId) shared.delete(agentId);
+          },
+        },
+      });
+      return { voiceSession, host };
+    };
+
+    const direct = makeSession("owner-direct");
+    const relay = makeSession("owner-relay");
+
+    await direct.voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-direct-on");
+    expect(shared.get(VOICE_AGENT_ID)?.ownerId).toBe("owner-direct");
+
+    await relay.voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-relay-on");
+    expect(relay.voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(false);
+    expect(shared.get(VOICE_AGENT_ID)?.ownerId).toBe("owner-direct");
+
+    // Disarming the relay source must not unregister the direct source's handler.
+    await relay.voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-relay-off");
+    expect(shared.get(VOICE_AGENT_ID)?.ownerId).toBe("owner-direct");
+    expect(direct.voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(true);
+
+    await direct.voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-direct-off");
+    expect(shared.has(VOICE_AGENT_ID)).toBe(false);
   });
 });

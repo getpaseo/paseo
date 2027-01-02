@@ -779,10 +779,16 @@ export interface SessionOptions {
     turnDetection?: Resolvable<TurnDetectionProvider | null>;
   };
   voiceBridge?: {
-    registerVoiceSpeakHandler?: (agentId: string, handler: VoiceSpeakHandler) => void;
-    unregisterVoiceSpeakHandler?: (agentId: string) => void;
+    registerVoiceSpeakHandler?: (
+      agentId: string,
+      handler: VoiceSpeakHandler,
+      ownerId: string,
+    ) => void;
+    unregisterVoiceSpeakHandler?: (agentId: string, ownerId: string) => void;
     registerVoiceCallerContext?: (agentId: string, context: VoiceCallerContext) => void;
     unregisterVoiceCallerContext?: (agentId: string) => void;
+    /** Agents whose voice mode is armed on any device, replayed to new subscribers. */
+    listActiveVoiceAgents?: () => string[];
   };
   dictation?: {
     finalTimeoutMs?: number;
@@ -4179,6 +4185,7 @@ export class Session {
           source,
         );
         this.refreshObservationProducers();
+        this.reconcileVoiceModeState(source, msg.events);
         if (!msg.events.includes("checkout_status_update")) return undefined;
         return this.workspaceObservation.reconcileNow().catch(async (error) => {
           await owner.release();
@@ -11758,6 +11765,20 @@ export class Session {
     return pending;
   }
 
+  /** Tells a new voice_mode_state subscriber which agents other devices already hold armed. */
+  private reconcileVoiceModeState(
+    onlySource: object | undefined,
+    events: readonly SessionEventSubscription[],
+  ): void {
+    if (!onlySource || !events.includes("voice_mode_state")) return;
+    for (const agentId of this.voiceSessions.activeVoiceAgents) {
+      this.emitSubscribedEvent(
+        { type: "voice_mode_state", payload: { agentId, enabled: true } },
+        onlySource,
+      );
+    }
+  }
+
   private emitForSource(msg: SessionOutboundMessage, source?: object): void {
     if (source && this.onMessageToSource) {
       const authorized = this.delivery.authorizeReply(msg, source);
@@ -11917,6 +11938,7 @@ function sessionEventCategory(message: SessionOutboundMessage): SessionEventSubs
     case "agent.provider_subagents.update":
     case "agent.background_work.update":
     case "terminal_attention_required":
+    case "voice_mode_state":
     case "plugin.notification":
     case "activity_log":
     case "hub.execution.agent.update":
@@ -11946,6 +11968,7 @@ function legacyWantsEvent(
       return capabilities.has(CLIENT_CAPS.providerSubagents);
     // Old apps parse outbound messages strictly and do not know this type.
     case "agent.background_work.update":
+    case "voice_mode_state":
     case "plugin.notification":
     // Older apps poll usage instead; this event only reaches sources that ask for it.
     case "status.usage_report_changed":

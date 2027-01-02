@@ -41,6 +41,8 @@ export interface VoiceRuntimeSnapshot {
   isMuted: boolean;
   activeServerId: string | null;
   activeAgentId: string | null;
+  /** Agents voice-armed by any device (including other clients), as "serverId:agentId". */
+  activeVoiceAgentKeys: string[];
 }
 
 export interface VoiceRuntimeTelemetrySnapshot {
@@ -132,6 +134,7 @@ const INITIAL_SNAPSHOT: VoiceRuntimeSnapshot = {
   isMuted: false,
   activeServerId: null,
   activeAgentId: null,
+  activeVoiceAgentKeys: [],
 };
 
 const INITIAL_TELEMETRY: VoiceRuntimeTelemetrySnapshot = {
@@ -149,7 +152,9 @@ function snapshotsEqual(left: VoiceRuntimeSnapshot, right: VoiceRuntimeSnapshot)
     left.isVoiceSwitching === right.isVoiceSwitching &&
     left.isMuted === right.isMuted &&
     left.activeServerId === right.activeServerId &&
-    left.activeAgentId === right.activeAgentId
+    left.activeAgentId === right.activeAgentId &&
+    left.activeVoiceAgentKeys.length === right.activeVoiceAgentKeys.length &&
+    left.activeVoiceAgentKeys.every((key, index) => key === right.activeVoiceAgentKeys[index])
   );
 }
 
@@ -180,7 +185,13 @@ export interface VoiceRuntime {
   stopSpokenReply(): void;
   destroy(): Promise<void>;
   toggleMute(): void;
+  /** Voice mode is on for the agent on any device, including this one. */
   isVoiceModeForAgent(serverId: string, agentId: string): boolean;
+  /** This client holds local capture for the agent; only it may stop or mute that voice. */
+  ownsVoiceForAgent(serverId: string, agentId: string): boolean;
+  onVoiceModeState(serverId: string, agentId: string, enabled: boolean): void;
+  /** Drops cached remote ownership for one server before a reconciling snapshot replays it. */
+  onVoiceModeSnapshot(serverId: string): void;
   shouldPlayVoiceAudio(serverId: string): boolean;
   onAssistantAudioStarted(serverId: string): void;
   onAssistantAudioFinished(serverId: string): void;
@@ -550,7 +561,19 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     state.lastDisplayVolumePublishMs = 0;
     uploader.reset();
     resetCaptureTelemetry();
-    patchSnapshot({ ...INITIAL_SNAPSHOT });
+    // Remote devices keep holding their agents; clearing local capture must not hide them.
+    patchSnapshot((prev) => ({
+      ...INITIAL_SNAPSHOT,
+      activeVoiceAgentKeys: prev.activeVoiceAgentKeys,
+    }));
+  }
+
+  function ownsVoiceForAgent(serverId: string, agentId: string): boolean {
+    return (
+      state.snapshot.isVoiceMode &&
+      state.snapshot.activeServerId === serverId &&
+      state.snapshot.activeAgentId === agentId
+    );
   }
 
   function publishDisplayVolume(level: number, nowMs: number): void {
@@ -898,10 +921,38 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
     isVoiceModeForAgent(serverId, agentId) {
       return (
-        state.snapshot.isVoiceMode &&
-        state.snapshot.activeServerId === serverId &&
-        state.snapshot.activeAgentId === agentId
+        ownsVoiceForAgent(serverId, agentId) ||
+        state.snapshot.activeVoiceAgentKeys.includes(`${serverId}:${agentId}`)
       );
+    },
+
+    ownsVoiceForAgent,
+
+    onVoiceModeSnapshot(serverId) {
+      const prefix = `${serverId}:`;
+      patchSnapshot((prev) => {
+        const kept = prev.activeVoiceAgentKeys.filter((key) => !key.startsWith(prefix));
+        if (kept.length === prev.activeVoiceAgentKeys.length) {
+          return prev;
+        }
+        return { ...prev, activeVoiceAgentKeys: kept };
+      });
+    },
+
+    onVoiceModeState(serverId, agentId, enabled) {
+      const key = `${serverId}:${agentId}`;
+      patchSnapshot((prev) => {
+        const has = prev.activeVoiceAgentKeys.includes(key);
+        if (enabled === has) {
+          return prev;
+        }
+        return {
+          ...prev,
+          activeVoiceAgentKeys: enabled
+            ? [...prev.activeVoiceAgentKeys, key]
+            : prev.activeVoiceAgentKeys.filter((value) => value !== key),
+        };
+      });
     },
 
     shouldPlayVoiceAudio: acceptsVoiceEvents,

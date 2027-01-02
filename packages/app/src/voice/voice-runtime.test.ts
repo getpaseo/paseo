@@ -807,4 +807,68 @@ describe("voice runtime", () => {
     expect(listener).not.toHaveBeenCalled();
     unsubscribe();
   });
+
+  it("shows voice mode on for an agent armed on another device until it is disarmed", () => {
+    const adapter = createSessionAdapter();
+    const { runtime } = createRuntime();
+    runtime.registerSession(adapter);
+    const listener = vi.fn();
+    runtime.subscribe(listener);
+
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-1")).toBe(false);
+    runtime.onVoiceModeState("server-1", "agent-1", true);
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-1")).toBe(true);
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-2")).toBe(false);
+    expect(runtime.getSnapshot().activeVoiceAgentKeys).toEqual(["server-1:agent-1"]);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    runtime.onVoiceModeState("server-1", "agent-1", true);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    runtime.onVoiceModeState("server-1", "agent-1", false);
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-1")).toBe(false);
+    expect(runtime.getSnapshot().activeVoiceAgentKeys).toEqual([]);
+  });
+
+  it("keeps remote voice status apart from voice this client owns", async () => {
+    const { runtime } = createRuntime();
+    runtime.registerSession(createSessionAdapter());
+    await runtime.startVoice("server-1", "agent-1");
+    runtime.onVoiceModeState("server-1", "agent-2", true);
+
+    expect(runtime.ownsVoiceForAgent("server-1", "agent-1")).toBe(true);
+    expect(runtime.ownsVoiceForAgent("server-1", "agent-2")).toBe(false);
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-2")).toBe(true);
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-1")).toBe(true);
+  });
+
+  it("keeps another device's voice ownership when local voice stops", async () => {
+    const { runtime } = createRuntime();
+    runtime.registerSession(createSessionAdapter());
+    runtime.onVoiceModeState("server-1", "agent-b", true);
+    await runtime.startVoice("server-1", "agent-a");
+
+    await runtime.stopVoice();
+
+    expect(runtime.getSnapshot().isVoiceMode).toBe(false);
+    expect(runtime.getSnapshot().activeVoiceAgentKeys).toEqual(["server-1:agent-b"]);
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-b")).toBe(true);
+    expect(runtime.ownsVoiceForAgent("server-1", "agent-b")).toBe(false);
+  });
+
+  it("replaces cached voice ownership for one server when a snapshot reconciles", () => {
+    const { runtime } = createRuntime();
+    runtime.onVoiceModeState("server-1", "agent-stale", true);
+    runtime.onVoiceModeState("server-2", "agent-other", true);
+
+    runtime.onVoiceModeSnapshot("server-1");
+
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-stale")).toBe(false);
+    expect(runtime.isVoiceModeForAgent("server-2", "agent-other")).toBe(true);
+    runtime.onVoiceModeState("server-1", "agent-live", true);
+    expect(runtime.getSnapshot().activeVoiceAgentKeys).toEqual([
+      "server-2:agent-other",
+      "server-1:agent-live",
+    ]);
+  });
 });

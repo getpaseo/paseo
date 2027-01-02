@@ -377,6 +377,7 @@ interface SessionForTestBaseOptions {
   hubExecutionAgents?: SessionOptions["hubExecutionAgents"];
   stt?: SessionOptions["stt"];
   voice?: SessionOptions["voice"];
+  voiceBridge?: SessionOptions["voiceBridge"];
   paseoHome?: string;
   serverId?: SessionOptions["serverId"];
   daemonVersion?: SessionOptions["daemonVersion"];
@@ -565,6 +566,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     getDaemonTcpPort: options.getDaemonTcpPort,
     getDaemonTcpHost: options.getDaemonTcpHost,
     voice: options.voice,
+    voiceBridge: options.voiceBridge,
     serverId: options.serverId,
     daemonVersion: options.daemonVersion,
     daemonRuntimeConfig: options.daemonRuntimeConfig,
@@ -10041,6 +10043,76 @@ describe("session snapshot lastSettledTurnId round-trip", () => {
       await session.cleanup();
     }
   });
+});
+
+test("replays armed voice agents to a new voice_mode_state subscriber", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const targeted: Array<{ source: object; message: SessionOutboundMessage }> = [];
+  const session = createSessionForTest({
+    messages,
+    targetedMessages: targeted,
+    voiceBridge: { listActiveVoiceAgents: () => ["agent-armed"] },
+  });
+  const first = {};
+  const second = {};
+  session.updateClientCapabilities({ owned_subscriptions: true }, first);
+  session.updateClientCapabilities({ owned_subscriptions: true }, second);
+  const voiceStatesTo = (source: object) =>
+    targeted
+      .filter((entry) => entry.source === source && entry.message.type === "voice_mode_state")
+      .map((entry) => entry.message);
+
+  await session.handleMessage(
+    {
+      type: "session.events.set_subscription.request",
+      requestId: "voice-first",
+      events: ["voice_mode_state"],
+    },
+    first,
+  );
+  const armed = {
+    type: "voice_mode_state",
+    payload: { agentId: "agent-armed", enabled: true, subscriptionId: expect.any(String) },
+  };
+  expect(voiceStatesTo(first)).toEqual([armed]);
+  expect(voiceStatesTo(second)).toEqual([]);
+
+  await session.handleMessage(
+    {
+      type: "session.events.set_subscription.request",
+      requestId: "voice-second",
+      events: ["voice_mode_state"],
+    },
+    second,
+  );
+  expect(voiceStatesTo(second)).toEqual([armed]);
+
+  targeted.length = 0;
+  session.publish({
+    type: "voice_mode_state",
+    payload: { agentId: "agent-armed", enabled: false },
+  });
+  const published = targeted.filter((entry) => entry.message.type === "voice_mode_state");
+  expect(published.map((entry) => entry.source)).toEqual([first, second]);
+  expect(published[0]?.message).toMatchObject({
+    type: "voice_mode_state",
+    payload: { agentId: "agent-armed", enabled: false },
+  });
+
+  // Legacy sources never receive voice_mode_state: old apps parse outbound strictly.
+  const legacyMessages: SessionOutboundMessage[] = [];
+  const legacySession = createSessionForTest({
+    messages: legacyMessages,
+    voiceBridge: { listActiveVoiceAgents: () => ["agent-armed"] },
+  });
+  legacySession.updateClientCapabilities({}, {});
+  legacySession.publish({
+    type: "voice_mode_state",
+    payload: { agentId: "agent-armed", enabled: false },
+  });
+  expect(legacyMessages.filter((message) => message.type === "voice_mode_state")).toEqual([]);
+  await legacySession.cleanup();
+  await session.cleanup();
 });
 
 describe("handleWaitForFinish long timeouts", () => {

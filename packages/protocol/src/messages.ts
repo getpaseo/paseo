@@ -3039,6 +3039,18 @@ export const SetVoiceModeResponseMessageSchema = z.object({
   }),
 });
 
+// Sent through the voice_mode_state owned subscription whenever an agent's voice-mode ownership
+// changes, and replayed to a subscriber when it subscribes. Voice audio is held by one device;
+// other sessions use this to show the real toggle state.
+export const VoiceModeStateMessageSchema = z.object({
+  type: z.literal("voice_mode_state"),
+  payload: z.object({
+    subscriptionId: z.string().optional(),
+    agentId: z.string(),
+    enabled: z.boolean(),
+  }),
+});
+
 export const AgentPermissionResponseMessageSchema = z.object({
   type: z.literal("agent_permission_response"),
   agentId: z.string(),
@@ -4185,6 +4197,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "agent.provider_subagents.update",
   "agent.background_work.update",
   "terminal_attention_required",
+  // Agents whose voice mode another device holds, so every session can show the real toggle state.
+  "voice_mode_state",
   "plugin.notification",
   "status.server_info",
   "status.daemon_config_changed",
@@ -9201,6 +9215,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SendAgentMessageResponseMessageSchema,
   AgentProviderSwitchResponseMessageSchema,
   SetVoiceModeResponseMessageSchema,
+  VoiceModeStateMessageSchema,
   DaemonGetStatusResponseSchema,
   DaemonTailscaleSetResponseSchema,
   DaemonRelaySetResponseSchema,
@@ -9450,6 +9465,7 @@ export type AgentProviderSwitchResponseMessage = z.infer<
   typeof AgentProviderSwitchResponseMessageSchema
 >;
 export type SetVoiceModeResponseMessage = z.infer<typeof SetVoiceModeResponseMessageSchema>;
+export type VoiceModeStateMessage = z.infer<typeof VoiceModeStateMessageSchema>;
 export type SetAgentModeResponseMessage = z.infer<typeof SetAgentModeResponseMessageSchema>;
 export type SetAgentModelResponseMessage = z.infer<typeof SetAgentModelResponseMessageSchema>;
 export type SetAgentThinkingResponseMessage = z.infer<typeof SetAgentThinkingResponseMessageSchema>;

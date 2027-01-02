@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import type { OwnedOperation, SessionDelivery } from "../owned-subscriptions/index.js";
 import { VoiceSession, type VoiceSessionOptions } from "./voice-session.js";
@@ -33,6 +34,11 @@ export class VoiceSessions {
     private readonly delivery: SessionDelivery,
     private readonly demandChanged: () => void,
   ) {}
+
+  /** Agents whose voice mode any device holds armed right now. */
+  get activeVoiceAgents(): string[] {
+    return this.options.voiceBridge?.listActiveVoiceAgents?.() ?? [];
+  }
 
   get hasDemand(): boolean {
     return [...this.sources.values()].some((source) => !source.closing);
@@ -79,6 +85,8 @@ export class VoiceSessions {
       voice: new VoiceSession({
         ...this.options,
         host: { ...this.options.host, emit: (message) => owner.emit(message) },
+        // Each socket is its own voice owner even when it shares a logical sessionId.
+        voiceOwnerId: randomUUID(),
         onIdle: () => this.releaseIdle(active),
       }),
     };

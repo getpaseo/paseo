@@ -527,3 +527,34 @@ describe("filterOutboundScope worktree lists", () => {
     });
   });
 });
+
+describe("voice mode state broadcasts", () => {
+  const root = path.resolve("/srv/voice");
+  const agents = new Map([
+    ["agent-inside", { cwd: path.join(root, "allowed") }],
+    ["agent-outside", { cwd: path.join(root, "other") }],
+  ]);
+
+  test.each([
+    { target: "an agent in scope", agentId: "agent-inside", kept: true },
+    { target: "an agent outside the scope", agentId: "agent-outside", kept: false },
+  ])("drops voice_mode_state for $target", async ({ agentId, kept }) => {
+    const resolver = makeTestResolver(
+      new SessionAuthorization(["workspace.write"], { pathPrefixes: [path.join(root, "allowed")] }),
+      {
+        getAgent: async (id) => agents.get(id),
+        getAgentSync: (id) => agents.get(id),
+      },
+    );
+    await resolver.refresh();
+
+    const filtered = filterOutboundScope(
+      { type: "voice_mode_state", payload: { agentId, enabled: true } },
+      resolver,
+    );
+
+    expect(filtered).toEqual(
+      kept ? { type: "voice_mode_state", payload: { agentId, enabled: true } } : null,
+    );
+  });
+});
