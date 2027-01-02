@@ -29,12 +29,10 @@ test("inherited literal pathspecs preserve checkout, streamed and commit patches
   try {
     vi.stubEnv("GIT_LITERAL_PATHSPECS", "1");
     git("init", "-b", "main");
-    git("config", "user.name", "Test");
-    git("config", "user.email", "test@example.com");
     writeFileSync(join(cwd, name), "before\n");
     writeFileSync(join(cwd, "v1.txt"), "sibling\n");
     git("add", ".");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
+    commitInFreshRepo(git, "initial");
 
     writeFileSync(join(cwd, name), "after\n");
     expect((await client.getCheckoutDiff(cwd, { mode: "uncommitted" })).files).toMatchObject([
@@ -56,7 +54,7 @@ test("inherited literal pathspecs preserve checkout, streamed and commit patches
     expect(git("diff", "--cached", "--name-status")).toBe(`D\t${name}`);
 
     git("add", ".");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "edit");
+    commitInFreshRepo(git, "edit");
     expect(
       (await client.getCommitFileDiff(cwd, git("rev-parse", "HEAD"), name)).file,
     ).toMatchObject(edit);
@@ -204,12 +202,10 @@ test("checkout refresh from a subdirectory updates a pinned streamed comparison"
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     git("init", "-b", "main");
-    git("config", "user.name", "Test");
-    git("config", "user.email", "test@example.com");
     mkdirSync(workspace);
     writeFileSync(join(cwd, "file.txt"), "committed content\n");
     git("add", ".");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "base");
+    commitInFreshRepo(git, "base");
     const head = git("rev-parse", "HEAD");
     await client.connect();
     const states: import("@getpaseo/client").DiffState[] = [];
@@ -287,3 +283,17 @@ test("refreshing a non-Git workspace succeeds while a Git comparison is open", a
     await daemon.close();
   }
 });
+
+function commitInFreshRepo(git: (...args: string[]) => string, message: string) {
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-m",
+    message,
+  );
+}

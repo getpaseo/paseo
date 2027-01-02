@@ -648,7 +648,7 @@ describe("DOM source through the shared resolver", () => {
       cancelable: true,
     });
     input.dispatchEvent(event);
-    expect(core.ranIds()).toEqual(["paseo/command-center.toggle"]);
+    expect(core.ranIds()).toEqual(["paseo.command-center.toggle"]);
     expect(event.defaultPrevented).toBe(true);
     detach();
     pipeline.dispose();
@@ -703,7 +703,7 @@ it("keeps the opening layer across rerenders and captures a new layer on reopeni
   }
 });
 
-const ARCHIVE = "test/workspace.archive";
+const ARCHIVE = "test.workspace.archive";
 
 function CoveringOverlay({
   manageFocus,
@@ -715,7 +715,7 @@ function CoveringOverlay({
   ran: string[];
 }) {
   const overlay = useOverlayRegistration({
-    name: "paseo/dialog",
+    name: "paseo.dialog",
     keys: ["Escape"],
     active: true,
     layer: 20,

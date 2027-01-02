@@ -90,7 +90,11 @@ function createLegacyWorktreeForTest(
 }
 
 // A remote that accepts connections and never answers, like a VPN-only host while off the VPN.
-async function startSilentRemote(): Promise<{ url: string; close: () => Promise<void> }> {
+async function startSilentRemote(): Promise<{
+  url: string;
+  connectionCount: () => number;
+  close: () => Promise<void>;
+}> {
   const connections = new Set<Socket>();
   const server = createServer((socket) => {
     connections.add(socket);
@@ -102,6 +106,7 @@ async function startSilentRemote(): Promise<{ url: string; close: () => Promise<
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${port}/repo.git`,
+    connectionCount: () => connections.size,
     close: () => {
       for (const socket of connections) socket.destroy();
       return new Promise<void>((resolve) => server.close(() => resolve()));
@@ -757,6 +762,9 @@ process.exitCode = 1;`,
 
         // Clients give up on a create request after 60s, so the fallback has to land well before.
         expect(Date.now() - startedAt).toBeLessThan(30_000);
+        // One fetch that was held open until Git's 15s timeout, not an immediate failure.
+        expect(Date.now() - startedAt).toBeGreaterThanOrEqual(14_000);
+        expect(silentRemote.connectionCount()).toBe(1);
         expect(git(["rev-parse", "HEAD"], created.worktreePath)).toBe(cachedTip);
       } finally {
         await silentRemote.close();

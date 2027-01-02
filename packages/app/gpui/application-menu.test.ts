@@ -15,8 +15,8 @@ class FakeMenu {
   }
 }
 
-it("drops Close from the Window menu and keeps the runtime's other entries", async () => {
-  const menu = new FakeMenu([
+function runtimeMenu() {
+  return new FakeMenu([
     {
       type: "submenu",
       label: "Paseo",
@@ -31,30 +31,81 @@ it("drops Close from the Window menu and keeps the runtime's other entries", asy
     { type: "role", role: "windowMenu" },
     { type: "role", role: "helpMenu" },
   ]);
+}
 
-  await installApplicationMenu(menu);
+const APP_EDIT_AND_WINDOW_MENUS: MenuItemSpec[] = [
+  {
+    type: "submenu",
+    label: "Paseo",
+    items: [
+      { type: "item", id: "role:hide", label: "Hide", role: "hide" },
+      { type: "separator" },
+      { type: "item", id: "role:quit", label: "Quit", role: "quit" },
+    ],
+  },
+  { type: "role", role: "editMenu" },
+  {
+    type: "submenu",
+    label: "Window",
+    items: [
+      { type: "role", role: "minimize" },
+      { type: "role", role: "zoom" },
+      { type: "separator" },
+      { type: "role", role: "toggleFullscreen" },
+    ],
+  },
+];
+
+it("offers the Developer profiling and inspector tools under Help in a release build", async () => {
+  const menu = runtimeMenu();
+
+  await installApplicationMenu(menu, { dev: false });
 
   expect(menu.items).toEqual([
+    ...APP_EDIT_AND_WINDOW_MENUS,
     {
       type: "submenu",
-      label: "Paseo",
+      label: "Help",
       items: [
-        { type: "item", id: "role:hide", label: "Hide", role: "hide" },
-        { type: "separator" },
-        { type: "item", id: "role:quit", label: "Quit", role: "quit" },
+        {
+          type: "submenu",
+          label: "Developer",
+          items: [
+            { type: "item", id: "dev:reload", label: "Reload" },
+            { type: "separator" },
+            { type: "item", id: "dev:perfMonitor", label: "Toggle Perf Monitor" },
+            { type: "item", id: "dev:captureTrace", label: "Capture 5s Performance Trace" },
+            { type: "item", id: "dev:openTracesFolder", label: "Open Traces Folder" },
+            { type: "separator" },
+            { type: "item", id: "dev:toggleInspector", label: "Start JS Inspector (CDP)" },
+            {
+              type: "item",
+              id: "dev:copyInspectorUrl",
+              label: "Copy Inspector URL",
+              enabled: false,
+            },
+          ],
+        },
       ],
     },
-    { type: "role", role: "editMenu" },
-    {
-      type: "submenu",
-      label: "Window",
-      items: [
-        { type: "role", role: "minimize" },
-        { type: "role", role: "zoom" },
-        { type: "separator" },
-        { type: "role", role: "toggleFullscreen" },
-      ],
-    },
-    { type: "role", role: "helpMenu" },
   ]);
+});
+
+it("leaves the Help menu to the runtime in a dev build", async () => {
+  const menu = runtimeMenu();
+
+  await installApplicationMenu(menu, { dev: true });
+
+  expect(menu.items).toEqual([...APP_EDIT_AND_WINDOW_MENUS, { type: "role", role: "helpMenu" }]);
+});
+
+// Reload runs the bundle again, and the native menu keeps what the last run set.
+it("keeps the release menu when installed again after a reload", async () => {
+  const menu = runtimeMenu();
+  await installApplicationMenu(menu, { dev: false });
+  const installed = structuredClone(menu.items);
+
+  await installApplicationMenu(menu, { dev: false });
+
+  expect(menu.items).toEqual(installed);
 });

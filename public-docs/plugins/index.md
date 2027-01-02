@@ -14,6 +14,7 @@ A plugin is a TypeScript project installed into one Paseo daemon. It can add
 [file panels](/docs/reference/plugins#file-panels),
 [Command Center items](/docs/reference/plugins#command-center-items),
 [slash commands](/docs/reference/plugins#slash-commands),
+[Markdown matchers](/docs/reference/plugins#markdown-matchers),
 [composer items](/docs/reference/plugins#composer-items),
 [New workspace items](/docs/reference/plugins#new-workspace-items),
 [composer pills](/docs/reference/plugins#composer-pills),
@@ -32,7 +33,9 @@ Browse [published plugins](https://paseo.sh/plugins), then install one on your d
 paseo plugin add owner/slug
 ```
 
-Or paste `owner/slug` into **Settings → Plugins → Plugin source** and select **Install plugin**.
+Or open **Plugins** (from the sidebar or **Settings → Plugins**), open the **⋯** menu, choose
+**Install from source**, paste `owner/slug`, check the selected hosts under **Install on** if you
+have multiple hosts (every eligible host is preselected), and select **Install**.
 Paseo installs the registry's reviewed artifact. Use `git:owner/repository` or a full Git URL
 when you want to install directly from a Git repository.
 
@@ -104,16 +107,18 @@ export default function contribute(server: PluginServerContext) {
 }
 ```
 
+> **Plugin RPCs and subscriptions are Owner-only by default.** Any `defineRpc` or `defineSubscription` that omits `permissions` requires `["daemon.manage"]`. Collaborators still see the plugin UI, then get denied on every call unless you declare a permission they hold (such as `permissions: ["workspace.read"]` or `["workspace.write"]`). Inside handlers, use `context.paseo` so Paseo enforces the caller's live permissions instead of the Owner-level `server.paseo` service account. See [daemon-side RPCs](/docs/reference/plugins#add-plugin-specific-backend-behavior).
+
 The directory is the boundary. Code under `client/` compiles only into the app bundle, code under
 `server/` only into the daemon bundle, and `shared/` into both. Importing across that line, adding
 a code file at the root, or importing a `node:` module from client code is a compile error. A
 plugin with no daemon-side work can omit `index.server.ts`; a plugin with no UI can omit
 `index.client.tsx`.
 
-Client code runs on phones as well as in browsers. The project typechecks without the DOM library,
-so `document` and `window` are errors outside `client/web.ts`, which shows how to gate a browser
-API behind `Platform.OS` with a native fallback. See
-[Cross-platform rules](/docs/reference/plugins#cross-platform-rules) before writing UI.
+Client code runs on phones, in browsers and Electron, and in the native GPUI desktop client. The
+project typechecks without the DOM library, so `document` and `window` are errors outside
+`client/web.ts`, which shows how to gate a browser-only API behind `Platform.OS` with a native
+fallback. See [Cross-platform rules](/docs/reference/plugins#cross-platform-rules) before writing UI.
 
 ## Install and try it
 
@@ -121,7 +126,9 @@ Plugins are trusted, unsandboxed code: server code and preparation commands run 
 user's access on the daemon machine, and client code runs inside the Paseo app. Installing a plugin
 means you trust that codebase, its dependencies, and its future updates.
 
-Turn on **Enable plugins** under **Settings → Plugins** on the daemon you are installing into. It is
+Open **Plugins** (from the sidebar or **Settings → Plugins**), open the **⋯** menu, and turn on
+**Enable plugins** (or **Enable plugins on `<host>`** when multiple hosts are configured) for the
+daemon you are installing into. It is
 the global switch for every plugin on that daemon. It is also the root `pluginsEnabled` field in the
 daemon's `config.json`; after editing the file, apply it with `paseo reload --json`. An automated
 tool must read the current value and get your explicit permission before turning it on.
@@ -136,9 +143,11 @@ paseo plugin ls
 
 Or install the directory from the app:
 
-1. Open **Settings → Plugins** on the target host.
-2. Paste `/absolute/path/to/workspace-plugin` into **Plugin source**.
-3. Select **Install plugin**. The app uses the plugin ID from `paseo-plugin.json`.
+1. Open **Plugins** from the sidebar or **Settings → Plugins**.
+2. Open the **⋯** menu and choose **Install from source**.
+3. Paste `/absolute/path/to/workspace-plugin` into **Plugin source**.
+4. When multiple hosts are configured, keep only the target host checked under **Install on** (every eligible host is preselected).
+5. Select **Install** (or **Install on `<host>`**). The app uses the plugin ID from `paseo-plugin.json`.
 
 The source field also accepts Git repositories, npm packages, and plugin subdirectories. See
 [Plugin sources](/docs/reference/plugins#plugin-sources) for the accepted syntax and resolution
@@ -252,8 +261,11 @@ Install a trusted npm plugin using npm on the daemon host:
 paseo plugin install npm:@acme/paseo-review@1.2.0
 ```
 
-Or paste the same identifier into **Settings → Plugins → Plugin source** and select **Install
-plugin**. The installed row uses the manifest ID and provides the same enable switch, Logs, Reload,
+Or open **Plugins** (from the sidebar or **Settings → Plugins**), open the **⋯** menu, choose
+**Install from source**, paste the same identifier into **Plugin source**, check the selected hosts
+under **Install on** if you have multiple hosts (every eligible host is preselected), and select
+**Install**.
+The installed row uses the manifest ID and provides the same enable switch, Logs, Reload,
 and Remove actions as a directory plugin. npm is needed for acquisition; subsequent loading and
 reload use the installed files.
 
@@ -295,8 +307,9 @@ console.log("Refreshing issues");
 console.error("Issue refresh failed", error);
 ```
 
-Read the recent output by opening the plugin's three-dot menu under **Settings → Plugins** and
-selecting **Logs**, or use the CLI:
+Read the recent output by opening the plugin in **Plugins** (from the sidebar or
+**Settings → Plugins**), opening its **⋯** menu (or the target host row's **⋯** menu under **Hosts**
+when multiple hosts are configured), and selecting **Logs**, or use the CLI:
 
 ```bash
 paseo plugin logs workspace-plugin

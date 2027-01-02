@@ -1,5 +1,5 @@
 import type { StyleProp, ViewStyle } from "react-native";
-import { ICON_SIZE, ICON_STROKE_WIDTH, type Theme } from "@/styles/theme";
+import { ICON_SIZE, ICON_STROKE_WIDTH, SPACING, type Theme } from "@/styles/theme";
 import { FLOATING_CAPSULE_PITCH } from "./floating-control";
 import {
   bySizing,
@@ -55,9 +55,31 @@ const CONTROL_SIZES = {
   md: { touch: TOUCH_TARGET, pointer: 32 },
 } satisfies Record<ControlSize, SizingValue>;
 
+/**
+ * A page title's line is as tall as the button beside it, so a title row is one height with or
+ * without an action. It grows with a larger interface font, which a fixed line would clip.
+ */
+export function pageTitleLineHeight(fontSize: number): number {
+  return Math.max(CONTROL_SIZES.md.pointer, Math.round(fontSize * 1.2));
+}
+
 /** Pointer-sized header controls run tighter than `sm` so they fit the 36pt header. */
 const POINTER_HEADER_CONTROL_HEIGHT = 26;
 const SEGMENTED_INSET = 2;
+
+/**
+ * What a title row puts between a name and what follows it, at row and sheet type sizes. A page
+ * title is larger and takes `PAGE_TITLE_GAP`. A row with a gap of its own tells `TitleEditButton`,
+ * whose touch target reaches back across it and stops at the name.
+ */
+export const TITLE_GAP = SPACING[2];
+/** `TITLE_GAP` for the page title's larger type. */
+export const PAGE_TITLE_GAP = SPACING[3];
+/**
+ * How far text sits inside the edge of the cards around it: the page title, the lines under it, and
+ * the headings over cards all start on this rail.
+ */
+export const TEXT_RAIL_INSET = SPACING[1];
 const CONTROL_FOCUS_RING_WIDTH = 2;
 const CONTROL_FOCUS_RING_OFFSET = 1;
 /**
@@ -83,6 +105,9 @@ export const HEADER_CONTROL_HEIGHT = bySizing({
   touch: CONTROL_SIZES.sm.touch,
   pointer: POINTER_HEADER_CONTROL_HEIGHT,
 });
+
+/** How far a touch-sized header control's target reaches past its frame, above and below. */
+export const HEADER_CONTROL_TOUCH_REACH = (TOUCH_TARGET - CONTROL_SIZES.sm.touch) / 2;
 
 /**
  * Square icon-only buttons. Touch-sized, every icon button is one touch target; pointer-sized,
@@ -277,6 +302,9 @@ export const SWITCH_HEIGHT = bySizing({
   pointer: SWITCH_POINTER.trackHeight,
 });
 
+/** What a card's row leaves between the card's border and the row's content. */
+export const CARD_ROW_PADDING = SPACING[4];
+
 /**
  * Standard card-row rail geometry (padding + switch-matched minHeight) shared by settings rows
  * and non-settings card list/skeleton rows so their rails and heights stay in lockstep.
@@ -287,7 +315,7 @@ export function createCardRowGeometry(theme: Theme) {
     alignItems: "center" as const,
     justifyContent: "space-between" as const,
     paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
+    paddingHorizontal: CARD_ROW_PADDING,
     // As tall as a row holding a switch, so rows with and without one line up.
     minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
   };
@@ -349,6 +377,7 @@ function createAlertGeometry(theme: Theme) {
       lead: { gap: input.iconGap },
       iconSlot: { width: iconSize },
       indent: { marginLeft: iconSize + input.iconGap },
+      message: { gap: input.textGap },
       text: { fontSize: input.fontSize },
     };
   }

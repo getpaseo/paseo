@@ -50,8 +50,29 @@ export function getDaemonHost(options: ConnectOptions): string {
   return describeDaemonTarget(options.target);
 }
 
+const DAEMON_CONNECTION_COMMAND_ERROR = Symbol("daemonConnectionCommandError");
+
+interface DaemonConnectionCommandError {
+  code: string;
+  message: string;
+  details: string;
+  readonly [DAEMON_CONNECTION_COMMAND_ERROR]?: true;
+}
+
+function isDaemonConnectionCommandError(error: unknown): error is DaemonConnectionCommandError {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    DAEMON_CONNECTION_COMMAND_ERROR in error &&
+    (error as DaemonConnectionCommandError)[DAEMON_CONNECTION_COMMAND_ERROR] === true
+  );
+}
+
 export function buildDaemonConnectionCommandError(options: ConnectOptions & { error: unknown }) {
   const error = options.error;
+  if (isDaemonConnectionCommandError(error)) {
+    return error;
+  }
   let message = error instanceof Error ? error.message : String(error);
   if (error && typeof error === "object" && "message" in error) message = String(error.message);
   if (options.target.kind === "endpoint")
@@ -60,13 +81,15 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
   const rejection = getDaemonHelloRejection(error);
   if (typeof error === "object" && error !== null && "code" in error) code = String(error.code);
   else if (rejection) code = HELLO_REJECTION_CODES[rejection.reason] ?? code;
-  return {
+  const result: DaemonConnectionCommandError = {
     code,
     message: message.startsWith("Cannot connect to daemon at ")
       ? message
       : `Cannot connect to daemon at ${describeDaemonTarget(options.target)}: ${message}`,
     details: describeConnectionRemedy(code, options.target, message),
   };
+  Object.defineProperty(result, DAEMON_CONNECTION_COMMAND_ERROR, { value: true });
+  return result;
 }
 
 // The hello rejection reasons a CLI user can act on.
@@ -86,13 +109,16 @@ function describeConnectionRemedy(code: string, target: DaemonTarget, message: s
   if (code === "AUTH_REQUIRED")
     return "The daemon requires a password. Set PASEO_PASSWORD and retry.";
   if (code === "PAIRING_REQUIRED")
-    return "This daemon only admits paired devices. Ask its owner to run paseo access invite, then connect once with the full link it prints: paseo --host '<link>' ls.";
+    return "This host requires an invite. Ask its owner to run paseo access invite, then connect once with the full link it prints: paseo --host '<link>' ls.";
   if (code === "INVITE_REJECTED")
     return "The invite was already used, has expired, or was revoked. Ask the owner for a new one.";
   if (code === "ACCOUNT_REVOKED")
     return "This account was revoked by the daemon's owner. Ask for a new invite.";
   if (code === "AUTH_FAILED")
     return "The daemon rejected the password. Check PASEO_PASSWORD and retry.";
+  // The system refused this process, as Codex's sandbox does, so the daemon may well be running.
+  if (code === "EPERM" || code === "EACCES" || /^(?:connect )?(?:EPERM|EACCES)\b/.test(message))
+    return "This process is not permitted to reach the daemon. If it runs in a sandbox, run the command outside it.";
   if (target.kind === "instance")
     return `Start with: paseo daemon start --home ${JSON.stringify(target.home)}`;
   const tlsUrl =
@@ -234,6 +260,10 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
         ? readLegacyLocalCredential(home)
         : await resolveLegacyLocalCredentialForPreIpcEndpoint(home, host);
   }
+  const webSocketAgent =
+    options.target.kind === "endpoint"
+      ? (await import("@getpaseo/server/network")).createWebSocketProxyAgent()
+      : undefined;
   const client = createLeanHostClient(host, {
     clientId: await getOrCreateCliClientId(home),
     clientType: "cli",
@@ -245,14 +275,19 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
     },
     ...(password ? { password } : {}),
     ...(legacyLocalCredential ? { legacyLocalCredential } : {}),
+    ...(webSocketAgent ? { webSocketAgent } : {}),
     // Owner IPC admits without a key; password-only CLI commands stay stateless instead of
     // silently enrolling a lasting device key, while invite and key-auth flows use the key store.
+    // An invite enrolls a new key, so one home can move to another account on a host.
     ...(shouldAttachCliDeviceKeyStore({
       hasOwnerEndpoint: Boolean(target.ownerEndpoint),
       password,
       invite,
     })
-      ? { deviceKeyStore: createFileDeviceKeyStore({ paseoHome: home }) }
+      ? {
+          deviceKeyStore: createFileDeviceKeyStore({ paseoHome: home }),
+          deviceAuthMode: "enroll" as const,
+        }
       : {}),
     connectTimeoutMs: timeout,
     reconnect: { enabled: false },

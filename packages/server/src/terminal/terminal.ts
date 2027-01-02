@@ -1,5 +1,5 @@
 import * as pty from "node-pty";
-import { randomUUID } from "crypto";
+import { createTerminalId } from "@getpaseo/protocol/terminal-id";
 import {
   accessSync,
   chmodSync,
@@ -32,7 +32,6 @@ import {
 import { signalProcessTree } from "../utils/tree-kill.js";
 import {
   createHeadlessTerminalEmulator,
-  resolveTerminalVtEngine,
   type TerminalCommandFinishedInfo,
 } from "./headless-terminal.js";
 import {
@@ -52,6 +51,11 @@ let nodePtySpawnHelperChecked = false;
 const TERMINAL_TITLE_DEBOUNCE_MS = 150;
 const TERMINAL_EXIT_OUTPUT_LINE_LIMIT = 12;
 const TERMINAL_EXIT_OUTPUT_CHAR_LIMIT = 16000;
+const WINDOWS_PTY_START_WAIT_MS = 5000;
+const WINDOWS_PTY_START_POLL_MS = 10;
+// Slightly above node-pty's patched 30s Windows ConPTY connection timeout so a permanently
+// wedged spawn whose error bypassed onExit cannot poll forever.
+const WINDOWS_PTY_START_MAX_POLL_MS = 35_000;
 
 export type { TerminalCommandFinishedInfo };
 
@@ -120,7 +124,12 @@ export interface TerminalSession {
 /** A session that owns its PTY in this process, so it knows the program's pid. */
 export interface LocalTerminalSession extends TerminalSession {
   setTitle(title: string): void;
-  readonly pid: number;
+  /** Positive OS pid of the terminal's program, or null until Windows reports it. Never 0. */
+  readonly pid: number | null;
+  /** True once kill() or killAndWait() has been requested, or the session has exited. */
+  readonly isClosing: boolean;
+  /** Resolves once the terminal's program has started with a positive pid or exited. */
+  readonly started: Promise<void>;
   serializeReplay(options?: TerminalReplayOptions): {
     metadata: TerminalReplayMetadata;
     data: Uint8Array;
@@ -135,7 +144,6 @@ export interface CreateTerminalOptions {
   defaultColors?: TerminalDefaultColors;
   shell?: string;
   env?: Record<string, string>;
-  activityEnv?: Record<string, string>;
   rows?: number;
   cols?: number;
   name?: string;
@@ -168,6 +176,8 @@ function resolveInitialTitleMode(presetTitle: string | undefined): "auto" | "man
   return presetTitle?.trim() ? "manual" : "auto";
 }
 
+// A standalone Ctrl-C or Escape clears a working state when the agent emits no completion status
+// on interrupt. The exact match leaves out escape sequences and pasted text.
 function isTerminalActivityInterruptInput(data: string): boolean {
   return data === "\x03" || data === "\x1b";
 }
@@ -175,11 +185,9 @@ function isTerminalActivityInterruptInput(data: string): boolean {
 interface BuildTerminalEnvironmentInput {
   shell: string;
   env: Record<string, string>;
-  defaultColors?: TerminalDefaultColors;
   baseEnv?: Record<string, string>;
   zshShellIntegrationDir?: string;
   paseoCliBinDir?: string | null;
-  paseoHookCliPath?: string | null;
 }
 
 interface EnsureNodePtySpawnHelperExecutableOptions {
@@ -191,6 +199,30 @@ interface EnsureNodePtySpawnHelperExecutableOptions {
 
 interface WindowsPtyProcessReadiness {
   _agent?: { innerPid?: number };
+}
+
+function readPositivePtyPid(ptyProcess: pty.IPty): number | null {
+  if (ptyProcess.pid > 0) {
+    return ptyProcess.pid;
+  }
+  const innerPid = (ptyProcess as unknown as WindowsPtyProcessReadiness)._agent?.innerPid;
+  return typeof innerPid === "number" && innerPid > 0 ? innerPid : null;
+}
+
+async function waitForStartedWithBudget(started: Promise<void>, budgetMs: number): Promise<void> {
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  try {
+    await Promise.race([
+      started,
+      new Promise<void>((resolve) => {
+        timeoutId = setTimeout(resolve, budgetMs);
+      }),
+    ]);
+  } finally {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
+  }
 }
 
 function resolveNodePtyPackageRoot(): string | null {
@@ -359,56 +391,59 @@ function prepareZshShellIntegrationRuntimeDir(sourceDir = resolveZshShellIntegra
   return runtimeDir;
 }
 
+function stripInheritedEnvKeys(
+  env: Record<string, string | undefined>,
+  blockedKeys: readonly string[],
+): Record<string, string | undefined> {
+  const blockedLowerCaseKeys = new Set(blockedKeys.map((key) => key.toLowerCase()));
+  const result: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (!blockedLowerCaseKeys.has(key.toLowerCase())) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+// A daemon started from a non-interactive service or another terminal may inherit NO_COLOR or
+// COLORFGBG, neither of which reflects the active Paseo client unless explicitly passed in
+// input.env.
+const STRIPPED_INHERITED_TERMINAL_ENV_KEYS = ["NO_COLOR", "COLORFGBG"] as const;
+
 export function buildTerminalEnvironment(
   input: BuildTerminalEnvironmentInput,
 ): Record<string, string> {
-  const hasExplicitColorFgBg = Object.keys(input.env).some(
-    (key) => key.toLowerCase() === "colorfgbg" && input.env[key] !== undefined,
+  const inheritedEnv = stripInheritedEnvKeys(
+    input.baseEnv ?? process.env,
+    STRIPPED_INHERITED_TERMINAL_ENV_KEYS,
+  );
+  const hasExplicitColorTerm = [input.env, inheritedEnv].some((env) =>
+    Object.keys(env).some((key) => key.toLowerCase() === "colorterm" && env[key] !== undefined),
   );
   const terminalOverrides: Record<string, string> = {
     TERM: "xterm-256color",
-    TERM_PROGRAM: "kitty",
-    ...(hasExplicitColorFgBg
-      ? {}
-      : { COLORFGBG: resolveTerminalPalette(input.defaultColors).colorFgBg }),
+    TERM_PROGRAM: "paseo",
+    ...(hasExplicitColorTerm ? {} : { COLORTERM: "truecolor" }),
   };
   const baseEnv: Record<string, string> = createExternalProcessEnv(
-    input.baseEnv ?? process.env,
+    inheritedEnv,
     input.env,
     terminalOverrides,
   );
-  const envWithAgentHooks = prependPaseoCliToPath(
+  const envWithPaseoCli = prependPaseoCliToPath(
     baseEnv,
     input.paseoCliBinDir === undefined ? resolvePaseoCliBinDir() : input.paseoCliBinDir,
   );
-  const envWithHookCli = injectPaseoHookCli(
-    envWithAgentHooks,
-    input.paseoHookCliPath === undefined ? resolvePaseoCliExecutablePath() : input.paseoHookCliPath,
-  );
 
   if (basename(input.shell) !== "zsh") {
-    return envWithHookCli;
+    return envWithPaseoCli;
   }
 
-  const originalZdotdir = envWithHookCli.ZDOTDIR ?? "";
+  const originalZdotdir = envWithPaseoCli.ZDOTDIR ?? "";
   return {
-    ...envWithHookCli,
+    ...envWithPaseoCli,
     PASEO_ZSH_ZDOTDIR: originalZdotdir,
     ZDOTDIR: prepareZshShellIntegrationRuntimeDir(input.zshShellIntegrationDir),
-  };
-}
-
-function injectPaseoHookCli(
-  env: Record<string, string>,
-  cliPath: string | null,
-): Record<string, string> {
-  if (!cliPath) {
-    return env;
-  }
-
-  return {
-    ...env,
-    PASEO_HOOK_CLI: resolvePath(resolveExternalProcessPath(cliPath)),
   };
 }
 
@@ -416,15 +451,11 @@ function injectPaseoHookCli(
 // daemon controlling a detached worker does), this process's otherwise.
 function resolveTerminalEnvironmentSource(
   input: Pick<CreateTerminalOptions, "baseEnv" | "paseoCliPath">,
-): Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir" | "paseoHookCliPath"> {
-  const source: Pick<
-    BuildTerminalEnvironmentInput,
-    "baseEnv" | "paseoCliBinDir" | "paseoHookCliPath"
-  > = {};
+): Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir"> {
+  const source: Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir"> = {};
   if (input.baseEnv) source.baseEnv = input.baseEnv;
   if (input.paseoCliPath !== undefined) {
     source.paseoCliBinDir = input.paseoCliPath ? dirname(input.paseoCliPath) : null;
-    source.paseoHookCliPath = input.paseoCliPath;
   }
   return source;
 }
@@ -663,7 +694,6 @@ export async function createTerminal(
     defaultColors,
     shell,
     env = {},
-    activityEnv = {},
     rows = 24,
     cols = 80,
     name = "Terminal",
@@ -675,8 +705,11 @@ export async function createTerminal(
   } = options;
   const resolvedShell = shell ?? resolveDefaultTerminalShell({ env: baseEnv });
 
-  const id = options.id ?? randomUUID();
-  let activeDefaultColors: TerminalDefaultColors | undefined = defaultColors;
+  const id = options.id ?? createTerminalId();
+  const initialPalette = resolveTerminalPalette(defaultColors);
+  let activeDefaultColors: TerminalDefaultColors | undefined = initialPalette
+    ? defaultColors
+    : undefined;
   const listeners = new Set<(msg: ServerMessage) => void>();
   const exitListeners = new Set<(info: TerminalExitInfo) => void>();
   const commandFinishedListeners = new Set<(info: TerminalCommandFinishedInfo) => void>();
@@ -685,6 +718,19 @@ export async function createTerminal(
   let disposed = false;
   let exitEmitted = false;
   let processExited = false;
+  let ptyKillCalled = false;
+  let closeRequested = false;
+  let closedBeforeStart = false;
+  let forceKilledPid: number | null = null;
+  let inFlightForceKill: Promise<void> | null = null;
+  let inFlightClose: Promise<void> | null = null;
+  let startPollTimer: ReturnType<typeof setTimeout> | null = null;
+  let startWatchDeadline = 0;
+  let startedSettled = false;
+  let resolveStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    resolveStarted = resolve;
+  });
   const processExitWaiters = new Set<() => void>();
   let exitInfo: TerminalExitInfo | null = null;
   // Recent output is retained as whole chunks plus a running char length so we
@@ -713,10 +759,9 @@ export async function createTerminal(
     shell: spawnCommand,
     env: {
       ...env,
-      ...activityEnv,
+      PASEO_TERMINAL_ID: id,
       PASEO_WORKSPACE_ID: workspaceId,
     },
-    ...(defaultColors ? { defaultColors } : {}),
     ...resolveTerminalEnvironmentSource({ baseEnv, paseoCliPath }),
   });
 
@@ -725,15 +770,22 @@ export async function createTerminal(
   const terminal = await createHeadlessTerminalEmulator({
     rows,
     cols,
-    // The controlling daemon's environment decides, not the one a surviving worker started with.
-    engine: resolveTerminalVtEngine(baseEnv ?? process.env),
     // ConPTY keeps its own screen buffer, so growing the screen must not pull history back in.
     resizePullScrollback: process.platform !== "win32",
-    palette: resolveTerminalPalette(defaultColors),
+    palette: initialPalette,
     callbacks: {
       onWritePty: (data) => ptyProcess.write(data),
       onTitleChange: handleTerminalTitleChange,
-      onCommandFinished: emitCommandFinished,
+      onCommandFinished: (info) => {
+        activityTracker.clear();
+        emitCommandFinished(info);
+      },
+      onPromptStart: () => {
+        activityTracker.clear();
+      },
+      onProgramStatus: (status) => {
+        activityTracker.applyProgramStatus(status);
+      },
     },
   });
 
@@ -745,6 +797,9 @@ export async function createTerminal(
       rows,
       cwd,
       env: terminalEnv,
+      // Windows' inbox conhost.exe drops all inbound OSC sequences (including OSC 7501;? replies);
+      // node-pty's bundled conpty.dll delivers them intact.
+      ...(process.platform === "win32" ? { useConptyDll: true } : {}),
     });
   } catch (error) {
     terminal.dispose();
@@ -897,17 +952,16 @@ export async function createTerminal(
   }
 
   function writeOutputToHeadless(data: string): void {
-    terminal.write(data, () => {
-      if (disposed || killed) {
-        return;
-      }
-      // Commit protocol modes with the parsed bytes, so a replay cut cannot
-      // combine an older screen with modes from queued future output.
-      stateRevision += 1;
-      for (const listener of listeners) {
-        listener({ type: "output", data, revision: stateRevision });
-      }
-    });
+    terminal.write(data);
+    if (disposed || killed) {
+      return;
+    }
+    // Commit protocol modes with the parsed bytes, so a replay cut cannot
+    // combine an older screen with modes from queued future output.
+    stateRevision += 1;
+    for (const listener of listeners) {
+      listener({ type: "output", data, revision: stateRevision });
+    }
   }
 
   // Pipe PTY output to terminal emulator
@@ -934,9 +988,82 @@ export async function createTerminal(
     writeOutputToHeadless(data);
   });
 
+  function readLivePtyPid(): number | null {
+    return readPositivePtyPid(ptyProcess);
+  }
+
+  function stopStartWatcher(): void {
+    if (startPollTimer) {
+      clearTimeout(startPollTimer);
+      startPollTimer = null;
+    }
+  }
+
+  function settleStarted(): void {
+    if (startedSettled) {
+      return;
+    }
+    startedSettled = true;
+    stopStartWatcher();
+    resolveStarted();
+  }
+
+  function markCloseRequested(): void {
+    if (!closeRequested && readLivePtyPid() === null) {
+      closedBeforeStart = true;
+    }
+    closeRequested = true;
+  }
+
+  function needsLateWindowsForceKill(): boolean {
+    if (!closedBeforeStart) {
+      return false;
+    }
+    const livePid = readLivePtyPid();
+    return livePid !== null && (forceKilledPid !== livePid || inFlightForceKill !== null);
+  }
+
+  function triggerLateWindowsForceKillIfClosed(): void {
+    if (process.platform !== "win32" || !closedBeforeStart) {
+      return;
+    }
+    const livePid = readLivePtyPid();
+    if (livePid === null || forceKilledPid === livePid) {
+      return;
+    }
+    void forceKillPtyProcess().catch(() => {
+      // process may already be gone
+    });
+  }
+
+  function pollPtyProcessStart(): void {
+    if (startedSettled) {
+      return;
+    }
+    if (readLivePtyPid() !== null) {
+      settleStarted();
+      triggerLateWindowsForceKillIfClosed();
+      return;
+    }
+    if (processExited || Date.now() >= startWatchDeadline) {
+      settleStarted();
+      return;
+    }
+    startPollTimer = setTimeout(() => {
+      startPollTimer = null;
+      pollPtyProcessStart();
+    }, WINDOWS_PTY_START_POLL_MS);
+    startPollTimer.unref();
+  }
+
   ptyProcess.onExit((event) => {
     killed = true;
     processExited = true;
+    settleStarted();
+    // On Windows, if close arrived while the program was still starting and node-pty's deferred
+    // kill closed ConPTY right after spawn, onExit can fire before the start poll sees the pid.
+    // Force-kill the late-started tree so a stubborn program cannot survive the console close.
+    triggerLateWindowsForceKillIfClosed();
     for (const waiter of Array.from(processExitWaiters)) {
       try {
         waiter();
@@ -954,20 +1081,22 @@ export async function createTerminal(
     disposeResources();
   });
 
-  async function waitForPtyProcessStart(): Promise<void> {
-    if (process.platform !== "win32") {
+  function beginStartWatcher(): void {
+    if (process.platform !== "win32" || readLivePtyPid() !== null || processExited) {
+      settleStarted();
       return;
     }
+    startWatchDeadline = Date.now() + WINDOWS_PTY_START_MAX_POLL_MS;
+    pollPtyProcessStart();
+  }
 
-    const started = (): boolean => {
-      const windowsPtyProcess = ptyProcess as unknown as WindowsPtyProcessReadiness;
-      return ptyProcess.pid > 0 || (windowsPtyProcess._agent?.innerPid ?? 0) > 0 || processExited;
-    };
+  beginStartWatcher();
 
-    const deadline = Date.now() + 5000;
-    while (!started() && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
+  async function waitForPtyProcessStart(): Promise<void> {
+    if (process.platform !== "win32" || startedSettled) {
+      return;
     }
+    await waitForStartedWithBudget(started, WINDOWS_PTY_START_WAIT_MS);
   }
 
   function serializeReplay(replayOptions?: TerminalReplayOptions) {
@@ -1043,8 +1172,12 @@ export async function createTerminal(
         // For now, we'll just ignore them - can be implemented later
         break;
       case "palette": {
+        const nextPalette = resolveTerminalPalette(msg.defaultColors);
+        if (!nextPalette) {
+          break;
+        }
         activeDefaultColors = msg.defaultColors;
-        const { report } = terminal.setPalette(resolveTerminalPalette(msg.defaultColors));
+        const { report } = terminal.setPalette(nextPalette);
         if (report && !disposed) {
           flushPendingInput();
           ptyProcess.write(report);
@@ -1056,14 +1189,8 @@ export async function createTerminal(
 
   function subscribe(listener: (msg: ServerMessage) => void): () => void {
     let active = true;
-    let snapshotDelivered = false;
-    const queuedMessages: ServerMessage[] = [];
     const subscriptionListener = (msg: ServerMessage): void => {
       if (!active) {
-        return;
-      }
-      if (!snapshotDelivered) {
-        queuedMessages.push(msg);
         return;
       }
       listener(msg);
@@ -1071,23 +1198,16 @@ export async function createTerminal(
 
     listeners.add(subscriptionListener);
 
-    terminal.flush(() => {
-      if (!disposed && active && listeners.has(subscriptionListener)) {
-        snapshotDelivered = true;
-        listener({
-          type: "snapshotReady",
-          revision: stateRevision,
-          replayPreamble: getReplayPreamble(),
-        });
-        for (const message of queuedMessages.splice(0)) {
-          listener(message);
-        }
-      }
-    });
+    if (!disposed) {
+      listener({
+        type: "snapshotReady",
+        revision: stateRevision,
+        replayPreamble: getReplayPreamble(),
+      });
+    }
 
     return () => {
       active = false;
-      queuedMessages.length = 0;
       listeners.delete(subscriptionListener);
     };
   }
@@ -1166,6 +1286,7 @@ export async function createTerminal(
   }
 
   function kill(): void {
+    markCloseRequested();
     if (!killed) {
       killed = true;
       if (!processExited) {
@@ -1180,7 +1301,13 @@ export async function createTerminal(
     void waitForProcessExit(1000).finally(disposeResources);
   }
 
+  // Calling node-pty's Windows kill() more than once (across overlapping closes or a
+  // killAndWait timeout falling through to kill()) triggers 0xC0000374 heap corruption.
   function killPtyProcess(): void {
+    if (ptyKillCalled || processExited) {
+      return;
+    }
+    ptyKillCalled = true;
     ptyProcess.kill();
   }
 
@@ -1188,14 +1315,32 @@ export async function createTerminal(
   // processes only after a helper process it forks reports them. Closing the pseudoconsole
   // closes the output pipe, and node-pty reports that as the program's exit. A worker that
   // exits right after killAndWait drops the helper's kill, and the program keeps running.
-  // Kill the tree ourselves.
+  // Kill the tree ourselves, never signaling a non-positive pid (pid 0 kills the worker itself
+  // on Windows). On POSIX, only SIGKILL the terminal's own process so nohup children stay intact.
   async function forceKillPtyProcess(): Promise<void> {
+    const pid = readLivePtyPid();
+    if (pid === null || pid <= 0) {
+      return;
+    }
     if (process.platform !== "win32") {
       ptyProcess.kill("SIGKILL");
       return;
     }
-    const pid = ptyProcess.pid;
-    await signalProcessTree({ pid, kill: (signal) => process.kill(pid, signal) }, "SIGKILL");
+    if (forceKilledPid === pid && inFlightForceKill) {
+      await inFlightForceKill;
+      return;
+    }
+    forceKilledPid = pid;
+    const run = signalProcessTree(
+      { pid, kill: (signal) => process.kill(pid, signal) },
+      "SIGKILL",
+    ).finally(() => {
+      if (inFlightForceKill === run) {
+        inFlightForceKill = null;
+      }
+    });
+    inFlightForceKill = run;
+    await run;
   }
 
   function waitForProcessExit(timeoutMs: number): Promise<boolean> {
@@ -1222,14 +1367,23 @@ export async function createTerminal(
     });
   }
 
-  async function killAndWait(killOptions?: {
+  async function runKillAndWait(killOptions?: {
     gracefulTimeoutMs?: number;
     forceTimeoutMs?: number;
   }): Promise<void> {
     const gracefulTimeoutMs = killOptions?.gracefulTimeoutMs ?? 2000;
     const forceTimeoutMs = killOptions?.forceTimeoutMs ?? 1000;
 
+    markCloseRequested();
+
     if (processExited) {
+      if (process.platform === "win32" && needsLateWindowsForceKill()) {
+        try {
+          await forceKillPtyProcess();
+        } catch {
+          // process may already be gone
+        }
+      }
       kill();
       return;
     }
@@ -1255,8 +1409,31 @@ export async function createTerminal(
       await waitForProcessExit(forceTimeoutMs);
     }
 
+    // On Windows, a slow-starting program can spawn during either the graceful or force wait
+    // and report console exit while its tree kill is still pending or in flight. Join it
+    // before resolving close.
+    if (process.platform === "win32" && needsLateWindowsForceKill()) {
+      try {
+        await forceKillPtyProcess();
+      } catch {
+        // process may already be gone
+      }
+    }
+
     // Finalize bookkeeping (idempotent if ptyProcess.onExit already fired).
     kill();
+  }
+
+  function killAndWait(killOptions?: {
+    gracefulTimeoutMs?: number;
+    forceTimeoutMs?: number;
+  }): Promise<void> {
+    if (!inFlightClose) {
+      inFlightClose = runKillAndWait(killOptions).finally(() => {
+        inFlightClose = null;
+      });
+    }
+    return inFlightClose;
   }
 
   await waitForPtyProcessStart();
@@ -1267,7 +1444,13 @@ export async function createTerminal(
   return {
     id,
     createdAt: new Date().toISOString(),
-    pid: ptyProcess.pid,
+    get pid() {
+      return readLivePtyPid();
+    },
+    get isClosing() {
+      return closeRequested || killed || processExited;
+    },
+    started,
     name,
     cwd,
     workspaceId,

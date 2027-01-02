@@ -14,7 +14,7 @@ import { resolveOmpProviderOptions } from "./provider-config.js";
 import { OmpRuntimeEventSchema, OmpSessionStateSchema } from "./rpc-types.js";
 import { OmpHarness } from "./test-utils/omp-harness.js";
 import { AgentManager } from "../../agent-manager.js";
-import { AgentStorage } from "../../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../../test-utils/agent-storage.js";
 import { OmpAgentClient } from "./agent.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -1215,6 +1215,28 @@ describe("OMP agent client and session", () => {
     await expect(session.steerActiveTurn?.("second", { expectedTurnId: turnId })).rejects.toBe(
       timeout,
     );
+  });
+
+  test("steers an autonomous turn that OMP started itself", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    const session = omp.requireSession();
+    const runtime = omp.runtime();
+    runtime.beginTurn();
+    await waitForImmediate();
+
+    const [autonomousTurnId] = omp.turnStartIds();
+    expect(autonomousTurnId).toMatch(/^autonomous-/);
+
+    await expect(
+      session.steerActiveTurn?.("check this now", { expectedTurnId: autonomousTurnId! }),
+    ).resolves.toEqual({ status: "accepted" });
+    await expect(
+      session.steerActiveTurn?.("stale", { expectedTurnId: "wrong-turn-id" }),
+    ).resolves.toEqual({ status: "unavailable" });
+
+    runtime.finishTurn();
+    await waitForImmediate();
   });
 
   test("follows the thinking level OMP switches to on its own", async () => {
@@ -3262,7 +3284,7 @@ test.each([
       providerHandleId: sessionFile,
       cwd: workdir,
       workspaceId: "ws-omp-import-title",
-      providerOptions: { sessionDir: sessionsDir },
+      assertWorkspaceActive: async () => {},
     });
     onTestFinished(async () => {
       await manager.closeAgent(imported.id);

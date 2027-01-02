@@ -2,6 +2,11 @@ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import {
+  formatProviderRetryMessage,
+  StreamRetryTracker,
+  type StreamRetryTerminalOutcome,
+} from "./stream-retry-status.js";
+import {
   createOpencodeClient,
   type AssistantMessage as OpenCodeAssistantMessage,
   type Event as OpenCodeEvent,
@@ -18,6 +23,7 @@ import fs from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { createPathEquivalenceMatcher } from "../../../utils/path.js";
+import { AGENT_IDENTITY_ENV_KEYS } from "../../paseo-env.js";
 import pLimit from "p-limit";
 import type { Logger } from "pino";
 import { z } from "zod";
@@ -112,7 +118,7 @@ import {
 } from "./provider-image-output.js";
 import { runProviderTurn } from "./provider-runner.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
-import { composeSystemPromptParts } from "../system-prompt.js";
+import { composeAgentSystemPrompt } from "../system-prompt.js";
 import { normalizeProviderReplayTimestamp } from "../provider-history-timestamps.js";
 import { revertOpenCodeConversationAndFiles } from "./opencode/rewind.js";
 import {
@@ -365,18 +371,12 @@ type OpenCodeAgentConfig = Omit<AgentSessionConfig, "providerOptions"> & {
   providerOptions: OpenCodeProviderOptions;
 };
 
-const OPENCODE_SESSION_ENV_KEYS = new Set([
-  "PASEO_AGENT_ID",
-  "PASEO_AGENT_CWD",
-  "PASEO_WORKSPACE_ID",
-]);
-
 function requiresDedicatedOpenCodeServer(
   config: OpenCodeAgentConfig,
   launchContext?: AgentLaunchContext,
 ): boolean {
   if (config.mcpServers && Object.keys(config.mcpServers).length > 0) return true;
-  return Object.keys(launchContext?.env ?? {}).some((key) => !OPENCODE_SESSION_ENV_KEYS.has(key));
+  return Object.keys(launchContext?.env ?? {}).some((key) => !AGENT_IDENTITY_ENV_KEYS.has(key));
 }
 type OpenCodeMessageRole = "user" | "assistant";
 type OpenCodePersistedSession = OpenCodeSession | OpenCodeGlobalSession;
@@ -2038,6 +2038,8 @@ export interface OpenCodeEventTranslationState {
   hydratedMessageFingerprints?: Map<string, string>;
   hydratedPartFingerprints?: Map<string, string>;
   suppressAssistantMessagesUntilIdle?: { active: boolean };
+  streamRetry?: StreamRetryTracker;
+  suppressStreamRetrySettlement?: boolean;
   partTypes: Map<string, string>;
   subAgentsByCallId?: Map<string, OpenCodeSubAgentActivityState>;
   subAgentCallIdByChildSessionId?: Map<string, string>;
@@ -2545,6 +2547,7 @@ export function translateOpenCodeEvent(
       break;
     case "session.idle":
       if (event.properties.sessionID === state.sessionId) {
+        settleOpenCodeStreamRetry({ state, outcome: { status: "completed" }, events });
         resetOpenCodeTurnTrackingState(state);
         events.push({ type: "turn_completed", provider: "opencode", usage: undefined });
       }
@@ -2567,6 +2570,50 @@ function resetOpenCodeTurnTrackingState(state: OpenCodeEventTranslationState): v
   if (state.suppressAssistantMessagesUntilIdle) {
     state.suppressAssistantMessagesUntilIdle.active = false;
   }
+  state.streamRetry?.clear();
+}
+
+const OPENCODE_STREAM_RETRY_IDENTITY = {
+  name: "opencode_retry",
+  source: "opencode_stream_retry",
+  callIdPrefix: "opencode-retry",
+} as const;
+
+function streamRetryOutcomeForTurnTerminal(
+  event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
+): StreamRetryTerminalOutcome {
+  if (event.type === "turn_completed") return { status: "completed" };
+  if (event.type === "turn_canceled") return { status: "canceled" };
+  return { status: "failed", error: event.error };
+}
+
+function resolveRecoveredChildRetryOutcome(
+  recoveredStatus: "completed" | "failed",
+  latestAssistant?: OpenCodeSessionMessage,
+): StreamRetryTerminalOutcome {
+  if (recoveredStatus === "completed") return { status: "completed" };
+  const assistantError =
+    latestAssistant && "error" in latestAssistant.info ? latestAssistant.info.error : undefined;
+  if (
+    typeof assistantError === "object" &&
+    assistantError !== null &&
+    "name" in assistantError &&
+    assistantError.name === "MessageAbortedError"
+  ) {
+    return { status: "canceled" };
+  }
+  return { status: "failed", error: "Provider retry failed" };
+}
+
+function settleOpenCodeStreamRetry(input: {
+  state: OpenCodeEventTranslationState;
+  outcome: StreamRetryTerminalOutcome;
+  events: AgentStreamEvent[];
+}): void {
+  if (input.state.suppressStreamRetrySettlement) return;
+  const item = input.state.streamRetry?.settle(input.outcome);
+  if (!item) return;
+  input.events.push({ type: "timeline", provider: "opencode", item });
 }
 
 function getOpenCodeSubAgentMaps(state: OpenCodeEventTranslationState): {
@@ -2829,6 +2876,7 @@ function appendOpenCodeToolCallTimelineItem(
   state: OpenCodeEventTranslationState,
   events: AgentStreamEvent[],
 ): void {
+  settleOpenCodeStreamRetry({ state, outcome: { status: "completed" }, events });
   const timelineItem = registerOpenCodeSubAgentToolCall(item, state, events);
   events.push({
     type: "timeline",
@@ -2952,6 +3000,7 @@ function appendOpenCodeMessageUpdated(
     return;
   }
   state.emittedStructuredMessageIds.add(info.id);
+  settleOpenCodeStreamRetry({ state, outcome: { status: "completed" }, events });
   events.push({
     type: "timeline",
     provider: "opencode",
@@ -3124,6 +3173,7 @@ function appendOpenCodeTextPart(
     closed: true,
   });
   if (suffix) {
+    settleOpenCodeStreamRetry({ state, outcome: { status: "completed" }, events });
     events.push({
       type: "timeline",
       provider: "opencode",
@@ -3161,6 +3211,7 @@ function appendOpenCodeReasoningPart(
     closed: true,
   });
   if (suffix) {
+    settleOpenCodeStreamRetry({ state, outcome: { status: "completed" }, events });
     events.push({
       type: "timeline",
       provider: "opencode",
@@ -3191,6 +3242,7 @@ function appendOpenCodeMessagePartDelta(
 
   if (isReasoning) {
     if (!appendOpenCodeMaterializedDelta(state, partID, messageID, delta)) return;
+    settleOpenCodeStreamRetry({ state, outcome: { status: "completed" }, events });
     events.push({
       type: "timeline",
       provider: "opencode",
@@ -3213,6 +3265,7 @@ function appendOpenCodeMessagePartDelta(
     return;
   }
   if (!appendOpenCodeMaterializedDelta(state, partID, assistantMessageId, delta)) return;
+  settleOpenCodeStreamRetry({ state, outcome: { status: "completed" }, events });
   events.push({
     type: "timeline",
     provider: "opencode",
@@ -3343,7 +3396,6 @@ function appendOpenCodeSessionError(
   if (event.properties.sessionID !== state.sessionId) {
     return;
   }
-  resetOpenCodeTurnTrackingState(state);
   const error = event.properties.error;
   if (
     typeof error === "object" &&
@@ -3351,16 +3403,25 @@ function appendOpenCodeSessionError(
     "name" in error &&
     error.name === "MessageAbortedError"
   ) {
+    settleOpenCodeStreamRetry({ state, outcome: { status: "canceled" }, events });
+    resetOpenCodeTurnTrackingState(state);
     events.push({
       type: "turn_canceled",
       provider: "opencode",
       reason: "interrupted",
     });
   } else {
+    const errorMessage = toDiagnosticErrorMessage(error);
+    settleOpenCodeStreamRetry({
+      state,
+      outcome: { status: "failed", error: errorMessage },
+      events,
+    });
+    resetOpenCodeTurnTrackingState(state);
     events.push({
       type: "turn_failed",
       provider: "opencode",
-      error: toDiagnosticErrorMessage(error),
+      error: errorMessage,
     });
   }
 }
@@ -3375,24 +3436,24 @@ function appendOpenCodeSessionStatus(
   }
   const { status } = event.properties;
   if (status.type === "idle") {
+    settleOpenCodeStreamRetry({ state, outcome: { status: "completed" }, events });
     resetOpenCodeTurnTrackingState(state);
     events.push({ type: "turn_completed", provider: "opencode", usage: undefined });
     return;
   }
   if (status.type === "retry") {
     // Mirror what opencode's TUI shows: retry attempts are visible activity, not
-    // terminal. opencode itself never gives up — it backs off and tries again
-    // forever. If we silently swallow these the user sees a spinner with no
-    // explanation. Forwarding as a timeline error item is a no-op for old
-    // clients (the schema already supports it).
-    const message = typeof status.message === "string" ? status.message.trim() : "";
-    const text = message
-      ? `Provider retry (attempt ${status.attempt}): ${message}`
-      : `Provider retry (attempt ${status.attempt})`;
+    // terminal. Update one synthetic status line in place per retry run (matching
+    // Codex's stream-retry status row) instead of accumulating repeated error cards.
+    state.streamRetry ??= new StreamRetryTracker(OPENCODE_STREAM_RETRY_IDENTITY);
+    const message = formatProviderRetryMessage(
+      status.attempt,
+      typeof status.message === "string" ? status.message : "",
+    );
     events.push({
       type: "timeline",
       provider: "opencode",
-      item: { type: "error", message: text },
+      item: state.streamRetry.update({ message }),
     });
     return;
   }
@@ -3614,6 +3675,8 @@ class OpenCodeAgentSession implements AgentSession {
   private compactionSummaryMessageIds = new Set<string>();
   private emittedCompactionPartIds = new Set<string>();
   private suppressAssistantMessagesUntilIdle = { active: false };
+  private readonly streamRetry = new StreamRetryTracker(OPENCODE_STREAM_RETRY_IDENTITY);
+  private replayingGapMessages = false;
   private partTypes = new Map<string, string>();
   private availableModesCache: AgentMode[] | null = null;
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
@@ -3643,6 +3706,8 @@ class OpenCodeAgentSession implements AgentSession {
     Extract<Extract<AgentStreamEvent, { type: "provider_subagent" }>["event"], { type: "upsert" }>
   >();
   private readonly pendingPermissionDirectories = new Map<string, string>();
+  private readonly pendingPermissionOwners = new Map<string, string>();
+  private readonly replyingPermissions = new Set<string>();
   private childHydrationPromise: Promise<void> | null = null;
   private childHydrationCompleted = false;
   private readonly unrelatedSessionIds = new Set<string>();
@@ -3882,6 +3947,11 @@ class OpenCodeAgentSession implements AgentSession {
     if (this.activeForegroundTurnId !== options.expectedTurnId) {
       return { status: "unavailable" };
     }
+    // Dismissing an open question ends OpenCode's execution and drops a steer admitted into
+    // it, so let AgentManager fall back to interrupt-and-replace for a new turn.
+    if (options.clearPendingPermissions && this.hasPendingQuestionForSession()) {
+      return { status: "unavailable" };
+    }
 
     const promptId = createOpenCodeMessageId();
     const pending: OpenCodePendingSteerSubmission = {
@@ -3892,11 +3962,7 @@ class OpenCodeAgentSession implements AgentSession {
     this.pendingSteerSubmissions.push(pending);
 
     const parts = buildOpenCodePromptParts(prompt);
-    const systemPrompt = composeSystemPromptParts(
-      this.config.systemPrompt,
-      this.config.daemonAppendSystemPrompt,
-      ...(this.config.pluginAppendSystemPrompt ?? []),
-    );
+    const systemPrompt = composeAgentSystemPrompt(this.config);
     const model = this.parseModel(this.config.model);
     const effectiveMode = resolveOpenCodeRuntimeAgentId(this.currentMode);
     const effectiveVariant = this.config.thinkingOptionId ?? undefined;
@@ -3948,10 +4014,56 @@ class OpenCodeAgentSession implements AgentSession {
     }
   }
 
+  private isOwnPendingQuestion(requestId: string, sessionId = this.sessionId): boolean {
+    return (
+      this.pendingPermissions.get(requestId)?.kind === "question" &&
+      this.pendingPermissionOwners.get(requestId) === sessionId
+    );
+  }
+
+  private hasPendingQuestionForSession(sessionId = this.sessionId): boolean {
+    for (const requestId of this.pendingPermissions.keys()) {
+      if (this.isOwnPendingQuestion(requestId, sessionId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private resolvePendingPermission(
+    requestId: string,
+    resolution: AgentPermissionResponse,
+  ): AgentStreamEvent | null {
+    if (!this.pendingPermissions.delete(requestId)) {
+      return null;
+    }
+    this.pendingPermissionDirectories.delete(requestId);
+    this.pendingPermissionOwners.delete(requestId);
+    return {
+      type: "permission_resolved",
+      provider: "opencode",
+      requestId,
+      resolution,
+    };
+  }
+
+  private clearOwnPendingPermissionsOnStop(): void {
+    for (const requestId of Array.from(this.pendingPermissions.keys())) {
+      if (this.pendingPermissionOwners.get(requestId) !== this.sessionId) continue;
+      const resolved = this.resolvePendingPermission(requestId, {
+        behavior: "deny",
+        message: "Interrupted",
+      });
+      if (resolved) this.notifySubscribers(resolved, null);
+    }
+  }
+
   private async clearPendingPermissionsForSteer(): Promise<void> {
     const requestIds = Array.from(this.pendingPermissions.keys());
     for (const requestId of requestIds) {
-      if (!this.pendingPermissions.has(requestId)) continue;
+      if (!this.pendingPermissions.has(requestId) || this.isOwnPendingQuestion(requestId)) {
+        continue;
+      }
       await this.respondToPermission(requestId, {
         behavior: "deny",
         message: "The user answered with a message instead of approving. Their message follows.",
@@ -4234,11 +4346,7 @@ class OpenCodeAgentSession implements AgentSession {
           partTypes: parts.map((p) => p.type),
         });
         try {
-          const systemPrompt = composeSystemPromptParts(
-            this.config.systemPrompt,
-            this.config.daemonAppendSystemPrompt,
-            ...(this.config.pluginAppendSystemPrompt ?? []),
-          );
+          const systemPrompt = composeAgentSystemPrompt(this.config);
           const promptResponse = await this.client.session.promptAsync({
             sessionID: this.sessionId,
             directory: this.config.cwd,
@@ -4466,6 +4574,11 @@ class OpenCodeAgentSession implements AgentSession {
     const latestAssistant = messages?.findLast((message) => message.info.role === "assistant");
     const recoveredStatus = recoverChildStatus(snapshot !== null, status?.type, latestAssistant);
     if (!recoveredStatus) return;
+    this.settleRecoveredChildStreamRetry({
+      childId: child.id,
+      recoveredStatus,
+      latestAssistant,
+    });
     const statusEvent: AgentStreamEvent = {
       type: "provider_subagent",
       provider: "opencode",
@@ -4473,6 +4586,26 @@ class OpenCodeAgentSession implements AgentSession {
     };
     this.recordProviderInternalEvent(statusEvent);
     this.notifySubscribers(statusEvent, null);
+  }
+
+  private settleRecoveredChildStreamRetry(input: {
+    childId: string;
+    recoveredStatus: "running" | "completed" | "failed";
+    latestAssistant?: OpenCodeSessionMessage;
+  }): void {
+    if (input.recoveredStatus === "running") return;
+    const outcome = resolveRecoveredChildRetryOutcome(input.recoveredStatus, input.latestAssistant);
+    const childRetryItem = this.childTranslationStates
+      .get(input.childId)
+      ?.streamRetry?.settle(outcome);
+    if (!childRetryItem) return;
+    const retryEvent: AgentStreamEvent = {
+      type: "provider_subagent",
+      provider: "opencode",
+      event: { type: "timeline", id: input.childId, item: childRetryItem },
+    };
+    this.recordProviderInternalEvent(retryEvent);
+    this.notifySubscribers(retryEvent, null);
   }
 
   private async hydrateChildSessionTimeline(
@@ -4489,23 +4622,30 @@ class OpenCodeAgentSession implements AgentSession {
       this.recoveryAbortController.signal,
     );
     if (recovered) {
-      for (const message of messages) {
-        await this.consumeOpenCodeStreamEvent({
-          rawEvent: {
-            directory: child.directory ?? this.config.cwd,
-            payload: { type: "message.updated", properties: { info: message.info } },
-          },
-          eventCount: 0,
-        });
-        for (const part of message.parts) {
+      const childState = this.getChildTranslationState(child.id);
+      const previousSuppress = childState.suppressStreamRetrySettlement;
+      childState.suppressStreamRetrySettlement = true;
+      try {
+        for (const message of messages) {
           await this.consumeOpenCodeStreamEvent({
             rawEvent: {
               directory: child.directory ?? this.config.cwd,
-              payload: { type: "message.part.updated", properties: { part } },
+              payload: { type: "message.updated", properties: { info: message.info } },
             },
             eventCount: 0,
           });
+          for (const part of message.parts) {
+            await this.consumeOpenCodeStreamEvent({
+              rawEvent: {
+                directory: child.directory ?? this.config.cwd,
+                payload: { type: "message.part.updated", properties: { part } },
+              },
+              eventCount: 0,
+            });
+          }
         }
+      } finally {
+        childState.suppressStreamRetrySettlement = previousSuppress;
       }
       this.emitHydratedChildPresentation(child, messages);
       return messages;
@@ -4670,25 +4810,30 @@ class OpenCodeAgentSession implements AgentSession {
       }
       return;
     }
-    for (const message of messages.slice(boundary)) {
-      if (revision !== this.gapRepairRevision) return;
-      await this.consumeOpenCodeStreamEvent({
-        rawEvent: {
-          directory: this.config.cwd,
-          payload: { type: "message.updated", properties: { info: message.info } },
-        },
-        eventCount: 0,
-      });
-      for (const part of message.parts) {
+    this.replayingGapMessages = true;
+    try {
+      for (const message of messages.slice(boundary)) {
         if (revision !== this.gapRepairRevision) return;
         await this.consumeOpenCodeStreamEvent({
           rawEvent: {
             directory: this.config.cwd,
-            payload: { type: "message.part.updated", properties: { part } },
+            payload: { type: "message.updated", properties: { info: message.info } },
           },
           eventCount: 0,
         });
+        for (const part of message.parts) {
+          if (revision !== this.gapRepairRevision) return;
+          await this.consumeOpenCodeStreamEvent({
+            rawEvent: {
+              directory: this.config.cwd,
+              payload: { type: "message.part.updated", properties: { part } },
+            },
+            eventCount: 0,
+          });
+        }
       }
+    } finally {
+      this.replayingGapMessages = false;
     }
     if (runnerStatus === "idle" && this.activeForegroundTurnId === turnId) {
       await this.settleRecoveredGap(messages, boundary);
@@ -4776,21 +4921,13 @@ class OpenCodeAgentSession implements AgentSession {
           if (
             pendingDirectory !== directory ||
             liveIds.has(id) ||
+            this.replyingPermissions.has(id) ||
             (kind === "question") !== (pending?.kind === "question")
           ) {
             continue;
           }
-          this.pendingPermissionDirectories.delete(id);
-          this.pendingPermissions.delete(id);
-          this.notifySubscribers(
-            {
-              type: "permission_resolved",
-              provider: "opencode",
-              requestId: id,
-              resolution: { behavior: "allow" },
-            },
-            null,
-          );
+          const resolved = this.resolvePendingPermission(id, { behavior: "allow" });
+          if (resolved) this.notifySubscribers(resolved, null);
         }
       }
     }
@@ -4836,7 +4973,7 @@ class OpenCodeAgentSession implements AgentSession {
       turnId = this.startAutonomousTurn();
     }
     if (!turnId) {
-      this.emitBackgroundPermissionRequests(foregroundEvents);
+      this.emitBackgroundPermissionEvents(foregroundEvents);
       this.traceOpenCode("provider.opencode.event.skip", {
         n: eventCount,
         reason: "no_active_turn",
@@ -4894,9 +5031,9 @@ class OpenCodeAgentSession implements AgentSession {
     return true;
   }
 
-  private emitBackgroundPermissionRequests(events: readonly AgentStreamEvent[]): void {
+  private emitBackgroundPermissionEvents(events: readonly AgentStreamEvent[]): void {
     for (const event of events) {
-      if (event.type === "permission_requested") {
+      if (event.type === "permission_requested" || event.type === "permission_resolved") {
         this.notifySubscribers(event, null);
       }
     }
@@ -4948,6 +5085,7 @@ class OpenCodeAgentSession implements AgentSession {
     if (this.activeForegroundTurnId !== turnId) {
       return;
     }
+    this.settleSessionStreamRetry(streamRetryOutcomeForTurnTerminal(event), turnId);
     if (event.type === "turn_canceled" || event.type === "turn_failed") {
       this.synthesizeInterruptedToolCalls(turnId);
     } else {
@@ -4979,6 +5117,7 @@ class OpenCodeAgentSession implements AgentSession {
     };
     const abort = this.issueOwnedAbort(stop);
     if (turnId) {
+      this.settleSessionStreamRetry({ status: "canceled" }, turnId);
       this.synthesizeInterruptedToolCalls(turnId);
       // An idle session has no run to observe, so only abort settlement gates
       // reuse there. A running one also owes the canceled run's terminal.
@@ -5044,6 +5183,7 @@ class OpenCodeAgentSession implements AgentSession {
     }
     // Acknowledge before leaving the stopping state so a successor run adopted
     // from the very next event cannot start ahead of the cancellation.
+    this.clearOwnPendingPermissionsOnStop();
     this.acknowledgeCancellation(stop);
     resetOpenCodeTurnTrackingState(this.createTranslationState());
     const contextWindowMaxTokens = this.resolveSelectedModelContextWindowMaxTokens();
@@ -5052,7 +5192,16 @@ class OpenCodeAgentSession implements AgentSession {
     stop.terminal.resolve();
   }
 
+  private settleSessionStreamRetry(outcome: StreamRetryTerminalOutcome, turnId: string): void {
+    const item = this.streamRetry.settle(outcome);
+    if (!item) return;
+    this.notifySubscribers({ type: "timeline", provider: "opencode", item }, turnId);
+  }
+
   private trackToolCall(item: ToolCallTimelineItem): void {
+    if (item.metadata?.source === OPENCODE_STREAM_RETRY_IDENTITY.source) {
+      return;
+    }
     if (item.status === "running") {
       this.runningToolCalls.set(item.callId, item);
       return;
@@ -5255,51 +5404,52 @@ class OpenCodeAgentSession implements AgentSession {
     }
 
     const directory = this.pendingPermissionDirectories.get(requestId) ?? this.config.cwd;
-    if (pending.kind === "question") {
-      if (response.behavior === "deny") {
-        await this.client.question.reject({
-          requestID: requestId,
-          directory,
-        });
-      } else {
-        const answersRecord = readOpenCodeRecord(response.updatedInput?.answers);
-        const questions = Array.isArray(pending.input?.questions) ? pending.input.questions : [];
-        const answers = questions.map((item) => {
-          const header = readNonEmptyString(readOpenCodeRecord(item)?.header);
-          const rawAnswer = header ? readNonEmptyString(answersRecord?.[header]) : null;
-          if (!rawAnswer) {
-            return [];
-          }
-          return rawAnswer
-            .split(",")
-            .map((entry) => entry.trim())
-            .filter((entry) => entry.length > 0);
-        });
+    this.replyingPermissions.add(requestId);
+    try {
+      if (pending.kind === "question") {
+        if (response.behavior === "deny") {
+          await this.client.question.reject({
+            requestID: requestId,
+            directory,
+          });
+        } else {
+          const answersRecord = readOpenCodeRecord(response.updatedInput?.answers);
+          const questions = Array.isArray(pending.input?.questions) ? pending.input.questions : [];
+          const answers = questions.map((item) => {
+            const header = readNonEmptyString(readOpenCodeRecord(item)?.header);
+            const rawAnswer = header ? readNonEmptyString(answersRecord?.[header]) : null;
+            if (!rawAnswer) {
+              return [];
+            }
+            return rawAnswer
+              .split(",")
+              .map((entry) => entry.trim())
+              .filter((entry) => entry.length > 0);
+          });
 
-        await this.client.question.reply({
+          await this.client.question.reply({
+            requestID: requestId,
+            directory,
+            answers,
+          });
+        }
+      } else {
+        const reply = resolveOpenCodePermissionReply(response);
+        await this.client.permission.reply({
           requestID: requestId,
           directory,
-          answers,
+          reply,
+          message: response.behavior === "deny" ? response.message : undefined,
         });
       }
-    } else {
-      const reply = resolveOpenCodePermissionReply(response);
-      await this.client.permission.reply({
-        requestID: requestId,
-        directory,
-        reply,
-        message: response.behavior === "deny" ? response.message : undefined,
-      });
+    } finally {
+      this.replyingPermissions.delete(requestId);
     }
 
-    this.pendingPermissions.delete(requestId);
-    this.pendingPermissionDirectories.delete(requestId);
-    this.notifySubscribers({
-      type: "permission_resolved",
-      provider: "opencode",
-      requestId,
-      resolution: response,
-    });
+    const resolved = this.resolvePendingPermission(requestId, response);
+    if (resolved) {
+      this.notifySubscribers(resolved);
+    }
   }
 
   describePersistence(): AgentPersistenceHandle | null {
@@ -5527,6 +5677,8 @@ class OpenCodeAgentSession implements AgentSession {
       compactionSummaryMessageIds: this.compactionSummaryMessageIds,
       emittedCompactionPartIds: this.emittedCompactionPartIds,
       suppressAssistantMessagesUntilIdle: this.suppressAssistantMessagesUntilIdle,
+      streamRetry: this.streamRetry,
+      suppressStreamRetrySettlement: this.replayingGapMessages,
       partTypes: this.partTypes,
       subAgentsByCallId: this.subAgentsByCallId,
       subAgentCallIdByChildSessionId: this.subAgentCallIdByChildSessionId,
@@ -5567,6 +5719,7 @@ class OpenCodeAgentSession implements AgentSession {
       hydratedMessageFingerprints: new Map(),
       hydratedPartFingerprints: new Map(),
       suppressAssistantMessagesUntilIdle: { active: false },
+      streamRetry: new StreamRetryTracker(OPENCODE_STREAM_RETRY_IDENTITY),
       partTypes: new Map(),
       subAgentsByCallId: new Map(),
       subAgentCallIdByChildSessionId: new Map(),
@@ -5721,6 +5874,41 @@ class OpenCodeAgentSession implements AgentSession {
     }
   }
 
+  private resolvePermissionEvent(event: OpenCodeEvent): AgentStreamEvent[] | null {
+    if (
+      event.type !== "question.rejected" &&
+      event.type !== "question.replied" &&
+      event.type !== "permission.replied"
+    ) {
+      return null;
+    }
+    if (this.replyingPermissions.has(event.properties.requestID)) {
+      return [];
+    }
+    const behavior =
+      event.type === "question.rejected" ||
+      (event.type === "permission.replied" && event.properties.reply === "reject")
+        ? "deny"
+        : "allow";
+    const resolved = this.resolvePendingPermission(event.properties.requestID, { behavior });
+    return resolved ? [resolved] : [];
+  }
+
+  private async recordPendingPermission(
+    request: AgentPermissionRequest,
+    eventSessionId: string | null,
+  ): Promise<boolean> {
+    const directory =
+      (eventSessionId ? this.childSessionCwds.get(eventSessionId) : undefined) ?? this.config.cwd;
+    if (await this.tryAutoApproveToolPermission(request, directory)) {
+      return false;
+    }
+    this.pendingPermissions.set(request.id, request);
+    this.pendingPermissionDirectories.set(request.id, directory);
+    this.pendingPermissionOwners.set(request.id, eventSessionId ?? this.sessionId);
+    return true;
+  }
+
   private async translateEvent(event: OpenCodeEvent): Promise<AgentStreamEvent[]> {
     const eventSessionId = getOpenCodeEventSessionId(event);
     const runtimeModelChanged = this.syncRuntimeModel(event, eventSessionId);
@@ -5738,6 +5926,10 @@ class OpenCodeAgentSession implements AgentSession {
       if (!this.knownChildSessionIds.has(eventSessionId)) {
         this.unrelatedSessionIds.add(eventSessionId);
       }
+    }
+    const resolvedPermission = this.resolvePermissionEvent(event);
+    if (resolvedPermission) {
+      return resolvedPermission;
     }
     const translated = translateOpenCodeEvent(event, this.createTranslationState());
     if (runtimeModelChanged)
@@ -5762,19 +5954,11 @@ class OpenCodeAgentSession implements AgentSession {
 
     for (const translatedEvent of translated) {
       this.recordProviderInternalEvent(translatedEvent);
-      if (translatedEvent.type === "permission_requested") {
-        const directory =
-          (eventSessionId ? this.childSessionCwds.get(eventSessionId) : undefined) ??
-          this.config.cwd;
-        const autoApproved = await this.tryAutoApproveToolPermission(
-          translatedEvent.request,
-          directory,
-        );
-        if (autoApproved) {
-          continue;
-        }
-        this.pendingPermissions.set(translatedEvent.request.id, translatedEvent.request);
-        this.pendingPermissionDirectories.set(translatedEvent.request.id, directory);
+      if (
+        translatedEvent.type === "permission_requested" &&
+        !(await this.recordPendingPermission(translatedEvent.request, eventSessionId))
+      ) {
+        continue;
       }
       if (translatedEvent.type === "turn_completed") {
         if (hasNormalizedOpenCodeUsage(this.accumulatedUsage)) {

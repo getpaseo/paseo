@@ -14,12 +14,12 @@ interface PointerPoint {
 const INITIAL_ACTIVATION_DELAY_MS = 150;
 const HORIZONTAL_TRANSIT_DISTANCE_PX = 4;
 
-export function createChatOutlineHoverIntent(input: {
+export function createChatOutlineHoverIntent<TimerId = number>(input: {
   activate: (index: number | null) => void;
-  schedule: (callback: () => void, delayMs: number) => number;
-  cancel: (timerId: number) => void;
+  schedule: (callback: () => void, delayMs: number) => TimerId;
+  cancel: (timerId: TimerId) => void;
 }): ChatOutlineHoverIntent {
-  let timerId: number | null = null;
+  let timerId: TimerId | null = null;
   let candidateIndex: number | null = null;
   let motionAnchor: PointerPoint | null = null;
   let active = false;

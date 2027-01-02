@@ -9,7 +9,11 @@ import { PRIVATE_FILE_MODE } from "../server/private-files.js";
 import { createTerminalManager } from "./terminal-manager.js";
 import { TerminalOutputCoalescer } from "./terminal-output-coalescer.js";
 import type { TerminalExitInfo, LocalTerminalSession } from "./terminal.js";
-import { attachFramedSocket, type FramedSocket } from "./terminal-worker-frames.js";
+import {
+  attachFramedSocket,
+  frameCodecForProtocolVersion,
+  type FramedSocket,
+} from "./terminal-worker-frames.js";
 import { createTerminalWorkerProcessInspector } from "./terminal-worker-processes.js";
 import {
   TERMINAL_WORKER_MARKER_ARG,
@@ -171,6 +175,10 @@ type TerminalCreateRequest = Extract<TerminalWorkerRequest, { type: "createTermi
 function runWorker(argv: string[]): void {
   const args = parseWorkerArgs(argv, TERMINAL_WORKER_MARKER_ARG);
   const protocolVersion = reportedProtocolVersion();
+  // Production v10+ workers speak only the neutral codec. Tests using
+  // PASEO_TERMINAL_WORKER_PROTOCOL_OVERRIDE <= 9 select the legacy v8 codec so
+  // live-upgrade and reap tests exercise real cross-codec handshakes.
+  const frameCodec = frameCodecForProtocolVersion(protocolVersion);
   const manager = createTerminalManager();
   const inspector = createTerminalWorkerProcessInspector();
   const sessionsById = new Map<string, LocalTerminalSession>();
@@ -410,19 +418,16 @@ function runWorker(argv: string[]): void {
     ]);
   }
 
-  // A terminal enters the record with its program's birth time, so cleanup can tell the
-  // program from a later process that reuses its pid. A program that already exited needs no
-  // entry. One whose birth time cannot be read is recorded without it: it still runs, and
-  // cleanup never signals it.
-  async function recordTerminalProgram(session: LocalTerminalSession): Promise<void> {
-    if (session.getExitInfo()) return;
-    // The manager drops a session as soon as its program exits, so only a live one has a pid.
-    const pid = manager.getTerminalProcessId(session.id);
-    if (pid === null) {
-      throw new Error(`Terminal ${session.id} has no program pid`);
-    }
+  function isTerminalRecordable(session: LocalTerminalSession): boolean {
+    return !exiting && sessionsById.has(session.id) && !session.isClosing;
+  }
+
+  async function publishTerminalProgramPid(
+    session: LocalTerminalSession,
+    pid: number,
+  ): Promise<void> {
     const inspection = inspector.reportsBirthTimes ? await inspector.inspect(pid) : null;
-    if (inspection?.status === "not-found" || session.getExitInfo()) {
+    if (inspection?.status === "not-found" || !isTerminalRecordable(session)) {
       return;
     }
     const startedAt = inspection?.status === "alive" ? inspection.snapshot.startedAt : null;
@@ -444,6 +449,41 @@ function runWorker(argv: string[]): void {
       ],
     };
     await persistRecord();
+  }
+
+  async function recordLateStartedTerminal(session: LocalTerminalSession): Promise<void> {
+    try {
+      await session.started;
+      if (!isTerminalRecordable(session)) {
+        return;
+      }
+      const pid = session.pid;
+      if (pid === null) {
+        return;
+      }
+      await publishTerminalProgramPid(session, pid);
+    } catch (error: unknown) {
+      if (!exiting) {
+        console.error(`Cannot record late-started terminal ${session.id}:`, error);
+      }
+    }
+  }
+
+  // A terminal enters the record with its program's birth time, so cleanup can tell the
+  // program from a later process that reuses its pid. A program that already exited or is
+  // closing needs no entry. On Windows, a slow-starting terminal can return from createTerminal
+  // before node-pty reports its child pid; leave it out of the record until `session.started`
+  // resolves so `<pid>.json` never receives an invalid pid, and record it once started if live.
+  async function recordTerminalProgram(session: LocalTerminalSession): Promise<void> {
+    if (!isTerminalRecordable(session)) {
+      return;
+    }
+    const pid = session.pid;
+    if (pid === null) {
+      void recordLateStartedTerminal(session);
+      return;
+    }
+    await publishTerminalProgramPid(session, pid);
   }
 
   function enqueueCreateTerminalRequest(message: TerminalCreateRequest): Promise<void> {
@@ -526,7 +566,6 @@ function runWorker(argv: string[]): void {
       return {
         terminal: toTerminalInfo(session),
         state: terminalMetadata(session),
-        activityToken: manager.getTerminalActivityToken(session.id),
         replayPreamble: session.getReplayPreamble(),
       };
     });
@@ -660,39 +699,43 @@ function runWorker(argv: string[]): void {
       // `close` follows; a broken controller socket only means no controller.
     });
     const helloTimer = setTimeout(() => socket.destroy(), HELLO_TIMEOUT_MS);
-    const framed = attachFramedSocket(socket, (message) => {
-      if (!authenticated) {
-        clearTimeout(helloTimer);
-        if (!isHello(message) || !secretMatches(message.secret)) {
-          socket.destroy();
+    const framed = attachFramedSocket(
+      socket,
+      (message) => {
+        if (!authenticated) {
+          clearTimeout(helloTimer);
+          if (!isHello(message) || !secretMatches(message.secret)) {
+            socket.destroy();
+            return;
+          }
+          authenticated = true;
+          // One controller at a time: a new authenticated connection replaces the old one.
+          controller = framed;
+          replayController.setConnection(framed);
+          everControlled = true;
+          const ack: TerminalWorkerHelloAck = {
+            type: "helloAck",
+            pid: process.pid,
+            protocolVersion,
+          };
+          framed.send(ack);
           return;
         }
-        authenticated = true;
-        // One controller at a time: a new authenticated connection replaces the old one.
-        controller = framed;
-        replayController.setConnection(framed);
-        everControlled = true;
-        const ack: TerminalWorkerHelloAck = {
-          type: "helloAck",
-          pid: process.pid,
-          protocolVersion,
-        };
-        framed.send(ack);
-        return;
-      }
-      if (framed !== controller) {
-        return;
-      }
-      const request = message as TerminalWorkerRequest;
-      void handleRequest(request).catch((error: unknown) => {
-        sendToController({
-          type: "response",
-          requestId: request.requestId,
-          ok: false,
-          error: terminalWorkerErrorMessage(error),
+        if (framed !== controller) {
+          return;
+        }
+        const request = message as TerminalWorkerRequest;
+        void handleRequest(request).catch((error: unknown) => {
+          sendToController({
+            type: "response",
+            requestId: request.requestId,
+            ok: false,
+            error: terminalWorkerErrorMessage(error),
+          });
         });
-      });
-    });
+      },
+      frameCodec,
+    );
     socket.once("close", () => {
       clearTimeout(helloTimer);
       if (controller === framed) {

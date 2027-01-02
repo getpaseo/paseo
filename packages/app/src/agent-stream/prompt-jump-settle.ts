@@ -1,15 +1,19 @@
-interface PromptJumpScrollMetrics {
-  clientHeight: number;
-  scrollHeight: number;
-  scrollTop: number;
-}
-
 export interface PromptJumpSettleViewport {
-  findTargetTop(messageId: string): number | null;
-  getContainerTop(): number;
-  getScrollMetrics(): PromptJumpScrollMetrics;
-  setScrollTop(scrollTop: number): void;
-  subscribeToUserIntent(listener: () => void): () => void;
+  /** How far the target still has to scroll; null while it cannot be measured. */
+  measureDistance(messageId: string): number | null;
+  scrollTowardTarget(messageId: string, distance: number): void;
+  /**
+   * True when an earlier scroll request has not moved the viewport yet, so this frame waits
+   * instead of replacing that request or spending the settle frame budget.
+   */
+  isScrollPending?(): boolean;
+  /**
+   * True when the scroll cannot go further down, so a target still below it never arrives. Omitted
+   * when the measured distance only counts what can still be scrolled.
+   */
+  isAtScrollEnd?(): boolean;
+  /** Omitted when the owner sees the user take over and cancels the jump itself. */
+  subscribeToUserIntent?(listener: () => void): () => void;
 }
 
 export interface PromptJumpSettleController {
@@ -18,34 +22,42 @@ export interface PromptJumpSettleController {
   isActive(): boolean;
 }
 
-const POSITION_TOLERANCE_PX = 1;
+export const PROMPT_JUMP_POSITION_TOLERANCE_PX = 1;
 const REQUIRED_STABLE_FRAMES = 2;
 const FRAME_BUDGET = 24;
+// Safely above LegendList's 800 ms IMPERATIVE_SCROLL_SETTLE_MAX_WAIT_MS at both 60 Hz and 120 Hz
+// so a stuck scroll promise cannot spin rAF forever or leave isJumpSettling wedged true.
+const MAX_PENDING_FRAMES = 120;
 export const PROMPT_JUMP_TOP_INSET_PX = 8;
-
-function distanceFromLandingPosition(targetTop: number, containerTop: number): number {
-  return targetTop - containerTop - PROMPT_JUMP_TOP_INSET_PX;
-}
 
 export function createPromptJumpSettleController(input: {
   viewport: PromptJumpSettleViewport;
   requestFrame: (callback: () => void) => number;
   cancelFrame: (frameId: number) => void;
+  onActiveChange?: (active: boolean) => void;
 }): PromptJumpSettleController {
   let activeMessageId: string | null = null;
   let frameId: number | null = null;
   let sampledFrames = 0;
+  let pendingFrames = 0;
   let stableFrames = 0;
   let unsubscribeFromUserIntent: (() => void) | null = null;
 
-  function finish(): void {
+  function reset(): boolean {
+    const wasActive = activeMessageId !== null;
     if (frameId !== null) input.cancelFrame(frameId);
     unsubscribeFromUserIntent?.();
     activeMessageId = null;
     frameId = null;
     sampledFrames = 0;
+    pendingFrames = 0;
     stableFrames = 0;
     unsubscribeFromUserIntent = null;
+    return wasActive;
+  }
+
+  function finish(): void {
+    if (reset()) input.onActiveChange?.(false);
   }
 
   function scheduleNextFrame(): void {
@@ -57,11 +69,21 @@ export function createPromptJumpSettleController(input: {
     const messageId = activeMessageId;
     if (messageId === null) return;
 
+    if (input.viewport.isScrollPending?.()) {
+      pendingFrames += 1;
+      if (pendingFrames >= MAX_PENDING_FRAMES) {
+        finish();
+        return;
+      }
+      scheduleNextFrame();
+      return;
+    }
+    pendingFrames = 0;
+
     sampledFrames += 1;
-    const targetTop = input.viewport.findTargetTop(messageId);
-    if (targetTop !== null) {
-      const delta = distanceFromLandingPosition(targetTop, input.viewport.getContainerTop());
-      if (Math.abs(delta) <= POSITION_TOLERANCE_PX) {
+    const distance = input.viewport.measureDistance(messageId);
+    if (distance !== null) {
+      if (Math.abs(distance) <= PROMPT_JUMP_POSITION_TOLERANCE_PX) {
         stableFrames += 1;
         if (stableFrames >= REQUIRED_STABLE_FRAMES) {
           finish();
@@ -69,20 +91,9 @@ export function createPromptJumpSettleController(input: {
         }
       } else {
         stableFrames = 0;
-        const before = input.viewport.getScrollMetrics();
-        input.viewport.setScrollTop(before.scrollTop + delta);
-        const after = input.viewport.getScrollMetrics();
-        const adjustedTargetTop = input.viewport.findTargetTop(messageId);
-        let remainingDelta = 0;
-        if (adjustedTargetTop !== null) {
-          remainingDelta = distanceFromLandingPosition(
-            adjustedTargetTop,
-            input.viewport.getContainerTop(),
-          );
-        }
-        const maxScrollTop = Math.max(0, after.scrollHeight - after.clientHeight);
-        const isClampedAtBottom = after.scrollTop >= maxScrollTop - POSITION_TOLERANCE_PX;
-        if (remainingDelta > POSITION_TOLERANCE_PX && isClampedAtBottom) {
+        input.viewport.scrollTowardTarget(messageId, distance);
+        const remaining = input.viewport.measureDistance(messageId) ?? 0;
+        if (remaining > PROMPT_JUMP_POSITION_TOLERANCE_PX && input.viewport.isAtScrollEnd?.()) {
           finish();
           return;
         }
@@ -98,9 +109,10 @@ export function createPromptJumpSettleController(input: {
 
   return {
     start(messageId) {
-      finish();
+      const wasActive = reset();
       activeMessageId = messageId;
-      unsubscribeFromUserIntent = input.viewport.subscribeToUserIntent(finish);
+      unsubscribeFromUserIntent = input.viewport.subscribeToUserIntent?.(finish) ?? null;
+      if (!wasActive) input.onActiveChange?.(true);
       scheduleNextFrame();
     },
     cancel: finish,

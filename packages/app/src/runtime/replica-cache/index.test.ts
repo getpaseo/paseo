@@ -5,7 +5,7 @@ import {
   normalizeWorkspaceDescriptor,
   type Agent,
 } from "@/stores/session-store";
-import type { StreamItem } from "@/types/stream";
+import type { AgentToolCallData, StreamItem } from "@/types/stream";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import {
   createPluginAgentSnapshot,
@@ -25,6 +25,10 @@ import type {
 import { createDeferred as deferred } from "@/test-utils/deferred";
 
 const SERVER_ID = "cached-host";
+const ACCOUNTS = [
+  { id: "owner", service: false, label: "Mo", avatarRevision: null },
+  { id: "ci", service: true, label: "CI", avatarRevision: "custom:ci-1" },
+];
 
 class MemoryStorage implements ReplicaRowStore {
   readonly rows = new Map<string, ReplicaRow>();
@@ -48,6 +52,10 @@ class MemoryStorage implements ReplicaRowStore {
 
   private key(row: Pick<ReplicaRow, "serverId" | "kind" | "id">): string {
     return `${row.serverId}:${row.kind}:${row.id}`;
+  }
+
+  replace(row: ReplicaRow): void {
+    this.rows.set(this.key(row), row);
   }
 
   async open(): Promise<void> {}
@@ -167,6 +175,73 @@ function agent(id = "agent-1"): Agent {
       SERVER_ID,
     ),
     projectPlacement: null,
+  };
+}
+
+function richAgent(id = "agent-1"): Agent {
+  return {
+    ...agent(id),
+    model: "gpt-5",
+    thinkingOptionId: "high",
+    currentModeId: "auto",
+    capabilities: {
+      ...agent(id).capabilities,
+      supportsRewindConversation: true,
+      supportsRewindFiles: true,
+      supportsRewindBoth: true,
+    },
+    availableModes: [
+      {
+        id: "auto",
+        label: "Auto",
+        description: "Balanced approvals",
+        icon: "sparkles",
+        colorTier: "default",
+        isUnattended: false,
+      },
+      {
+        id: "full-access",
+        label: "Full access",
+        isUnattended: true,
+      },
+    ],
+    controls: [
+      {
+        type: "toggle",
+        key: "fast",
+        label: "Fast mode",
+        description: "Prefer lower latency",
+        tooltip: "Uses fast tier",
+        icon: "bolt",
+        defaultValue: false,
+      },
+      {
+        type: "select",
+        key: "effort",
+        label: "Effort",
+        desktopTrigger: "label",
+        defaultValue: "medium",
+        choices: [
+          { value: "low", label: "Low" },
+          { value: "medium", label: "Medium", description: "Default effort" },
+          { value: "high", label: "High" },
+        ],
+      },
+    ],
+    options: {
+      fast: true,
+      effort: "high",
+      cleared: null,
+      nested: { enabled: true },
+    },
+    runtimeInfo: {
+      provider: "codex",
+      sessionId: "sess-1",
+      model: "gpt-5",
+      thinkingOptionId: "high",
+      modeId: "auto",
+      extra: { runtimeModel: "gpt-5-codex" },
+    },
   };
 }
 
@@ -342,45 +417,129 @@ async function expectLegacyWorkspaceRefresh({
 }
 
 describe("ReplicaCache", () => {
-  function turnItems(turnId: string, fromSeq: number, count: number): StreamItem[] {
+  function turnItems(turnId: string, fromSeq: number, count: number, text?: string): StreamItem[] {
     return Array.from({ length: count }, (_, index) => ({
-      ...timelineItem(`${turnId}-${index}`),
+      ...timelineItem(text ?? `${turnId}-${index}`),
       id: `${turnId}-${index}`,
       turnId,
       timelineCursor: { epoch: "epoch-1", seq: fromSeq + index, anchorSeq: fromSeq + index },
     }));
   }
 
-  it.each([52, 60])(
-    "keeps the coverage of a whole-turn tail of %i items, above the item target",
-    async (count) => {
-      const storage = new MemoryStorage();
-      const writer = createCache(storage);
-      const items = [...turnItems("first", 100, 20), ...turnItems("second", 120, count - 20)];
-      const range = { epoch: "epoch-1", startSeq: 100, endSeq: 99 + count };
-      writer.commitTimeline(SERVER_ID, "agent-1", { ...timeline(), items, range, hasOlder: true });
-      await writer.flush();
-      const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
-      expect(restored?.items.map((item) => item.id)).toEqual(items.map((item) => item.id));
-      expect(restored?.range).toEqual(range);
-      expect(restored?.hasOlder).toBe(true);
-    },
-  );
+  const MIB = 1024 * 1024;
 
-  it("drops coverage when it stores only the newest turns of a longer history", async () => {
+  function chatPayload(storage: MemoryStorage, agentId: string): string | undefined {
+    return storage.rows.get(`${SERVER_ID}:timeline:${agentId}`)?.payload;
+  }
+
+  /** A sibling chat and another host, in a budget that one unbounded chat would overflow. */
+  async function cacheWithNeighbours(storage: MemoryStorage): Promise<ReplicaCache> {
+    const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes: 3 * MIB });
+    cache.setHosts([SERVER_ID, "other-host"]);
+    cache.commitTimeline("other-host", "agent-1", timeline("other host"));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "sibling", { ...timeline("sibling"), agentId: "sibling" });
+    await cache.flush();
+    return cache;
+  }
+
+  async function expectNeighbours(cache: ReplicaCache): Promise<void> {
+    expect((await cache.readTimeline(SERVER_ID, "sibling"))?.items).toEqual([
+      timelineItem("sibling"),
+    ]);
+    expect((await cache.readTimeline("other-host", "agent-1"))?.items).toEqual([
+      timelineItem("other host"),
+    ]);
+  }
+
+  it.each([52, 200])("keeps the coverage of a chat of %i rows", async (count) => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
-    const newest = turnItems("second", 120, 55);
+    const items = turnItems("only", 100, count);
+    const range = { epoch: "epoch-1", startSeq: 100, endSeq: 99 + count };
+    writer.commitTimeline(SERVER_ID, "agent-1", { ...timeline(), items, range, hasOlder: false });
+    await writer.flush();
+
+    const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+    expect(restored?.items.map((item) => item.id)).toEqual(items.map((item) => item.id));
+    expect(restored?.range).toEqual(range);
+    expect(restored?.hasOlder).toBe(false);
+  });
+
+  it("stores the newest 200 rows, without coverage and with older history available", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const items = turnItems("only", 100, 201);
     writer.commitTimeline(SERVER_ID, "agent-1", {
       ...timeline(),
-      items: [...turnItems("first", 100, 20), ...newest],
-      range: { epoch: "epoch-1", startSeq: 100, endSeq: 174 },
+      items,
+      range: { epoch: "epoch-1", startSeq: 100, endSeq: 300 },
       hasOlder: false,
     });
     await writer.flush();
+
     const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
-    expect(restored?.items.map((item) => item.id)).toEqual(newest.map((item) => item.id));
+    expect(restored?.items.map((item) => item.id)).toEqual(items.slice(1).map((item) => item.id));
     expect(restored?.range).toBeNull();
+    expect(restored?.hasOlder).toBe(true);
+  });
+
+  it("keeps the newest rows that fit 2 MiB with their envelope, sparing other chats", async () => {
+    const storage = new MemoryStorage();
+    const cache = await cacheWithNeighbours(storage);
+    const agentId = "a".repeat(100_000);
+    const items = turnItems("large", 100, 80, "é".repeat(25_000));
+    cache.commitTimeline(SERVER_ID, agentId, {
+      agentId,
+      items,
+      range: { epoch: "epoch-1", startSeq: 100, endSeq: 179 },
+      hasOlder: false,
+      unsettledTurn: { turnId: "t".repeat(100_000), startedAt: new Date(1) },
+    });
+    await cache.flush();
+
+    const bytes = replicaPayloadBytes(chatPayload(storage, agentId) ?? "");
+    const restored = await cache.readTimeline(SERVER_ID, agentId);
+    const kept = restored?.items.length ?? 0;
+    expect(bytes).toBeLessThanOrEqual(2 * MIB);
+    // One more row of just over 50 kB would not have fit.
+    expect(bytes).toBeGreaterThan(2 * MIB - 51_000);
+    expect(restored?.items.map((item) => item.id)).toEqual(
+      items.slice(-kept).map((item) => item.id),
+    );
+    expect(restored?.hasOlder).toBe(true);
+    await expectNeighbours(cache);
+  });
+
+  it("measures the 2 MiB cap in exact UTF-8 bytes", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    writer.commitTimeline(SERVER_ID, "agent-1", timeline(""));
+    await writer.flush();
+    const room = 2 * MIB - replicaPayloadBytes(requireTimelineRow(storage).payload);
+    const filling = "é".repeat(Math.floor(room / 2)) + "a".repeat(room % 2);
+
+    writer.commitTimeline(SERVER_ID, "agent-1", timeline(filling));
+    await writer.flush();
+    expect(replicaPayloadBytes(requireTimelineRow(storage).payload)).toBe(2 * MIB);
+
+    writer.commitTimeline(SERVER_ID, "agent-1", timeline(`${filling}a`));
+    await writer.flush();
+    expect(chatPayload(storage, "agent-1")).toBeUndefined();
+  });
+
+  it("stops storing a chat whose newest row alone exceeds 2 MiB, sparing other chats", async () => {
+    const storage = new MemoryStorage();
+    const cache = await cacheWithNeighbours(storage);
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline("before"));
+    await cache.flush();
+
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline("x".repeat(4 * MIB)));
+    expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeUndefined();
+    await cache.flush();
+
+    expect(await cache.readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+    await expectNeighbours(cache);
   });
 
   it("preserves workspace parentage and its checkpoint across cache reopen", async () => {
@@ -416,6 +575,233 @@ describe("ReplicaCache", () => {
     const restored = await createCache(storage).readDirectory(SERVER_ID);
 
     expect(restored.workspaces.get(workspace.id)?.forgeWeb).toEqual(forgeWeb);
+  });
+
+  it("preserves workspace scripts with null, active, and omitted tunnel state across cache reopen", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const checkpoint = {
+      agents: { generation: "g", afterSeq: 12 },
+      projects: { generation: "g", afterSeq: 4 },
+      workspaces: { generation: "g", afterSeq: 8 },
+    };
+    const baseline = directory(checkpoint);
+    const scripts: WorkspaceDescriptorPayload["scripts"] = [
+      {
+        scriptName: "dev",
+        type: "service",
+        hostname: "localhost",
+        port: 3000,
+        localProxyUrl: null,
+        publicProxyUrl: null,
+        proxyUrl: null,
+        tunnel: null,
+        lifecycle: "running",
+        health: "healthy",
+        exitCode: null,
+        terminalId: "term-1",
+      },
+      {
+        scriptName: "api",
+        type: "service",
+        hostname: "localhost",
+        port: 4000,
+        proxyUrl: null,
+        tunnel: {
+          exposureId: "exp-1",
+          providerId: "cloudflared",
+          state: "ready",
+          url: "https://api.example.com",
+          stability: "ephemeral",
+          detail: "connected",
+          error: null,
+        },
+        lifecycle: "running",
+        health: "healthy",
+        exitCode: null,
+        terminalId: "term-2",
+      },
+      {
+        scriptName: "lint",
+        type: "script",
+        hostname: "localhost",
+        port: null,
+        proxyUrl: null,
+        lifecycle: "stopped",
+        health: null,
+        exitCode: 0,
+        terminalId: null,
+      },
+    ];
+    const workspace = normalizeWorkspaceDescriptor({ ...workspacePayload(), scripts });
+    baseline.workspaces.set(workspace.id, workspace);
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+
+    const reader = createCache(storage);
+    const restored = await reader.readDirectory(SERVER_ID);
+    expect(storage.rows.has(`${SERVER_ID}:workspace:${workspace.id}`)).toBe(true);
+    expect(restored.checkpoint).toEqual(checkpoint);
+    expect(restored.workspaces.get(workspace.id)?.scripts).toEqual(workspace.scripts);
+    expect((await reader.readWorkspace(SERVER_ID, workspace.id))?.workspace.scripts).toEqual(
+      workspace.scripts,
+    );
+  });
+
+  it("self-heals a cached workspace whose scripts envelope is malformed", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const checkpoint = {
+      agents: { generation: "g", afterSeq: 12 },
+      projects: { generation: "g", afterSeq: 4 },
+      workspaces: { generation: "g", afterSeq: 8 },
+    };
+    const baseline = directory(checkpoint);
+    commitDirectory(writer, SERVER_ID, baseline);
+    writer.commitTimeline(SERVER_ID, "agent-1", timeline());
+    await writer.flush();
+
+    const key = `${SERVER_ID}:workspace:workspace-1`;
+    const row = storage.rows.get(key)!;
+    const payload = JSON.parse(row.payload);
+    payload.scripts = ["not-a-script-object"];
+    storage.rows.set(key, { ...row, payload: JSON.stringify(payload) });
+
+    const reader = createCache(storage);
+    const restored = await reader.readDirectory(SERVER_ID);
+    expect(storage.rows.has(key)).toBe(false);
+    expect(restored.workspaces.size).toBe(0);
+    expect(restored.checkpoint).toEqual({
+      agents: baseline.checkpoint.agents,
+      projects: baseline.checkpoint.projects,
+    });
+    expect(restored.agents).toEqual(baseline.agents);
+    expect(restored.projects).toEqual(baseline.projects);
+    expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
+  });
+
+  it("round-trips populated workspace, agent, and project fields without dropping rows", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const checkpoint = {
+      agents: { generation: "g", afterSeq: 12 },
+      projects: { generation: "g", afterSeq: 4 },
+      workspaces: { generation: "g", afterSeq: 8 },
+    };
+    const workspace = normalizeWorkspaceDescriptor({
+      ...workspacePayload(),
+      parentWorkspaceId: "parent-ws",
+      createdAt: "2026-07-18T08:00:00.000Z",
+      lastUserMessageAt: "2026-07-18T09:00:00.000Z",
+      projectCustomName: "Custom Paseo",
+      projectCustomIconRevision: "rev-1",
+      worktreeSlug: "feature-branch",
+      background: false,
+      title: "My Workspace",
+      branch: "feat/tunnel",
+      pinnedAt: "2026-07-18T08:30:00.000Z",
+      labels: ["perf"],
+      metadata: { source: "test" },
+      waitingOn: 2,
+      heartbeatCount: 1,
+      diffStat: { additions: 10, deletions: 3 },
+      scripts: [
+        {
+          scriptName: "web",
+          type: "service",
+          hostname: "localhost",
+          port: 5173,
+          localProxyUrl: null,
+          publicProxyUrl: null,
+          proxyUrl: null,
+          tunnel: {
+            exposureId: "exp-2",
+            providerId: "cloudflared",
+            state: "connecting",
+            url: null,
+            stability: null,
+            detail: null,
+            error: null,
+          },
+          lifecycle: "running",
+          health: "healthy",
+          exitCode: null,
+          terminalId: "term-web",
+        },
+      ],
+      gitRuntime: {
+        currentBranch: "feat/tunnel",
+        remoteUrl: "git@github.com:getpaseo/paseo.git",
+        isPaseoOwnedWorktree: true,
+        isDirty: false,
+        aheadBehind: { ahead: 1, behind: 0 },
+        aheadOfOrigin: 1,
+        behindOfOrigin: 0,
+      },
+      githubRuntime: {
+        featuresEnabled: true,
+        pullRequest: null,
+        error: null,
+        refreshedAt: "2026-07-18T09:00:00.000Z",
+      },
+      forge: "github",
+      forgeWeb: { host: "github.com", referenceRepository: "getpaseo/paseo" },
+    });
+    const project = normalizeProjectDescriptor({
+      projectId: "project-1",
+      projectKey: "key-1",
+      projectDisplayName: "Paseo",
+      projectCustomName: "Custom Paseo",
+      projectCustomIconRevision: "rev-1",
+      projectIconRevision: "icon-1",
+      projectRootPath: "/repo/paseo",
+      projectKind: "git",
+    });
+    const cachedAgent: Agent = {
+      ...richAgent(),
+      backgroundWork: { count: 1, runningCount: 1, heartbeatCount: 0 },
+      waitingOn: 1,
+      lastError: null,
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: new Date("2026-07-18T08:05:00.000Z"),
+      archivedAt: null,
+      projectPlacement: {
+        projectKey: "key-1",
+        projectName: "Paseo",
+        workspaceName: "main",
+        checkout: {
+          cwd: "/repo/paseo",
+          isGit: true,
+          currentBranch: "feat/tunnel",
+          remoteUrl: "git@github.com:getpaseo/paseo.git",
+          worktreeRoot: "/repo/paseo",
+          isPaseoOwnedWorktree: true,
+          mainRepoRoot: "/repo/main",
+        },
+      },
+    };
+    const baseline = {
+      agents: new Map([[cachedAgent.id, cachedAgent]]),
+      workspaces: new Map([[workspace.id, workspace]]),
+      projects: new Map([[project.projectId, project]]),
+      checkpoint,
+    };
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.checkpoint).toEqual(checkpoint);
+    expect(restored.workspaces.get(workspace.id)).toEqual(workspace);
+    expect(restored.projects.get(project.projectId)).toEqual(project);
+    const restoredAgent = restored.agents.get(cachedAgent.id);
+    expect(restoredAgent?.backgroundWork).toEqual(cachedAgent.backgroundWork);
+    expect(restoredAgent?.waitingOn).toBe(cachedAgent.waitingOn);
+    expect(restoredAgent?.requiresAttention).toBe(true);
+    expect(restoredAgent?.attentionReason).toBe("finished");
+    expect(restoredAgent?.attentionTimestamp).toEqual(cachedAgent.attentionTimestamp);
+    expect(restoredAgent?.archivedAt).toBeNull();
+    expect(restoredAgent?.projectPlacement).toEqual(cachedAgent.projectPlacement);
   });
 
   it("preserves a waiting workspace status across cache reopen", async () => {
@@ -597,6 +983,37 @@ describe("ReplicaCache", () => {
     );
   });
 
+  it("keeps accounts across directory baseline replacement, whether saved or still pending", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    writer.commitAccounts(SERVER_ID, ACCOUNTS);
+    writer.replaceDirectoryBaseline(SERVER_ID, directory());
+    await writer.flush();
+    writer.replaceDirectoryBaseline(SERVER_ID, directory());
+    await writer.flush();
+
+    expect(await createCache(storage).readAccounts(SERVER_ID)).toEqual(ACCOUNTS);
+  });
+
+  it("loads a cache saved without accounts, and one whose accounts are unreadable", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    commitDirectory(writer, SERVER_ID, directory());
+    await writer.flush();
+
+    const reader = createCache(storage);
+    expect(await reader.readAccounts(SERVER_ID)).toBeUndefined();
+    expect((await reader.readDirectory(SERVER_ID)).agents.has("agent-1")).toBe(true);
+
+    const key = `${SERVER_ID}:accounts:singleton`;
+    const unreadable = { serverId: SERVER_ID, kind: "accounts", id: "singleton" } as const;
+    storage.rows.set(key, { ...unreadable, payload: '{"accounts":[{"id":1}]}' });
+    const nextLaunch = createCache(storage);
+    expect(await nextLaunch.readAccounts(SERVER_ID)).toBeUndefined();
+    expect(storage.rows.has(key)).toBe(false);
+    expect((await nextLaunch.readDirectory(SERVER_ID)).checkpoint).toEqual(directory().checkpoint);
+  });
+
   it("preserves clearing a timeline across directory baseline replacement", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
@@ -611,7 +1028,6 @@ describe("ReplicaCache", () => {
       ...timeline(),
       items: [],
       range: null,
-      hasOlder: false,
     });
   });
 
@@ -966,7 +1382,7 @@ describe("ReplicaCache", () => {
     const row = requireTimelineRow(storage);
     const payload = JSON.parse(row.payload) as { items: Array<Record<string, unknown>> };
     delete payload.items[0]?.pluginItemId;
-    storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
+    storage.replace({
       ...row,
       payload: JSON.stringify(payload),
     });
@@ -992,7 +1408,7 @@ describe("ReplicaCache", () => {
       items: Array<{ timelineCursor?: Record<string, unknown> }>;
     };
     delete payload.items[0]?.timelineCursor?.anchorSeq;
-    storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
+    storage.replace({
       ...row,
       payload: JSON.stringify(payload),
     });
@@ -1008,12 +1424,39 @@ describe("ReplicaCache", () => {
     const row = requireTimelineRow(storage);
     const payload = JSON.parse(row.payload) as { items: Array<Record<string, unknown>> };
     Object.assign(payload.items[0]!, { blockGroupId: "message-1", blockIndex: 0 });
-    storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
+    storage.replace({
       ...row,
       payload: JSON.stringify(payload),
     });
 
     expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+  });
+
+  it("forgets a chat saved before saved chats had a version, and nothing else", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    commitDirectory(writer, SERVER_ID, directory());
+    writer.commitTimeline(SERVER_ID, "agent-1", timeline());
+    await writer.flush();
+    const row = requireTimelineRow(storage);
+    const { version, ...unversioned } = JSON.parse(row.payload) as Record<string, unknown>;
+    expect(version).toBeDefined();
+    storage.replace({ ...row, payload: JSON.stringify(unversioned) });
+    const otherRows = () => [...storage.rows.values()].filter(({ kind }) => kind !== "timeline");
+    const before = otherRows();
+
+    const cache = createCache(storage);
+    expect(await cache.readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+    expect(storage.rows.has(`${SERVER_ID}:timeline:agent-1`)).toBe(false);
+    expect(otherRows()).toEqual(before);
+    expect(await cache.readAgent(SERVER_ID, "agent-1")).toBeDefined();
+
+    // Read from the daemon again, the chat is saved as before.
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline());
+    await cache.flush();
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toMatchObject({
+      agentId: "agent-1",
+    });
   });
 
   it("reads one requested agent and the focused timeline without scanning directory rows", async () => {
@@ -1516,6 +1959,175 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
   expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(value);
 });
 
+describe("cached tool_call timeline validation", () => {
+  function makeToolCallRow(
+    id: string,
+    detail: AgentToolCallData["detail"],
+    status: "running" | "completed" | "failed" | "canceled" = "completed",
+  ): StreamItem {
+    const base = {
+      provider: "codex" as const,
+      callId: id,
+      name: detail.type,
+      detail,
+    };
+    return {
+      kind: "tool_call",
+      id,
+      timestamp: new Date("2026-07-18T08:02:00.000Z"),
+      timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
+      payload: {
+        source: "agent",
+        data:
+          status === "failed"
+            ? { ...base, status, error: { message: "boom" } }
+            : { ...base, status, error: null },
+      },
+    };
+  }
+
+  async function seedRawTimeline(items: StreamItem[]) {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    writer.commitTimeline(SERVER_ID, "agent-1", {
+      agentId: "agent-1",
+      items,
+      range: { epoch: "epoch-1", startSeq: 12, endSeq: 12 },
+      hasOlder: true,
+    });
+    await writer.flush();
+    return storage;
+  }
+
+  function rewriteStoredItem(
+    storage: MemoryStorage,
+    mutate: (item: Record<string, unknown>) => void,
+  ) {
+    const row = requireTimelineRow(storage);
+    const payload = JSON.parse(row.payload) as { items: Array<Record<string, unknown>> };
+    mutate(payload.items[0]!);
+    storage.replace({
+      ...row,
+      payload: JSON.stringify(payload),
+    });
+  }
+
+  it("round-trips valid tool_call items across all detail shapes and statuses", async () => {
+    const items: StreamItem[] = [
+      makeToolCallRow(
+        "tc-worktree",
+        {
+          type: "worktree_setup",
+          worktreePath: "/tmp/wt",
+          branchName: "feat/x",
+          log: "ok",
+          commands: [
+            {
+              index: 1,
+              command: "npm ci",
+              cwd: "/tmp/wt",
+              log: "",
+              status: "completed",
+              exitCode: 0,
+            },
+          ],
+        },
+        "running",
+      ),
+      makeToolCallRow("tc-shell", { type: "shell", command: "ls", exitCode: 0 }, "completed"),
+      makeToolCallRow("tc-read", { type: "read", filePath: "README.md", offset: 1, limit: 20 }),
+      makeToolCallRow(
+        "tc-edit",
+        { type: "edit", filePath: "a.ts", oldString: "a", newString: "b" },
+        "failed",
+      ),
+      makeToolCallRow("tc-write", { type: "write", filePath: "b.ts", content: "hi" }, "canceled"),
+      makeToolCallRow("tc-search", {
+        type: "search",
+        query: "ToolCall",
+        toolName: "grep",
+        filePaths: ["a.ts", "b.ts"],
+      }),
+      makeToolCallRow("tc-fetch", { type: "fetch", url: "https://example.com", code: 200 }),
+      makeToolCallRow("tc-sub-agent", {
+        type: "sub_agent",
+        subAgentType: "Explore",
+        description: "Inspect repo",
+        log: "",
+      }),
+      makeToolCallRow("tc-plain", { type: "plain_text", label: "Note", icon: "wrench" }),
+      makeToolCallRow("tc-plan", { type: "plan", text: "1. Do it" }),
+      makeToolCallRow("tc-unknown", { type: "unknown", input: { a: 1 }, output: null }),
+    ];
+
+    const storage = await seedRawTimeline(items);
+    const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+    expect(restored?.items).toEqual(items);
+  });
+
+  it("rejects non-tool_call payloads in a tool_call slot", async () => {
+    const storage = await seedRawTimeline([
+      makeToolCallRow("tc-1", { type: "shell", command: "pwd" }),
+    ]);
+    rewriteStoredItem(storage, (stored) => {
+      stored.item = { type: "assistant_message", text: "wrong variant" };
+    });
+
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+  });
+
+  it("rejects malformed tool_call envelope fields", async () => {
+    const storage = await seedRawTimeline([
+      makeToolCallRow("tc-1", {
+        type: "search",
+        query: "foo",
+        filePaths: ["a.ts"],
+      }),
+    ]);
+    rewriteStoredItem(storage, (stored) => {
+      const item = stored.item as Record<string, unknown>;
+      item.detail = "not-an-object";
+    });
+
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+  });
+
+  it("preserves forward-compatible extra fields on tool_call detail objects without rejecting", async () => {
+    const original = makeToolCallRow("tc-1", {
+      type: "search",
+      query: "foo",
+      filePaths: ["a.ts"],
+    });
+    const storage = await seedRawTimeline([original]);
+    rewriteStoredItem(storage, (stored) => {
+      const item = stored.item as Record<string, unknown> & { detail: Record<string, unknown> };
+      item.extraTopLevel = "ignored";
+      item.detail.extraDetailField = "forward-compat";
+    });
+
+    const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+    expect(restored?.items).toHaveLength(1);
+    expect(restored?.items[0]).toMatchObject({
+      kind: "tool_call",
+      id: "tc-1",
+      payload: {
+        source: "agent",
+        data: {
+          callId: "tc-1",
+          name: "search",
+          status: "completed",
+          detail: {
+            type: "search",
+            query: "foo",
+            filePaths: ["a.ts"],
+            extraDetailField: "forward-compat",
+          },
+        },
+      },
+    });
+  });
+});
+
 it("heals cached user_message rows whose stored id collided on a shared provider messageId", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);
@@ -1784,73 +2396,6 @@ describe("ReplicaCache asleep agent metadata", () => {
     projects: { generation: "g", afterSeq: 4 },
   };
 
-  function richAgent(id = "agent-1"): Agent {
-    return {
-      ...agent(id),
-      model: "gpt-5",
-      thinkingOptionId: "high",
-      currentModeId: "auto",
-      capabilities: {
-        ...agent(id).capabilities,
-        supportsRewindConversation: true,
-        supportsRewindFiles: true,
-        supportsRewindBoth: true,
-      },
-      availableModes: [
-        {
-          id: "auto",
-          label: "Auto",
-          description: "Balanced approvals",
-          icon: "sparkles",
-          colorTier: "default",
-          isUnattended: false,
-        },
-        {
-          id: "full-access",
-          label: "Full access",
-          isUnattended: true,
-        },
-      ],
-      controls: [
-        {
-          type: "toggle",
-          key: "fast",
-          label: "Fast mode",
-          description: "Prefer lower latency",
-          tooltip: "Uses fast tier",
-          icon: "bolt",
-          defaultValue: false,
-        },
-        {
-          type: "select",
-          key: "effort",
-          label: "Effort",
-          desktopTrigger: "label",
-          defaultValue: "medium",
-          choices: [
-            { value: "low", label: "Low" },
-            { value: "medium", label: "Medium", description: "Default effort" },
-            { value: "high", label: "High" },
-          ],
-        },
-      ],
-      options: {
-        fast: true,
-        effort: "high",
-        cleared: null,
-        nested: { enabled: true },
-      },
-      runtimeInfo: {
-        provider: "codex",
-        sessionId: "sess-1",
-        model: "gpt-5",
-        thinkingOptionId: "high",
-        modeId: "auto",
-        extra: { runtimeModel: "gpt-5-codex" },
-      },
-    };
-  }
-
   it("round-trips availableModes, controls, options, runtimeInfo, and rewind capabilities", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
@@ -1946,11 +2491,12 @@ describe("ReplicaCache asleep agent metadata", () => {
     return { storage, agentKey };
   }
 
-  it("accepts forward-compatible extra fields inside nested modes, controls, and runtimeInfo", async () => {
+  it("accepts forward-compatible extra fields on snapshot and nested modes, controls, and runtimeInfo", async () => {
     const { storage } = await seedRichAgentWithEdit((snapshot) => {
       const availableModes = snapshot.availableModes as Array<Record<string, unknown>>;
       const controls = snapshot.controls as Array<Record<string, unknown>>;
       const runtimeInfo = snapshot.runtimeInfo as Record<string, unknown>;
+      snapshot.futureField = "forward-compatible";
       availableModes[0].futureModeField = true;
       controls[0].futureControlField = "v2";
       runtimeInfo.futureRuntimeField = 123;
@@ -1966,33 +2512,33 @@ describe("ReplicaCache asleep agent metadata", () => {
 
   it.each([
     [
-      "malformed availableModes",
+      "non-array availableModes",
       (snapshot: Record<string, unknown>) => {
-        snapshot.availableModes = [{ id: "auto" }];
+        snapshot.availableModes = "not-an-array";
       },
     ],
     [
-      "malformed controls",
+      "non-array controls",
       (snapshot: Record<string, unknown>) => {
-        snapshot.controls = [{ type: "slider", key: "temp", label: "Temperature" }];
+        snapshot.controls = "not-an-array";
       },
     ],
     [
-      "malformed options",
+      "non-record options",
       (snapshot: Record<string, unknown>) => {
         snapshot.options = ["not-a-record"];
       },
     ],
     [
-      "malformed runtimeInfo",
+      "non-record runtimeInfo",
       (snapshot: Record<string, unknown>) => {
-        snapshot.runtimeInfo = { provider: "codex" };
+        snapshot.runtimeInfo = ["not-a-record"];
       },
     ],
     [
-      "unknown top-level snapshot field",
+      "invalid createdAt timestamp",
       (snapshot: Record<string, unknown>) => {
-        snapshot.futureField = "incompatible";
+        snapshot.createdAt = "not-a-date";
       },
     ],
   ])(
@@ -2017,7 +2563,7 @@ describe("ReplicaCache asleep agent metadata", () => {
 
   it("self-heals malformed agent row via readAgent without losing other cursors or timelines", async () => {
     const { storage, agentKey } = await seedRichAgentWithEdit((snapshot) => {
-      snapshot.runtimeInfo = { provider: "codex" };
+      snapshot.runtimeInfo = ["not-a-record"];
     });
 
     const reader = createCache(storage);

@@ -11,7 +11,7 @@ import type {
   InstalledPlugin,
   PluginThemeContribution as PluginTextThemeContribution,
 } from "../types";
-import { buildPluginTheme, type PluginThemeSnapshot } from "./palette";
+import { buildPluginTheme, isStoredPluginThemeMatch, type PluginThemeSnapshot } from "./palette";
 
 export interface PluginThemeOption {
   id: string;
@@ -108,7 +108,7 @@ export function resolveContributedTheme(input: {
   const { pluginThemeId, options, stored, storedHostReady, storedHostRemoved } = input;
   const selected = options.find((option) => option.id === pluginThemeId) ?? null;
   const storedHostPending =
-    stored !== null && stored.id === pluginThemeId && !storedHostReady && !storedHostRemoved;
+    isStoredPluginThemeMatch(stored, pluginThemeId) && !storedHostReady && !storedHostRemoved;
   if (selected && storedHostPending && selected.serverId !== stored.serverId) {
     return { selected: null, snapshot: stored };
   }

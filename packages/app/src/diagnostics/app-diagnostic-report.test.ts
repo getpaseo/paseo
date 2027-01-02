@@ -1,5 +1,8 @@
+import { DaemonRpcError } from "@getpaseo/client";
 import { describe, expect, test } from "vitest";
 import {
+  collectAppDiagnosticSections,
+  formatDiagnosticError,
   formatHostRuntimeSection,
   formatServerInfoSection,
   redactAppDiagnosticReport,
@@ -208,5 +211,50 @@ describe("app diagnostics report", () => {
     expect(redacted).not.toContain("json-route-secret");
     expect(redacted).not.toContain("json-secret-b64url");
     expect(redacted).not.toContain(`preimage.v1.${"A".repeat(43)}`);
+  });
+
+  test("reports Desktop app: true without desktop IPC sections when no collector is provided", async () => {
+    const sections = await collectAppDiagnosticSections({
+      appVersion: "0.23.3",
+      platform: "macos",
+      isDesktopApp: true,
+      hostCount: 1,
+      collectDesktopSections: null,
+    });
+
+    expect(sections).toHaveLength(1);
+    expect(sections[0]).toContain("Desktop app: true");
+    expect(sections[0]).toContain("Platform: macos");
+  });
+
+  test("appends desktop IPC sections when a collector is provided", async () => {
+    const sections = await collectAppDiagnosticSections({
+      appVersion: "0.23.3",
+      platform: "macos",
+      isDesktopApp: true,
+      hostCount: 1,
+      collectDesktopSections: async () => ({
+        status: "done",
+        sections: ["Desktop\n  Daemon status: running"],
+      }),
+    });
+
+    expect(sections).toHaveLength(2);
+    expect(sections[0]).toContain("Desktop app: true");
+    expect(sections[1]).toContain("Daemon status: running");
+  });
+
+  test("says which request the host refused and with what code", () => {
+    const refused = new DaemonRpcError({
+      requestId: "r1",
+      requestType: "diagnostics.request",
+      code: "handler_error",
+      error: "Request failed: database is locked",
+    });
+
+    expect(formatDiagnosticError(refused)).toBe(
+      "Request failed: database is locked requestType=diagnostics.request code=handler_error",
+    );
+    expect(formatDiagnosticError(new Error("Socket closed"))).toBe("Socket closed");
   });
 });

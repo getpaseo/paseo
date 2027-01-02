@@ -3,6 +3,7 @@ import {
   Pressable,
   View,
   type GestureResponderEvent,
+  type PressableStateCallbackType,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
@@ -21,8 +22,8 @@ import type { Theme } from "@/styles/theme";
 
 interface SwitchProps {
   /**
-   * `null` while the value is not known yet, such as while it loads from a host. The switch's space
-   * stays reserved and empty, so the switch takes it when the value arrives and nothing moves.
+   * `null` when there is no value to show: while it loads from a host, or in a list row that has
+   * nothing to switch. The switch's space stays reserved and empty, so nothing beside it moves.
    */
   value: boolean | null;
   onValueChange?: (value: boolean) => void;
@@ -37,32 +38,50 @@ const SWITCH_TRACK_DATASET = { switchTrack: "true" };
 
 interface SwitchTrackProps {
   value: boolean;
+  hovered?: boolean;
   geometry: SwitchGeometry;
   trackOffColor: string;
+  trackOffHoverColor: string;
   trackOnColor: string;
+  trackOnHoverColor: string;
   thumbOffColor: string;
   thumbOnColor: string;
 }
 
 function SwitchTrack({
   value,
+  hovered = false,
   geometry,
   trackOffColor,
+  trackOffHoverColor,
   trackOnColor,
+  trackOnHoverColor,
   thumbOffColor,
   thumbOnColor,
 }: SwitchTrackProps) {
   const progress = useDerivedValue(() => withTiming(value ? 1 : 0, TIMING));
+  const resolvedTrackOffColor = hovered ? trackOffHoverColor : trackOffColor;
+  const resolvedTrackOnColor = hovered ? trackOnHoverColor : trackOnColor;
 
-  const trackAnimatedStyle = useAnimatedStyle(() => ({
-    backgroundColor: interpolateColor(progress.value, [0, 1], [trackOffColor, trackOnColor]),
-  }));
+  const trackAnimatedStyle = useAnimatedStyle(
+    () => ({
+      backgroundColor: interpolateColor(
+        progress.value,
+        [0, 1],
+        [resolvedTrackOffColor, resolvedTrackOnColor],
+      ),
+    }),
+    [resolvedTrackOffColor, resolvedTrackOnColor],
+  );
 
   const { thumbTravel } = geometry;
-  const thumbAnimatedStyle = useAnimatedStyle(() => ({
-    backgroundColor: interpolateColor(progress.value, [0, 1], [thumbOffColor, thumbOnColor]),
-    transform: [{ translateX: progress.value * thumbTravel }],
-  }));
+  const thumbAnimatedStyle = useAnimatedStyle(
+    () => ({
+      backgroundColor: interpolateColor(progress.value, [0, 1], [thumbOffColor, thumbOnColor]),
+      transform: [{ translateX: progress.value * thumbTravel }],
+    }),
+    [thumbOffColor, thumbOnColor, thumbTravel],
+  );
 
   const trackSize = useMemo(
     () => ({
@@ -99,10 +118,23 @@ function SwitchTrack({
 
 const ThemedSwitchTrack = withUnistyles(SwitchTrack, (theme: Theme) => ({
   trackOffColor: theme.colors.surface3,
+  trackOffHoverColor: theme.colors.surface4,
   trackOnColor: theme.colors.accent,
+  trackOnHoverColor: theme.colors.accentHover,
   thumbOffColor: theme.colors.palette.white,
   thumbOnColor: theme.colors.accentForeground,
 }));
+
+function useSwitchGeometry(): SwitchGeometry {
+  const size = useContainedControlSize() ?? "md";
+  const isCompact = useIsCompactFormFactor();
+  return useMemo(() => switchGeometryForLayout(size, isCompact), [size, isCompact]);
+}
+
+/** A switch's look on a row that is itself the control, such as a menu item that toggles. */
+export function SwitchIndicator({ value }: { value: boolean }) {
+  return <ThemedSwitchTrack value={value} geometry={useSwitchGeometry()} />;
+}
 
 export function Switch({
   value,
@@ -121,9 +153,7 @@ export function Switch({
     [disabled, onValueChange, value],
   );
 
-  const size = useContainedControlSize() ?? "md";
-  const isCompact = useIsCompactFormFactor();
-  const geometry = useMemo(() => switchGeometryForLayout(size, isCompact), [size, isCompact]);
+  const geometry = useSwitchGeometry();
 
   const accessibilityState = useMemo(
     () => ({ checked: value === true, disabled }),
@@ -148,6 +178,19 @@ export function Switch({
     [geometry.trackWidth, geometry.trackHeight, style],
   );
 
+  const renderTrack = useCallback(
+    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => (
+      <View style={!disabled && pressed ? styles.pressed : undefined}>
+        <ThemedSwitchTrack
+          value={value === true}
+          hovered={!disabled && hovered}
+          geometry={geometry}
+        />
+      </View>
+    ),
+    [disabled, geometry, value],
+  );
+
   if (value === null) return <View style={unknownStyle} testID={testID} />;
 
   return (
@@ -162,7 +205,7 @@ export function Switch({
       testID={testID}
       style={pressableStyle}
     >
-      <ThemedSwitchTrack value={value} geometry={geometry} />
+      {renderTrack}
     </Pressable>
   );
 }
@@ -183,6 +226,9 @@ const styles = StyleSheet.create((theme) => {
       shadowRadius: 2,
       shadowOpacity: 1,
       elevation: 2,
+    },
+    pressed: {
+      opacity: 0.85,
     },
     disabled: {
       opacity: theme.opacity[50],

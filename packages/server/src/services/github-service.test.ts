@@ -903,6 +903,28 @@ describe("ForgeService", () => {
     ).rejects.toThrow();
   });
 
+  it.each([
+    ["a same-repository head", { isCrossRepository: false }, { trusted: true }],
+    [
+      "a deleted fork",
+      { isCrossRepository: true, headRepositoryOwner: null, headRepository: null },
+      { trusted: false, headRepository: "unknown repository" },
+    ],
+  ])("declares head trust for %s", async (_name, pullRequest, headTrust) => {
+    const response = JSON.parse(pullRequestCheckoutTargetJson());
+    Object.assign(response.data.repository.pullRequest, pullRequest);
+    const runner = createRunner([repoViewJson(), JSON.stringify(response)]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    const target = await service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 526 });
+
+    expect(target.headTrust).toEqual(headTrust);
+  });
+
   it("loads pull request checkout target details through GraphQL", async () => {
     const runner = createRunner([repoViewJson(), pullRequestCheckoutTargetJson()]);
     const service = createGitHubService({
@@ -926,6 +948,7 @@ describe("ForgeService", () => {
       headRepositoryUrl: "https://github.com/therainisme/paseo",
       isCrossRepository: true,
       headRefKind: "branch",
+      headTrust: { trusted: false, headRepository: "therainisme/paseo" },
     });
 
     expect(runner.calls).toHaveLength(2);
@@ -4782,6 +4805,99 @@ describe("ForgeService", () => {
       ["still-going", "5m"],
       ["queued", undefined],
       ["finished", "2m 14s"],
+    ]);
+  });
+
+  it("does not let a newer skipped check run overwrite an earlier real run in status rollups", () => {
+    const checks = parseStatusCheckRollup([
+      {
+        __typename: "CheckRun",
+        databaseId: 1,
+        name: "build",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        checkSuite: { workflowRun: { databaseId: 100 } },
+      },
+      {
+        __typename: "CheckRun",
+        databaseId: 2,
+        name: "build",
+        status: "COMPLETED",
+        conclusion: "SKIPPED",
+        checkSuite: { workflowRun: { databaseId: 101 } },
+      },
+      {
+        __typename: "CheckRun",
+        databaseId: 3,
+        name: "test",
+        status: "IN_PROGRESS",
+        conclusion: null,
+        checkSuite: { workflowRun: { databaseId: 100 } },
+      },
+      {
+        __typename: "CheckRun",
+        databaseId: 4,
+        name: "test",
+        status: "COMPLETED",
+        conclusion: "SKIPPED",
+        checkSuite: { workflowRun: { databaseId: 101 } },
+      },
+      {
+        __typename: "CheckRun",
+        databaseId: 5,
+        name: "lint",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        checkSuite: { workflowRun: { databaseId: 100 } },
+      },
+      {
+        __typename: "CheckRun",
+        databaseId: 6,
+        name: "lint",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        checkSuite: { workflowRun: { databaseId: 101 } },
+      },
+      {
+        __typename: "CheckRun",
+        databaseId: 7,
+        name: "optional",
+        status: "COMPLETED",
+        conclusion: "SKIPPED",
+        checkSuite: { workflowRun: { databaseId: 100 } },
+      },
+      {
+        __typename: "CheckRun",
+        databaseId: 8,
+        name: "optional",
+        status: "COMPLETED",
+        conclusion: "SKIPPED",
+        checkSuite: { workflowRun: { databaseId: 101 } },
+      },
+      {
+        __typename: "CheckRun",
+        databaseId: 9,
+        name: "advisory",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        checkSuite: { workflowRun: { databaseId: 100 } },
+      },
+      {
+        __typename: "CheckRun",
+        databaseId: 10,
+        name: "advisory",
+        status: "COMPLETED",
+        conclusion: "NEUTRAL",
+        checkSuite: { workflowRun: { databaseId: 101 } },
+      },
+    ]);
+
+    expect(checks).toEqual([
+      expect.objectContaining({ name: "build", status: "failure", checkRunId: 1 }),
+      expect.objectContaining({ name: "test", status: "pending", checkRunId: 3 }),
+      expect.objectContaining({ name: "lint", status: "success", checkRunId: 6 }),
+      expect.objectContaining({ name: "optional", status: "skipped", checkRunId: 8 }),
+      expect.objectContaining({ name: "advisory", status: "skipped", checkRunId: 10 }),
     ]);
   });
 

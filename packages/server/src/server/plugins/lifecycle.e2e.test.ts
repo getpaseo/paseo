@@ -22,7 +22,7 @@ import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
 import { createPaseoApi } from "@getpaseo/client";
-import type { PushNotificationSender, PushPayload } from "../push/index.js";
+import { RecordingPushNotifications } from "../test-utils/recording-push-notifications.js";
 import { readStoredWorkspaces } from "../test-utils/workspace-registry.js";
 
 test("a plugin transforms workspace creation once across receipt replays and observes its committed lifecycle", async () => {
@@ -2013,20 +2013,12 @@ test("worktree includes reach the first agent without copying tracked or unignor
   }
 }, 60_000);
 
-class RecordingPushSender implements PushNotificationSender {
-  readonly sent: PushPayload[] = [];
-
-  async send(payload: PushPayload): Promise<void> {
-    this.sent.push(payload);
-  }
-}
-
 test("a plugin that answers a permission request during agent.permission.before does not trigger a permission push", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-permission-push-"));
-  const pushSender = new RecordingPushSender();
+  const pushNotifications = new RecordingPushNotifications();
   const daemon = await createTestPaseoDaemon({
     daemonVersion: "0.8.0",
-    pushNotificationSender: pushSender,
+    pushNotifications,
   });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.8.0" });
   try {
@@ -2072,7 +2064,9 @@ export default function contribute(server) {
         { timeout: 10_000 },
       )
       .toBe(1);
-    expect(pushSender.sent.filter((payload) => payload.data?.reason === "permission")).toEqual([]);
+    expect(
+      pushNotifications.sent.filter((payload) => payload.data?.reason === "permission"),
+    ).toEqual([]);
   } finally {
     await client.close();
     await daemon.close();

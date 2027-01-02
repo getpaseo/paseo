@@ -173,11 +173,18 @@ test("publishing or editing a Nightly prerelease deploys nothing", () => {
   }
 });
 
-test("only the Nightly workflow runs on a schedule, and it stays off until enabled", () => {
-  assert.deepEqual(startedWorkflows({ name: "schedule" }), [".github/workflows/nightly.yml"]);
+test("only Nightly and website contributor sync run on a schedule, and Nightly stays off until enabled", () => {
+  assert.deepEqual(startedWorkflows({ name: "schedule" }), [
+    ".github/workflows/nightly.yml",
+    ".github/workflows/sync-website-contributors.yml",
+  ]);
   assert.deepEqual(triggersOf(workflows.get(".github/workflows/nightly.yml")).schedule, [
     { cron: "0 22 * * *" },
   ]);
+  assert.deepEqual(
+    triggersOf(workflows.get(".github/workflows/sync-website-contributors.yml")).schedule,
+    [{ cron: "17 */6 * * *" }],
+  );
   const github = { event_name: "schedule", ref: "refs/heads/main" };
   assert.deepEqual(
     runningJobs(".github/workflows/nightly.yml", { github }).includes("plan"),

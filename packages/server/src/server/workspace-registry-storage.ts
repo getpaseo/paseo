@@ -5,15 +5,10 @@ import { z } from "zod";
 import { writeJsonFileAtomic } from "./atomic-file.js";
 import { exists, findBackups, moveToBackup } from "./file-backup.js";
 
-/**
- * The JSON files the workspace registry lived in before `paseo.db`.
- *
- * The first start with `paseo.db` imports `workspaces.v2.json`, or `workspaces.json` when a home
- * has no v2 file, renames what it read to `*.migrated`, and leaves a tombstone object at
- * `workspaces.v2.json`. A home with no file to import gets the tombstone too. A daemon from before
- * the move expects a list there, so it refuses to start instead of showing an empty host and
- * writing a second registry beside this one.
- */
+// Keep the marker out of both legacy array files and the *.json metadata copied to dev homes.
+function markerPath(filePath: string): string {
+  return `${filePath}.sqlite-migrated`;
+}
 
 export interface WorkspaceRegistryFiles {
   filePath: string;
@@ -61,7 +56,7 @@ function describeStorageProblem(
   const restore = `Workspace registry ${filePath} was already moved into paseo.db, but this paseo.db does not hold it. Restore the paseo.db that goes with this home`;
   if (backupFile === null) return `${restore}, then restart the daemon.`;
   const backup = join(dirname(filePath), backupFile);
-  return `${restore}, or copy ${backup} over ${filePath} to import the records as they were before the move, then restart the daemon.`;
+  return `${restore}, or copy ${backup} over ${filePath} and remove ${markerPath(filePath)} if present to import the records as they were before the move, then restart the daemon.`;
 }
 
 type StoredFile<TRecord> = { found: false } | { found: true; records: TRecord[] };
@@ -117,16 +112,23 @@ export async function loadWorkspaceRecords<TRecord>(
   }
 }
 
-const TombstoneSchema = z.object({
+const TombstoneSchema = z.strictObject({
   migratedToSqlite: z.literal(true),
   /** The file the records were imported from, or null when there was none. */
-  backupFile: z.string().nullable(),
+  backupFile: z
+    .string()
+    .regex(/^workspaces(\.v2)?\.json\.migrated(-\d+)?$/)
+    .nullable()
+    .optional(),
+  database: z.literal("paseo.db").optional(),
+  migratedAt: z.string().optional(),
+  message: z.string().optional(),
 });
 
-export type WorkspaceRegistryTombstone = z.infer<typeof TombstoneSchema>;
+type WorkspaceRegistryTombstone = z.infer<typeof TombstoneSchema>;
 
 /** The tombstone at `filePath`, or null when the file is missing or holds something else. */
-export async function readWorkspaceRegistryTombstone(
+async function readWorkspaceRegistryTombstone(
   filePath: string,
 ): Promise<WorkspaceRegistryTombstone | null> {
   try {
@@ -139,33 +141,42 @@ export async function readWorkspaceRegistryTombstone(
   }
 }
 
-/**
- * Renames the imported files to backups and writes the tombstone. Safe to repeat after a crash at
- * any step. A backup is never overwritten: a later one gets a number.
- */
-export async function retireLegacyWorkspaceRegistry(files: WorkspaceRegistryFiles): Promise<void> {
-  if (await readWorkspaceRegistryTombstone(files.filePath)) {
-    await moveToBackup(files.legacyFilePath);
+export async function assertWorkspaceRegistryNotMigrated(filePath: string): Promise<void> {
+  const marker = markerPath(filePath);
+  const tombstone = (await exists(marker))
+    ? ((await readWorkspaceRegistryTombstone(marker)) ?? {})
+    : await readWorkspaceRegistryTombstone(filePath);
+  if (tombstone) {
+    throw new WorkspaceRegistryStorageError(filePath, "already_migrated", tombstone);
+  }
+}
+
+/** Safe to repeat if the daemon stops between the import commit and retirement. */
+export async function retireLegacyWorkspaceRegistry(
+  files: WorkspaceRegistryFiles,
+  state: "pending" | "retired",
+): Promise<void> {
+  const marker = markerPath(files.filePath);
+
+  // Early Nightlies marked the import retired with the marker in the legacy array file.
+  const tombstone = await readWorkspaceRegistryTombstone(files.filePath);
+  if (tombstone) {
+    // The old message says to copy a backup over "this file", which is now the marker.
+    await writeJsonFileAtomic(marker, { ...tombstone, message: undefined });
+    await fs.unlink(files.filePath);
     return;
   }
+  if (state === "retired" || (await exists(marker))) return;
+
   await moveToBackup(files.filePath);
   await moveToBackup(files.legacyFilePath);
 
   const backup =
     (await findBackups(files.filePath)).latest ?? (await findBackups(files.legacyFilePath)).latest;
-  await writeJsonFileAtomic(files.filePath, describeTombstone(backup && basename(backup)));
-}
-
-function describeTombstone(backupFile: string | null) {
-  const moved = "Workspaces are stored in paseo.db. Update Paseo to open this home.";
-  const rollback = backupFile
-    ? ` An older version starts only after ${backupFile} is copied over this file. It shows workspaces as they were at the move, and updating again returns to paseo.db, ignoring changes made in between.`
-    : "";
-  return {
+  await writeJsonFileAtomic(marker, {
     migratedToSqlite: true,
     database: "paseo.db",
-    backupFile,
+    backupFile: backup && basename(backup),
     migratedAt: new Date().toISOString(),
-    message: `${moved}${rollback}`,
-  };
+  });
 }

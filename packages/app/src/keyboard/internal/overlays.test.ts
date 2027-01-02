@@ -47,13 +47,74 @@ describe("overlay keyboard ownership", () => {
     remove();
     expect(registry.dispatch(keyEvent("Escape"))).toBe(false);
   });
+
+  it("falls through unhandled keys from non-focus-managing overlays while stopping at focus-managing barriers", () => {
+    const registry = createOverlayRegistry();
+    const calls: string[] = [];
+    const newTabEntry = {
+      manageFocus: false,
+      getLayer: () => 0,
+      getKeys: () => ["ArrowDown", "Enter"],
+      onKeyDown: (event: ReturnType<typeof keyEvent>) => {
+        calls.push(`newTab:${event.key}`);
+        return event.key === "ArrowDown" || event.key === "Enter";
+      },
+    };
+    const removeNewTab = registry.register(newTabEntry);
+    const removeHoverCard = registry.register({
+      manageFocus: false,
+      getLayer: () => 1000,
+      getKeys: () => ["Escape"],
+      onKeyDown: (event) => {
+        calls.push(`hoverCard:${event.key}`);
+        return event.key === "Escape";
+      },
+    });
+
+    // HoverCard handles Escape first, while ArrowDown/Enter fall through to NewTabPanel.
+    expect(registry.getKeys()).toEqual(["Escape", "ArrowDown", "Enter"]);
+    expect(registry.dispatch(keyEvent("ArrowDown"))).toBe(true);
+    expect(calls).toEqual(["hoverCard:ArrowDown", "newTab:ArrowDown"]);
+    expect(registry.dispatch(keyEvent("Escape"))).toBe(true);
+    expect(calls).toEqual(["hoverCard:ArrowDown", "newTab:ArrowDown", "hoverCard:Escape"]);
+
+    // Subscribers also hear key updates from active non-blocked lower overlays.
+    const observed: string[][] = [];
+    const unsubscribe = registry.subscribe(() => observed.push([...registry.getKeys()]));
+    registry.notifyKeysChanged(newTabEntry);
+    expect(observed).toEqual([["Escape", "ArrowDown", "Enter"]]);
+
+    // A focus-managing overlay (Menu) sits between HoverCard and NewTabPanel and acts as a barrier.
+    const removeMenu = registry.register({
+      manageFocus: true,
+      getLayer: () => 500,
+      getKeys: () => ["Space"],
+      onKeyDown: (event) => {
+        calls.push(`menu:${event.key}`);
+        return event.key === "Space";
+      },
+    });
+    expect(registry.getKeys()).toEqual(["Escape", "Space"]);
+    calls.length = 0;
+    expect(registry.dispatch(keyEvent("ArrowDown"))).toBe(false);
+    expect(calls).toEqual(["hoverCard:ArrowDown", "menu:ArrowDown"]);
+
+    observed.length = 0;
+    registry.notifyKeysChanged(newTabEntry);
+    expect(observed).toEqual([]);
+
+    unsubscribe();
+    removeMenu();
+    removeHoverCard();
+    removeNewTab();
+  });
 });
 
 describe("overlay registration lifecycle", () => {
   it("uses the newest registration at equal layers and ignores composition", () => {
     const registry = createOverlayRegistry();
     const calls: string[] = [];
-    const first = registry.register({
+    const firstEntry = {
       manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Escape"],
@@ -61,8 +122,8 @@ describe("overlay registration lifecycle", () => {
         calls.push("first");
         return true;
       },
-    });
-    const second = registry.register({
+    };
+    const secondEntry = {
       manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Enter"],
@@ -70,12 +131,16 @@ describe("overlay registration lifecycle", () => {
         calls.push("second");
         return true;
       },
-    });
+    };
+    const first = registry.register(firstEntry);
+    const second = registry.register(secondEntry);
+    expect(registry.getTop()).toBe(secondEntry);
     expect(registry.dispatch({ ...keyEvent("Enter"), isComposing: true })).toBe(false);
     expect(calls).toEqual([]);
     expect(registry.dispatch(keyEvent("Enter"))).toBe(true);
     expect(calls).toEqual(["second"]);
     second();
+    expect(registry.getTop()).toBe(firstEntry);
     expect(registry.dispatch(keyEvent("Escape"))).toBe(true);
     expect(calls).toEqual(["second", "first"]);
     first();

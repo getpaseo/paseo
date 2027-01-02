@@ -1,4 +1,4 @@
-import React, { act } from "react";
+import React, { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -59,8 +59,19 @@ function Panel({ width, maximum, onResize, enabled = true }: PanelProps) {
   );
 }
 
-async function render(props: PanelProps) {
-  await act(async () => root.render(<Panel {...props} />));
+async function render(props: PanelProps, onRender?: React.ProfilerOnRenderCallback) {
+  const tree = <Panel {...props} />;
+  await act(async () =>
+    root.render(
+      onRender ? (
+        <Profiler id="edge-panel" onRender={onRender}>
+          {tree}
+        </Profiler>
+      ) : (
+        tree
+      ),
+    ),
+  );
 }
 
 function contentWidth(): number {
@@ -97,6 +108,47 @@ it("follows the pointer and reports the width once, however the clamp is memoize
 
   await expect.poll(() => onResize.mock.calls.length).toBe(1);
   expect(onResize.mock.calls[0]?.[0]).toBeCloseTo(302, -1);
+});
+
+it("ignores tiny clicks below the activation threshold", async () => {
+  const onResize = vi.fn();
+  await render({ width: 200, maximum: 400, onResize });
+
+  const handle = host.querySelector('[data-testid="handle"]')!;
+  const from = handle.getBoundingClientRect().right - 2;
+  await mouse("mouseMoved", from, POINTER_Y, 0);
+  await mouse("mousePressed", from, POINTER_Y);
+  await mouse("mouseMoved", from + 2, POINTER_Y);
+  await mouse("mouseReleased", from + 2, POINTER_Y);
+  await expect.poll(isHeld).toBe(false);
+  expect(contentWidth()).toBe(200);
+  expect(onResize).not.toHaveBeenCalled();
+});
+
+it("commits zero React renders during drag moves", async () => {
+  const onCommit = vi.fn();
+  const onResize = vi.fn();
+  await render({ width: 200, maximum: 400, onResize }, onCommit);
+
+  const handle = host.querySelector('[data-testid="handle"]')!;
+  const highlight = host.querySelector('[data-testid="handle-highlight"]')!;
+  const from = handle.getBoundingClientRect().right - 2;
+  // Let the 100ms hover-highlight timer complete before pressing so it cannot fire mid-drag.
+  await mouse("mouseMoved", from, POINTER_Y, 0);
+  await expect.poll(() => getComputedStyle(highlight).opacity).toBe("0.25");
+  await mouse("mousePressed", from, POINTER_Y);
+  await mouse("mouseMoved", from + 8, POINTER_Y);
+  await mouse("mouseMoved", from + 16, POINTER_Y);
+  await expect.poll(contentWidth).toBeCloseTo(216, -1);
+  onCommit.mockClear();
+
+  for (const x of [222, 228, 234, 240]) {
+    await mouse("mouseMoved", x, POINTER_Y);
+    await expect.poll(contentWidth).toBeCloseTo(x + 2, -1);
+  }
+  expect(onCommit).not.toHaveBeenCalled();
+  await mouse("mouseReleased", 240, POINTER_Y);
+  await expect.poll(() => onResize.mock.calls.length).toBe(1);
 });
 
 it("drops a drag whose panel was given another width while it was held", async () => {

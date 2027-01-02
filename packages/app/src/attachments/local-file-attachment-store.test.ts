@@ -68,6 +68,46 @@ describe("local file attachment store", () => {
     expect(attachment.byteSize).toBe(bytes.length);
   });
 
+  it.each(["report.100%", "report.%41", "notes.c#", "why.d?"])(
+    "reads back and collects a saved file named %s",
+    async (fileName) => {
+      const { fileSystem, store } = createStore();
+      const bytes = new Uint8Array([1, 2, 3]);
+
+      const attachment = await store.save({
+        id: "reserved",
+        fileName,
+        source: { kind: "bytes", bytes },
+      });
+
+      expect(attachment.storageKey).toBe(
+        `/cache/preview-assets/reserved${fileName.slice(fileName.lastIndexOf("."))}`,
+      );
+      await expect(store.readBytes({ attachment })).resolves.toEqual(bytes);
+      // Without a storage key the store rebuilds the URI from the id and file name.
+      await expect(store.find?.({ id: "reserved", fileName })).resolves.toMatchObject({
+        storageKey: attachment.storageKey,
+      });
+
+      await store.garbageCollect({ referencedIds: new Set() });
+      expect(fileSystem.files.size).toBe(0);
+    },
+  );
+
+  it("copies a picked path whose name looks percent-encoded", async () => {
+    const { fileSystem, store } = createStore();
+    const bytes = new Uint8Array([4, 5, 6]);
+    fileSystem.setFile("file:///picked/My%2520Report.png", bytes);
+
+    await store.save({
+      id: "picked",
+      mimeType: "image/png",
+      source: { kind: "file_uri", uri: "/picked/My%20Report.png" },
+    });
+
+    expect(fileSystem.files.get("file:///cache/preview-assets/picked.png")).toEqual(bytes);
+  });
+
   it("writes raw byte sources directly to the managed file path", async () => {
     const { fileSystem, store } = createStore();
 
@@ -145,5 +185,174 @@ describe("local file attachment store", () => {
     await expect(
       store.find?.({ id: "daemon-upload-srv-1-up-1", mimeType: "image/png", fileName: "a.png" }),
     ).resolves.toBeNull();
+  });
+
+  it("writes new files to documentDirectory while reading, encoding, deleting, and finding legacy cacheDirectory files", async () => {
+    const fileSystem = createTestAttachmentFileSystem({
+      cacheDirectory: "file:///cache/",
+      documentDirectory: "file:///document/",
+    });
+    const legacyBytes = new Uint8Array([9, 8, 7, 6]);
+    fileSystem.setDirectory("file:///cache/paseo-native-attachments");
+    fileSystem.setFile("file:///cache/paseo-native-attachments/legacy-1.png", legacyBytes);
+
+    const store = createLocalFileAttachmentStore({
+      storageType: "native-file",
+      baseDirectoryName: "paseo-native-attachments",
+      baseDirectory: "document",
+      legacyBaseDirectories: ["cache"],
+      fileSystem,
+      resolvePreviewUrl: async (attachment) => `file://${attachment.storageKey}`,
+    });
+
+    const saved = await store.save({
+      id: "new-doc-1",
+      mimeType: "image/png",
+      fileName: "photo.png",
+      source: { kind: "bytes", bytes: new Uint8Array([1, 2, 3, 4]) },
+    });
+
+    expect(saved.storageKey).toBe("/document/paseo-native-attachments/new-doc-1.png");
+    expect(fileSystem.files.has("file:///document/paseo-native-attachments/new-doc-1.png")).toBe(
+      true,
+    );
+
+    const legacyAttachment = {
+      id: "legacy-1",
+      mimeType: "image/png",
+      storageType: "native-file" as const,
+      storageKey: "/cache/paseo-native-attachments/legacy-1.png",
+      createdAt: 1,
+    };
+
+    await expect(store.resolvePreviewUrl({ attachment: legacyAttachment })).resolves.toBe(
+      "file:///cache/paseo-native-attachments/legacy-1.png",
+    );
+    await expect(store.readBytes({ attachment: legacyAttachment })).resolves.toEqual(legacyBytes);
+    await expect(store.encodeBase64({ attachment: legacyAttachment })).resolves.toBe("CQgHBg==");
+    await expect(store.find?.({ id: "legacy-1", mimeType: "image/png" })).resolves.toMatchObject({
+      id: "legacy-1",
+      storageKey: "/cache/paseo-native-attachments/legacy-1.png",
+      byteSize: 4,
+    });
+
+    await store.delete({ attachment: legacyAttachment });
+    expect(fileSystem.files.has("file:///cache/paseo-native-attachments/legacy-1.png")).toBe(false);
+  });
+
+  it("falls back to cacheDirectory when documentDirectory is unavailable", async () => {
+    const fileSystem = createTestAttachmentFileSystem({
+      cacheDirectory: "file:///cache/",
+      documentDirectory: null,
+    });
+    const store = createLocalFileAttachmentStore({
+      storageType: "native-file",
+      baseDirectoryName: "paseo-native-attachments",
+      baseDirectory: "document",
+      legacyBaseDirectories: ["cache"],
+      fileSystem,
+      resolvePreviewUrl: async (attachment) => `file://${attachment.storageKey}`,
+    });
+
+    const saved = await store.save({
+      id: "fallback-1",
+      mimeType: "image/png",
+      source: { kind: "bytes", bytes: new Uint8Array([5, 6]) },
+    });
+
+    expect(saved.storageKey).toBe("/cache/paseo-native-attachments/fallback-1.png");
+    expect(fileSystem.files.has("file:///cache/paseo-native-attachments/fallback-1.png")).toBe(
+      true,
+    );
+  });
+
+  it("garbageCollect sweeps both documentDirectory and existing legacy cacheDirectory without touching referenced files", async () => {
+    const fileSystem = createTestAttachmentFileSystem({
+      cacheDirectory: "file:///cache/",
+      documentDirectory: "file:///document/",
+    });
+    fileSystem.setDirectory("file:///document/paseo-native-attachments");
+    fileSystem.setDirectory("file:///cache/paseo-native-attachments");
+    fileSystem.setFile(
+      "file:///document/paseo-native-attachments/doc-keep.png",
+      new Uint8Array([1]),
+    );
+    fileSystem.setFile(
+      "file:///document/paseo-native-attachments/doc-drop.png",
+      new Uint8Array([2]),
+    );
+    fileSystem.setFile(
+      "file:///cache/paseo-native-attachments/cache-keep.png",
+      new Uint8Array([3]),
+    );
+    fileSystem.setFile(
+      "file:///cache/paseo-native-attachments/cache-drop.png",
+      new Uint8Array([4]),
+    );
+
+    const store = createLocalFileAttachmentStore({
+      storageType: "native-file",
+      baseDirectoryName: "paseo-native-attachments",
+      baseDirectory: "document",
+      legacyBaseDirectories: ["cache"],
+      fileSystem,
+      resolvePreviewUrl: async (attachment) => `file://${attachment.storageKey}`,
+    });
+
+    await store.garbageCollect({ referencedIds: new Set(["doc-keep", "cache-keep"]) });
+
+    expect(Array.from(fileSystem.files.keys()).sort()).toEqual([
+      "file:///cache/paseo-native-attachments/cache-keep.png",
+      "file:///document/paseo-native-attachments/doc-keep.png",
+    ]);
+  });
+
+  it("garbageCollect skips missing legacy directories without creating them", async () => {
+    const fileSystem = createTestAttachmentFileSystem({
+      cacheDirectory: "file:///cache/",
+      documentDirectory: "file:///document/",
+    });
+    fileSystem.setDirectory("file:///document/paseo-native-attachments");
+    fileSystem.setFile("file:///document/paseo-native-attachments/stale.png", new Uint8Array([1]));
+
+    const store = createLocalFileAttachmentStore({
+      storageType: "native-file",
+      baseDirectoryName: "paseo-native-attachments",
+      baseDirectory: "document",
+      legacyBaseDirectories: ["cache"],
+      fileSystem,
+      resolvePreviewUrl: async (attachment) => `file://${attachment.storageKey}`,
+    });
+
+    await store.garbageCollect({ referencedIds: new Set() });
+
+    expect(fileSystem.files.size).toBe(0);
+    expect(fileSystem.directories.has("file:///cache/paseo-native-attachments")).toBe(false);
+  });
+
+  it("normalizes directory paths when documentDirectory and cacheDirectory omit trailing slashes", async () => {
+    const fileSystem = createTestAttachmentFileSystem({
+      cacheDirectory: "file:///cache",
+      documentDirectory: "file:///document",
+    });
+    const store = createLocalFileAttachmentStore({
+      storageType: "native-file",
+      baseDirectoryName: "paseo-native-attachments",
+      baseDirectory: "document",
+      legacyBaseDirectories: ["cache"],
+      fileSystem,
+      resolvePreviewUrl: async (attachment) => `file://${attachment.storageKey}`,
+    });
+
+    const saved = await store.save({
+      id: "noslash-1",
+      mimeType: "image/png",
+      source: { kind: "bytes", bytes: new Uint8Array([1, 2]) },
+    });
+
+    expect(saved.storageKey).toBe("/document/paseo-native-attachments/noslash-1.png");
+    expect(fileSystem.files.has("file:///document/paseo-native-attachments/noslash-1.png")).toBe(
+      true,
+    );
   });
 });

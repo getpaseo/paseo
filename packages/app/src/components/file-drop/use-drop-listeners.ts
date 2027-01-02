@@ -3,15 +3,11 @@ import type { RefObject } from "react";
 import type { SharedValue } from "react-native-reanimated";
 import type { ImageAttachment } from "@/composer/types";
 import { getDesktopHost } from "@/desktop/host";
-import { persistAttachmentFromBlob } from "@/attachments/service";
+import { holdSavedAttachments, persistAttachmentFromBlob } from "@/attachments/service";
 import { isRasterImageFile, resolveRasterImageMimeType } from "@/attachments/file-types";
 import { isWeb } from "@/constants/platform";
 import { deliverDroppedPaths, normalizeDroppedPaths } from "./deliver-dropped-paths";
 import type { DroppedItem, FileDropSink } from "./types";
-import {
-  parseWorkspaceFileDragPayload,
-  WORKSPACE_FILE_DRAG_MIME,
-} from "@/attachments/workspace-file-drag";
 
 type DesktopDragDropPayload =
   | { type: "enter"; paths: string[] }
@@ -35,10 +31,8 @@ async function fileToImageAttachment(file: File): Promise<ImageAttachment> {
   });
 }
 
-function acceptsDomTransfer(types: ReadonlySet<string>, sink: FileDropSink): boolean {
-  return (
-    types.has("Files") || (types.has(WORKSPACE_FILE_DRAG_MIME) && Boolean(sink.onWorkspaceFile))
-  );
+function acceptsDomTransfer(types: ReadonlySet<string>): boolean {
+  return types.has("Files");
 }
 
 interface UseDropListenersOptions {
@@ -156,7 +150,7 @@ export function useDropListeners({
 
         dragCounter.current++;
         const types = new Set(e.dataTransfer?.types ?? []);
-        if (acceptsDomTransfer(types, sink)) {
+        if (acceptsDomTransfer(types)) {
           isDragging.value = true;
         }
       }
@@ -170,7 +164,7 @@ export function useDropListeners({
         // promise a drop that the handler then discards (suppressed/archived/no consumer mounted).
         const sink = getEligibleSink();
         const types = new Set(e.dataTransfer.types);
-        const canAccept = sink !== null && acceptsDomTransfer(types, sink);
+        const canAccept = sink !== null && acceptsDomTransfer(types);
         e.dataTransfer.dropEffect = canAccept ? "copy" : "none";
       }
 
@@ -196,14 +190,6 @@ export function useDropListeners({
         const sink = getEligibleSink();
         if (!sink) return;
 
-        const serializedWorkspaceFile = e.dataTransfer?.getData(WORKSPACE_FILE_DRAG_MIME);
-        if (serializedWorkspaceFile && sink.onWorkspaceFile) {
-          const payload = parseWorkspaceFileDragPayload(serializedWorkspaceFile);
-          if (payload) {
-            sink.onWorkspaceFile(payload);
-          }
-        }
-
         const files = Array.from(e.dataTransfer?.files ?? []);
         const genericItems: DroppedItem[] = files.map((file) => ({
           kind: "web-file",
@@ -220,11 +206,13 @@ export function useDropListeners({
         if (!onFiles || imageFiles.length === 0) return;
 
         try {
-          const attachments = await Promise.all(imageFiles.map(fileToImageAttachment));
-          // No post-persist busy re-check: a mixed drop's own generic upload flips the busy flag,
-          // and re-checking would discard the image from the same drop. The guard at drop start
-          // already rejects drops that begin while busy.
-          onFiles(attachments);
+          await holdSavedAttachments(async () => {
+            const attachments = await Promise.all(imageFiles.map(fileToImageAttachment));
+            // No post-persist busy re-check: a mixed drop's own generic upload flips the busy flag,
+            // and re-checking would discard the image from the same drop. The guard at drop start
+            // already rejects drops that begin while busy.
+            onFiles(attachments);
+          });
         } catch (error) {
           console.error("[useDropListeners] Failed to process dropped files:", error);
         }

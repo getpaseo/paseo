@@ -1,3 +1,7 @@
+import { promptMatchRanges } from "@/rich-text";
+import { textRunMatches, type TextRun } from "@/utils/text-run-ranges.web";
+import { findPattern } from "./pattern";
+
 const BLOCKS = [
   ...["p", "pre", "li", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6"].flatMap((tag) => [
     tag,
@@ -25,72 +29,62 @@ export function findMessageMatches(
   return findMessageRows(root, messageId).flatMap((row) => findRenderedMatches(row, query));
 }
 
-function renderedTextGroups(row: HTMLElement): Text[][] {
-  const groups: Text[][] = [];
+/** The elements of a row whose text is searched, each on its own. */
+function searchedElements(row: HTMLElement): Iterable<HTMLElement> {
   // A plugin renderer owns the DOM of the message it replaced and sets no markers, so the
-  // whole row is searched and each div (a React Native View or Text) bounds a match.
-  const pluginRow = row.dataset.pluginRow === "true";
+  // whole row is searched.
+  if (row.dataset.pluginRow === "true") return [row];
+  return row.querySelectorAll<HTMLElement>('[data-message-text="true"]');
+}
+
+/** The searched string a node draws, if it draws any. A line break inside a block is whitespace. */
+function drawnText(node: Node): string | null {
+  if (node instanceof Text) return node.data;
+  return node instanceof HTMLBRElement ? "\n" : null;
+}
+
+/** Whether a plugin row shows what a node draws. */
+function isDrawn(node: Node): boolean {
+  // A line break breaks the line as long as it has a box, even an invisible one.
+  if (node instanceof HTMLBRElement) return node.checkVisibility();
+  return !!node.parentElement?.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+}
+
+function renderedTextGroups(content: HTMLElement, pluginRow: boolean): TextRun[][] {
+  const groups: TextRun[][] = [];
+  // In a plugin row each div (a React Native View or Text) bounds a match.
   const blocks = pluginRow ? `${BLOCKS},div` : BLOCKS;
-  const contents = pluginRow
-    ? [row]
-    : row.querySelectorAll<HTMLElement>('[data-message-text="true"]');
-  for (const content of contents) {
-    let group: { block: Element; texts: Text[] } | undefined;
-    const walker = document.createTreeWalker(
-      content,
-      NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    );
-    let node: Node | null;
-    while ((node = walker.nextNode())) {
-      if (node instanceof Element) {
-        // Even an empty nested block separates the text before and after it.
-        if (node.matches(blocks)) group = undefined;
-        continue;
-      }
-      if (!(node instanceof Text) || node.parentElement?.closest(IGNORED)) continue;
-      if (
-        pluginRow &&
-        !node.parentElement?.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-      )
-        continue;
-      const block = node.parentElement?.closest(blocks) ?? content;
-      if (group?.block !== block) {
-        group = { block, texts: [] };
-        groups.push(group.texts);
-      }
-      group.texts.push(node);
+  let group: { block: Element; runs: TextRun[] } | undefined;
+  const walker = document.createTreeWalker(content, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    // Even an empty nested block separates the text before and after it.
+    if (node instanceof Element && node.matches(blocks)) {
+      group = undefined;
+      continue;
     }
+    const text = drawnText(node);
+    if (text === null || node.parentElement?.closest(IGNORED)) continue;
+    if (pluginRow && !isDrawn(node)) continue;
+    const block = node.parentElement?.closest(blocks) ?? content;
+    if (group?.block !== block) {
+      group = { block, runs: [] };
+      groups.push(group.runs);
+    }
+    group.runs.push({ node, text });
   }
   return groups;
 }
 
 /** Local offsets belong to the DOM that supplied the text, never to a host parser. */
 export function findRenderedMatches(row: HTMLElement, query: string): Range[] {
-  if (!query.trim()) return [];
-  const pattern = query
-    .trim()
-    .split(/\s+/)
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("\\s+");
-  const ranges: Range[] = [];
-  for (const texts of renderedTextGroups(row)) {
-    const points = texts.map((node) => ({ node, start: 0, end: 0 }));
-    let text = "";
-    for (const point of points) {
-      point.start = text.length;
-      text += point.node.data;
-      point.end = text.length;
-    }
-    for (const match of text.matchAll(new RegExp(pattern, "giu"))) {
-      const start = points.find((point) => point.start <= match.index && point.end > match.index);
-      const endOffset = match.index + match[0].length;
-      const end = points.find((point) => point.start < endOffset && point.end >= endOffset);
-      if (!start || !end) continue;
-      const range = document.createRange();
-      range.setStart(start.node, match.index - start.start);
-      range.setEnd(end.node, endOffset - end.start);
-      ranges.push(range);
-    }
-  }
-  return ranges;
+  const pattern = findPattern(query);
+  if (!pattern) return [];
+  const pluginRow = row.dataset.pluginRow === "true";
+  return Array.from(searchedElements(row)).flatMap(
+    (content) =>
+      // A sent prompt shortens what it names, so it is searched as written.
+      promptMatchRanges(content, pattern) ??
+      renderedTextGroups(content, pluginRow).flatMap((runs) => textRunMatches(runs, pattern)),
+  );
 }

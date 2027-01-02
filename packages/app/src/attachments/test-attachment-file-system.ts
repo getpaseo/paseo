@@ -9,6 +9,7 @@ export interface TestAttachmentFileSystem extends AttachmentFileSystem {
 
 export function createTestAttachmentFileSystem(options?: {
   cacheDirectory?: string | null;
+  documentDirectory?: string | null;
 }): TestAttachmentFileSystem {
   const files = new Map<string, Uint8Array>();
   const directories = new Set<string>();
@@ -16,6 +17,10 @@ export function createTestAttachmentFileSystem(options?: {
     options && Object.hasOwn(options, "cacheDirectory")
       ? (options.cacheDirectory ?? null)
       : "file:///cache/";
+  const documentDirectory =
+    options && Object.hasOwn(options, "documentDirectory")
+      ? (options.documentDirectory ?? null)
+      : "file:///document/";
 
   function describe(uri: string): AttachmentFileInfo {
     if (directories.has(uri) || directories.has(stripTrailingSlash(uri))) {
@@ -32,6 +37,7 @@ export function createTestAttachmentFileSystem(options?: {
     files,
     directories,
     cacheDirectory,
+    documentDirectory,
     setFile(uri, bytes) {
       files.set(uri, bytes);
     },
@@ -78,7 +84,8 @@ export function createTestAttachmentFileSystem(options?: {
       const entries: string[] = [];
       for (const path of files.keys()) {
         if (path.startsWith(prefix)) {
-          entries.push(path.slice(prefix.length));
+          // Like a real directory listing, entries are file names rather than URI text.
+          entries.push(decodeURIComponent(path.slice(prefix.length)));
         }
       }
       return entries;

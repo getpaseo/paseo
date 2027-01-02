@@ -163,3 +163,19 @@ index c26fcb9..6ca41b8 100644
          },
      };
      return history;
+diff --git a/node_modules/expo-router/build/react-navigation/core/useSyncState.js b/node_modules/expo-router/build/react-navigation/core/useSyncState.js
+--- a/node_modules/expo-router/build/react-navigation/core/useSyncState.js
++++ b/node_modules/expo-router/build/react-navigation/core/useSyncState.js
+@@ -57,8 +57,10 @@ const createStore = (getInitialState) => {
+     let didUpdate = false;
+     const setState = (newState) => {
+         state = (0, deepFreeze_1.deepFreeze)(newState);
+-        didUpdate = true;
+-        if (!isBatching) {
++        // An immediate notification leaves nothing for the next layout flush.
++        if (isBatching) {
++            didUpdate = true;
++        } else {
+             listeners.forEach((listener) => listener());
+         }
+     };

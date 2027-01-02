@@ -1,7 +1,10 @@
 import { useMemo, useCallback, useRef, useEffect } from 'react';
 import EnrichedMarkdownTextNativeComponent from '../EnrichedMarkdownTextNativeComponent';
 import type {
+  ImageContextMenuEvent as NativeImageContextMenuEvent,
   LinkContextMenuEvent as NativeLinkContextMenuEvent,
+  LinkHoverEvent as NativeLinkHoverEvent,
+  FindResultEvent as NativeFindResultEvent,
   MarkdownStyleInternal,
 } from '../EnrichedMarkdownTextNativeComponent';
 import EnrichedMarkdownNativeComponent from '../EnrichedMarkdownNativeComponent';
@@ -39,7 +42,10 @@ import type {
   LinkPressEvent,
   LinkLongPressEvent,
   LinkContextMenuEvent,
+  LinkHoverEvent,
+  FindResultEvent,
   ImagePressEvent,
+  ImageContextMenuEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
   LatexErrorEvent,
@@ -60,7 +66,10 @@ export type {
   LinkPressEvent,
   LinkLongPressEvent,
   LinkContextMenuEvent,
+  LinkHoverEvent,
+  FindResultEvent,
   ImagePressEvent,
+  ImageContextMenuEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
   LatexErrorEvent,
@@ -146,7 +155,10 @@ export const EnrichedMarkdownText = ({
   onLinkPress,
   onLinkLongPress,
   onLinkContextMenu,
+  onLinkHover,
+  onFindResult,
   onImagePress,
+  onImageContextMenu,
   onTaskListItemPress,
   enableTaskListItemToggle = true,
   onCopyPress,
@@ -336,12 +348,47 @@ export const EnrichedMarkdownText = ({
     [onLinkContextMenu]
   );
 
+  const handleLinkHover = useCallback(
+    (e: NativeSyntheticEvent<NativeLinkHoverEvent>) => {
+      const { hovered, url, sourceType, title, text, x, y, width, height } =
+        e.nativeEvent;
+      onLinkHover?.({
+        hovered,
+        url,
+        sourceType: sourceType as LinkHoverEvent['sourceType'],
+        title,
+        text,
+        x,
+        y,
+        width,
+        height,
+      });
+    },
+    [onLinkHover]
+  );
+
+  const handleFindResult = useCallback(
+    (e: NativeSyntheticEvent<NativeFindResultEvent>) => {
+      const { count, query, activeIndex, activeRect } = e.nativeEvent;
+      onFindResult?.({ count, query, activeIndex, activeRect });
+    },
+    [onFindResult]
+  );
+
   const handleImagePress = useCallback(
     (e: NativeSyntheticEvent<ImagePressEvent>) => {
       const { url, altText } = e.nativeEvent;
       onImagePress?.({ url, altText });
     },
     [onImagePress]
+  );
+
+  const handleImageContextMenu = useCallback(
+    (e: NativeSyntheticEvent<NativeImageContextMenuEvent>) => {
+      const { url, altText, pageX, pageY } = e.nativeEvent;
+      onImageContextMenu?.({ url, altText, pageX, pageY });
+    },
+    [onImageContextMenu]
   );
 
   const handleTaskListItemPress = useCallback(
@@ -441,8 +488,12 @@ export const EnrichedMarkdownText = ({
     onLinkPress: handleLinkPress,
     onLinkLongPress: handleLinkLongPress,
     onLinkContextMenu: handleLinkContextMenu,
+    onLinkHover: handleLinkHover,
+    onFindResult: handleFindResult,
     onImagePress: handleImagePress,
     enableImagePress: onImagePress != null,
+    onImageContextMenu: handleImageContextMenu,
+    enableImageContextMenu: onImageContextMenu != null,
     onTaskListItemPress: handleTaskListItemPress,
     enableTaskListItemToggle,
     onCopyPress: handleCopyPress,

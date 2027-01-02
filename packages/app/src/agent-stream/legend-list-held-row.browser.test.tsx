@@ -15,6 +15,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   type ScrollViewProps,
+  type LayoutChangeEvent,
 } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { disclosureAnchor } from "./native-disclosure-hold";
@@ -312,6 +313,30 @@ it("keeps measured row sizes while the list is not laid out", async () => {
   expect(rows.map((row) => list.rowSize(row.id))).toEqual([40, 40, 40]);
 });
 
+function renderEndAnchoredDrawDistanceList(
+  rows: Row[],
+  listRef: React.RefObject<LegendListRef | null>,
+  drawDistance: number,
+) {
+  act(() => {
+    root.render(
+      <LegendList
+        ref={listRef}
+        data={rows}
+        renderItem={renderRow}
+        keyExtractor={keyExtractor}
+        estimatedListSize={ESTIMATED_LIST_SIZE}
+        recycleItems={false}
+        getEstimatedItemSize={rowHeight}
+        drawDistance={drawDistance}
+        alignItemsAtEnd
+        initialScrollAtEnd
+        style={LIST_STYLE}
+      />,
+    );
+  });
+}
+
 it("expands the draw distance of a placed end-anchored list without moving its bottom row", async () => {
   const rows: Row[] = Array.from({ length: 99 }, (_, index) => ({
     id: `row-${index}`,
@@ -321,27 +346,7 @@ it("expands the draw distance of a placed end-anchored list without moving its b
   rows.push(lastRow);
   const listRef = React.createRef<LegendListRef>();
 
-  function render(drawDistance: number) {
-    act(() => {
-      root.render(
-        <LegendList
-          ref={listRef}
-          data={rows}
-          renderItem={renderRow}
-          keyExtractor={keyExtractor}
-          estimatedListSize={ESTIMATED_LIST_SIZE}
-          recycleItems={false}
-          getEstimatedItemSize={rowHeight}
-          drawDistance={drawDistance}
-          alignItemsAtEnd
-          initialScrollAtEnd
-          style={LIST_STYLE}
-        />,
-      );
-    });
-  }
-
-  render(50);
+  renderEndAnchoredDrawDistanceList(rows, listRef, 50);
   await wait(300);
   const initial = listRef.current?.getState();
   const lastRowTop = initial?.positionByKey(lastRow.id);
@@ -349,13 +354,49 @@ it("expands the draw distance of a placed end-anchored list without moving its b
   expect(initial?.sizes.size).toBeLessThan(8);
   expect(initial?.scroll).toBe(Number(lastRowTop) + lastRow.height - VIEWPORT_HEIGHT);
 
-  render(1000);
+  renderEndAnchoredDrawDistanceList(rows, listRef, 1000);
   await wait(150);
 
   const expanded = listRef.current?.getState();
   expect(expanded?.sizes.size).toBeGreaterThan(20);
   expect(expanded?.scroll).toBe(initial?.scroll);
   expect(expanded?.positionByKey(lastRow.id)).toBe(lastRowTop);
+});
+
+it("prunes off-screen containers when drawDistance shrinks without moving visible rows or scroll offset", async () => {
+  const rows: Row[] = Array.from({ length: 40 }, (_, index) => ({
+    id: `row-${index}`,
+    height: 100,
+  }));
+  const lastRow = rows[rows.length - 1]!;
+  const listRef = React.createRef<LegendListRef>();
+
+  const countMountedRows = () => host.querySelectorAll('[data-testid^="row-"]').length;
+
+  renderEndAnchoredDrawDistanceList(rows, listRef, 100);
+  await expect.poll(() => listRef.current?.getState().sizes.get(lastRow.id)).toBe(lastRow.height);
+  const initialMounted = countMountedRows();
+  const initialScroll = listRef.current?.getState().scroll;
+  const lastRowTop = listRef.current?.getState().positionByKey(lastRow.id);
+
+  renderEndAnchoredDrawDistanceList(rows, listRef, 1500);
+  await expect.poll(countMountedRows).toBeGreaterThan(initialMounted + 10);
+  const expandedMounted = countMountedRows();
+  expect(listRef.current?.getState().scroll).toBe(initialScroll);
+
+  // Shrinking drawDistance prunes off-screen containers while leaving visible rows & scroll intact.
+  renderEndAnchoredDrawDistanceList(rows, listRef, 100);
+  await expect.poll(countMountedRows).toBeLessThan(expandedMounted - 8);
+  expect(countMountedRows()).toBeLessThanOrEqual(initialMounted + 2);
+  expect(host.querySelector(`[data-testid="row-${lastRow.id}"]`)).not.toBeNull();
+  expect(listRef.current?.getState().scroll).toBe(initialScroll);
+  expect(listRef.current?.getState().positionByKey(lastRow.id)).toBe(lastRowTop);
+
+  // Re-expanding restores off-screen reserve cleanly with zero scroll jump.
+  renderEndAnchoredDrawDistanceList(rows, listRef, 500);
+  await expect.poll(countMountedRows).toBeGreaterThan(initialMounted + 2);
+  expect(listRef.current?.getState().scroll).toBe(initialScroll);
+  expect(listRef.current?.getState().positionByKey(lastRow.id)).toBe(lastRowTop);
 });
 
 it.each([2, 4])("reveals an end-anchored list with a footer %sx the viewport", async (scale) => {
@@ -898,17 +939,22 @@ async function onIos(run: () => Promise<void>) {
 let frameCount = 0;
 
 // react-native-web measures layout from 0 ms timers, so each frame runs those and no later ones.
-function browserFrame() {
+function browserFrame(requestFrame: typeof requestAnimationFrame = requestAnimationFrame) {
   frameCount += 1;
   return act(async () => {
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await new Promise<void>((resolve) => requestFrame(() => resolve()));
     vi.advanceTimersByTime(0);
   });
 }
 
+function areAllRowsMeasured(listRef: React.RefObject<LegendListRef | null>, rows: readonly Row[]) {
+  const sizes = listRef.current?.getState().sizes;
+  return sizes !== undefined && rows.every((row) => sizes.has(row.id));
+}
+
 // Runs frames until the list gets there. The bound only ends a failing run.
-async function framesUntil(isDone: () => boolean) {
-  for (let frame = 0; frame < 120 && !isDone(); frame += 1) await browserFrame();
+async function framesUntil(isDone: () => boolean, frame: () => Promise<void> = browserFrame) {
+  for (let count = 0; count < 120 && !isDone(); count += 1) await frame();
   expect(isDone()).toBe(true);
 }
 
@@ -1085,12 +1131,10 @@ it("settles nativeInitialEndPin at the smaller measured offset when an estimate 
       estimatedItemSize: ESTIMATED_HEIGHT,
       restingOffset: INITIAL_END_OFFSET,
     });
-    const areAllRowsMeasured = () => {
-      const sizes = listRef.current?.getState().sizes;
-      return sizes !== undefined && INITIAL_END_ROWS.every((row) => sizes.has(row.id));
-    };
     await framesUntil(
-      () => scroller.contentHeights.includes(INITIAL_ESTIMATED_HEIGHT) && areAllRowsMeasured(),
+      () =>
+        scroller.contentHeights.includes(INITIAL_ESTIMATED_HEIGHT) &&
+        areAllRowsMeasured(listRef, INITIAL_END_ROWS),
     );
     expect(ready).toEqual([]);
 
@@ -1123,3 +1167,61 @@ it("waits for a tall footer and updated contentSize before settling nativeInitia
     expect(scroller.commands).toEqual([]);
   });
 });
+
+it.each(["android", "ios"] as const)(
+  "settles nativeInitialEndPin in the footer layout that moves its end target on %s",
+  async (os) => {
+    await onPlatform(os, async () => {
+      const FOOTER_HEIGHT = 60;
+      const SHRUNK_FOOTER_HEIGHT = 20;
+      const scroller = createNativeScroller({ isContentMounted: false, restingOffset: 0 });
+      const listRef = React.createRef<LegendListRef>();
+      const ready: number[] = [];
+      const footerHeights: number[] = [];
+      const recordFooterHeight = (event: LayoutChangeEvent) =>
+        footerHeights.push(event.nativeEvent.layout.height);
+      const renderWithFooter = (height: number) =>
+        act(() => {
+          root.render(
+            createElement(InitialEndList, {
+              listRef,
+              estimatedItemSize: 40,
+              nativeInitialEndPin: true,
+              renderScrollComponent: scroller.renderScrollComponent,
+              footer: createElement(View, {
+                style: rowStyle(height),
+                onLayout: recordFooterHeight,
+              }),
+              onReady: () => ready.push(listRef.current?.getState().scroll ?? -1),
+            }),
+          );
+        });
+
+      renderWithFooter(FOOTER_HEIGHT);
+      await framesUntil(
+        () =>
+          footerHeights.includes(FOOTER_HEIGHT) && areAllRowsMeasured(listRef, INITIAL_END_ROWS),
+      );
+
+      // The list looks at its initial scroll again on an animation frame. Holding its frames from
+      // here on leaves only native's reports to settle it.
+      const paint = window.requestAnimationFrame.bind(window);
+      const paintFrame = () => browserFrame(paint);
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"],
+      });
+      await paintFrame();
+      await paintFrame();
+      expect(ready).toEqual([]);
+
+      // The footer shrinks, and native reports the shorter content before the footer reports.
+      renderWithFooter(SHRUNK_FOOTER_HEIGHT);
+      act(() => scroller.reportHeight(INITIAL_END_CONTENT_HEIGHT + SHRUNK_FOOTER_HEIGHT));
+      expect(ready).toEqual([]);
+      await framesUntil(() => footerHeights.includes(SHRUNK_FOOTER_HEIGHT), paintFrame);
+
+      expect(ready).toEqual([INITIAL_END_OFFSET + SHRUNK_FOOTER_HEIGHT]);
+      expect(scroller.commands).toEqual([]);
+    });
+  },
+);

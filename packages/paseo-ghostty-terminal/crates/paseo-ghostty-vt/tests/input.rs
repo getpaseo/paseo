@@ -369,9 +369,13 @@ fn paste_is_bracketed_only_when_the_program_asks() {
     let mut terminal = terminal(20, 3);
     assert_eq!(terminal.encode_paste("a\nb"), b"a\rb");
     assert_eq!(terminal.encode_paste(""), b"");
+    // Clipboard text from Windows ends each line with one Enter, not two.
+    assert_eq!(terminal.encode_paste("a\r\nb\r\n"), b"a\rb\r");
 
     terminal.write(b"\x1b[?2004h");
     assert_eq!(terminal.encode_paste("a\nb"), b"\x1b[200~a\nb\x1b[201~");
+
+    assert_eq!(terminal.encode_paste("a\r\nb"), b"\x1b[200~a\nb\x1b[201~");
 
     let long = "é".repeat(5_000);
     assert_eq!(

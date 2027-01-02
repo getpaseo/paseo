@@ -4,6 +4,7 @@ import { GestureDetector, type GestureType } from "react-native-gesture-handler"
 import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { DragCursor } from "./drag-cursor";
 import {
   resolvePointerHandleGeometry,
   resolveTouchHandleGeometry,
@@ -62,18 +63,6 @@ function useDelayedHover() {
   return { hovered, onPointerEnter, onPointerLeave };
 }
 
-/** The page keeps the resize cursor for the whole drag, however far the pointer outruns the handle. */
-function useDragCursor(dragging: boolean, cursor: string) {
-  useEffect(() => {
-    if (!isWeb || !dragging) return;
-    const previous = document.body.style.cursor;
-    document.body.style.cursor = cursor;
-    return () => {
-      document.body.style.cursor = previous;
-    };
-  }, [cursor, dragging]);
-}
-
 function PointerHandle({
   placement,
   pressed,
@@ -86,7 +75,6 @@ function PointerHandle({
   const { offset, thickness } = resolvePointerHandleGeometry(placement, { scrollbarOnEdge });
   const axis = placement === "row-divider" ? "vertical" : "horizontal";
   const cursor = resolveResizeHandleCursor(axis);
-  useDragCursor(pressed, cursor);
   const hitAreaStyle = [
     styles.hitArea,
     hitAreaPosition(placement, offset, thickness),
@@ -119,7 +107,12 @@ function PointerHandle({
     </View>
   );
 
-  return drag.gesture ? <GestureDetector gesture={drag.gesture}>{strip}</GestureDetector> : strip;
+  return (
+    <>
+      {drag.gesture ? <GestureDetector gesture={drag.gesture}>{strip}</GestureDetector> : strip}
+      <DragCursor dragging={pressed} cursor={cursor} />
+    </>
+  );
 }
 
 function TouchHandle({ placement, pressed, testID, drag }: ResizeHandleProps) {

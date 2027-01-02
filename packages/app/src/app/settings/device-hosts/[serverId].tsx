@@ -1,21 +1,15 @@
 import { Redirect, useLocalSearchParams } from "expo-router";
-import { useMemo } from "react";
-import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
-import { LazySettingsScreen } from "@/screens/lazy-settings-screen";
-import { buildSettingsSectionRoute } from "@/utils/host-routes";
+import { buildSettingsHostSectionRoute, buildSettingsHostsRoute } from "@/utils/host-routes";
 
-export default function SettingsDeviceHostDetailRoute() {
+/** The host's connection page before it moved in with the host's other pages. */
+export default function LegacyDeviceHostRoute() {
   const params = useLocalSearchParams<{ serverId?: string }>();
   const serverId = typeof params.serverId === "string" ? params.serverId.trim() : "";
-  const view = useMemo(() => ({ kind: "clientHost" as const, serverId }), [serverId]);
-
-  if (!serverId) {
-    return <Redirect href={buildSettingsSectionRoute("hosts")} />;
-  }
-
   return (
-    <HostRouteBootstrapBoundary>
-      <LazySettingsScreen view={view} />
-    </HostRouteBootstrapBoundary>
+    <Redirect
+      href={
+        serverId ? buildSettingsHostSectionRoute(serverId, "connection") : buildSettingsHostsRoute()
+      }
+    />
   );
 }

@@ -1,48 +1,17 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { mkdirSync, writeFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync } from "fs";
+import { mkdirSync, writeFileSync, symlinkSync } from "fs";
 import { once } from "node:events";
 import { get, type IncomingMessage } from "node:http";
 import path from "path";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
+import {
+  cancelHttpDownloadAfterFirstChunk,
+  expectFileDescriptorsClosed,
+} from "../test-utils/http-download-descriptors.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 
 function tmpCwd(): string {
   return createTempDirSync("daemon-e2e-");
-}
-
-// Linux exposes the real open descriptors without replacing file or HTTP methods.
-function openDownloadDescriptors(filePath: string): string[] {
-  const realFilePath = realpathSync(filePath);
-  return readdirSync("/proc/self/fd").filter((fd) => {
-    try {
-      return readlinkSync(`/proc/self/fd/${fd}`) === realFilePath;
-    } catch (error) {
-      // A descriptor can close between listing it and reading its link.
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-      throw error;
-    }
-  });
-}
-
-async function expectDownloadClosed(filePath: string): Promise<void> {
-  await expect.poll(() => openDownloadDescriptors(filePath)).toEqual([]);
-}
-
-async function cancelDownloadAfterFirstChunk(url: string): Promise<void> {
-  const request = get(url);
-  try {
-    const [response] = await once(request, "response");
-    expect(response.statusCode).toBe(200);
-    const [chunk] = await once(response, "data");
-    expect(chunk.length).toBeGreaterThan(0);
-    expect(chunk.length).toBeLessThan(64 * 1024 * 1024);
-    const closed = once(response, "close");
-    response.destroy();
-    request.destroy();
-    await closed;
-  } finally {
-    request.destroy();
-  }
 }
 
 // Use gpt-5.4-mini with low thinking preset for faster test execution
@@ -153,15 +122,16 @@ describe("daemon E2E", () => {
         );
         expect(completed.status).toBe(200);
         expect((await completed.arrayBuffer()).byteLength).toBe(fileSize);
-        await expectDownloadClosed(filePath);
+        await expectFileDescriptorsClosed(filePath);
 
         for (let attempt = 0; attempt < 3; attempt++) {
           const token = await ctx.client.requestDownloadToken(cwd, "large.bin");
           expect(token.error).toBeNull();
-          await cancelDownloadAfterFirstChunk(
+          await cancelHttpDownloadAfterFirstChunk(
             `http://127.0.0.1:${ctx.daemon.port}/api/files/download?token=${token.token}`,
+            fileSize,
           );
-          await expectDownloadClosed(filePath);
+          await expectFileDescriptorsClosed(filePath);
         }
       },
     );

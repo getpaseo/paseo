@@ -1,0 +1,22 @@
+[package]
+name = "rn-gpui-rich-prompt"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# `@react-native-gpui/cli` autolink patches `gpui`, `gpui-pre`, `gpui-pre-macros`,
+# and `gpui-pre-sum-tree` to the installed core's pinned engine revision, and
+# `packages/app/gpui/desktop/Cargo.toml` pins the patched `gpui-base` undo API.
+[dependencies]
+gpui = "0.2"
+gpui-base = "=0.10.0"
+react-native-gpui = "0.1"
+rn-gpui-module = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+rn-gpui-module-build = "0.1"
+
+[dev-dependencies]
+gpui = { version = "0.2", features = ["test-support"] }

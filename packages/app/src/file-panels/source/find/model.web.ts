@@ -14,10 +14,11 @@ import {
   setSearchQuery,
 } from "@codemirror/search";
 
-const MATCH_STATUS_LIMIT = 10_000;
+import type { FindPlacement } from "./overlay";
 
-/** Which corner of the editor the floating Find widget occupies. */
-export type FindPlacement = "top" | "bottom";
+export type { FindPlacement };
+
+const MATCH_STATUS_LIMIT = 10_000;
 
 /** CodeMirror owns query, matching, selection, replacement, and panel lifetime. */
 export class FileFindModel {

@@ -12,12 +12,17 @@ import type {
   ProviderError,
   ProviderEvent,
   ProviderLaunch,
+  ProviderMetric,
   ProviderMode,
   ProviderNotice,
+  ProviderPermissionRequest,
+  ProviderPermissionResponse,
   ProviderPersistence,
+  ProviderPrompt,
   ProviderRegistration,
   ProviderTimelineItem,
   ProviderToolCallDetail,
+  ProviderUsage,
 } from "./provider.js";
 import { createAcpProviderConnection } from "./acp-internal/connection.js";
 
@@ -56,8 +61,37 @@ export interface AcpStream {
 
 export type AcpConnector = () => AcpStream | Promise<AcpStream>;
 
+export interface AcpClientCapabilitiesOptions {
+  /** Extension capabilities sent as `clientCapabilities._meta` on `initialize`. */
+  meta?: Readonly<Record<string, JsonValue>>;
+}
+
+export interface AcpAuthMethod {
+  id: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface AcpAuthContext {
+  authMethods: readonly AcpAuthMethod[];
+  agentInfo: InitializeResponse["agentInfo"];
+  agentCapabilities: InitializeResponse["agentCapabilities"];
+  /**
+   * `initialize` right after the handshake, `auth_required` after the agent refused to open a
+   * session until the client authenticates.
+   */
+  trigger: "initialize" | "auth_required";
+}
+
 export interface AcpOptions {
   protocol?: "auto" | "v1";
+  clientCapabilities?: AcpClientCapabilitiesOptions;
+  /**
+   * Picks the method Paseo passes to `authenticate`. Return `null` or `undefined` to skip it. On
+   * `auth_required`, Paseo retries the refused `session/new`, `session/load` or `session/resume`
+   * once after authenticating.
+   */
+  selectAuthMethod?: (context: AcpAuthContext) => string | null | undefined;
   startupTimeoutMs?: number;
   /** How long Stop waits for an in-flight prompt to settle after `session/cancel` before retiring the process. Defaults to 10_000ms. */
   interruptGraceMs?: number;
@@ -97,6 +131,22 @@ export interface AcpOptions {
     quietLimitMs?: number;
     /** Predicate deciding whether an open tool call keeps the turn open. Defaults to all running tools. */
     keepsTurnOpen?: (toolCall: AcpToolCallSnapshot) => boolean;
+    /**
+     * Allow up to two concurrent `session/prompt` requests when a steer joins the running turn,
+     * dispatching additional steers in submission order once earlier responses and updates drain.
+     * Only enable this for agents that accept a follow-up before answering the previous prompt.
+     *
+     * Turn-settlement guarantees when enabled:
+     * - Explicit Stop cancels the turn even if an in-flight prompt returns `end_turn` while
+     *   draining, and emits failure notices for accepted steers that were never sent.
+     * - Turn-level failures (including `turnEnd` transformer failures and transport exits) fail
+     *   the turn and emit failure notices for unsent queued steers; an individual steer RPC
+     *   rejection notifies only that steer and lets the turn continue.
+     * - Among successful steer replies, the latest by submission order decides between normal
+     *   completion and a non-`end_turn` limit (such as `max_tokens`). A limit on the original
+     *   prompt stands. Cancellation and turn-level failures take precedence over both.
+     */
+    steerPendingPrompt?: boolean;
   };
   /** An unattended mode that approves ACP allow-once requests in the specified native mode. */
   autoAcceptMode?: {
@@ -117,6 +167,12 @@ export interface AcpContext {
   sessionId: string;
 }
 
+/** The agent's JSON-RPC error behind a failure. Both fields are absent for any other failure. */
+export interface AcpErrorContext {
+  readonly code?: number;
+  readonly data?: JsonValue;
+}
+
 export interface AcpTurnEndContext extends AcpContext {
   /** The ACP `stopReason` of the reply. */
   stopReason: string;
@@ -125,6 +181,13 @@ export interface AcpTurnEndContext extends AcpContext {
    * thought or plan came after the last message, or when the reply had no message.
    */
   lastAssistantMessage?: string;
+  /** The `_meta` of the `session/prompt` result. Absent when the agent sent none. */
+  resultMeta?: JsonValue;
+  /**
+   * Publishes an update for this reply, such as its final token usage. Absent only in contexts
+   * you construct yourself to test a transformer.
+   */
+  emit?(update: AcpVendorUpdate): void;
 }
 
 export interface AcpConfigAccess {
@@ -138,9 +201,71 @@ export type AcpRequest = (method: string, params: JsonValue) => Promise<JsonValu
 export interface AcpDiscoveryContext extends AcpContext {
   config: AcpConfigAccess;
   request: AcpRequest;
+  /** The agent's `agentInfo` from `initialize`. */
+  agentInfo?: InitializeResponse["agentInfo"];
+}
+
+/** A JSON-RPC request the agent sent to the client that ACP does not define. */
+export interface AcpIncomingRequest {
+  method: string;
+  params: JsonValue;
+}
+
+export interface AcpFormElicitationRequest {
+  message: string;
+  requestedSchema: Readonly<Record<string, JsonValue>>;
+  title?: string;
+}
+
+export type AcpFormElicitationResult =
+  | { action: "accept"; content: Record<string, JsonValue> }
+  | { action: "decline" }
+  | { action: "cancel" };
+
+export interface AcpRequestContext extends AcpContext {
+  /** The agent's own id for this session. Absent until the agent has opened it. */
+  readonly nativeSessionId?: string;
+  /**
+   * Asks the user and resolves with their answer. Resolves `{ behavior: "deny" }` without an
+   * answer when the turn ends or is stopped, the session closes, or the agent disconnects.
+   * Denies at once when no open session can show the request, as during discovery, and when the
+   * turn that was running as the request arrived has already ended or been stopped.
+   */
+  promptPermission(
+    request: Omit<ProviderPermissionRequest, "id">,
+  ): Promise<ProviderPermissionResponse>;
+  /**
+   * Shows an MCP form elicitation on the question card and resolves with the user's answer.
+   * Resolves `{ action: "cancel" }` when the turn ends or is stopped, the session closes, the agent
+   * disconnects, or the agent withdraws the request, including before this is called. Declines at
+   * once when no turn was running as the request arrived or when `requestedSchema` is unsupported.
+   */
+  promptFormElicitation(request: AcpFormElicitationRequest): Promise<AcpFormElicitationResult>;
+  /** Publishes an update to the session. */
+  emit(update: AcpVendorUpdate): void;
+  /**
+   * Changes made here are published to the session's controls. A write waits for a running
+   * `session.configure` to finish.
+   */
+  config: AcpConfigAccess;
+  request: AcpRequest;
+}
+
+export type AcpRequestResult = { handled: true; result: JsonValue } | { handled: false };
+
+export interface AcpSteerContext extends AcpContext {
+  /** The agent's own id for this session, which its extension requests expect. */
+  nativeSessionId: string;
+  request: AcpRequest;
+  /** Publishes an update to the session. */
+  emit(update: AcpVendorUpdate): void;
+  /** The agent capabilities' `_meta` from `initialize`, or `null`. */
+  agentMetadata: JsonValue;
 }
 
 export interface AcpConfigureContext extends AcpContext {
+  /** The agent's own id for this session, which its extension requests expect. */
+  readonly nativeSessionId: string;
   config: AcpConfigAccess;
   request: AcpRequest;
   catalog(): ProviderCatalog;
@@ -196,7 +321,11 @@ export type AcpVendorUpdate =
   | { type: "commands"; commands: readonly ProviderCommand[] }
   | { type: "config"; config: ProviderConfigState }
   | { type: "timeline"; item: ProviderTimelineItem }
-  | { type: "notice"; notice: ProviderNotice };
+  | { type: "notice"; notice: ProviderNotice }
+  /** Merged over the session's earlier usage: send only the fields you know. */
+  | { type: "usage"; usage: ProviderUsage; turnId?: string }
+  /** Replaces the session's metrics. Dropped when the host does not support them. */
+  | { type: "metrics"; metrics: readonly ProviderMetric[] };
 
 export type AcpSessionObserverEvent =
   | (Omit<Extract<ProviderEvent, { type: "session.opened" }>, "parentSessionId" | "restoration"> & {
@@ -215,11 +344,31 @@ export interface AcpSessionObserverContext extends AcpContext {
   /** "replay" only when an existing native session was loaded; otherwise "skip". */
   history: "replay" | "skip";
   /**
+   * Presents the tool calls of another session, such as a subagent's, as Paseo presents the
+   * parent's: updates merged, your `includeToolCall` and transformers applied. `sessionId` is the
+   * one you opened that session as. Each presenter remembers its own calls, so make one per session.
+   */
+  toolCallPresenter(sessionId: string): AcpToolCallPresenter;
+  /**
    * Publishes an event. A `session.opened` beneath a session that is closed or did not advertise
    * `session.subsession` is dropped and logged, and closing a session closes its open descendants,
    * so an observer cannot leave the host with an orphaned session.
    */
   emit(event: AcpSessionObserverEvent): void;
+}
+
+export interface AcpPresentedToolCall {
+  call: AcpToolCallSnapshot;
+  /** The timeline items to emit for this update. Empty when the call shows nothing. */
+  items: readonly ProviderTimelineItem[];
+}
+
+export interface AcpToolCallPresenter {
+  /**
+   * Takes a raw `tool_call` or `tool_call_update` session update. Returns `undefined` for any
+   * other update.
+   */
+  present(update: JsonValue): AcpPresentedToolCall | undefined;
 }
 
 /**
@@ -239,6 +388,13 @@ export interface AcpSessionObserver {
    * Await setup or replay finalization that must finish before the first prompt can arrive.
    */
   onReady?(): Promise<void> | void;
+  /**
+   * Every notification the agent sends on this connection, including the `session/update` and
+   * extension notifications of other native sessions, such as subagents. Those whose
+   * `params.sessionId` differs from `nativeSessionId` reach only observers. A notification
+   * arrives after `onToolCall` has run for every session update sent before it.
+   */
+  onNotification?(notification: { method: string; params: JsonValue }): void;
   onClose?(): Promise<void> | void;
 }
 
@@ -250,7 +406,22 @@ export interface AcpTransformer {
     persistence?: ProviderPersistence;
     systemPrompt?: string;
     agentMetadata: JsonValue;
+    /** The agent's `agentInfo` from `initialize`. */
+    agentInfo?: InitializeResponse["agentInfo"];
   }): { sessionId?: string; metadata?: Readonly<Record<string, JsonValue>> };
+  /**
+   * Answers an extension request from the agent. Transformers run in order and the first
+   * `{ handled: true }` wins; the agent gets "method not found" when none handles it.
+   */
+  request?(request: AcpIncomingRequest, context: AcpRequestContext): Promise<AcpRequestResult>;
+  /**
+   * Delivers a follow-up prompt into the running turn through an agent extension. Return
+   * `"steered"` once the agent has accepted it; Paseo then sends no `session/prompt` for it.
+   * Return `"pass"` to leave it to the next transformer and then to the adapter.
+   */
+  steer?(prompt: ProviderPrompt, context: AcpSteerContext): Promise<"steered" | "pass">;
+  /** Rewrites each turn, prompt, request and session failure before Paseo sees it. */
+  error?(error: ProviderError, context: AcpErrorContext): ProviderError;
 
   discover?(
     catalog: ProviderCatalog,
@@ -279,39 +450,43 @@ export interface AcpTransformer {
     context: AcpToolCallContext,
   ): AcpToolCallTimelineResult | undefined;
   /**
-   * Inspects an agent reply that resolved without being canceled, before Paseo accepts it.
+   * Inspects an agent reply before Paseo accepts it, including one the agent itself ended as
+   * `cancelled`, as when a hook denies an action. Replies to the user's Stop are not inspected.
    * Return `{ state: "failed", error }` to report it as a failure. It can run more than once
-   * in a turn, so keep it free of side effects.
+   * in a turn, so keep any effect besides `context.emit` out of it.
    */
   turnEnd?(
     context: AcpTurnEndContext,
   ): { state: "failed"; error: ProviderError } | null | undefined;
 }
 
-function modeMetadataCacheInput(acpOptions?: AcpOptions): unknown {
+// Options that change what discovery returns. Absent fields stay out of the serialized key.
+function catalogCacheInput(acpOptions?: AcpOptions): unknown {
   const modeEntries = acpOptions?.modeMetadata
     ? Object.entries(acpOptions.modeMetadata).sort(([a], [b]) => a.localeCompare(b))
     : undefined;
   const autoAccept = acpOptions?.autoAcceptMode?.mode;
-  if (!modeEntries && !autoAccept) return undefined;
-  return { modeMetadata: modeEntries, autoAccept };
+  const clientMeta = acpOptions?.clientCapabilities?.meta;
+  const hasModeOverrides = Boolean(modeEntries || autoAccept);
+  if (!hasModeOverrides && !clientMeta) return undefined;
+  return { modeMetadata: modeEntries, autoAccept, clientMeta };
 }
 
 function buildDefaultAcpCatalogCacheKey(
   options: ProviderCatalogOptions,
   acpOptions?: AcpOptions,
 ): string {
-  const modeInput = modeMetadataCacheInput(acpOptions);
+  const catalogInput = catalogCacheInput(acpOptions);
   if (!options.launch) {
-    return modeInput
+    return catalogInput
       ? createHash("sha256")
-          .update(JSON.stringify(["acp:connector/1", modeInput]))
+          .update(JSON.stringify(["acp:connector/1", catalogInput]))
           .digest("hex")
       : "acp:connector";
   }
   const env = Object.entries(options.launch.env).sort(([a], [b]) => a.localeCompare(b));
-  const payload = modeInput
-    ? ["acp:global/1", options.launch.command, options.launch.args, env, modeInput]
+  const payload = catalogInput
+    ? ["acp:global/1", options.launch.command, options.launch.args, env, catalogInput]
     : ["acp:global/1", options.launch.command, options.launch.args, env];
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }

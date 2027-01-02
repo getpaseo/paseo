@@ -185,3 +185,20 @@ test("files with URI-reserved characters in their names keep those names", async
   // Windows cannot create a name with `?`, so only its URI is checked.
   expect(fileURLToPath(new File(root, "why?.txt").uri)).toBe(path.join(root, "why?.txt"));
 });
+
+test("opens the named file when its encoded-looking name has a decoded neighbor", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-neighbor-"));
+  tempDirs.push(root);
+  const { File, getInfoAsync } = createFileSystem({
+    fs,
+    promises,
+    paths: { appCache: path.join(root, "cache"), appData: path.join(root, "data") },
+  });
+  fs.writeFileSync(path.join(root, "My%20Report.pdf"), "attached");
+  fs.writeFileSync(path.join(root, "My Report.pdf"), "neighbor file");
+  // The URI the app's `pathToFileUri` builds for the first file.
+  const uri = `file://${root}/My%2520Report.pdf`;
+
+  expect(await getInfoAsync(uri)).toMatchObject({ exists: true, size: "attached".length });
+  expect(Buffer.from(await new File(uri).bytes()).toString()).toBe("attached");
+});

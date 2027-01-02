@@ -1,6 +1,9 @@
 import { page, userEvent } from "@vitest/browser/context";
+import type { ITheme } from "@xterm/xterm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
+import { darkTheme, lightTheme } from "@/styles/theme";
+import { contrastRatio } from "@/utils/color";
 import type { TerminalFile } from "../file-paste";
 import {
   encodeTerminalOutput,
@@ -52,10 +55,12 @@ interface MountedTerminal {
 
 class FakeClipboard implements TerminalClipboard {
   text = "";
+  textReads = 0;
   image: { mimeType: string; bytes: number[] } | null = null;
   imageReads = 0;
 
   async readText(): Promise<string> {
+    this.textReads += 1;
     return this.text;
   }
 
@@ -113,6 +118,7 @@ interface CreateTerminalHostInput {
   height: number;
   scrollback?: number;
   isMac?: boolean;
+  theme?: ITheme;
 }
 
 /** Text typed into xterm's textarea, as the browser reports a typed character. */
@@ -187,7 +193,7 @@ function createTerminalHost(input: CreateTerminalHostInput): MountedTerminal {
     root,
     host,
     scrollback: input.scrollback ?? 10_000,
-    theme: {
+    theme: input.theme ?? {
       background: "#0b0b0b",
       foreground: "#e6e6e6",
       cursor: "#e6e6e6",
@@ -288,6 +294,62 @@ function writeLines(mounted: MountedTerminal, lines: string[]): Promise<void> {
       onCommitted: resolve,
     });
   });
+}
+
+function cssColorToHex(value: string): string {
+  const channels = (value.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+  if (channels.length !== 3 || !channels.every(Number.isFinite)) {
+    return value;
+  }
+  return `#${channels.map((channel) => Math.round(channel).toString(16).padStart(2, "0")).join("")}`;
+}
+
+interface RenderedText {
+  color: string;
+  backgroundColor: string;
+  contrast: number;
+}
+
+/** Reads the colors xterm actually painted for the span holding `token`. */
+function renderedText(
+  mounted: MountedTerminal,
+  token: string,
+  fallbackBackground: string,
+): RenderedText {
+  const rows = mounted.host.querySelector<HTMLElement>(".xterm-rows");
+  const span = [...(rows?.querySelectorAll<HTMLSpanElement>("span") ?? [])].find((entry) =>
+    (entry.textContent ?? "").includes(token),
+  );
+  if (!rows || !span) {
+    throw new Error(`Expected a rendered span containing ${token}`);
+  }
+  const style = getComputedStyle(span);
+  const transparent =
+    style.backgroundColor === "rgba(0, 0, 0, 0)" || style.backgroundColor === "transparent";
+  const backgroundColor = transparent ? fallbackBackground : style.backgroundColor;
+  return {
+    color: style.color,
+    backgroundColor,
+    contrast: contrastRatio(cssColorToHex(style.color), cssColorToHex(backgroundColor)),
+  };
+}
+
+async function expectReadableText(input: {
+  mounted: MountedTerminal;
+  token: string;
+  background: string;
+}): Promise<RenderedText> {
+  await waitFor({
+    predicate: () =>
+      input.mounted.host.querySelector(".xterm-rows")?.textContent?.includes(input.token) ?? false,
+    timeoutMs: 4_000,
+  });
+  const rendered = renderedText(input.mounted, input.token, input.background);
+  expect(
+    rendered.contrast,
+    `${input.token} measured ${rendered.color} on ${rendered.backgroundColor} (${rendered.contrast.toFixed(2)}:1)`,
+  ).toBeGreaterThanOrEqual(4.5);
+  return rendered;
 }
 
 async function clickTerminalLink(input: {
@@ -863,6 +925,68 @@ describe("terminal emulator runtime in a real browser", () => {
     expect(mounted.openedUrls).toEqual(["https://example.com/plain", "https://example.com/osc8"]);
     expect(confirm).not.toHaveBeenCalled();
   });
+
+  it("keeps ANSI white, bright white, and yellow text readable in the light terminal", async () => {
+    await page.viewport(900, 600);
+    const theme = lightTheme.colors.terminal;
+    const mounted = createTerminalHost({ width: 720, height: 360, theme });
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+    await writeLines(mounted, [
+      "\x1b[37mWHITE_TEXT\x1b[0m \x1b[97mBRIGHT_WHITE_TEXT\x1b[0m \x1b[33mYELLOW_TEXT\x1b[0m",
+    ]);
+    for (const token of ["WHITE_TEXT", "BRIGHT_WHITE_TEXT", "YELLOW_TEXT"]) {
+      await expectReadableText({ mounted, token, background: theme.background ?? "#ffffff" });
+    }
+  });
+
+  it("keeps ANSI black text readable in the dark terminal", async () => {
+    await page.viewport(900, 600);
+    const theme = darkTheme.colors.terminal;
+    const mounted = createTerminalHost({ width: 720, height: 360, theme });
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+    await writeLines(mounted, ["\x1b[30mBLACK_TEXT\x1b[0m"]);
+    await expectReadableText({
+      mounted,
+      token: "BLACK_TEXT",
+      background: theme.background ?? "#181b1a",
+    });
+  });
+
+  it("keeps a white cell background white and its black text readable", async () => {
+    await page.viewport(900, 600);
+    const theme = lightTheme.colors.terminal;
+    const mounted = createTerminalHost({ width: 720, height: 360, theme });
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+    await writeLines(mounted, ["\x1b[30;47mBLACK_ON_WHITE_CELL\x1b[0m"]);
+    const rendered = await expectReadableText({
+      mounted,
+      token: "BLACK_ON_WHITE_CELL",
+      background: theme.background ?? "#ffffff",
+    });
+    expect(rendered.backgroundColor, "white cell backgrounds keep their palette color").toBe(
+      "rgb(255, 255, 255)",
+    );
+  });
+
+  it("keeps the dark terminal's readable ANSI white colors unchanged", async () => {
+    await page.viewport(900, 600);
+    const theme = darkTheme.colors.terminal;
+    const mounted = createTerminalHost({ width: 720, height: 360, theme });
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+    await writeLines(mounted, ["\x1b[37mWHITE_TEXT\x1b[0m \x1b[97mBRIGHT_WHITE_TEXT\x1b[0m"]);
+    const white = await expectReadableText({
+      mounted,
+      token: "WHITE_TEXT",
+      background: theme.background ?? "#181b1a",
+    });
+    const brightWhite = await expectReadableText({
+      mounted,
+      token: "BRIGHT_WHITE_TEXT",
+      background: theme.background ?? "#181b1a",
+    });
+    expect(cssColorToHex(white.color)).toBe(theme.white.toLowerCase());
+    expect(cssColorToHex(brightWhite.color)).toBe(theme.brightWhite.toLowerCase());
+  });
 });
 
 describe("incremental replay lifecycle", () => {
@@ -926,6 +1050,39 @@ describe("incremental replay lifecycle", () => {
     );
 
     expect(mounted.inputs).toEqual(["a", "f"]);
+  });
+
+  it("suppresses DOM, shortcut, and imperative pastes while allowPaste is false, while keeping typed keys", async () => {
+    const mounted = createTerminalHost({
+      width: 720,
+      height: 360,
+      isMac: false,
+    });
+    mounted.clipboard.text = "echo from-clipboard\nrm -rf /tmp/nope\n";
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+
+    mounted.runtime.setAllowPaste(false);
+    typeText(mounted, "a");
+    pasteText(mounted, "echo one\necho two\n");
+    mounted.runtime.paste("echo imperative\n");
+    const textarea = mounted.host.querySelector(".xterm-helper-textarea");
+    expect(textarea).not.toBeNull();
+    const ctrlV = new KeyboardEvent("keydown", {
+      key: "v",
+      code: "KeyV",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    textarea!.dispatchEvent(ctrlV);
+    expect(ctrlV.defaultPrevented).toBe(true);
+    expect(mounted.clipboard.textReads).toBe(0);
+    typeText(mounted, "b");
+    expect(mounted.inputs).toEqual(["a", "b"]);
+
+    mounted.runtime.setAllowPaste(true);
+    pasteText(mounted, "echo live\n");
+    expect(mounted.inputs).toEqual(["a", "b", "echo live\r"]);
   });
 
   it("measures emoji clusters with the daemon's grapheme widths and copies them intact", async () => {
@@ -1011,14 +1168,8 @@ it("defers layout fit until all replay chunks commit", async () => {
   const mounted = createTerminalHost({ width: 720, height: 360 });
   await settleMountRefits();
   mounted.runtime.replay({ type: "begin", rows: 30, cols: 120 });
-  await new Promise<void>((resolve) =>
-    mounted.runtime.write({
-      data: terminalOutput("first"),
-      suppressInput: true,
-      onCommitted: resolve,
-    }),
-  );
-  expect(getBrowserTerminal().cols).toBe(120);
+  mounted.runtime.replay({ type: "data", data: terminalOutput("first") });
+  await waitFor({ predicate: () => getBrowserTerminal().cols === 120 });
   mounted.root.style.width = "360px";
   mounted.runtime.resize({ shouldClaim: true, forceClaim: true, forceRefresh: true });
   await nextFrame();

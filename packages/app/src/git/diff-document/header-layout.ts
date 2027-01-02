@@ -2,7 +2,7 @@ import type { DiffFileSection } from "./types";
 
 export interface VisibleDiffFileSections {
   files: DiffFileSection[];
-  sticky: { file: DiffFileSection; y: number } | null;
+  sticky: DiffFileSection | null;
 }
 
 export function diffInteractionWindowTop(scrollTop: number, viewportHeight: number): number {
@@ -21,13 +21,16 @@ export function diffMaterializationWindow(
   };
 }
 
-/** Vertical offset of a sticky file header: 0 while pinned, negative as the next file pushes it out. */
-export function stickyHeaderOffsetY(input: {
-  fileBottom: number;
-  scrollOffset: number;
-  headerHeight: number;
-}): number {
-  return Math.min(0, input.fileBottom - input.scrollOffset - input.headerHeight);
+/**
+ * Where a file's header sits in the document: pinned at the viewport top on top of incoming
+ * headers until the next file reaches the top and swaps in.
+ */
+export function pinnedHeaderTop(
+  file: Pick<DiffFileSection, "top" | "bottom" | "headerHeight">,
+  scrollTop: number,
+): number {
+  "worklet";
+  return Math.max(file.top, Math.min(scrollTop, file.bottom));
 }
 
 export function resolveVisibleFileSections(input: {
@@ -48,17 +51,7 @@ export function resolveVisibleFileSections(input: {
     if (!file || file.top >= visibleBottom) break;
     files.push(file);
   }
-  const stickyFile = input.files[firstFileWhoseEndExceeds(input.files, input.scrollTop)] ?? null;
-  const sticky = stickyFile
-    ? {
-        file: stickyFile,
-        y: stickyHeaderOffsetY({
-          fileBottom: stickyFile.bottom,
-          scrollOffset: input.scrollTop,
-          headerHeight: stickyFile.headerHeight,
-        }),
-      }
-    : null;
+  const sticky = input.files[firstFileWhoseEndExceeds(input.files, input.scrollTop)] ?? null;
   return { files, sticky };
 }
 
