@@ -138,8 +138,8 @@ import { mapOmpTodoReminderEvent, mapOmpTodoState, mapOmpTodoToolResult } from "
 import { mapOmpRuntimeEventToTimelineItem } from "./event-mapper.js";
 import { mapOmpAdvisorMessageToToolCall } from "./advisor-message.js";
 import {
-  materializeOmpToolResultImages,
   readOmpToolFallbackFilePath,
+  resolveOmpToolResultImages,
   splitOmpToolResultImages,
 } from "./tool-result-images.js";
 import { handleOmpHostToolRuntimeEvent, OmpHostToolRouter } from "./host-tools.js";
@@ -2356,65 +2356,51 @@ export class OmpAgentSession implements AgentSession {
 
     this.questionUi.finish(event.toolName);
 
-    const { images, result, resultWithPlaceholders } = splitOmpToolResultImages(
-      parseToolResult(event.result),
-    );
-    if (images.length === 0) {
-      const failed = isOmpToolFailure(toolCall, result, Boolean(event.isError));
-      const error = failed ? toolFailureMessage(result) : null;
-      const status = failed ? "failed" : "completed";
-      this.emitToolCallEvent(event.toolCallId, toolCall, status, result, error);
-    } else {
-      const bridgedTool = this.hostTools?.bridge?.tool(toolCall.toolName);
-      const detailWithoutPlaceholders = this.mapToolDetail(event.toolCallId, toolCall, result);
-      const detailWithPlaceholders = this.mapToolDetail(
-        event.toolCallId,
+    const split = splitOmpToolResultImages(parseToolResult(event.result));
+    const bridgedTool = this.hostTools?.bridge?.tool(toolCall.toolName);
+    const mapSubagentDetail = this.subagentCardTracker.snapshotDetailMapper(event.toolCallId);
+    const buildSettledEvent = (result: OmpToolResult, images?: ToolCallImage[]) =>
+      this.buildSettledToolCallEvent({
+        toolCallId: event.toolCallId,
         toolCall,
-        resultWithPlaceholders,
-      );
+        result,
+        isError: Boolean(event.isError),
+        turnId,
+        bridgedTool,
+        mapSubagentDetail,
+        images,
+      });
+    if (split.images.length === 0) {
+      const settled = buildSettledEvent(split.result);
+      if (settled) {
+        this.emit(settled);
+      }
+    } else {
       this.emitAsync(async () => {
         let blobDirectory: string | undefined;
-        if (images.some((image) => image.data.startsWith("blob:"))) {
+        if (split.images.some((image) => image.data.startsWith("blob:"))) {
           blobDirectory = await resolveOmpBlobDirectory({
             env: this.runtimeSession.environment,
             cwd: this.config.cwd,
             commandProfile: this.commandProfile,
           });
         }
-        const attachedImages = await materializeOmpToolResultImages({
-          images,
+        const resolved = await resolveOmpToolResultImages({
+          split,
           blobDirectory,
           fallbackFilePath: readOmpToolFallbackFilePath(toolCall),
           logger: this.logger,
           callId: event.toolCallId,
         });
-        const hasAttachedImages = Boolean(attachedImages && attachedImages.length > 0);
-        const effectiveResult = hasAttachedImages ? result : resultWithPlaceholders;
-        const detail = hasAttachedImages ? detailWithoutPlaceholders : detailWithPlaceholders;
-        if (!detail) {
-          return [];
-        }
-        const failed = isOmpToolFailure(toolCall, effectiveResult, Boolean(event.isError));
-        const error = failed ? toolFailureMessage(effectiveResult) : null;
-        const status = failed ? "failed" : "completed";
-        const item = this.buildToolCallTimelineItem({
-          toolCallId: event.toolCallId,
-          toolCall,
-          status,
-          result: effectiveResult,
-          detail,
-          error,
-          bridgedTool,
-          images: attachedImages,
-        });
-        return [{ type: "timeline", provider: this.provider, turnId, item }];
+        const settled = buildSettledEvent(resolved.result, resolved.images);
+        return settled ? [settled] : [];
       });
     }
     if (event.toolName === "task") {
       this.subagentCardTracker.delete(event.toolCallId);
     }
     if (event.toolName === "todo") {
-      const item = mapOmpTodoToolResult(result);
+      const item = mapOmpTodoToolResult(split.result);
       if (item) {
         this.emitTodoItem(item, turnId);
       } else {
@@ -2615,6 +2601,55 @@ export class OmpAgentSession implements AgentSession {
         ...(pending.clientMessageId ? { clientMessageId: pending.clientMessageId } : {}),
       },
     });
+  }
+
+  private buildSettledToolCallEvent(input: {
+    toolCallId: string;
+    toolCall: OmpTrackedToolCall;
+    result: OmpToolResult;
+    isError: boolean;
+    turnId: string | undefined;
+    bridgedTool: ReturnType<NonNullable<OmpHostToolRouter["bridge"]>["tool"]> | undefined;
+    mapSubagentDetail: (detail: ToolCallDetail) => ToolCallDetail;
+    images?: ToolCallImage[];
+  }): AgentStreamEvent | null {
+    const {
+      toolCallId,
+      toolCall,
+      result,
+      isError,
+      turnId,
+      bridgedTool,
+      mapSubagentDetail,
+      images,
+    } = input;
+    const detail = mapOmpToolDetail(toolCall, result, {
+      toolCallId,
+      bridgedTool,
+      mapSubagentDetail,
+    });
+    if (!detail) {
+      return null;
+    }
+    const failed = isOmpToolFailure(toolCall, result, isError);
+    const error = failed ? toolFailureMessage(result) : null;
+    const status = failed ? "failed" : "completed";
+    const item = this.buildToolCallTimelineItem({
+      toolCallId,
+      toolCall,
+      status,
+      result,
+      detail,
+      error,
+      bridgedTool,
+      images,
+    });
+    return {
+      type: "timeline",
+      provider: this.provider,
+      turnId,
+      item,
+    };
   }
 
   private buildToolCallTimelineItem(input: {

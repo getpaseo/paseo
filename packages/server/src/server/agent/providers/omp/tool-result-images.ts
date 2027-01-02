@@ -8,7 +8,8 @@ import {
   MAX_PROVIDER_IMAGE_BYTES,
   materializeProviderImage,
   materializeProviderImageBytes,
-  materializeToolCallImages,
+  resolveToolResultImages,
+  splitToolResultContentImages,
 } from "../provider-image-output.js";
 import { OmpImageContentSchema, type OmpImageContent } from "./rpc-types.js";
 import type { OmpToolResult, OmpTrackedToolCall } from "./tool-call-detail.js";
@@ -17,15 +18,6 @@ export interface OmpToolResultImagesSplit {
   result: OmpToolResult;
   resultWithPlaceholders: OmpToolResult;
   images: OmpImageContent[];
-}
-
-function toNullableOmpToolResult(result: Exclude<OmpToolResult, string | null>): OmpToolResult {
-  for (const value of Object.values(result)) {
-    if (value !== undefined) {
-      return result;
-    }
-  }
-  return null;
 }
 
 export function readOmpToolFallbackFilePath(toolCall: OmpTrackedToolCall): string | null {
@@ -39,70 +31,49 @@ export function readOmpToolFallbackFilePath(toolCall: OmpTrackedToolCall): strin
 }
 
 export function splitOmpToolResultImages(result: OmpToolResult): OmpToolResultImagesSplit {
-  const images: OmpImageContent[] = [];
-  if (
-    !result ||
-    typeof result === "string" ||
-    !result.content?.some((block) => block.type === "image")
-  ) {
-    return { result, resultWithPlaceholders: result, images };
-  }
-
-  const contentWithoutImages: typeof result.content = [];
-  const contentWithPlaceholders: typeof result.content = [];
-  for (const block of result.content) {
-    if (block.type !== "image") {
-      contentWithoutImages.push(block);
-      contentWithPlaceholders.push(block);
-      continue;
-    }
-    const image = OmpImageContentSchema.safeParse(block);
-    if (image.success) {
-      images.push(image.data);
-    }
-    contentWithPlaceholders.push({ type: "text", text: "[image]" });
-  }
-
-  let resultWithoutImages: OmpToolResult;
-  if (contentWithoutImages.length > 0) {
-    resultWithoutImages = { ...result, content: contentWithoutImages };
-  } else {
-    const { content: _omittedContent, ...rest } = result;
-    resultWithoutImages = toNullableOmpToolResult(rest);
-  }
-  return {
-    result: resultWithoutImages,
-    resultWithPlaceholders: { ...result, content: contentWithPlaceholders },
-    images,
-  };
+  return splitToolResultContentImages({
+    result,
+    isImageBlock: (block) => block.type === "image",
+    extractImage: (block) => {
+      if (block.type !== "image") {
+        return null;
+      }
+      const parsed = OmpImageContentSchema.safeParse(block);
+      return parsed.success ? parsed.data : null;
+    },
+    placeholderBlock: { type: "text", text: "[image]" },
+  });
 }
 
-export async function materializeOmpToolResultImages(options: {
-  images: readonly OmpImageContent[];
+export async function resolveOmpToolResultImages(options: {
+  split: OmpToolResultImagesSplit;
   blobDirectory?: string;
   fallbackFilePath?: string | null;
   logger?: Pick<Logger, "warn">;
   callId?: string | null;
-}): Promise<ToolCallImage[] | undefined> {
-  const { images, blobDirectory, fallbackFilePath, logger, callId } = options;
-  if (images.length === 0) {
-    return undefined;
-  }
-  return materializeToolCallImages(images, {
-    fallbackFilePath,
-    logger,
-    callId,
-    materialize: async ({ data, mimeType }) => {
-      if (data.startsWith("blob:")) {
-        const bytes = await readOmpImageBlobBytes(data, blobDirectory);
-        return materializeProviderImageBytes({
-          bytes,
-          mimeType: mimeType ?? "image/png",
-        });
-      }
-      return materializeProviderImage({ data, mimeType });
+}): Promise<{ images: ToolCallImage[] | undefined; result: OmpToolResult }> {
+  const { split, blobDirectory, fallbackFilePath, logger, callId } = options;
+  const resolved = await resolveToolResultImages({
+    rawImages: split.images,
+    outputWithoutImages: split.result,
+    outputWithPlaceholders: split.resultWithPlaceholders,
+    options: {
+      fallbackFilePath,
+      logger,
+      callId,
+      materialize: async ({ data, mimeType }) => {
+        if (data.startsWith("blob:")) {
+          const bytes = await readOmpImageBlobBytes(data, blobDirectory);
+          return materializeProviderImageBytes({
+            bytes,
+            mimeType: mimeType ?? "image/png",
+          });
+        }
+        return materializeProviderImage({ data, mimeType });
+      },
     },
   });
+  return { images: resolved.images, result: resolved.output };
 }
 
 // OMP 18 replaces inline image bytes in the transcript with a content hash.

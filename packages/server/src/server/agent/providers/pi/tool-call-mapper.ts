@@ -1,6 +1,9 @@
 import { isRecord } from "./record.js";
 import type { McpToolIdentity, ToolCallDetail } from "../../agent-sdk-types.js";
-import type { ProviderImageOutput } from "../provider-image-output.js";
+import {
+  splitToolResultContentImages,
+  type ProviderImageOutput,
+} from "../provider-image-output.js";
 
 interface BashToolInput {
   command: string;
@@ -279,15 +282,6 @@ export interface PiToolResultImagesSplit {
   resultWithPlaceholders: PiToolResult;
 }
 
-function toNullablePiToolResult(result: PiToolResultObject): PiToolResult {
-  for (const value of Object.values(result)) {
-    if (value !== undefined) {
-      return result;
-    }
-  }
-  return null;
-}
-
 export function readPiToolFallbackFilePath(toolCall: PiTrackedToolCall): string | null {
   if (toolCall.kind === "read") {
     return toolCall.args.path;
@@ -300,60 +294,15 @@ export function readPiToolFallbackFilePath(toolCall: PiTrackedToolCall): string 
 // attach them onto tool_call.images, omitting synthetic "[image]" placeholders when images attach
 // while keeping a placeholder fallback if materialization fails.
 export function splitPiToolResultImages(result: PiToolResult): PiToolResultImagesSplit {
-  if (!result || typeof result === "string" || !result.content) {
-    return { images: [], result, resultWithPlaceholders: result };
-  }
-  const content = result.content;
-  let images: ProviderImageOutput[] | undefined;
-  let contentWithoutImages: PiToolResultContent[] | undefined;
-  let contentWithPlaceholders: PiToolResultContent[] | undefined;
-  for (let i = 0; i < content.length; i += 1) {
-    const block = content[i];
-    const image = toPiImageOutput(block);
-    if (image) {
-      if (!images) {
-        images = [image];
-        contentWithoutImages = content.slice(0, i);
-        contentWithPlaceholders = content.slice(0, i);
-      } else {
-        images.push(image);
-      }
-      contentWithPlaceholders!.push({ type: "text", text: "[image]" });
-    } else if (contentWithoutImages && contentWithPlaceholders) {
-      contentWithoutImages.push(block);
-      contentWithPlaceholders.push(block);
-    }
-  }
-  if (!images || !contentWithoutImages || !contentWithPlaceholders) {
-    return { images: [], result, resultWithPlaceholders: result };
-  }
-  const cleanedStructuredContent =
-    result.structuredContent === undefined
-      ? {}
-      : { structuredContent: withoutImageData(result.structuredContent) };
-  let resultWithoutImages: PiToolResult;
-  if (contentWithoutImages.length > 0) {
-    resultWithoutImages = {
-      ...result,
-      content: contentWithoutImages,
-      ...cleanedStructuredContent,
-    };
-  } else {
-    const { content: _omittedContent, ...rest } = result;
-    resultWithoutImages = toNullablePiToolResult({
-      ...rest,
-      ...cleanedStructuredContent,
-    });
-  }
-  return {
-    images,
-    result: resultWithoutImages,
-    resultWithPlaceholders: {
-      ...result,
-      content: contentWithPlaceholders,
-      ...cleanedStructuredContent,
-    },
-  };
+  return splitToolResultContentImages({
+    result,
+    extractImage: toPiImageOutput,
+    placeholderBlock: { type: "text", text: "[image]" },
+    transformResult: (value) =>
+      value.structuredContent === undefined
+        ? value
+        : { ...value, structuredContent: withoutImageData(value.structuredContent) },
+  });
 }
 
 function withoutImageData(value: unknown): unknown {

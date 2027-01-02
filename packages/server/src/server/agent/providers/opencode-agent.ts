@@ -507,15 +507,6 @@ function stripSyntheticImagePlaceholderLines(output: unknown): unknown {
   return cleaned.trim().length > 0 ? cleaned : undefined;
 }
 
-function enrichOpenCodeToolCallWithImages(
-  item: ToolCallTimelineItem,
-  rebuilt: ToolCallTimelineItem | null,
-  images: ToolCallImage[],
-): ToolCallTimelineItem {
-  const detail = item.detail.type !== "sub_agent" && rebuilt ? rebuilt.detail : item.detail;
-  return { ...item, detail, images };
-}
-
 function mapOpenCodeToolPart(
   part: unknown,
   mcpServerNames: readonly string[],
@@ -2053,6 +2044,8 @@ export interface OpenCodeEventTranslationState {
   cwd?: string;
   /** The session's configured MCP servers, which decide where the server ends in a tool name. */
   mcpServerNames?: readonly string[];
+  /** Pre-materialized images for the current completed tool part being translated. */
+  resolvedToolImages?: ToolCallImage[];
   messageRoles: Map<string, OpenCodeMessageRole>;
   pendingUserMessageText?: string | null;
   pendingClientMessageId?: string | null;
@@ -3103,7 +3096,11 @@ function appendOpenCodeMessagePartUpdated(
     return;
   }
   if (part.type === "tool") {
-    const toolCall = mapOpenCodeToolPart(part, state.mcpServerNames ?? []);
+    const toolCall = mapOpenCodeToolPart(
+      part,
+      state.mcpServerNames ?? [],
+      state.resolvedToolImages,
+    );
     if (toolCall) {
       appendOpenCodeToolCallTimelineItem(toolCall, state, events);
     }
@@ -5693,11 +5690,14 @@ class OpenCodeAgentSession implements AgentSession {
     return Object.keys(this.config.mcpServers ?? {});
   }
 
-  private createTranslationState(): OpenCodeEventTranslationState {
+  private createTranslationState(
+    resolvedToolImages?: ToolCallImage[],
+  ): OpenCodeEventTranslationState {
     return {
       sessionId: this.sessionId,
       cwd: this.config.cwd,
       mcpServerNames: this.mcpServerNames(),
+      ...(resolvedToolImages ? { resolvedToolImages } : {}),
       messageRoles: this.messageRoles,
       pendingUserMessageText: this.pendingUserMessageText,
       pendingClientMessageId: this.pendingClientMessageId,
@@ -5770,20 +5770,29 @@ class OpenCodeAgentSession implements AgentSession {
     return state;
   }
 
-  private appendProviderSubagentEvents(event: OpenCodeEvent, translated: AgentStreamEvent[]): void {
+  private appendProviderSubagentEvents(
+    event: OpenCodeEvent,
+    translated: AgentStreamEvent[],
+    resolvedToolImages?: ToolCallImage[],
+  ): void {
     const childSessionId = getOpenCodeEventSessionId(event);
     const isKnownChild = childSessionId && this.knownChildSessionIds.has(childSessionId);
     if (!childSessionId || childSessionId === this.sessionId || !isKnownChild) {
       return;
     }
-    translated.push(...this.translateProviderSubagentEvent(childSessionId, event));
+    translated.push(
+      ...this.translateProviderSubagentEvent(childSessionId, event, resolvedToolImages),
+    );
   }
 
   private translateProviderSubagentEvent(
     sessionId: string,
     event: OpenCodeEvent,
+    resolvedToolImages?: ToolCallImage[],
   ): AgentStreamEvent[] {
-    const translated = translateOpenCodeEvent(event, this.getChildTranslationState(sessionId));
+    const baseState = this.getChildTranslationState(sessionId);
+    const translationState = resolvedToolImages ? { ...baseState, resolvedToolImages } : baseState;
+    const translated = translateOpenCodeEvent(event, translationState);
     const events: AgentStreamEvent[] = [];
     let markedRunning = false;
     const markRunning = () => {
@@ -5884,60 +5893,24 @@ class OpenCodeAgentSession implements AgentSession {
     });
   }
 
-  private async attachToolImagesInPlace(
-    part: Extract<OpenCodePart, { type: "tool" }>,
-    translated: AgentStreamEvent[],
-  ): Promise<void> {
-    const callId = (part.callID || part.id)?.trim();
-    if (!callId || translated.length === 0) {
-      return;
+  private async materializeLiveToolImagesForEvent(
+    event: OpenCodeEvent,
+  ): Promise<ToolCallImage[] | undefined> {
+    const part = getCompletedToolWithAttachments(event);
+    if (!part) {
+      return undefined;
     }
-    const matchIndex = translated.findIndex((event) => {
-      if (part.sessionID === this.sessionId) {
-        return (
-          event.type === "timeline" &&
-          event.item.type === "tool_call" &&
-          event.item.callId === callId
-        );
+    const isRoot = part.sessionID === this.sessionId;
+    if (!isRoot && !this.knownChildSessionIds.has(part.sessionID)) {
+      return undefined;
+    }
+    if (!isRoot) {
+      const fingerprints = this.getChildTranslationState(part.sessionID).hydratedPartFingerprints;
+      if (fingerprints?.get(part.id) === JSON.stringify(part)) {
+        return undefined;
       }
-      return (
-        event.type === "provider_subagent" &&
-        event.event.type === "timeline" &&
-        event.event.id === part.sessionID &&
-        event.event.item.type === "tool_call" &&
-        event.event.item.callId === callId
-      );
-    });
-    if (matchIndex < 0) {
-      return;
     }
-
-    const images = await materializeOpenCodeToolImages(part, this.logger);
-    if (!images || images.length === 0) {
-      return;
-    }
-    const rebuilt = mapOpenCodeToolPart(part, this.mcpServerNames(), images);
-    const target = translated[matchIndex];
-    if (target.type === "timeline" && target.item.type === "tool_call") {
-      translated[matchIndex] = {
-        ...target,
-        item: enrichOpenCodeToolCallWithImages(target.item, rebuilt, images),
-      };
-      return;
-    }
-    if (
-      target.type === "provider_subagent" &&
-      target.event.type === "timeline" &&
-      target.event.item.type === "tool_call"
-    ) {
-      translated[matchIndex] = {
-        ...target,
-        event: {
-          ...target.event,
-          item: enrichOpenCodeToolCallWithImages(target.event.item, rebuilt, images),
-        },
-      };
-    }
+    return materializeOpenCodeToolImages(part, this.logger);
   }
 
   private resolvePermissionEvent(event: OpenCodeEvent): AgentStreamEvent[] | null {
@@ -5997,18 +5970,17 @@ class OpenCodeAgentSession implements AgentSession {
     if (resolvedPermission) {
       return resolvedPermission;
     }
-    const translated = translateOpenCodeEvent(event, this.createTranslationState());
+    const resolvedToolImages = await this.materializeLiveToolImagesForEvent(event);
+    const rootImages = eventSessionId === this.sessionId ? resolvedToolImages : undefined;
+    const childImages = eventSessionId !== this.sessionId ? resolvedToolImages : undefined;
+    const translated = translateOpenCodeEvent(event, this.createTranslationState(rootImages));
     if (runtimeModelChanged)
       translated.push({
         type: "model_changed",
         provider: this.provider,
         runtimeInfo: await this.getRuntimeInfo(),
       });
-    this.appendProviderSubagentEvents(event, translated);
-    const part = getCompletedToolWithAttachments(event);
-    if (part) {
-      await this.attachToolImagesInPlace(part, translated);
-    }
+    this.appendProviderSubagentEvents(event, translated, childImages);
 
     const events: AgentStreamEvent[] = [];
     if (typeof this.accumulatedUsage.totalCostUsd === "number") {

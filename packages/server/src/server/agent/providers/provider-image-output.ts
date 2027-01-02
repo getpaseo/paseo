@@ -484,6 +484,123 @@ export async function materializeToolCallImages(
   return candidates.length > 0 ? sanitizeToolCallImages(candidates) : undefined;
 }
 
+type ToolResultContentBlock<TResult extends { content?: Array<{ type: string }> }> = NonNullable<
+  TResult["content"]
+>[number];
+
+export interface SplitToolResultContentImagesInput<
+  TResult extends { content?: Array<{ type: string }> },
+  TImage,
+> {
+  result: TResult | string | null;
+  extractImage: (block: ToolResultContentBlock<TResult>) => TImage | null;
+  isImageBlock?: (block: ToolResultContentBlock<TResult>) => boolean;
+  placeholderBlock: ToolResultContentBlock<TResult>;
+  transformResult?: (result: TResult) => TResult;
+}
+
+export interface SplitToolResultContentImagesOutput<TResult, TImage> {
+  images: TImage[];
+  result: TResult | string | null;
+  resultWithPlaceholders: TResult | string | null;
+}
+
+function toNullableResultObject<TResult extends object>(result: TResult): TResult | null {
+  for (const value of Object.values(result)) {
+    if (value !== undefined) {
+      return result;
+    }
+  }
+  return null;
+}
+
+/**
+ * Splits inline image blocks out of a `{ content?: Block[] }` tool result, producing both
+ * an image-free output (dropping empty `content` and collapsing empty objects to `null`)
+ * and a placeholder-retained fallback so callers never leak raw base64 into tool output.
+ */
+export function splitToolResultContentImages<
+  TResult extends { content?: Array<{ type: string }> },
+  TImage,
+>(
+  input: SplitToolResultContentImagesInput<TResult, TImage>,
+): SplitToolResultContentImagesOutput<TResult, TImage> {
+  const { result, extractImage, isImageBlock, placeholderBlock, transformResult } = input;
+  if (!result || typeof result === "string" || !result.content) {
+    return { images: [], result, resultWithPlaceholders: result };
+  }
+  const content = result.content as ToolResultContentBlock<TResult>[];
+  const images: TImage[] = [];
+  let contentWithoutImages: ToolResultContentBlock<TResult>[] | undefined;
+  let contentWithPlaceholders: ToolResultContentBlock<TResult>[] | undefined;
+  let sawImageBlock = false;
+  for (let i = 0; i < content.length; i += 1) {
+    const block = content[i];
+    const image = extractImage(block);
+    const matchedImageBlock = image !== null || Boolean(isImageBlock?.(block));
+    if (matchedImageBlock) {
+      if (!sawImageBlock) {
+        sawImageBlock = true;
+        contentWithoutImages = content.slice(0, i);
+        contentWithPlaceholders = content.slice(0, i);
+      }
+      if (image !== null) {
+        images.push(image);
+      }
+      contentWithPlaceholders!.push(placeholderBlock);
+    } else if (contentWithoutImages && contentWithPlaceholders) {
+      contentWithoutImages.push(block);
+      contentWithPlaceholders.push(block);
+    }
+  }
+  if (!sawImageBlock || !contentWithoutImages || !contentWithPlaceholders) {
+    return { images: [], result, resultWithPlaceholders: result };
+  }
+  const baseResult = transformResult ? transformResult(result) : result;
+  let resultWithoutImages: TResult | null;
+  if (contentWithoutImages.length > 0) {
+    resultWithoutImages = { ...baseResult, content: contentWithoutImages };
+  } else {
+    const { content: _omittedContent, ...rest } = baseResult;
+    resultWithoutImages = toNullableResultObject(rest as TResult);
+  }
+  return {
+    images,
+    result: resultWithoutImages,
+    resultWithPlaceholders: { ...baseResult, content: contentWithPlaceholders },
+  };
+}
+
+export interface ResolveToolResultImagesInput<TOutput> {
+  rawImages: readonly ProviderImageOutput[];
+  outputWithoutImages: TOutput;
+  outputWithPlaceholders: TOutput;
+  options?: MaterializeToolCallImagesOptions;
+  materializeImages?: typeof materializeToolCallImages;
+}
+
+export interface ResolvedToolResultImages<TOutput> {
+  images: ToolCallImage[] | undefined;
+  output: TOutput;
+}
+
+/**
+ * Materializes raw provider image outputs and selects the image-free output whenever at least
+ * one image attaches, falling back to `outputWithPlaceholders` when no image could be attached.
+ */
+export async function resolveToolResultImages<TOutput>(
+  input: ResolveToolResultImagesInput<TOutput>,
+): Promise<ResolvedToolResultImages<TOutput>> {
+  if (input.rawImages.length === 0) {
+    return { images: undefined, output: input.outputWithPlaceholders };
+  }
+  const materialize = input.materializeImages ?? materializeToolCallImages;
+  const images = await materialize(input.rawImages, input.options);
+  const output =
+    images && images.length > 0 ? input.outputWithoutImages : input.outputWithPlaceholders;
+  return { images, output };
+}
+
 // COMPAT(legacyToolImageMessages): keep for pre-v0.24 saved history.
 // Recognizes markdown rendered for a materialized provider image: its source is a content-hashed
 // file in the attachments dir. Matching the full <hash>.<ext> shape (not just a leading "![")

@@ -26,8 +26,8 @@ import {
   type OmpTrackedToolCall,
 } from "./tool-call-detail.js";
 import {
-  materializeOmpToolResultImages,
   readOmpToolFallbackFilePath,
+  resolveOmpToolResultImages,
   splitOmpToolResultImages,
 } from "./tool-result-images.js";
 
@@ -229,24 +229,15 @@ export class OmpHistoryMapper {
     const tracked =
       this.pendingToolCalls.get(message.toolCallId) ?? parseToolArgs(message.toolName, null);
     this.pendingToolCalls.delete(message.toolCallId);
-    const {
-      images: rawImages,
-      result,
-      resultWithPlaceholders,
-    } = splitOmpToolResultImages(
+    const split = splitOmpToolResultImages(
       parseToolResult({ content: message.content, details: message.details }),
     );
-    let attachedImages: ToolCallImage[] | undefined;
-    if (rawImages.length > 0) {
-      attachedImages = await materializeOmpToolResultImages({
-        images: rawImages,
-        blobDirectory: this.blobDirectory,
-        fallbackFilePath: readOmpToolFallbackFilePath(tracked),
-        callId: message.toolCallId,
-      });
-    }
-    const effectiveResult =
-      attachedImages && attachedImages.length > 0 ? result : resultWithPlaceholders;
+    const { images: attachedImages, result: effectiveResult } = await resolveOmpToolResultImages({
+      split,
+      blobDirectory: this.blobDirectory,
+      fallbackFilePath: readOmpToolFallbackFilePath(tracked),
+      callId: message.toolCallId,
+    });
     const detail = this.mapToolDetail(message.toolCallId, tracked, effectiveResult);
     if (!detail) return [];
     const event: AgentStreamEvent = {

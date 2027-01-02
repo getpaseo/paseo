@@ -10,7 +10,7 @@ import type {
 } from "../../agent-sdk-types.js";
 import type { MeasuredStep } from "../turn-metrics.js";
 import { piReplayedTurns } from "./metrics.js";
-import { materializeToolCallImages } from "../provider-image-output.js";
+import { resolveToolResultImages } from "../provider-image-output.js";
 import {
   createPiExtensionHost,
   type PiExtensionEventOutput,
@@ -268,15 +268,15 @@ export class PiHistoryMapper {
       result: splitResult,
       resultWithPlaceholders,
     } = splitPiToolResultImages(result);
-    let attachedImages: ToolCallImage[] | undefined;
-    if (rawImages.length > 0) {
-      attachedImages = await materializeToolCallImages(rawImages, {
+    const { images: attachedImages, output: effectiveResult } = await resolveToolResultImages({
+      rawImages,
+      outputWithoutImages: splitResult,
+      outputWithPlaceholders: resultWithPlaceholders,
+      options: {
         fallbackFilePath: readPiToolFallbackFilePath(tracked),
         callId: message.toolCallId,
-      });
-    }
-    const effectiveResult =
-      attachedImages && attachedImages.length > 0 ? splitResult : resultWithPlaceholders;
+      },
+    });
     const mapping = this.extensionHost.mapToolCall({
       callId: message.toolCallId,
       toolName: tracked.toolName,

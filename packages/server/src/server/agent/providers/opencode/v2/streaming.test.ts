@@ -270,3 +270,69 @@ test.each(["text", "reasoning"] as const)(
     expect(text.join("")).toBe("Hello world");
   },
 );
+
+test("holds live reply text arriving while a screenshot tool awaits image materialization", async () => {
+  let releaseImage!: () => void;
+  const imageGate = new Promise<void>((resolve) => {
+    releaseImage = resolve;
+  });
+  let materializationStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    materializationStarted = resolve;
+  });
+  const timeline = new V2Timeline(true, undefined, {
+    materializeImages: async () => {
+      materializationStarted();
+      await imageGate;
+      return [{ source: "/tmp/paseo-attachments/shot.png", mimeType: "image/png" }];
+    },
+  });
+  const emitted: AgentStreamEvent[] = [];
+  const snapshot = timeline.messages(
+    [
+      assistant([
+        {
+          type: "tool",
+          id: "call-shot",
+          name: "paseo_browser_screenshot",
+          executed: false,
+          state: {
+            status: "completed",
+            input: {},
+            content: [{ type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" }],
+            metadata: {},
+          },
+          time: { created: 2, ran: 2, completed: 2 },
+        },
+      ]),
+    ],
+    (event) => {
+      emitted.push(event);
+    },
+  );
+  await started;
+
+  const replyPart = { assistantMessageID: "answer-next", type: "text" as const, ordinal: 0 };
+  timeline.startPart(replyPart);
+  const held = timeline.delta({ ...replyPart, delta: "Here is the screenshot." });
+  expect(held).toBeNull();
+  expect(emitted).toEqual([]);
+
+  releaseImage();
+  await snapshot;
+
+  expect(emitted.map((event) => (event.type === "timeline" ? event.item : event.type))).toEqual([
+    expect.objectContaining({
+      type: "tool_call",
+      callId: "call-shot",
+      status: "completed",
+      detail: { type: "unknown", input: {}, output: null },
+      images: [{ source: "/tmp/paseo-attachments/shot.png", mimeType: "image/png" }],
+    }),
+    expect.objectContaining({
+      type: "assistant_message",
+      text: "Here is the screenshot.",
+      messageId: "answer-next",
+    }),
+  ]);
+});

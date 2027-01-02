@@ -1,7 +1,8 @@
 import type { ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { mapOpencodeToolCall, readOpencodeToolFallbackFilePath } from "../tool-call-mapper.js";
 import {
-  materializeToolCallImages,
+  resolveToolResultImages,
+  type materializeToolCallImages,
   type ProviderImageOutput,
 } from "../../provider-image-output.js";
 import type { SessionMessageAssistantTool } from "@opencode/client";
@@ -44,10 +45,13 @@ export class V2Timeline {
   private readonly snapshotAssistants = new Set<string>();
   private readonly settledAssistants = new Set<string>();
   private readonly acceptedStructuredTurns = new Set<string>();
+  private readonly heldDeltaKeys = new Set<string>();
+  private pendingToolPublish = false;
   private lastUserTurn: { userId: string; structured: boolean } | null = null;
 
   resetStreams() {
     this.streams.clear();
+    this.heldDeltaKeys.clear();
   }
 
   startPart(part: TextPartIdentity) {
@@ -103,12 +107,32 @@ export class V2Timeline {
   constructor(
     private readonly includeClientMessageId = true,
     private readonly mcp?: Pick<SessionMcp, "identify">,
+    private readonly options?: { materializeImages?: typeof materializeToolCallImages },
   ) {}
 
   delta(event: TextPartDelta): AgentStreamEvent | null {
     if (!event.delta || !this.bufferDelta(event)) return null;
     const key = textPartKey(event.assistantMessageID, event.type, event.ordinal);
+    if (this.pendingToolPublish) {
+      this.heldDeltaKeys.add(key);
+      return null;
+    }
     return this.consumePending(key, this.streams.get(key)!);
+  }
+
+  private flushHeldDeltas(publish: (event: AgentStreamEvent) => void): void {
+    if (this.heldDeltaKeys.size === 0) return;
+    const keys = [...this.heldDeltaKeys];
+    this.heldDeltaKeys.clear();
+    for (const key of keys) {
+      const stream = this.streams.get(key);
+      if (!stream) continue;
+      const { assistantMessageID, type } = stream.part;
+      if (this.settledAssistants.has(assistantMessageID)) continue;
+      if (this.lastUserTurn?.structured && type === "text") continue;
+      const event = this.consumePending(key, stream);
+      if (event) publish(event);
+    }
   }
 
   private consumePending(key: string, stream: TextStreamState): AgentStreamEvent | null {
@@ -176,15 +200,20 @@ export class V2Timeline {
       state.structured = this.lastUserTurn.structured;
       state.accepted = this.acceptedStructuredTurns.has(this.lastUserTurn.userId);
     }
-    for (let i = startIndex; i < messages.length; i++) {
-      const message = messages[i];
-      const timestamp = new Date(message.time.created).toISOString();
-      const push = (item: AgentTimelineItem) =>
-        publish({ type: "timeline", provider: "opencode", item, timestamp });
-      if (message.type === "user") this.userMessage(message, state, push);
-      else if (message.type === "assistant") await this.assistantMessage(message, state, push);
-      else if (message.type === "compaction") this.compactionMessage(message, push);
-      published?.(message);
+    try {
+      for (let i = startIndex; i < messages.length; i++) {
+        const message = messages[i];
+        const timestamp = new Date(message.time.created).toISOString();
+        const push = (item: AgentTimelineItem) =>
+          publish({ type: "timeline", provider: "opencode", item, timestamp });
+        if (message.type === "user") this.userMessage(message, state, push);
+        else if (message.type === "assistant") await this.assistantMessage(message, state, push);
+        else if (message.type === "compaction") this.compactionMessage(message, push);
+        published?.(message);
+      }
+    } finally {
+      this.pendingToolPublish = false;
+      this.flushHeldDeltas(publish);
     }
   }
 
@@ -369,15 +398,25 @@ export class V2Timeline {
     if (previous !== undefined && jsonValueEqual(previous, part)) return;
     this.toolParts.set(key, structuredClone(part));
     const { outputWithoutImages, outputWithPlaceholders, rawImages } = splitToolContent(part.state);
+    let output = outputWithPlaceholders;
     let attachedImages: ToolCallImage[] | undefined;
     if (rawImages.length > 0) {
-      attachedImages = await materializeToolCallImages(rawImages, {
-        fallbackFilePath: readOpencodeToolFallbackFilePath(part.state.input),
-        callId: part.id,
+      // Hold live text/reasoning deltas while image I/O runs so a subsequent reply cannot
+      // overtake this settled tool call. `publishMessages` releases held deltas in `finally`.
+      this.pendingToolPublish = true;
+      const resolved = await resolveToolResultImages({
+        rawImages,
+        outputWithoutImages,
+        outputWithPlaceholders,
+        options: {
+          fallbackFilePath: readOpencodeToolFallbackFilePath(part.state.input),
+          callId: part.id,
+        },
+        materializeImages: this.options?.materializeImages,
       });
+      attachedImages = resolved.images;
+      output = resolved.output;
     }
-    const output =
-      attachedImages && attachedImages.length > 0 ? outputWithoutImages : outputWithPlaceholders;
     const item = toolFromV2(part, output, this.mcp?.identify(part.name), attachedImages);
     if (item) push(item);
   }
