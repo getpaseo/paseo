@@ -729,37 +729,38 @@ function NativeStreamViewport(
     return { keys: selected.map((row) => row.id) };
   }, [chatFindMessageId, rows]);
 
-  useLayoutEffect(() => {
-    const handle: StreamViewportHandle = {
-      scrollToBottom: (reason = "jump-to-bottom") => {
-        messageJump.cancel();
-        bottomAnchorController.requestLocalAnchor({
-          agentId,
-          reason,
-        });
-      },
-      prepareForViewportChange: () => {
-        bottomAnchorController.prepareForStickyViewportChange();
-      },
+  const scrollViewportToBottom = useStableEvent(
+    (reason: Parameters<StreamViewportHandle["scrollToBottom"]>[0] = "jump-to-bottom") => {
+      messageJump.cancel();
+      bottomAnchorController.requestLocalAnchor({
+        agentId,
+        reason,
+      });
+    },
+  );
+  const prepareViewportForChange = useStableEvent(() => {
+    bottomAnchorController.prepareForStickyViewportChange();
+  });
+  const viewportHandle = useMemo<StreamViewportHandle>(
+    () => ({
+      scrollToBottom: scrollViewportToBottom,
+      prepareForViewportChange: prepareViewportForChange,
       holdRow,
       collapseRow,
       scrollToMessage,
-    };
-    viewportRef.current = handle;
+    }),
+    [collapseRow, holdRow, prepareViewportForChange, scrollToMessage, scrollViewportToBottom],
+  );
+  // Keep one stable handle in viewportRef while mounted so layout-effect cleanups never null it
+  // out before child DisclosureRow layout effects run.
+  useLayoutEffect(() => {
+    viewportRef.current = viewportHandle;
     return () => {
-      if (viewportRef.current === handle) {
+      if (viewportRef.current === viewportHandle) {
         viewportRef.current = null;
       }
     };
-  }, [
-    agentId,
-    bottomAnchorController,
-    collapseRow,
-    holdRow,
-    messageJump,
-    scrollToMessage,
-    viewportRef,
-  ]);
+  }, [viewportHandle, viewportRef]);
 
   // The scroll-to-bottom button shows whenever following would not resume on its own. A detached
   // list resumes only from the end, so the button shows anywhere short of it. While following, the

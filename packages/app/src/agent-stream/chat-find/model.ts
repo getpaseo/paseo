@@ -45,11 +45,12 @@ export interface PendingFindJumpTarget {
   role: Location["role"];
 }
 
-function resolveFindTarget(
-  items: readonly StreamItem[],
-  target: PendingFindJumpTarget,
-  exact: boolean,
-): Target | null {
+function resolveFindTarget(input: {
+  items: readonly StreamItem[];
+  target: PendingFindJumpTarget;
+  exact: boolean;
+}): Target | null {
+  const { items, target, exact } = input;
   let before = 0;
   for (const item of items) {
     if (item.timelineCursor?.epoch !== target.epoch) continue;
@@ -243,11 +244,11 @@ export class ChatFindModel {
   }
   private target(location: Location, exact: boolean): Target | null {
     if (this.resultEpoch === null) return null;
-    return resolveFindTarget(
-      this.items,
-      { epoch: this.resultEpoch, seq: location.seq, role: location.role },
+    return resolveFindTarget({
+      items: this.items,
+      target: { epoch: this.resultEpoch, seq: location.seq, role: location.role },
       exact,
-    );
+    });
   }
   private waitForTarget(location: Location, signal: AbortSignal): Promise<Target> {
     return new Promise((resolve, reject) => {

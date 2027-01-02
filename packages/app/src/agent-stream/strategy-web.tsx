@@ -24,7 +24,12 @@ import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overl
 import { estimateStreamItemHeight } from "./web-virtualization";
 import { createReadingAnchor } from "./reading-anchor";
 import { useStreamTopClearance } from "./top-overlay";
-import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
+import type {
+  DisclosureTriggerEdge,
+  StreamRenderInput,
+  StreamStrategy,
+  StreamViewportHandle,
+} from "./strategy";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { createStreamStrategy, findRowCollapseTarget } from "./strategy";
 import {
@@ -1594,68 +1599,83 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     rearmHistoryStartFromUserIntent,
   ]);
 
+  const focusViewport = useStableEvent(() =>
+    scrollContainerRef.current?.focus({ preventScroll: true }),
+  );
+  const scrollViewportToBottom = useStableEvent(() => {
+    setFollowOutput(true);
+    cancelPendingStickToBottom();
+    forceStickToBottom();
+  });
+  const prepareViewportForChange = useStableEvent(() => {
+    if (!followOutputRef.current) {
+      return;
+    }
+    scheduleStickToBottom();
+  });
+  const holdViewportRow = useStableEvent(
+    (rowId: string, apply: () => void, triggerEdge: DisclosureTriggerEdge) => {
+      cancelPendingStickToBottom();
+      setFollowOutput(false);
+      const row = measureRows()?.rows.find((candidate) => candidate.id === rowId);
+      const scrollTop = scrollContainerRef.current?.scrollTop;
+      if (scrollTop !== undefined) {
+        lastClampedBaselineScrollTopRef.current = scrollTop;
+      }
+      if (row && scrollTop !== undefined) readingAnchor.pin(row, triggerEdge, scrollTop);
+      disclosurePendingRef.current = true;
+      apply();
+    },
+  );
+  const collapseViewportRow = useStableEvent((rowId: string, apply: () => void) => {
+    const container = scrollContainerRef.current;
+    const row = container?.querySelector<HTMLElement>(
+      `[data-history-row-id="${CSS.escape(rowId)}"]`,
+    );
+    const messageId = row?.dataset.messageId;
+    if (container && row && messageId) {
+      const line = container.getBoundingClientRect().top + topClearanceRef.current;
+      const { top, bottom } = row.getBoundingClientRect();
+      const target = findRowCollapseTarget({
+        rowId,
+        following: followOutputRef.current,
+        row: { top: top - line, bottom: bottom - line },
+      });
+      if (target) scrollToMessage(messageId, { region: () => target });
+    }
+    apply();
+  });
+  const scrollViewportToMessage = useStableEvent(scrollToMessage);
+  const cancelStickToBottomOnUnmount = useStableEvent(cancelPendingStickToBottom);
+  const viewportHandle = useMemo<StreamViewportHandle>(
+    () => ({
+      focus: focusViewport,
+      scrollToBottom: scrollViewportToBottom,
+      prepareForViewportChange: prepareViewportForChange,
+      holdRow: holdViewportRow,
+      collapseRow: collapseViewportRow,
+      scrollToMessage: scrollViewportToMessage,
+    }),
+    [
+      collapseViewportRow,
+      focusViewport,
+      holdViewportRow,
+      prepareViewportForChange,
+      scrollViewportToBottom,
+      scrollViewportToMessage,
+    ],
+  );
+  // Keep one stable handle in viewportRef while mounted so layout-effect cleanups never null it
+  // out before child DisclosureRow layout effects run.
   useLayoutEffect(() => {
-    const handle: StreamViewportHandle = {
-      focus: () => scrollContainerRef.current?.focus({ preventScroll: true }),
-      scrollToBottom: () => {
-        setFollowOutput(true);
-        cancelPendingStickToBottom();
-        forceStickToBottom();
-      },
-      prepareForViewportChange: () => {
-        if (!followOutputRef.current) {
-          return;
-        }
-        scheduleStickToBottom();
-      },
-      holdRow: (rowId, apply, triggerEdge) => {
-        cancelPendingStickToBottom();
-        setFollowOutput(false);
-        const row = measureRows()?.rows.find((candidate) => candidate.id === rowId);
-        const scrollTop = scrollContainerRef.current?.scrollTop;
-        if (scrollTop !== undefined) {
-          lastClampedBaselineScrollTopRef.current = scrollTop;
-        }
-        if (row && scrollTop !== undefined) readingAnchor.pin(row, triggerEdge, scrollTop);
-        disclosurePendingRef.current = true;
-        apply();
-      },
-      collapseRow: (rowId, apply) => {
-        const container = scrollContainerRef.current;
-        const row = container?.querySelector<HTMLElement>(
-          `[data-history-row-id="${CSS.escape(rowId)}"]`,
-        );
-        const messageId = row?.dataset.messageId;
-        if (container && row && messageId) {
-          const line = container.getBoundingClientRect().top + topClearanceRef.current;
-          const { top, bottom } = row.getBoundingClientRect();
-          const target = findRowCollapseTarget({
-            rowId,
-            following: followOutputRef.current,
-            row: { top: top - line, bottom: bottom - line },
-          });
-          if (target) scrollToMessage(messageId, { region: () => target });
-        }
-        apply();
-      },
-      scrollToMessage,
-    };
-    viewportRef.current = handle;
+    viewportRef.current = viewportHandle;
     return () => {
-      if (viewportRef.current === handle) {
+      if (viewportRef.current === viewportHandle) {
         viewportRef.current = null;
       }
-      cancelPendingStickToBottom();
+      cancelStickToBottomOnUnmount();
     };
-  }, [
-    cancelPendingStickToBottom,
-    forceStickToBottom,
-    measureRows,
-    readingAnchor,
-    scheduleStickToBottom,
-    scrollToMessage,
-    viewportRef,
-  ]);
+  }, [cancelStickToBottomOnUnmount, viewportHandle, viewportRef]);
 
   const contentContainerStyle = useMemo((): CSSProperties => {
     const gutter = isMobileBreakpoint ? 8 : CHAT_COLUMN_BASE_GUTTER;
