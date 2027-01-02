@@ -1,13 +1,12 @@
 import type { UsageInput } from "../shared/input.js";
-import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
 import { z } from "zod";
+import { KIMI_CODE_BASE_URL, readKimiCredentials, resolveKimiAccounts } from "./accounts.js";
 import {
   toneFromUsedPct,
   unavailable,
   type UsageAccount,
+  type UsageBalance,
   type UsageScope,
   windowFromUsedPct,
   type UsageReport,
@@ -19,22 +18,6 @@ const ApiOptionalStringSchema = z.preprocess(
   (value) => (value == null ? undefined : value),
   z.coerce.string().optional(),
 );
-
-const KIMI_CODE_BASE_URL = "https://api.kimi.com/coding/v1";
-
-// The Kimi CLI's official deployments. A login writes its token to a credential
-// slot derived from the deployment, so a global (.ai) login never touches
-// kimi-code.json. Mirrors resolveKimiCodeOAuthKey in the Kimi CLI.
-const KIMI_CODE_DEPLOYMENTS = [
-  { oauthHost: "https://auth.kimi.com", baseUrl: KIMI_CODE_BASE_URL },
-  { oauthHost: "https://auth.kimi.ai", baseUrl: "https://api.kimi.ai/coding/v1" },
-];
-
-function credentialSlot(deployment: { oauthHost: string; baseUrl: string }): string {
-  if (deployment.baseUrl === KIMI_CODE_BASE_URL) return "kimi-code";
-  const hash = createHash("sha256").update(JSON.stringify(deployment)).digest("hex");
-  return `kimi-code-env-${hash.slice(0, 16)}`;
-}
 
 const KimiUsageFieldsSchema = z.object({
   limit: ApiOptionalStringSchema,
@@ -60,8 +43,16 @@ const KimiUsageLimitSchema = z
 
 const KimiUsageResponseSchema = z.object({
   usage: z.unknown().nullish(),
+  usages: z.unknown().nullish(),
   limits: z.unknown().nullish(),
 });
+
+const KimiUsagesSchema = z.record(z.string(), z.unknown());
+const KimiUsageEntrySchema = z.object({
+  used_ratio: ApiNumberSchema.nullish(),
+  reset_time: ApiOptionalStringSchema,
+});
+const MONTHLY_WINDOWS = [{ id: "limit_month_total", label: "Monthly total" }] as const;
 
 type KimiUsageFields = z.infer<typeof KimiUsageFieldsSchema>;
 type KimiUsageLimit = z.infer<typeof KimiUsageLimitSchema>;
@@ -196,7 +187,7 @@ function windowFromFields(input: {
   });
 }
 
-function uniqueWindowId(baseId: string, seenIds: Set<string>): string {
+function uniqueUsageId(baseId: string, seenIds: Set<string>): string {
   let id = baseId;
   let suffix = 2;
   while (seenIds.has(id)) {
@@ -207,16 +198,22 @@ function uniqueWindowId(baseId: string, seenIds: Set<string>): string {
   return id;
 }
 
-function kimiUsageWindowsFromPayload(payload: unknown): UsageWindow[] {
+function kimiUsageFromPayload(payload: unknown): {
+  windows: UsageWindow[];
+  balances: UsageBalance[];
+} {
   const response = KimiUsageResponseSchema.parse(payload);
   const windows: UsageWindow[] = [];
-  const seenWindowIds = new Set<string>();
+  // The five-hour quota is a window now, so no absolute balances are reported.
+  const balances: UsageBalance[] = [];
+  const seenIds = new Set<string>();
   const usage = parseUsageFields(response.usage);
+  const usages = KimiUsagesSchema.safeParse(response.usages).data;
 
   if (hasUsageData(usage)) {
     windows.push(
       windowFromFields({
-        id: uniqueWindowId("coding_usage", seenWindowIds),
+        id: uniqueUsageId("coding_usage", seenIds),
         // Top-level usage reports no period unless it supplies duration metadata.
         label:
           explicitUsageLabel(usage) ??
@@ -244,29 +241,30 @@ function kimiUsageWindowsFromPayload(payload: unknown): UsageWindow[] {
     const identity = limitIdentity({ metadata, fields, window, index });
     windows.push(
       windowFromFields({
-        id: uniqueWindowId(identity.id, seenWindowIds),
+        id: uniqueUsageId(identity.id, seenIds),
         label: identity.label,
         fields,
       }),
     );
   }
 
-  return windows;
+  for (const { id, label } of MONTHLY_WINDOWS) {
+    const entry = KimiUsageEntrySchema.safeParse(usages?.[id]).data;
+    if (entry?.used_ratio == null) continue;
+    const usedPct = Math.max(0, Math.min(100, Math.round(entry.used_ratio * 10000) / 100));
+    windows.push(
+      windowFromUsedPct({
+        id,
+        label,
+        utilizationPct: usedPct,
+        resetsAt: entry.reset_time,
+        tone: toneFromUsedPct(usedPct),
+      }),
+    );
+  }
+
+  return { windows, balances };
 }
-
-const KimiAuthSchema = z
-  .object({
-    access_token: z.string().nullish(),
-    refresh_token: z.string().nullish(),
-    expires_at: ApiNumberSchema.nullish(),
-    expires_in: ApiNumberSchema.nullish(),
-    scope: z.string().nullish(),
-    token_type: z.string().nullish(),
-  })
-  .passthrough();
-
-type KimiAuth = z.infer<typeof KimiAuthSchema>;
-type KimiCredentials = KimiAuth & { access_token: string };
 
 export async function fetchUsage(
   input: UsageInput,
@@ -282,7 +280,7 @@ export async function fetchUsage(
     });
   }
 
-  const credentials = await readCredentials(input);
+  const credentials = await readKimiCredentials(input);
   if (!credentials) throw new Error("Kimi login store no longer exists");
   if (credentials.expires_at != null && credentials.expires_at * 1000 <= Date.now())
     return unavailable({
@@ -297,79 +295,76 @@ export async function fetchUsage(
     return unavailable({ kind: "rejected", status: res.status });
   if (!res.ok) throw new Error(`Kimi usage API returned ${res.status}`);
 
-  const windows = kimiUsageWindowsFromPayload(await res.json());
+  const { windows, balances } = kimiUsageFromPayload(await res.json());
 
   return {
     status: "available",
     planLabel: undefined,
     windows,
-    balances: [],
+    balances,
     details: [],
   };
 }
 
-async function readCredentials(input: UsageInput): Promise<KimiCredentials | undefined> {
-  if (input.store === "env") {
-    const token = process.env[input.locator];
-    return token ? { access_token: token } : undefined;
-  }
-  try {
-    const credentials = KimiAuthSchema.parse(JSON.parse(await fs.readFile(input.locator, "utf8")));
-    return credentials.access_token
-      ? { ...credentials, access_token: credentials.access_token }
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
 const OPENCODE_KIMI_PROVIDERS = new Set(["kimi-for-coding", "kimi"]);
 
-async function discoverFromEnv(
+async function envAccount(
   env: NodeJS.ProcessEnv,
-  { matchHostEnv = false }: { matchHostEnv?: boolean } = {},
-): Promise<UsageAccount[]> {
+  { matchHostEnv }: { matchHostEnv: boolean },
+): Promise<UsageAccount | undefined> {
   for (const locator of ["KIMI_TOKEN", "KIMI_API_KEY"]) {
     const value = env[locator];
     if (value && (!matchHostEnv || value === process.env[locator])) {
       const input: UsageInput = { store: "env", locator };
-      if (await readCredentials(input)) return [{ key: "default", input }];
+      if (await readKimiCredentials(input)) return { key: "default", input };
     }
   }
-  // File stores reflect the host CLI login (matching Host -> Usage).
-  const home = matchHostEnv ? env.HOME || env.USERPROFILE || homedir() : homedir();
-  const homes = [env.KIMI_CODE_HOME || join(home, ".kimi-code"), join(home, ".kimi")];
-  // A login to another deployment leaves the old slot behind with a dead token.
-  // Within each home, prefer the latest expiry. Keep the configured home ahead
-  // of the legacy fallback, even if that fallback holds a newer token.
-  for (const candidateHome of homes) {
-    let found: { input: UsageInput; expiresAt: number } | undefined;
-    for (const deployment of KIMI_CODE_DEPLOYMENTS) {
-      const input: UsageInput = {
-        store: "file",
-        locator: join(candidateHome, "credentials", `${credentialSlot(deployment)}.json`),
-        baseUrl: deployment.baseUrl,
-      };
-      const credentials = await readCredentials(input);
-      if (!credentials) continue;
-      const expiresAt = credentials.expires_at ?? Number.POSITIVE_INFINITY;
-      if (!found || expiresAt > found.expiresAt) found = { input, expiresAt };
-    }
-    if (found) return [{ key: "default", input: found.input }];
-  }
-  return [];
+  return undefined;
 }
 
-export async function discover(): Promise<UsageAccount[]> {
-  return discoverFromEnv(process.env);
+interface DiscoverOptions {
+  matchHostEnv?: boolean;
+  fetchApi?: typeof fetch;
+}
+
+async function discoverFromEnv(
+  env: NodeJS.ProcessEnv,
+  { matchHostEnv = false, fetchApi = fetch }: DiscoverOptions = {},
+): Promise<UsageAccount[]> {
+  const account = await envAccount(env, { matchHostEnv });
+  // File stores reflect the host CLI login (matching Host -> Usage).
+  const home = matchHostEnv ? env.HOME || env.USERPROFILE || homedir() : homedir();
+  const resolved = await resolveKimiAccounts({
+    env,
+    home,
+    includeSiblings: !matchHostEnv,
+    single: matchHostEnv,
+    fetchApi,
+  });
+  const homes = resolved.map((resolvedAccount) => {
+    const usageAccount: UsageAccount = {
+      key: resolvedAccount.usageKey,
+      input: resolvedAccount.input,
+    };
+    if (resolvedAccount.label) usageAccount.label = resolvedAccount.label;
+    return usageAccount;
+  });
+  if (matchHostEnv) return account ? [account] : homes;
+  return account ? [account, ...homes] : homes;
+}
+
+export async function discover(fetchApi: typeof fetch = fetch): Promise<UsageAccount[]> {
+  return discoverFromEnv(process.env, { fetchApi });
 }
 
 export async function discoverSession(
   scope: Extract<UsageScope, { kind: "session" }>,
+  fetchApi: typeof fetch = fetch,
 ): Promise<UsageAccount[]> {
   const modelProvider = scope.model?.includes("/") ? scope.model.split("/", 1)[0] : undefined;
   const matches =
     scope.provider === "kimi" ||
     (scope.provider === "opencode" && OPENCODE_KIMI_PROVIDERS.has(modelProvider ?? ""));
   if (!matches) return [];
-  return discoverFromEnv(scope.env, { matchHostEnv: true });
+  return discoverFromEnv(scope.env, { matchHostEnv: true, fetchApi });
 }
