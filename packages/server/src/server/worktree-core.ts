@@ -164,10 +164,11 @@ async function createWorktreeAtRepositoryRoot(
     forgeUntrustedSource ?? (await resolveIntentRefUntrustedSource(repoRoot, intent));
   intent = { ...intent, ...(untrustedSource ? { untrustedSource } : {}) };
 
+  const source = resolveCheckoutSource(input, request, intent);
   const { worktree: managedWorktree, preparedBranchOff } = await tryCreateWithWorktreeManager({
     repoRoot,
     transformed,
-    intent,
+    intent: source,
     untrusted: Boolean(untrustedSource),
     input,
     deps,
@@ -178,7 +179,7 @@ async function createWorktreeAtRepositoryRoot(
       cwd: repoRoot,
       worktreeSlug: normalizedSlug,
       worktreePath: transformed.path,
-      source: intent,
+      source,
       preparedBranchOff,
       paseoHome: input.paseoHome,
       worktreesRoot: input.worktreesRoot,
@@ -200,6 +201,25 @@ async function createWorktreeAtRepositoryRoot(
     repoRoot,
     created: true,
   };
+}
+
+function resolveCheckoutSource(
+  input: CreateWorktreeCoreInput,
+  request: PluginWorktreeCreateRequest,
+  intent: WorktreeCreationIntent,
+): WorktreeCreationIntent {
+  if (
+    intent.kind === "branch-off" &&
+    request.kind === "branch-off" &&
+    input.action === undefined &&
+    !input.refName?.trim() &&
+    !input.baseBranch?.trim() &&
+    input.branchName?.trim() === intent.branchName &&
+    request.baseRef === intent.baseBranch
+  ) {
+    return { ...intent, preferExistingBranch: true };
+  }
+  return intent;
 }
 
 function toIntentInput(
