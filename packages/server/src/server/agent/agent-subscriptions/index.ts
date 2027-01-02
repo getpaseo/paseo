@@ -778,6 +778,18 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       refreshAwaitedCounts([watch.record.subscriberAgentId]);
     }
 
+    /** Reporting such a turn back would wake the subscriber with an answer to its own notice. */
+    function isReactionToSubscriberNotice(turnId: string | undefined): boolean {
+      return (
+        watch.record.targetServerId === null &&
+        deps.wasTurnTriggeredOnlyByNotificationFrom(
+          watch.record.targetAgentId,
+          turnId,
+          watch.record.subscriberAgentId,
+        )
+      );
+    }
+
     async function shouldSuppressSettledIdle(input: {
       token: string | undefined;
       fromInitial?: true;
@@ -799,14 +811,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         markSettledWithoutNotify();
         return true;
       }
-      const isNotificationLoop =
-        watch.record.targetServerId === null &&
-        deps.wasTurnTriggeredOnlyByNotificationFrom(
-          watch.record.targetAgentId,
-          token,
-          watch.record.subscriberAgentId,
-        );
-      if (isNotificationLoop || watch.reportTracker.isReported(token)) {
+      if (isReactionToSubscriberNotice(token) || watch.reportTracker.isReported(token)) {
         if (token) await persistLastNotified(watch, token);
         markSettledWithoutNotify();
         return true;
@@ -1032,13 +1037,15 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       }
       const reason: SubscriptionNotificationReason =
         event.reason === "was canceled" ? "was canceled" : "errored";
-      await notifySubscriber({
-        title: await watchTitle(event.final?.title),
-        reason,
-        reply: { turnId: event.turnId },
-        error: errorDetail,
-        messageId: `${reason}:${token}`,
-      });
+      if (reason === "was canceled" || !isReactionToSubscriberNotice(event.turnId)) {
+        await notifySubscriber({
+          title: await watchTitle(event.final?.title),
+          reason,
+          reply: { turnId: event.turnId },
+          error: errorDetail,
+          messageId: `${reason}:${token}`,
+        });
+      }
       signal.throwIfAborted();
       await persistLastNotified(watch, token);
       watch.awaitingInitialRun = false;

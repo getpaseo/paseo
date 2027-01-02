@@ -153,6 +153,12 @@ class ControllableSession implements AgentSession {
     this.push({ type: "turn_completed", provider: this.provider, turnId });
   }
 
+  failTurn(error: string, turnId = this.activeTurnId): void {
+    if (!turnId || this.activeTurnId !== turnId) return;
+    this.activeTurnId = null;
+    this.push({ type: "turn_failed", provider: this.provider, error, turnId });
+  }
+
   startAutonomousTurn(reply?: string): string {
     const turnId = `auto-${++this.turnSeq}`;
     this.activeTurnId = turnId;
@@ -701,6 +707,57 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       expect(b.session.turns).toHaveLength(2);
       expect(daemon.notificationsReceived(a.session)).toBe(1);
       expect(daemon.notificationsReceived(b.session)).toBe(1);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("reciprocal subscriptions do not wake each other in a loop while every turn fails (#15265)", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-reciprocal-error-"));
+    homes.push(home);
+    const usageLimit = "You've hit your 5-hour limit";
+    const daemon = await openIntegratedDaemon(home, {
+      canSteer: false,
+      onTurnStart: (_agentId, turn, session) => {
+        // Bounds the run when the loop is present.
+        if (session.turns.length <= 10) session.failTurn(usageLimit, turn.turnId);
+        return null;
+      },
+    });
+
+    try {
+      const a = await daemon.createAgent("Agent A");
+      const b = await daemon.createAgent("Agent B");
+      for (const [subscriber, target] of [
+        [a, b],
+        [b, a],
+      ]) {
+        await daemon.subscriptions.subscribe({
+          subscriberAgentId: subscriber.id,
+          targetAgentId: target.id,
+          initialState: { kind: "created" },
+        });
+      }
+
+      await daemon.sendHumanPrompt(b.id, "Start B work");
+      await until(() => a.session.turns.length >= 1);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      // B's own failure reaches A. A's failed reaction to that notice does not go back to B.
+      expect(daemon.notificationsReceived(a.session)).toBe(1);
+      expect(a.session.turns[0].prompt).toContain(usageLimit);
+      expect(daemon.notificationsReceived(b.session)).toBe(0);
+      expect(b.session.turns).toHaveLength(1);
+      expect(daemon.manager.getAgentWaitingOn(a.id)).toBe(0);
+      expect(daemon.manager.getAgentWaitingOn(b.id)).toBe(0);
+
+      // The subscription survives, so a later failure of A's own work still reaches B.
+      await daemon.sendHumanPrompt(a.id, "Start A work");
+      await until(() => daemon.notificationsReceived(b.session) === 1);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(a.session.turns).toHaveLength(2);
+      expect(b.session.turns).toHaveLength(2);
+      expect(await daemon.store.list()).toHaveLength(2);
     } finally {
       await daemon.close();
     }
