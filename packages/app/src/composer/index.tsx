@@ -603,6 +603,7 @@ interface ComposerProps {
   cwd: string;
   getDraftRevision: () => number;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
+  holdDraftForSend?: (clearComposer: () => void) => () => void;
   /** When true, auto-focuses the text input on web. */
   autoFocus?: boolean;
   /** Changing this value requests focus again while autoFocus remains true. */
@@ -1079,6 +1080,7 @@ function ComposerContentImpl({
   cwd,
   getDraftRevision,
   clearDraft,
+  holdDraftForSend,
   autoFocus = false,
   autoFocusKey,
   onFocusInput,
@@ -1800,6 +1802,7 @@ function ComposerContentImpl({
           await submitMessage(submitText, submitAttachments);
         },
         clearDraft,
+        holdDraftForSend,
         getDraftRevision,
         setUserInput: replaceUserInput,
         setAttachments: (nextAttachments) => {
@@ -1825,6 +1828,7 @@ function ComposerContentImpl({
       enqueueMessage,
       getDraftRevision,
       hasExternalContent,
+      holdDraftForSend,
       isAgentRunning,
       supportsQueue,
       setSelectedAttachments,

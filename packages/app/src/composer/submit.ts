@@ -51,6 +51,8 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   queueMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
+  /** Runs the synchronous composer clear while keeping the pre-send active draft persisted on disk. */
+  holdDraftForSend?: (clearComposer: () => void) => () => void;
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
   getDraftRevision: () => number;
@@ -58,6 +60,23 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   setIsProcessing: (isProcessing: boolean) => void;
   onSubmitError?: (error: unknown) => void;
   failedToSendMessage?: string;
+}
+
+function clearComposerForSubmit<TAttachment>(
+  input: Pick<
+    AgentInputSubmitActionInput<TAttachment>,
+    "holdDraftForSend" | "setUserInput" | "setAttachments"
+  >,
+): (() => void) | undefined {
+  const clearComposer = () => {
+    input.setUserInput("");
+    input.setAttachments([]);
+  };
+  if (input.holdDraftForSend) {
+    return input.holdDraftForSend(clearComposer);
+  }
+  clearComposer();
+  return undefined;
 }
 
 export async function submitAgentInput<TAttachment>(
@@ -89,11 +108,12 @@ export async function submitAgentInput<TAttachment>(
     retainAttachmentForGarbageCollection(id),
   );
 
+  let releaseDraftHold: (() => void) | undefined;
+
   try {
     // Clear immediately so the submitted timeline row and composer state stay in sync.
     if (shouldClearOnSubmit) {
-      input.setUserInput("");
-      input.setAttachments([]);
+      releaseDraftHold = clearComposerForSubmit(input);
     }
     const submittedRevision = shouldClearOnSubmit ? input.getDraftRevision() : null;
     input.setSendError(null);
@@ -120,6 +140,7 @@ export async function submitAgentInput<TAttachment>(
       return "failed";
     }
   } finally {
+    releaseDraftHold?.();
     for (const release of releaseAttachments) {
       release();
     }

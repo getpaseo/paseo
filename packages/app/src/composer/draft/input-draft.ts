@@ -72,6 +72,7 @@ export interface AgentInputDraft {
   setAttachments: (updater: AttachmentUpdater) => void;
   getRevision: () => number;
   clear: (lifecycle: "sent" | "abandoned") => void;
+  holdForSend: (clear: () => void) => () => void;
   isHydrated: boolean;
   attachmentFocusRequestId: number;
   composerState: DraftComposerState | null;
@@ -211,6 +212,12 @@ function useDraftInputCore(draftKey: string): BaseAgentInputDraft {
     [draftKey],
   );
 
+  const holdForSend = useCallback(
+    (clearComposer: () => void) =>
+      useDraftStore.getState().holdDraftForSend({ draftKey, clear: clearComposer }),
+    [draftKey],
+  );
+
   useEffect(() => {
     const flush = () => useDraftStore.getState().flushDraftText(draftKey);
     const flushWhenHidden = () => {
@@ -261,6 +268,7 @@ function useDraftInputCore(draftKey: string): BaseAgentInputDraft {
     setAttachments,
     getRevision,
     clear,
+    holdForSend,
     isHydrated,
     attachmentFocusRequestId,
   };

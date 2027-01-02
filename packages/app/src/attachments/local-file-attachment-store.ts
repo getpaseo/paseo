@@ -86,17 +86,54 @@ function attachmentUri(metadata: AttachmentMetadata): string {
   return pathToFileUri(metadata.storageKey);
 }
 
+export type LocalFileAttachmentBaseDirectory = "cache" | "document";
+
+function joinBaseDirectory(root: string | null, name: string): string | null {
+  if (!root) {
+    return null;
+  }
+  const normalizedRoot = root.endsWith("/") ? root : `${root}/`;
+  return `${normalizedRoot}${name}/`;
+}
+
+function resolveRootDirectory(
+  fileSystem: AttachmentFileSystem,
+  directory: LocalFileAttachmentBaseDirectory,
+): string | null {
+  return directory === "document" ? fileSystem.documentDirectory : fileSystem.cacheDirectory;
+}
+
 export function createLocalFileAttachmentStore(params: {
   storageType: Extract<AttachmentStorageType, "desktop-file" | "native-file">;
   baseDirectoryName: string;
   fileSystem: AttachmentFileSystem;
+  /** Defaults to "cache". Falls back to "cache" when "document" is requested and unavailable. */
+  baseDirectory?: LocalFileAttachmentBaseDirectory;
+  /** Additional directories searched when `storageKey` is omitted and swept by `garbageCollect`. */
+  legacyBaseDirectories?: readonly LocalFileAttachmentBaseDirectory[];
   resolvePreviewUrl: (attachment: AttachmentMetadata) => Promise<string>;
   releasePreviewUrl?: (input: { attachment: AttachmentMetadata; url: string }) => Promise<void>;
 }): AttachmentStore {
   const { fileSystem } = params;
-  const baseDirectory = fileSystem.cacheDirectory
-    ? `${fileSystem.cacheDirectory}${params.baseDirectoryName}/`
-    : null;
+  const requestedBaseDirectory = params.baseDirectory ?? "cache";
+  const baseDirectory =
+    joinBaseDirectory(
+      resolveRootDirectory(fileSystem, requestedBaseDirectory),
+      params.baseDirectoryName,
+    ) ??
+    (requestedBaseDirectory === "document"
+      ? joinBaseDirectory(fileSystem.cacheDirectory, params.baseDirectoryName)
+      : null);
+  const legacyDirectories: string[] = [];
+  for (const legacyBase of params.legacyBaseDirectories ?? []) {
+    const dir = joinBaseDirectory(
+      resolveRootDirectory(fileSystem, legacyBase),
+      params.baseDirectoryName,
+    );
+    if (dir && dir !== baseDirectory && !legacyDirectories.includes(dir)) {
+      legacyDirectories.push(dir);
+    }
+  }
 
   async function resolveTarget(input: SaveAttachmentInput): Promise<{
     id: string;
@@ -107,7 +144,11 @@ export function createLocalFileAttachmentStore(params: {
     storageKey: string;
   }> {
     if (!baseDirectory) {
-      throw new Error("Attachment file-system cacheDirectory is unavailable.");
+      throw new Error(
+        requestedBaseDirectory === "document"
+          ? "Attachment file-system documentDirectory and cacheDirectory are unavailable."
+          : "Attachment file-system cacheDirectory is unavailable.",
+      );
     }
 
     await ensureDirectory(fileSystem, baseDirectory);
@@ -180,28 +221,30 @@ export function createLocalFileAttachmentStore(params: {
     },
 
     async find(input): Promise<AttachmentMetadata | null> {
-      if (!baseDirectory) {
-        return null;
-      }
       const mimeType = normalizeMimeType(input.mimeType);
       const fileName = input.fileName ?? null;
       const extension = extensionForAttachment({ fileName, mimeType });
-      const targetUri = input.storageKey
-        ? pathToFileUri(input.storageKey)
-        : appendFileName(baseDirectory, `${input.id}${extension}`);
-      const info = await fileSystem.getInfo(targetUri);
-      if (!info.exists || info.isDirectory) {
-        return null;
+      const candidateUris = input.storageKey
+        ? [pathToFileUri(input.storageKey)]
+        : [...(baseDirectory ? [baseDirectory] : []), ...legacyDirectories].map((directory) =>
+            appendFileName(directory, `${input.id}${extension}`),
+          );
+
+      for (const targetUri of candidateUris) {
+        const info = await fileSystem.getInfo(targetUri);
+        if (info.exists && !info.isDirectory) {
+          return {
+            id: input.id,
+            mimeType,
+            storageType: params.storageType,
+            storageKey: fileUriToPath(targetUri),
+            fileName,
+            byteSize: info.size,
+            createdAt: Date.now(),
+          };
+        }
       }
-      return {
-        id: input.id,
-        mimeType,
-        storageType: params.storageType,
-        storageKey: fileUriToPath(targetUri),
-        fileName,
-        byteSize: info.size,
-        createdAt: Date.now(),
-      };
+      return null;
     },
 
     async encodeBase64({ attachment }): Promise<string> {
@@ -232,22 +275,34 @@ export function createLocalFileAttachmentStore(params: {
     },
 
     async garbageCollect({ referencedIds }): Promise<void> {
-      if (!baseDirectory) {
-        return;
-      }
-      await ensureDirectory(fileSystem, baseDirectory);
-      const entries = await fileSystem.listDirectory(baseDirectory);
-      await Promise.all(
-        entries.map(async (entryName) => {
-          const id = entryName.split(".", 1)[0] ?? "";
-          if (!id || referencedIds.has(id)) {
+      const sweepDirectory = async (directory: string, createIfMissing: boolean): Promise<void> => {
+        const info = await fileSystem.getInfo(directory);
+        if (!info.exists || !info.isDirectory) {
+          if (!createIfMissing) {
             return;
           }
-          await fileSystem.delete(appendFileName(baseDirectory, entryName), {
-            idempotent: true,
-          });
-        }),
-      );
+          await fileSystem.makeDirectory(directory, { intermediates: true });
+        }
+        const entries = await fileSystem.listDirectory(directory);
+        await Promise.all(
+          entries.map(async (entryName) => {
+            const id = entryName.split(".", 1)[0] ?? "";
+            if (!id || referencedIds.has(id)) {
+              return;
+            }
+            await fileSystem.delete(appendFileName(directory, entryName), {
+              idempotent: true,
+            });
+          }),
+        );
+      };
+
+      if (baseDirectory) {
+        await sweepDirectory(baseDirectory, true);
+      }
+      for (const legacyDirectory of legacyDirectories) {
+        await sweepDirectory(legacyDirectory, false);
+      }
     },
   };
 }

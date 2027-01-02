@@ -75,6 +75,11 @@ interface DraftStoreActions {
     draftKey: string;
     lifecycle?: Exclude<DraftLifecycleState, "active">;
   }) => void;
+  /**
+   * Runs a synchronous composer clear while keeping the pre-send active draft persisted on disk
+   * until a later edit, `clearDraftInput("sent")`, restore, or the returned release runs.
+   */
+  holdDraftForSend: (input: { draftKey: string; clear: () => void }) => () => void;
   discardOrphanedWorkspaceDrafts: (openDraftKeys: ReadonlySet<string>) => boolean;
   /** Plugin metadata the draft will create its agent with; see `composer/draft/metadata`. */
   patchDraftMetadata: (input: { draftKey: string; patch: Record<string, JsonValue> }) => void;
@@ -107,6 +112,36 @@ export function hasUnsavedDraft(state: DraftStoreState, draftKey: string): boole
 }
 
 const stagedDraftText = new Map<string, AfterPaintPublication<string>>();
+
+interface InFlightDraftHold {
+  token: number;
+  record: DraftRecord;
+  submittedVersion: number | null;
+}
+
+let nextInFlightDraftToken = 1;
+const inFlightDrafts = new Map<string, InFlightDraftHold>();
+
+function reconcileAndApplyInFlightDrafts(
+  drafts: Record<string, DraftRecord>,
+): Record<string, DraftRecord> {
+  if (inFlightDrafts.size === 0) {
+    return drafts;
+  }
+  let nextDrafts: Record<string, DraftRecord> | null = null;
+  for (const [draftKey, entry] of inFlightDrafts) {
+    if (entry.submittedVersion !== null) {
+      const currentVersion = drafts[draftKey]?.version ?? 0;
+      if (currentVersion !== entry.submittedVersion) {
+        inFlightDrafts.delete(draftKey);
+        continue;
+      }
+    }
+    nextDrafts ??= { ...drafts };
+    nextDrafts[draftKey] = entry.record;
+  }
+  return nextDrafts ?? drafts;
+}
 
 function cancelStagedDraftText(draftKey: string): void {
   stagedDraftText.get(draftKey)?.cancel();
@@ -184,7 +219,11 @@ async function runAttachmentGc(): Promise<void> {
   const nowMs = Date.now();
 
   useDraftStore.setState((state) => {
-    const prunedDrafts = pruneFinalizedDraftRecords({ drafts: state.drafts, nowMs });
+    const prunedDrafts = pruneFinalizedDraftRecords({
+      drafts: state.drafts,
+      nowMs,
+      preservedKeys: inFlightDrafts.size > 0 ? new Set(inFlightDrafts.keys()) : undefined,
+    });
     if (prunedDrafts === state.drafts) {
       return state;
     }
@@ -474,6 +513,41 @@ export const useDraftStore = create<DraftStore>()(
         scheduleAttachmentGc();
       },
 
+      holdDraftForSend: ({ draftKey, clear }) => {
+        get().flushDraftText(draftKey);
+        const record = get().drafts[draftKey];
+        if (!record || record.lifecycle !== "active" || !hasDraftContent(record.input)) {
+          clear();
+          return () => {};
+        }
+
+        const token = nextInFlightDraftToken++;
+        const entry: InFlightDraftHold = {
+          token,
+          record,
+          submittedVersion: null,
+        };
+        inFlightDrafts.set(draftKey, entry);
+
+        try {
+          clear();
+          get().flushDraftText(draftKey);
+        } catch (error) {
+          if (inFlightDrafts.get(draftKey)?.token === token) {
+            inFlightDrafts.delete(draftKey);
+          }
+          throw error;
+        }
+
+        entry.submittedVersion = get().drafts[draftKey]?.version ?? 0;
+
+        return () => {
+          if (inFlightDrafts.get(draftKey)?.token === token) {
+            inFlightDrafts.delete(draftKey);
+          }
+        };
+      },
+
       discardOrphanedWorkspaceDrafts: (openDraftKeys) => {
         const { drafts } = get();
         const nowMs = Date.now();
@@ -577,7 +651,10 @@ export const useDraftStore = create<DraftStore>()(
       name: DRAFT_STORE_STORAGE_KEY,
       version: DRAFT_STORE_VERSION,
       storage: draftPersistStorage,
-      partialize: ({ drafts, createModalDraft }) => ({ drafts, createModalDraft }),
+      partialize: ({ drafts, createModalDraft }) => ({
+        drafts: reconcileAndApplyInFlightDrafts(drafts),
+        createModalDraft,
+      }),
       migrate: (state) =>
         migratePersistedState(state, {
           migrateLegacyImages,
@@ -653,6 +730,7 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
     if (previousRecord === nextRecord) {
       continue;
     }
+    inFlightDrafts.delete(draftKey);
     const previousText = activeDraftText(previousRecord);
     const nextText = activeDraftText(nextRecord);
     if (previousText !== nextText) {
