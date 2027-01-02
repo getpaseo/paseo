@@ -1,3 +1,7 @@
+import type { BackPressSource } from "@/components/ui/system-back-press";
+
+export type { BackPressSource };
+
 export interface BottomSheetController {
   present(): void;
   dismiss(): void;
@@ -15,21 +19,10 @@ export interface BottomSheetVisibilityInput {
 }
 
 /**
- * The system Back press, as the tracker needs it.
- *
  * A sheet is presented through `@gorhom/portal`, which renders it into the app's own view tree
  * rather than a native modal window, so Android delivers Back to the navigator underneath it
  * unless something on top claims the press first.
- *
- * `subscribe` registers a listener and returns its removal. The listener returns `true` when it
- * claims the press. Listeners are offered the press newest-first, so a tracker holds its
- * subscription only while its sheet is on screen, and a stacked sheet answers before the one
- * below it.
  */
-export interface BackPressSource {
-  subscribe(onBackPress: () => boolean): () => void;
-}
-
 export interface BottomSheetVisibilityTracker {
   attachController(controller: BottomSheetController | null): void;
   syncDesired(input: BottomSheetVisibilityInput): void;

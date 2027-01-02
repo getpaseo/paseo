@@ -1,9 +1,5 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { Modal } from "@/components/ui/modal";
-import {
-  systemBackPress,
-  type BackPressSource,
-} from "@/components/ui/isolated-bottom-sheet-modal";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -58,26 +54,6 @@ function LightboxCloseButton({ label, onClose }: { label: string; onClose: () =>
   );
 }
 
-/**
- * While the lightbox is open, Android Back closes it instead of leaving the app. The native
- * Modal usually routes Back to `onRequestClose` below; when the press falls through to the
- * activity instead, this claims it for the same close.
- */
-export function useLightboxHardwareBackClose(input: {
-  enabled: boolean;
-  onClose: () => void;
-  backPressSource?: BackPressSource;
-}): void {
-  const { enabled, onClose, backPressSource = systemBackPress } = input;
-  useEffect(() => {
-    if (!enabled) return;
-    return backPressSource.subscribe(() => {
-      onClose();
-      return true;
-    });
-  }, [backPressSource, enabled, onClose]);
-}
-
 export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps) {
   const metadata = source?.type === "attachment" ? source.metadata : null;
   const attachmentPreview = useAttachmentPreviewUrl(metadata);
@@ -92,7 +68,6 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
   const panelActive = useRetainedPanelActive();
   const open = source !== null && panelActive;
   const modalLayer = useGlobalOverlayLayer("modal", open);
-  useLightboxHardwareBackClose({ enabled: open, onClose });
 
   useEffect(() => {
     setErrored(false);
