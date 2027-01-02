@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
-import type { PluginRegistryIndex } from "@getpaseo/protocol/plugin-registry";
 import { describe, expect, it } from "vitest";
-import { PluginRegistryIndexSchema } from "@getpaseo/protocol/plugin-registry";
+import {
+  PluginRegistryIndexSchema,
+  type PluginRegistryIndex,
+} from "@getpaseo/protocol/plugin-registry";
 import { getTranslator } from "~/i18n";
 import { pageMeta } from "~/meta";
 import {
@@ -74,6 +76,9 @@ describe("plugin registry", () => {
       generatedAt: "2026-10-03",
     });
     expect(pluginVersion(index.plugins[0])).toBe("v1.0.0");
+    expect(pluginVersion({ ...gitPlugin, artifact: { ...gitPlugin.artifact, tag: "   " } })).toBe(
+      "aaaaaaaaaaaa",
+    );
     expect(
       pluginVersion({ ...gitPlugin, artifact: { ...gitPlugin.artifact, tag: undefined } }),
     ).toBe("aaaaaaaaaaaa");

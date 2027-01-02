@@ -190,6 +190,13 @@ describe("listing presentation", () => {
     ).toBe("v1.0.0");
     expect(
       listingVersion(
+        listing("acme/blank-tag", {
+          artifact: { kind: "git", tag: "   ", commit: "abcdef1234567890" },
+        }),
+      ),
+    ).toBe("abcdef1");
+    expect(
+      listingVersion(
         listing("acme/untagged", {
           artifact: { kind: "git", commit: "abcdef1234567890" },
         }),
