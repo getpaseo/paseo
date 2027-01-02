@@ -76,6 +76,14 @@ async function readProviderFeaturePreferences(page: Page, provider: string): Pro
   );
 }
 
+async function preservePersistedStateAcrossNextLoad(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const nonce = localStorage.getItem("@paseo:e2e-seed-nonce");
+    if (!nonce) throw new Error("Expected e2e seed nonce before reload");
+    localStorage.setItem("@paseo:e2e-disable-default-seed-once", nonce);
+  });
+}
+
 type ProviderSnapshotPayload =
   | Extract<SessionOutboundMessage, { type: "get_providers_snapshot_response" }>["payload"]
   | Extract<SessionOutboundMessage, { type: "providers_snapshot_update" }>["payload"];
@@ -414,22 +422,6 @@ test.describe("Agent profiles repair modeless provider preferences", () => {
         },
       ],
     });
-    await page.addInitScript(
-      ({ preferencesKey }) => {
-        if (sessionStorage.getItem("__seeded_loading_profile_e2e")) return;
-        sessionStorage.setItem("__seeded_loading_profile_e2e", "1");
-        localStorage.setItem(
-          preferencesKey,
-          JSON.stringify({
-            provider: "mock",
-            providerPreferences: {
-              mock: { model: "ten-second-stream", mode: "load-test" },
-            },
-          }),
-        );
-      },
-      { preferencesKey: CREATE_AGENT_PREFERENCES_KEY },
-    );
     const gate = await installDelayedProviderGate(page, {
       providerId: delayedProviderId,
       heldCwds: new Set([
@@ -473,6 +465,7 @@ test.describe("Agent profiles repair modeless provider preferences", () => {
       });
 
       await test.step("same-model remembered draft still receives the profile prompt and options once ready", async () => {
+        await preservePersistedStateAcrossNextLoad(page);
         await gotoAppShell(page);
         await waitForSidebarHydration(page);
         await openGlobalNewWorkspaceComposer(page);
@@ -481,6 +474,7 @@ test.describe("Agent profiles repair modeless provider preferences", () => {
           projectDisplayName: secondWorkspace.projectDisplayName,
         });
 
+        await expectComposerModel(page, delayedModelId);
         await openModelPicker(page);
         await applyProfileFromPicker(page, profileName);
 
