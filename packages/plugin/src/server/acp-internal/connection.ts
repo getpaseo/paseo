@@ -870,7 +870,7 @@ class AcpRuntime {
   private readonly whenConnectorClosed: () => Promise<void> | null;
   private notificationLane: Promise<void> = Promise.resolve();
   private incomingWireSeq = 0;
-  private readonly sessionUpdateWireSeqs: number[] = [];
+  private pendingSessionUpdate: { wireSeq: number; rawParams: unknown } | null = null;
   private readonly pendingWirePromptIds = new Set<string | number>();
   private autoAccept = false;
   private activePrompt: ActivePrompt | null = null;
@@ -1018,6 +1018,7 @@ class AcpRuntime {
     this.connection = app.connect(
       routeIncomingMessages(
         stream,
+        (message) => this.shouldBypassSessionUpdateRouter(message),
         (message) => this.observeWireMessage(message),
         options.options.acpOptions?.loadReplayEndsAtResponse ||
           options.options.acpOptions?.deferTurnOnRunningTools
@@ -2367,11 +2368,19 @@ class AcpRuntime {
     });
   }
 
+  private shouldBypassSessionUpdateRouter(message: unknown): boolean {
+    if (!isSessionUpdateNotification(message)) return false;
+    return isUnknownSessionUpdateTag(message.params) || this.belongsToOtherSession(message.params);
+  }
+
   private observeWireMessage(message: unknown): void {
     if (typeof message !== "object" || message === null) return;
     const record = message as Record<string, unknown>;
-    if (record.method === "session/update") {
-      this.sessionUpdateWireSeqs.push(++this.incomingWireSeq);
+    if (!("id" in record) && record.method === methods.client.session.update) {
+      this.pendingSessionUpdate = {
+        wireSeq: ++this.incomingWireSeq,
+        rawParams: record.params,
+      };
       return;
     }
     const load = this.orderedLoad;
@@ -2938,11 +2947,14 @@ class AcpRuntime {
   }
 
   private enqueueSessionUpdate(notification: SessionNotification): Promise<void> {
-    const wireSeq = this.sessionUpdateWireSeqs.shift() ?? ++this.incomingWireSeq;
+    const pending = this.pendingSessionUpdate;
+    this.pendingSessionUpdate = null;
+    const wireSeq = pending?.wireSeq ?? ++this.incomingWireSeq;
+    const rawParams = pending?.rawParams ?? notification;
     const load = this.orderedLoad;
     const run = () => {
       if (!this.belongsToOtherSession(notification)) this.sessionUpdate(notification, wireSeq);
-      this.notifyOrBacklogObserver(methods.client.session.update, notification);
+      this.notifyOrBacklogObserver(methods.client.session.update, rawParams);
     };
     if (load?.responseSequence !== undefined && wireSeq > load.responseSequence) {
       return this.enqueueNotification(async () => {
@@ -3790,15 +3802,17 @@ function namedSessionId(params: unknown): string | null {
   return typeof params.sessionId === "string" && params.sessionId !== "" ? params.sessionId : null;
 }
 
-function isUnknownSessionUpdateMessage(message: unknown): message is {
+function isSessionUpdateNotification(message: unknown): message is {
   jsonrpc: "2.0";
   method: string;
   params: unknown;
 } {
   if (typeof message !== "object" || message === null || Array.isArray(message)) return false;
   const record = message as Record<string, unknown>;
-  if ("id" in record || record.method !== methods.client.session.update) return false;
-  const params = record.params;
+  return !("id" in record) && record.method === methods.client.session.update;
+}
+
+function isUnknownSessionUpdateTag(params: unknown): boolean {
   if (typeof params !== "object" || params === null) return false;
   const update = (params as Record<string, unknown>).update;
   if (typeof update !== "object" || update === null) return false;
@@ -3824,6 +3838,7 @@ function readPromptUsage(
 
 function routeIncomingMessages(
   stream: Stream,
+  shouldBypassSessionUpdateRouter: (message: unknown) => boolean,
   observeWire: (message: unknown) => void,
   observeOutgoing?: (message: AcpStreamMessage) => void,
 ): Stream {
@@ -3842,16 +3857,22 @@ function routeIncomingMessages(
         })
       : stream.writable,
     readable: stream.readable.pipeThrough(
-      new TransformStream({
-        transform(message, controller) {
-          if (isUnknownSessionUpdateMessage(message)) {
-            controller.enqueue({ ...message, method: UNKNOWN_SESSION_UPDATE_METHOD });
-            return;
-          }
-          observeWire(message);
-          controller.enqueue(message);
+      // highWaterMark: 0 keeps transform() strictly 1-for-1 with the SDK's reader.read() loop
+      // so pendingSessionUpdate always matches the exact message being dispatched.
+      new TransformStream(
+        {
+          transform(message, controller) {
+            if (shouldBypassSessionUpdateRouter(message)) {
+              controller.enqueue({ ...message, method: UNKNOWN_SESSION_UPDATE_METHOD });
+              return;
+            }
+            observeWire(message);
+            controller.enqueue(message);
+          },
         },
-      }),
+        undefined,
+        { highWaterMark: 0 },
+      ),
     ),
   };
 }
