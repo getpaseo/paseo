@@ -45,9 +45,8 @@ export function addExpoTwoWayAudioEventListener<K extends keyof ExpoTwoWayAudioE
   eventName: K,
   handler: (ev: ExpoTwoWayAudioEventMap[K]) => void,
 ): EventSubscription {
-  return addExpoTwoWayAudioEventListenerOn<ExpoTwoWayAudioEventMap, K>(
-    ExpoTwoWayAudioModule,
+  return addExpoTwoWayAudioEventListenerOn<ExpoTwoWayAudioEventMap, K>(ExpoTwoWayAudioModule, {
     eventName,
     handler,
-  );
+  });
 }

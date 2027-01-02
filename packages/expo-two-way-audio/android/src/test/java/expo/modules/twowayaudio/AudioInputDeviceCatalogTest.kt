@@ -104,6 +104,26 @@ class AudioInputDeviceCatalogTest {
     }
 
     @Test
+    fun leavesGenericUsbMicrophonesUnnamedSoTheAppShowsItsOwnTranslatedLabel() {
+        val inputs = listOf(
+            RawAudioDevice(3, AudioDeviceInfo.TYPE_USB_DEVICE, " USB Microphone ", "", isSource = true),
+            RawAudioDevice(4, AudioDeviceInfo.TYPE_USB_HEADSET, "", "", isSource = true),
+            RawAudioDevice(5, AudioDeviceInfo.TYPE_USB_HEADSET, "Blue USB Microphone", "", isSource = true),
+        )
+
+        val catalog = AudioInputDeviceCatalog.build(inputs = inputs, commDevices = emptyList())
+
+        assertEquals(
+            mapOf(
+                "android:usb:usb-microphone" to "",
+                "android:usb" to "",
+                "android:usb:blue-usb-microphone" to "Blue USB Microphone",
+            ),
+            catalog.devices.associate { it.id to it.name },
+        )
+    }
+
+    @Test
     fun marksSystemDefaultInputAsUsbOverWiredOverBuiltInNeverBluetooth() {
         val builtIn = RawAudioDevice(1, AudioDeviceInfo.TYPE_BUILTIN_MIC, "Pixel 8", "", isSource = true)
         val wired = RawAudioDevice(2, AudioDeviceInfo.TYPE_WIRED_HEADSET, "Pixel 8", "", isSource = true)

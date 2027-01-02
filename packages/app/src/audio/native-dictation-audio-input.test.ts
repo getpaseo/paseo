@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type {
   AudioInputDevice,
   AudioInputDevicesChangeEvent,
@@ -9,7 +9,10 @@ import {
   createNativeDictationAudioInputController,
   type NativeDictationAudioInputModule,
 } from "./native-dictation-audio-input";
-import type { DictationAudioInputFallback } from "./dictation-audio-input.types";
+import type {
+  DictationAudioInputFallback,
+  DictationAudioInputSnapshot,
+} from "./dictation-audio-input.types";
 
 const PHONE: AudioInputDevice = {
   id: "android:builtin",
@@ -37,7 +40,8 @@ function createFakeNativeInputModule(
     supported?: boolean;
     devices?: AudioInputDevice[];
     activeDevice?: AudioInputDevice | null;
-    resolveInputDevice?: (deviceId: string) => AudioInputDevice;
+    /** Devices the audio package can describe from their id alone. */
+    resolvable?: AudioInputDevice[];
     onSwitch?: (deviceId: string | null) => Promise<AudioInputRouteState>;
   } = {},
 ) {
@@ -66,8 +70,13 @@ function createFakeNativeInputModule(
     isInputDeviceSelectionSupported: () => supported,
     getInputDevices: () => devices,
     getActiveInputDevice: () => activeDevice,
-    resolveInputDevice:
-      options.resolveInputDevice ?? ((id) => ({ id, name: "", kind: "builtin", isDefault: false })),
+    resolveInputDevice: (id) =>
+      options.resolvable?.find((device) => device.id === id) ?? {
+        id,
+        name: "",
+        kind: "builtin",
+        isDefault: false,
+      },
     async switchDictationInput(deviceId: string | null) {
       switchCalls.push(deviceId);
       if (options.onSwitch) {
@@ -134,15 +143,14 @@ describe("createNativeDictationAudioInputController", () => {
       kind: "usb",
       isDefault: false,
     };
-    const resolveInputDevice = vi.fn(() => nativeResolvedUsb);
     const fake = createFakeNativeInputModule({
       devices: [PHONE, BUDS],
       activeDevice: PHONE,
-      resolveInputDevice,
+      resolvable: [nativeResolvedUsb],
     });
     const controller = createNativeDictationAudioInputController(fake.native);
-    const changes = vi.fn();
-    const unsub = controller.subscribe(changes);
+    const published: DictationAudioInputSnapshot[] = [];
+    const unsub = controller.subscribe(() => published.push(controller.getSnapshot()));
 
     expect(controller.isSupported).toBe(true);
     expect(controller.getSnapshot().devices).toEqual([PHONE, BUDS]);
@@ -151,14 +159,12 @@ describe("createNativeDictationAudioInputController", () => {
 
     // Headset disconnects: removed from live list, resolved from remembered metadata.
     fake.emitDevices([PHONE]);
-    expect(controller.getSnapshot().devices).toEqual([PHONE]);
+    expect(published.at(-1)?.devices).toEqual([PHONE]);
     expect(controller.resolveDisconnectedDevice(BUDS.id)).toEqual(BUDS);
     // Unseen cold-start saved IDs delegate resolution to the audio package.
     expect(controller.resolveDisconnectedDevice("android:usb:shure-mv7")).toEqual(
       nativeResolvedUsb,
     );
-    expect(resolveInputDevice).toHaveBeenCalledWith("android:usb:shure-mv7");
-    expect(changes).toHaveBeenCalled();
 
     unsub();
     expect(fake.listenerCount()).toBe(0);

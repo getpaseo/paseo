@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   addExpoTwoWayAudioEventListenerOn,
   getActiveInputDeviceOn,
@@ -26,26 +26,69 @@ const BUDS: AudioInputDevice = {
   isDefault: false,
 };
 
+/** A native module as each generation of the app binary exposes it, recording what JS calls. */
+function createFakeNativeModule(generation: "legacy" | "dictation" | "input-selection") {
+  const log: string[] = [];
+  const listeners = new Map<string, (ev: unknown) => void>();
+  const record = (name: string, args: unknown[]) => {
+    log.push(`${name}(${args.map((arg) => JSON.stringify(arg)).join(", ")})`);
+  };
+  const nativeModule: AudioInputNativeModule = {
+    toggleRecording(...args) {
+      record("toggleRecording", args);
+      return true;
+    },
+    addListener(eventName: string, listener: (ev: unknown) => void) {
+      listeners.set(eventName, listener);
+      return {
+        remove: () => {
+          listeners.delete(eventName);
+        },
+      };
+    },
+  };
+  if (generation !== "legacy") {
+    nativeModule.startDictation = (...args) => {
+      record("startDictation", args);
+      return true;
+    };
+  }
+  if (generation === "input-selection") {
+    nativeModule.getInputDevices = () => [PHONE, BUDS];
+    nativeModule.getActiveInputDevice = () => PHONE;
+    nativeModule.resolveInputDevice = (id) => ({
+      id,
+      name: "",
+      kind: "bluetooth",
+      isDefault: false,
+    });
+    nativeModule.switchDictationInput = async (...args) => {
+      record("switchDictationInput", args);
+      return { activeDevice: BUDS, switching: false, fallbackReason: null };
+    };
+  }
+  return {
+    nativeModule,
+    log,
+    listenerCount: () => listeners.size,
+    emit: (eventName: string, event: unknown) => listeners.get(eventName)?.(event),
+  };
+}
+
 describe("OTA-safe dictation input device bindings", () => {
   it("reports unsupported and safely falls back on older binaries / iOS", async () => {
-    const startDictation = vi.fn(() => true);
-    const toggleRecording = vi.fn(() => true);
-    const legacyModule: AudioInputNativeModule = {
-      startDictation,
-      toggleRecording,
-      addListener: vi.fn(() => ({ remove: vi.fn() })),
-    };
+    const { nativeModule, log, listenerCount } = createFakeNativeModule("dictation");
 
-    expect(isInputDeviceSelectionSupportedOn(legacyModule)).toBe(false);
-    expect(getInputDevicesOn(legacyModule)).toEqual([]);
-    expect(getActiveInputDeviceOn(legacyModule)).toBeNull();
-    expect(resolveInputDeviceOn(legacyModule, BUDS.id)).toEqual({
+    expect(isInputDeviceSelectionSupportedOn(nativeModule)).toBe(false);
+    expect(getInputDevicesOn(nativeModule)).toEqual([]);
+    expect(getActiveInputDeviceOn(nativeModule)).toBeNull();
+    expect(resolveInputDeviceOn(nativeModule, BUDS.id)).toEqual({
       id: BUDS.id,
       name: "",
       kind: "builtin",
       isDefault: false,
     });
-    await expect(switchDictationInputOn(legacyModule, BUDS.id)).resolves.toEqual({
+    await expect(switchDictationInputOn(nativeModule, BUDS.id)).resolves.toEqual({
       activeDevice: null,
       switching: false,
       fallbackReason: null,
@@ -53,93 +96,64 @@ describe("OTA-safe dictation input device bindings", () => {
     });
 
     // Critical: older 0-arg native startDictation() must be called with 0 arguments.
-    expect(startDictationOn(legacyModule, BUDS.id)).toBe(true);
-    expect(startDictation).toHaveBeenCalledTimes(1);
-    expect(startDictation.mock.calls[0]).toEqual([]);
+    expect(startDictationOn(nativeModule, BUDS.id)).toBe(true);
+    expect(log).toEqual(["startDictation()"]);
 
     // Listener registration is a safe no-op when unsupported.
     const sub = addExpoTwoWayAudioEventListenerOn<
       ExpoTwoWayAudioEventMap,
       "onAudioInputDevicesChange"
-    >(legacyModule, "onAudioInputDevicesChange", () => {});
+    >(nativeModule, { eventName: "onAudioInputDevicesChange", handler: () => {} });
+    expect(listenerCount()).toBe(0);
     sub.remove();
-    expect(legacyModule.addListener).not.toHaveBeenCalled();
   });
 
   it("falls back to toggleRecording(true) when startDictation is absent", () => {
-    const toggleRecording = vi.fn(() => true);
-    const veryOldModule: AudioInputNativeModule = {
-      toggleRecording,
-      addListener: vi.fn(() => ({ remove: vi.fn() })),
-    };
+    const { nativeModule, log } = createFakeNativeModule("legacy");
 
-    expect(startDictationOn(veryOldModule, BUDS.id)).toBe(true);
-    expect(toggleRecording).toHaveBeenCalledWith(true);
+    expect(startDictationOn(nativeModule, BUDS.id)).toBe(true);
+    expect(log).toEqual(["toggleRecording(true)"]);
   });
 
   it("forwards device queries, startDictation(deviceId), switchDictationInput, and events when supported", async () => {
-    const listeners = new Map<string, (ev: unknown) => void>();
-    const startDictation = vi.fn(() => true);
-    const switchDictationInput = vi.fn(async () => ({
-      activeDevice: BUDS,
-      switching: false,
-      fallbackReason: null,
-    }));
-    const supportedModule: AudioInputNativeModule = {
-      toggleRecording: vi.fn(() => true),
-      startDictation,
-      getInputDevices: () => [PHONE, BUDS],
-      getActiveInputDevice: () => PHONE,
-      resolveInputDevice: (deviceId: string) => ({
-        id: deviceId,
-        name: "",
-        kind: "bluetooth",
-        isDefault: false,
-      }),
-      switchDictationInput,
-      addListener: vi.fn((eventName: string, listener: (ev: unknown) => void) => {
-        listeners.set(eventName, listener);
-        return {
-          remove: () => {
-            listeners.delete(eventName);
-          },
-        };
-      }),
-    };
+    const { nativeModule, log, listenerCount, emit } = createFakeNativeModule("input-selection");
 
-    expect(isInputDeviceSelectionSupportedOn(supportedModule)).toBe(true);
-    expect(getInputDevicesOn(supportedModule)).toEqual([PHONE, BUDS]);
-    expect(getActiveInputDeviceOn(supportedModule)).toEqual(PHONE);
-    expect(resolveInputDeviceOn(supportedModule, BUDS.id)).toEqual({
+    expect(isInputDeviceSelectionSupportedOn(nativeModule)).toBe(true);
+    expect(getInputDevicesOn(nativeModule)).toEqual([PHONE, BUDS]);
+    expect(getActiveInputDeviceOn(nativeModule)).toEqual(PHONE);
+    expect(resolveInputDeviceOn(nativeModule, BUDS.id)).toEqual({
       id: BUDS.id,
       name: "",
       kind: "bluetooth",
       isDefault: false,
     });
 
-    expect(startDictationOn(supportedModule, BUDS.id)).toBe(true);
-    expect(startDictation).toHaveBeenCalledWith(BUDS.id);
-
-    expect(startDictationOn(supportedModule)).toBe(true);
-    expect(startDictation).toHaveBeenLastCalledWith(null);
-
-    await expect(switchDictationInputOn(supportedModule, BUDS.id)).resolves.toEqual({
+    expect(startDictationOn(nativeModule, BUDS.id)).toBe(true);
+    expect(startDictationOn(nativeModule)).toBe(true);
+    await expect(switchDictationInputOn(nativeModule, BUDS.id)).resolves.toEqual({
       activeDevice: BUDS,
       switching: false,
       fallbackReason: null,
     });
-    expect(switchDictationInput).toHaveBeenCalledWith(BUDS.id);
+    expect(log).toEqual([
+      `startDictation("${BUDS.id}")`,
+      "startDictation(null)",
+      `switchDictationInput("${BUDS.id}")`,
+    ]);
 
     const seenDevices: AudioInputDevice[][] = [];
     const sub = addExpoTwoWayAudioEventListenerOn<
       ExpoTwoWayAudioEventMap,
       "onAudioInputDevicesChange"
-    >(supportedModule, "onAudioInputDevicesChange", (ev) => {
-      seenDevices.push(ev.devices);
+    >(nativeModule, {
+      eventName: "onAudioInputDevicesChange",
+      handler: (ev) => {
+        seenDevices.push(ev.devices);
+      },
     });
-    listeners.get("onAudioInputDevicesChange")?.({ devices: [PHONE, BUDS] });
+    emit("onAudioInputDevicesChange", { devices: [PHONE, BUDS] });
     expect(seenDevices).toEqual([[PHONE, BUDS]]);
     sub.remove();
-    expect(listeners.size).toBe(0);
+    expect(listenerCount()).toBe(0);
   });
 });

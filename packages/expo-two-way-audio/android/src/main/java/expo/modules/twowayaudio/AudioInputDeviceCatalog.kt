@@ -99,6 +99,7 @@ class AudioInputDeviceCatalog private constructor(
         const val BUILTIN_ID = "android:builtin"
         const val WIRED_ID = "android:wired"
         private const val USB_ID_PREFIX = "android:usb"
+        private const val GENERIC_USB_NAME = "USB microphone"
         private const val BT_ID_PREFIX = "android:bt:"
         private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
 
@@ -216,6 +217,8 @@ class AudioInputDeviceCatalog private constructor(
             AudioDeviceInfo.TYPE_USB_DEVICE,
             AudioDeviceInfo.TYPE_USB_ACCESSORY -> {
                 val cleanName = raw.productName.trim()
+                // A generic product name is no name. The app then shows its own translated label.
+                val name = if (cleanName.equals(GENERIC_USB_NAME, ignoreCase = true)) "" else cleanName
                 val key = stableSlug(raw.productName) ?: stableSlug(raw.address)
                 val id = if (key != null) "$USB_ID_PREFIX:$key" else USB_ID_PREFIX
                 val priority = when (raw.type) {
@@ -225,7 +228,7 @@ class AudioInputDeviceCatalog private constructor(
                 }
                 ClassifiedDevice(
                     id = id,
-                    name = cleanName,
+                    name = name,
                     kind = AudioInputDeviceKind.USB,
                     priority = priority,
                     systemId = raw.systemId,

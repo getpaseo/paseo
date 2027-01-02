@@ -120,8 +120,7 @@ export function addExpoTwoWayAudioEventListenerOn<
   K extends keyof TEventMap & string,
 >(
   nativeModule: AudioInputNativeModule,
-  eventName: K,
-  handler: (ev: TEventMap[K]) => void,
+  { eventName, handler }: { eventName: K; handler: (ev: TEventMap[K]) => void },
 ): EventSubscription {
   if (
     (eventName === "onAudioInputDevicesChange" || eventName === "onAudioInputRouteChange") &&

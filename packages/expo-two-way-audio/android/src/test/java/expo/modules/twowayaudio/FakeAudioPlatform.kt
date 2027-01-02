@@ -57,8 +57,9 @@ internal class FakeAudioPlatform : AudioPlatform {
         check(requested == headset.systemId) { "Expected a request for ${headset.systemId}, got $requested" }
     }
 
+    /** A link that completes after the app let go of the route does not give the app the headset. */
     fun connect(headset: RawAudioDevice) {
-        communicationDeviceId = headset.systemId
+        if (route == Route.HEADSET) communicationDeviceId = headset.systemId
         observers.forEach { it(headset.systemId) }
     }
 
