@@ -8,6 +8,7 @@ import {
   hasTouchPrimaryPointer as hasGpuiTouchPrimaryPointer,
   useIsTouchPrimaryPointer as useGpuiIsTouchPrimaryPointer,
   usePointerCapabilities as useGpuiPointerCapabilities,
+  usePrefersFinePointer as useGpuiPrefersFinePointer,
 } from "./pointer-capabilities.gpui";
 
 class FakeMediaQueryList {
@@ -39,6 +40,10 @@ function createFakeDisplay(initial: {
 }) {
   const queries = {
     finePointer: new FakeMediaQueryList("(hover: hover) and (pointer: fine)", initial.finePointer),
+    secondaryMouse: new FakeMediaQueryList(
+      "(any-hover: hover) and (any-pointer: fine)",
+      initial.finePointer,
+    ),
     touchScreen: new FakeMediaQueryList("(any-pointer: coarse)", initial.touchScreen),
     touchPrimaryPointer: new FakeMediaQueryList(
       "(pointer: coarse)",
@@ -54,6 +59,28 @@ function createFakeDisplay(initial: {
 }
 
 describe("pointer capabilities", () => {
+  it("keeps desktop controls when a computer starts before its mouse connects", () => {
+    const display = createFakeDisplay({ finePointer: false, touchScreen: false });
+    const source = createPointerCapabilitiesSource(display.matchMedia);
+    expect(source.getSnapshot()).toEqual({ finePointer: true, touchScreen: false });
+  });
+
+  it("keeps touch controls when a tablet's secondary mouse connects and disconnects", () => {
+    const display = createFakeDisplay({
+      finePointer: false,
+      touchScreen: true,
+      touchPrimaryPointer: true,
+    });
+    const source = createPointerCapabilitiesSource(display.matchMedia);
+    const touchControls = { finePointer: false, touchScreen: true };
+    expect(source.getSnapshot()).toEqual(touchControls);
+    display.queries.secondaryMouse.setMatches(true);
+    expect(source.getSnapshot()).toEqual(touchControls);
+    display.queries.secondaryMouse.setMatches(false);
+    expect(source.getSnapshot()).toEqual(touchControls);
+    expect(source.hasTouchPrimaryPointer()).toBe(true);
+  });
+
   it("reports a hybrid touch laptop as both a fine pointer and a touch screen", () => {
     const display = createFakeDisplay({ finePointer: true, touchScreen: true });
     const source = createPointerCapabilitiesSource(display.matchMedia);
@@ -154,6 +181,7 @@ describe("pointer capabilities per target", () => {
   it("reports fine pointer without touch screen on GPUI", () => {
     expect(useGpuiPointerCapabilities()).toEqual({ finePointer: true, touchScreen: false });
     expect(hasGpuiFinePointer()).toBe(true);
+    expect(useGpuiPrefersFinePointer()).toBe(true);
     expect(hasGpuiTouchPrimaryPointer()).toBe(false);
     expect(useGpuiIsTouchPrimaryPointer()).toBe(false);
   });

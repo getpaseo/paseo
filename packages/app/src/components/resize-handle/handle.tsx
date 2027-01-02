@@ -3,7 +3,6 @@ import { View, type PointerEvent as RNPointerEvent } from "react-native";
 import { GestureDetector, type GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
-import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { DragCursor } from "./drag-cursor";
 import {
   resolvePointerHandleGeometry,
@@ -13,9 +12,13 @@ import {
 import { resolveResizeHandleCursor } from "./split-drag";
 
 /** How a handle is dragged: a Gesture Handler pan, or a raw DOM pointer press. */
-export type ResizeDrag =
+export type ResizeDrag = (
   | { gesture: GestureType; onPointerDown?: never }
-  | { onPointerDown: (event: RNPointerEvent) => void; gesture?: never };
+  | { onPointerDown: (event: RNPointerEvent) => void; gesture?: never }
+) & {
+  /** Whether the handle renders as a fine-pointer strip or touch grip, held across active drags. */
+  finePointer: boolean;
+};
 
 export interface ResizeHandleProps {
   placement: ResizeHandlePlacement;
@@ -36,8 +39,7 @@ const HIGHLIGHT_DELAY_MS = 100;
  * changes opacity, so hovering never creates or removes a view.
  */
 export function ResizeHandle(props: ResizeHandleProps) {
-  const { finePointer } = usePointerCapabilities();
-  return finePointer ? <PointerHandle {...props} /> : <TouchHandle {...props} />;
+  return props.drag.finePointer ? <PointerHandle {...props} /> : <TouchHandle {...props} />;
 }
 
 /** True once the pointer has rested on the handle, so crossing it does not flash the line. */

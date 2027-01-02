@@ -4,7 +4,7 @@ import { Gesture } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { isWeb } from "@/constants/platform";
-import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { usePrefersFinePointer } from "@/hooks/pointer-capabilities";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { RESIZE_ACTIVATION_OFFSET, RESIZE_FAIL_OFFSET } from "./geometry";
 import type { ResizeDrag } from "./handle";
@@ -95,9 +95,6 @@ export function useAxisResizeDrag<TSettled = void>({
   onActiveChange,
   webPointer = false,
 }: AxisResizeDragInput<TSettled>): AxisResizeDrag {
-  const { finePointer } = usePointerCapabilities();
-  const useWebPointer =
-    webPointer && resolveResizeHandleInteraction({ finePointer, isWeb }) === "web-pointer";
   const pressPos = useSharedValue(0);
   const activeWorklet = useSharedValue(false);
   const [pressed, setPressed] = useState(false);
@@ -108,6 +105,16 @@ export function useAxisResizeDrag<TSettled = void>({
   if (!enabled && pressed) {
     setPressed(false);
   }
+
+  const preferredFinePointer = usePrefersFinePointer();
+  // Freeze the handle mode and drag transport until release so a pointer or media query change
+  // mid-drag cannot swap the mounted element or GestureDetector while held.
+  const [finePointer, setFinePointer] = useState(preferredFinePointer);
+  if ((!enabled || !pressed) && finePointer !== preferredFinePointer) {
+    setFinePointer(preferredFinePointer);
+  }
+  const useWebPointer =
+    webPointer && resolveResizeHandleInteraction({ finePointer, isWeb }) === "web-pointer";
 
   const runBeforeWebStart = useStableEvent(() => {
     onBeforeWebStart?.();
@@ -368,8 +375,9 @@ export function useAxisResizeDrag<TSettled = void>({
   ]);
 
   const drag = useMemo<ResizeDrag>(
-    () => (useWebPointer ? { onPointerDown: handlePointerDown } : { gesture }),
-    [gesture, handlePointerDown, useWebPointer],
+    () =>
+      useWebPointer ? { onPointerDown: handlePointerDown, finePointer } : { gesture, finePointer },
+    [finePointer, gesture, handlePointerDown, useWebPointer],
   );
 
   return { drag, pressed };

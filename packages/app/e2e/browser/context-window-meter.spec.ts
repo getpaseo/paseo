@@ -129,6 +129,28 @@ const DESKTOP = { width: 1440, height: 900 };
 const COMPACT = { width: 390, height: 844 };
 const LOGIN_EXPIRED = /^Sign-in expired .*Run claude to refresh it\.$/;
 
+test("the first touch opens context details and moving the mouse keeps them open", async ({
+  page,
+  agent,
+}) => {
+  await page.setViewportSize(DESKTOP);
+  await openAgent(page, agent);
+  const meter = page.getByTestId("context-window-meter");
+  await expect(meter).toBeVisible();
+  await page.mouse.move(0, 0);
+  const point = await meter.evaluate((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { x: x + width / 2, y: y + height / 2 };
+  });
+  const session = await page.context().newCDPSession(page);
+  await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect(contextWindowDetails(page).getByRole("button", { name: "Close" })).toBeVisible();
+  await page.mouse.move(100, 100);
+  await closeContextWindowSheet(page);
+  await hoverContextWindowMeter(page);
+});
+
 for (const layout of [
   {
     name: "desktop",
