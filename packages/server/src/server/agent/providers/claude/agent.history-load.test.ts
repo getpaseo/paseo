@@ -1261,4 +1261,119 @@ describe("ClaudeAgentSession persisted history load", () => {
       );
     },
   );
+
+  test("rolls back streamed subagent history in SQLite when streamHistory fails halfway", async () => {
+    const database = openTestTimelineDatabase();
+    const timeline = createStoredAgentTimeline(database);
+    const parentFile = transcriptPath();
+    const subagentsDir = path.join(parentFile.slice(0, -".jsonl".length), "subagents");
+    mkdirSync(subagentsDir, { recursive: true });
+    writeFileSync(
+      parentFile,
+      [
+        { type: "user", uuid: "u1", message: { content: "run child" } },
+        {
+          type: "assistant",
+          uuid: "a1",
+          message: {
+            content: [
+              { type: "tool_use", id: "task-1", name: "Task", input: { description: "c1" } },
+            ],
+          },
+        },
+        {
+          type: "user",
+          uuid: "u2",
+          message: { content: [{ type: "tool_result", tool_use_id: "task-1", content: "done" }] },
+        },
+      ]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n"),
+    );
+    writeFileSync(
+      path.join(subagentsDir, "agent-c1.meta.json"),
+      JSON.stringify({ toolUseId: "task-1" }),
+    );
+    writeFileSync(
+      path.join(subagentsDir, "agent-c1.jsonl"),
+      [
+        {
+          type: "assistant",
+          uuid: "c-a1",
+          isSidechain: true,
+          agentId: "c1",
+          message: { content: [{ type: "text", text: "child msg 1" }] },
+        },
+        {
+          type: "assistant",
+          uuid: "c-a2",
+          isSidechain: true,
+          agentId: "c1",
+          message: { content: [{ type: "text", text: "child msg 2" }], stop_reason: "end_turn" },
+        },
+      ]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n"),
+    );
+
+    const client = new ClaudeAgentClient({
+      logger: pino({ level: "silent" }),
+      queryFactory: () => {
+        throw new Error("history load must not start a query");
+      },
+      resolveBinary: async () => process.execPath,
+      resolveVersion: async () => "2.1.220",
+    });
+
+    let failOnce = true;
+    const originalResume = client.resumeSession.bind(client);
+    vi.spyOn(client, "resumeSession").mockImplementation(async (...args) => {
+      const session = await originalResume(...args);
+      if (!failOnce) return session;
+      failOnce = false;
+      const originalStream = session.streamHistory.bind(session);
+      session.streamHistory = async function* () {
+        let sawChildTimeline = false;
+        for await (const event of originalStream()) {
+          yield event;
+          if (event.type === "provider_subagent" && event.event.type === "timeline") {
+            sawChildTimeline = true;
+            throw new Error("simulated stream failure mid-child");
+          }
+        }
+        expect(sawChildTimeline).toBe(true);
+      };
+      return session;
+    });
+
+    const manager = new AgentManager({
+      clients: { claude: client },
+      logger: pino({ level: "silent" }),
+      timeline,
+    });
+    const agentId = "00000000-0000-4000-8000-000000006176";
+    const handle = { provider: "claude" as const, sessionId: SESSION_ID };
+
+    try {
+      await expect(manager.resumeAgentFromPersistence(handle, { cwd }, agentId)).rejects.toThrow(
+        "simulated stream failure mid-child",
+      );
+      expect(manager.getAgent(agentId)).toBeNull();
+      expect(await timeline.describe({ agentId })).toBeNull();
+      expect(await timeline.listChildren(agentId)).toEqual([]);
+
+      // Retrying once the stream succeeds imports parent and full child history cleanly.
+      await manager.resumeAgentFromPersistence(handle, { cwd }, agentId);
+      const children = await manager.listProviderSubagents(agentId);
+      expect(children).toMatchObject([{ id: "task-1", status: "completed" }]);
+      const childPage = await manager.fetchProviderSubagentTimeline(agentId, "task-1");
+      expect(childPage.rows.map((row) => row.item)).toEqual([
+        { type: "assistant_message", messageId: "c-a1", text: "child msg 1" },
+        { type: "assistant_message", messageId: "c-a2", text: "child msg 2" },
+      ]);
+    } finally {
+      await manager.closeAgent(agentId).catch(() => {});
+      await timeline.close();
+    }
+  });
 });

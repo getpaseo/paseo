@@ -8620,6 +8620,34 @@ export class AgentManager {
       await this.timeline.create(scope, { timestamp: now.toISOString() }, { inMemory });
       return { kind: "created" };
     }
+    if (!inMemory) {
+      const subagentIngestor = await this.providerSubagents.createHistoryIngestor(agentId, {
+        collectUpdates: false,
+      });
+      try {
+        const history = await this.readProviderHistory(session.streamHistory(), {
+          onSubagentEvent: (event) => subagentIngestor.push(event),
+        });
+        await subagentIngestor.flush();
+        const result = await this.timeline.importHistory(scope, history.entries, {
+          timestamp: now.toISOString(),
+          inMemory,
+        });
+        return result.kind === "imported"
+          ? {
+              kind: "imported",
+              subagents: [],
+              ...(history.sessionMetrics !== undefined
+                ? { sessionMetrics: history.sessionMetrics }
+                : {}),
+            }
+          : { kind: "kept" };
+      } catch (error) {
+        // A stream that fails halfway must leave neither parent nor child history behind.
+        await this.timeline.delete(scope).catch(() => {});
+        throw error;
+      }
+    }
     const history = await this.readProviderHistory(session.streamHistory());
     const result = await this.timeline.importHistory(scope, history.entries, {
       timestamp: now.toISOString(),
@@ -8638,10 +8666,14 @@ export class AgentManager {
 
   /**
    * Reads a provider history to its end before anything is written, so a stream that fails
-   * halfway changes nothing.
+   * halfway changes nothing. When `onSubagentEvent` is supplied, provider subagent events are
+   * streamed directly to the caller instead of buffered in memory.
    */
   private async readProviderHistory(
     stream: AsyncIterable<AgentStreamEvent>,
+    options?: {
+      onSubagentEvent?: (event: ProviderSubagentStreamEvent) => Promise<void> | void;
+    },
   ): Promise<ProviderHistory> {
     const history: ProviderHistory = { entries: [], subagents: [], replies: [] };
     // Finds the footer row a replayed turn's stats belong on, by the same rule live turns use.
@@ -8649,7 +8681,11 @@ export class AgentManager {
     for await (const rawEvent of stream) {
       const event = limitAgentStreamEventContent(rawEvent);
       if (event.type === "provider_subagent") {
-        history.subagents.push(event);
+        if (options?.onSubagentEvent) {
+          await options.onSubagentEvent(event);
+        } else {
+          history.subagents.push(event);
+        }
       } else if (event.type === "timeline") {
         if (
           event.historyReply &&

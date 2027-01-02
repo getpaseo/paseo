@@ -75,6 +75,13 @@ function stickyField<T>(next: T | undefined, previous: T | null | undefined): T 
   return next === undefined ? (previous ?? null) : next;
 }
 
+const TIMELINE_BATCH_CHUNK_SIZE = 64;
+
+export interface ProviderSubagentHistoryIngestor {
+  push(entry: { provider: AgentProvider; event: ProviderSubagentInputEvent }): Promise<void>;
+  flush(): Promise<ProviderSubagentStoreEvent[]>;
+}
+
 /**
  * Applies provider child events to the parent's timeline, which stores each child's descriptor,
  * history and retirement next to the parent's own history.
@@ -199,6 +206,87 @@ export class ProviderSubagentStore {
   }
 
   /**
+   * Streams child events from a provider history read into the timeline in bounded chunks so large
+   * child transcripts never buffer their full history or committed rows in memory.
+   */
+  async createHistoryIngestor(
+    parentAgentId: string,
+    options?: { settleRunning?: boolean; collectUpdates?: boolean },
+  ): Promise<ProviderSubagentHistoryIngestor> {
+    const collectUpdates = options?.collectUpdates !== false;
+    const held = new Map(
+      (await this.timeline.listChildren(parentAgentId)).map((child) => [child.subagentId, child]),
+    );
+    const settlements = new Map<
+      string,
+      { provider: AgentProvider; event: ProviderSubagentInputEvent }
+    >();
+    const updates: ProviderSubagentStoreEvent[] = [];
+    let pending: {
+      provider: AgentProvider;
+      subagentId: string;
+      items: Array<{ item: AgentTimelineItem; timestamp?: string }>;
+    } | null = null;
+
+    const flushPendingTimeline = async (): Promise<void> => {
+      if (!pending || pending.items.length === 0) {
+        pending = null;
+        return;
+      }
+      const { provider, subagentId, items } = pending;
+      pending = null;
+      if (collectUpdates) {
+        const committed = await this.applyTimelineBatch(parentAgentId, provider, subagentId, items);
+        for (const update of committed) updates.push(update);
+      } else {
+        await this.timeline.recordChildEntries(
+          childScope(parentAgentId, subagentId),
+          items.map((entry) => ({ item: entry.item, provider, timestamp: entry.timestamp })),
+        );
+      }
+    };
+
+    return {
+      push: async (entry) => {
+        const { provider, event } = entry;
+        const child = held.get(event.id);
+        if (child) {
+          if (!options?.settleRunning || child.descriptor?.status !== "running") return;
+          if (event.type !== "upsert" || !event.status) return;
+          const { id, status, subtitle } = event;
+          settlements.set(id, { provider, event: { type: "upsert", id, status, subtitle } });
+          return;
+        }
+        if (event.type === "timeline") {
+          if (pending && (pending.provider !== provider || pending.subagentId !== event.id)) {
+            await flushPendingTimeline();
+          }
+          if (!pending) {
+            pending = { provider, subagentId: event.id, items: [] };
+          }
+          pending.items.push({ item: event.item, timestamp: event.timestamp });
+          if (pending.items.length >= TIMELINE_BATCH_CHUNK_SIZE) {
+            await flushPendingTimeline();
+          }
+          return;
+        }
+        await flushPendingTimeline();
+        const update = await this.apply(parentAgentId, provider, event);
+        if (collectUpdates && update) updates.push(update);
+      },
+      flush: async () => {
+        await flushPendingTimeline();
+        for (const entry of settlements.values()) {
+          const update = await this.apply(parentAgentId, entry.provider, entry.event);
+          if (collectUpdates && update) updates.push(update);
+        }
+        settlements.clear();
+        return updates;
+      },
+    };
+  }
+
+  /**
    * Applies the child events of a provider history read. Children the parent already holds,
    * listed or retired, keep what is stored: like the parent's, their owned history is never
    * changed. With `settleRunning` the caller knows no child can still be running, as before a
@@ -211,24 +299,11 @@ export class ProviderSubagentStore {
     options?: { settleRunning?: boolean },
   ): Promise<ProviderSubagentStoreEvent[]> {
     if (events.length === 0) return [];
-    const held = new Map(
-      (await this.timeline.listChildren(parentAgentId)).map((child) => [child.subagentId, child]),
-    );
-    const unseen: Array<(typeof events)[number]> = [];
-    const settlements = new Map<string, (typeof events)[number]>();
+    const ingestor = await this.createHistoryIngestor(parentAgentId, options);
     for (const entry of events) {
-      const { provider, event } = entry;
-      const child = held.get(event.id);
-      if (!child) {
-        unseen.push(entry);
-        continue;
-      }
-      if (!options?.settleRunning || child.descriptor?.status !== "running") continue;
-      if (event.type !== "upsert" || !event.status) continue;
-      const { id, status, subtitle } = event;
-      settlements.set(id, { provider, event: { type: "upsert", id, status, subtitle } });
+      await ingestor.push(entry);
     }
-    return this.applyBatch(parentAgentId, [...unseen, ...settlements.values()]);
+    return ingestor.flush();
   }
 
   /** The parent's listed children, oldest first. Retired children are not listed. */

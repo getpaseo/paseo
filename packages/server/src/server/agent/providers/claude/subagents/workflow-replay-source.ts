@@ -45,6 +45,91 @@ export function parseClaudeWorkflowRun(contents: string): ClaudeWorkflowRun | nu
  * provider runtime was recreated, so replay terminalizes it as failed instead of resurrecting a
  * row that can never receive another update.
  */
+/** Resolve the tool call IDs declared by persisted workflow runs without reading child entries. */
+export async function resolveReplayWorkflowIds(input: {
+  workflows: readonly ClaudeWorkflowRun[];
+  parentEntries: Iterable<ClaudeWorkflowParentEntry> | AsyncIterable<ClaudeWorkflowParentEntry>;
+}): Promise<Set<string>> {
+  if (input.workflows.length === 0) return new Set();
+  const runIds = new Set(input.workflows.map((workflow) => workflow.runId));
+  const toolCallIdByRunId = await readWorkflowLinks(input.parentEntries, runIds);
+  return new Set(toolCallIdByRunId.values());
+}
+
+/**
+ * Stream workflow observations from Claude's persisted run summaries without retaining child
+ * timeline payloads in memory.
+ */
+export async function* streamReplayWorkflows(input: {
+  workflows: readonly ClaudeWorkflowRun[];
+  parentEntries: Iterable<ClaudeWorkflowParentEntry> | AsyncIterable<ClaudeWorkflowParentEntry>;
+  /** Repeatable entries in chronological order, supplied by the transcript reader. */
+  entriesByRunId?: ReadonlyMap<
+    string,
+    Iterable<ClaudeReplayEntry> | AsyncIterable<ClaudeReplayEntry>
+  >;
+  convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
+}): AsyncGenerator<SubagentObservation> {
+  if (input.workflows.length === 0) return;
+  const runIds = new Set(input.workflows.map((workflow) => workflow.runId));
+  const toolCallIdByRunId = await readWorkflowLinks(input.parentEntries, runIds);
+
+  for (const workflow of input.workflows) {
+    const id = toolCallIdByRunId.get(workflow.runId);
+    if (!id) continue;
+    const description = readString(workflow.summary) ?? readString(workflow.workflowName);
+    const startedAt = normalizeEpochTimestamp(workflow.startTime);
+    const finishedAt = normalizeIsoTimestamp(workflow.timestamp);
+
+    yield {
+      kind: "declared",
+      id,
+      toolCallId: id,
+      title: "Workflow",
+      ...(description ? { description } : {}),
+      ...(startedAt ? { timestamp: startedAt } : {}),
+    };
+    if (description) {
+      yield {
+        kind: "timeline",
+        id,
+        item: { type: "user_message", text: description },
+        ...(startedAt ? { timestamp: startedAt } : {}),
+      };
+    }
+
+    yield* streamWorkflowTimeline({
+      id,
+      result: workflow.result,
+      entries: input.entriesByRunId?.get(workflow.runId) ?? [],
+      convertEntry: input.convertEntry,
+      finishedAt,
+    });
+
+    const subtitle = buildClaudeSubagentSubtitle({
+      title: "Workflow",
+      ...(readString(workflow.defaultModel) ? { model: workflow.defaultModel } : {}),
+      ...(typeof workflow.totalTokens === "number"
+        ? { usage: { totalTokens: workflow.totalTokens } }
+        : {}),
+    });
+    if (subtitle) {
+      yield {
+        kind: "subtitle",
+        id,
+        subtitle,
+        ...(finishedAt ? { timestamp: finishedAt } : {}),
+      };
+    }
+    yield {
+      kind: "status",
+      id,
+      status: replayWorkflowStatus(workflow.status),
+      ...(finishedAt ? { timestamp: finishedAt } : {}),
+    };
+  }
+}
+
 export async function observeReplayWorkflows(input: {
   workflows: readonly ClaudeWorkflowRun[];
   parentEntries: Iterable<ClaudeWorkflowParentEntry> | AsyncIterable<ClaudeWorkflowParentEntry>;
@@ -55,104 +140,51 @@ export async function observeReplayWorkflows(input: {
   >;
   convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
 }): Promise<SubagentObservation[]> {
-  if (input.workflows.length === 0) return [];
-  const runIds = new Set(input.workflows.map((workflow) => workflow.runId));
-  const toolCallIdByRunId = await readWorkflowLinks(input.parentEntries, runIds);
   const observations: SubagentObservation[] = [];
-
-  for (const workflow of input.workflows) {
-    const id = toolCallIdByRunId.get(workflow.runId);
-    if (!id) continue;
-    const description = readString(workflow.summary) ?? readString(workflow.workflowName);
-    const startedAt = normalizeEpochTimestamp(workflow.startTime);
-    const finishedAt = normalizeIsoTimestamp(workflow.timestamp);
-
-    observations.push({
-      kind: "declared",
-      id,
-      toolCallId: id,
-      title: "Workflow",
-      ...(description ? { description } : {}),
-      ...(startedAt ? { timestamp: startedAt } : {}),
-    });
-    if (description) {
-      observations.push({
-        kind: "timeline",
-        id,
-        item: { type: "user_message", text: description },
-        ...(startedAt ? { timestamp: startedAt } : {}),
-      });
-    }
-
-    for (const observation of await observeWorkflowTimeline({
-      id,
-      result: workflow.result,
-      entries: input.entriesByRunId?.get(workflow.runId) ?? [],
-      convertEntry: input.convertEntry,
-      finishedAt,
-    })) {
-      observations.push(observation);
-    }
-
-    const subtitle = buildClaudeSubagentSubtitle({
-      title: "Workflow",
-      ...(readString(workflow.defaultModel) ? { model: workflow.defaultModel } : {}),
-      ...(typeof workflow.totalTokens === "number"
-        ? { usage: { totalTokens: workflow.totalTokens } }
-        : {}),
-    });
-    if (subtitle) {
-      observations.push({
-        kind: "subtitle",
-        id,
-        subtitle,
-        ...(finishedAt ? { timestamp: finishedAt } : {}),
-      });
-    }
-    observations.push({
-      kind: "status",
-      id,
-      status: replayWorkflowStatus(workflow.status),
-      ...(finishedAt ? { timestamp: finishedAt } : {}),
-    });
+  for await (const observation of streamReplayWorkflows(input)) {
+    observations.push(observation);
   }
-
   return observations;
 }
 
-async function observeWorkflowTimeline(input: {
+async function* streamWorkflowTimeline(input: {
   id: string;
   result: unknown;
   entries: Iterable<ClaudeReplayEntry> | AsyncIterable<ClaudeReplayEntry>;
   convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
   finishedAt?: string;
-}): Promise<SubagentObservation[]> {
-  const observations: SubagentObservation[] = [];
-  const replayedAssistantText = new Set<string>();
+}): AsyncGenerator<SubagentObservation> {
+  const resultText = formatClaudeWorkflowResult(input.result);
+  const expectedResultText = resultText?.trim();
+  let sawResultText = false;
 
   for await (const entry of input.entries) {
     const timestamp = normalizeProviderReplayTimestamp(entry.timestamp);
     const items = (await input.convertEntry?.(entry)) ?? [];
     for (const item of items) {
-      if (item.type === "assistant_message") replayedAssistantText.add(item.text.trim());
-      observations.push({
+      if (
+        expectedResultText &&
+        item.type === "assistant_message" &&
+        item.text.trim() === expectedResultText
+      ) {
+        sawResultText = true;
+      }
+      yield {
         kind: "timeline",
         id: input.id,
         item,
         ...(timestamp ? { timestamp } : {}),
-      });
+      };
     }
   }
 
-  const resultText = formatClaudeWorkflowResult(input.result);
-  if (!resultText || replayedAssistantText.has(resultText.trim())) return observations;
-  observations.push({
+  if (!resultText || sawResultText) return;
+  yield {
     kind: "timeline",
     id: input.id,
     item: { type: "assistant_message", text: resultText },
     ...(input.finishedAt ? { timestamp: input.finishedAt } : {}),
-  });
-  return observations;
+  };
 }
 
 async function readWorkflowLinks(
