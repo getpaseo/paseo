@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { expect, test } from "../support/fixtures";
 import {
   apiKeyInput,
@@ -231,4 +233,91 @@ test("opens an unknown provider sheet and lets the user switch back to Local", a
   await expect
     .poll(() => readPersistedSpeechSite("dictation.stt"))
     .toMatchObject({ provider: "local" });
+});
+
+test("discovers models from custom OpenAI-compatible /models endpoints and falls back silently on 404", async ({
+  page,
+}) => {
+  const authHeaders: Array<string | undefined> = [];
+  const server = createServer((req, res) => {
+    const json = (status: number, body: unknown) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    if (req.url === "/v1/models") {
+      json(200, { data: [{ id: "llama-3.3-70b" }, { id: "voxtral-small-transcribe-3-1" }] });
+      return;
+    }
+    if (req.url === "/auth/v1/models") {
+      authHeaders.push(req.headers.authorization);
+      if (req.headers.authorization !== "Bearer sk-e2e-models") {
+        json(401, { error: "unauthorized" });
+        return;
+      }
+      json(200, { data: [{ id: "voxtral-mini-transcribe-3-1" }] });
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    await openVoiceSettings(page);
+
+    await test.step("populates and selects a discovered model from a keyless custom endpoint", async () => {
+      const sheet = await openSpeechSite(page, "Listening");
+      await baseUrlInput(sheet).fill(`${origin}/v1`);
+      await sheet.getByRole("button", { name: /^Model: / }).click();
+      const option = page.getByRole("option", {
+        name: "voxtral-small-transcribe-3-1",
+        exact: true,
+      });
+      await expect(option).toBeVisible();
+      await option.click();
+      await saveSpeechSite(sheet);
+      await expectSheetClosed(page);
+      await expect
+        .poll(() => readSpeechSite("voiceMode.stt"))
+        .toMatchObject({
+          provider: "openai",
+          baseUrl: `${origin}/v1`,
+          model: "voxtral-small-transcribe-3-1",
+        });
+    });
+
+    await test.step("authenticates discovery with draft and saved API keys", async () => {
+      const sheet = await openSpeechSite(page, "Listening");
+      await apiKeyInput(sheet).fill("sk-e2e-models");
+      await baseUrlInput(sheet).fill(`${origin}/auth/v1`);
+      await sheet.getByRole("button", { name: /^Model: / }).click();
+      const mini = page.getByRole("option", { name: "voxtral-mini-transcribe-3-1", exact: true });
+      await expect(mini).toBeVisible();
+      await mini.click();
+      await saveSpeechSite(sheet);
+      await expectSheetClosed(page);
+
+      // Reopen without re-entering the key: daemon reuses its saved key for the same origin.
+      const reopened = await openSpeechSite(page, "Listening");
+      await reopened.getByRole("button", { name: /^Model: / }).click();
+      await expect(mini).toBeVisible();
+      await page.keyboard.press("Escape");
+      await reopened.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expectSheetClosed(page);
+      expect(authHeaders).toContain("Bearer sk-e2e-models");
+    });
+
+    await test.step("falls back silently to preset options when /models returns 404", async () => {
+      const sheet = await openSpeechSite(page, "Listening");
+      await baseUrlInput(sheet).fill(`${origin}/missing/v1`);
+      await sheet.getByRole("button", { name: /^Model: / }).click();
+      await expect(page.getByRole("option", { name: "whisper-1", exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expectSheetClosed(page);
+    });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await resetSpeechSite("voiceMode.stt");
+  }
 });

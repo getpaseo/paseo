@@ -42,6 +42,7 @@ import { useToast } from "@/contexts/toast-api-context";
 import { ICON_SIZE } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import type { LocalSpeechModels } from "./use-local-speech-models";
+import { useOpenAiSpeechModels } from "./use-openai-speech-models";
 import {
   openSpeechProviderForm,
   type SpeechProviderFieldSource,
@@ -59,11 +60,13 @@ import {
   resolveLocalModel,
   type LocalModelState,
   type SpeechProvider,
+  type SpeechSiteId,
 } from "./voice-settings";
 
 const ThemedCheck = withUnistyles(Check);
 
 export interface SpeechProviderSheetProps extends SpeechProviderFormSnapshot {
+  serverId: string;
   title: string;
   localModels: LocalSpeechModels;
   isOffline?: boolean;
@@ -86,6 +89,7 @@ function useSpeechProviderForm(snapshot: SpeechProviderFormSnapshot): SpeechProv
 
 /** One speech site's provider and that provider's settings. Mount it fresh for each open. */
 export function SpeechProviderSheet({
+  serverId,
   title,
   siteId,
   site,
@@ -160,7 +164,14 @@ export function SpeechProviderSheet({
       <SettingsCard>
         <ProviderRow state={state} model={model} />
       </SettingsCard>
-      <ProviderFields state={state} model={model} localModels={localModels} isOffline={isOffline} />
+      <ProviderFields
+        serverId={serverId}
+        siteId={siteId}
+        state={state}
+        model={model}
+        localModels={localModels}
+        isOffline={isOffline}
+      />
     </AdaptiveModalSheet>
   );
 }
@@ -171,11 +182,18 @@ interface FormProps {
 }
 
 function ProviderFields({
+  serverId,
+  siteId,
   state,
   model,
   localModels,
   isOffline,
-}: FormProps & { localModels: LocalSpeechModels; isOffline: boolean }) {
+}: FormProps & {
+  serverId: string;
+  siteId: SpeechSiteId;
+  localModels: LocalSpeechModels;
+  isOffline: boolean;
+}) {
   const { t } = useTranslation();
   if (state.provider === "local") {
     return (
@@ -195,7 +213,15 @@ function ProviderFields({
     );
   }
   if (state.provider === "openai") {
-    return <OpenAiFields state={state} model={model} />;
+    return (
+      <OpenAiFields
+        serverId={serverId}
+        siteId={siteId}
+        state={state}
+        model={model}
+        isOffline={isOffline}
+      />
+    );
   }
   return (
     <Alert
@@ -287,16 +313,31 @@ function ttsBaseUrlErrorMessage(t: TFunction, state: SpeechProviderFormState): s
   return t("settings.voice.openai.ttsBaseUrlInvalidError");
 }
 
-function OpenAiFields({ state, model }: FormProps) {
+function OpenAiFields({
+  serverId,
+  siteId,
+  state,
+  model,
+  isOffline,
+}: FormProps & { serverId: string; siteId: SpeechSiteId; isOffline: boolean }) {
   const { t } = useTranslation();
   const isTts = state.kind === "tts";
   const apiKeyOptional = isTts || state.isCustomBaseUrl;
+  const discoveredModels = useOpenAiSpeechModels({
+    serverId,
+    siteId,
+    enabled: state.isCustomBaseUrl && !isOffline && !state.fields.model.readOnly,
+    baseUrl: state.baseUrl,
+    apiKey: state.apiKey,
+    clearApiKey: state.willClearApiKey,
+  });
   const modelOptions = useMemo(
     () =>
       buildOpenAiModelOptions(state.kind, state.openAiModel, {
         isCustomBaseUrl: state.isCustomBaseUrl,
+        discoveredModels,
       }),
-    [state.isCustomBaseUrl, state.kind, state.openAiModel],
+    [discoveredModels, state.isCustomBaseUrl, state.kind, state.openAiModel],
   );
   const voiceOptions = useMemo(() => buildOpenAiVoiceOptions(state.voice), [state.voice]);
   const apiKeyInfo = useMemo(

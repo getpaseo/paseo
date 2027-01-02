@@ -8441,6 +8441,41 @@ export class DaemonClientCore {
     if (payload.error) throw new Error(payload.error);
   }
 
+  /**
+   * Lists model IDs advertised by a custom OpenAI-compatible speech endpoint via
+   * `GET <baseUrl>/models`. Gated on `server_info.features.speechOpenAiModels`.
+   */
+  async listOpenAiSpeechModels(
+    input: {
+      siteId: string;
+      baseUrl?: string;
+      apiKey?: string;
+      clearApiKey?: boolean;
+    },
+    requestId?: string,
+  ): Promise<string[]> {
+    // COMPAT(speechOpenAiModels): added in v0.24.0, remove gate after 2027-06-30.
+    if (this.hostFeatures()?.speechOpenAiModels !== true) {
+      throw new HostFeatureUnsupportedError(
+        "speechOpenAiModels",
+        "Update the host to list models from OpenAI-compatible speech endpoints.",
+      );
+    }
+    const payload = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "speech.openai_models.list.request",
+        siteId: input.siteId,
+        ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
+        ...(input.apiKey !== undefined ? { apiKey: input.apiKey } : {}),
+        ...(input.clearApiKey !== undefined ? { clearApiKey: input.clearApiKey } : {}),
+      },
+      responseType: "speech.openai_models.list.response",
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload.models;
+  }
+
   sendBrowserAutomationExecuteResponse(response: BrowserAutomationExecuteResponse): void {
     this.sendSessionMessageStrict(response);
   }

@@ -14138,6 +14138,11 @@ const gatedCalls: Record<string, GatedCall> = {
   },
   "observeTerminals across workspaces": { call: (c) => c.observeTerminals({}) },
   requireTerminalKeepCapability: { call: (c) => requireTerminalKeepCapability(c, "the host") },
+  listOpenAiSpeechModels: {
+    call: (c) =>
+      c.listOpenAiSpeechModels({ siteId: "dictation.stt", baseUrl: "http://127.0.0.1:18002/v1" }),
+    feature: "speechOpenAiModels",
+  },
 };
 
 function createGatedClient() {
@@ -14200,3 +14205,50 @@ test.each(Object.entries(gatedCalls))(
     expect(mock.sent).toEqual([]);
   },
 );
+
+test("listOpenAiSpeechModels forwards draft fields and propagates daemon errors", async () => {
+  const { client, mock } = createGatedClient();
+  const connected = client.connect();
+  mock.triggerOpen({ features: { speechOpenAiModels: true } });
+  await connected;
+
+  const ok = client.listOpenAiSpeechModels(
+    { siteId: "dictation.stt", baseUrl: "http://127.0.0.1:18002/v1", apiKey: "sk-test" },
+    "req-models-ok",
+  );
+  expect(JSON.parse(mock.sent[0] as string)).toMatchObject({
+    type: "session",
+    message: {
+      type: "speech.openai_models.list.request",
+      requestId: "req-models-ok",
+      siteId: "dictation.stt",
+      baseUrl: "http://127.0.0.1:18002/v1",
+      apiKey: "sk-test",
+    },
+  });
+  mock.triggerMessage(
+    JSON.stringify({
+      type: "session",
+      message: {
+        type: "speech.openai_models.list.response",
+        payload: { requestId: "req-models-ok", models: ["voxtral-small"], error: null },
+      },
+    }),
+  );
+  await expect(ok).resolves.toEqual(["voxtral-small"]);
+
+  const failed = client.listOpenAiSpeechModels(
+    { siteId: "voiceMode.stt", baseUrl: "http://127.0.0.1:9/v1" },
+    "req-models-err",
+  );
+  mock.triggerMessage(
+    JSON.stringify({
+      type: "session",
+      message: {
+        type: "speech.openai_models.list.response",
+        payload: { requestId: "req-models-err", models: [], error: "HTTP 404" },
+      },
+    }),
+  );
+  await expect(failed).rejects.toThrow("HTTP 404");
+});

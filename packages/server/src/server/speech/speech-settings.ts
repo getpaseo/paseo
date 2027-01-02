@@ -14,6 +14,7 @@ import { resolveRequestedSpeechProviders, resolveSpeechConfig } from "./speech-c
 import type { SpeechService } from "./speech-runtime.js";
 import { LocalSttModelIdSchema, LocalTtsModelIdSchema } from "./providers/local/models.js";
 import { resolveOpenAiEndpoint } from "./providers/openai/config.js";
+import { listOpenAiSpeechModels, type OpenAiModelsListInput } from "./providers/openai/models.js";
 
 interface SpeechRead {
   features: SpeechSettings;
@@ -26,6 +27,7 @@ export interface SpeechSettingsOwner {
   read(persisted: PersistedConfig): SpeechRead;
   merge(persisted: PersistedConfig, patch: SpeechSettingsPatch): PersistedConfig;
   apply(persisted: PersistedConfig): void;
+  listOpenAiModels(persisted: PersistedConfig, input: OpenAiModelsListInput): Promise<string[]>;
 }
 
 export function createSpeechSettingsOwner(params: {
@@ -41,6 +43,7 @@ export function createSpeechSettingsOwner(params: {
       const resolved = resolveSpeechConfig({ paseoHome, env, persisted });
       speechService.reconfigure({ openaiConfig: resolved.openai, speechConfig: resolved.speech });
     },
+    listOpenAiModels: (persisted, input) => listOpenAiSpeechModels({ persisted, env, input }),
   };
 }
 

@@ -205,3 +205,27 @@ export const SpeechLocalModelsDeleteResponseSchema = z.object({
     error: z.string().nullable(),
   }),
 });
+
+// ---------------------------------------------------------------------------
+// OpenAI-compatible speech models: daemon-side discovery via GET <baseUrl>/models.
+// ---------------------------------------------------------------------------
+
+export const SpeechOpenAiModelsListRequestSchema = z.object({
+  type: z.literal("speech.openai_models.list.request"),
+  requestId: z.string(),
+  // "dictation.stt" | "voiceMode.stt" | "voiceMode.tts".
+  siteId: z.string(),
+  // Draft values from the settings sheet; omitted values fall back to the saved/env config.
+  baseUrl: z.string().optional(),
+  apiKey: z.string().optional(),
+  clearApiKey: z.boolean().optional(),
+});
+
+export const SpeechOpenAiModelsListResponseSchema = z.object({
+  type: z.literal("speech.openai_models.list.response"),
+  payload: z.object({
+    requestId: z.string(),
+    models: z.array(z.string()),
+    error: z.string().nullable(),
+  }),
+});

@@ -22,6 +22,7 @@ import {
 import type { AgentSkillSelection } from "@getpaseo/protocol/messages";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import { mergeSpeechSettingsPatch, type SpeechSettingsOwner } from "./speech/speech-settings.js";
+import type { OpenAiModelsListInput } from "./speech/providers/openai/models.js";
 import {
   applyRelaySettingsChange,
   assertRelayChangeUnlocked,
@@ -683,6 +684,13 @@ export class DaemonConfigStore {
 
   public get(): MutableDaemonConfig {
     return this.current;
+  }
+
+  public listOpenAiSpeechModels(input: OpenAiModelsListInput): Promise<string[]> {
+    if (!this.speechOwner) {
+      throw new Error("Speech is unavailable on this daemon");
+    }
+    return this.speechOwner.listOpenAiModels(this.lastKnownPersisted, input);
   }
 
   public patch(

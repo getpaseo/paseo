@@ -2,6 +2,7 @@ import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
 
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import { LocalSpeechModelIdSchema } from "../../speech/providers/local/models.js";
+import type { OpenAiModelsListInput } from "../../speech/providers/openai/models.js";
 import type { LocalSpeechModelStatus, SpeechService } from "../../speech/speech-runtime.js";
 
 type SpeechModelsRuntime = Pick<
@@ -13,12 +14,13 @@ export interface SpeechModelsSessionOptions {
   emit(message: SessionOutboundMessage): void;
   // Absent when the daemon runs without speech.
   runtime?: SpeechModelsRuntime | null;
+  listOpenAiModels?: (input: OpenAiModelsListInput) => Promise<string[]>;
 }
 
 export class SpeechModelsSession {
   constructor(private readonly options: SpeechModelsSessionOptions) {}
 
-  // Handles the speech.local_models.* requests; returns undefined for any other message.
+  // Handles speech.local_models.* and speech.openai_models.* requests; returns undefined otherwise.
   dispatch(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
       case "speech.local_models.list.request":
@@ -28,6 +30,8 @@ export class SpeechModelsSession {
         return Promise.resolve();
       case "speech.local_models.delete.request":
         return this.handleDelete(msg);
+      case "speech.openai_models.list.request":
+        return this.handleListOpenAiModels(msg);
       default:
         return undefined;
     }
@@ -80,6 +84,31 @@ export class SpeechModelsSession {
       this.options.emit({
         type: "speech.local_models.delete.response",
         payload: { requestId: msg.requestId, error: describeError(error) },
+      });
+    }
+  }
+
+  private async handleListOpenAiModels(
+    msg: Extract<SessionInboundMessage, { type: "speech.openai_models.list.request" }>,
+  ): Promise<void> {
+    try {
+      if (!this.options.listOpenAiModels) {
+        throw new Error("Speech is unavailable on this daemon");
+      }
+      const models = await this.options.listOpenAiModels({
+        siteId: msg.siteId,
+        baseUrl: msg.baseUrl,
+        apiKey: msg.apiKey,
+        clearApiKey: msg.clearApiKey,
+      });
+      this.options.emit({
+        type: "speech.openai_models.list.response",
+        payload: { requestId: msg.requestId, models, error: null },
+      });
+    } catch (error) {
+      this.options.emit({
+        type: "speech.openai_models.list.response",
+        payload: { requestId: msg.requestId, models: [], error: describeError(error) },
       });
     }
   }
