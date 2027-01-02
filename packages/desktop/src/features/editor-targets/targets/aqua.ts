@@ -13,10 +13,10 @@ export const aquaTarget: EditorTarget = {
     };
   },
   async isInstalled(runtime) {
-    return runtime.resolveCommand(COMMANDS) !== null;
+    return (await runtime.resolveCommand(COMMANDS)) !== null;
   },
   async launch(input, runtime) {
-    const command = runtime.resolveCommand(COMMANDS);
+    const command = await runtime.resolveCommand(COMMANDS);
     if (!command) throw new Error("Aqua is not installed");
     if (!input.filePath) return runtime.spawnDetached({ command, args: [input.workspacePath] });
     const args: string[] = [];

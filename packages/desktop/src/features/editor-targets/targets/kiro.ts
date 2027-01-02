@@ -26,10 +26,10 @@ export const kiroTarget: EditorTarget = {
     };
   },
   async isInstalled(runtime) {
-    return runtime.resolveCommand(COMMANDS) !== null;
+    return (await runtime.resolveCommand(COMMANDS)) !== null;
   },
   async launch(input, runtime) {
-    const command = runtime.resolveCommand(COMMANDS);
+    const command = await runtime.resolveCommand(COMMANDS);
     if (!command) throw new Error("Kiro is not installed");
     await runtime.spawnDetached({ command, args: launchArgs(input) });
   },

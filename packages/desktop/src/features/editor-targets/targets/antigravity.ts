@@ -44,11 +44,12 @@ export const antigravityTarget: EditorTarget = {
   },
   async isInstalled(runtime) {
     return (
-      runtime.resolveCommand(commands(runtime)) !== null || runtime.hasMacApplication(APP_NAME)
+      (await runtime.resolveCommand(commands(runtime))) !== null ||
+      runtime.hasMacApplication(APP_NAME)
     );
   },
   async launch(input, runtime) {
-    const command = runtime.resolveCommand(commands(runtime));
+    const command = await runtime.resolveCommand(commands(runtime));
     if (command) {
       await runtime.spawnDetached({ command, args: launchArgs(input) });
       return;

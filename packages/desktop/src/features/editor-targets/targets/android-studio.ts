@@ -31,10 +31,10 @@ export const androidStudioTarget: EditorTarget = {
     };
   },
   async isInstalled(runtime) {
-    return runtime.resolveCommand(commands(runtime)) !== null;
+    return (await runtime.resolveCommand(commands(runtime))) !== null;
   },
   async launch(input, runtime) {
-    const command = runtime.resolveCommand(commands(runtime));
+    const command = await runtime.resolveCommand(commands(runtime));
     if (!command) throw new Error("Android Studio is not installed");
     await runtime.spawnDetached({ command, args: launchArgs(input) });
   },

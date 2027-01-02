@@ -1,4 +1,7 @@
-import { describe, expect, test } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { createEditorTargetHandlers } from "./handlers.js";
 import type { EditorTarget, EditorTargetLaunchInput, EditorTargetRuntime } from "./target.js";
 
@@ -12,7 +15,7 @@ function createRecordingRuntime(): EditorTargetRuntime & { openedPaths: string[]
     isAbsolutePath: (p) => p.startsWith("/"),
     listDirectory: () => [],
     expandHomePath: (p) => p,
-    resolveCommand: () => "/usr/bin/code",
+    resolveCommand: async () => "/usr/bin/code",
     spawnDetached: async () => {},
     openPath: async (targetPath) => {
       openedPaths.push(targetPath);
@@ -46,6 +49,29 @@ function createRecordingTarget(
 }
 
 describe("editor target IPC handlers", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  test("lists an editor installed after the previous request", async () => {
+    const binDir = await mkdtemp(path.join(os.tmpdir(), "paseo-editor-handlers-"));
+    try {
+      vi.stubEnv("PATH", binDir);
+      const target: EditorTarget = {
+        ...createRecordingTarget(),
+        isInstalled: async (runtime) =>
+          (await runtime.resolveCommand(["paseo-test-editor"])) !== null,
+      };
+      const handlers = createEditorTargetHandlers({ targets: [target] });
+
+      expect(await handlers.listTargets({})).toEqual([]);
+      await writeFile(path.join(binDir, "paseo-test-editor"), "");
+      expect(await handlers.listTargets({})).toHaveLength(1);
+    } finally {
+      await rm(binDir, { recursive: true, force: true });
+    }
+  });
+
   test("lists installed targets and forwards valid launch and default app requests", async () => {
     const runtime = createRecordingRuntime();
     const target = createRecordingTarget();
