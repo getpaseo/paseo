@@ -46,6 +46,18 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+function createOutlineViewport() {
+  const scrollToMessage = vi.fn();
+  const viewport: StreamViewportHandle = {
+    scrollToBottom: vi.fn(),
+    prepareForViewportChange: vi.fn(),
+    holdRow: vi.fn(),
+    collapseRow: vi.fn(),
+    scrollToMessage,
+  };
+  return { viewportRef: { current: viewport }, scrollToMessage };
+}
+
 describe("useChatOutline", () => {
   beforeEach(() => {
     runtime.isConnected = true;
@@ -557,17 +569,8 @@ describe("useChatOutline", () => {
     });
     const fetch = deferred<void>();
     runtime.fetchAgentTimeline.mockReturnValue(fetch.promise);
-    const scrollToMessage = vi.fn();
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
     const revealLoadedMessage = vi.fn(() => false);
-    const viewportRef = {
-      current: {
-        scrollToBottom: vi.fn(),
-        prepareForViewportChange: vi.fn(),
-        holdRow: vi.fn(),
-        collapseRow: vi.fn(),
-        scrollToMessage,
-      },
-    };
     const fetchedPrompt = {
       id: "unrevealable-prompt",
       kind: "user_message" as const,
@@ -608,7 +611,7 @@ describe("useChatOutline", () => {
       prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "current prompt" }],
     });
     runtime.fetchAgentTimeline.mockResolvedValue(undefined);
-    const scrollToMessage = vi.fn();
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
     const revealLoadedMessage = vi.fn(() => true);
     const stalePrompt = {
       id: "stale-prompt",
@@ -625,15 +628,7 @@ describe("useChatOutline", () => {
         tail: [stalePrompt],
         head: [],
         enabled: true,
-        viewportRef: {
-          current: {
-            scrollToBottom: vi.fn(),
-            prepareForViewportChange: vi.fn(),
-            holdRow: vi.fn(),
-            collapseRow: vi.fn(),
-            scrollToMessage,
-          },
-        },
+        viewportRef,
         mountedHistoryMessageIds: new Set<string>(),
         revealLoadedMessage,
         onJumpError: vi.fn(),

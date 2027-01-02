@@ -828,17 +828,12 @@ function NativeStreamViewport(
   });
 
   useLayoutEffect(() => {
-    if (
-      isEndPinned ||
-      hasPendingJumpTarget ||
-      isJumpSettling ||
-      !isListPlacedRef.current ||
-      disclosureHold.anchorRowId() !== null
-    ) {
-      lastReadingAnchorRef.current =
-        isEndPinned || hasPendingJumpTarget || isJumpSettling || !isListPlacedRef.current
-          ? null
-          : (listRef.current?.anchorVisibleContent({ hold: false }) ?? null);
+    if (!mvcpEnabled || !isListPlacedRef.current) {
+      lastReadingAnchorRef.current = null;
+      return;
+    }
+    if (disclosureHold.anchorRowId() !== null) {
+      lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
       return;
     }
     const previousAnchor = lastReadingAnchorRef.current;
@@ -855,15 +850,7 @@ function NativeStreamViewport(
       });
     }
     lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
-  }, [
-    disclosureHold,
-    hasPendingJumpTarget,
-    isEndPinned,
-    isJumpSettling,
-    readingRowReplacements,
-    rowIndexById,
-    rows,
-  ]);
+  }, [disclosureHold, mvcpEnabled, readingRowReplacements, rowIndexById, rows]);
 
   const handleScroll = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;

@@ -181,26 +181,22 @@ export function useChatOutline({
   // executes synchronously on the landing commit.
   useLayoutEffect(() => {
     if (pendingJump === null) return;
+    const finishJump = () =>
+      setPendingJump((current) => (current?.requestId === pendingJump.requestId ? null : current));
     if (pendingTarget) {
       const isMounted =
         mountedHistoryMessageIds === undefined ||
         mountedHistoryMessageIds.has(pendingTarget.id) ||
         loadedHead.includes(pendingTarget);
       if (!isMounted) {
-        if (!revealLoadedMessage?.(pendingTarget.id)) {
-          setPendingJump((current) =>
-            current?.requestId === pendingJump.requestId ? null : current,
-          );
-        }
+        if (!revealLoadedMessage?.(pendingTarget.id)) finishJump();
         return;
       }
       viewportRef.current?.scrollToMessage(pendingTarget.id);
-      setPendingJump((current) => (current?.requestId === pendingJump.requestId ? null : current));
+      finishJump();
       return;
     }
-    if (pendingJump.fetchSettled) {
-      setPendingJump((current) => (current?.requestId === pendingJump.requestId ? null : current));
-    }
+    if (pendingJump.fetchSettled) finishJump();
   }, [
     loadedHead,
     mountedHistoryMessageIds,
