@@ -2549,6 +2549,184 @@ describe("ForgeService", () => {
     service.dispose?.();
   });
 
+  it("does not re-poll a null repository alias when the batch already ran in that checkout", async () => {
+    let now = 0;
+    const runner = createScriptedRunner([
+      {
+        error: Object.assign(new Error("gh exited 1"), {
+          code: 1,
+          stdout: batchPollStatusJson({ t0: null }),
+          stderr: "GraphQL: Could not resolve to a Repository with the name 'acme/deleted'.",
+        }),
+      },
+    ]);
+    const service = createGitHubService({
+      ttlMs: 0,
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "acme/deleted",
+      now: () => now,
+    });
+    const errors: unknown[] = [];
+
+    const subscription = service.retainCurrentPullRequestStatusPoll?.({
+      cwd: "/ws-a",
+      headRef: "feat-a",
+      onError: (error) => errors.push(error),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+
+    expect(runner.calls).toHaveLength(1);
+    expect(currentPullRequestStatusCalls(runner.calls)).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(GitHubCommandError);
+
+    subscription?.unsubscribe();
+    service.dispose?.();
+  });
+
+  it("does not fan out individual polls on missing alias keys or pathless global GraphQL errors", async () => {
+    for (const batchStep of [
+      batchPollStatusJson({}),
+      {
+        error: Object.assign(new Error("gh exited 1"), {
+          code: 1,
+          stdout: JSON.stringify({
+            data: { t0: null, t1: null },
+            errors: [{ message: "Something went wrong while executing your query." }],
+          }),
+          stderr: "GraphQL: Something went wrong while executing your query.",
+        }),
+      },
+    ]) {
+      let now = 0;
+      const runner = createScriptedRunner([batchStep]);
+      const slugs: Record<string, string> = { "/ws-a": "acme/widgets", "/ws-b": "other/repo" };
+      const service = createGitHubService({
+        ttlMs: 0,
+        runner: runner.runner,
+        resolveGhPath: async () => "/usr/bin/gh",
+        resolveRepoHost: async () => null,
+        resolveRepoSlug: async (cwd) => slugs[cwd] ?? null,
+        now: () => now,
+      });
+      const errorsA: unknown[] = [];
+      const errorsB: unknown[] = [];
+
+      const subscriptionA = service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/ws-a",
+        headRef: "feat-a",
+        onError: (error) => errorsA.push(error),
+      });
+      const subscriptionB = service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/ws-b",
+        headRef: "feat-b",
+        onError: (error) => errorsB.push(error),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await flushMicrotasks();
+
+      expect(runner.calls).toHaveLength(1);
+      expect(currentPullRequestStatusCalls(runner.calls)).toHaveLength(0);
+      expect(errorsA).toHaveLength(1);
+      expect(errorsB).toHaveLength(1);
+
+      subscriptionA?.unsubscribe();
+      subscriptionB?.unsubscribe();
+      service.dispose?.();
+    }
+  });
+
+  it("keeps batched PR checks on the status batch checkout when the first entry has no PR", async () => {
+    let now = 0;
+    const runner = createScriptedRunner([
+      batchPollStatusJson({
+        t0: batchPollRepositoryJson([]),
+        t1: batchPollRepositoryJson([
+          batchPollPrNodeJson({
+            number: 10,
+            url: "https://github.com/org-b/repo/pull/10",
+            state: "OPEN",
+            mergedAt: null,
+            headRefName: "feat-b",
+            headRefOid: "oid-b",
+            headRepositoryOwner: { login: "org-b" },
+          }),
+        ]),
+        t2: batchPollRepositoryJson([
+          batchPollPrNodeJson({
+            number: 20,
+            url: "https://github.com/org-a/repo/pull/20",
+            state: "OPEN",
+            mergedAt: null,
+            headRefName: "feat-c",
+            headRefOid: "oid-c",
+            headRepositoryOwner: { login: "org-a" },
+          }),
+        ]),
+      }),
+      batchPollStatusJson({
+        t0: batchPollChecksAliasJson([
+          { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+        ]),
+        t1: batchPollChecksAliasJson([
+          { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+        ]),
+      }),
+    ]);
+    const slugs: Record<string, string> = {
+      "/ws-a": "org-a/root",
+      "/ws-b": "org-b/repo",
+      "/ws-c": "org-a/repo",
+    };
+    const service = createGitHubService({
+      ttlMs: 0,
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async (cwd) => slugs[cwd] ?? null,
+      now: () => now,
+    });
+    const statusesB: Array<CurrentPullRequestStatus | null> = [];
+    const statusesC: Array<CurrentPullRequestStatus | null> = [];
+
+    const subscriptionA = service.retainCurrentPullRequestStatusPoll?.({
+      cwd: "/ws-a",
+      headRef: "main",
+    });
+    const subscriptionB = service.retainCurrentPullRequestStatusPoll?.({
+      cwd: "/ws-b",
+      headRef: "feat-b",
+      headSha: "oid-b",
+      onStatus: (status) => statusesB.push(status),
+    });
+    const subscriptionC = service.retainCurrentPullRequestStatusPoll?.({
+      cwd: "/ws-c",
+      headRef: "feat-c",
+      headSha: "oid-c",
+      onStatus: (status) => statusesC.push(status),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+
+    expect(runner.calls).toHaveLength(2);
+    expect(runner.calls[0]?.cwd).toBe("/ws-a");
+    expect(runner.calls[1]?.cwd).toBe("/ws-a");
+    expect(statusesB).toEqual([
+      expect.objectContaining({ number: 10, state: "open", checksStatus: "success" }),
+    ]);
+    expect(statusesC).toEqual([
+      expect.objectContaining({ number: 20, state: "open", checksStatus: "success" }),
+    ]);
+
+    subscriptionA?.unsubscribe();
+    subscriptionB?.unsubscribe();
+    subscriptionC?.unsubscribe();
+    service.dispose?.();
+  });
+
   it("recovers healthy aliases from a partially failed batch response", async () => {
     let now = 0;
     const partialBody = batchPollStatusJson({
