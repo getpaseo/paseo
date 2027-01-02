@@ -19,6 +19,28 @@ import { describe, expect, it } from "vitest";
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const requireFromTest = createRequire(import.meta.url);
 
+function readAsarUnpackEntries(configYaml: string): string[] {
+  const entries: string[] = [];
+  let inAsarUnpack = false;
+  for (const rawLine of configYaml.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, "");
+    if (!inAsarUnpack) {
+      if (/^asarUnpack:\s*$/.test(line)) {
+        inAsarUnpack = true;
+      }
+      continue;
+    }
+    if (/^\S/.test(line)) {
+      break;
+    }
+    const item = /^\s+-\s+(.+?)\s*$/.exec(line);
+    if (item?.[1]) {
+      entries.push(item[1].replace(/^["']|["']$/g, ""));
+    }
+  }
+  return entries;
+}
+
 function parseBooleanEntitlementKeys(plistPath: string): string[] {
   const xml = readFileSync(plistPath, "utf8");
   const keys: string[] = [];
@@ -124,11 +146,12 @@ describe("desktop packaging", () => {
 
   it("unpacks and invokes the node entrypoint runner with an explicit .mjs extension", () => {
     const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
+    const asarUnpack = readAsarUnpackEntries(config);
     const posixShim = readFileSync(join(packageRoot, "bin", "paseo"), "utf8");
     const windowsShim = readFileSync(join(packageRoot, "bin", "paseo.cmd"), "utf8");
 
-    expect(config).toContain("dist/daemon/node-entrypoint-runner.mjs");
-    expect(config).not.toContain("dist/daemon/node-entrypoint-runner.js");
+    expect(asarUnpack).toContain("dist/daemon/node-entrypoint-runner.mjs");
+    expect(asarUnpack).not.toContain("dist/daemon/node-entrypoint-runner.js");
     expect(posixShim).toContain("app.asar.unpacked/dist/daemon/node-entrypoint-runner.mjs");
     expect(windowsShim).toContain("app.asar.unpacked\\dist\\daemon\\node-entrypoint-runner.mjs");
   });
