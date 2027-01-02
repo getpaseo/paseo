@@ -443,3 +443,238 @@ test.skipIf(process.platform === "win32")("workspace filtering accepts a symlink
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("OMP descriptor scanner handles small files, large files with giant toolResults, CRLF, and multi-byte UTF-8", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-descriptor-equiv-"));
+  try {
+    const sessionsDir = path.join(root, "sessions");
+    const cwd = path.join(root, "workspace");
+    await mkdir(sessionsDir, { recursive: true });
+
+    // 1. Small file (<= 64 KiB) with title-before-header, CRLF, and multi-byte UTF-8
+    const smallFile = path.join(sessionsDir, "2026-06-01T00-00-00-000Z_small-1.jsonl");
+    const smallRows = [
+      { type: "title", timestamp: "2026-06-01T00:00:00.000Z", title: "小さなOMPセッション 🎉" },
+      { type: "session", version: 3, id: "small-1", timestamp: "2026-06-01T00:00:00.100Z", cwd },
+      {
+        type: "model_change",
+        timestamp: "2026-06-01T00:00:01.000Z",
+        model: "anthropic/claude-sonnet-4-5",
+      },
+      {
+        type: "thinking_level_change",
+        timestamp: "2026-06-01T00:00:02.000Z",
+        thinkingLevel: "medium",
+      },
+      {
+        type: "message",
+        timestamp: "2026-06-01T00:00:03.000Z",
+        message: { role: "user", content: [{ type: "text", text: "こんにちは café 🚀 first" }] },
+      },
+      {
+        type: "message",
+        timestamp: "2026-06-01T00:00:04.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "tc-1",
+          toolName: "bash",
+          content: [{ type: "text", text: 'stdout with "user" and "role":"toolResult"' }],
+        },
+      },
+      {
+        type: "message",
+        timestamp: "2026-06-01T00:00:05.000Z",
+        message: { role: "user", content: "日本語の最後のメッセージ ✨" },
+      },
+    ];
+    await writeFile(
+      smallFile,
+      `${smallRows.map((row) => JSON.stringify(row)).join("\r\n")}\r\n`,
+      "utf8",
+    );
+    await utimes(
+      smallFile,
+      new Date("2026-06-10T00:00:00.000Z"),
+      new Date("2026-06-10T00:00:00.000Z"),
+    );
+
+    // 2. Large file (> 256 KiB) with giant toolResult lines in the tail, CRLF, and multi-byte UTF-8
+    const largeFile = path.join(sessionsDir, "2026-06-02T00-00-00-000Z_large-1.jsonl");
+    const giantToolOutput = `${'{"role":"toolResult","user":"decoy"} '.repeat(1_000)}${"漢字🚀".repeat(2_000)}`;
+    const largeRows: unknown[] = [
+      { type: "title", timestamp: "2026-06-02T00:00:00.000Z", title: "大きいセッション title 🧭" },
+      { type: "session", version: 3, id: "large-1", timestamp: "2026-06-02T00:00:00.100Z", cwd },
+      {
+        type: "thinking_level_change",
+        timestamp: "2026-06-02T00:00:01.000Z",
+        thinkingLevel: "high",
+      },
+      {
+        type: "message",
+        timestamp: "2026-06-02T00:00:02.000Z",
+        message: { role: "user", content: "initial large prompt 🌍" },
+      },
+    ];
+    for (let i = 0; i < 6; i += 1) {
+      largeRows.push({
+        type: "message",
+        id: `tr-mid-${i}`,
+        timestamp: `2026-06-02T00:01:0${i}.000Z`,
+        message: {
+          role: "toolResult",
+          toolCallId: `tc-mid-${i}`,
+          toolName: "read",
+          content: [{ type: "text", text: giantToolOutput }],
+        },
+      });
+    }
+    largeRows.push(
+      {
+        type: "message",
+        id: "user-last",
+        timestamp: "2026-06-02T00:05:00.000Z",
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "final user prompt after tools 🏁" }],
+        },
+      },
+      {
+        type: "model_change",
+        id: "model-tail",
+        timestamp: "2026-06-02T00:05:01.000Z",
+        model: "google/gemini-2.5-pro",
+      },
+    );
+    for (let i = 0; i < 3; i += 1) {
+      largeRows.push({
+        type: "message",
+        id: `tr-tail-${i}`,
+        timestamp: `2026-06-02T00:06:0${i}.000Z`,
+        message: {
+          role: "toolResult",
+          toolCallId: `tc-tail-${i}`,
+          toolName: "bash",
+          content: [{ type: "text", text: giantToolOutput }],
+        },
+      });
+    }
+    await writeFile(
+      largeFile,
+      `${largeRows.map((row) => JSON.stringify(row)).join("\r\n")}\r\n`,
+      "utf8",
+    );
+    await utimes(
+      largeFile,
+      new Date("2026-06-11T00:00:00.000Z"),
+      new Date("2026-06-11T00:00:00.000Z"),
+    );
+
+    const customReader = {
+      readHead: async (file: string) =>
+        (await readFile(file)).subarray(0, 64 * 1024).toString("utf8"),
+      readTail: async (file: string) =>
+        (await readFile(file)).subarray(-256 * 1024).toString("utf8"),
+    };
+
+    const [fastSessions, readerSessions] = await Promise.all([
+      listOmpImportableSessions({ sessionDir: sessionsDir, cwd, limit: 10 }),
+      listOmpImportableSessions({ sessionDir: sessionsDir, cwd, limit: 10, reader: customReader }),
+    ]);
+    expect(fastSessions).toEqual(readerSessions);
+    expect(fastSessions).toEqual([
+      {
+        providerHandleId: largeFile,
+        cwd,
+        title: "大きいセッション title 🧭",
+        firstPromptPreview: "initial large prompt 🌍",
+        lastPromptPreview: "final user prompt after tools 🏁",
+        lastActivityAt: new Date("2026-06-02T00:06:02.000Z"),
+      },
+      {
+        providerHandleId: smallFile,
+        cwd,
+        title: "小さなOMPセッション 🎉",
+        firstPromptPreview: "こんにちは café 🚀 first",
+        lastPromptPreview: "日本語の最後のメッセージ ✨",
+        lastActivityAt: new Date("2026-06-01T00:00:05.000Z"),
+      },
+    ]);
+
+    expect(await readOmpImportSessionConfig(smallFile)).toEqual({
+      title: "小さなOMPセッション 🎉",
+      model: "anthropic/claude-sonnet-4-5",
+      thinkingOptionId: "medium",
+    });
+    expect(await readOmpImportSessionConfig(largeFile)).toEqual({
+      title: "大きいセッション title 🧭",
+      model: "google/gemini-2.5-pro",
+      thinkingOptionId: "high",
+    });
+    expect(await resolveOmpSessionFile("large-1", { sessionDir: sessionsDir })).toBe(largeFile);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("OMP descriptor scanner scratch buffer pool does not alias under concurrent calls", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-descriptor-concurrent-"));
+  try {
+    const sessionsDir = path.join(root, "sessions");
+    const cwd = path.join(root, "workspace");
+    await mkdir(sessionsDir, { recursive: true });
+
+    const fileCount = 24;
+    const files = await Promise.all(
+      Array.from({ length: fileCount }, async (_, index) => {
+        const filePath = path.join(sessionsDir, `session-${index}.jsonl`);
+        const isLarge = index % 2 === 0;
+        const rows: unknown[] = [
+          { type: "title", title: `Title ${index}` },
+          {
+            type: "session",
+            version: 3,
+            id: `sess-${index}`,
+            timestamp: "2026-06-01T00:00:00.000Z",
+            cwd,
+          },
+          {
+            type: "model_change",
+            model: `prov-${index}/model-${index}`,
+          },
+          {
+            type: "thinking_level_change",
+            thinkingLevel: `level-${index}`,
+          },
+          {
+            type: "message",
+            timestamp: "2026-06-01T00:00:01.000Z",
+            message: { role: "user", content: `prompt-${index}` },
+          },
+        ];
+        if (isLarge) {
+          rows.push({
+            type: "message",
+            timestamp: "2026-06-01T00:00:02.000Z",
+            message: {
+              role: "toolResult",
+              content: [{ type: "text", text: `${index}`.repeat(300_000) }],
+            },
+          });
+        }
+        await writeFile(filePath, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`, "utf8");
+        return filePath;
+      }),
+    );
+
+    const configs = await Promise.all(files.map((file) => readOmpImportSessionConfig(file)));
+    for (let i = 0; i < fileCount; i += 1) {
+      expect(configs[i]).toEqual({
+        title: `Title ${i}`,
+        model: `prov-${i}/model-${i}`,
+        thinkingOptionId: `level-${i}`,
+      });
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

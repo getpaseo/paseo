@@ -1,11 +1,8 @@
-import { z } from "zod";
-
 import type {
   McpToolIdentity,
   ToolCallDetail,
   ToolCallTimelineItem,
 } from "../../agent-sdk-types.js";
-import { omitNullArgs } from "../tool-call-args.js";
 
 interface BashToolInput {
   command: string;
@@ -149,118 +146,219 @@ interface ToolCallOutputSummary {
   exitCode?: number | null;
 }
 
-const OmpToolResultTextContentSchema = z.object({
-  type: z.literal("text"),
-  text: z.string(),
-});
+interface XdevExecuteDetails {
+  tool: string;
+  mode: "execute";
+  args?: unknown;
+  inner?: unknown;
+}
 
-const OmpToolResultUnknownContentSchema = z
-  .object({
-    type: z.string(),
-  })
-  .passthrough();
+const EXIT_CODE_MESSAGE_RE = /(?:Command|Process) exited with code \d+/i;
 
-const OmpToolResultContentSchema = z.union([
-  OmpToolResultTextContentSchema,
-  OmpToolResultUnknownContentSchema,
-]);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-// OMP's own tools report a string error; Paseo host tools (browser_*) report
-// a structured `{ code, message, retryable }` error.
-const OmpToolResultErrorSchema = z.union([
-  z.string(),
-  z.object({ message: z.string() }).passthrough(),
-]);
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
 
-const OmpToolResultDetailsSchema = z
-  .object({
-    diff: z.string().optional(),
-    error: OmpToolResultErrorSchema.optional(),
-  })
-  .passthrough();
+function hasExtraTextBlockKeys(block: Record<string, unknown>): boolean {
+  for (const key in block) {
+    if (key !== "type" && key !== "text") {
+      return true;
+    }
+  }
+  return false;
+}
 
-const XdevExecuteDetailsSchema = z.object({
-  tool: z.string().trim().min(1),
-  mode: z.literal("execute"),
-  args: z.unknown().optional(),
-  inner: z.unknown().optional(),
-});
+function isValidOmpToolResultDetails(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (value.diff !== undefined && typeof value.diff !== "string") return false;
+  const error = value.error;
+  if (error !== undefined && typeof error !== "string") {
+    if (!isRecord(error) || typeof error.message !== "string") return false;
+  }
+  return true;
+}
 
-const OmpToolResultObjectSchema = z
-  .object({
-    output: z.string().optional(),
-    stdout: z.string().optional(),
-    text: z.string().optional(),
-    content: z.array(OmpToolResultContentSchema).optional(),
-    exitCode: z.number().optional(),
-    code: z.number().optional(),
-    details: OmpToolResultDetailsSchema.optional(),
-  })
-  .passthrough();
+function parseXdevExecuteDetails(value: unknown): XdevExecuteDetails | null {
+  if (!isRecord(value)) return null;
+  if (value.mode !== "execute" || typeof value.tool !== "string") return null;
+  const tool = value.tool.trim();
+  if (tool.length === 0) return null;
+  return {
+    tool,
+    mode: "execute",
+    args: value.args,
+    inner: value.inner,
+  };
+}
 
-const OmpToolResultSchema = z.union([z.string(), OmpToolResultObjectSchema, z.null()]);
+function copyOptionalString<T extends object>(
+  raw: Record<string, unknown>,
+  out: T,
+  key: keyof T & string,
+): boolean {
+  const value = raw[key];
+  if (value !== undefined && value !== null) {
+    if (typeof value !== "string") return false;
+    (out as Record<string, unknown>)[key] = value;
+  } else if (value === undefined && key in raw) {
+    (out as Record<string, unknown>)[key] = undefined;
+  }
+  return true;
+}
 
-const BashToolInputSchema: z.ZodType<BashToolInput> = z.object({
-  command: z.string(),
-  timeout: z.number().optional(),
-});
+function copyOptionalNumber<T extends object>(
+  raw: Record<string, unknown>,
+  out: T,
+  key: keyof T & string,
+): boolean {
+  const value = raw[key];
+  if (value !== undefined && value !== null) {
+    if (!isFiniteNumber(value)) return false;
+    (out as Record<string, unknown>)[key] = value;
+  } else if (value === undefined && key in raw) {
+    (out as Record<string, unknown>)[key] = undefined;
+  }
+  return true;
+}
 
-const ReadToolInputSchema: z.ZodType<ReadToolInput> = z.object({
-  path: z.string(),
-  offset: z.number().optional(),
-  limit: z.number().optional(),
-});
+function copyOptionalBoolean<T extends object>(
+  raw: Record<string, unknown>,
+  out: T,
+  key: keyof T & string,
+): boolean {
+  const value = raw[key];
+  if (value !== undefined && value !== null) {
+    if (typeof value !== "boolean") return false;
+    (out as Record<string, unknown>)[key] = value;
+  } else if (value === undefined && key in raw) {
+    (out as Record<string, unknown>)[key] = undefined;
+  }
+  return true;
+}
 
-const EditToolInputSchema: z.ZodType<EditToolInput> = z.object({
-  path: z.string(),
-  edits: z.array(
-    z.object({
-      oldText: z.string(),
-      newText: z.string(),
-    }),
-  ),
-});
+function parseBashToolArgs(rawArgs: unknown): BashToolInput | null {
+  if (!isRecord(rawArgs) || typeof rawArgs.command !== "string") return null;
+  const out: BashToolInput = { command: rawArgs.command };
+  return copyOptionalNumber(rawArgs, out, "timeout") ? out : null;
+}
 
-const LegacyEditToolInputSchema = z.object({
-  path: z.string(),
-  old_string: z.string().optional(),
-  oldString: z.string().optional(),
-  new_string: z.string().optional(),
-  newString: z.string().optional(),
-});
+function parseReadToolArgs(rawArgs: unknown): ReadToolInput | null {
+  if (!isRecord(rawArgs) || typeof rawArgs.path !== "string") return null;
+  const out: ReadToolInput = { path: rawArgs.path };
+  if (!copyOptionalNumber(rawArgs, out, "offset")) return null;
+  if (!copyOptionalNumber(rawArgs, out, "limit")) return null;
+  return out;
+}
 
-const WriteToolInputSchema: z.ZodType<WriteToolInput> = z.object({
-  path: z.string(),
-  content: z.string(),
-});
+function parseWriteToolArgs(rawArgs: unknown): WriteToolInput | null {
+  if (!isRecord(rawArgs)) return null;
+  const path = rawArgs.path;
+  const content = rawArgs.content;
+  if (typeof path !== "string" || typeof content !== "string") return null;
+  return { path, content };
+}
 
-const FindToolInputSchema: z.ZodType<FindToolInput> = z.object({
-  query: z.string(),
-  grep_keywords: z.array(z.string()),
-  path: z.string().optional(),
-});
+function parseFindToolArgs(rawArgs: unknown): FindToolInput | null {
+  if (
+    !isRecord(rawArgs) ||
+    typeof rawArgs.query !== "string" ||
+    !Array.isArray(rawArgs.grep_keywords) ||
+    !rawArgs.grep_keywords.every((item): item is string => typeof item === "string")
+  ) {
+    return null;
+  }
+  const out: FindToolInput = {
+    query: rawArgs.query,
+    grep_keywords: rawArgs.grep_keywords,
+  };
+  if (!copyOptionalString(rawArgs, out, "path")) return null;
+  return out;
+}
 
-const GrepToolInputSchema: z.ZodType<GrepToolInput> = z.object({
-  pattern: z.string(),
-  path: z.string().optional(),
-  glob: z.string().optional(),
-  ignoreCase: z.boolean().optional(),
-  literal: z.boolean().optional(),
-  context: z.number().optional(),
-  limit: z.number().optional(),
-});
+function parseGrepToolArgs(rawArgs: unknown): GrepToolInput | null {
+  if (!isRecord(rawArgs) || typeof rawArgs.pattern !== "string") return null;
+  const out: GrepToolInput = { pattern: rawArgs.pattern };
+  if (!copyOptionalString(rawArgs, out, "path")) return null;
+  if (!copyOptionalString(rawArgs, out, "glob")) return null;
+  if (!copyOptionalBoolean(rawArgs, out, "ignoreCase")) return null;
+  if (!copyOptionalBoolean(rawArgs, out, "literal")) return null;
+  if (!copyOptionalNumber(rawArgs, out, "context")) return null;
+  if (!copyOptionalNumber(rawArgs, out, "limit")) return null;
+  return out;
+}
 
-const LsToolInputSchema: z.ZodType<LsToolInput> = z.object({
-  path: z.string().optional(),
-  limit: z.number().optional(),
-});
+function parseLsToolArgs(rawArgs: unknown): LsToolInput | null {
+  if (!isRecord(rawArgs)) return null;
+  const out: LsToolInput = {};
+  if (!copyOptionalString(rawArgs, out, "path")) return null;
+  if (!copyOptionalNumber(rawArgs, out, "limit")) return null;
+  return out;
+}
+
+function parseOmpToolResultContent(rawContent: unknown): OmpToolResultContent[] | null {
+  if (!Array.isArray(rawContent)) return null;
+  let normalizedContent: OmpToolResultContent[] | undefined;
+  for (let i = 0; i < rawContent.length; i += 1) {
+    const block = rawContent[i];
+    if (!isRecord(block) || typeof block.type !== "string") return null;
+    if (block.type === "text" && typeof block.text === "string" && hasExtraTextBlockKeys(block)) {
+      normalizedContent ??= rawContent.slice(0, i) as OmpToolResultContent[];
+      normalizedContent.push({ type: "text", text: block.text });
+    } else if (normalizedContent) {
+      normalizedContent.push(block as unknown as OmpToolResultContent);
+    }
+  }
+  return normalizedContent ?? (rawContent as OmpToolResultContent[]);
+}
+
+function findFirstNonEmptyLine(text: string): string | undefined {
+  let start = 0;
+  while (start < text.length) {
+    const nl = text.indexOf("\n", start);
+    const end = nl === -1 ? text.length : nl;
+    const trimmed = text.slice(start, end).trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+    if (nl === -1) {
+      break;
+    }
+    start = nl + 1;
+  }
+  return undefined;
+}
 
 export function parseToolResult(rawResult: unknown): OmpToolResult {
-  const parsed = OmpToolResultSchema.safeParse(rawResult);
-  if (parsed.success) {
-    return parsed.data;
+  if (rawResult === null || typeof rawResult === "string") {
+    return rawResult;
   }
-  return null;
+  if (!isRecord(rawResult)) {
+    return null;
+  }
+
+  if (rawResult.output !== undefined && typeof rawResult.output !== "string") return null;
+  if (rawResult.stdout !== undefined && typeof rawResult.stdout !== "string") return null;
+  if (rawResult.text !== undefined && typeof rawResult.text !== "string") return null;
+  if (rawResult.exitCode !== undefined && !isFiniteNumber(rawResult.exitCode)) return null;
+  if (rawResult.code !== undefined && !isFiniteNumber(rawResult.code)) return null;
+  if (rawResult.details !== undefined && !isValidOmpToolResultDetails(rawResult.details)) {
+    return null;
+  }
+
+  const rawContent = rawResult.content;
+  if (rawContent !== undefined) {
+    const content = parseOmpToolResultContent(rawContent);
+    if (!content) return null;
+    if (content !== rawContent) {
+      return { ...rawResult, content } as OmpToolResultObject;
+    }
+  }
+
+  return rawResult as OmpToolResultObject;
 }
 
 export function extractTextFromToolResult(result: OmpToolResult): string | undefined {
@@ -293,16 +391,16 @@ export function toolFailureMessage(result: OmpToolResult): string {
   const error = result && typeof result !== "string" ? result.details?.error : undefined;
   const errorMessage = typeof error === "string" ? error : error?.message;
   if (errorMessage) {
-    return errorMessage.split("\n", 1)[0].slice(0, 240);
+    const nl = errorMessage.indexOf("\n");
+    return errorMessage.slice(0, nl === -1 || nl > 240 ? 240 : nl);
   }
   const output = extractTextFromToolResult(result);
-  const exitMessage = output?.match(/(?:Command|Process) exited with code \d+/i)?.[0];
-  if (exitMessage) return exitMessage;
-  const firstLine = output
-    ?.split("\n")
-    .find((line) => line.trim())
-    ?.trim();
-  if (firstLine) return firstLine.slice(0, 240);
+  if (output) {
+    const exitMessage = EXIT_CODE_MESSAGE_RE.exec(output)?.[0];
+    if (exitMessage) return exitMessage;
+    const firstLine = findFirstNonEmptyLine(output);
+    if (firstLine) return firstLine.slice(0, 240);
+  }
   if (result && typeof result !== "string") {
     const code = result.exitCode ?? result.code;
     if (typeof code === "number") return `Tool exited with code ${code}`;
@@ -347,18 +445,38 @@ export function withOmpToolIntent(
 }
 
 function parseToolArgsByName(toolName: string, rawArgs: unknown): OmpTrackedToolCall {
-  if (toolName === "edit") {
-    return parseEditToolArgs(rawArgs);
-  }
-  const schema = SIMPLE_TOOL_SCHEMAS[toolName as SimpleToolKind];
-  if (schema) {
-    const parsed = schema.safeParse(omitNullArgs(rawArgs));
-    if (parsed.success) {
-      return {
-        kind: toolName as SimpleToolKind,
-        toolName,
-        args: parsed.data,
-      } as OmpTrackedToolCall;
+  switch (toolName) {
+    case "edit":
+      return parseEditToolArgs(rawArgs);
+    case "bash": {
+      const args = parseBashToolArgs(rawArgs);
+      if (args) return { kind: "bash", toolName: "bash", args };
+      break;
+    }
+    case "read": {
+      const args = parseReadToolArgs(rawArgs);
+      if (args) return { kind: "read", toolName: "read", args };
+      break;
+    }
+    case "write": {
+      const args = parseWriteToolArgs(rawArgs);
+      if (args) return { kind: "write", toolName: "write", args };
+      break;
+    }
+    case "find": {
+      const args = parseFindToolArgs(rawArgs);
+      if (args) return { kind: "find", toolName: "find", args };
+      break;
+    }
+    case "grep": {
+      const args = parseGrepToolArgs(rawArgs);
+      if (args) return { kind: "grep", toolName: "grep", args };
+      break;
+    }
+    case "ls": {
+      const args = parseLsToolArgs(rawArgs);
+      if (args) return { kind: "ls", toolName: "ls", args };
+      break;
     }
   }
   return { kind: "unknown", toolName, args: rawArgs ?? null };
@@ -377,9 +495,9 @@ export function resolveToolCallName(toolCall: OmpTrackedToolCall, result?: OmpTo
     return toolCall.args.path.slice("xd://".length).split(/[/?#]/, 1)[0] || toolCall.toolName;
   }
   if (toolCall.kind === "write" && result && typeof result !== "string") {
-    const xdev = XdevExecuteDetailsSchema.safeParse(result.details?.xdev);
-    if (xdev.success) {
-      return xdev.data.tool;
+    const xdev = parseXdevExecuteDetails(result.details?.xdev);
+    if (xdev) {
+      return xdev.tool;
     }
   }
 
@@ -456,14 +574,14 @@ export function mapToolDetail(
 
 function mapWriteToolDetail(args: WriteToolInput, result: OmpToolResult): ToolCallDetail {
   if (result && typeof result !== "string" && result.details && "xdev" in result.details) {
-    const xdev = XdevExecuteDetailsSchema.safeParse(result.details.xdev);
-    if (xdev.success) {
+    const xdev = parseXdevExecuteDetails(result.details.xdev);
+    if (xdev) {
       return {
         type: "unknown",
-        input: xdev.data.args ?? null,
+        input: xdev.args ?? null,
         output: {
           ...result,
-          details: xdev.data.inner ?? null,
+          details: xdev.inner ?? null,
         },
       };
     }
@@ -514,28 +632,55 @@ function resolveToolCallOutput(result: OmpToolResult): ToolCallOutputSummary {
   return summary;
 }
 
+function parseStrictEditToolArgs(rawArgs: unknown): EditToolInput | null {
+  if (!isRecord(rawArgs) || typeof rawArgs.path !== "string" || !Array.isArray(rawArgs.edits)) {
+    return null;
+  }
+  const rawEdits = rawArgs.edits;
+  const edits: EditToolInput["edits"] = [];
+  for (let i = 0; i < rawEdits.length; i += 1) {
+    const item = rawEdits[i];
+    if (!isRecord(item) || typeof item.oldText !== "string" || typeof item.newText !== "string") {
+      return null;
+    }
+    edits.push({ oldText: item.oldText, newText: item.newText });
+  }
+  return { path: rawArgs.path, edits };
+}
+
 function normalizeLegacyEditArgs(rawArgs: unknown): EditToolInput | null {
-  const parsed = LegacyEditToolInputSchema.safeParse(rawArgs);
-  if (!parsed.success) {
+  if (!isRecord(rawArgs) || typeof rawArgs.path !== "string") {
+    return null;
+  }
+  const oldSnake = rawArgs.old_string;
+  const oldCamel = rawArgs.oldString;
+  const newSnake = rawArgs.new_string;
+  const newCamel = rawArgs.newString;
+  if (
+    (oldSnake !== undefined && typeof oldSnake !== "string") ||
+    (oldCamel !== undefined && typeof oldCamel !== "string") ||
+    (newSnake !== undefined && typeof newSnake !== "string") ||
+    (newCamel !== undefined && typeof newCamel !== "string")
+  ) {
     return null;
   }
 
-  const oldText = parsed.data.old_string ?? parsed.data.oldString;
-  const newText = parsed.data.new_string ?? parsed.data.newString;
+  const oldText = oldSnake ?? oldCamel;
+  const newText = newSnake ?? newCamel;
   if (!oldText || newText === undefined) {
     return null;
   }
 
   return {
-    path: parsed.data.path,
+    path: rawArgs.path,
     edits: [{ oldText, newText }],
   };
 }
 
 function parseEditToolArgs(rawArgs: unknown): OmpTrackedToolCall {
-  const parsed = EditToolInputSchema.safeParse(rawArgs);
-  if (parsed.success) {
-    return { kind: "edit", toolName: "edit", args: parsed.data };
+  const parsed = parseStrictEditToolArgs(rawArgs);
+  if (parsed) {
+    return { kind: "edit", toolName: "edit", args: parsed };
   }
   const legacyArgs = normalizeLegacyEditArgs(rawArgs);
   if (legacyArgs) {
@@ -543,18 +688,6 @@ function parseEditToolArgs(rawArgs: unknown): OmpTrackedToolCall {
   }
   return { kind: "unknown", toolName: "edit", args: rawArgs ?? null };
 }
-
-type SimpleToolKind = "bash" | "read" | "write" | "find" | "grep" | "ls";
-const SIMPLE_TOOL_SCHEMAS: {
-  [K in SimpleToolKind]: { safeParse: (data: unknown) => { success: boolean; data?: unknown } };
-} = {
-  bash: BashToolInputSchema,
-  read: ReadToolInputSchema,
-  write: WriteToolInputSchema,
-  find: FindToolInputSchema,
-  grep: GrepToolInputSchema,
-  ls: LsToolInputSchema,
-};
 
 function mapFindToolDetail(args: FindToolInput, result: OmpToolResult): ToolCallDetail {
   return {
