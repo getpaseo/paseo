@@ -1313,4 +1313,1374 @@ describe("OpenCode v2 child presentation", () => {
       children.close();
     }
   });
+
+  test("retries queued child reconciliation with backoff after a transient session.active error", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      title: "Background worker",
+      time: { created: 1, updated: 10 },
+    };
+    let active: Record<string, unknown> = { child: { type: "running" } };
+    let activeCalls = 0;
+    let remainingActiveFailures = 0;
+    const reportedErrors: unknown[] = [];
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.get = async () => child;
+    harness.api.session.active = async () => {
+      activeCalls += 1;
+      if (remainingActiveFailures > 0) {
+        remainingActiveFailures -= 1;
+        throw new Error("fetch failed", { cause: { code: "UND_ERR_SOCKET" } });
+      }
+      return active;
+    };
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      reportError: (error) => reportedErrors.push(error),
+    });
+    const statuses = () =>
+      events.flatMap((event) =>
+        event.type === "provider_subagent" && event.event.type === "upsert"
+          ? [event.event.status]
+          : [],
+      );
+
+    try {
+      await children.reconcile("session");
+      expect(statuses()).toEqual(["running"]);
+
+      active = {};
+      child.outcome = "succeeded";
+      child.time = { created: 1, updated: 20, idle: 20 };
+      activeCalls = 0;
+      remainingActiveFailures = 2;
+
+      children.enqueue({
+        id: "done",
+        created: 20,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+
+      // Initial attempt at 0ms fails.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(activeCalls).toBe(1);
+      expect(reportedErrors).toHaveLength(1);
+      expect(statuses()).toEqual(["running"]);
+
+      // Retry 1 waits for the base backoff (250ms) and fails.
+      await vi.advanceTimersByTimeAsync(249);
+      expect(activeCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(activeCalls).toBe(2);
+      expect(reportedErrors).toHaveLength(2);
+      expect(statuses()).toEqual(["running"]);
+
+      // Retry 2 waits for doubled backoff (500ms) and succeeds.
+      await vi.advanceTimersByTimeAsync(499);
+      expect(activeCalls).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(activeCalls).toBe(3);
+      expect(statuses()).toEqual(["running", "completed"]);
+
+      // No further retries or duplicate upserts after recovery.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(activeCalls).toBe(3);
+      expect(statuses()).toEqual(["running", "completed"]);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("retries only the failing child on a transient session.get error without duplicating sibling updates", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const first: SessionInfo = {
+      ...harness.info,
+      id: "first",
+      parentID: "session",
+      title: "First worker",
+      time: { created: 1, updated: 10 },
+    };
+    const second: SessionInfo = {
+      ...harness.info,
+      id: "second",
+      parentID: "session",
+      title: "Second worker",
+      time: { created: 2, updated: 10 },
+    };
+    let active: Record<string, unknown> = {
+      first: { type: "running" },
+      second: { type: "running" },
+    };
+    const getCounts = { first: 0, second: 0 };
+    let failSecondOnce = true;
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [first, second] : [],
+      cursor: {},
+    });
+    harness.api.session.active = async () => active;
+    harness.api.session.get = async ({ sessionID }) => {
+      if (sessionID === "first") {
+        getCounts.first += 1;
+        return first;
+      }
+      getCounts.second += 1;
+      if (failSecondOnce) {
+        failSecondOnce = false;
+        throw new Error("fetch failed", { cause: { code: "UND_ERR_SOCKET" } });
+      }
+      return second;
+    };
+
+    const events: AgentStreamEvent[] = [];
+    const reportedErrors: unknown[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      reportError: (error) => reportedErrors.push(error),
+    });
+    const upsertsFor = (id: string) =>
+      events.flatMap((event) =>
+        event.type === "provider_subagent" && event.event.type === "upsert" && event.event.id === id
+          ? [event.event.status]
+          : [],
+      );
+
+    try {
+      await children.reconcile("session");
+      expect(upsertsFor("first")).toEqual(["running"]);
+      expect(upsertsFor("second")).toEqual(["running"]);
+
+      active = {};
+      first.outcome = "succeeded";
+      second.outcome = "interrupted";
+      first.time = { created: 1, updated: 20, idle: 20 };
+      second.time = { created: 2, updated: 20, idle: 20 };
+      getCounts.first = 0;
+      getCounts.second = 0;
+
+      children.enqueue({
+        id: "done-first",
+        created: 20,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "first", seq: 1, version: 1 },
+        data: { sessionID: "first" },
+      });
+      children.enqueue({
+        id: "done-second",
+        created: 20,
+        type: "session.execution.interrupted",
+        durable: { aggregateID: "second", seq: 1, version: 1 },
+        data: { sessionID: "second" },
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getCounts).toEqual({ first: 1, second: 1 });
+      expect(reportedErrors).toHaveLength(1);
+      expect(upsertsFor("first")).toEqual(["running", "completed"]);
+      expect(upsertsFor("second")).toEqual(["running"]);
+
+      // Backoff retry fetches only the failed child.
+      await vi.advanceTimersByTimeAsync(250);
+      expect(getCounts).toEqual({ first: 1, second: 2 });
+      expect(upsertsFor("first")).toEqual(["running", "completed"]);
+      expect(upsertsFor("second")).toEqual(["running", "canceled"]);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("stops retrying after the bounded retry limit and recovers on a later full reconcile", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 10 },
+    };
+    let active: Record<string, unknown> = { child: { type: "running" } };
+    let failActive = false;
+    let activeCalls = 0;
+    const reportedErrors: unknown[] = [];
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.get = async () => child;
+    harness.api.session.active = async () => {
+      activeCalls += 1;
+      if (failActive) throw new Error("fetch failed", { cause: { code: "UND_ERR_SOCKET" } });
+      return active;
+    };
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      reportError: (error) => reportedErrors.push(error),
+    });
+    const statuses = () =>
+      events.flatMap((event) =>
+        event.type === "provider_subagent" && event.event.type === "upsert"
+          ? [event.event.status]
+          : [],
+      );
+
+    try {
+      await children.reconcile("session");
+      expect(statuses()).toEqual(["running"]);
+
+      active = {};
+      child.outcome = "succeeded";
+      child.time = { created: 1, updated: 20, idle: 20 };
+      activeCalls = 0;
+      failActive = true;
+
+      children.enqueue({
+        id: "done",
+        created: 20,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+
+      // Initial attempt (0ms) + 5 retries (250 + 500 + 1000 + 2000 + 4000 = 7750ms) = 6 calls.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(activeCalls).toBe(6);
+      expect(reportedErrors).toHaveLength(6);
+      expect(statuses()).toEqual(["running"]);
+
+      // No further calls after exhausting retries.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(activeCalls).toBe(6);
+
+      // A subsequent full reconcile still heals the child once the server recovers.
+      failActive = false;
+      await children.reconcile("session");
+      expect(statuses()).toEqual(["running", "completed"]);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("cancels pending drain retries on close, child deletion, or a succeeding full reconcile", async () => {
+    vi.useFakeTimers();
+    const makeCase = () => {
+      const harness = new V2Harness();
+      const child: SessionInfo = {
+        ...harness.info,
+        id: "child",
+        parentID: "session",
+        time: { created: 1, updated: 10 },
+      };
+      let active: Record<string, unknown> = { child: { type: "running" } };
+      let failActive = false;
+      let activeCalls = 0;
+      harness.api.session.list = async (input) => ({
+        data: input?.parentID === "session" ? [child] : [],
+        cursor: {},
+      });
+      harness.api.session.get = async () => child;
+      harness.api.session.active = async () => {
+        activeCalls += 1;
+        if (failActive) throw new Error("fetch failed", { cause: { code: "UND_ERR_SOCKET" } });
+        return active;
+      };
+      const events: AgentStreamEvent[] = [];
+      const children = new SessionChildren({
+        client: () => harness.api,
+        id: "session",
+        emit: (event) => events.push(event),
+        reconcilePermissions: async () => {},
+        reportError: () => {},
+      });
+      return {
+        child,
+        children,
+        events,
+        setActive: (next: Record<string, unknown>) => {
+          active = next;
+        },
+        setFailActive: (next: boolean) => {
+          failActive = next;
+        },
+        resetActiveCalls: () => {
+          activeCalls = 0;
+        },
+        getActiveCalls: () => activeCalls,
+      };
+    };
+
+    try {
+      // 1. close() cancels a scheduled retry.
+      const closedCase = makeCase();
+      await closedCase.children.reconcile("session");
+      closedCase.resetActiveCalls();
+      closedCase.setFailActive(true);
+      closedCase.children.enqueue({
+        id: "done-1",
+        created: 20,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(closedCase.getActiveCalls()).toBe(1);
+      closedCase.children.close();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(closedCase.getActiveCalls()).toBe(1);
+
+      // 2. session.deleted cancels a scheduled retry.
+      const deletedCase = makeCase();
+      try {
+        await deletedCase.children.reconcile("session");
+        deletedCase.resetActiveCalls();
+        deletedCase.setFailActive(true);
+        deletedCase.children.enqueue({
+          id: "done-2",
+          created: 20,
+          type: "session.execution.succeeded",
+          durable: { aggregateID: "child", seq: 1, version: 1 },
+          data: { sessionID: "child" },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(deletedCase.getActiveCalls()).toBe(1);
+        deletedCase.children.enqueue({
+          id: "del-2",
+          created: 21,
+          type: "session.deleted",
+          durable: { aggregateID: "child", seq: 2, version: 1 },
+          data: { sessionID: "child" },
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(deletedCase.getActiveCalls()).toBe(1);
+      } finally {
+        deletedCase.children.close();
+      }
+
+      // 3. A succeeding full reconcile clears the pending retry so no redundant drain runs.
+      const reconciledCase = makeCase();
+      try {
+        await reconciledCase.children.reconcile("session");
+        reconciledCase.setActive({});
+        reconciledCase.child.outcome = "succeeded";
+        reconciledCase.child.time = { created: 1, updated: 20, idle: 20 };
+        reconciledCase.resetActiveCalls();
+        reconciledCase.setFailActive(true);
+        reconciledCase.children.enqueue({
+          id: "done-3",
+          created: 20,
+          type: "session.execution.succeeded",
+          durable: { aggregateID: "child", seq: 1, version: 1 },
+          data: { sessionID: "child" },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(reconciledCase.getActiveCalls()).toBe(1);
+
+        reconciledCase.setFailActive(false);
+        await reconciledCase.children.reconcile("session");
+        expect(reconciledCase.getActiveCalls()).toBe(2);
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(reconciledCase.getActiveCalls()).toBe(2);
+      } finally {
+        reconciledCase.children.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("preserves retry backoff when new SSE events arrive during a failing drain", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 10 },
+    };
+    let active: Record<string, unknown> = { child: { type: "running" } };
+    let activeCalls = 0;
+    let rejectInFlightActive: ((error: Error) => void) | null = null;
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.get = async () => child;
+    harness.api.session.active = async () => {
+      activeCalls += 1;
+      if (activeCalls === 1) {
+        return new Promise<Record<string, unknown>>((_, reject) => {
+          rejectInFlightActive = reject;
+        });
+      }
+      return active;
+    };
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      reportError: () => {},
+    });
+    const statuses = () =>
+      events.flatMap((event) =>
+        event.type === "provider_subagent" && event.event.type === "upsert"
+          ? [event.event.status]
+          : [],
+      );
+
+    try {
+      // Seed child without tripping the activeCalls === 1 gate.
+      activeCalls = 10;
+      await children.reconcile("session");
+      expect(statuses()).toEqual(["running"]);
+
+      active = {};
+      child.outcome = "succeeded";
+      child.time = { created: 1, updated: 20, idle: 20 };
+      activeCalls = 0;
+
+      children.enqueue({
+        id: "e1",
+        created: 20,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(activeCalls).toBe(1);
+      expect(rejectInFlightActive).not.toBeNull();
+
+      // Another event arrives while session.active() is still in flight, then the request fails.
+      children.enqueue({
+        id: "e2",
+        created: 21,
+        type: "session.updated",
+        durable: { aggregateID: "child", seq: 2, version: 1 },
+        data: { sessionID: "child" },
+      });
+      rejectInFlightActive!(new Error("fetch failed", { cause: { code: "UND_ERR_SOCKET" } }));
+      rejectInFlightActive = null;
+
+      // Retry must respect the 250ms backoff rather than firing immediately at 0ms.
+      await vi.advanceTimersByTimeAsync(249);
+      expect(activeCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(activeCalls).toBe(2);
+      expect(statuses()).toEqual(["running", "completed"]);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("full reconcile syncs a settled child with a pending retry even when metadata is unchanged", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      outcome: "succeeded",
+      time: { created: 1, updated: 10, idle: 10 },
+    };
+    const history: SessionMessageInfo[] = [
+      { id: "u1", type: "user", text: "go", time: { created: 1 } },
+      {
+        id: "m1",
+        type: "assistant",
+        agent: "worker",
+        model: { providerID: "test", id: "model" },
+        time: { created: 2, completed: 3 },
+        content: [{ type: "text", text: "initial" }],
+      },
+    ];
+    let failActive = false;
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.get = async () => child;
+    harness.api.session.active = async () => {
+      if (failActive) throw new Error("fetch failed", { cause: { code: "UND_ERR_SOCKET" } });
+      return {};
+    };
+    harness.api.message.list = async (input) => ({
+      data: input.order === "desc" ? history.toReversed() : [...history],
+      cursor: {},
+    });
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      reportError: () => {},
+    });
+    const texts = () =>
+      events.flatMap((event) =>
+        event.type === "provider_subagent" &&
+        event.event.type === "timeline" &&
+        event.event.item.type === "assistant_message"
+          ? [event.event.item.text]
+          : [],
+      );
+
+    try {
+      await children.reconcile("session");
+      expect(texts()).toEqual(["initial"]);
+
+      // A late message arrives without bumping info.time.updated; its drain fails transiently.
+      history.push({
+        id: "m2",
+        type: "assistant",
+        agent: "worker",
+        model: { providerID: "test", id: "model" },
+        time: { created: 4, completed: 5 },
+        content: [{ type: "text", text: "late reply" }],
+      });
+      failActive = true;
+      children.enqueue({
+        id: "late",
+        created: 11,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 2, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(texts()).toEqual(["initial"]);
+
+      // Exhaust all drain retries so neither pending nor in-flight state remains.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(texts()).toEqual(["initial"]);
+
+      // Full reconcile after exhaustion must still sync the late message.
+      failActive = false;
+      await children.reconcile("session");
+      expect(texts()).toEqual(["initial", "late reply"]);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("throttles sustained SSE traffic to the max retry delay after retries are exhausted", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 10 },
+    };
+    let activeCalls = 0;
+    let rejectActive: ((error: Error) => void) | null = null;
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.get = async () => child;
+    harness.api.session.active = async () => {
+      activeCalls += 1;
+      if (activeCalls === 6) {
+        return new Promise<Record<string, unknown>>((_, reject) => {
+          rejectActive = reject;
+        });
+      }
+      if (activeCalls >= 1) {
+        throw new Error("fetch failed", { cause: { code: "UND_ERR_SOCKET" } });
+      }
+      return { child: { type: "running" } };
+    };
+
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: () => {},
+      reconcilePermissions: async () => {},
+      reportError: () => {},
+    });
+
+    try {
+      activeCalls = -10;
+      await children.reconcile("session");
+      activeCalls = 0;
+
+      children.enqueue({
+        id: "e0",
+        created: 20,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+
+      // Advance to the 5th retry (initial 0 + 250 + 500 + 1000 + 2000 + 4000 = 7750ms).
+      await vi.advanceTimersByTimeAsync(7_750);
+      expect(activeCalls).toBe(6);
+      expect(rejectActive).not.toBeNull();
+
+      // An SSE event arrives while the final retry is in flight, then the final retry fails.
+      children.enqueue({
+        id: "e-in-flight",
+        created: 21,
+        type: "session.updated",
+        durable: { aggregateID: "child", seq: 2, version: 1 },
+        data: { sessionID: "child" },
+      });
+      rejectActive!(new Error("fetch failed", { cause: { code: "UND_ERR_SOCKET" } }));
+      rejectActive = null;
+
+      // Must wait the 4000ms cooldown rather than looping at 0ms.
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(activeCalls).toBe(6);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(activeCalls).toBe(7);
+
+      // An SSE event arriving right after exhaustion must also respect the 4000ms cooldown.
+      await vi.advanceTimersByTimeAsync(1);
+      children.enqueue({
+        id: "e-post-exhaustion",
+        created: 22,
+        type: "session.updated",
+        durable: { aggregateID: "child", seq: 3, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(3_998);
+      expect(activeCalls).toBe(7);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(activeCalls).toBe(8);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("ignores a stale drain snapshot after a newer full reconcile publishes completion", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 10 },
+    };
+    let active: Record<string, unknown> = { child: { type: "running" } };
+    let releaseStaleGet: (() => void) | null = null;
+    let blockNextGet = false;
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.active = async () => active;
+    harness.api.session.get = async () => {
+      if (blockNextGet) {
+        blockNextGet = false;
+        await new Promise<void>((resolve) => {
+          releaseStaleGet = resolve;
+        });
+      }
+      return { ...child };
+    };
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      reportError: () => {},
+    });
+    const statuses = () =>
+      events.flatMap((event) =>
+        event.type === "provider_subagent" && event.event.type === "upsert"
+          ? [event.event.status]
+          : [],
+      );
+
+    try {
+      await children.reconcile("session");
+      expect(statuses()).toEqual(["running"]);
+
+      // Start a drain while the child is still running and pause its session.get().
+      blockNextGet = true;
+      children.enqueue({
+        id: "mid",
+        created: 15,
+        type: "session.updated",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(releaseStaleGet).not.toBeNull();
+
+      // Child finishes and a newer full reconcile runs and publishes completed.
+      active = {};
+      child.outcome = "succeeded";
+      child.time = { created: 1, updated: 20, idle: 20 };
+      await children.reconcile("session");
+      expect(statuses()).toEqual(["running", "completed"]);
+
+      // Release the older drain; its stale running snapshot must not overwrite completed.
+      releaseStaleGet!();
+      releaseStaleGet = null;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(statuses()).toEqual(["running", "completed"]);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("does not retry permanent HTTP or non-transport failures", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 10 },
+    };
+    let activeCalls = 0;
+    let nextError: unknown = null;
+    const reportedErrors: unknown[] = [];
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.get = async () => child;
+    harness.api.session.active = async () => {
+      activeCalls += 1;
+      if (nextError) throw nextError;
+      return { child: { type: "running" } };
+    };
+
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: () => {},
+      reconcilePermissions: async () => {},
+      reportError: (error) => reportedErrors.push(error),
+    });
+
+    try {
+      await children.reconcile("session");
+      activeCalls = 0;
+
+      // 401 Unauthorized is permanent and must not be retried.
+      nextError = new Error("Transport", {
+        cause: new OpenCodeHttpError({
+          operation: "/api/session/active",
+          status: 401,
+          html: false,
+        }),
+      });
+      children.enqueue({
+        id: "e-401",
+        created: 20,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(activeCalls).toBe(1);
+      expect(reportedErrors).toHaveLength(1);
+
+      // Deterministic non-transport TypeError must not be retried.
+      nextError = new TypeError("Unexpected malformed payload");
+      children.enqueue({
+        id: "e-type",
+        created: 21,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 2, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(activeCalls).toBe(2);
+      expect(reportedErrors).toHaveLength(2);
+
+      // Deterministic Undici argument error and cancellation must not be retried.
+      nextError = new Error("fetch failed", { cause: { code: "UND_ERR_INVALID_ARG" } });
+      children.enqueue({
+        id: "e-invalid-arg",
+        created: 22,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 3, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(activeCalls).toBe(3);
+      expect(reportedErrors).toHaveLength(3);
+
+      nextError = new Error("fetch failed", { cause: { code: "UND_ERR_ABORTED" } });
+      children.enqueue({
+        id: "e-aborted",
+        created: 23,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 4, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(activeCalls).toBe(4);
+      expect(reportedErrors).toHaveLength(4);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("ignores a stale SessionNotFoundError from an older drain after a newer full reconcile", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 10 },
+    };
+    let active: Record<string, unknown> = { child: { type: "running" } };
+    let rejectStaleGet: ((error: unknown) => void) | null = null;
+    let blockNextGet = false;
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.active = async () => active;
+    harness.api.session.get = async () => {
+      if (blockNextGet) {
+        blockNextGet = false;
+        return new Promise<SessionInfo>((_, reject) => {
+          rejectStaleGet = reject;
+        });
+      }
+      return { ...child };
+    };
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      reportError: () => {},
+    });
+
+    try {
+      await children.reconcile("session");
+
+      blockNextGet = true;
+      children.enqueue({
+        id: "stale-drain",
+        created: 15,
+        type: "session.updated",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rejectStaleGet).not.toBeNull();
+
+      // Newer full reconcile confirms the child completed.
+      active = {};
+      child.outcome = "succeeded";
+      child.time = { created: 1, updated: 20, idle: 20 };
+      await children.reconcile("session");
+
+      // Stale drain rejects with SessionNotFoundError; must not remove the child.
+      rejectStaleGet!({ _tag: "SessionNotFoundError", sessionID: "child" });
+      rejectStaleGet = null;
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      const removals = events.filter(
+        (event) => event.type === "provider_subagent" && event.event.type === "remove",
+      );
+      expect(removals).toEqual([]);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("does not skip an unchanged settled child during full reconcile while a stale drain is in flight", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      outcome: "succeeded",
+      time: { created: 1, updated: 10, idle: 10 },
+    };
+    let active: Record<string, unknown> = {};
+    let rejectStaleGet: ((error: unknown) => void) | null = null;
+    let blockNextGet = false;
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.active = async () => active;
+    harness.api.session.get = async () => {
+      if (blockNextGet) {
+        blockNextGet = false;
+        return new Promise<SessionInfo>((_, reject) => {
+          rejectStaleGet = reject;
+        });
+      }
+      return { ...child };
+    };
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      reportError: () => {},
+    });
+
+    try {
+      // Child settles with completed status and unchanged metadata.
+      await children.reconcile("session");
+
+      // A drain starts and pauses in session.get() while inFlightChildren holds "child".
+      blockNextGet = true;
+      children.enqueue({
+        id: "in-flight",
+        created: 11,
+        type: "session.updated",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rejectStaleGet).not.toBeNull();
+
+      // Newer full reconcile sees unchanged metadata; it must still advance the epoch.
+      active = {};
+      await children.reconcile("session");
+
+      // Stale drain rejects with SessionNotFoundError; newer epoch must protect the child.
+      rejectStaleGet!({ _tag: "SessionNotFoundError", sessionID: "child" });
+      rejectStaleGet = null;
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      const removals = events.filter(
+        (event) => event.type === "provider_subagent" && event.event.type === "remove",
+      );
+      expect(removals).toEqual([]);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("does not resurrect a child deleted while reconcilePermissions is in flight", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 10 },
+    };
+    let releasePermissions: (() => void) | null = null;
+    let holdPermissions = false;
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.active = async () => ({ child: { type: "running" } });
+    harness.api.session.get = async () => ({ ...child, title: "Updated" });
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {
+        if (!holdPermissions) return;
+        holdPermissions = false;
+        await new Promise<void>((resolve) => {
+          releasePermissions = resolve;
+        });
+      },
+      reportError: () => {},
+    });
+
+    try {
+      await children.reconcile("session");
+      events.length = 0;
+
+      holdPermissions = true;
+      children.enqueue({
+        id: "upd",
+        created: 11,
+        type: "session.updated",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(releasePermissions).not.toBeNull();
+
+      // Child is deleted while reconcilePermissions is awaited.
+      children.enqueue({
+        id: "del",
+        created: 12,
+        type: "session.deleted",
+        durable: { aggregateID: "child", seq: 2, version: 1 },
+        data: { sessionID: "child" },
+      });
+
+      releasePermissions!();
+      releasePermissions = null;
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(
+        events.map((event) => (event.type === "provider_subagent" ? event.event.type : event.type)),
+      ).toEqual(["remove"]);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("still schedules a drain retry when a newer full reconcile fails during timeline sync", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 10 },
+    };
+    const history: SessionMessageInfo[] = [
+      { id: "u1", type: "user", text: "go", time: { created: 1 } },
+      {
+        id: "m1",
+        type: "assistant",
+        agent: "worker",
+        model: { providerID: "test", id: "model" },
+        time: { created: 2, completed: 3 },
+        content: [{ type: "text", text: "final output" }],
+      },
+    ];
+    let active: Record<string, unknown> = { child: { type: "running" } };
+    let rejectOlderGet: ((error: unknown) => void) | null = null;
+    let holdNextGet = false;
+    let failNextMessageList = false;
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.active = async () => active;
+    harness.api.session.get = async () => {
+      if (holdNextGet) {
+        holdNextGet = false;
+        return new Promise<SessionInfo>((_, reject) => {
+          rejectOlderGet = reject;
+        });
+      }
+      return { ...child };
+    };
+    harness.api.message.list = async (input) => {
+      if (failNextMessageList) {
+        failNextMessageList = false;
+        throw new Error("fetch failed", { cause: { code: "UND_ERR_SOCKET" } });
+      }
+      return { data: input.order === "desc" ? history.toReversed() : [...history], cursor: {} };
+    };
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      reportError: () => {},
+    });
+    const texts = () =>
+      events.flatMap((event) =>
+        event.type === "provider_subagent" &&
+        event.event.type === "timeline" &&
+        event.event.item.type === "assistant_message"
+          ? [event.event.item.text]
+          : [],
+      );
+
+    try {
+      await children.reconcile("session");
+      events.length = 0;
+
+      // Older drain starts at epoch 1 and pauses in session.get().
+      holdNextGet = true;
+      children.enqueue({
+        id: "e1",
+        created: 15,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rejectOlderGet).not.toBeNull();
+
+      // Newer full reconcile advances presentation at epoch 2, then fails during timeline sync.
+      active = {};
+      child.outcome = "succeeded";
+      child.time = { created: 1, updated: 20, idle: 20 };
+      history.push({
+        id: "m2",
+        type: "assistant",
+        agent: "worker",
+        model: { providerID: "test", id: "model" },
+        time: { created: 4, completed: 5 },
+        content: [{ type: "text", text: "after completion" }],
+      });
+      failNextMessageList = true;
+      await expect(children.reconcile("session")).rejects.toThrow("fetch failed");
+      expect(texts()).toEqual([]);
+
+      // Older drain then fails transiently; retry must still run and sync m2.
+      rejectOlderGet!(new Error("fetch failed", { cause: { code: "UND_ERR_SOCKET" } }));
+      rejectOlderGet = null;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(texts()).toEqual(["after completion"]);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("requeues when a stale drain resolves after a newer full reconcile failed timeline sync", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 10 },
+    };
+    const history: SessionMessageInfo[] = [
+      { id: "u1", type: "user", text: "go", time: { created: 1 } },
+    ];
+    let active: Record<string, unknown> = { child: { type: "running" } };
+    let resolveOlderGet: ((info: SessionInfo) => void) | null = null;
+    let holdNextGet = false;
+    let failNextMessageList = false;
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.active = async () => active;
+    harness.api.session.get = async () => {
+      if (holdNextGet) {
+        holdNextGet = false;
+        return new Promise<SessionInfo>((resolve) => {
+          resolveOlderGet = resolve;
+        });
+      }
+      return { ...child };
+    };
+    harness.api.message.list = async (input) => {
+      if (failNextMessageList) {
+        failNextMessageList = false;
+        throw new Error("fetch failed", { cause: { code: "UND_ERR_SOCKET" } });
+      }
+      return { data: input.order === "desc" ? history.toReversed() : [...history], cursor: {} };
+    };
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      reportError: () => {},
+    });
+    const texts = () =>
+      events.flatMap((event) =>
+        event.type === "provider_subagent" &&
+        event.event.type === "timeline" &&
+        event.event.item.type === "assistant_message"
+          ? [event.event.item.text]
+          : [],
+      );
+
+    try {
+      await children.reconcile("session");
+      events.length = 0;
+
+      holdNextGet = true;
+      children.enqueue({
+        id: "e1",
+        created: 15,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resolveOlderGet).not.toBeNull();
+
+      active = {};
+      child.outcome = "succeeded";
+      child.time = { created: 1, updated: 20, idle: 20 };
+      history.push({
+        id: "m2",
+        type: "assistant",
+        agent: "worker",
+        model: { providerID: "test", id: "model" },
+        time: { created: 4, completed: 5 },
+        content: [{ type: "text", text: "recovered output" }],
+      });
+      failNextMessageList = true;
+      await expect(children.reconcile("session")).rejects.toThrow("fetch failed");
+      expect(texts()).toEqual([]);
+
+      // Older drain resolves successfully with a stale epoch; retry must still sync m2.
+      resolveOlderGet!({ ...child });
+      resolveOlderGet = null;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(texts()).toEqual(["recovered output"]);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("requeues when a stale drain finishes message.list after a newer full reconcile failed timeline sync", async () => {
+    vi.useFakeTimers();
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 10 },
+    };
+    const history: SessionMessageInfo[] = [
+      { id: "u1", type: "user", text: "go", time: { created: 1 } },
+    ];
+    let active: Record<string, unknown> = { child: { type: "running" } };
+    let releaseOlderMessages: (() => void) | null = null;
+    let holdNextMessages = false;
+    let failNextMessages = false;
+
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.active = async () => active;
+    harness.api.session.get = async () => ({ ...child });
+    harness.api.message.list = async (input) => {
+      if (holdNextMessages) {
+        holdNextMessages = false;
+        const staleSnapshot = [...history];
+        await new Promise<void>((resolve) => {
+          releaseOlderMessages = resolve;
+        });
+        return {
+          data: input.order === "desc" ? staleSnapshot.toReversed() : staleSnapshot,
+          cursor: {},
+        };
+      }
+      if (failNextMessages) {
+        failNextMessages = false;
+        throw new Error("fetch failed", { cause: { code: "UND_ERR_SOCKET" } });
+      }
+      return { data: input.order === "desc" ? history.toReversed() : [...history], cursor: {} };
+    };
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      reportError: () => {},
+    });
+    const texts = () =>
+      events.flatMap((event) =>
+        event.type === "provider_subagent" &&
+        event.event.type === "timeline" &&
+        event.event.item.type === "assistant_message"
+          ? [event.event.item.text]
+          : [],
+      );
+
+    try {
+      await children.reconcile("session");
+      events.length = 0;
+
+      // Older drain advances past session.get() and pauses inside syncChildTimeline's message.list().
+      holdNextMessages = true;
+      children.enqueue({
+        id: "e1",
+        created: 15,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(releaseOlderMessages).not.toBeNull();
+
+      // Newer full reconcile advances presentation, then fails during timeline sync.
+      active = {};
+      child.outcome = "succeeded";
+      child.time = { created: 1, updated: 20, idle: 20 };
+      history.push({
+        id: "m2",
+        type: "assistant",
+        agent: "worker",
+        model: { providerID: "test", id: "model" },
+        time: { created: 4, completed: 5 },
+        content: [{ type: "text", text: "recovered after message.list overlap" }],
+      });
+      failNextMessages = true;
+      await expect(children.reconcile("session")).rejects.toThrow("fetch failed");
+      expect(texts()).toEqual([]);
+
+      // Release older drain's stale message.list(); retry must still sync m2.
+      releaseOlderMessages!();
+      releaseOlderMessages = null;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(texts()).toEqual(["recovered after message.list overlap"]);
+    } finally {
+      children.close();
+      vi.useRealTimers();
+    }
+  });
 });

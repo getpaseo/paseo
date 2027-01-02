@@ -12,12 +12,15 @@ import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
 import type { ProviderSubagentInputEvent } from "../../../provider-subagents/store.js";
 
 import { syncTailMessagesByIds } from "./history.js";
-import { isOpenCodeLocationNotFound } from "../http-error.js";
+import { isOpenCodeLocationNotFound, isRetryableOpenCodeError } from "../http-error.js";
 import { buildOpenCodeSubagentSubtitle } from "../subagent-presentation.js";
 
 import type { V2Api } from "./api.js";
 
 const DEFAULT_DELTA_DEBOUNCE_MS = 50;
+const DRAIN_RETRY_BASE_DELAY_MS = 250;
+const DRAIN_RETRY_MAX_DELAY_MS = 4_000;
+const DRAIN_MAX_RETRIES = 5;
 const MAX_CHILD_TAIL_IDS = 32;
 
 interface ChildrenOptions {
@@ -40,6 +43,10 @@ interface Child {
   timelineCutId: string | null;
   lastUpdated: number | null;
   lastActivityEpoch: number;
+  lastAppliedActiveEpoch: number;
+  lastSyncedActiveEpoch: number;
+  retryAttempts: number;
+  retryCooldownUntil: number;
   settled: boolean;
   signature?: string;
 }
@@ -56,6 +63,10 @@ function createChildState(parentID: string): Child {
     timelineCutId: null,
     lastUpdated: null,
     lastActivityEpoch: 0,
+    lastAppliedActiveEpoch: 0,
+    lastSyncedActiveEpoch: 0,
+    retryAttempts: 0,
+    retryCooldownUntil: 0,
     settled: false,
   };
 }
@@ -121,19 +132,20 @@ function isDebouncedChildEvent(type: OpenCodeEvent["type"]): boolean {
 
 export class SessionChildren {
   private readonly children = new Map<string, Child>();
-  private readonly pendingChildren = new Set<string>();
+  private readonly pendingChildren = new Map<string, number>();
+  private readonly inFlightChildren = new Set<string>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
-  private flushDelay: number | null = null;
-  private pendingDelay: number | null = null;
+  private flushDueAt: number | null = null;
   private draining: Promise<void> | null = null;
   private activityEpoch = 0;
+  private activeSnapshotEpoch = 0;
   private closed = false;
   constructor(private readonly options: ChildrenOptions) {}
   close() {
     this.closed = true;
     this.clearFlushTimer();
-    this.pendingDelay = null;
     this.pendingChildren.clear();
+    this.inFlightChildren.clear();
     this.children.clear();
   }
   resetStreams() {
@@ -144,7 +156,7 @@ export class SessionChildren {
   private clearFlushTimer() {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
-    this.flushDelay = null;
+    this.flushDueAt = null;
   }
   async restoreAdoptions() {
     const { adoptChild } = this.options;
@@ -187,10 +199,26 @@ export class SessionChildren {
   }
   private queueChild(sessionID: string, delayMs: number) {
     const child = this.children.get(sessionID);
-    if (child) this.markActivity(child);
-    this.pendingChildren.add(sessionID);
-    this.pendingDelay = this.pendingDelay === null ? delayMs : Math.min(this.pendingDelay, delayMs);
-    if (!this.draining) this.scheduleFlush(this.pendingDelay);
+    const now = Date.now();
+    if (child) {
+      child.settled = false;
+      this.markActivity(child);
+      if (
+        !this.pendingChildren.has(sessionID) &&
+        !this.inFlightChildren.has(sessionID) &&
+        now >= child.retryCooldownUntil
+      ) {
+        child.retryAttempts = 0;
+      }
+    }
+    const dueAt = Math.max(now + delayMs, child?.retryCooldownUntil ?? 0);
+    const existing = this.pendingChildren.get(sessionID);
+    if (existing === undefined) {
+      this.pendingChildren.set(sessionID, dueAt);
+    } else if (!child || (child.retryAttempts === 0 && now >= child.retryCooldownUntil)) {
+      this.pendingChildren.set(sessionID, Math.min(existing, dueAt));
+    }
+    if (!this.draining) this.scheduleNextFlush();
   }
   private handleSessionCreated(event: Extract<OpenCodeEvent, { type: "session.created" }>): void {
     const parentID = event.data.parentID;
@@ -274,71 +302,178 @@ export class SessionChildren {
       : 0;
     this.queueChild(sessionID, eventDelay);
   }
-  private scheduleFlush(delayMs: number) {
+  private scheduleNextFlush() {
+    if (this.closed || this.pendingChildren.size === 0) {
+      this.clearFlushTimer();
+      return;
+    }
+    let nextDueAt = Infinity;
+    for (const dueAt of this.pendingChildren.values()) {
+      if (dueAt < nextDueAt) nextDueAt = dueAt;
+    }
+    this.scheduleFlush(nextDueAt);
+  }
+  private scheduleFlush(dueAt: number) {
     if (this.closed) return;
-    if (this.flushTimer && this.flushDelay !== null && this.flushDelay <= delayMs) return;
+    if (this.flushTimer && this.flushDueAt !== null && this.flushDueAt <= dueAt) return;
     this.clearFlushTimer();
-    this.flushDelay = delayMs;
+    this.flushDueAt = dueAt;
+    const delayMs = Math.max(0, dueAt - Date.now());
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
-      this.flushDelay = null;
-      void this.drainQueued();
+      this.flushDueAt = null;
+      void this.drainQueued(dueAt);
     }, delayMs);
     this.flushTimer.unref();
   }
-  private drainQueued(): Promise<void> {
+  private requeueAfterFailure({ childID, activeEpoch }: { childID: string; activeEpoch: number }) {
+    if (this.closed) return;
+    const child = this.children.get(childID);
+    if (!child || activeEpoch < child.lastSyncedActiveEpoch) return;
+    if (child.retryAttempts >= DRAIN_MAX_RETRIES) {
+      child.retryCooldownUntil = Date.now() + DRAIN_RETRY_MAX_DELAY_MS;
+      const existing = this.pendingChildren.get(childID);
+      if (existing !== undefined) {
+        this.pendingChildren.set(childID, Math.max(existing, child.retryCooldownUntil));
+      }
+      return;
+    }
+    child.retryAttempts += 1;
+    const delayMs = Math.min(
+      DRAIN_RETRY_MAX_DELAY_MS,
+      DRAIN_RETRY_BASE_DELAY_MS * 2 ** (child.retryAttempts - 1),
+    );
+    const dueAt = Date.now() + delayMs;
+    const existing = this.pendingChildren.get(childID);
+    this.pendingChildren.set(childID, existing === undefined ? dueAt : Math.max(existing, dueAt));
+  }
+  private popDueChildren(cutoffMs: number): string[] {
+    const due: string[] = [];
+    for (const [childID, dueAt] of this.pendingChildren) {
+      if (dueAt <= cutoffMs) {
+        due.push(childID);
+        this.pendingChildren.delete(childID);
+      }
+    }
+    return due;
+  }
+  private drainQueued(scheduledDueAt: number): Promise<void> {
     if (this.draining) return this.draining;
-    this.draining = this.runDrain().finally(() => {
+    this.draining = this.runDrain(Math.max(Date.now(), scheduledDueAt)).finally(() => {
       this.draining = null;
       if (!this.closed && this.pendingChildren.size > 0) {
-        this.scheduleFlush(this.pendingDelay ?? 0);
+        this.scheduleNextFlush();
       }
     });
     return this.draining;
   }
-  private async runDrain() {
-    const childIDs = [...this.pendingChildren];
-    this.pendingChildren.clear();
-    this.pendingDelay = null;
+  private async runDrain(cutoffMs: number) {
+    const childIDs = this.popDueChildren(cutoffMs);
     if (childIDs.length === 0) return;
 
+    for (const childID of childIDs) this.inFlightChildren.add(childID);
     const snapshotEpoch = this.activityEpoch;
-    let active: Record<string, unknown>;
+    const activeEpoch = ++this.activeSnapshotEpoch;
     try {
-      active = await this.options.client().session.active();
-    } catch (error) {
-      if (!this.closed) this.options.reportError?.(error);
-      return;
-    }
-    if (this.closed) return;
-
-    for (const childID of childIDs) {
-      if (this.closed) return;
-      if (!this.children.has(childID)) continue;
+      let active: Record<string, unknown>;
       try {
-        const info = await this.options.client().session.get({ sessionID: childID });
-        if (this.closed) return;
-        const current = this.children.get(childID);
-        if (current) {
-          await this.reconcileChild(info, current.parentID, active, snapshotEpoch, { force: true });
-        }
+        active = await this.options.client().session.active();
       } catch (error) {
-        if (isSessionNotFoundError(error)) this.remove(childID);
-        else if (!this.closed) this.options.reportError?.(error);
+        this.handleActiveDrainError({ error, childIDs, activeEpoch });
+        return;
+      }
+      if (this.closed) return;
+
+      for (const childID of childIDs) {
+        if (this.closed) return;
+        await this.reconcileQueuedChild({ childID, active, snapshotEpoch, activeEpoch });
+      }
+    } finally {
+      for (const childID of childIDs) this.inFlightChildren.delete(childID);
+    }
+  }
+  private handleActiveDrainError({
+    error,
+    childIDs,
+    activeEpoch,
+  }: {
+    error: unknown;
+    childIDs: readonly string[];
+    activeEpoch: number;
+  }) {
+    if (this.closed) return;
+    this.options.reportError?.(error);
+    if (!isRetryableOpenCodeError(error)) return;
+    for (const childID of childIDs) {
+      this.requeueAfterFailure({ childID, activeEpoch });
+    }
+  }
+  private async reconcileQueuedChild({
+    childID,
+    active,
+    snapshotEpoch,
+    activeEpoch,
+  }: {
+    childID: string;
+    active: Record<string, unknown>;
+    snapshotEpoch: number;
+    activeEpoch: number;
+  }) {
+    const initial = this.children.get(childID);
+    if (!initial) return;
+    try {
+      const info = await this.options.client().session.get({ sessionID: childID });
+      if (this.closed) return;
+      const current = this.children.get(childID);
+      if (current === initial) {
+        await this.reconcileChild({
+          info,
+          parentID: current.parentID,
+          active,
+          snapshotEpoch,
+          activeEpoch,
+          force: true,
+        });
+        if (
+          this.children.get(childID) === initial &&
+          activeEpoch < current.lastAppliedActiveEpoch &&
+          current.lastSyncedActiveEpoch < current.lastAppliedActiveEpoch
+        ) {
+          this.requeueAfterFailure({ childID, activeEpoch });
+        }
+      }
+    } catch (error) {
+      const current = this.children.get(childID);
+      if (isSessionNotFoundError(error)) {
+        if (current === initial && activeEpoch >= current.lastAppliedActiveEpoch) {
+          this.remove(childID);
+        }
+      } else if (!this.closed) {
+        this.options.reportError?.(error);
+        if (current === initial && isRetryableOpenCodeError(error)) {
+          this.requeueAfterFailure({ childID, activeEpoch });
+        }
       }
     }
   }
   async reconcile(parentID: string) {
     const snapshotEpoch = this.activityEpoch;
+    const activeEpoch = ++this.activeSnapshotEpoch;
     const active = await this.options.client().session.active();
     if (this.closed) return;
-    await this.reconcileTree(parentID, active, snapshotEpoch);
+    await this.reconcileTree({ parentID, active, snapshotEpoch, activeEpoch });
   }
-  private async reconcileTree(
-    parentID: string,
-    active: Record<string, unknown>,
-    snapshotEpoch: number,
-  ) {
+  private async reconcileTree({
+    parentID,
+    active,
+    snapshotEpoch,
+    activeEpoch,
+  }: {
+    parentID: string;
+    active: Record<string, unknown>;
+    snapshotEpoch: number;
+    activeEpoch: number;
+  }) {
     const previous = [...this.children].filter(([, child]) => child.parentID === parentID);
     const seen = new Set<string>();
     let cursor: string | undefined;
@@ -350,37 +485,55 @@ export class SessionChildren {
       if (this.closed) return;
       for (const child of page.data) {
         seen.add(child.id);
-        const outcome = await this.reconcileChild(child, parentID, active, snapshotEpoch);
+        const outcome = await this.reconcileChild({
+          info: child,
+          parentID,
+          active,
+          snapshotEpoch,
+          activeEpoch,
+        });
         if (this.closed) return;
         if (outcome !== "unchanged" || this.hasKnownChildren(child.id)) {
-          await this.reconcileTree(child.id, active, snapshotEpoch);
+          await this.reconcileTree({ parentID: child.id, active, snapshotEpoch, activeEpoch });
         }
       }
       cursor = page.cursor.next ?? undefined;
     } while (cursor);
     // Updates can move a live child ahead of the cursor. Confirm deletion before pruning.
-    for (const [id] of previous) {
+    for (const [id, previousChild] of previous) {
       if (seen.has(id) || this.closed) continue;
       let info: SessionInfo;
       try {
         info = await this.options.client().session.get({ sessionID: id });
       } catch (error) {
-        if (isSessionNotFoundError(error)) this.remove(id);
+        const current = this.children.get(id);
+        if (
+          isSessionNotFoundError(error) &&
+          current === previousChild &&
+          activeEpoch >= current.lastAppliedActiveEpoch
+        ) {
+          this.remove(id);
+        }
         continue;
       }
       if (this.closed) return;
-      const outcome = await this.reconcileChild(info, parentID, active, snapshotEpoch);
+      const outcome = await this.reconcileChild({
+        info,
+        parentID,
+        active,
+        snapshotEpoch,
+        activeEpoch,
+      });
       if (this.closed) return;
       if (outcome !== "unchanged" || this.hasKnownChildren(id)) {
-        await this.reconcileTree(id, active, snapshotEpoch);
+        await this.reconcileTree({ parentID: id, active, snapshotEpoch, activeEpoch });
       }
     }
   }
   private remove(id: string) {
-    this.pendingChildren.delete(id);
-    if (this.pendingChildren.size === 0) {
-      this.pendingDelay = null;
-      this.clearFlushTimer();
+    this.inFlightChildren.delete(id);
+    if (this.pendingChildren.delete(id) && !this.draining) {
+      this.scheduleNextFlush();
     }
     if (!this.children.delete(id)) return;
     // OpenCode deletes a session's descendants with it.
@@ -406,6 +559,8 @@ export class SessionChildren {
       status !== "running" &&
       child.lastUpdated === info.time.updated &&
       child.signature === signature &&
+      !this.pendingChildren.has(info.id) &&
+      !this.inFlightChildren.has(info.id) &&
       !this.options.hasPendingPermissions?.(info.id),
     );
   }
@@ -422,14 +577,27 @@ export class SessionChildren {
     }
     return child;
   }
-  private async syncChildTimeline(
-    child: Child,
-    info: SessionInfo,
-    status: ChildStatus,
-    snapshotEpoch: number,
-  ): Promise<void> {
+  private async syncChildTimeline({
+    child,
+    info,
+    status,
+    snapshotEpoch,
+    activeEpoch,
+  }: {
+    child: Child;
+    info: SessionInfo;
+    status: ChildStatus;
+    snapshotEpoch: number;
+    activeEpoch: number;
+  }): Promise<void> {
     const fetched = await syncTailMessagesByIds(this.options.client(), info.id, child.tailIds);
-    if (this.closed || this.children.get(info.id) !== child) return;
+    if (
+      this.closed ||
+      this.children.get(info.id) !== child ||
+      activeEpoch < child.lastAppliedActiveEpoch
+    ) {
+      return;
+    }
 
     child.timeline ??= new V2Timeline();
     const cutIndex = child.timelineCutId
@@ -443,14 +611,45 @@ export class SessionChildren {
       }
     };
     await child.timeline.messages(toProcess, emitTimeline);
-    if (this.closed || this.children.get(info.id) !== child) return;
+    if (
+      this.closed ||
+      this.children.get(info.id) !== child ||
+      activeEpoch < child.lastAppliedActiveEpoch
+    ) {
+      return;
+    }
     child.timeline.flushStreams(emitTimeline);
-    if (this.closed || this.children.get(info.id) !== child) return;
+    if (
+      this.closed ||
+      this.children.get(info.id) !== child ||
+      activeEpoch < child.lastAppliedActiveEpoch
+    ) {
+      return;
+    }
 
     if (fetched.length > 0) {
       child.tailIds = mergeTailIds(child.tailIds, fetched);
     }
+    this.clearCompletedRetry({ id: info.id, child, snapshotEpoch, activeEpoch });
     this.updateChildSettlement(child, info, status, fetched, snapshotEpoch);
+  }
+  private clearCompletedRetry({
+    id,
+    child,
+    snapshotEpoch,
+    activeEpoch,
+  }: {
+    id: string;
+    child: Child;
+    snapshotEpoch: number;
+    activeEpoch: number;
+  }): void {
+    child.lastSyncedActiveEpoch = Math.max(child.lastSyncedActiveEpoch, activeEpoch);
+    child.retryAttempts = 0;
+    child.retryCooldownUntil = 0;
+    if (child.lastActivityEpoch <= snapshotEpoch && this.pendingChildren.delete(id)) {
+      if (!this.draining) this.scheduleNextFlush();
+    }
   }
   private updateChildSettlement(
     child: Child,
@@ -486,19 +685,28 @@ export class SessionChildren {
       child.settled = false;
     }
   }
-  private async reconcileChild(
-    info: SessionInfo,
-    parentID: string,
-    active: Record<string, unknown>,
-    snapshotEpoch: number,
-    options?: { force?: boolean },
-  ): Promise<"updated" | "unchanged"> {
+  private async reconcileChild({
+    info,
+    parentID,
+    active,
+    snapshotEpoch,
+    activeEpoch,
+    force,
+  }: {
+    info: SessionInfo;
+    parentID: string;
+    active: Record<string, unknown>;
+    snapshotEpoch: number;
+    activeEpoch: number;
+    force?: boolean;
+  }): Promise<"updated" | "unchanged"> {
     const status = resolveChildStatus(info, active);
     const { presentation, signature } = buildChildPresentation(info, this.options.id, status);
-    if (
-      !options?.force &&
-      this.isUnchangedSettled(this.children.get(info.id), info, status, signature)
-    ) {
+    const existing = this.children.get(info.id);
+    if (existing && activeEpoch < existing.lastAppliedActiveEpoch) {
+      return "unchanged";
+    }
+    if (!force && this.isUnchangedSettled(existing, info, status, signature)) {
       return "unchanged";
     }
 
@@ -506,20 +714,23 @@ export class SessionChildren {
     try {
       await this.options.reconcilePermissions(info.id);
       if (this.closed) return "unchanged";
+      // A child removed while permissions reconciled (e.g. via session.deleted) must not be resurrected.
+      if (existing && this.children.get(info.id) !== existing) return "unchanged";
       child = await this.ensureAdoptedChild(info.id, parentID);
     } catch (error) {
       // A child can outlive its worktree. Its runtime cannot be restored until the location returns.
       if (isOpenCodeLocationNotFound(error)) return "unchanged";
       throw error;
     }
-    if (!child) return "unchanged";
+    if (!child || activeEpoch < child.lastAppliedActiveEpoch) return "unchanged";
 
+    child.lastAppliedActiveEpoch = activeEpoch;
     if (child.signature !== signature) {
       child.signature = signature;
       this.options.emit({ type: "provider_subagent", provider: "opencode", event: presentation });
     }
 
-    await this.syncChildTimeline(child, info, status, snapshotEpoch);
+    await this.syncChildTimeline({ child, info, status, snapshotEpoch, activeEpoch });
     return "updated";
   }
 }
