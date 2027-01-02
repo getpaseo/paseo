@@ -234,8 +234,9 @@ vi.mock("@/runtime/host-runtime", () => ({
 
 function runtimeForClient(
   client: Pick<DaemonClient, "fetchRecentProviderSessions" | "importAgent">,
+  serverId = "server-1",
 ): HostRuntimeStore {
-  return fakeHostRuntime({ "server-1": { client } });
+  return fakeHostRuntime({ [serverId]: { client } });
 }
 
 const mockHostProjects = vi.hoisted(() => ({
@@ -248,6 +249,7 @@ vi.mock("@/projects/host-projects", () => ({
 
 interface RenderOptions {
   queryClient?: QueryClient;
+  serverId?: string;
   visible?: boolean;
   onClose?: () => void;
   onImportedAgent?: (agentId: string) => void;
@@ -289,15 +291,16 @@ function renderSheet(
       },
     });
 
+  const serverId = options?.serverId ?? "server-1";
   const cwd = options && "cwd" in options ? (options.cwd ?? undefined) : "/repo/paseo";
 
   return render(
-    <HostRuntimeStoreProvider store={runtimeForClient(client)}>
+    <HostRuntimeStoreProvider store={runtimeForClient(client, serverId)}>
       <QueryClientProvider client={queryClient}>
         <ImportSessionSheet
           visible={options?.visible ?? true}
           client={client}
-          serverId="server-1"
+          serverId={serverId}
           cwd={cwd}
           workspaceId={options?.workspaceId}
           onClose={options?.onClose ?? vi.fn()}
@@ -1457,11 +1460,19 @@ describe("ImportSessionSheet", () => {
 
   it("ignores a late workspace read after refreshing Show all and preserves other hosts", async () => {
     const queryClient = new QueryClient();
-    const otherHostKey = ["recent-provider-sessions", "server-2", null, "", 15, "codex"];
-    queryClient.setQueryData(otherHostKey, {
-      response: { requestId: "other-host", entries: [] },
-      requestError: null,
+    const otherHostFetch = vi.fn(async () => ({
+      requestId: "other-host",
+      entries: [createProviderSessionEntry({ providerId: "codex", title: "Other host session" })],
+    }));
+    const otherHost = renderSheet(createRecentSessionsClient(otherHostFetch, vi.fn()), {
+      queryClient,
+      serverId: "server-2",
+      cwd: null,
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
     });
+    await screen.findByText("Other host session");
+    otherHost.unmount();
+
     const pending = Promise.withResolvers<void>();
     let calls = 0;
     const client = createRecentSessionsClient(async () => {
@@ -1478,19 +1489,28 @@ describe("ImportSessionSheet", () => {
         snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
       });
     const first = open();
-    await waitFor(() => expect(calls).toBe(1));
-    fireEvent.click(screen.getByTestId("import-session-show-all"));
-    await screen.findByText("Read 2");
-    fireEvent.click(screen.getByTestId("import-session-refresh"));
     try {
+      await waitFor(() => expect(calls).toBe(1));
+      fireEvent.click(screen.getByTestId("import-session-show-all"));
+      await screen.findByText("Read 2");
+      fireEvent.click(screen.getByTestId("import-session-refresh"));
       await screen.findByText("Read 3");
     } finally {
       pending.resolve();
     }
     first.unmount();
-    open();
+    const reopened = open();
     await screen.findByText("Read 4");
-    expect(queryClient.getQueryState(otherHostKey)?.isInvalidated).toBe(false);
+    reopened.unmount();
+
+    renderSheet(createRecentSessionsClient(otherHostFetch, vi.fn()), {
+      queryClient,
+      serverId: "server-2",
+      cwd: null,
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
+    });
+    await screen.findByText("Other host session");
+    expect(otherHostFetch).toHaveBeenCalledTimes(1);
   });
 
   it("rechecks Show all without mixing scopes when switching scope mid-refresh", async () => {
@@ -1551,12 +1571,7 @@ describe("ImportSessionSheet", () => {
 
       // Resolving the workspace refresh must not overwrite the visible Show all list.
       workspaceRefresh.resolve();
-      await waitFor(() => {
-        const cached = queryClient.getQueryData<{
-          response?: { entries: Array<{ title?: string }> };
-        }>(["recent-provider-sessions", "server-1", "/repo/paseo", "", 15, "codex"]);
-        expect(cached?.response?.entries[0]?.title).toBe("Refreshed workspace");
-      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(1));
       expect(screen.queryByText("Refreshed workspace")).toBeNull();
       expect(screen.getByText("Old host")).toBeTruthy();
 
@@ -1577,24 +1592,63 @@ describe("ImportSessionSheet", () => {
 
   it("keeps rows on refresh failure and invalidates all cached scopes on the same host", async () => {
     const queryClient = new QueryClient();
-    const cachedPageKey = ["recent-provider-sessions", "server-1", null, "invoice", 45, "codex"];
-    const otherWorkspaceKey = ["recent-provider-sessions", "server-1", "/other", "", 15, "codex"];
-    const otherHostKey = ["recent-provider-sessions", "server-2", null, "", 15, "codex"];
-    for (const key of [cachedPageKey, otherWorkspaceKey, otherHostKey]) {
-      queryClient.setQueryData(key, {
-        response: { requestId: "cached", entries: [] },
-        requestError: null,
-      });
-    }
+    const otherHostFetch = vi.fn(async () => ({
+      requestId: "other-host",
+      entries: [createProviderSessionEntry({ providerId: "codex", title: "Other host row" })],
+    }));
+    const otherHost = renderSheet(createRecentSessionsClient(otherHostFetch, vi.fn()), {
+      queryClient,
+      serverId: "server-2",
+      cwd: null,
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
+    });
+    await screen.findByText("Other host row");
+    otherHost.unmount();
+
+    let otherWorkspaceCalls = 0;
+    const otherWorkspaceFetch = vi.fn(async () => ({
+      requestId: `other-ws-${++otherWorkspaceCalls}`,
+      entries: [
+        createProviderSessionEntry({
+          providerId: "codex",
+          title: `Other workspace ${otherWorkspaceCalls}`,
+        }),
+      ],
+    }));
+    const otherWorkspace = renderSheet(createRecentSessionsClient(otherWorkspaceFetch, vi.fn()), {
+      queryClient,
+      cwd: "/other",
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
+    });
+    await screen.findByText("Other workspace 1");
+    otherWorkspace.unmount();
+
     let calls = 0;
-    const client = createRecentSessionsClient(async () => {
-      if (++calls === 2) throw new Error("refresh failed");
+    const client = createRecentSessionsClient(async (input) => {
+      if (!input?.cwd) {
+        return {
+          requestId: `all-${++calls}`,
+          entries: [
+            createProviderSessionEntry({ providerId: "codex", title: `Show all ${calls}` }),
+          ],
+        };
+      }
+      if (++calls === 3) throw new Error("refresh failed");
       return {
         requestId: String(calls),
         entries: [createProviderSessionEntry({ providerId: "codex", title: "Result " + calls })],
       };
     }, vi.fn());
-    renderSheet(client, {
+    const first = renderSheet(client, {
+      queryClient,
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
+    });
+    await screen.findByText("Result 1");
+    fireEvent.click(screen.getByTestId("import-session-show-all"));
+    await screen.findByText("Show all 2");
+    first.unmount();
+
+    const second = renderSheet(client, {
       queryClient,
       snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
     });
@@ -1602,12 +1656,37 @@ describe("ImportSessionSheet", () => {
     fireEvent.click(screen.getByTestId("import-session-refresh"));
     await screen.findByText("refresh failed");
     expect(screen.getByText("Result 1")).toBeTruthy();
-    expect(queryClient.getQueryState(cachedPageKey)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(otherWorkspaceKey)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(otherHostKey)?.isInvalidated).toBe(false);
+
     fireEvent.click(screen.getByTestId("import-session-retry-codex"));
-    await screen.findByText("Result 3");
+    await screen.findByText("Result 4");
     expect(screen.queryByText("refresh failed")).toBeNull();
+
+    // Cached Show all and other workspace scopes on server-1 both recheck after the refresh.
+    fireEvent.click(screen.getByTestId("import-session-show-all"));
+    await screen.findByText("Show all 5");
+    second.unmount();
+
+    const reopenedOtherWorkspace = renderSheet(
+      createRecentSessionsClient(otherWorkspaceFetch, vi.fn()),
+      {
+        queryClient,
+        cwd: "/other",
+        snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
+      },
+    );
+    await screen.findByText("Other workspace 2");
+    expect(otherWorkspaceFetch).toHaveBeenCalledTimes(2);
+    reopenedOtherWorkspace.unmount();
+
+    // Cached listings on another host stay fresh without refetching.
+    renderSheet(createRecentSessionsClient(otherHostFetch, vi.fn()), {
+      queryClient,
+      serverId: "server-2",
+      cwd: null,
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
+    });
+    await screen.findByText("Other host row");
+    expect(otherHostFetch).toHaveBeenCalledTimes(1);
   });
 
   it("refetches sessions when the refresh button is clicked", async () => {
