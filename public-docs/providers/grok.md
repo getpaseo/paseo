@@ -78,7 +78,7 @@ Additional modes advertised by the CLI (such as **Accept edits**, **Auto**, **Do
 - Paseo can import and resume Grok Build sessions.
 - Interactive questions appear in Paseo as question cards supporting single-select, multi-select, and custom text answers.
 - Plans appear as plan cards where you can select **Implement**, send revision feedback, or select **Dismiss**.
-- When you send a text-only follow-up while a turn is running, Paseo steers the active turn directly. Follow-ups with attachments cannot steer a turn, so choose **Queue** if you want them to wait until the current turn finishes.
+- When you send a text-only follow-up while a turn is running, Paseo steers the active turn directly. Follow-ups with attachments cannot steer a turn. To wait until the current turn finishes, queue the message instead (long-press **Send** or use the alternate queue shortcut when **Steer** is the default, or send normally when **Queue** is the default).
 - Paseo tracks per-turn token counts and context-window usage.
 - Spawned subagents (including nested subagents) stream into Paseo's **Subagents** view.
 - Grok Build built-in commands (`compact`, `always-approve`, `memory`, `flush`, `dream`, `context`, `session-info`, `feedback`) and installed skills appear in the slash-command menu.

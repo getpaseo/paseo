@@ -76,7 +76,7 @@ CLI 通告的其他模式（例如 **Accept edits**、**Auto**、**Don't ask**�
 - Paseo 可以导入并恢复 Grok Build 会话。
 - 交互式提问会以问题卡片显示在 Paseo 中，支持单选、多选和自定义文本回答。
 - 计划会以计划卡片显示，你可以选择 **Implement**、发送修改反馈或选择 **Dismiss**。
-- 在一轮对话运行期间发送纯文本消息时，Paseo 会直接引导当前轮次。包含附件的消息无法引导运行中的轮次，如需等待当前轮次结束再发送，请选择 **Queue**。
+- 在一轮对话运行期间发送纯文本消息时，Paseo 会直接引导当前轮次。包含附件的消息无法引导运行中的轮次。如需等待当前轮次结束再发送，请改用**排队**发送（默认模式为**引导**时长按发送按钮或使用备用排队快捷键，默认模式为**排队**时直接发送即可）。
 - Paseo 会跟踪每轮的 Token 用量和上下文窗口占用。
 - 派生的子 Agent（包括嵌套子 Agent）会实时流式显示在 Paseo 的 **Subagents** 视图中。
 - Grok Build 的内置命令（`compact`、`always-approve`、`memory`、`flush`、`dream`、`context`、`session-info`、`feedback`）和已安装的技能会出现在斜杠命令菜单中。
