@@ -163,25 +163,34 @@ test.describe("Workspace open in editor", () => {
     await expect(page.getByRole("menuitem", { name: "Open in file manager" })).toHaveCount(0);
   });
 
-  test("local workspaces open their folder in the file manager", async ({
+  test("both local workspace row menus open the same folder in the file manager", async ({
     page,
     withWorkspace,
-  }) => {
+  }, testInfo) => {
     const recordPath = await installFileManagerRuntime(page, requireE2EEnv("E2E_SERVER_ID"));
     const workspace = await withWorkspace({ prefix: "local-file-manager-" });
     await workspace.navigateTo();
+    const fileManager = page.getByRole("menuitem", { name: "Open in file manager", exact: true });
 
     await openWorkspaceContextMenu(page, workspace.workspaceId);
-    await expect(page.getByText("Open in file manager", { exact: true })).toBeVisible();
-    await closeWorkspaceContextMenu(page, workspace.workspaceId);
-
-    await openWorkspaceActions(page, workspace.workspaceId);
-    await page.getByRole("menuitem", { name: "Open in file manager" }).click();
+    await expect(fileManager).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("workspace-row-file-manager.png") });
+    await fileManager.click();
     await expectEditorOpened({
       recordPath,
       editorId: "file-manager",
       path: workspace.repoPath,
       afterCount: 0,
+    });
+
+    const beforeEllipsis = (await readEditorOpenRecords(recordPath)).length;
+    await openWorkspaceActions(page, workspace.workspaceId);
+    await fileManager.click();
+    await expectEditorOpened({
+      recordPath,
+      editorId: "file-manager",
+      path: workspace.repoPath,
+      afterCount: beforeEllipsis,
     });
   });
 
