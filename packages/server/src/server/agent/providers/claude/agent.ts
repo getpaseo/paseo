@@ -5707,6 +5707,7 @@ class ClaudeAgentSession implements AgentSession {
     const messageEvents = await this.translateMessageToEvents(message, {
       suppressAssistantText: true,
       suppressReasoning: true,
+      turnId,
     });
     if (this.closed || this.query !== query || this.turnIdFor(owner) !== turnId) return [];
     const assistantTimelineEvents = readClaudeParentToolUseId(message)
@@ -5847,6 +5848,7 @@ class ClaudeAgentSession implements AgentSession {
     options?: {
       suppressAssistantText?: boolean;
       suppressReasoning?: boolean;
+      turnId?: string | null;
     },
   ): Promise<AgentStreamEvent[]> {
     const parentToolUseId = readClaudeParentToolUseId(message);
@@ -5912,7 +5914,7 @@ class ClaudeAgentSession implements AgentSession {
         await this.appendStreamEventEvents(message, events, options);
         break;
       case "result":
-        this.appendResultEvents(message, events);
+        this.appendResultEvents(message, events, options);
         break;
       default:
         break;
@@ -6291,12 +6293,13 @@ class ClaudeAgentSession implements AgentSession {
   private appendResultEvents(
     message: Extract<SDKMessage, { type: "result" }>,
     events: AgentStreamEvent[],
+    options?: { turnId?: string | null },
   ): void {
     const metrics = this.resultMeter.observe(
       message,
       this.lastRuntimeModel ?? this.config.model ?? null,
     );
-    this.appendTurnOutcomeEvents(message, metrics.turn, events);
+    this.appendTurnOutcomeEvents(message, metrics.turn, events, options?.turnId ?? null);
     if (metrics.session?.length) {
       events.push({
         type: "session_metrics_updated",
@@ -6306,57 +6309,80 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  private appendUncheckedAutoModeWarnings(
+  private readUncheckedAutoModeWarnings(
     message: Extract<SDKResultMessage, { subtype: "success" }>,
-    events: AgentStreamEvent[],
-  ): boolean {
+    turnId: string | null,
+  ): string[] | null {
+    const hasPendingTurnError =
+      this.pendingErrorCode !== undefined &&
+      (turnId === null || this.pendingErrorCode.turnId === turnId);
     if (
       message.api_error_status != null ||
-      this.pendingErrorCode !== undefined ||
+      hasPendingTurnError ||
       this.withheldErrorReply.length > 0 ||
-      !message.permission_denials?.some((denial) => denial.auto_mode_unchecked)
+      !message.permission_denials?.some((denial) => Boolean(denial.auto_mode_unchecked))
     ) {
-      return false;
+      return null;
     }
 
-    // The CLI includes errors on this success variant, even though the SDK type omits them.
+    // The CLI includes runtime warnings on this success variant even though the public
+    // SDKResultSuccess type omits `errors` so `"errors" in result` still narrows to SDKResultError.
     const errors = "errors" in message ? message.errors : undefined;
-    if (errors === undefined) return true;
-    if (
-      !Array.isArray(errors) ||
-      !errors.every(
-        (error): error is string =>
-          typeof error === "string" &&
-          /^Auto mode could not check some actions Claude tried, so they did not run: .+ \[auto_mode_unchecked\]$/.test(
-            error,
-          ),
-      )
-    ) {
-      return false;
+    if (errors === undefined) {
+      return [];
     }
-    for (const warning of errors) {
-      events.push({
-        type: "timeline",
-        provider: "claude",
-        item: { type: "notification", level: "warning", message: warning },
-      });
+    if (!Array.isArray(errors)) {
+      return null;
     }
-    return true;
+
+    const tag = "[auto_mode_unchecked]";
+    const warnings: string[] = [];
+    for (const error of errors) {
+      if (typeof error !== "string") {
+        return null;
+      }
+      const trimmed = error.trim();
+      if (trimmed.length <= tag.length || !trimmed.endsWith(tag)) {
+        return null;
+      }
+      warnings.push(trimmed);
+    }
+    return warnings;
+  }
+
+  private appendTurnFailedEvents(
+    usage: AgentUsage | undefined,
+    errorMessage: string,
+    events: AgentStreamEvent[],
+  ): void {
+    if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
+    events.push(...this.sidechainTracker.finishAll("failed"));
+    events.push(this.buildTurnFailedEvent(errorMessage));
   }
 
   private appendTurnOutcomeEvents(
     message: Extract<SDKMessage, { type: "result" }>,
     turnMetrics: AgentMetric[],
     events: AgentStreamEvent[],
+    turnId: string | null = null,
   ): void {
     const usage = this.convertUsage(message);
+    if (message.subtype !== "success") {
+      this.releaseWithheldErrorReply(events);
+      const errorMessage =
+        "errors" in message && Array.isArray(message.errors) && message.errors.length > 0
+          ? message.errors.join("\n")
+          : "Claude run failed";
+      this.appendTurnFailedEvents(usage, errorMessage, events);
+      return;
+    }
+
     // A success result can carry is_error for either an API failure or an unchecked tool denial.
     // Only the latter carries ordinary assistant text in result.
-    if (
-      message.subtype === "success" &&
-      message.is_error &&
-      !this.appendUncheckedAutoModeWarnings(message, events)
-    ) {
+    const uncheckedWarnings = message.is_error
+      ? this.readUncheckedAutoModeWarnings(message, turnId)
+      : [];
+    if (uncheckedWarnings === null) {
       const withheld = this.withheldErrorReply;
       this.withheldErrorReply = [];
       const resultText = typeof message.result === "string" ? message.result.trim() : "";
@@ -6364,48 +6390,44 @@ class ClaudeAgentSession implements AgentSession {
         .map((item) => (item.type === "assistant_message" ? item.text : ""))
         .join("\n")
         .trim();
-      if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
-      events.push(...this.sidechainTracker.finishAll("failed"));
-      events.push(this.buildTurnFailedEvent(resultText || withheldText || "Claude run failed"));
+      this.appendTurnFailedEvents(usage, resultText || withheldText || "Claude run failed", events);
       return;
     }
+
     const releasedErrorReply = this.withheldErrorReply.length > 0;
     this.releaseWithheldErrorReply(events);
-    if (message.subtype === "success") {
-      events.push(...this.sidechainTracker.finishAll("completed"));
-      // Built-in slash commands (e.g. /voice, /usage, "Unknown command: …")
-      // run client-side in the Claude CLI with no model turn — output_tokens
-      // is 0 and the user-visible text is carried in `result`. Surface it only
-      // when the turn has not already emitted assistant text so zero-token
-      // accounting from provider gateways does not duplicate streamed output.
-      const resultText = typeof message.result === "string" ? message.result.trim() : "";
-      const outputTokens = message.usage?.output_tokens;
-      if (
-        resultText.length > 0 &&
-        outputTokens === 0 &&
-        !this.activeTurnHasAssistantText &&
-        !releasedErrorReply
-      ) {
-        events.push({
-          type: "timeline",
-          provider: "claude",
-          item: {
-            type: "assistant_message",
-            text: resultText,
-            messageId: message.uuid,
-          },
-        });
-      }
-      events.push({ type: "turn_completed", provider: "claude", usage, metrics: turnMetrics });
-      return;
+    events.push(...this.sidechainTracker.finishAll("completed"));
+    // Built-in slash commands (e.g. /voice, /usage, "Unknown command: …")
+    // run client-side in the Claude CLI with no model turn — output_tokens
+    // is 0 and the user-visible text is carried in `result`. Surface it only
+    // when the turn has not already emitted assistant text so zero-token
+    // accounting from provider gateways does not duplicate streamed output.
+    const resultText = typeof message.result === "string" ? message.result.trim() : "";
+    const outputTokens = message.usage?.output_tokens;
+    if (
+      resultText.length > 0 &&
+      outputTokens === 0 &&
+      !this.activeTurnHasAssistantText &&
+      !releasedErrorReply
+    ) {
+      events.push({
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "assistant_message",
+          text: resultText,
+          messageId: message.uuid,
+        },
+      });
     }
-    const errorMessage =
-      "errors" in message && Array.isArray(message.errors) && message.errors.length > 0
-        ? message.errors.join("\n")
-        : "Claude run failed";
-    if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
-    events.push(...this.sidechainTracker.finishAll("failed"));
-    events.push(this.buildTurnFailedEvent(errorMessage));
+    for (const warning of uncheckedWarnings) {
+      events.push({
+        type: "timeline",
+        provider: "claude",
+        item: { type: "notification", level: "warning", message: warning },
+      });
+    }
+    events.push({ type: "turn_completed", provider: "claude", usage, metrics: turnMetrics });
   }
 
   private releaseWithheldErrorReply(events: AgentStreamEvent[]): void {

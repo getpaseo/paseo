@@ -13,6 +13,7 @@ interface ScriptedTurn {
   // Assistant text the model wrote before or after it.
   before?: string;
   after?: string;
+  rateLimitRejected?: boolean;
   isError: boolean;
   subtype?:
     | "error_max_turns"
@@ -25,6 +26,31 @@ interface ScriptedTurn {
     cachedInputTokens: number;
     outputTokens: number;
     totalCostUsd: number;
+  };
+}
+
+function buildScriptedResult(turn: ScriptedTurn, index: number) {
+  return {
+    type: "result",
+    subtype: turn.subtype ?? "success",
+    session_id: "error-session",
+    duration_ms: 1,
+    duration_api_ms: 0,
+    is_error: turn.isError,
+    ...(turn.subtype ? { errors: ["Reached maximum number of turns (1)"] } : {}),
+    num_turns: 1,
+    result: turn.isError ? (turn.errorReply ?? "") : (turn.after ?? turn.errorReply ?? ""),
+    stop_reason: "stop_sequence",
+    total_cost_usd: turn.usage?.totalCostUsd ?? 0,
+    usage: {
+      input_tokens: turn.usage?.inputTokens ?? 0,
+      output_tokens: turn.usage?.outputTokens ?? 0,
+      cache_read_input_tokens: turn.usage?.cachedInputTokens ?? 0,
+    },
+    modelUsage: {},
+    permission_denials: [],
+    uuid: `result-${index}`,
+    ...turn.resultOverrides,
   };
 }
 
@@ -62,28 +88,15 @@ function scriptedQuery(turns: ScriptedTurn[]): ClaudeQueryFactory {
         if (turn.before) yield assistant(`before-${index}`, turn.before);
         if (turn.errorReply) yield assistant(`error-${index}`, turn.errorReply, "rate_limit");
         if (turn.after) yield assistant(`after-${index}`, turn.after);
-        yield {
-          type: "result",
-          subtype: turn.subtype ?? "success",
-          session_id: "error-session",
-          duration_ms: 1,
-          duration_api_ms: 0,
-          is_error: turn.isError,
-          ...(turn.subtype ? { errors: ["Reached maximum number of turns (1)"] } : {}),
-          num_turns: 1,
-          result: turn.isError ? (turn.errorReply ?? "") : (turn.after ?? turn.errorReply ?? ""),
-          stop_reason: "stop_sequence",
-          total_cost_usd: turn.usage?.totalCostUsd ?? 0,
-          usage: {
-            input_tokens: turn.usage?.inputTokens ?? 0,
-            output_tokens: turn.usage?.outputTokens ?? 0,
-            cache_read_input_tokens: turn.usage?.cachedInputTokens ?? 0,
-          },
-          modelUsage: {},
-          permission_denials: [],
-          uuid: `result-${index}`,
-          ...turn.resultOverrides,
-        };
+        if (turn.rateLimitRejected) {
+          yield {
+            type: "rate_limit_event",
+            session_id: "error-session",
+            uuid: `rate-limit-${index}`,
+            rate_limit_info: { status: "rejected" },
+          };
+        }
+        yield buildScriptedResult(turn, index);
       }
     })();
     return Object.assign(messages, {
@@ -139,6 +152,9 @@ const ORDINARY_REPLY = "ORDINARY_FINAL_ASSISTANT_REPLY";
 const UNCHECKED_WARNING =
   "Auto mode could not check some actions Claude tried, so they did not run: Bash. " +
   "To run them, try again or use another permission mode. [auto_mode_unchecked]";
+const NOBODY_TO_ASK_WARNING =
+  "Some actions needed approval and nobody could be asked, so they did not run: Bash. " +
+  "To run them, use auto mode or add a specific allow rule. [auto_mode_unchecked]";
 const uncheckedTurn = {
   after: ORDINARY_REPLY,
   isError: true,
@@ -160,24 +176,66 @@ const uncheckedTurn = {
   },
 } satisfies ScriptedTurn;
 
-test("an unchecked-only auto mode result completes with one copy of the assistant reply", async () => {
-  const [events] = await runTurns([uncheckedTurn]);
+test.each([
+  {
+    label: "auto mode classifier outage (no_verdict)",
+    autoModeUnchecked: "no_verdict" as const,
+    errors: [UNCHECKED_WARNING],
+    expectedNotifications: [{ type: "notification", level: "warning", message: UNCHECKED_WARNING }],
+  },
+  {
+    label: "headless approval refusal (nobody_to_ask)",
+    autoModeUnchecked: "nobody_to_ask" as const,
+    errors: [NOBODY_TO_ASK_WARNING],
+    expectedNotifications: [
+      { type: "notification", level: "warning", message: NOBODY_TO_ASK_WARNING },
+    ],
+  },
+  {
+    label: "unchecked denial without runtime errors array",
+    autoModeUnchecked: "no_check_in_session" as const,
+    errors: undefined,
+    expectedNotifications: [],
+  },
+])(
+  "an unchecked-only auto mode result ($label) completes with one copy of the assistant reply",
+  async ({ autoModeUnchecked, errors, expectedNotifications }) => {
+    const [events] = await runTurns([
+      {
+        ...uncheckedTurn,
+        resultOverrides: {
+          ...uncheckedTurn.resultOverrides,
+          errors,
+          permission_denials: [
+            {
+              ...uncheckedTurn.resultOverrides.permission_denials[0],
+              auto_mode_unchecked: autoModeUnchecked,
+            },
+          ],
+        },
+      },
+    ]);
 
-  expect(terminal(events)).toMatchObject({ type: "turn_completed" });
-  expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);
-  expect(assistantTexts(events)).toEqual([ORDINARY_REPLY]);
-  expect(
-    events.flatMap((event) =>
-      event.type === "timeline" && event.item.type === "notification" ? [event.item] : [],
-    ),
-  ).toEqual([{ type: "notification", level: "warning", message: UNCHECKED_WARNING }]);
-});
+    expect(terminal(events)).toMatchObject({ type: "turn_completed" });
+    expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);
+    expect(assistantTexts(events)).toEqual([ORDINARY_REPLY]);
+    expect(
+      events.flatMap((event) =>
+        event.type === "timeline" && event.item.type === "notification" ? [event.item] : [],
+      ),
+    ).toEqual(expectedNotifications);
+  },
+);
 
 test.each([
   { reason: "an API error status", resultOverrides: { api_error_status: 429 } },
   {
     reason: "an unrelated error alongside the unchecked warning",
     resultOverrides: { errors: [UNCHECKED_WARNING, "API Error: 401 Unauthorized"] },
+  },
+  {
+    reason: "a bare tag-only error string",
+    resultOverrides: { errors: ["[auto_mode_unchecked]"] },
   },
   { reason: "no unchecked denial", resultOverrides: { permission_denials: [] } },
 ] satisfies { reason: string; resultOverrides: ScriptedTurn["resultOverrides"] }[])(
@@ -206,6 +264,17 @@ test("a terminal rate-limit reply still fails alongside an unchecked denial", as
 
   expect(terminal(events)).toMatchObject({ type: "turn_failed", error: LIMIT });
   expect(assistantTexts(events)).toEqual([]);
+});
+
+test("a rejected rate-limit event still fails alongside an unchecked denial", async () => {
+  const [events] = await runTurns([
+    {
+      ...uncheckedTurn,
+      rateLimitRejected: true,
+    },
+  ]);
+
+  expect(terminal(events)).toMatchObject({ type: "turn_failed", code: "rate_limit" });
 });
 
 test("a turn Claude Code ends on an API error fails with the error, shown once", async () => {
