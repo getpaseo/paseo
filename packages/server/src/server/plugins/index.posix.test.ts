@@ -2,7 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
 import type { PluginService } from "./index.js";
@@ -141,18 +141,32 @@ fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
       released = true;
       lease.stdin.end("release\n");
     };
+    const cleanupLease = () => {
+      release();
+      reader.close();
+      lease.kill();
+    };
+    onTestFinished(cleanupLease);
     try {
       expect((await nextLine()).value).toBe("leased");
       await service.start();
       const enabling = track(service.enablePlugin(pluginId));
-      expect((await nextLine()).value).toBe("blocked");
+      const earlySettlement = enabling.then(
+        () => {
+          throw new Error("enablePlugin settled before opening icon");
+        },
+        (error: unknown) => {
+          throw error;
+        },
+      );
+      void earlySettlement.catch(() => {});
+      expect((await Promise.race([nextLine(), earlySettlement])).value).toBe("blocked");
       await run({ service, track, release, enabling });
     } finally {
       release();
       await Promise.allSettled(pending);
       await service.stopAllPlugins();
-      reader.close();
-      lease.kill();
+      cleanupLease();
     }
   }
 

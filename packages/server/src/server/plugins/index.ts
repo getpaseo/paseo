@@ -116,6 +116,13 @@ interface GroupStart {
   announceProviders: () => void;
 }
 
+interface PluginStartHandle {
+  readonly isCurrent: () => boolean;
+  readonly isStopped: () => boolean;
+  readonly canContinue: () => boolean;
+  readonly assertCanPublish: () => void;
+}
+
 interface PluginServiceDependencies {
   authenticationOptions?: ConstructorParameters<
     typeof import("../authentication/index.js").AuthenticationService
@@ -834,12 +841,11 @@ export class PluginService {
           this.configStore.get().pluginsEnabled === true &&
           !this.isPluginRunning(pluginId)
         ) {
-          try {
-            await this.startExplicit(pluginId, current.path);
-          } catch (error) {
-            if (current.required === true) await this.rollbackRequiredEnable(pluginId);
-            throw error;
-          }
+          await this.startExplicit(
+            pluginId,
+            current.path,
+            current.required === true ? () => this.rollbackRequiredEnable(pluginId) : undefined,
+          );
         }
         this.notify(pluginId);
         return this.requireItem(pluginId);
@@ -956,21 +962,13 @@ export class PluginService {
 
   private async startBuiltinPlugins(announceProviders: () => void): Promise<void> {
     await this.builtinPlugins.load(async (plugin, publishTurn) => {
-      const start = this.pluginStarts.get(plugin.id) ?? {};
-      this.pluginStarts.set(plugin.id, start);
-      const isCurrentStart = () => !this.stopping && this.pluginStarts.get(plugin.id) === start;
+      const start = this.beginStart(plugin.id, {
+        isEligible: () => !this.stopping,
+        requireRunning: false,
+      });
       try {
         await this.runtime.startBuiltinPlugin?.(plugin, publishTurn);
-        await this.publishContributions(
-          plugin.id,
-          plugin.directory,
-          announceProviders,
-          isCurrentStart,
-          () => {
-            if (start.reason === "exited") throw new Error(`Plugin process exited: ${plugin.id}`);
-            if (!isCurrentStart()) throw new Error(`Plugin start cancelled: ${plugin.id}`);
-          },
-        );
+        await this.publishContributions(plugin.id, plugin.directory, start, announceProviders);
       } catch (error) {
         if (!this.stopping) {
           this.logger.error({ err: error, pluginId: plugin.id }, "Failed to start built-in plugin");
@@ -1038,8 +1036,15 @@ export class PluginService {
     }
   }
 
-  private async startExplicit(pluginId: string, sourcePath: string): Promise<void> {
-    await this.startPlugin(pluginId, sourcePath, { notifyFailure: true });
+  private async startExplicit(
+    pluginId: string,
+    sourcePath: string,
+    onUnstoppedFailure?: () => Promise<void>,
+  ): Promise<void> {
+    await this.startPlugin(pluginId, sourcePath, {
+      notifyFailure: true,
+      onUnstoppedFailure,
+    });
   }
 
   private canPublish(pluginId: string): boolean {
@@ -1053,6 +1058,28 @@ export class PluginService {
     );
   }
 
+  private beginStart(
+    pluginId: string,
+    options: { isEligible: () => boolean; requireRunning: boolean },
+  ): PluginStartHandle {
+    // Concurrent attempts share a generation until a stop or unexpected exit invalidates it.
+    const start = this.pluginStarts.get(pluginId) ?? {};
+    this.pluginStarts.set(pluginId, start);
+    const isCurrent = () => this.pluginStarts.get(pluginId) === start;
+    const canContinue = () => isCurrent() && options.isEligible();
+    return {
+      isCurrent,
+      isStopped: () => start.reason === "stopped",
+      canContinue,
+      assertCanPublish: () => {
+        if (start.reason === "exited") throw new Error(`Plugin process exited: ${pluginId}`);
+        if (!canContinue() || (options.requireRunning && !this.isPluginRunning(pluginId))) {
+          throw new Error(`Plugin start cancelled: ${pluginId}`);
+        }
+      },
+    };
+  }
+
   private invalidateStart(pluginId: string, reason: "stopped" | "exited"): void {
     const start = this.pluginStarts.get(pluginId);
     if (start) start.reason = reason;
@@ -1062,33 +1089,35 @@ export class PluginService {
   private async startPlugin(
     pluginId: string,
     sourcePath: string,
-    options: { group?: GroupStart; notifyFailure?: boolean } = {},
+    options: {
+      group?: GroupStart;
+      notifyFailure?: boolean;
+      onUnstoppedFailure?: () => Promise<void>;
+    } = {},
   ): Promise<void> {
-    // Concurrent attempts share a generation until a stop or unexpected exit invalidates it.
-    const start = this.pluginStarts.get(pluginId) ?? {};
-    this.pluginStarts.set(pluginId, start);
-    const isCurrentStart = () => this.pluginStarts.get(pluginId) === start;
-    const canStart = () => isCurrentStart() && this.canPublish(pluginId);
-    const assertCanPublish = () => {
-      if (start.reason === "exited") throw new Error(`Plugin process exited: ${pluginId}`);
-      if (!canStart() || !this.isPluginRunning(pluginId)) {
-        throw new Error(`Plugin start cancelled: ${pluginId}`);
-      }
-    };
+    const start = this.beginStart(pluginId, {
+      isEligible: () => this.canPublish(pluginId),
+      requireRunning: true,
+    });
     try {
-      await this.runtime.startPlugin(pluginId, sourcePath, canStart, options.group?.publishTurn);
+      await this.runtime.startPlugin(
+        pluginId,
+        sourcePath,
+        start.canContinue,
+        options.group?.publishTurn,
+      );
       await this.publishContributions(
         pluginId,
         sourcePath,
+        start,
         options.group?.announceProviders,
-        isCurrentStart,
-        assertCanPublish,
       );
     } catch (error) {
-      if (canStart()) {
+      if (start.canContinue()) {
         this.recordFailure(pluginId, error);
         if (options.notifyFailure) this.notify(pluginId);
       }
+      if (!start.isStopped()) await options.onUnstoppedFailure?.();
       throw error;
     }
   }
@@ -1100,29 +1129,23 @@ export class PluginService {
   private async publishContributions(
     pluginId: string,
     pluginDirectory: string,
+    start: PluginStartHandle,
     announceProviders?: () => void,
-    isCurrentStart: () => boolean = () => true,
-    assertCanPublish: () => void = () => {},
   ): Promise<void> {
     try {
-      assertCanPublish();
-      await this.publishProviderRegistrations(
-        pluginId,
-        pluginDirectory,
-        announceProviders,
-        assertCanPublish,
-      );
-      assertCanPublish();
+      start.assertCanPublish();
+      await this.publishProviderRegistrations(pluginId, pluginDirectory, start, announceProviders);
+      start.assertCanPublish();
       this.publishUsageSources(pluginId);
       this.publishTunnelProviders(pluginId);
     } catch (error) {
-      if (isCurrentStart()) {
+      if (start.isCurrent()) {
         try {
           this.removeProviderRegistrations(pluginId, announceProviders);
           this.removeUsageSources(pluginId);
           await this.removeTunnelProviders(pluginId);
         } finally {
-          if (isCurrentStart()) await this.runtime.stopPluginById(pluginId);
+          if (start.isCurrent()) await this.runtime.stopPluginById(pluginId);
         }
       }
       throw error;
@@ -1304,8 +1327,8 @@ export class PluginService {
   private async publishProviderRegistrations(
     pluginId: string,
     pluginDirectory: string,
+    start: PluginStartHandle,
     announce: () => void = () => this.notifyProviderRegistrations(),
-    assertCanPublish: () => void = () => {},
   ): Promise<void> {
     const metadata = this.runtime.getProviderRegistrations?.(pluginId) ?? [];
     for (const provider of metadata) {
@@ -1321,7 +1344,7 @@ export class PluginService {
         this.workerProviderRegistration(pluginId, pluginDirectory, provider),
       ),
     );
-    assertCanPublish();
+    start.assertCanPublish();
     const ids = registrations.map((provider) => provider.id);
     for (const provider of registrations) {
       this.providers.set(provider.id, {
@@ -1629,8 +1652,14 @@ export class PluginService {
   }
 
   private async rollbackRequiredEnable(pluginId: string): Promise<void> {
+    await this.waitForPendingOperations(pluginId);
+    if (!this.isEnabledRequired(pluginId)) return;
     try {
-      await this.patchSource(pluginId, (source) => ({ ...source, enabled: false }));
+      await this.patchSource(pluginId, (source) =>
+        source.enabled !== false && source.required === true
+          ? { ...source, enabled: false }
+          : source,
+      );
     } catch (rollbackError) {
       if (await this.shouldFailClosedAfterRestartError(pluginId)) {
         this.reportRequiredPluginFailure(
