@@ -4,12 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import {
   createNativePointerCapabilitiesSource,
-  createPointerCapabilitiesSource,
   PointerCapabilitiesProvider,
   type PointerCapabilitiesSource,
 } from "@/hooks/pointer-capabilities";
 import { SplitLayout, type SplitLayoutProps } from "@/components/split-layout";
 import type { SplitNode } from "@/stores/workspace-layout-store";
+import { createControllablePointerSource } from "@/test/pointer-capabilities";
 import { mouse } from "@/test/resize";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -104,46 +104,6 @@ async function mountSplit(
     profiled
   );
   await act(async () => root.render(tree));
-}
-
-function createControllablePointerSource() {
-  class FakeMediaQueryList {
-    private readonly listeners = new Set<() => void>();
-    constructor(
-      readonly media: string,
-      public matches: boolean,
-    ) {}
-    addEventListener(_type: "change", listener: () => void) {
-      this.listeners.add(listener);
-    }
-    removeEventListener(_type: "change", listener: () => void) {
-      this.listeners.delete(listener);
-    }
-    setMatches(matches: boolean) {
-      this.matches = matches;
-      for (const listener of this.listeners) listener();
-    }
-  }
-
-  const fine = new FakeMediaQueryList("(hover: hover) and (pointer: fine)", true);
-  const anyFine = new FakeMediaQueryList("(any-hover: hover) and (any-pointer: fine)", true);
-  const anyCoarse = new FakeMediaQueryList("(any-pointer: coarse)", false);
-  const primaryCoarse = new FakeMediaQueryList("(pointer: coarse)", false);
-  const queries = [fine, anyFine, anyCoarse, primaryCoarse];
-  const findQuery = (query: string) =>
-    queries.find((entry) => entry.media === query) as unknown as MediaQueryList;
-  const pointerSource = createPointerCapabilitiesSource(findQuery);
-
-  return {
-    pointerSource,
-    setMode(mode: "pointer" | "touch") {
-      const isTouch = mode === "touch";
-      fine.setMatches(!isTouch);
-      anyFine.setMatches(!isTouch);
-      anyCoarse.setMatches(isTouch);
-      primaryCoarse.setMatches(isTouch);
-    },
-  };
 }
 
 describe("useSplitResize through SplitLayout", () => {
@@ -435,7 +395,7 @@ describe("useSplitResize through SplitLayout", () => {
   });
 
   it("keeps an active split drag mounted across mid-drag pointer changes and switches after release", async () => {
-    const { pointerSource, setMode } = createControllablePointerSource();
+    const { source: pointerSource, setPointerMode: setMode } = createControllablePointerSource();
     const onResize = vi.fn();
     await mountSplit(
       {

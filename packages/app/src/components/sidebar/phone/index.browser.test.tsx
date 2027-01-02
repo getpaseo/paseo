@@ -30,7 +30,6 @@ import { defaultSidebarViewSelectionStore } from "@/plugins/sidebar-view/selecti
 import { getHostRuntimeStore, type HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import {
-  createPointerCapabilitiesSource,
   PointerCapabilitiesProvider,
   type PointerCapabilitiesSource,
 } from "@/hooks/pointer-capabilities";
@@ -47,53 +46,11 @@ import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { createControllablePointerSource } from "@/test/pointer-capabilities";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import { useUsageSummaryLines } from "@/usage/summary-lines";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { catalogFixture } from "@/plugins/catalog-fixture";
-
-class FakeMediaQueryList {
-  private readonly listeners = new Set<() => void>();
-
-  constructor(
-    readonly media: string,
-    public matches: boolean,
-  ) {}
-
-  addEventListener(_type: "change", listener: () => void) {
-    this.listeners.add(listener);
-  }
-
-  removeEventListener(_type: "change", listener: () => void) {
-    this.listeners.delete(listener);
-  }
-
-  setMatches(matches: boolean) {
-    this.matches = matches;
-    for (const listener of this.listeners) listener();
-  }
-}
-
-function createControllablePointerSource() {
-  const fine = new FakeMediaQueryList("(hover: hover) and (pointer: fine)", true);
-  const anyFine = new FakeMediaQueryList("(any-hover: hover) and (any-pointer: fine)", true);
-  const anyCoarse = new FakeMediaQueryList("(any-pointer: coarse)", false);
-  const primaryCoarse = new FakeMediaQueryList("(pointer: coarse)", false);
-  const queries = [fine, anyFine, anyCoarse, primaryCoarse];
-  const source = createPointerCapabilitiesSource(
-    (query) => queries.find((entry) => entry.media === query) as unknown as MediaQueryList,
-  );
-  return {
-    source,
-    setPointerMode(mode: "pointer" | "touch") {
-      const isTouch = mode === "touch";
-      fine.setMatches(!isTouch);
-      anyFine.setMatches(!isTouch);
-      anyCoarse.setMatches(isTouch);
-      primaryCoarse.setMatches(isTouch);
-    },
-  };
-}
 
 let pointerControl = createControllablePointerSource();
 

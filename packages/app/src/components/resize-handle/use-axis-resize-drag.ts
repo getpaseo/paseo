@@ -106,16 +106,15 @@ export function useAxisResizeDrag<TSettled = void>({
     setPressed(false);
   }
 
-  const prefersFinePointer = usePrefersFinePointer();
-  const preferredWebPointer =
-    webPointer &&
-    resolveResizeHandleInteraction({ finePointer: prefersFinePointer, isWeb }) === "web-pointer";
-  // Hold the drag transport until release so a pointer or media query change mid-drag cannot
-  // swap between DOM pointer capture and GestureDetector while held.
-  const [useWebPointer, setUseWebPointer] = useState(preferredWebPointer);
-  if ((!enabled || !pressed) && useWebPointer !== preferredWebPointer) {
-    setUseWebPointer(preferredWebPointer);
+  const preferredFinePointer = usePrefersFinePointer();
+  // Freeze the handle mode and drag transport until release so a pointer or media query change
+  // mid-drag cannot swap the mounted element or GestureDetector while held.
+  const [finePointer, setFinePointer] = useState(preferredFinePointer);
+  if ((!enabled || !pressed) && finePointer !== preferredFinePointer) {
+    setFinePointer(preferredFinePointer);
   }
+  const useWebPointer =
+    webPointer && resolveResizeHandleInteraction({ finePointer, isWeb }) === "web-pointer";
 
   const runBeforeWebStart = useStableEvent(() => {
     onBeforeWebStart?.();
@@ -376,8 +375,9 @@ export function useAxisResizeDrag<TSettled = void>({
   ]);
 
   const drag = useMemo<ResizeDrag>(
-    () => (useWebPointer ? { onPointerDown: handlePointerDown } : { gesture }),
-    [gesture, handlePointerDown, useWebPointer],
+    () =>
+      useWebPointer ? { onPointerDown: handlePointerDown, finePointer } : { gesture, finePointer },
+    [finePointer, gesture, handlePointerDown, useWebPointer],
   );
 
   return { drag, pressed };
