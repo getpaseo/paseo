@@ -8222,12 +8222,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   }, 15_000);
 
-  test("clears a pending child approval on stdout EOF even before subprocess exit", async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-eof-child-"));
-    const scriptPath = path.join(dir, "eof-child-acp.mjs");
-    await writeFile(
-      scriptPath,
-      `
+  // On Windows Node 22, closing child stdout (end, destroy, fs.closeSync(1), or _handle.close)
+  // does not deliver pipe EOF to the parent until the child process exits.
+  test.skipIf(process.platform === "win32")(
+    "clears a pending child approval on stdout EOF even before subprocess exit",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-eof-child-"));
+      const scriptPath = path.join(dir, "eof-child-acp.mjs");
+      await writeFile(
+        scriptPath,
+        `
 import { createInterface } from "node:readline";
 const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
 createInterface({ input: process.stdin }).on("line", (line) => {
@@ -8263,43 +8267,45 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
 });
 `,
-      "utf8",
-    );
-    const session = new ACPAgentSession(
-      { provider: "generic-acp", cwd: dir },
-      {
-        provider: "generic-acp",
-        logger: createTestLogger(),
-        defaultCommand: [process.execPath, scriptPath],
-        defaultModes: [],
-        waitForInitialCommands: false,
-        capabilities: {
-          supportsStreaming: true,
-          supportsSessionPersistence: false,
-          supportsDynamicModes: false,
-          supportsMcpServers: false,
-          supportsReasoningStream: true,
-          supportsToolInvocations: true,
+        "utf8",
+      );
+      const session = new ACPAgentSession(
+        { provider: "generic-acp", cwd: dir },
+        {
+          provider: "generic-acp",
+          logger: createTestLogger(),
+          defaultCommand: [process.execPath, scriptPath],
+          defaultModes: [],
+          waitForInitialCommands: false,
+          capabilities: {
+            supportsStreaming: true,
+            supportsSessionPersistence: false,
+            supportsDynamicModes: false,
+            supportsMcpServers: false,
+            supportsReasoningStream: true,
+            supportsToolInvocations: true,
+          },
         },
-      },
-    );
-    const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
-    try {
-      await session.initializeNewSession();
-      const { turnId: firstTurnId } = await session.startTurn("trigger-eof");
-      const firstTurnCompleted = () =>
-        events.some((event) => event.type === "turn_completed" && event.turnId === firstTurnId);
-      await vi.waitFor(() => {
-        expect(firstTurnCompleted()).toBe(true);
-        expect(session.getPendingPermissions()).toHaveLength(1);
-      });
-      await session.startTurn("end-stdout");
-      await vi.waitFor(() => expect(session.getPendingPermissions()).toEqual([]));
-      expect(events).toContainEqual(expect.objectContaining({ type: "permission_resolved" }));
-    } finally {
-      await session.close();
-      await rm(dir, { recursive: true, force: true });
-    }
-  }, 15_000);
+      );
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      try {
+        await session.initializeNewSession();
+        const { turnId: firstTurnId } = await session.startTurn("trigger-eof");
+        const firstTurnCompleted = () =>
+          events.some((event) => event.type === "turn_completed" && event.turnId === firstTurnId);
+        await vi.waitFor(() => {
+          expect(firstTurnCompleted()).toBe(true);
+          expect(session.getPendingPermissions()).toHaveLength(1);
+        });
+        await session.startTurn("end-stdout");
+        await vi.waitFor(() => expect(session.getPendingPermissions()).toEqual([]));
+        expect(events).toContainEqual(expect.objectContaining({ type: "permission_resolved" }));
+      } finally {
+        await session.close();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    15_000,
+  );
 });
