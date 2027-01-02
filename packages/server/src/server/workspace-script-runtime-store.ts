@@ -44,9 +44,15 @@ export class WorkspaceScriptRuntimeStore {
   private readonly scriptsByWorkspace = new Map<string, Set<string>>();
   private readonly activeLaunches = new Map<string, Set<Promise<void>>>();
   private readonly exclusiveLaunches = new Set<string>();
+  private readonly launchSeq = new Map<string, number>();
 
-  async trackLaunch<T>(key: RuntimeEntryKey, task: () => Promise<T>): Promise<T> {
+  async trackLaunch<T>(
+    key: RuntimeEntryKey,
+    task: (info: { hasOverlappingLaunch: () => boolean }) => Promise<T>,
+  ): Promise<T> {
     const entryKey = this.toEntryKey(key);
+    const seqAtAdmission = this.launchSeq.get(entryKey) ?? 0;
+    const alreadyRunningAtAdmission = this.exclusiveLaunches.has(entryKey) || this.isRunning(key);
     let settle!: () => void;
     const settled = new Promise<void>((resolve) => {
       settle = resolve;
@@ -57,7 +63,10 @@ export class WorkspaceScriptRuntimeStore {
     this.activeLaunches.set(entryKey, active);
 
     try {
-      return await task();
+      return await task({
+        hasOverlappingLaunch: () =>
+          alreadyRunningAtAdmission || (this.launchSeq.get(entryKey) ?? 0) !== seqAtAdmission,
+      });
     } finally {
       active.delete(settled);
       if (active.size === 0) {
@@ -74,8 +83,9 @@ export class WorkspaceScriptRuntimeStore {
     }
 
     this.exclusiveLaunches.add(entryKey);
+    this.launchSeq.set(entryKey, (this.launchSeq.get(entryKey) ?? 0) + 1);
     try {
-      return await this.trackLaunch(key, task);
+      return await this.trackLaunch(key, () => task());
     } finally {
       this.exclusiveLaunches.delete(entryKey);
     }

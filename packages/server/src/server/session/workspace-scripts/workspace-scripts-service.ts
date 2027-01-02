@@ -173,10 +173,13 @@ export function createWorkspaceScriptsService(deps: {
     const available = requireAvailable();
     return available.runtimeStore.trackLaunch(
       { workspaceId: input.workspaceId, scriptName: input.scriptName },
-      async () => {
+      async ({ hasOverlappingLaunch }) => {
         const workspace = await getWorkspace(input.workspaceId);
         await assertAutomationAllowed(workspace.workspaceId);
         const globalServicePorts = await getGlobalServicePorts();
+        if (hasOverlappingLaunch()) {
+          throw new Error(`Script '${input.scriptName}' is already running`);
+        }
         const result = await spawnWorkspaceScript({
           repoRoot: workspace.cwd,
           workspaceId: workspace.workspaceId,

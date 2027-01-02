@@ -22,6 +22,11 @@ import {
 } from "../utils/worktree.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type { TerminalSession } from "../terminal/terminal.js";
+import {
+  createStubScriptTerminalManager,
+  type StubCreateTerminalCall as CreateTerminalCall,
+  type StubScriptTerminalRecord as StubTerminalRecord,
+} from "./test-utils/script-terminal-manager.js";
 
 interface CreateAgentWorktreeTestOptions {
   cwd: string;
@@ -240,126 +245,7 @@ describe("runWorktreeAutoTerminals", () => {
     expect(sendAt).toBeGreaterThanOrEqual(readyAt);
   });
 
-  interface CreateTerminalCall {
-    cwd: string;
-    name?: string;
-    title?: string;
-    env?: Record<string, string>;
-  }
-
-  interface StubTerminalRecord {
-    id: string;
-    triggerExit: (exitCode: number) => void;
-    triggerCommandFinished: (exitCode: number) => void;
-    sentInputs: string[];
-  }
-
-  function createStubTerminalManager(
-    createTerminalCalls: CreateTerminalCall[],
-    terminalRecords: StubTerminalRecord[] = [],
-    hooks?: { beforeCreateTerminal?: () => Promise<void> },
-  ): TerminalManager {
-    let terminalCounter = 0;
-    const sessionsById = new Map<string, TerminalSession>();
-
-    return {
-      async getTerminals() {
-        return [];
-      },
-      async createTerminal(options: CreateTerminalCall): Promise<TerminalSession> {
-        createTerminalCalls.push(options);
-        if (hooks?.beforeCreateTerminal) {
-          await hooks.beforeCreateTerminal();
-        }
-        terminalCounter += 1;
-        const terminalId = `term-${terminalCounter}`;
-        let exitHandler: ((info: { exitCode: number | null }) => void) | null = null;
-        let commandFinishedHandler: ((info: { exitCode: number | null }) => void) | null = null;
-        const sentInputs: string[] = [];
-        terminalRecords.push({
-          id: terminalId,
-          sentInputs,
-          triggerCommandFinished: (exitCode) => {
-            commandFinishedHandler?.({ exitCode });
-          },
-          triggerExit: (exitCode) => {
-            if (exitHandler) {
-              exitHandler({ exitCode });
-            }
-          },
-        });
-
-        const session: TerminalSession = {
-          id: terminalId,
-          name: options.name ?? "Terminal",
-          cwd: options.cwd,
-          send: (message) => {
-            if (message.type === "input") {
-              sentInputs.push(message.data);
-            }
-          },
-          subscribe: () => () => {},
-          onExit: (handler) => {
-            exitHandler = handler;
-            return () => {
-              if (exitHandler === handler) {
-                exitHandler = null;
-              }
-            };
-          },
-          onCommandFinished: (handler) => {
-            commandFinishedHandler = handler;
-            return () => {
-              if (commandFinishedHandler === handler) {
-                commandFinishedHandler = null;
-              }
-            };
-          },
-          hasOutput: () => true,
-
-          kill: () => {},
-          onTitleChange: () => () => {},
-          onActivityChange: () => () => {},
-          getSize: () => ({ rows: 1, cols: 1 }),
-          getTitle: () => undefined,
-          getActivity: () => null,
-          setActivity: () => {},
-          getExitInfo: () => null,
-          killAndWait: async () => {},
-        };
-        sessionsById.set(terminalId, session);
-        return session;
-      },
-      registerCwdEnv() {},
-      getTerminal(id) {
-        return sessionsById.get(id);
-      },
-      async getTerminalState() {
-        return null;
-      },
-      async setTerminalTitle() {
-        return false;
-      },
-      async setTerminalActivity() {
-        return false;
-      },
-      killTerminal() {},
-      async killTerminalAndWait() {},
-      async captureTerminal() {
-        return { lines: [], totalLines: 0 };
-      },
-      listDirectories() {
-        return [];
-      },
-      killAll() {},
-      subscribeTerminalsChanged() {
-        return () => {};
-      },
-      subscribeTerminalActivity() {
-        return () => {};
-      },
-    };
-  }
+  const createStubTerminalManager = createStubScriptTerminalManager;
 
   function assertServiceTerminalCallSelfEnv(params: {
     createTerminalCalls: CreateTerminalCall[];

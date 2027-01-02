@@ -13,7 +13,6 @@ import type {
   StartWorkspaceScriptRequest,
 } from "../../messages.js";
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
-import type { TerminalSession } from "../../../terminal/terminal.js";
 import type { TunnelTarget } from "@getpaseo/plugin/server";
 import type {
   PersistedProjectRecord,
@@ -21,6 +20,11 @@ import type {
   WorkspaceRegistry,
 } from "../../workspace-registry.js";
 import { createNoGitWorkspaceRuntimeSnapshot } from "../../test-utils/workspace-git-service-stub.js";
+import {
+  createStubScriptTerminalManager,
+  type StubCreateTerminalCall,
+  type StubScriptTerminalRecord,
+} from "../../test-utils/script-terminal-manager.js";
 import { TunnelManager } from "../../tunnels/index.js";
 import { WorkspaceScriptRuntimeStore } from "../../workspace-script-runtime-store.js";
 import {
@@ -584,58 +588,21 @@ describe("launch concurrency", () => {
   function createDeferredTerminalManager(hooks?: {
     beforeCreateTerminal?: (name: string) => Promise<void>;
   }) {
-    let counter = 0;
-    const createdNames: string[] = [];
+    const createTerminalCalls: StubCreateTerminalCall[] = [];
+    const terminalRecords: StubScriptTerminalRecord[] = [];
     const killedTerminalIds: string[] = [];
-    const sessions = new Map<string, { session: TerminalSession; exit: (code: number) => void }>();
-
-    const terminalManager = {
-      async createTerminal(options: { cwd: string; name?: string }): Promise<TerminalSession> {
-        const name = options.name ?? "Terminal";
-        createdNames.push(name);
-        await hooks?.beforeCreateTerminal?.(name);
-        counter += 1;
-        const terminalId = `terminal-${name}-${counter}`;
-        let exitHandler: ((info: { exitCode: number | null }) => void) | null = null;
-        const session = {
-          id: terminalId,
-          name,
-          cwd: options.cwd,
-          send() {},
-          subscribe: () => () => {},
-          onExit(handler: (info: { exitCode: number | null }) => void) {
-            exitHandler = handler;
-            return () => {
-              if (exitHandler === handler) {
-                exitHandler = null;
-              }
-            };
-          },
-          onCommandFinished: () => () => {},
-          hasOutput: () => true,
-          kill() {},
-          async killAndWait() {},
-        } as unknown as TerminalSession;
-        sessions.set(terminalId, {
-          session,
-          exit: (exitCode: number) => {
-            exitHandler?.({ exitCode });
-          },
-        });
-        return session;
-      },
-      getTerminal(id: string) {
-        return sessions.get(id)?.session;
-      },
-      async killTerminalAndWait(id: string) {
-        killedTerminalIds.push(id);
-        const entry = sessions.get(id);
-        sessions.delete(id);
-        entry?.exit(143);
-      },
-    } as unknown as TerminalManager;
-
-    return { terminalManager, createdNames, killedTerminalIds };
+    const terminalManager = createStubScriptTerminalManager(createTerminalCalls, terminalRecords, {
+      beforeCreateTerminal: hooks?.beforeCreateTerminal
+        ? (options) => hooks.beforeCreateTerminal!(options.name ?? "Terminal")
+        : undefined,
+      killedTerminalIds,
+    });
+    return {
+      terminalManager,
+      createdNames: () => createTerminalCalls.map((call) => call.name ?? "Terminal"),
+      terminalRecords,
+      killedTerminalIds,
+    };
   }
 
   test("rejects a second concurrent launch across sessions through the real spawner and spawns one terminal", async () => {
@@ -684,18 +651,78 @@ describe("launch concurrency", () => {
     await expect(first).resolves.toMatchObject({
       scriptName: "app",
       lifecycle: "running",
-      terminalId: "terminal-app-1",
+      terminalId: "term-1",
     });
     const secondResult = await secondOutcome;
     expect(secondResult.ok).toBe(false);
     if (!secondResult.ok) {
       expect((secondResult.error as Error).message).toBe("Script 'app' is already running");
     }
-    expect(createdNames).toEqual(["app"]);
+    expect(createdNames()).toEqual(["app"]);
     expect(runtimeStore.get({ workspaceId: "ws-1", scriptName: "app" })).toMatchObject({
       lifecycle: "running",
-      terminalId: "terminal-app-1",
+      terminalId: "term-1",
     });
+  });
+
+  test("rejects an overlapping launch even if the first short command finishes while the second config read is queued", async () => {
+    const dir = writeScriptsConfig({ app: { command: "npm run app" } });
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    const firstCreateGate = deferred();
+    const firstCreateEntered = deferred();
+    const secondPortsGate = deferred();
+    const secondPortsEntered = deferred();
+    const { terminalManager, createdNames, terminalRecords } = createDeferredTerminalManager({
+      beforeCreateTerminal: async () => {
+        if (createdNames().length === 1) {
+          firstCreateEntered.resolve();
+          await firstCreateGate.promise;
+        }
+      },
+    });
+    const workspace = { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord;
+    const firstSession = buildService({
+      workspace,
+      scriptRuntimeStore: runtimeStore,
+      terminalManager,
+      spawnImpl: realSpawnWorkspaceScript,
+    });
+    const secondSession = buildService({
+      workspace,
+      scriptRuntimeStore: runtimeStore,
+      terminalManager,
+      spawnImpl: realSpawnWorkspaceScript,
+      getGlobalServicePorts: async () => {
+        secondPortsEntered.resolve();
+        await secondPortsGate.promise;
+        return undefined;
+      },
+    });
+
+    const first = firstSession.service.launch({ workspaceId: "ws-1", scriptName: "app" });
+    await firstCreateEntered.promise;
+
+    // Second request overlaps the active launch, then waits on a slow service-port config read.
+    const second = secondSession.service.launch({ workspaceId: "ws-1", scriptName: "app" });
+    await secondPortsEntered.promise;
+
+    // First launch completes and the one-shot command exits before the second config read finishes.
+    firstCreateGate.resolve();
+    await expect(first).resolves.toMatchObject({
+      scriptName: "app",
+      lifecycle: "running",
+      terminalId: "term-1",
+    });
+    terminalRecords[0]?.triggerCommandFinished(0);
+    expect(runtimeStore.get({ workspaceId: "ws-1", scriptName: "app" })).toMatchObject({
+      lifecycle: "stopped",
+      exitCode: 0,
+    });
+
+    secondPortsGate.resolve();
+    await expect(second).rejects.toThrow("Script 'app' is already running");
+    expect(createdNames()).toEqual(["app"]);
+    expect(terminalRecords[0]?.sentInputs).toEqual(["npm run app\r"]);
   });
 
   test("launches different scripts concurrently through the real spawner", async () => {
@@ -726,7 +753,7 @@ describe("launch concurrency", () => {
     const appLaunch = service.launch({ workspaceId: "ws-1", scriptName: "app" });
     const webLaunch = service.launch({ workspaceId: "ws-1", scriptName: "web" });
     await bothEntered.promise;
-    expect(createdNames).toEqual(expect.arrayContaining(["app", "web"]));
+    expect(createdNames()).toEqual(expect.arrayContaining(["app", "web"]));
 
     gate.resolve();
     await expect(appLaunch).resolves.toMatchObject({ scriptName: "app", lifecycle: "running" });
@@ -779,7 +806,7 @@ describe("launch concurrency", () => {
 
     await expect(launch).resolves.toMatchObject({
       scriptName: "app",
-      terminalId: "terminal-app-1",
+      terminalId: "term-1",
     });
     const stopResult = await stopOutcome;
     expect(stopResult.ok).toBe(true);
@@ -787,14 +814,14 @@ describe("launch concurrency", () => {
       expect(stopResult.value).toMatchObject({
         scriptName: "app",
         lifecycle: "stopped",
-        terminalId: "terminal-app-1",
+        terminalId: "term-1",
       });
     }
-    expect(createdNames).toEqual(["app"]);
-    expect(killedTerminalIds).toEqual(["terminal-app-1"]);
+    expect(createdNames()).toEqual(["app"]);
+    expect(killedTerminalIds).toEqual(["term-1"]);
     expect(runtimeStore.get({ workspaceId: "ws-1", scriptName: "app" })).toMatchObject({
       lifecycle: "stopped",
-      terminalId: "terminal-app-1",
+      terminalId: "term-1",
     });
   });
 
@@ -834,20 +861,20 @@ describe("launch concurrency", () => {
     await expect(service.launch({ workspaceId: "ws-1", scriptName: "app" })).resolves.toMatchObject(
       {
         lifecycle: "running",
-        terminalId: "terminal-app-1",
+        terminalId: "term-1",
       },
     );
     await expect(service.stop({ workspaceId: "ws-1", scriptName: "app" })).resolves.toMatchObject({
       lifecycle: "stopped",
-      terminalId: "terminal-app-1",
+      terminalId: "term-1",
     });
     await expect(service.launch({ workspaceId: "ws-1", scriptName: "app" })).resolves.toMatchObject(
       {
         lifecycle: "running",
-        terminalId: "terminal-app-2",
+        terminalId: "term-2",
       },
     );
-    expect(killedTerminalIds).toEqual(["terminal-app-1"]);
+    expect(killedTerminalIds).toEqual(["term-1"]);
   });
 
   test("enforces automation authorization before disclosing or claiming an in-flight launch", async () => {
@@ -886,7 +913,7 @@ describe("launch concurrency", () => {
     await expect(first).resolves.toMatchObject({
       scriptName: "app",
       lifecycle: "running",
-      terminalId: "terminal-app-1",
+      terminalId: "term-1",
     });
   });
 });
