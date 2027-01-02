@@ -10,7 +10,7 @@ Paseo 通过你已安装的 `muse` CLI（`muse serve`）经由 Muse Session Prot
 
 ## 开始使用 {#getting-started}
 
-Muse Code 内置于 Paseo 且默认启用。请使用 Muse 1.3.0 或更高版本（已在 1.4.1 上验证）。
+Muse Code 内置于 Paseo 且默认启用。请使用 Muse 1.3.0 或更高版本（已在 1.4.1 和 1.5.5 上验证）。
 
 1. 在 daemon 主机上安装 Muse Code：
 

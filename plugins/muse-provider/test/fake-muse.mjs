@@ -5,6 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
+// Fixtures were recorded on Muse 1.4.1, before hosts sent a compatibility
+// epoch; present the current epoch unless a test overrides it.
+const COMPATIBILITY_EPOCH = 2;
 const scenario = process.env.MUSE_TEST_SCENARIO || "text-reasoning";
 if (process.argv.includes("--version")) {
   if (process.env.MUSE_TEST_VERSION_ERROR) {
@@ -139,6 +142,13 @@ function controlResponse(frame) {
   if (frame.method === "model/list") {
     const result = responseFor(catalogRows, "model/list");
     if (process.env.MUSE_TEST_MODELS) result.models = JSON.parse(process.env.MUSE_TEST_MODELS);
+    // Muse can answer model/list with an empty bundled catalog while its provider
+    // catalog is still being fetched; script the first N answers (across hosts) empty.
+    if (
+      process.env.MUSE_TEST_EMPTY_MODELS &&
+      modelListAnswers() <= Number(process.env.MUSE_TEST_EMPTY_MODELS)
+    )
+      result.models = [];
     respond(frame, result);
     return true;
   }
@@ -554,6 +564,17 @@ function projectChildApproval(sessionId) {
     params: { sessionId, approvalId, sourceRange, subagentOrigin, viewCursor: `v:${child}:3` },
   });
 }
+function applySchemaVariants(message) {
+  if (!message.result?.schema) return;
+  if (process.env.MUSE_TEST_COMPATIBILITY_EPOCH === "omit")
+    delete message.result.schema.compatibilityEpoch;
+  else
+    message.result.schema.compatibilityEpoch = Number(
+      process.env.MUSE_TEST_COMPATIBILITY_EPOCH || COMPATIBILITY_EPOCH,
+    );
+  if (process.env.MUSE_TEST_SCHEMA_VERSION)
+    message.result.schema.version = Number(process.env.MUSE_TEST_SCHEMA_VERSION);
+}
 function applyTestVariants(message) {
   applyParityVariants(message);
   if (message.method === "turn/completed" && process.env.MUSE_TEST_INTERRUPT_TERMINAL)
@@ -564,8 +585,7 @@ function applyTestVariants(message) {
     message.params.terminal = "failed";
     message.params.error = { kind: "authRequired", message: "authentication expired" };
   }
-  if (message.result?.schema && process.env.MUSE_TEST_FINGERPRINT)
-    message.result.schema.fingerprint = process.env.MUSE_TEST_FINGERPRINT;
+  applySchemaVariants(message);
   if (message.params?.item?.tool === "read_file" && process.env.MUSE_TEST_TOOL) {
     message.params.item.tool = process.env.MUSE_TEST_TOOL;
     message.params.item.args = JSON.stringify({
@@ -622,6 +642,25 @@ function readFixture(name) {
       .map((row) => row.msg.id),
   );
   return transcript.filter((row) => !duplicateIds.has(row.msg.id));
+}
+// The current model/list frame is recorded before controlResponse runs, so this
+// counts every answer sent so far, including the one being composed.
+function modelListAnswers() {
+  if (!process.env.MUSE_TEST_REQUESTS) return 1;
+  try {
+    return readFileSync(process.env.MUSE_TEST_REQUESTS, "utf8")
+      .trim()
+      .split("\n")
+      .filter((line) => {
+        try {
+          return JSON.parse(line).method === "model/list";
+        } catch {
+          return false;
+        }
+      }).length;
+  } catch {
+    return 1;
+  }
 }
 function responseFor(transcript, method) {
   const request = transcript.find((row) => row.dir === "out" && row.msg.method === method);

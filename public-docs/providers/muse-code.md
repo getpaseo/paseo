@@ -12,7 +12,7 @@ Paseo runs Meta's Muse Code through your installed `muse` CLI (`muse serve`) ove
 
 ## Getting started
 
-Muse Code is built into Paseo and enabled by default. Use Muse 1.3.0 or later (verified with 1.4.1).
+Muse Code is built into Paseo and enabled by default. Use Muse 1.3.0 or later (verified with 1.4.1 and 1.5.5).
 
 1. Install Muse Code on your daemon host:
 

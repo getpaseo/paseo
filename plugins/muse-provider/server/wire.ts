@@ -1,7 +1,10 @@
 import { z } from "zod";
 
-export const fingerprint =
-  "sha256:e0e163db6ccf00dbe68402ce55d6319b3edc33c421f31e9583b587b2de8a118f";
+// Pin Muse's declared compatibility epoch, not its schema fingerprint: the
+// fingerprint changes on any additive schema evolution, while the epoch counts
+// only non-additive advances of the stable surface (MSP spec 206, SS1.5.4).
+// Bump this only when Muse declares a new epoch.
+export const compatibilityEpoch = 2;
 export const effortSchema = z.enum([
   "none",
   "minimal",
@@ -106,7 +109,15 @@ export const frameSchema = z.object({
     })
     .optional(),
 });
-export const initializedSchema = z.object({ schema: z.object({ fingerprint: z.string() }) });
+// All handshake fields are optional: they are diagnostic metadata, and a host
+// that omits one must not fail initialize before the warn-only check can run.
+export const initializedSchema = z.object({
+  schema: z.object({
+    version: z.number().int().optional(),
+    fingerprint: z.string().optional(),
+    compatibilityEpoch: z.number().int().optional(),
+  }),
+});
 export const accountSchema = z.object({
   state: z.string(),
 });

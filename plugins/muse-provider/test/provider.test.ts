@@ -316,6 +316,35 @@ test("catalog uses model effort variants, modes, and bounded cached discovery", 
   await h.wait((event) => event.type === "catalog" && event.requestId === "catalog-2");
   expect((await h.recorded()).filter((frame) => frame.method === "model/list")).toHaveLength(1);
 });
+test("catalog retries an initially empty model list until models appear", async () => {
+  const h = await harness("catalog-controls", { MUSE_TEST_EMPTY_MODELS: "2" });
+  await h.send({ type: "catalog", requestId: "catalog-retry" });
+  const catalogEvent = await h.wait((candidate) => candidate.type === "catalog", 0, 15_000);
+  expect(catalogEvent).toMatchObject({
+    catalog: { models: [{ id: "meta/muse-spark-1.3" }] },
+  });
+  expect((await h.recorded()).filter((frame) => frame.method === "model/list")).toHaveLength(3);
+}, 20_000);
+test("catalog does not cache an empty model list", async () => {
+  const h = await harness("catalog-controls", { MUSE_TEST_EMPTY_MODELS: "999" });
+  await h.send({ type: "catalog", requestId: "catalog-empty-1" });
+  const first = await h.wait(
+    (event) => event.type === "catalog" && event.requestId === "catalog-empty-1",
+    0,
+    20_000,
+  );
+  expect(first).toMatchObject({ catalog: { models: [] } });
+  const afterFirst = (await h.recorded()).filter((frame) => frame.method === "model/list").length;
+  expect(afterFirst).toBeGreaterThan(1);
+  await h.send({ type: "catalog", requestId: "catalog-empty-2" });
+  await h.wait(
+    (event) => event.type === "catalog" && event.requestId === "catalog-empty-2",
+    0,
+    20_000,
+  );
+  const afterSecond = (await h.recorded()).filter((frame) => frame.method === "model/list").length;
+  expect(afterSecond).toBeGreaterThan(afterFirst);
+}, 45_000);
 test("text and reasoning stream, completion overwrites deltas, user echo retains client identity", async () => {
   const h = await harness();
   expect(await h.open()).toMatchObject({ type: "session.ready" });
@@ -1106,9 +1135,35 @@ test("a future item kind uses fallbackText without breaking turn completion", as
     }),
   );
 });
-test("fingerprint mismatch is logged but does not prevent opening", async () => {
-  const h = await harness("text-reasoning", { MUSE_TEST_FINGERPRINT: "sha256:unverified" });
-  expect(await h.open()).toMatchObject({ type: "session.ready" });
+async function openWithStderr(
+  env: Record<string, string>,
+): Promise<{ warnings: string[]; ready: ProviderEvent }> {
+  const warnings: string[] = [];
+  const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+    warnings.push(String(chunk));
+    return true;
+  });
+  try {
+    const h = await harness("text-reasoning", env);
+    return { warnings, ready: await h.open() };
+  } finally {
+    spy.mockRestore();
+  }
+}
+test("compatibility epoch mismatch warns but does not prevent opening", async () => {
+  const { warnings, ready } = await openWithStderr({ MUSE_TEST_COMPATIBILITY_EPOCH: "999" });
+  expect(ready).toMatchObject({ type: "session.ready" });
+  expect(warnings.join("")).toContain("Muse MSP schema mismatch");
+});
+test("a host that omits the compatibility epoch opens without a schema warning", async () => {
+  const { warnings, ready } = await openWithStderr({ MUSE_TEST_COMPATIBILITY_EPOCH: "omit" });
+  expect(ready).toMatchObject({ type: "session.ready" });
+  expect(warnings.join("")).not.toContain("Muse MSP schema mismatch");
+});
+test("envelope version mismatch warns but does not prevent opening", async () => {
+  const { warnings, ready } = await openWithStderr({ MUSE_TEST_SCHEMA_VERSION: "2" });
+  expect(ready).toMatchObject({ type: "session.ready" });
+  expect(warnings.join("")).toContain("Muse MSP schema mismatch");
 });
 for (const restoring of [false, true]) {
   test(`MCP servers map to MSP stdio and streamableHttp on ${restoring ? "resume" : "start"}`, async () => {
