@@ -94,6 +94,33 @@ describe("computeWorkspaceTabLayout", () => {
     expect(result.closeButtonPolicy).toBe("all");
     expect(result.requiresHorizontalScrollFallback).toBe(false);
   });
+
+  it("switches to horizontal scrolling earlier when minTabWidth accounts for reserved close controls", () => {
+    const touchCloseMetrics = {
+      ...metrics,
+      actionsReservedWidth: 40,
+      rowPaddingHorizontal: 4,
+      minTabWidth: 112,
+    };
+
+    const crowded = computeWorkspaceTabLayout({
+      viewportWidth: 900,
+      tabCount: 11,
+      metrics: touchCloseMetrics,
+      compact: false,
+    });
+    expect(crowded.requiresHorizontalScrollFallback).toBe(true);
+    expect(crowded.maxTabWidth).toBe(160);
+
+    const fitting = computeWorkspaceTabLayout({
+      viewportWidth: 900,
+      tabCount: 7,
+      metrics: touchCloseMetrics,
+      compact: false,
+    });
+    expect(fitting.requiresHorizontalScrollFallback).toBe(false);
+    expect(fitting.maxTabWidth).toBe(117);
+  });
 });
 
 describe("resolveWorkspaceTabChipBackdrop", () => {

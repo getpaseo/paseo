@@ -531,4 +531,141 @@ describe("TabStrip", () => {
     expect(getComputedStyle(chip("zsh").element()).paddingRight).toBe("8px");
     expect(closeScrim("zsh")).not.toBeNull();
   });
+
+  it("switches a crowded wide touch tab rail to horizontal scroll instead of crushing labels under the reserved close slot", async () => {
+    const labels: Record<string, string> = {
+      t1: "Project overview notes",
+      t2: "onboarding-notes-and-checklist",
+      t3: "Refactor",
+      t4: "release",
+      t5: "status-ring",
+      t6: "Deploy audit",
+      t7: "workspace-layout-review-notes",
+      t8: "router-config",
+      t9: "build-metrics",
+      t10: "storage-audit-notes",
+      t11: "export-script",
+    };
+    const ids = Object.keys(labels);
+    const resolvePresentation = createTestTabPresentationResolver(labels);
+    const row = () => page.getByTestId("workspace-tabs-row").element();
+    const scroll = () => page.getByTestId("workspace-tabs-scroll").element();
+    const addButton = () => page.getByTestId("workspace-new-tab-button").element();
+
+    // 11 closable tabs in a 900px tablet/foldable rail: each chip reserves 26px on the right for
+    // the always-visible close button (52px fixed chrome total), so squeezing all 11 into ~73px
+    // chips would leave ~21px (~1 character) for every label. It must overflow into horizontal
+    // scrolling so labels keep readable natural widths up to 160px.
+    await renderStrip(
+      ids,
+      { resolvePresentation, availableWidth: 900 },
+      undefined,
+      TOUCH_POINTER_SOURCE,
+    );
+
+    expect(scroll().scrollWidth).toBeGreaterThan(scroll().clientWidth);
+    expect(scroll().contains(addButton())).toBe(false);
+    expect(addButton().getBoundingClientRect().right).toBeLessThanOrEqual(
+      row().getBoundingClientRect().right + 1,
+    );
+    // Short-to-medium labels fit completely untruncated at their natural content width.
+    for (const id of ["t3", "t4", "t5"]) {
+      const { element: labelEl } = labelRect(id);
+      expect(labelEl.scrollWidth).toBeLessThanOrEqual(labelEl.clientWidth + 0.5);
+    }
+    // Long labels expand up to the 160px cap instead of being crushed to ~1 character.
+    for (const id of ["t1", "t2", "t7"]) {
+      const chipBox = chip(id).element().getBoundingClientRect();
+      const { element: labelEl } = labelRect(id);
+      expect(chipBox.width).toBeGreaterThanOrEqual(155);
+      expect(chipBox.width).toBeLessThanOrEqual(160.5);
+      expect(labelEl.getBoundingClientRect().width).toBeGreaterThanOrEqual(95);
+    }
+
+    // With fewer tabs (6 tabs in 900px), equal share stays >= 112px so the rail still fits without
+    // horizontal scrolling while short chips stay content-sized.
+    const mixedLabels: Record<string, string> = {
+      zsh: "zsh",
+      diff: "Diff",
+      a: "Project overview summary",
+      b: "Release checklist and notes",
+      c: "Router diagnostics report",
+      d: "Storage migration verification",
+    };
+    await renderStrip(
+      Object.keys(mixedLabels),
+      {
+        resolvePresentation: createTestTabPresentationResolver(mixedLabels),
+        availableWidth: 900,
+      },
+      undefined,
+      TOUCH_POINTER_SOURCE,
+    );
+    expect(scroll().scrollWidth).toBeLessThanOrEqual(scroll().clientWidth + 1);
+    expect(scroll().contains(addButton())).toBe(true);
+    expect(chip("zsh").element().getBoundingClientRect().width).toBeLessThan(112);
+    expect(labelRect("a").element.getBoundingClientRect().width).toBeGreaterThanOrEqual(60);
+
+    // Desktop pointer keeps its existing 64px minimum fit boundary unchanged.
+    await renderStrip(
+      ids,
+      { resolvePresentation, availableWidth: 900 },
+      undefined,
+      FINE_POINTER_SOURCE,
+    );
+    expect(scroll().scrollWidth).toBeLessThanOrEqual(scroll().clientWidth + 1);
+    expect(scroll().contains(addButton())).toBe(true);
+  });
+
+  it("keeps the 64px minimum fit boundary on touch when no tab in the rail shows a close button", async () => {
+    const filesTab = {
+      tab: {
+        key: "files",
+        tabId: "files",
+        kind: "files" as const,
+        target: { kind: "files" as const },
+      },
+      isActive: true,
+      isClosing: false,
+    };
+    const changesTab = {
+      tab: {
+        key: "changes",
+        tabId: "changes",
+        kind: "changes_tree" as const,
+        target: { kind: "changes_tree" as const },
+      },
+      isActive: false,
+      isClosing: false,
+    };
+    const resolvePresentation = createTestTabPresentationResolver({
+      files: "Files",
+      changes: "Changes",
+      closable: "Custom tab",
+    });
+    const scroll = () => page.getByTestId("workspace-tabs-scroll").element();
+    const addButton = () => page.getByTestId("workspace-new-tab-button").element();
+
+    // 220px sidebar with 2 non-closable tabs (equal share ~82px): stays in fitting mode with the
+    // inline add button inside the strip rather than switching to overflow scrolling.
+    await renderStrip(
+      ["files", "changes"],
+      { tabs: [filesTab, changesTab], resolvePresentation, availableWidth: 220 },
+      undefined,
+      TOUCH_POINTER_SOURCE,
+    );
+    expect(scroll().scrollWidth).toBeLessThanOrEqual(scroll().clientWidth + 1);
+    expect(scroll().contains(addButton())).toBe(true);
+
+    // Adding one closable tab to a 320px sidebar (equal share ~88px < 112px) switches the rail
+    // into overflow scrolling and moves the add button to the trailing toolbar.
+    const closableTab = createTestTabStripItem("closable", false);
+    await renderStrip(
+      ["files", "changes", "closable"],
+      { tabs: [filesTab, changesTab, closableTab], resolvePresentation, availableWidth: 320 },
+      undefined,
+      TOUCH_POINTER_SOURCE,
+    );
+    expect(scroll().contains(addButton())).toBe(false);
+  });
 });
