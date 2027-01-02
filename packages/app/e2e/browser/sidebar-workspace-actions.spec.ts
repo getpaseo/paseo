@@ -476,14 +476,41 @@ async function expectArchived(
     .toBe(false);
 }
 
-async function rowsInSidebarOrder(page: Page, workspaceIds: readonly string[]): Promise<Locator[]> {
-  const ordered = await orderedSidebarWorkspaceIds(page, workspaceIds);
-  return ordered.map((testId) => page.getByTestId(testId));
+interface SidebarRow {
+  workspaceId: string;
+  locator: Locator;
 }
 
-async function expectChecked(rows: readonly Locator[], checked: readonly boolean[]) {
+function workspaceUrlPattern(workspaceId: string): RegExp {
+  return new RegExp(`/workspace/${escapeRegex(workspaceId)}(?:[/?]|$)`);
+}
+
+async function rowsInSidebarOrder(
+  page: Page,
+  workspaceIds: readonly string[],
+): Promise<SidebarRow[]> {
+  const ordered = await orderedSidebarWorkspaceIds(page, workspaceIds);
+  const workspaceIdByTestId = new Map(
+    workspaceIds.map((workspaceId) => [workspaceRowTestId(workspaceId), workspaceId]),
+  );
+  return ordered.map((testId) => {
+    const workspaceId = workspaceIdByTestId.get(testId);
+    if (!workspaceId) throw new Error(`Missing workspace for ${testId}`);
+    return { workspaceId, locator: page.getByTestId(testId) };
+  });
+}
+
+async function expectWorkspaceRowOpen(page: Page, row: SidebarRow): Promise<string> {
+  await expect(row.locator).toHaveAttribute("aria-selected", "true");
+  // Same-host workspace switches update `aria-selected` immediately while deferring
+  // React Navigation's URL update until the destination presents and flushes.
+  await expect(page).toHaveURL(workspaceUrlPattern(row.workspaceId));
+  return page.url();
+}
+
+async function expectChecked(rows: readonly SidebarRow[], checked: readonly boolean[]) {
   for (const [index, row] of rows.entries()) {
-    await expect(row).toHaveAttribute("aria-checked", String(checked[index]));
+    await expect(row.locator).toHaveAttribute("aria-checked", String(checked[index]));
   }
 }
 
@@ -496,82 +523,80 @@ async function exitSelection(page: Page) {
   await expect(page.getByTestId("workspace-selection-toast")).toHaveCount(0);
 }
 
-async function exerciseClickMatrix(page: Page, rows: readonly Locator[]) {
+async function exerciseClickMatrix(page: Page, rows: readonly SidebarRow[]) {
   const [first, second, third, fourth] = rows;
-  await first.click();
-  await expect(first).toHaveAttribute("aria-selected", "true");
+  await first.locator.click();
+  await expectWorkspaceRowOpen(page, first);
 
-  await third.click({ modifiers: [MOD] });
-  await expect(third).toHaveAttribute("aria-selected", "true");
+  await third.locator.click({ modifiers: [MOD] });
+  await expectWorkspaceRowOpen(page, third);
   await expect(page.getByTestId("workspace-selection-toast")).toHaveCount(0);
 
-  await first.click({ modifiers: [MOD, "Shift"] });
-  await expect(first).toHaveAttribute("aria-selected", "true");
+  await first.locator.click({ modifiers: [MOD, "Shift"] });
+  const openWorkspaceUrl = await expectWorkspaceRowOpen(page, first);
   await expect(page.getByTestId("workspace-selection-toast")).toHaveCount(0);
-  const openWorkspaceUrl = page.url();
 
-  await third.click({ modifiers: ["Shift"] });
+  await third.locator.click({ modifiers: ["Shift"] });
   await expectSelectedCount(page, 1);
   await expectChecked(rows, [false, false, true, false]);
 
-  await fourth.click({ modifiers: [MOD] });
+  await fourth.locator.click({ modifiers: [MOD] });
   await expectChecked(rows, [false, false, true, true]);
-  await third.click({ modifiers: [MOD] });
+  await third.locator.click({ modifiers: [MOD] });
   await expectChecked(rows, [false, false, false, true]);
 
-  await second.click();
+  await second.locator.click();
   await expectChecked(rows, [false, true, false, true]);
-  expect(page.url()).toBe(openWorkspaceUrl);
+  await expect(page).toHaveURL(openWorkspaceUrl);
   await exitSelection(page);
 
-  await second.click({ modifiers: ["Shift"] });
+  await second.locator.click({ modifiers: ["Shift"] });
   await expectSelectedCount(page, 1);
   await expectChecked(rows, [false, true, false, false]);
 
-  await fourth.click({ modifiers: ["Shift"] });
+  await fourth.locator.click({ modifiers: ["Shift"] });
   await expectChecked(rows, [false, true, true, true]);
-  await third.click({ modifiers: ["Shift"] });
+  await third.locator.click({ modifiers: ["Shift"] });
   await expectChecked(rows, [false, true, true, false]);
-  await first.click({ modifiers: ["Shift"] });
+  await first.locator.click({ modifiers: ["Shift"] });
   await expectChecked(rows, [true, true, false, false]);
 
-  await fourth.click({ modifiers: [MOD] });
-  await third.click({ modifiers: ["Shift"] });
+  await fourth.locator.click({ modifiers: [MOD] });
+  await third.locator.click({ modifiers: ["Shift"] });
   await expectChecked(rows, [true, true, true, true]);
-  expect(page.url()).toBe(openWorkspaceUrl);
+  await expect(page).toHaveURL(openWorkspaceUrl);
   await exitSelection(page);
 }
 
-async function exerciseMouseDownOpen(page: Page, rows: readonly Locator[]) {
+async function exerciseMouseDownOpen(page: Page, rows: readonly SidebarRow[]) {
   const [first, second, third] = rows;
-  await first.click();
-  await expect(first).toHaveAttribute("aria-selected", "true");
+  await first.locator.click();
+  await expectWorkspaceRowOpen(page, first);
 
-  await second.hover();
+  await second.locator.hover();
   await page.mouse.down({ button: "right" });
-  await expect(second).toHaveAttribute("aria-selected", "false");
+  await expect(second.locator).toHaveAttribute("aria-selected", "false");
   await page.mouse.up({ button: "right" });
   await page.keyboard.press("Escape");
-  await expect(second).toHaveAttribute("aria-selected", "false");
+  await expect(second.locator).toHaveAttribute("aria-selected", "false");
 
-  await third.hover();
-  const kebab = third.getByTestId(/^sidebar-workspace-kebab-/);
+  await third.locator.hover();
+  const kebab = third.locator.getByTestId(/^sidebar-workspace-kebab-/);
   await expect(kebab).toBeVisible();
   await kebab.hover();
   await page.mouse.down();
-  await expect(third).toHaveAttribute("aria-selected", "false");
+  await expect(third.locator).toHaveAttribute("aria-selected", "false");
   await page.mouse.up();
   await page.keyboard.press("Escape");
-  await expect(third).toHaveAttribute("aria-selected", "false");
+  await expect(third.locator).toHaveAttribute("aria-selected", "false");
 
-  await second.hover();
+  await second.locator.hover();
   await page.mouse.down();
-  await expect(second).toHaveAttribute("aria-selected", "true");
-  await expect(first).toHaveAttribute("aria-selected", "false");
-  const openedUrl = page.url();
+  const openedUrl = await expectWorkspaceRowOpen(page, second);
+  await expect(first.locator).toHaveAttribute("aria-selected", "false");
   await page.mouse.up();
-  await expect(second).toHaveAttribute("aria-selected", "true");
-  expect(page.url()).toBe(openedUrl);
+  await expect(second.locator).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(openedUrl);
 }
 
 async function runRowIdentityAndHoverJourney(page: Page): Promise<void> {
