@@ -255,9 +255,10 @@ export class V2Runtime {
       ? configured
       : decorateOpenCodeV2Env(configured, plugin, bridge ? {} : { mode: "structured-only" });
     const args = [...launch.args, "serve", "--hostname", "127.0.0.1", "--port", "0"];
+    const ownsProcessGroup = globalThis.process.platform !== "win32";
     const process = spawnProcess(launch.command, args, {
       cwd,
-      detached: globalThis.process.platform !== "win32",
+      detached: ownsProcessGroup,
       stdio: ["ignore", "pipe", "pipe"],
       wrap: dedicated?.wrap,
       ...createProviderEnvSpec({
@@ -284,6 +285,7 @@ export class V2Runtime {
                   pid,
                   command: launch.command,
                   args,
+                  ownsProcessGroup,
                 })
                 .catch((error: unknown) => {
                   logger.warn({ error }, "Could not record OpenCode helper process");
@@ -293,7 +295,8 @@ export class V2Runtime {
       : Promise.resolve(null);
     const stop = () => {
       stopped ??= (async () => {
-        await terminateWithTreeKill(process, { gracefulTimeoutMs: 5_000, forceTimeoutMs: 1_000 });
+        const options = { gracefulTimeoutMs: 5_000, forceTimeoutMs: 1_000, ownsProcessGroup };
+        await terminateWithTreeKill(process, options);
         const entry = await record;
         if (entry) await managedProcesses?.remove(entry.id);
       })();
@@ -346,10 +349,9 @@ export class V2Runtime {
       };
       this.generations.add(generation);
       process.once("exit", () => {
-        this.generations.delete(generation);
-        void stop().catch((error: unknown) =>
-          logger.warn({ error }, "OpenCode process cleanup failed"),
-        );
+        void stop()
+          .catch((error: unknown) => logger.warn({ error }, "OpenCode process cleanup failed"))
+          .finally(() => this.generations.delete(generation));
       });
       return generation;
     } catch (error) {
