@@ -4483,6 +4483,16 @@ const x = 1;
     );
   });
 
+  function createFeatureWorktree(baseRepoDir: string, worktreeDir: string): void {
+    execFileSync("git", ["worktree", "add", "-b", "feature", worktreeDir, "main"], {
+      cwd: baseRepoDir,
+      stdio: "pipe",
+    });
+    writeFileSync(join(worktreeDir, "feature.txt"), "feature\n");
+    execFileSync("git", ["add", "feature.txt"], { cwd: worktreeDir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "feature commit"], { cwd: worktreeDir, stdio: "pipe" });
+  }
+
   it.each(["unresolved", "staged", "staged-base-moved"] as const)(
     "preserves an %s merge in progress in the base checkout when merging from another worktree",
     async (state) => {
@@ -4502,10 +4512,7 @@ const x = 1;
       git("commit", "-am", "main");
 
       const worktreeDir = join(tempDir, "feature-wt");
-      git("worktree", "add", "-b", "feature", worktreeDir, "main");
-      writeFileSync(join(worktreeDir, "feature.txt"), "feature\n");
-      execFileSync("git", ["add", "feature.txt"], { cwd: worktreeDir, stdio: "pipe" });
-      execFileSync("git", ["commit", "-m", "feature commit"], { cwd: worktreeDir, stdio: "pipe" });
+      createFeatureWorktree(repoDir, worktreeDir);
 
       if (state === "staged-base-moved") {
         writeFileSync(join(repoDir, "other.txt"), "other\n");
@@ -4558,13 +4565,10 @@ const x = 1;
       git("commit", "-am", "main2");
 
       const worktreeDir = join(tempDir, "feature-wt");
-      git("worktree", "add", "-b", "feature", worktreeDir, "main");
-      writeFileSync(join(worktreeDir, "feature.txt"), "feature\n");
-      execFileSync("git", ["add", "feature.txt"], { cwd: worktreeDir, stdio: "pipe" });
-      execFileSync("git", ["commit", "-m", "feature commit"], { cwd: worktreeDir, stdio: "pipe" });
+      createFeatureWorktree(repoDir, worktreeDir);
 
       if (operation === "rebase") {
-        expect(() => git("rebase", "topic")).toThrow();
+        expect(() => git("rebase", "--merge", "topic")).toThrow();
       } else if (operation === "cherry-pick") {
         expect(() => git("cherry-pick", topicSha)).toThrow();
       } else if (operation === "revert") {
@@ -4615,10 +4619,7 @@ const x = 1;
     git("commit", "-am", "main");
 
     const worktreeDir = join(tempDir, "feature-wt");
-    git("worktree", "add", "-b", "feature", worktreeDir, "main");
-    writeFileSync(join(worktreeDir, "feature.txt"), "feature\n");
-    execFileSync("git", ["add", "feature.txt"], { cwd: worktreeDir, stdio: "pipe" });
-    execFileSync("git", ["commit", "-m", "feature commit"], { cwd: worktreeDir, stdio: "pipe" });
+    createFeatureWorktree(repoDir, worktreeDir);
 
     expect(() => git("cherry-pick", firstSha, secondSha)).toThrow();
     writeFileSync(file, "resolved first\n");
