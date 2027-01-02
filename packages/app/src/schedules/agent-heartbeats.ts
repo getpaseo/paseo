@@ -11,6 +11,47 @@ export function isVisibleAgentHeartbeat(schedule: ScheduleSummary, agentId: stri
   );
 }
 
+const MAX_FORMATTER_CACHE_SIZE = 32;
+
+interface LocaleCache<T> {
+  defaultValue?: T;
+  byLocale: Map<string, T>;
+}
+
+function createLocaleCache<T>(): LocaleCache<T> {
+  return { byLocale: new Map() };
+}
+
+function getDateTimeFormatter(
+  cache: LocaleCache<Intl.DateTimeFormat>,
+  locale: string | undefined,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  if (locale === undefined) {
+    return (cache.defaultValue ??= new Intl.DateTimeFormat(undefined, options));
+  }
+  const existing = cache.byLocale.get(locale);
+  if (existing !== undefined) return existing;
+  const created = new Intl.DateTimeFormat(locale, options);
+  if (cache.byLocale.size >= MAX_FORMATTER_CACHE_SIZE) {
+    const oldest = cache.byLocale.keys().next().value;
+    if (oldest !== undefined) cache.byLocale.delete(oldest);
+  }
+  cache.byLocale.set(locale, created);
+  return created;
+}
+
+const WEEKDAY_OPTIONS: Intl.DateTimeFormatOptions = {
+  weekday: "short",
+};
+const DAY_MONTH_OPTIONS: Intl.DateTimeFormatOptions = {
+  day: "numeric",
+  month: "short",
+};
+
+const weekdayFormatterCache = createLocaleCache<Intl.DateTimeFormat>();
+const dayMonthFormatterCache = createLocaleCache<Intl.DateTimeFormat>();
+
 /**
  * An agent's heartbeats within one host's schedules: the schedules that send it prompts. They are
  * part of how the agent is set up, not work it is doing, so between runs the agent is idle and can
@@ -20,16 +61,16 @@ export function selectAgentHeartbeats<T extends ScheduleSummary>(
   schedules: readonly T[],
   agentId: string,
 ): T[] {
-  return schedules
+  const matching = schedules
     .filter((schedule) => isVisibleAgentHeartbeat(schedule, agentId))
-    .sort(compareByNextRun);
-}
-
-function compareByNextRun(left: ScheduleSummary, right: ScheduleSummary): number {
-  const leftNext = nextRunTime(left);
-  const rightNext = nextRunTime(right);
-  if (leftNext !== rightNext) return leftNext - rightNext;
-  return left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id);
+    .map((schedule) => ({ schedule, nextRun: nextRunTime(schedule) }));
+  matching.sort((left, right) =>
+    left.nextRun !== right.nextRun
+      ? left.nextRun - right.nextRun
+      : left.schedule.createdAt.localeCompare(right.schedule.createdAt) ||
+        left.schedule.id.localeCompare(right.schedule.id),
+  );
+  return matching.map(({ schedule }) => schedule);
 }
 
 function nextRunTime(schedule: ScheduleSummary): number {
@@ -110,8 +151,11 @@ export function formatHeartbeatRunTime(date: Date, now: Date = new Date()): stri
   if (daysAhead <= 0) return time;
   const locale = i18n.resolvedLanguage;
   if (daysAhead < 7) {
-    return `${date.toLocaleDateString(locale, { weekday: "short" })} ${time}`;
+    const weekday = getDateTimeFormatter(weekdayFormatterCache, locale, WEEKDAY_OPTIONS).format(
+      date,
+    );
+    return `${weekday} ${time}`;
   }
-  const day = date.toLocaleDateString(locale, { day: "numeric", month: "short" });
+  const day = getDateTimeFormatter(dayMonthFormatterCache, locale, DAY_MONTH_OPTIONS).format(date);
   return `${day}, ${time}`;
 }
