@@ -152,6 +152,9 @@ function parseToolApprovalDescriptor(
     return null;
   }
   const rawToolName = firstLine.slice(TOOL_TITLE_PREFIX.length).trim();
+  if (!/^\S+$/.test(rawToolName)) {
+    return null;
+  }
   const body = firstLineBreak < 0 ? "" : title.slice(firstLineBreak).replace(/^\r?\n/, "");
   const bodyLines = body.split(/\r?\n/);
 
@@ -159,10 +162,19 @@ function parseToolApprovalDescriptor(
   const parsed = mcp
     ? parseBridgedToolApproval(mcp, body)
     : parseToolApprovalBody(rawToolName, body, bodyLines);
-  return parsed ? { ...parsed, choices } : null;
+  return { ...parsed, choices };
 }
 
 function parseToolApprovalBody(
+  rawToolName: string,
+  body: string,
+  bodyLines: string[],
+): Omit<ToolApprovalDescriptor, "choices"> {
+  const structured = parseStructuredToolApproval(rawToolName, body, bodyLines);
+  return structured ?? parseOtherToolApproval(rawToolName, body);
+}
+
+function parseStructuredToolApproval(
   rawToolName: string,
   body: string,
   bodyLines: string[],
@@ -175,19 +187,16 @@ function parseToolApprovalBody(
     case "write":
       return parseWriteApproval(bodyLines);
     default:
-      return parseOtherToolApproval(rawToolName, body);
+      return null;
   }
 }
 
-// Any other tool (OMP's own MCP tools, eval, ...): OMP prints its arguments after the name. They
-// stay readable as the description; there is no structured detail to derive.
+// Tools without a structured parser (or whose body omits structured fields): OMP prints its
+// arguments after the name. They stay readable as the description with no structured detail.
 function parseOtherToolApproval(
   rawToolName: string,
   body: string,
-): Omit<ToolApprovalDescriptor, "choices"> | null {
-  if (!/^\S+$/.test(rawToolName)) {
-    return null;
-  }
+): Omit<ToolApprovalDescriptor, "choices"> {
   return {
     toolName: rawToolName,
     args: {},

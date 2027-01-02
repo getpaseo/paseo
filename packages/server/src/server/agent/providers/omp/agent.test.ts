@@ -2152,6 +2152,33 @@ describe("OMP agent client and session", () => {
     expect(omp.timeline().filter((item) => item.type === "assistant_message")).toEqual([]);
   });
 
+  test("maps unparsed tool approvals as tool requests and approves them without a question answer", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+
+    omp.emit({
+      type: "extension_ui_request",
+      id: "eval-approval",
+      method: "select",
+      title: "Allow tool: eval\nLanguage: javascript\nCode:\nprint(6*7)",
+      options: ["Approve", "Approve eval for this session", "Deny"],
+    });
+
+    expect(omp.pendingPermissions()[0]).toMatchObject({
+      id: "eval-approval",
+      kind: "tool",
+      name: "eval",
+      title: "Allow tool: eval",
+      description: "Language: javascript\nCode:\nprint(6*7)",
+    });
+
+    await omp.respondToPermission("eval-approval", { behavior: "allow" });
+    expect(omp.extensionUiResponses()).toContainEqual({
+      id: "eval-approval",
+      response: { value: "Approve" },
+    });
+  });
+
   test("maps legacy select options without descriptions and preserves ordinary responses", async () => {
     const omp = new OmpHarness();
     await omp.start();

@@ -139,6 +139,40 @@ describe("OMP rpc-ui permission mapper", () => {
     expect(buildOmpRpcUiPermissionResponse(classification.request, { behavior: "deny" })).toEqual({
       value: "Deny",
     });
+
+    const bodyless = classifyOmpRpcUiPermissionRequest({
+      type: "extension_ui_request",
+      id: "bodyless-tool",
+      method: "select",
+      title: "Allow tool: read",
+      options: ["Approve", "Deny"],
+    });
+    if (bodyless.kind !== "tool") throw new Error("Expected bodyless tool to map as a tool");
+    expect(bodyless.request).toMatchObject({
+      kind: "tool",
+      name: "read",
+      title: "Allow tool: read",
+    });
+    expect(bodyless.request.description).toBeUndefined();
+    expect(bodyless.request.detail).toBeUndefined();
+
+    const unstructuredWrite = classifyOmpRpcUiPermissionRequest({
+      type: "extension_ui_request",
+      id: "unstructured-write",
+      method: "select",
+      title: "Allow tool: write\nPath: a.ts",
+      options: ["Approve", "Deny"],
+    });
+    if (unstructuredWrite.kind !== "tool") {
+      throw new Error("Expected write approval without Content to fall back as a tool");
+    }
+    expect(unstructuredWrite.request).toMatchObject({
+      kind: "tool",
+      name: "write",
+      title: "Allow tool: write",
+      description: "Path: a.ts",
+    });
+    expect(unstructuredWrite.request.detail).toBeUndefined();
   });
 
   test("rejects approval lookalikes", () => {
@@ -169,6 +203,26 @@ describe("OMP rpc-ui permission mapper", () => {
         options: ["Approve", "Deny"],
       }),
     ).toEqual({ kind: "passthrough" });
+    expect(
+      classifyOmpRpcUiPermissionRequest({
+        type: "extension_ui_request",
+        id: "sentence-tool-name",
+        method: "select",
+        title: "Allow tool: delete everything?\nAre you sure?",
+        options: ["Approve", "Deny"],
+      }),
+    ).toEqual({ kind: "passthrough" });
+    for (const method of ["confirm", "input", "editor"] as const) {
+      expect(
+        classifyOmpRpcUiPermissionRequest({
+          type: "extension_ui_request",
+          id: `non-select-${method}`,
+          method,
+          title: "Allow tool: eval\nCode:\n1 + 1",
+          options: ["Approve", "Deny"],
+        }),
+      ).toEqual({ kind: "passthrough" });
+    }
   });
 
   test("maps approvals that offer session and grant choices beside the one-call approval", () => {
