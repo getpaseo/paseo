@@ -1366,7 +1366,10 @@ describe.runIf(isPlatform("win32"))("Windows slow-start terminal close", () => {
       return "gone";
     }
     if (inspection.status === "alive") {
-      return inspection.snapshot.commandLine?.includes(marker) ? "alive" : "gone";
+      if (inspection.snapshot.commandLine === null) {
+        return "alive";
+      }
+      return inspection.snapshot.commandLine.includes(marker) ? "alive" : "gone";
     }
     throw inspection.error;
   }

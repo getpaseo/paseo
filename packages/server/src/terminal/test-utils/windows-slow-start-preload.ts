@@ -62,9 +62,13 @@ const childProcess = require("node:child_process");
     configurable: true,
     get() {
       const register = originalGet.call(this);
-      return (cb) =>
-        register(() => {
-          if (!fs.existsSync(${JSON.stringify(holdFile)})) {
+      return (cb) => {
+        const shouldHold = fs.existsSync(${JSON.stringify(holdFile)});
+        if (shouldHold) {
+          fs.writeFileSync(${JSON.stringify(heldFile)}, "1");
+        }
+        return register(() => {
+          if (!shouldHold && !fs.existsSync(${JSON.stringify(holdFile)})) {
             cb();
             return;
           }
@@ -79,6 +83,7 @@ const childProcess = require("node:child_process");
           };
           check();
         });
+      };
     },
   });
   const originalKill = WindowsPtyAgent.prototype.kill;
