@@ -174,6 +174,36 @@ describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
     },
   );
 
+  it("restores the registered title after the screen clears its override", async () => {
+    installScreenPlugin();
+    const plugin = pluginRegistry.getSnapshot().find((p) => p.id === PLUGIN_ID)!;
+    plugin.surfaces[0] = {
+      ...plugin.surfaces[0]!,
+      Component: ({ setTitle }: { setTitle(title: string | null): void }) =>
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(
+            "button",
+            { type: "button", onClick: () => setTitle("Updated") },
+            "Rename",
+          ),
+          React.createElement("button", { type: "button", onClick: () => setTitle(null) }, "Reset"),
+        ),
+    };
+    const view = render(
+      <SafeAreaInsetsContext.Provider value={INSETS_0}>
+        {SCREEN_PROBE.renderSubject()}
+      </SafeAreaInsetsContext.Provider>,
+    );
+    const title = () => view.getByTestId("plugin-surface-title").textContent;
+    expect(title()).toBe("QA Screen");
+    await act(async () => view.getByText("Rename").click());
+    expect(title()).toBe("Updated");
+    await act(async () => view.getByText("Reset").click());
+    expect(title()).toBe("QA Screen");
+  });
+
   it("offers Allow on a declined plugin's screen through the shared blocked state", async () => {
     installScreenPlugin();
     await act(async () => {

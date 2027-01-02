@@ -1773,6 +1773,22 @@ test("sidebar showcase, grouped bot rows, dynamic observations, and phone layout
 
       await bot2.click();
       await expectBotScreen(page, "bot-2");
+      await page.getByRole("button", { name: "Change screen title" }).click();
+      await expect(screenTitle(page)).toHaveText("Updated bot");
+      await expect(bot2).toHaveAccessibleName("Bot 2");
+      await page.getByRole("button", { name: "Reset screen title" }).click();
+      await expect(screenTitle(page)).toHaveText("Bot 2");
+      await page.setViewportSize(COMPACT);
+      await page.getByRole("button", { name: "Change screen title" }).click();
+      await expect(screenTitle(page)).toHaveText("Updated bot");
+      await page.getByRole("button", { name: "Reset screen title" }).click();
+      await expect(screenTitle(page)).toHaveText("Bot 2");
+      await page.setViewportSize(WIDE);
+      await page.getByRole("button", { name: "Change screen title" }).click();
+      await closeScreen(page);
+      await bot2.click();
+      await expectBotScreen(page, "bot-2");
+
       await page.reload();
       await expectBotScreen(page, "bot-2");
 
