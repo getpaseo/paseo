@@ -38,6 +38,7 @@ import type {
   TerminalResizeEvent,
 } from "@/components/terminal-emulator-contract";
 import { isFindShortcut, type FindShortcutPlatform } from "@/pane-find/find-shortcut";
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { isMacUserAgent } from "@/utils/mac-user-agent";
 import { resolveTerminalFontFamily, resolveTerminalFontSize } from "./terminal-font";
 import { imageExtension, readTerminalFile, type TerminalFile } from "../file-paste";
@@ -103,6 +104,7 @@ interface TerminalEmulatorRuntimeDisposables {
   clearFitTimeouts: () => void;
   removeFontListeners: () => void;
   removeFilePasteListener: () => void;
+  removeImePunctuationListener: () => void;
   removeMiddleClickListeners: () => void;
   removeUserInputListeners: () => void;
   restoreDocumentStyles: () => void;
@@ -128,13 +130,20 @@ declare global {
   }
 }
 
-const isAppleHandheld =
-  typeof navigator !== "undefined" &&
-  isAppleHandheldPlatform({
+export interface TerminalEmulatorRuntimePlatform extends FindShortcutPlatform {
+  isAppleHandheld?: boolean;
+}
+
+function detectAppleHandheldPlatform(): boolean {
+  if (typeof navigator === "undefined") {
+    return false;
+  }
+  return isAppleHandheldPlatform({
     userAgent: navigator.userAgent,
     platform: (navigator as Navigator & { platform?: string }).platform,
     maxTouchPoints: navigator.maxTouchPoints,
   });
+}
 
 const FIT_TIMEOUT_DELAYS_MS = [0, 16, 48, 120, 250, 500, 1_000, 2_000];
 const OUTPUT_OPERATION_TIMEOUT_MS = 5_000;
@@ -143,6 +152,46 @@ const EMPTY_TERMINAL_OUTPUT = new Uint8Array(0);
 // replay: until the snapshot restores bracketed paste mode, a multi-line paste would run
 // line by line in the shell.
 const USER_INPUT_EVENT_TYPES = ["keydown", "keypress", "input"] as const;
+// xterm sends every printable key it handles straight to the PTY on keydown AND calls
+// preventDefault (CoreBrowserTerminal._keyDown), which also cancels Chromium's default text
+// insertion. A macOS IME commits punctuation outside composition through that insertion path,
+// so with the default handling "." reaches the PTY as "." and never becomes "。". Letting
+// these keys bypass xterm's keydown handler lets the IME convert them; xterm's _keyPress or
+// _inputEvent forwards the committed text.
+const IME_PUNCTUATION_KEYS = new Set([
+  ".",
+  ",",
+  "?",
+  ";",
+  ":",
+  "!",
+  "'",
+  '"',
+  "[",
+  "]",
+  "{",
+  "}",
+  "\\",
+  "/",
+  "`",
+  "-",
+  "=",
+  "+",
+  "(",
+  ")",
+  "*",
+  "&",
+  "%",
+  "$",
+  "#",
+  "@",
+  "~",
+  "<",
+  ">",
+  "^",
+  "_",
+  "|",
+]);
 const RESET_TERMINAL_OUTPUT = new Uint8Array([0x1b, 0x63]);
 const terminalOutputEncoder = new TextEncoder();
 
@@ -225,10 +274,16 @@ function applyCharacterWidths(terminal: Terminal, widths: TerminalCharacterWidth
 }
 
 export class TerminalEmulatorRuntime {
+  private readonly isAppleHandheld: boolean;
+
   constructor(
-    private readonly options: FindShortcutPlatform = { isMac: isMacUserAgent() },
+    private readonly options: TerminalEmulatorRuntimePlatform = {
+      isMac: isMacUserAgent(),
+    },
     private readonly clipboard: TerminalClipboard = browserClipboard,
-  ) {}
+  ) {
+    this.isAppleHandheld = options.isAppleHandheld ?? detectAppleHandheldPlatform();
+  }
 
   private callbacks: TerminalEmulatorRuntimeCallbacks = {};
   private pendingModifiers: PendingTerminalModifiers = {
@@ -308,6 +363,7 @@ export class TerminalEmulatorRuntime {
   private readonly inputModeTracker = new TerminalInputModeTracker();
   private lastInputModeState: TerminalInputModeState = this.inputModeTracker.getState();
   private themeBackgroundElements: HTMLElement[] = [];
+  private compositionView: HTMLElement | null = null;
 
   private handleVisibilityRestore = (): void => {
     if (typeof document !== "undefined" && document.visibilityState !== "visible") {
@@ -409,7 +465,7 @@ export class TerminalEmulatorRuntime {
           metaKey: event.metaKey,
           pendingModifiers: this.pendingModifiers,
           enhancedInputActive: this.inputModeTracker.supportsModifiedEnter(),
-          isAppleHandheld,
+          isAppleHandheld: this.isAppleHandheld,
         })
       ) {
         return true;
@@ -613,7 +669,9 @@ export class TerminalEmulatorRuntime {
     }
     terminal.open(input.host);
     this.themeBackgroundElements = this.collectThemeBackgroundElements(input);
+    this.compositionView = input.host.querySelector<HTMLElement>(".xterm .composition-view");
     this.applyThemeBackground(input.theme);
+    this.applyCompositionViewTheme(input.theme);
 
     const disposeImageAddon = (): void => {
       try {
@@ -787,6 +845,15 @@ export class TerminalEmulatorRuntime {
     };
     input.host.addEventListener("paste", filePasteHandler, true);
 
+    const imePunctuationHandler = (event: KeyboardEvent): void => {
+      if (!this.shouldDeferMacImePunctuation(event)) {
+        return;
+      }
+      // Stop xterm's keydown handler only; Chromium's default insertion must still run.
+      event.stopPropagation();
+    };
+    input.host.addEventListener("keydown", imePunctuationHandler, true);
+
     // Chromium pastes the Linux primary selection on middle-button release.
     // If xterm sent the press to the PTY, the application owns that gesture.
     let middlePressReported = false;
@@ -889,6 +956,9 @@ export class TerminalEmulatorRuntime {
       removeFilePasteListener: () => {
         input.host.removeEventListener("paste", filePasteHandler, true);
       },
+      removeImePunctuationListener: () => {
+        input.host.removeEventListener("keydown", imePunctuationHandler, true);
+      },
       removeMiddleClickListeners: () => {
         terminalElement?.removeEventListener("mousedown", recordMiddlePress, true);
         terminalElement?.removeEventListener("mouseup", cancelReportedMiddleRelease, true);
@@ -928,6 +998,7 @@ export class TerminalEmulatorRuntime {
       disposables.clearFitTimeouts();
       disposables.removeFontListeners();
       disposables.removeFilePasteListener();
+      disposables.removeImePunctuationListener();
       disposables.removeMiddleClickListeners();
       disposables.removeUserInputListeners();
       disposables.disposeFitAddon();
@@ -1069,6 +1140,7 @@ export class TerminalEmulatorRuntime {
     }
 
     this.applyThemeBackground(input.theme);
+    this.applyCompositionViewTheme(input.theme);
     this.refreshVisibleRows();
   }
 
@@ -1161,6 +1233,36 @@ export class TerminalEmulatorRuntime {
     }
   }
 
+  private shouldDeferMacImePunctuation(event: KeyboardEvent): boolean {
+    if (!this.options.isMac || this.isAppleHandheld) {
+      return false;
+    }
+    if (
+      isImeComposingKeyboardEvent(event) ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      hasPendingTerminalModifiers(this.pendingModifiers) ||
+      !IME_PUNCTUATION_KEYS.has(event.key)
+    ) {
+      return false;
+    }
+    return event.target === this.terminal?.textarea;
+  }
+
+  private applyCompositionViewTheme(theme: ITheme): void {
+    // xterm's stylesheet hardcodes black/white on the composition overlay, which draws a
+    // mismatched black box against light and custom terminal themes.
+    const view = this.compositionView;
+    if (!view) {
+      return;
+    }
+    view.style.backgroundColor = theme.background ?? "#0b0b0b";
+    view.style.color = theme.foreground ?? "#ffffff";
+    view.style.textDecoration = "underline";
+    view.style.textUnderlineOffset = "0.12em";
+  }
+
   unmount(): void {
     this.releaseFindOutputAnchor();
     this.clearInFlightOutputTimeout();
@@ -1195,6 +1297,7 @@ export class TerminalEmulatorRuntime {
     this.fitAndEmitResize = null;
     this.lastSize = null;
     this.themeBackgroundElements = [];
+    this.compositionView = null;
     this.suppressInput = false;
     this.inputModeDecoder.decode();
     this.inputModeTracker.reset();
