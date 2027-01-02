@@ -1360,16 +1360,19 @@ describe("killAndWait", () => {
 describe.runIf(isPlatform("win32"))("Windows slow-start terminal close", () => {
   const inspector = createTerminalWorkerProcessInspector();
 
-  async function inspectMarkedProcess(pid: number, marker: string): Promise<"alive" | "gone"> {
+  async function inspectMarkedProcess(
+    pid: number,
+    marker: string,
+  ): Promise<"matched" | "unknown" | "gone"> {
     const inspection = await inspector.inspect(pid);
     if (inspection.status === "not-found") {
       return "gone";
     }
     if (inspection.status === "alive") {
       if (inspection.snapshot.commandLine === null) {
-        return "alive";
+        return "unknown";
       }
-      return inspection.snapshot.commandLine.includes(marker) ? "alive" : "gone";
+      return inspection.snapshot.commandLine.includes(marker) ? "matched" : "gone";
     }
     throw inspection.error;
   }
@@ -1380,9 +1383,15 @@ describe.runIf(isPlatform("win32"))("Windows slow-start terminal close", () => {
     portFile: string;
   }): Promise<void> {
     const deadline = Date.now() + 5_000;
-    while ((await inspectMarkedProcess(options.pid, options.marker)) === "alive") {
+    for (;;) {
+      const status = await inspectMarkedProcess(options.pid, options.marker);
+      if (status === "gone") {
+        break;
+      }
       if (Date.now() >= deadline) {
-        throw new Error(`Stubborn late-started program ${options.pid} remained alive after close`);
+        throw new Error(
+          `Stubborn late-started program ${options.pid} could not be confirmed stopped (status=${status})`,
+        );
       }
       await delay(50);
     }
@@ -1399,7 +1408,7 @@ describe.runIf(isPlatform("win32"))("Windows slow-start terminal close", () => {
   }): Promise<void> {
     if (options.pid !== null && options.pid > 0) {
       const status = await inspectMarkedProcess(options.pid, options.marker).catch(() => "gone");
-      if (status === "alive") {
+      if (status === "matched") {
         try {
           process.kill(options.pid, "SIGKILL");
         } catch {
