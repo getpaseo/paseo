@@ -58,12 +58,19 @@ export function isSupportedRasterImageMimeType(mimeType: string | null | undefin
 }
 
 function extnameLower(value: string, separators: "posix" | "win32"): string {
-  const trimmed = separators === "win32" ? value.replace(/[/\\]+$/, "") : value.replace(/\/+$/, "");
-  const slash =
-    separators === "win32"
-      ? Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"))
-      : trimmed.lastIndexOf("/");
-  const base = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+  let trimmed: string;
+  let slash: number;
+  if (separators === "win32") {
+    trimmed = value.replace(/[/\\]+$/, "");
+    slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  } else {
+    trimmed = value.replace(/\/+$/, "");
+    slash = trimmed.lastIndexOf("/");
+  }
+  let base = trimmed;
+  if (slash >= 0) {
+    base = trimmed.slice(slash + 1);
+  }
   const dot = base.lastIndexOf(".");
   if (dot <= 0) return "";
   return base.slice(dot).toLowerCase();

@@ -795,11 +795,11 @@ describe("materializeToolCallImages and raster MIME alignment", () => {
     expect(path.extname(images[0]!.source)).toBe(".png");
   });
 
-  test("preserves exact payload bytes when data URI headers contain commas or characters that expand under toLowerCase()", async () => {
+  test("preserves exact payload bytes with Unicode headers and rejects plain-text data URIs containing ;base64, after the comma", async () => {
     useTempPaseoHome();
 
     const payload = Buffer.from("unicode-header-payload").toString("base64");
-    const headerWithTurkishI = `DATA:image/png;name=before,after-${"\u0130".repeat(180)};BASE64,${payload}`;
+    const headerWithTurkishI = `DATA:image/png;name=${"\u0130".repeat(200)};BASE64,${payload}`;
 
     const direct = await materializeProviderImage({
       data: headerWithTurkishI,
@@ -813,6 +813,11 @@ describe("materializeToolCallImages and raster MIME alignment", () => {
         {
           type: "inline",
           data: headerWithTurkishI,
+          mimeType: "image/png",
+        },
+        {
+          type: "inline",
+          data: "data:image/png;name=preview.png,plain text;base64,YWJj",
           mimeType: "image/png",
         },
       ],

@@ -94,7 +94,7 @@ async function refillDecodeBudget(): Promise<void> {
 const MAX_DATA_URI_HEADER_CHARS = 256;
 const DEFAULT_INLINE_IMAGE_MIME_TYPE = "image/png";
 const DATA_URI_PREFIX = /^data:/i;
-const DATA_URI_BASE64_HEADER = /^data:([\s\S]*?);base64,/i;
+const DATA_URI_BASE64_SUFFIX = /;base64$/i;
 
 interface ParsedInlineImageData {
   data: string;
@@ -114,18 +114,21 @@ function parseInlineImageData(
   fallbackMimeType: string | null,
 ): ParsedInlineImageData | null {
   if (DATA_URI_PREFIX.test(rawData.slice(0, 5))) {
-    const header = rawData.slice(0, MAX_DATA_URI_HEADER_CHARS + 8);
-    const match = DATA_URI_BASE64_HEADER.exec(header);
-    if (!match) return null;
-    const separator = match[0].length - 8;
+    // Per WHATWG Fetch / RFC 2397, the first comma terminates the data URI header.
+    const headerSlice = rawData.slice(0, MAX_DATA_URI_HEADER_CHARS + 8);
+    const commaIndex = headerSlice.indexOf(",");
+    if (commaIndex < 0) return null;
+    const beforeComma = headerSlice.slice(0, commaIndex);
+    if (!DATA_URI_BASE64_SUFFIX.test(beforeComma)) return null;
+    const separator = commaIndex - 7;
     if (separator >= MAX_DATA_URI_HEADER_CHARS) {
       return null;
     }
-    const headerMime = normalizeMimeType(match[1]);
+    const headerMime = normalizeMimeType(rawData.slice(5, separator));
     if (!headerMime) return null;
     return {
       mimeType: headerMime,
-      data: rawData.slice(match[0].length),
+      data: rawData.slice(commaIndex + 1),
     };
   }
   return {
@@ -446,10 +449,12 @@ function resolveNonInlineToolCallImage(
 ): ToolCallImage | null {
   const mimeType = normalizeMimeType(image.mimeType);
   if (mimeType && !isSupportedRasterImageMimeType(mimeType)) return null;
-  const source =
-    image.type === "path"
-      ? sanitizeToolCallImagePath(image.path)
-      : sanitizeToolCallImageUrl(image.url);
+  let source: string | null;
+  if (image.type === "path") {
+    source = sanitizeToolCallImagePath(image.path);
+  } else {
+    source = sanitizeToolCallImageUrl(image.url);
+  }
   if (!source) return null;
   const alt = nonEmptyString(image.alt);
   return {

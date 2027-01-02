@@ -279,10 +279,7 @@ describe("tool_call images on the wire", () => {
         ...variant,
         images,
       });
-      expect(parsed.type).toBe("tool_call");
-      if (parsed.type === "tool_call") {
-        expect(parsed.images).toEqual(images);
-      }
+      expect(parsed).toMatchObject({ type: "tool_call", images });
     }
   });
 
@@ -354,21 +351,29 @@ describe("tool_call images on the wire", () => {
     };
 
     const result = validateWSOutboundMessage(message);
-    expect(result.success).toBe(true);
-    if (
-      result.success &&
-      result.data.type === "session" &&
-      result.data.message.type === "agent_stream" &&
-      result.data.message.payload.event.type === "timeline" &&
-      result.data.message.payload.event.item.type === "tool_call"
-    ) {
-      expect(result.data.message.payload.event.item.images).toEqual([
-        {
-          source: "/home/user/.paseo/paseo-attachments/deadbeef.png",
-          mimeType: "image/png",
-          alt: "Browser capture",
+    expect(result).toMatchObject({
+      success: true,
+      data: {
+        type: "session",
+        message: {
+          type: "agent_stream",
+          payload: {
+            event: {
+              type: "timeline",
+              item: {
+                type: "tool_call",
+                images: [
+                  {
+                    source: "/home/user/.paseo/paseo-attachments/deadbeef.png",
+                    mimeType: "image/png",
+                    alt: "Browser capture",
+                  },
+                ],
+              },
+            },
+          },
         },
-      ]);
-    }
+      },
+    });
   });
 });

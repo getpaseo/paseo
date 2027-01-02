@@ -182,9 +182,11 @@ export function contentImages(content: JsonValue | undefined): ProviderToolCallI
     if (block.type !== "content") continue;
     const body = record(block.content ?? null);
     if (body.type !== "image") continue;
-    const data = typeof body.data === "string" ? body.data.trim() : "";
-    const mimeType = typeof body.mimeType === "string" ? normalizeMimeType(body.mimeType) : null;
-    if (!data || !mimeType || !isSupportedRasterImageMimeType(mimeType)) continue;
+    if (typeof body.data !== "string" || typeof body.mimeType !== "string") continue;
+    const data = body.data.trim();
+    const mimeType = normalizeMimeType(body.mimeType);
+    if (!data || !mimeType) continue;
+    if (!isSupportedRasterImageMimeType(mimeType)) continue;
     images.push({ type: "inline", data, mimeType });
   }
   return images;

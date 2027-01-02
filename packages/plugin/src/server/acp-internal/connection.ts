@@ -2946,11 +2946,18 @@ class AcpRuntime {
     if (!included) return { kind: "excluded", state };
     if (replacement !== undefined) {
       // A replaced call keeps its row off the timeline, except to settle one already there.
+      if (willEmitRow) {
+        return {
+          kind: "replaced",
+          state,
+          replacement,
+          row: toolTimelineItem(presentation, imagesToEmit),
+        };
+      }
       return {
         kind: "replaced",
         state,
         replacement,
-        ...(willEmitRow ? { row: toolTimelineItem(presentation, imagesToEmit) } : {}),
       };
     }
     return { kind: "row", state, row: toolTimelineItem(presentation, imagesToEmit) };

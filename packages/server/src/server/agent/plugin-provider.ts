@@ -923,7 +923,8 @@ class ProviderRuntime {
     }
     if (event.type === "request.completed") {
       const sessionId = this.requests.get(event.requestId)?.sessionId;
-      const tree = sessionId ? this.sessions.get(sessionId)?.ingressTree : undefined;
+      if (!sessionId) return undefined;
+      const tree = this.sessions.get(sessionId)?.ingressTree;
       if (!tree) return undefined;
       return { tree, provisionalMemberAdded };
     }
@@ -1018,7 +1019,10 @@ class ProviderRuntime {
     // Non-terminal RPC replies, failures, and idle-safety probes never wait behind image writes.
     // `session.prompt_result` with `completed` stays queued so command output lands before turn end.
     if (shouldBypassSessionQueue(event)) {
-      const tree = "sessionId" in event ? this.ingressTrees.get(event.sessionId) : undefined;
+      let tree: SessionIngressTree | undefined;
+      if ("sessionId" in event) {
+        tree = this.ingressTrees.get(event.sessionId);
+      }
       this.accept({ event, tree });
       return;
     }
@@ -1058,13 +1062,13 @@ class ProviderRuntime {
     if (this.acceptProviderChild(delivery)) return;
     const session = tree.providerSessions.get(event.sessionId);
     if (!session) return;
-    const mapped = {
-      ...event,
-      sessionId: session.id,
-      ...(event.type === "session.opened" && event.parentSessionId
-        ? { parentSessionId: tree.providerSessions.get(event.parentSessionId)?.id }
-        : {}),
-    } as Extract<ResolvedProviderEvent, { sessionId: string }>;
+    let mapped: Extract<ResolvedProviderEvent, { sessionId: string }>;
+    if (event.type === "session.opened" && event.parentSessionId) {
+      const parentSessionId = tree.providerSessions.get(event.parentSessionId)?.id;
+      mapped = { ...event, sessionId: session.id, parentSessionId };
+    } else {
+      mapped = { ...event, sessionId: session.id };
+    }
     if (mapped.type === "session.runtime_failed") {
       this.failSessionRequests(mapped.sessionId, providerError(mapped.error));
     } else if (mapped.type === "session.closed") {
@@ -1098,9 +1102,10 @@ class ProviderRuntime {
       }
       return false;
     }
-    const parent = event.parentSessionId
-      ? tree.providerSessions.get(event.parentSessionId)
-      : undefined;
+    let parent: ProviderRuntimeSession | undefined;
+    if (event.parentSessionId) {
+      parent = tree.providerSessions.get(event.parentSessionId);
+    }
     if (!parent) {
       if (provisionalMemberAdded) {
         this.releaseTreeMember(tree, event.sessionId);
