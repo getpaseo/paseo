@@ -98,6 +98,19 @@ describe("daemon E2E - persistence", () => {
       const afterMessage = await ctx.client.waitForFinish(agentId, 5_000);
       expect(afterMessage.status).toBe("idle");
       expect(afterMessage.final?.persistence).toBeTruthy();
+      await ctx.client.setAgentModel(agentId, "model-after-restart");
+      await ctx.daemon.daemon.agentManager.flush();
+      const before = await ctx.client.fetchAgentTimeline(agentId, {
+        direction: "tail",
+        limit: 100,
+        projection: "canonical",
+      });
+      expect(before.entries.map((entry) => entry.item)).toContainEqual({
+        type: "notification",
+        level: "info",
+        message: "Switched to model-after-restart",
+        modelChange: { model: "model-after-restart" },
+      });
 
       await ctx.cleanup();
       ctx = await createDaemonTestContext({ paseoHomeRoot, workDir, cleanup: false });
@@ -109,10 +122,36 @@ describe("daemon E2E - persistence", () => {
 
       const timeline = await ctx.client.fetchAgentTimeline(agentId, {
         direction: "tail",
-        limit: 0,
+        limit: 100,
+        projection: "canonical",
+      });
+      expect(
+        (await ctx.daemon.daemon.agentManager.fetchTimeline(agentId, { limit: 0 })).rows.map(
+          (row) => row.item,
+        ),
+      ).toContainEqual({
+        type: "notification",
+        level: "info",
+        message: "Switched to model-after-restart",
+        modelChange: { model: "model-after-restart" },
       });
       const timelineItems = timeline.entries.map((entry) => entry.item);
-      expect(timelineItems.length).toBeGreaterThan(0);
+      expect(timelineItems).toContainEqual({
+        type: "notification",
+        level: "info",
+        message: "Switched to model-after-restart",
+        modelChange: { model: "model-after-restart" },
+      });
+      expect(timelineItems.map((item) => item.type)).toEqual([
+        "user_message",
+        "assistant_message",
+        "notification",
+      ]);
+      const reread = await ctx.client.fetchAgentTimeline(agentId, {
+        direction: "tail",
+        limit: 100,
+      });
+      expect(reread.entries.map((entry) => entry.item)).toEqual(timelineItems);
       const assistantMessages = timelineItems.filter(
         (item): item is Extract<(typeof timelineItems)[number], { type: "assistant_message" }> =>
           item.type === "assistant_message",

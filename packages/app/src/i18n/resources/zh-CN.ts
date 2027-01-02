@@ -328,6 +328,10 @@ export const zhCN: TranslationResources = {
       relayFileTooLarge:
         "{{fileName}} 超过了中继的 {{size}} 上传限制。要上传更大的文件，请使用直接连接或 Tailscale。",
     },
+    modelChange: {
+      switched: "已切换到 {{model}}",
+      defaultModel: "已切换到默认模型",
+    },
     providerSwitch: {
       switchingNextMessage: "下一条消息将切换到 {{provider}}",
       switchingAfterTurn: "本轮结束后将切换到 {{provider}}",

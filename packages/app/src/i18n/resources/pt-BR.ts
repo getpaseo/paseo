@@ -329,6 +329,10 @@ export const ptBR: TranslationResources = {
       relayFileTooLarge:
         "{{fileName}} excede o limite de envio de {{size}} do relay. Use uma conexão direta ou Tailscale para enviar arquivos maiores.",
     },
+    modelChange: {
+      switched: "Alterado para {{model}}",
+      defaultModel: "Alterado para o modelo padrão",
+    },
     providerSwitch: {
       switchingNextMessage: "Trocando para {{provider}} na próxima mensagem",
       switchingAfterTurn: "Trocará para {{provider}} após este turno",

@@ -328,6 +328,10 @@ export const ko: TranslationResources = {
       relayFileTooLarge:
         "{{fileName}}이(가) 릴레이 업로드 제한({{size}})을 초과합니다. 더 큰 파일을 업로드하려면 직접 연결 또는 Tailscale을 사용하세요.",
     },
+    modelChange: {
+      switched: "{{model}}(으)로 전환됨",
+      defaultModel: "기본 모델로 전환됨",
+    },
     providerSwitch: {
       switchingNextMessage: "다음 메시지에서 {{provider}}(으)로 전환합니다",
       switchingAfterTurn: "이 턴이 끝난 후 {{provider}}(으)로 전환합니다",

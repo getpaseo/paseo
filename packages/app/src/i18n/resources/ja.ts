@@ -330,6 +330,10 @@ export const ja: TranslationResources = {
       relayFileTooLarge:
         "{{fileName}}はリレーのアップロード上限（{{size}}）を超えています。大きいファイルをアップロードするには、直接接続またはTailscaleを使用してください。",
     },
+    modelChange: {
+      switched: "{{model}} に切り替えました",
+      defaultModel: "デフォルトモデルに切り替えました",
+    },
     providerSwitch: {
       switchingNextMessage: "次のメッセージで {{provider}} に切り替えます",
       switchingAfterTurn: "このターン終了後に {{provider}} に切り替えます",

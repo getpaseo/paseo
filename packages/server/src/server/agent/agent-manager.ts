@@ -5366,8 +5366,13 @@ export class AgentManager {
     modelId: string | null,
   ): Promise<void> {
     const normalizedModelId = normalizeConfigIdentifier(modelId);
+    const previousModelId =
+      normalizedModelId === null
+        ? (agent.config.model ?? null)
+        : (agent.runtimeInfo?.model ?? agent.config.model ?? null);
     const selection = await agent.session.setModel?.(normalizedModelId);
     await this.drainSessionEvents(agent.id);
+    this.agentStreamCoalescer.flushFor(agent.id);
 
     // A reset clears the preference even when the provider retains its active model.
     let effectiveModelId = normalizedModelId;
@@ -5378,6 +5383,20 @@ export class AgentManager {
       agent.runtimeInfo = { ...agent.runtimeInfo, model: effectiveModelId };
     }
     this.refreshSessionPersistence(agent);
+    if (agent.session.setModel && previousModelId !== effectiveModelId) {
+      await this.recordAndDispatchTimelineItem(
+        agent.id,
+        {
+          type: "notification",
+          level: "info",
+          message: effectiveModelId
+            ? `Switched to ${effectiveModelId}`
+            : "Switched to the default model",
+          modelChange: { model: effectiveModelId },
+        },
+        agent.provider,
+      );
+    }
   }
 
   private async applyLiveThinkingStepUnlocked(
