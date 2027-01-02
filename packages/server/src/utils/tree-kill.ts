@@ -156,11 +156,7 @@ function createExitWaiter(child: TreeKillTarget, processGroupId: number | undefi
       dispose: () => undefined,
     };
   }
-  const { promise, dispose } = waitForProcessExit(child);
-  return {
-    wait: (timeoutMs) => waitForExitOrTimeout(promise, timeoutMs),
-    dispose,
-  };
+  return createProcessExitWaiter(child);
 }
 
 function signalGroup(groupId: number, signal: NodeJS.Signals | 0): boolean {
@@ -219,20 +215,21 @@ function isProcessExited(child: TreeKillTarget): boolean {
   );
 }
 
-function waitForProcessExit(child: TreeKillTarget): {
-  promise: Promise<void>;
-  dispose: () => void;
-} {
+function createProcessExitWaiter(child: TreeKillTarget): ExitWaiter {
   if (isProcessExited(child)) {
-    return { promise: Promise.resolve(), dispose: () => undefined };
+    return { wait: () => Promise.resolve(true), dispose: () => undefined };
   }
   if (!child.once) {
-    return { promise: new Promise(() => undefined), dispose: () => undefined };
+    const neverExits = new Promise<void>(() => undefined);
+    return {
+      wait: (timeoutMs) => waitForExitOrTimeout(neverExits, timeoutMs),
+      dispose: () => undefined,
+    };
   }
 
   let settled = false;
   let onExit: (() => void) | null = null;
-  const promise = new Promise<void>((resolve) => {
+  const exitPromise = new Promise<void>((resolve) => {
     onExit = () => {
       settled = true;
       resolve();
@@ -241,7 +238,7 @@ function waitForProcessExit(child: TreeKillTarget): {
   });
 
   return {
-    promise,
+    wait: (timeoutMs) => waitForExitOrTimeout(exitPromise, timeoutMs),
     dispose: () => {
       if (!settled && onExit) {
         settled = true;

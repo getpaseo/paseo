@@ -22,9 +22,13 @@ import {
 } from "../../utils/tree-kill.js";
 
 let tempHome: string | null = null;
+const spawnedPids: number[] = [];
 
 afterEach(async () => {
   vi.useRealTimers();
+  for (const pid of spawnedPids.splice(0)) {
+    killIfRunning(pid);
+  }
   if (tempHome) {
     await rm(tempHome, { recursive: true, force: true });
     tempHome = null;
@@ -342,59 +346,71 @@ describe("managed process termination", () => {
   test.runIf(process.platform !== "win32")(
     "stops polling a stubborn pid after terminateWithTreeKill returns kill-timeout",
     async () => {
-      const child = spawnProcess(
-        process.execPath,
-        [
-          "-e",
-          'process.on("SIGTERM", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);',
-        ],
-        { stdio: ["ignore", "pipe", "ignore"] },
-      );
-      const pid = child.pid;
-      if (!pid) {
-        throw new Error("Failed to spawn test process");
-      }
+      const pid = await spawnSigtermIgnoringProcess();
+      let polls = 0;
+      const target = createPidTarget(pid, {
+        isProcessAlive: (targetPid) => {
+          polls += 1;
+          return isPidAlive(targetPid);
+        },
+      });
 
-      try {
-        await waitForStdoutSignal(child, "ready");
+      const result = await terminateWithTreeKill(target, {
+        gracefulSignal: "SIGTERM",
+        forceSignal: "SIGTERM",
+        gracefulTimeoutMs: 80,
+        forceTimeoutMs: 80,
+      });
 
-        let polls = 0;
-        const target = createPidTarget(pid, {
-          isProcessAlive: (targetPid) => {
-            polls += 1;
-            try {
-              process.kill(targetPid, 0);
-              return true;
-            } catch {
-              return false;
-            }
-          },
-        });
+      expect(result).toBe("kill-timeout");
+      expect(polls).toBeGreaterThan(0);
+      const pollsAtReturn = polls;
 
-        const result = await terminateWithTreeKill(target, {
-          gracefulSignal: "SIGTERM",
-          forceSignal: "SIGTERM",
-          gracefulTimeoutMs: 80,
-          forceTimeoutMs: 80,
-        });
-
-        expect(result).toBe("kill-timeout");
-        expect(polls).toBeGreaterThan(0);
-        const pollsAtReturn = polls;
-
-        // Allow multiple 50 ms poll intervals to elapse to prove polling stopped.
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        expect(polls).toBe(pollsAtReturn);
-      } finally {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          // Already exited.
-        }
-      }
+      // Allow multiple 50 ms poll intervals to elapse to prove polling stopped.
+      await sleep(150);
+      expect(polls).toBe(pollsAtReturn);
     },
   );
 });
+
+async function spawnSigtermIgnoringProcess(): Promise<number> {
+  const child = spawnProcess(
+    process.execPath,
+    [
+      "-e",
+      'process.on("SIGTERM", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);',
+    ],
+    { stdio: ["ignore", "pipe", "ignore"] },
+  );
+  const pid = child.pid;
+  if (!pid) {
+    throw new Error("Failed to spawn test process");
+  }
+  spawnedPids.push(pid);
+  await waitForStdoutSignal(child, "ready");
+  return pid;
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function killIfRunning(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // Already exited.
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function waitForStdoutSignal(
   child: ReturnType<typeof spawnProcess>,
