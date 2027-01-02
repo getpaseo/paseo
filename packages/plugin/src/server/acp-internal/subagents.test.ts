@@ -656,12 +656,16 @@ describe("AcpSessionMessageAssembler", () => {
     ).toEqual([]);
     expect(assembler.hasRenderableActiveMessage("root")).toBe(true);
 
-    const flushedOnB = assembler.apply("root", {
-      sessionUpdate: "session_message_chunk",
-      messageId: "B",
-      content: { type: "text", text: "Prompt to child 2" },
-    });
-    expect(flushedOnB).toEqual([
+    // Chunk for B does not prematurely flush A; both flush whole with intact participants.
+    expect(
+      assembler.apply("root", {
+        sessionUpdate: "session_message_chunk",
+        messageId: "B",
+        content: { type: "text", text: "Prompt to child 2" },
+      }),
+    ).toEqual([]);
+
+    expect(assembler.flushSession("root")).toEqual([
       expect.objectContaining({
         messageId: "A",
         senderSessionId: "child-1",
@@ -669,9 +673,6 @@ describe("AcpSessionMessageAssembler", () => {
         direction: "incoming",
         text: "Reply from child 1",
       }),
-    ]);
-
-    expect(assembler.flushSession("root")).toEqual([
       expect.objectContaining({
         messageId: "B",
         senderSessionId: "root",

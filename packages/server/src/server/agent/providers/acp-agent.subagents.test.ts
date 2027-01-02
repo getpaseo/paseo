@@ -1114,6 +1114,67 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     ]);
   });
 
+  test("preserves full interleaved parent reply text (A -> B -> A) without duplicate rows or dropped suffix", async () => {
+    const peer = await setupPeer({ sessionId: "root-1", holdPrompt: true });
+    const session = await peer.createSession();
+    const events = collectEvents(session);
+
+    await session.startTurn("go");
+    await session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "subagent_update",
+        sessionId: "c1",
+        title: "Scout",
+        state: { state: "running" },
+      } as never,
+    });
+    await session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "session_message",
+        messageId: "msg-a",
+        senderSessionId: "c1",
+        recipientSessionId: "root-1",
+        content: [{ type: "text", text: "Hello" }],
+      } as never,
+    });
+    await session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "session_message",
+        messageId: "msg-b",
+        content: [{ type: "text", text: "Notice" }],
+      } as never,
+    });
+    await session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "session_message_chunk",
+        messageId: "msg-a",
+        content: { type: "text", text: "!" },
+      } as never,
+    });
+    // Non-message update flushes both whole messages in order.
+    await session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "subagent_update",
+        sessionId: "c1",
+        state: { state: "idle", stopReason: "end_turn" },
+      } as never,
+    });
+
+    expect(
+      timelineEvents(events)
+        .map((e) => e.item)
+        .filter((item) => item.type === "notification"),
+    ).toEqual([
+      { type: "notification", level: "info", message: "From Scout:\nHello!" },
+      { type: "notification", level: "info", message: "Notice" },
+    ]);
+  });
+
   test("handles bare post-load live update arriving before first subscribe", async () => {
     const peer = await setupPeer({
       loadSession: true,

@@ -4575,9 +4575,13 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       !this.isReplayingHistory &&
       this.activeForegroundTurnId === null &&
       update.sessionUpdate === "session_message" &&
-      this.sessionMessages.hasRenderableActiveMessage(targetSessionId)
+      this.sessionMessages.hasRenderableActiveMessage(targetSessionId, update.messageId)
     ) {
-      events.push(...this.flushPendingSessionMessages(targetSessionId));
+      events.push(
+        ...this.sessionMessages
+          .flushMessage(targetSessionId, update.messageId)
+          .flatMap((message) => this.translateAssembledSessionMessage(message)),
+      );
     }
 
     this.deliverTranslatedEvents(events);

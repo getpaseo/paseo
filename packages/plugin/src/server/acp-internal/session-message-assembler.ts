@@ -132,7 +132,10 @@ export class AcpSessionMessageAssembler {
     const messageId = hasExplicitId ? update.messageId! : this.createMessageId();
 
     const activeMessageId = this.activeMessageIdBySession.get(targetSessionId);
-    if (activeMessageId !== undefined && (!hasExplicitId || activeMessageId !== messageId)) {
+    // Keep explicitly identified messages buffered across interleaving so
+    // A -> B -> A assembles each message whole before flushing (avoiding both
+    // duplicate rows and dropped suffixes on append-only timelines).
+    if (!hasExplicitId && activeMessageId !== undefined) {
       this.flushSingleMessage(targetSessionId, activeMessageId, flushed);
     }
 
@@ -178,12 +181,26 @@ export class AcpSessionMessageAssembler {
     return flushed;
   }
 
-  hasRenderableActiveMessage(targetSessionId: string): boolean {
-    const activeMessageId = this.activeMessageIdBySession.get(targetSessionId);
-    if (activeMessageId === undefined) return false;
-    const buffer = this.pendingBySession.get(targetSessionId)?.get(activeMessageId);
+  hasRenderableActiveMessage(targetSessionId: string, messageId?: string | null): boolean {
+    const targetId =
+      typeof messageId === "string" && messageId.length > 0
+        ? messageId
+        : this.activeMessageIdBySession.get(targetSessionId);
+    if (targetId === undefined) return false;
+    const buffer = this.pendingBySession.get(targetSessionId)?.get(targetId);
     if (!buffer || !buffer.hasPendingEmit) return false;
     return renderSessionMessageContent(buffer.content).length > 0;
+  }
+
+  flushMessage(targetSessionId: string, messageId?: string | null): AcpAssembledMessage[] {
+    const targetId =
+      typeof messageId === "string" && messageId.length > 0
+        ? messageId
+        : this.activeMessageIdBySession.get(targetSessionId);
+    if (targetId === undefined) return [];
+    const results: AcpAssembledMessage[] = [];
+    this.flushSingleMessage(targetSessionId, targetId, results);
+    return results;
   }
 
   /**
