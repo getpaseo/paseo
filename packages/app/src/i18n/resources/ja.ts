@@ -3241,8 +3241,11 @@ export const ja: TranslationResources = {
     },
     clientHosts: {
       routesTitle: "このデバイスの接続経路",
-      routesInfo:
-        "このデバイスがこのホストに到達するために保存された経路です。Paseoは利用可能な最速の経路を選びます。",
+      routesInfo: "このデバイスからホストに接続するための保存済み経路です。",
+      routeSelection: "接続",
+      automaticRoute: "自動",
+      switchingRoute: "接続を切り替えています…",
+      switchRouteError: "接続を切り替えられませんでした。{{error}}",
       addRoute: "経路を追加",
       activeRoute: "接続中",
     },

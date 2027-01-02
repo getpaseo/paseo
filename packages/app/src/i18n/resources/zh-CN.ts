@@ -3191,7 +3191,11 @@ export const zhCN: TranslationResources = {
     },
     clientHosts: {
       routesTitle: "此设备的连接方式",
-      routesInfo: "此设备连接到该主机的已保存路径。Paseo 会自动选择最快的可用路径。",
+      routesInfo: "此设备可用来连接这台宿主的已保存线路。",
+      routeSelection: "连接线路",
+      automaticRoute: "自动",
+      switchingRoute: "正在切换线路…",
+      switchRouteError: "无法切换线路。{{error}}",
       addRoute: "添加路径",
       activeRoute: "当前使用",
     },

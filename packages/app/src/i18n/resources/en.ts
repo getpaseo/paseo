@@ -3222,8 +3222,11 @@ export const en = {
     },
     clientHosts: {
       routesTitle: "How this device connects",
-      routesInfo:
-        "Saved routes this device uses to reach this host. Paseo picks the fastest available route.",
+      routesInfo: "Saved routes this device can use to reach this host.",
+      routeSelection: "Connection",
+      automaticRoute: "Automatic",
+      switchingRoute: "Switching connection…",
+      switchRouteError: "Could not switch connection. {{error}}",
       addRoute: "Add route",
       activeRoute: "Active",
     },
