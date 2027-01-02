@@ -480,9 +480,6 @@ export function createGiteaChangeRequestSource(
         context.pauseHost(resetAtMs);
         throw new ChangeRequestRateLimitError({ host: context.host, resetAtMs });
       }
-      if (parsed.status === 401) {
-        throw options.createAuthError(parsed.body || "Gitea API returned HTTP 401");
-      }
       if (parsed.status < 200 || parsed.status >= 300) {
         throw new TeaHttpStatusError(
           parsed.status,
