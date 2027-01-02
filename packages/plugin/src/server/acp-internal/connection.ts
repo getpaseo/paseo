@@ -122,6 +122,18 @@ interface AcpSessionUpdateNotificationMessage {
   params: unknown;
 }
 
+interface PendingSessionUpdate {
+  wireSeq: number;
+  rawParams: unknown;
+}
+
+interface EnqueueObserverNotificationInput {
+  method: string;
+  params: unknown;
+  wireSeq?: number;
+  beforeNotify?: () => void;
+}
+
 interface AcpPromptUsage {
   inputTokens?: number;
   outputTokens?: number;
@@ -893,7 +905,7 @@ class AcpRuntime {
   private readonly whenConnectorClosed: () => Promise<void> | null;
   private notificationLane: Promise<void> = Promise.resolve();
   private incomingWireSeq = 0;
-  private pendingSessionUpdate: { wireSeq: number; rawParams: unknown } | null = null;
+  private pendingSessionUpdate: PendingSessionUpdate | null = null;
   private readonly pendingWirePromptIds = new Set<string | number>();
   private autoAccept = false;
   private activePrompt: ActivePrompt | null = null;
@@ -1035,7 +1047,8 @@ class AcpRuntime {
       .onNotification(
         UNKNOWN_SESSION_UPDATE_METHOD,
         (params) => params,
-        ({ params }) => this.enqueueObserverNotification(methods.client.session.update, params),
+        ({ params }) =>
+          this.enqueueObserverNotification({ method: methods.client.session.update, params }),
       )
       .onNotification("*", ({ method, params }) => this.receiveNotification(method, params));
     this.connection = app.connect(
@@ -2969,12 +2982,15 @@ class AcpRuntime {
     return this.options.options.acpOptions?.includeToolCall?.(snapshot) ?? true;
   }
 
-  private enqueueObserverNotification(
-    method: string,
-    params: unknown,
-    wireSeq?: number,
-    beforeNotify?: () => void,
-  ): Promise<void> {
+  private enqueueObserverNotification({
+    method,
+    params,
+    wireSeq,
+    beforeNotify,
+  }: EnqueueObserverNotificationInput): Promise<void> {
+    if (!beforeNotify && !this.observerBacklog && this.observers.length === 0) {
+      return Promise.resolve();
+    }
     const load = this.orderedLoad;
     const run = () => {
       beforeNotify?.();
@@ -2998,14 +3014,14 @@ class AcpRuntime {
     this.pendingSessionUpdate = null;
     const wireSeq = pending?.wireSeq ?? ++this.incomingWireSeq;
     const rawParams = pending?.rawParams ?? notification;
-    return this.enqueueObserverNotification(
-      methods.client.session.update,
-      rawParams,
+    return this.enqueueObserverNotification({
+      method: methods.client.session.update,
+      params: rawParams,
       wireSeq,
-      () => {
+      beforeNotify: () => {
         if (!this.belongsToOtherSession(notification)) this.sessionUpdate(notification, wireSeq);
       },
-    );
+    });
   }
 
   private notifyOrBacklogObserver(method: string, params: unknown): void {
@@ -3018,7 +3034,7 @@ class AcpRuntime {
    * runs vendor notification transforms synchronously for non-standard methods on this session.
    */
   private receiveNotification(method: string, params: unknown): void {
-    void this.enqueueObserverNotification(method, params);
+    void this.enqueueObserverNotification({ method, params });
     this.routeNotification(method, params);
   }
 
