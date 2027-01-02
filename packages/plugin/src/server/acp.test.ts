@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import * as processApi from "./process.js";
 import diagnosticsChannel from "node:diagnostics_channel";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -295,6 +296,54 @@ lines.on("line", (line) => {
 });`;
 
 describe("runAcpProvider", () => {
+  it.each([false, true])(
+    "keeps the latest command list when session/new resolves (later update: %s)",
+    async (later) => {
+      const { connector } = connectorHarness({
+        handleRequest(runtime, request) {
+          if (request.method !== "session/new") return false;
+          const commands = (sessionId: string, name: string) =>
+            runtime.notify("session/update", {
+              sessionId,
+              update: {
+                sessionUpdate: "available_commands_update",
+                availableCommands: [{ name, description: name }],
+              },
+            });
+          commands("native", "init");
+          commands("other", "unrelated");
+          runtime.respond(request, { sessionId: "native" });
+          if (later) commands("native", "review");
+          return true;
+        },
+      });
+      const connection = await runAcpProvider({
+        id: "early-commands",
+        label: "Early commands",
+        connector,
+        acpOptions: { waitForInitialCommands: true },
+      }).connect({ versions: [1], capabilities: ["prompt.message"] });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      try {
+        await connection.send(openInput());
+        await waitForEvent(events, (event) => event.type === "session.ready");
+        const lists = events.filter((event) => event.type === "session.commands");
+        expect(lists.at(-1)?.commands.map((command) => command.name)).toEqual([
+          later ? "review" : "init",
+        ]);
+        expect(lists.flatMap((event) => event.commands)).not.toContainEqual(
+          expect.objectContaining({ name: "unrelated" }),
+        );
+        expect(events.indexOf(lists[0]!)).toBeGreaterThan(
+          events.findIndex((event) => event.type === "session.opened"),
+        );
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+
   it.each(["replay", "skip"] as const)(
     "handles trailing load updates with %s history",
     async (history) => {
@@ -8622,6 +8671,38 @@ describe("respectful ACP probing defaults and hygiene", () => {
     });
     expect(background.catalogRefresh).toBe("background");
   });
+
+  it.runIf(process.platform === "win32")(
+    "waits for Windows probe shutdown before starting the first session",
+    async () => {
+      const { connection, events } = await connect(await fakeObserverAcp(), ["prompt.message"]);
+      const terminate = processApi.terminateProcess;
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const stop = vi
+        .spyOn(processApi, "terminateProcess")
+        .mockImplementationOnce(async (child, signal) => {
+          started.resolve();
+          await release.promise;
+          await terminate(child, signal);
+        });
+      const spawn = vi.spyOn(processApi, "spawnProcess");
+      try {
+        const opening = connection.send(openInput());
+        await started.promise;
+        expect(spawn).not.toHaveBeenCalled();
+        release.resolve();
+        await opening;
+        await waitForEvent(events, (event) => event.type === "session.ready");
+        expect(spawn).toHaveBeenCalledTimes(1);
+      } finally {
+        release.resolve();
+        stop.mockRestore();
+        spawn.mockRestore();
+        await connection.close();
+      }
+    },
+  );
 
   it("reuses the initialized capability probe for global discover() (1 spawn total) and cleans up on close", async () => {
     const harness = connectorHarness();
