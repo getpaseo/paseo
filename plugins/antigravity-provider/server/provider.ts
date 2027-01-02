@@ -6,7 +6,7 @@ import {
   type AcpModeMetadata,
   type AcpTransformer,
 } from "@getpaseo/plugin/server/acp";
-import type { ProviderPersistence, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import { mapToolCall, mapToolCallTimeline } from "./tool-calls.js";
 import { createAntigravitySubagentObserver } from "./subagents.js";
@@ -15,18 +15,6 @@ const legacySession = z.object({
   version: z.literal(1),
   data: z.object({ conversationId: z.string().min(1) }),
 });
-// Mirrors readNativeSessionId in acp-internal/connection.ts so append metadata follows the
-// same create-vs-load dispatch, including an empty-string sessionId and any persistence version.
-function readNativeSessionId(persistence: ProviderPersistence | undefined): string | null {
-  if (
-    !persistence ||
-    typeof persistence.data !== "object" ||
-    persistence.data === null ||
-    Array.isArray(persistence.data)
-  )
-    return null;
-  return typeof persistence.data.sessionId === "string" ? persistence.data.sessionId : null;
-}
 
 const systemPromptCapability = z.object({
   antigravity: z.object({ systemPrompt: z.object({ append: z.literal(true) }) }),
@@ -83,15 +71,11 @@ const antigravity: AcpTransformer = {
   sessionOpen({ persistence, systemPrompt, agentMetadata }) {
     // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
     const saved = legacySession.safeParse(persistence);
-    // agy keeps the appended system prompt in the conversation, so resending it on session/load
-    // retains both the creation and reload instructions. Match connection.ts's sessionId selection
-    // so append metadata is sent on exactly the opens that dispatch session/new.
-    const selectedId =
-      readNativeSessionId(persistence) ?? (saved.success ? saved.data.data.conversationId : null);
+    // agy retains the creation-time system prompt on session/load, so only append on fresh opens.
     return {
       sessionId: saved.success ? saved.data.data.conversationId : undefined,
       metadata:
-        !selectedId &&
+        !persistence &&
         systemPrompt?.trim() &&
         systemPromptCapability.safeParse(agentMetadata).success
           ? { antigravity: { systemPrompt: { append: systemPrompt } } }
