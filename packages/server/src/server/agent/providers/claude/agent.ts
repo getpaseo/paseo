@@ -107,6 +107,7 @@ import {
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
 import { discoverClaudeModels, killExitingClaudeModelDiscoveries } from "./model-discovery.js";
 import {
+  MAX_CLAUDE_STDERR_CHARS,
   claudeQuery,
   loadClaudeQuery,
   probeClaudeLaunchVersion,
@@ -769,7 +770,6 @@ interface ClaudeOptionsLogSummary {
   fastMode: boolean | null;
 }
 
-const MAX_RECENT_STDERR_CHARS = 4000;
 const STDERR_FLUSH_WAIT_MS = 150;
 const STDERR_FLUSH_POLL_INTERVAL_MS = 10;
 const STOP_SETTLEMENT_TIMEOUT_MS = 3_000;
@@ -5153,7 +5153,7 @@ class ClaudeAgentSession implements AgentSession {
       return;
     }
     const combined = this.recentStderr ? `${this.recentStderr}\n${text}` : text;
-    this.recentStderr = combined.slice(-MAX_RECENT_STDERR_CHARS);
+    this.recentStderr = combined.slice(-MAX_CLAUDE_STDERR_CHARS);
   }
 
   private clearRecentStderr(): void {
