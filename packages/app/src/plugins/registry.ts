@@ -1,7 +1,7 @@
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { i18n } from "@/i18n/i18next";
 import type { AudioEngine } from "@/audio";
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
@@ -29,8 +29,6 @@ type CatalogPlugin = Pick<
 type Installation = InstalledPlugin & Pick<CatalogPlugin, "clientBundleHash">;
 export type PluginCatalogStatus = "loading" | "ready" | "error";
 
-const EMPTY_SERVER_IDS: readonly string[] = Object.freeze([]);
-
 function sameStringSet(left: ReadonlySet<string> | undefined, right: ReadonlySet<string>): boolean {
   if (!left) return right.size === 0;
   if (left.size !== right.size) return false;
@@ -40,14 +38,9 @@ function sameStringSet(left: ReadonlySet<string> | undefined, right: ReadonlySet
   return true;
 }
 
-function sameStringArray(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
-}
-
 export class PluginRegistry {
   private readonly byHost = new Map<string, Installation[]>();
   private readonly runnableClientPluginsByHost = new Map<string, Set<string>>();
-  private runnableClientServerIdsByPlugin = new Map<string, readonly string[]>();
   private readonly listeners = new Set<() => void>();
   private snapshot: InstalledPlugin[] = [];
   private readonly disposed = new WeakSet<InstalledPlugin>();
@@ -81,6 +74,13 @@ export class PluginRegistry {
     }
   }
 
+  /** Whether `entry` carries a client bundle compatible with this app version. */
+  isRunnableClientPlugin(
+    entry: Pick<CatalogPlugin, "id" | "clientBundle" | "requirements">,
+  ): boolean {
+    return Boolean(entry.clientBundle) && this.isCompatible(entry);
+  }
+
   private isAllowed(
     serverId: string,
     { id, clientBundleHash }: Pick<CatalogPlugin, "id" | "clientBundleHash">,
@@ -102,8 +102,12 @@ export class PluginRegistry {
   }
 
   /** Hosts whose latest catalog has a compatible client bundle for `pluginId`. */
-  getRunnableClientPluginServerIds(pluginId: string): readonly string[] {
-    return this.runnableClientServerIdsByPlugin.get(pluginId) ?? EMPTY_SERVER_IDS;
+  getRunnableClientPluginServerIds(pluginId: string): string[] {
+    const serverIds: string[] = [];
+    for (const [serverId, pluginIds] of this.runnableClientPluginsByHost) {
+      if (pluginIds.has(pluginId)) serverIds.push(serverId);
+    }
+    return serverIds.sort();
   }
 
   getCatalogStatus(serverId: string): PluginCatalogStatus {
@@ -190,7 +194,7 @@ export class PluginRegistry {
     }
     const nextRunnable = new Set<string>();
     for (const entry of catalog) {
-      if (entry.clientBundle && this.isCompatible(entry)) {
+      if (this.isRunnableClientPlugin(entry)) {
         nextRunnable.add(entry.id);
       }
     }
@@ -204,7 +208,6 @@ export class PluginRegistry {
       } else {
         this.runnableClientPluginsByHost.delete(serverId);
       }
-      this.rebuildRunnableClientServerIds();
     }
     this.byHost.set(serverId, installed);
     // An unchanged catalog keeps the snapshot, so timeline projections cached against the
@@ -245,9 +248,6 @@ export class PluginRegistry {
   removeHost(serverId: string): void {
     const hadCatalog = this.catalogStatuses.delete(serverId);
     const hadRunnable = this.runnableClientPluginsByHost.delete(serverId);
-    if (hadRunnable) {
-      this.rebuildRunnableClientServerIds();
-    }
     const installed = this.byHost.get(serverId);
     if (!installed) {
       this.directChannels.get(serverId)?.dispose();
@@ -382,27 +382,6 @@ export class PluginRegistry {
     }
   }
 
-  private rebuildRunnableClientServerIds(): void {
-    const nextByPlugin = new Map<string, string[]>();
-    for (const [serverId, pluginIds] of this.runnableClientPluginsByHost) {
-      for (const pluginId of pluginIds) {
-        let serverIds = nextByPlugin.get(pluginId);
-        if (!serverIds) {
-          serverIds = [];
-          nextByPlugin.set(pluginId, serverIds);
-        }
-        serverIds.push(serverId);
-      }
-    }
-    const next = new Map<string, readonly string[]>();
-    for (const [pluginId, serverIds] of nextByPlugin) {
-      serverIds.sort();
-      const previous = this.runnableClientServerIdsByPlugin.get(pluginId);
-      next.set(pluginId, previous && sameStringArray(previous, serverIds) ? previous : serverIds);
-    }
-    this.runnableClientServerIdsByPlugin = next;
-  }
-
   private publish(): void {
     this.snapshot = [...this.byHost.values()]
       .flat()
@@ -469,12 +448,4 @@ export function usePluginEvaluationError(serverId: string, pluginId: string): st
 export function usePluginInstallations(pluginId: string): InstalledPlugin[] {
   const installed = useInstalledPlugins();
   return useMemo(() => installed.filter((plugin) => plugin.id === pluginId), [installed, pluginId]);
-}
-
-export function usePluginRunnableClientServerIds(pluginId: string): readonly string[] {
-  const read = useCallback(
-    () => pluginRegistry.getRunnableClientPluginServerIds(pluginId),
-    [pluginId],
-  );
-  return useSyncExternalStore(pluginRegistry.subscribe, read, read);
 }

@@ -248,9 +248,11 @@ describe("PluginSurfaceScreen host filter with blocked hosts (browser)", () => {
   ];
 
   let replaceSpy: ReturnType<typeof vi.spyOn>;
+  let queryClient: QueryClient;
 
   beforeEach(async () => {
     replaceSpy = vi.spyOn(router, "replace").mockImplementation(() => undefined);
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     useSessionStore.setState((state) => ({ ...state, sessions: {} }));
     const runtime = getHostRuntimeStore();
     for (const [index, hostId] of ALL_HOSTS.entries()) {
@@ -268,6 +270,7 @@ describe("PluginSurfaceScreen host filter with blocked hosts (browser)", () => {
   afterEach(async () => {
     replaceSpy.mockRestore();
     cleanup();
+    queryClient.clear();
     const runtime = getHostRuntimeStore();
     for (const hostId of ALL_HOSTS) {
       pluginRegistry.removeHost(hostId);
@@ -275,6 +278,25 @@ describe("PluginSurfaceScreen host filter with blocked hosts (browser)", () => {
       await runtime.removeHost(hostId);
     }
   });
+
+  function renderScreen(targetServerId: string) {
+    return (
+      <SafeAreaInsetsContext.Provider value={INSETS_0}>
+        <CoreRegistriesProvider>
+          <QueryClientProvider client={queryClient}>
+            <PluginSurfaceScreenView
+              serverId={targetServerId}
+              pluginId={PLUGIN_ID}
+              identity={IDENTITY}
+              params={SCREEN_PARAMS}
+              focused
+              onClose={noop}
+            />
+          </QueryClientProvider>
+        </CoreRegistriesProvider>
+      </SafeAreaInsetsContext.Provider>
+    );
+  }
 
   function installCatalogFor(
     serverId: string,
@@ -314,24 +336,6 @@ describe("PluginSurfaceScreen host filter with blocked hosts (browser)", () => {
         clientBundle: screenBundle("other"),
       }),
     ]);
-
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const renderScreen = (targetServerId: string) => (
-      <SafeAreaInsetsContext.Provider value={INSETS_0}>
-        <CoreRegistriesProvider>
-          <QueryClientProvider client={queryClient}>
-            <PluginSurfaceScreenView
-              serverId={targetServerId}
-              pluginId={PLUGIN_ID}
-              identity={IDENTITY}
-              params={SCREEN_PARAMS}
-              focused
-              onClose={noop}
-            />
-          </QueryClientProvider>
-        </CoreRegistriesProvider>
-      </SafeAreaInsetsContext.Provider>
-    );
 
     const view = render(renderScreen(HOST_ALLOWED));
 
@@ -375,7 +379,6 @@ describe("PluginSurfaceScreen host filter with blocked hosts (browser)", () => {
     });
     expect(view.queryByTestId("plugin-blocked-state")).toBeNull();
     expect(view.getByText("screen-main")).toBeInstanceOf(HTMLElement);
-    queryClient.clear();
   });
 
   it("removes a blocked host from Filter by host when the plugin is disabled on that host", async () => {
@@ -387,23 +390,7 @@ describe("PluginSurfaceScreen host filter with blocked hosts (browser)", () => {
     installCatalogFor(HOST_ALLOWED, "approved", [mainEntry]);
     installCatalogFor(HOST_BLOCKED, "declined", [mainEntry]);
 
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const view = render(
-      <SafeAreaInsetsContext.Provider value={INSETS_0}>
-        <CoreRegistriesProvider>
-          <QueryClientProvider client={queryClient}>
-            <PluginSurfaceScreenView
-              serverId={HOST_ALLOWED}
-              pluginId={PLUGIN_ID}
-              identity={IDENTITY}
-              params={SCREEN_PARAMS}
-              focused
-              onClose={noop}
-            />
-          </QueryClientProvider>
-        </CoreRegistriesProvider>
-      </SafeAreaInsetsContext.Provider>,
-    );
+    const view = render(renderScreen(HOST_ALLOWED));
 
     expect(view.getByTestId("plugin-host-filter-trigger")).toBeInstanceOf(HTMLElement);
 
@@ -413,6 +400,5 @@ describe("PluginSurfaceScreen host filter with blocked hosts (browser)", () => {
     });
 
     expect(view.queryByTestId("plugin-host-filter-trigger")).toBeNull();
-    queryClient.clear();
   });
 });

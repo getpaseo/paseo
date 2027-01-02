@@ -301,14 +301,13 @@ describe("PluginRegistry", () => {
 
     pluginExecutionApprovals.setDecision("host-a", "example", "declined");
     registry.installCatalog("host-a", [compatible], { client: daemonClient, audio });
-    const afterDeclined = registry.getRunnableClientPluginServerIds("example");
-    expect(afterDeclined).toEqual(["host-a"]);
+    expect(registry.getRunnableClientPluginServerIds("example")).toEqual(["host-a"]);
     expect(registry.getSnapshot()).toEqual([]);
     expect(notifications).toBe(1);
 
-    // Repeating an identical catalog keeps the runnable server list stable without notifying.
+    // Repeating an identical catalog does not trigger extra notifications.
     registry.installCatalog("host-a", [compatible], { client: daemonClient, audio });
-    expect(registry.getRunnableClientPluginServerIds("example")).toBe(afterDeclined);
+    expect(registry.getRunnableClientPluginServerIds("example")).toEqual(["host-a"]);
     expect(notifications).toBe(1);
 
     // Incompatible and server-only entries are excluded.

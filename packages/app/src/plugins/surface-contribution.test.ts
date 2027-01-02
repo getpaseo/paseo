@@ -86,11 +86,15 @@ describe("plugin surface contribution identity", () => {
 
     expect(resolved.sidebarItem?.id).toBe("overview");
     expect(resolved.surface?.id).toBe("surface-v1");
-    expect(getPluginSurfaceContributionServerIds(installations, "review", identity)).toEqual([
-      "host-v1",
-      "host-v2",
-      "same-surface",
-    ]);
+    expect(
+      getPluginSurfaceContributionServerIds({
+        installations,
+        pluginId: "review",
+        identity,
+        runnableClientServerIds: [],
+        getExecutionDecision: () => null,
+      }),
+    ).toEqual(["host-v1", "host-v2", "same-surface"]);
   });
 
   it("does not let a same-id sidebar contribution capture a direct surface", () => {
@@ -99,11 +103,15 @@ describe("plugin surface contribution identity", () => {
 
     expect(resolved.sidebarItem).toBeNull();
     expect(resolved.surface?.id).toBe("overview");
-    expect(getPluginSurfaceContributionServerIds(installations, "review", identity)).toEqual([
-      "host-v1",
-      "host-v2",
-      "same-surface",
-    ]);
+    expect(
+      getPluginSurfaceContributionServerIds({
+        installations,
+        pluginId: "review",
+        identity,
+        runnableClientServerIds: [],
+        getExecutionDecision: () => null,
+      }),
+    ).toEqual(["host-v1", "host-v2", "same-surface"]);
   });
 
   it("opens a direct screen without borrowing a legacy item that points at it", () => {
@@ -130,16 +138,29 @@ describe("plugin surface contribution identity", () => {
     ).toBeNull();
   });
 
-  it("includes blocked hosts while keeping evaluated hosts without the surface excluded", () => {
+  it("includes declined runnable hosts while keeping pending, approved, and non-contributing evaluated hosts excluded", () => {
     const identity = { kind: "surface", id: "overview" } as const;
+    const decisions: Record<string, "approved" | "declined" | null> = {
+      "host-blocked": "declined",
+      "host-pending": null,
+      "host-v1": "approved",
+      "other-contribution": "declined",
+    };
 
     expect(
-      getPluginSurfaceContributionServerIds(installations, "review", identity, [
-        "host-blocked",
-        "host-v1",
-        "other-contribution",
-        "host-blocked",
-      ]),
+      getPluginSurfaceContributionServerIds({
+        installations,
+        pluginId: "review",
+        identity,
+        runnableClientServerIds: [
+          "host-blocked",
+          "host-pending",
+          "host-v1",
+          "other-contribution",
+          "host-blocked",
+        ],
+        getExecutionDecision: (serverId) => decisions[serverId] ?? null,
+      }),
     ).toEqual(["host-v1", "host-v2", "same-surface", "host-blocked"]);
   });
 });

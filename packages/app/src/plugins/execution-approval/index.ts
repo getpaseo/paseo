@@ -69,15 +69,3 @@ export function usePluginExecutionDecision(
   );
   return useSyncExternalStore(pluginExecutionApprovals.subscribe, read, read);
 }
-
-/**
- * Returns the hosts where `pluginId` is currently blocked on this device,
- * excluding hosts where approval prompts are bypassed or a prompt is queued.
- */
-export function usePluginDeclinedServerIds(pluginId: string): readonly string[] {
-  const read = useCallback(
-    () => pluginExecutionApprovals.getDeclinedServerIds(pluginId),
-    [pluginId],
-  );
-  return useSyncExternalStore(pluginExecutionApprovals.subscribe, read, read);
-}

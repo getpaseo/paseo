@@ -2,7 +2,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import { useIsFocused } from "expo-router/react-navigation";
 import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useCallback, useMemo, type ComponentType } from "react";
+import { useCallback, useMemo, useSyncExternalStore, type ComponentType } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
@@ -27,13 +27,8 @@ import { usePluginOpenScreen } from "./navigation";
 import { PluginIconView } from "./icons";
 import { toPluginTheme } from "./theme";
 import { BlockedPluginState } from "./blocked-plugin-state";
-import { usePluginDeclinedServerIds, usePluginExecutionDecision } from "./execution-approval";
-import {
-  useInstalledPlugin,
-  usePluginCatalogStatus,
-  usePluginInstallations,
-  usePluginRunnableClientServerIds,
-} from "./registry";
+import { pluginExecutionApprovals, usePluginExecutionDecision } from "./execution-approval";
+import { pluginRegistry, useInstalledPlugin, usePluginCatalogStatus } from "./registry";
 import { buildPluginSurfaceRoute, pluginScreenParamsFromRoute } from "./routes";
 import {
   legacySidebarItemHostKey,
@@ -189,6 +184,37 @@ function PluginHostFilter({
   );
 }
 
+function subscribeSurfaceHostEligibility(listener: () => void): () => void {
+  const unsubscribeRegistry = pluginRegistry.subscribe(listener);
+  const unsubscribeApprovals = pluginExecutionApprovals.subscribe(listener);
+  return () => {
+    unsubscribeRegistry();
+    unsubscribeApprovals();
+  };
+}
+
+function usePluginSurfaceContributionServerIds(
+  pluginId: string,
+  identity: PluginSurfaceContributionIdentity | null,
+): readonly string[] {
+  const readKey = useCallback(
+    () =>
+      identity
+        ? getPluginSurfaceContributionServerIds({
+            installations: pluginRegistry.getSnapshot(),
+            pluginId,
+            identity,
+            runnableClientServerIds: pluginRegistry.getRunnableClientPluginServerIds(pluginId),
+            getExecutionDecision: (serverId, id) =>
+              pluginExecutionApprovals.getEffectiveDecision(serverId, id),
+          }).join("\0")
+        : "",
+    [identity, pluginId],
+  );
+  const key = useSyncExternalStore(subscribeSurfaceHostEligibility, readKey, readKey);
+  return useMemo(() => (key ? key.split("\0") : []), [key]);
+}
+
 export function PluginSurfaceScreenView({
   serverId,
   pluginId,
@@ -206,9 +232,7 @@ export function PluginSurfaceScreenView({
   onClose: () => void;
 }) {
   const plugin = useInstalledPlugin(serverId, pluginId);
-  const installations = usePluginInstallations(pluginId);
-  const runnableClientServerIds = usePluginRunnableClientServerIds(pluginId);
-  const declinedServerIds = usePluginDeclinedServerIds(pluginId);
+  const contributionServerIds = usePluginSurfaceContributionServerIds(pluginId, identity);
   const hosts = useHosts();
   const connectionStatus = useHostRuntimeConnectionStatus(serverId);
   const catalogStatus = usePluginCatalogStatus(serverId);
@@ -220,22 +244,11 @@ export function PluginSurfaceScreenView({
     [identity, plugin],
   );
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
-  // The hosts this contribution is installed on, plus hosts where the plugin has a compatible
-  // client bundle blocked on this device; the filter shows when there is a choice.
-  const filterHosts = useMemo(() => {
-    if (!identity) return [];
-    const blockedServerIds =
-      declinedServerIds.length > 0 && runnableClientServerIds.length > 0
-        ? declinedServerIds.filter((id) => runnableClientServerIds.includes(id))
-        : [];
-    const serverIds = getPluginSurfaceContributionServerIds(
-      installations,
-      pluginId,
-      identity,
-      blockedServerIds,
-    );
-    return hosts.filter((candidate) => serverIds.includes(candidate.serverId));
-  }, [declinedServerIds, hosts, identity, installations, pluginId, runnableClientServerIds]);
+  // The hosts eligible for this screen; the filter shows when there is a choice.
+  const filterHosts = useMemo(
+    () => hosts.filter((candidate) => contributionServerIds.includes(candidate.serverId)),
+    [contributionServerIds, hosts],
+  );
   const title = useMemo(() => {
     if (surface && plugin)
       return resolvePluginScreenTitle(surface, sidebarItem, params, (text) =>
