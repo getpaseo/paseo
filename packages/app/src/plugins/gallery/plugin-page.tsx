@@ -48,6 +48,7 @@ import {
   listingImages,
   listingOverview,
   listingText,
+  pluginIcon,
 } from "./listing";
 import { PluginActionsMenu } from "./menus";
 import type { PluginChange } from "./operations";
@@ -588,7 +589,7 @@ function UnlistedPluginView({
   const header = (
     <>
       <View style={styles.localHeader}>
-        <PluginTile name={model.name} size="lg" />
+        <PluginTile name={model.name} icon={pluginIcon(entry?.plugin, undefined)} size="lg" />
         <View style={styles.identity}>
           <View style={styles.nameRow}>
             <Text style={styles.name} numberOfLines={1} testID="plugin-page-name">
