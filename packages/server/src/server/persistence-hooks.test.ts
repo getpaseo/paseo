@@ -5,7 +5,7 @@ import {
   buildSessionConfig,
   resolveStoredAgentUpdatedAt,
   toAgentPersistenceHandle,
-  withStoredClaudePromptSnapshot,
+  withStoredClaudePersistenceMetadata,
 } from "./persistence-hooks.js";
 
 function createRecord(overrides?: Partial<StoredAgentRecord>): StoredAgentRecord {
@@ -226,66 +226,93 @@ describe("persistence hooks", () => {
     expect(handle).toBeNull();
   });
 
-  test("withStoredClaudePromptSnapshot takes the receipt only from the same Claude session", () => {
+  test("withStoredClaudePersistenceMetadata takes server-owned metadata only from the same Claude session", () => {
     const receipt = { sessionId: "session-123", appendHash: "a".repeat(64) };
+    const resolvedModel = { configured: "sonnet", resolved: "claude-sonnet-5-6" };
     const stored = { provider: "claude", sessionId: "session-123", metadata: { cwd: "/tmp" } };
-    const withReceipt = { ...stored, metadata: { claudePromptSnapshot: receipt } };
+    const withMetadata = {
+      ...stored,
+      metadata: { claudePromptSnapshot: receipt, claudeResolvedModel: resolvedModel },
+    };
     const handle = { provider: "claude", sessionId: "session-123", metadata: { cwd: "/tmp" } };
 
-    expect(withStoredClaudePromptSnapshot(handle, withReceipt)).toEqual({
+    expect(withStoredClaudePersistenceMetadata(handle, withMetadata)).toEqual({
       ...handle,
-      metadata: { cwd: "/tmp", claudePromptSnapshot: receipt },
+      metadata: { cwd: "/tmp", claudePromptSnapshot: receipt, claudeResolvedModel: resolvedModel },
     });
-    expect(withStoredClaudePromptSnapshot(handle, stored)).toBe(handle);
-    expect(withStoredClaudePromptSnapshot(handle, null)).toBe(handle);
+    expect(withStoredClaudePersistenceMetadata(handle, stored)).toBe(handle);
+    expect(withStoredClaudePersistenceMetadata(handle, null)).toBe(handle);
     expect(
-      withStoredClaudePromptSnapshot(handle, { ...withReceipt, sessionId: "other-session" }),
+      withStoredClaudePersistenceMetadata(handle, { ...withMetadata, sessionId: "other-session" }),
     ).toBe(handle);
-    expect(withStoredClaudePromptSnapshot(handle, { ...withReceipt, provider: "codex" })).toBe(
-      handle,
-    );
+    expect(
+      withStoredClaudePersistenceMetadata(handle, { ...withMetadata, provider: "codex" }),
+    ).toBe(handle);
   });
 
-  test("withStoredClaudePromptSnapshot restores the receipt for a provider that extends Claude", () => {
+  test("withStoredClaudePersistenceMetadata restores metadata for a provider that extends Claude", () => {
     const receipt = { sessionId: "session-123", appendHash: "a".repeat(64) };
+    const resolvedModel = { configured: "sonnet", resolved: "claude-sonnet-5-6" };
     const handle = { provider: "claude-pro", sessionId: "session-123", metadata: { cwd: "/tmp" } };
 
     expect(
-      withStoredClaudePromptSnapshot(handle, {
+      withStoredClaudePersistenceMetadata(handle, {
         provider: "claude-pro",
         sessionId: "session-123",
-        metadata: { claudePromptSnapshot: receipt },
+        metadata: { claudePromptSnapshot: receipt, claudeResolvedModel: resolvedModel },
       }),
-    ).toEqual({ ...handle, metadata: { cwd: "/tmp", claudePromptSnapshot: receipt } });
+    ).toEqual({
+      ...handle,
+      metadata: { cwd: "/tmp", claudePromptSnapshot: receipt, claudeResolvedModel: resolvedModel },
+    });
   });
 
-  test("withStoredClaudePromptSnapshot never keeps a receipt the client sent", () => {
+  test("withStoredClaudePersistenceMetadata never keeps values the client sent", () => {
     const clientReceipt = { sessionId: "session-123", appendHash: "a".repeat(64) };
     const storedReceipt = { sessionId: "session-123", detached: true };
+    const clientResolvedModel = { configured: "sonnet", resolved: "spoofed-model" };
+    const storedResolvedModel = { configured: "sonnet", resolved: "claude-sonnet-5-6" };
     const handle = {
       provider: "claude",
       sessionId: "session-123",
-      metadata: { cwd: "/tmp", claudePromptSnapshot: clientReceipt },
+      metadata: {
+        cwd: "/tmp",
+        claudePromptSnapshot: clientReceipt,
+        claudeResolvedModel: clientResolvedModel,
+      },
     };
     const stripped = { ...handle, metadata: { cwd: "/tmp" } };
 
-    expect(withStoredClaudePromptSnapshot(handle, null)).toEqual(stripped);
+    expect(withStoredClaudePersistenceMetadata(handle, null)).toEqual(stripped);
     expect(
-      withStoredClaudePromptSnapshot(handle, { provider: "claude", sessionId: "session-123" }),
+      withStoredClaudePersistenceMetadata(handle, { provider: "claude", sessionId: "session-123" }),
     ).toEqual(stripped);
     expect(
-      withStoredClaudePromptSnapshot(handle, {
+      withStoredClaudePersistenceMetadata(handle, {
         provider: "claude",
         sessionId: "other-session",
-        metadata: { claudePromptSnapshot: storedReceipt },
+        metadata: {
+          claudePromptSnapshot: storedReceipt,
+          claudeResolvedModel: storedResolvedModel,
+        },
       }),
     ).toEqual(stripped);
     expect(
-      withStoredClaudePromptSnapshot(handle, {
+      withStoredClaudePersistenceMetadata(handle, {
         provider: "claude",
         sessionId: "session-123",
-        metadata: { claudePromptSnapshot: storedReceipt },
+        metadata: {
+          claudePromptSnapshot: storedReceipt,
+          claudeResolvedModel: storedResolvedModel,
+        },
       }),
-    ).toEqual({ ...handle, metadata: { cwd: "/tmp", claudePromptSnapshot: storedReceipt } });
+    ).toEqual({
+      ...handle,
+      metadata: {
+        cwd: "/tmp",
+        claudePromptSnapshot: storedReceipt,
+        claudeResolvedModel: storedResolvedModel,
+      },
+    });
   });
 });

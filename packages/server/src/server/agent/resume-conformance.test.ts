@@ -564,6 +564,201 @@ describe("AgentManager.loadAgentFromRecord", () => {
 });
 
 describe("Provider disk round-trip resume conformance", () => {
+  test("Claude: a resumed agent keeps showing the model its alias resolved to until the model changes", async () => {
+    await withTempStorage(
+      "resume-claude-model-alias-",
+      async ({ root, storage, reopenStorage, logger }) => {
+        const sessionId = "claude-alias-session";
+        const client = new ClaudeAgentClient({
+          logger,
+          queryFactory: createQueryFactoryForTurns([
+            [
+              { ...createInitMessage(sessionId), model: "claude-sonnet-5-6" },
+              createSuccessResult({ session_id: sessionId }),
+            ],
+          ]),
+          resolveBinary: async () => "/test/claude/bin",
+        });
+        const agentId = "00000000-0000-4000-8000-000000001464";
+        const manager = new AgentManager({
+          clients: { claude: client },
+          registry: storage,
+          logger,
+        });
+        await manager.createAgent({ provider: "claude", cwd: root, model: "sonnet" }, agentId, {
+          workspaceId: "ws-1",
+        });
+        await manager.runAgent(agentId, "hi");
+        await manager.closeAgent(agentId);
+        await manager.flush();
+        await storage.flush();
+
+        // Twice: the second resume reads what the first one saved without running a turn.
+        for (let resume = 0; resume < 2; resume += 1) {
+          const reopened = reopenStorage();
+          const resumedManager = new AgentManager({
+            clients: { claude: client },
+            registry: reopened,
+            logger,
+          });
+          const resumed = await resumedManager.loadAgentFromRecord(agentId);
+          expect(resumed.config.model).toBe("sonnet");
+          expect(resumed.runtimeInfo?.model).toBe("claude-sonnet-5-6");
+          await resumedManager.closeAgent(agentId);
+          await resumedManager.flush();
+          await reopened.flush();
+        }
+
+        const edited = reopenStorage();
+        const record = await edited.get(agentId);
+        await edited.upsert({ ...record!, config: { ...record!.config, model: "opus" } });
+        const changedManager = new AgentManager({
+          clients: { claude: client },
+          registry: edited,
+          logger,
+        });
+        const changed = await changedManager.loadAgentFromRecord(agentId);
+        expect(changed.runtimeInfo?.model).toBe("opus");
+        await changedManager.closeAgent(agentId);
+      },
+    );
+  });
+
+  test("Claude: reload, live model switch, default model, and concrete model handle resolved model metadata cleanly", async () => {
+    await withTempStorage(
+      "resume-claude-model-lifecycle-",
+      async ({ root, storage, reopenStorage, logger }) => {
+        const createSingleTurnClaudeClient = (sessionId: string, model: string) =>
+          new ClaudeAgentClient({
+            logger,
+            queryFactory: createQueryFactoryForTurns([
+              [
+                { ...createInitMessage(sessionId), model },
+                createSuccessResult({ session_id: sessionId }),
+              ],
+            ]),
+            resolveBinary: async () => "/test/claude/bin",
+          });
+
+        // 1. Reload agent keeps resolved model; live switch to opus clears it across resume.
+        const aliasClient = createSingleTurnClaudeClient(
+          "claude-reload-alias-session",
+          "claude-sonnet-5-6",
+        );
+        const aliasAgentId = "00000000-0000-4000-8000-000000001465";
+        const manager = new AgentManager({
+          clients: { claude: aliasClient },
+          registry: storage,
+          logger,
+        });
+        await manager.createAgent(
+          { provider: "claude", cwd: root, model: "sonnet" },
+          aliasAgentId,
+          {
+            workspaceId: "ws-1",
+          },
+        );
+        await manager.runAgent(aliasAgentId, "hi");
+        const reloaded = await manager.reloadAgentSession(aliasAgentId);
+        expect(reloaded.config.model).toBe("sonnet");
+        expect(reloaded.runtimeInfo?.model).toBe("claude-sonnet-5-6");
+
+        await manager.applyAgentConfig(aliasAgentId, { modelId: "opus" });
+        await manager.closeAgent(aliasAgentId);
+        await manager.flush();
+        await storage.flush();
+
+        const afterLiveSwitchStorage = reopenStorage();
+        const afterLiveSwitchManager = new AgentManager({
+          clients: { claude: aliasClient },
+          registry: afterLiveSwitchStorage,
+          logger,
+        });
+        const switched = await afterLiveSwitchManager.loadAgentFromRecord(aliasAgentId);
+        expect(switched.config.model).toBe("opus");
+        expect(switched.runtimeInfo?.model).toBe("opus");
+        expect(switched.persistence?.metadata).not.toHaveProperty("claudeResolvedModel");
+        await afterLiveSwitchManager.closeAgent(aliasAgentId);
+        await afterLiveSwitchManager.flush();
+        await afterLiveSwitchStorage.flush();
+
+        // 2. Default (cleared) model preserves resolved model on resume and yields on asleep switch.
+        const defaultClient = createSingleTurnClaudeClient(
+          "claude-default-session",
+          "claude-haiku-5-5",
+        );
+        const defaultAgentId = "00000000-0000-4000-8000-000000001466";
+        const defaultStorage = reopenStorage();
+        const defaultManager = new AgentManager({
+          clients: { claude: defaultClient },
+          registry: defaultStorage,
+          logger,
+        });
+        await defaultManager.createAgent({ provider: "claude", cwd: root }, defaultAgentId, {
+          workspaceId: "ws-1",
+        });
+        await defaultManager.applyAgentConfig(defaultAgentId, { modelId: null });
+        await defaultManager.runAgent(defaultAgentId, "hi");
+        await defaultManager.closeAgent(defaultAgentId);
+        await defaultManager.flush();
+        await defaultStorage.flush();
+
+        const resumedDefaultStorage = reopenStorage();
+        const resumedDefaultManager = new AgentManager({
+          clients: { claude: defaultClient },
+          registry: resumedDefaultStorage,
+          logger,
+        });
+        const resumedDefault = await resumedDefaultManager.loadAgentFromRecord(defaultAgentId);
+        expect(resumedDefault.config.model).toBeUndefined();
+        expect(resumedDefault.runtimeInfo?.model).toBe("claude-haiku-5-5");
+        expect(resumedDefault.persistence?.sessionId).toBe("claude-default-session");
+        await resumedDefaultManager.closeAgent(defaultAgentId);
+        await resumedDefaultManager.flush();
+        await resumedDefaultStorage.flush();
+
+        const asleepSwitchStorage = reopenStorage();
+        const asleepSwitchManager = new AgentManager({
+          clients: { claude: defaultClient },
+          registry: asleepSwitchStorage,
+          logger,
+        });
+        await asleepSwitchManager.applyAgentConfig(defaultAgentId, { modelId: "opus" });
+        const afterAsleepSwitch = await asleepSwitchManager.loadAgentFromRecord(defaultAgentId);
+        expect(afterAsleepSwitch.config.model).toBe("opus");
+        expect(afterAsleepSwitch.runtimeInfo?.model).toBe("opus");
+        await asleepSwitchManager.closeAgent(defaultAgentId);
+        await asleepSwitchManager.flush();
+        await asleepSwitchStorage.flush();
+
+        // 3. Concrete configured model omits redundant claudeResolvedModel metadata.
+        const concreteClient = createSingleTurnClaudeClient(
+          "claude-concrete-session",
+          "claude-sonnet-5-6",
+        );
+        const concreteAgentId = "00000000-0000-4000-8000-000000001467";
+        const concreteStorage = reopenStorage();
+        const concreteManager = new AgentManager({
+          clients: { claude: concreteClient },
+          registry: concreteStorage,
+          logger,
+        });
+        await concreteManager.createAgent(
+          { provider: "claude", cwd: root, model: "claude-sonnet-5-6" },
+          concreteAgentId,
+          { workspaceId: "ws-1" },
+        );
+        await concreteManager.runAgent(concreteAgentId, "hi");
+        const concreteRecord = await concreteStorage.get(concreteAgentId);
+        expect(concreteRecord?.persistence?.sessionId).toBe("claude-concrete-session");
+        expect(concreteRecord?.persistence?.metadata).not.toHaveProperty("claudeResolvedModel");
+        await concreteManager.closeAgent(concreteAgentId);
+        await concreteManager.flush();
+        await concreteStorage.flush();
+      },
+    );
+  });
+
   test("Claude: set -> close -> clear -> reload storage -> resume resets fields, invalidates persistence on thinking change, and recovers from bad thinking or stale mode", async () => {
     await withTempStorage(
       "resume-conformance-claude-",

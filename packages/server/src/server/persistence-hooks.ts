@@ -103,25 +103,39 @@ export function extractAttention(record: StoredAgentRecord): AttentionState {
   };
 }
 
+const SERVER_OWNED_CLAUDE_METADATA_KEYS = ["claudePromptSnapshot", "claudeResolvedModel"] as const;
+
 /**
- * A client resumes with the handle it was sent, and the wire leaves out Claude's prompt
- * snapshot receipt. Take the receipt only from the stored record of the same native session,
- * never from the client. Providers that extend Claude store it under their own id.
+ * A client resumes with the handle it was sent, and the wire leaves out server-owned Claude
+ * metadata (`claudePromptSnapshot` and `claudeResolvedModel`). Take those keys only from the
+ * stored record of the same native session, never from the client. Providers that extend Claude
+ * store them under their own id.
  */
-export function withStoredClaudePromptSnapshot(
+export function withStoredClaudePersistenceMetadata(
   handle: AgentPersistenceHandle,
   stored: StoredAgentRecord["persistence"],
 ): AgentPersistenceHandle {
-  const { claudePromptSnapshot: clientReceipt, ...metadata } = handle.metadata ?? {};
-  const receipt =
-    stored?.provider === handle.provider && stored.sessionId === handle.sessionId
-      ? stored.metadata?.claudePromptSnapshot
-      : undefined;
-  if (receipt !== undefined) {
-    return { ...handle, metadata: { ...metadata, claudePromptSnapshot: receipt } };
+  const sameSession = stored?.provider === handle.provider && stored.sessionId === handle.sessionId;
+  const sourceMetadata = handle.metadata ?? {};
+  const nextMetadata: Record<string, unknown> = { ...sourceMetadata };
+  let changed = false;
+
+  for (const key of SERVER_OWNED_CLAUDE_METADATA_KEYS) {
+    const clientValue = nextMetadata[key];
+    const storedValue = sameSession ? stored?.metadata?.[key] : undefined;
+    if (storedValue !== undefined) {
+      if (clientValue !== storedValue) {
+        nextMetadata[key] = storedValue;
+        changed = true;
+      }
+    } else if (clientValue !== undefined) {
+      delete nextMetadata[key];
+      changed = true;
+    }
   }
-  if (clientReceipt === undefined) return handle;
-  return { ...handle, metadata };
+
+  if (!changed) return handle;
+  return { ...handle, metadata: nextMetadata };
 }
 
 export function toAgentPersistenceHandle(
