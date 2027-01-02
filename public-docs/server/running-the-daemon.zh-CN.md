@@ -181,7 +181,7 @@ tail -f ~/.paseo/daemon.log
 复制 `$PASEO_HOME` 前务必先停止旧机器上的 daemon。`paseo.db` 使用 SQLite WAL 模式，停止 daemon 可确保待写日志刷盘并避免数据库损坏。如果旧 daemon 使用了非默认的 `--home` 或 `PASEO_HOME`，请在下方所有 CLI 命令中指定相同的路径。
 
 1. 如果计划在新机器上重新克隆仓库或使用不同的路径，请先将 `$PASEO_HOME/worktrees/`（或 `worktrees.root`）中的每个分支提交并推送，并备份所有 stash、游离 HEAD 提交以及未提交和未跟踪的文件，在退役旧机器前先在新机器上确认这些更改完整可用。
-2. 停止旧机器上的 Paseo（运行 `paseo daemon stop`，或退出 Paseo 桌面应用并停止相关进程管理器）。
+2. 停止旧机器上的 Paseo（运行 `paseo daemon stop`，或停止相关进程管理器）。如果使用 Paseo 桌面应用，请先在 **设置** 中关闭 **退出后保持守护进程运行** 再退出，并在复制前确认 daemon 已停止（例如 `paseo.pid` 已消失或不再有 Paseo daemon 进程运行）。
 3. 在新机器上安装 Paseo（桌面应用或 `@getpaseo/cli`）与所需的编程 Agent CLI。如需保留现有 worktree，请将完整仓库（含 `.git` 目录）复制到相同的绝对路径，并保持 `$PASEO_HOME` 或 `worktrees.root` 路径不变；否则重新克隆仓库。
 4. 通过私有通道（例如基于 SSH 的 `rsync`）将 `$PASEO_HOME` 复制到新机器，保留文件权限（密钥和凭据文件为 `0600`），并跳过 `paseo.pid`、`run/`、`cache/`、`runtime/`、`terminal-worker/` 和 `daemon.log`。除非已将包含 `.git` 的完整源仓库复制到相同路径且 worktree 路径未变，否则也应跳过 `worktrees/`。
 5. 在新机器上启动 Paseo：启动 Paseo 桌面应用并在 **设置** 中确认主机状态，或运行 `paseo daemon start` 并用 `paseo daemon status` 检查状态；如果使用 `paseo daemon run`，请同时重建进程管理器配置及 `PASEO_*` 启动环境变量。
