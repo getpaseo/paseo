@@ -864,7 +864,7 @@ export type ActiveTurnSteerDispatchResult =
   | { status: "replaced"; iterator: AsyncGenerator<AgentStreamEvent> };
 
 export interface AgentPromptSubmissionOptions extends AgentRunOptions {
-  /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
+  /** Uploaded images in prompt order. Only their paths are added to provider text. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
@@ -875,7 +875,7 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
-  /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
+  /** Uploaded images in prompt order. Only their paths are added to provider text. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
@@ -913,6 +913,19 @@ function formatSubmittedTimelineItem(input: {
     ...(rowImages && rowImages.length > 0 ? { images: rowImages } : {}),
     ...(author ? { author } : {}),
   };
+}
+
+function toProviderPrompt(
+  prompt: AgentPromptInput,
+  options?: AgentPromptSubmissionOptions,
+): AgentPromptInput {
+  const images = options?.uploadedImages;
+  if (!images?.length || typeof prompt === "string") return prompt;
+  const paths = images.map((image, index) => `${index + 1}. ${JSON.stringify(image.path)}`);
+  return [
+    ...prompt,
+    { type: "text", text: `Original image paths (in order):\n${paths.join("\n")}` },
+  ];
 }
 
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
@@ -6123,7 +6136,10 @@ export class AgentManager {
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
       this.trackPendingSubmittedPrompt(agentId, options, effectivePrompt);
-      const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
+      const result = await agent.session.startTurn(
+        toProviderPrompt(effectivePrompt, options),
+        toProviderRunOptions(options),
+      );
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(agentId, options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
@@ -6686,7 +6702,7 @@ export class AgentManager {
       return { status: "unavailable" };
     }
     const result = await this.runSteerAdmission(agent, expectedTurnId, async () => {
-      const admission = await agent.session.steerActiveTurn!(prompt, {
+      const admission = await agent.session.steerActiveTurn!(toProviderPrompt(prompt, options), {
         ...toProviderSteerOptions(options),
         expectedTurnId,
       });
@@ -6735,10 +6751,10 @@ export class AgentManager {
 
     const result = agent.session.steerActiveTurn
       ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
-          const admission = await agent.session.steerActiveTurn!(prompt, {
-            ...toProviderSteerOptions(options),
-            expectedTurnId,
-          });
+          const admission = await agent.session.steerActiveTurn!(
+            toProviderPrompt(prompt, options),
+            { ...toProviderSteerOptions(options), expectedTurnId },
+          );
           if (admission.status === "accepted") {
             this.applySteerCaller(agent, expectedTurnId, options?.caller);
             this.runs.noteSteeredNotificationSources(
