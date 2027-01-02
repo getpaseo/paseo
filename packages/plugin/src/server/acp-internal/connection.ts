@@ -66,7 +66,11 @@ import type {
   RunAcpProviderOptions,
 } from "../acp.js";
 import { isAuthRequiredError, readAuthMethods } from "./authentication.js";
-import { AcpFormElicitation } from "./elicitation.js";
+import {
+  AcpFormElicitation,
+  type AcpFormElicitationInput,
+  type AcpFormElicitationResponse,
+} from "./elicitation.js";
 import { ObserverSessionTree } from "./observer-session-tree.js";
 import { readSessionModels, type AcpSessionModels } from "./session-models.js";
 import { standardToolCallDetail } from "./tool-call-detail.js";
@@ -720,6 +724,14 @@ interface StartRuntimeOptions {
 
 type InterruptResult = { retired: false } | { retired: true; error?: ProviderError };
 
+/** The turn an agent request arrived in. */
+interface RequestArrival {
+  /** Absent when no turn was running. */
+  turnId: string | undefined;
+  /** The user has pressed Stop since, or that turn has ended. */
+  isExpired(): boolean;
+}
+
 interface PendingPermissionBase {
   ownerSessionId: string;
   turnId: string | undefined;
@@ -741,7 +753,7 @@ interface PendingToolPermission extends PendingPermissionBase {
 interface PendingElicitation extends PendingPermissionBase {
   kind: "elicitation";
   form: AcpFormElicitation;
-  resolve(response: CreateElicitationResponse): void;
+  resolve(response: AcpFormElicitationResponse): void;
 }
 
 /** A question a transformer asked through `AcpRequestContext.promptPermission`. */
@@ -887,6 +899,7 @@ class AcpRuntime {
   private lastLoadHistoryAt = 0;
   private lastPartialWireAt = 0;
   private closing = false;
+  private closingSession = false;
   private closePromise: Promise<void> | null = null;
   private activeInterrupt: Promise<InterruptResult> | null = null;
   private activeRetirement: Promise<InterruptResult> | null = null;
@@ -1043,7 +1056,7 @@ class AcpRuntime {
       .onRequest(methods.client.elicitation.create, ({ params, signal }) =>
         this.createElicitation(params, signal),
       )
-      .onRequest("*", ({ method, params }) => this.incomingRequest(method, params))
+      .onRequest("*", ({ method, params, signal }) => this.incomingRequest(method, params, signal))
       .onNotification(methods.client.session.update, ({ params }) =>
         this.enqueueSessionUpdate(params),
       )
@@ -1129,6 +1142,14 @@ class AcpRuntime {
   private isShuttingDown(): boolean {
     if (this.closing || this.processFailed) return true;
     return this.options.signal?.aborted === true;
+  }
+
+  /**
+   * Whether the user can no longer be asked anything. Wider than `isShuttingDown`, which promises
+   * that teardown itself will settle pending prompts: a closing session or a closed pipe does not.
+   */
+  private isInteractionClosed(): boolean {
+    return this.isShuttingDown() || this.closingSession || this.connection.signal.aborted;
   }
 
   isUsable(): boolean {
@@ -1901,7 +1922,7 @@ class AcpRuntime {
   }
 
   private canAskUser(): boolean {
-    if (!this.isOpen || this.isShuttingDown()) return false;
+    if (!this.isOpen || this.isInteractionClosed()) return false;
     return !this.activePrompt?.cancelling;
   }
 
@@ -1909,14 +1930,20 @@ class AcpRuntime {
    * Binds questions to the moment their agent request arrived. A handler can still be working when
    * that turn ends or the user presses Stop, and must not ask the user afterwards.
    */
-  private promptPermissionForRequest(): AcpRequestContext["promptPermission"] {
+  private captureArrival(): RequestArrival {
     const turn = this.activePrompt;
     const stops = this.stopCount;
+    return {
+      turnId: turn?.turnId,
+      isExpired: () => this.stopCount !== stops || (turn !== null && this.activePrompt !== turn),
+    };
+  }
+
+  private promptPermissionForRequest(
+    arrival: RequestArrival,
+  ): AcpRequestContext["promptPermission"] {
     return (request) => {
-      const wasStopped = this.stopCount !== stops;
-      const turnEnded = turn !== null && this.activePrompt !== turn;
-      const expired = wasStopped || turnEnded;
-      if (expired || !this.canAskUser()) {
+      if (arrival.isExpired() || !this.canAskUser()) {
         return Promise.resolve({ behavior: "deny" });
       }
       const id = `prompt:${++this.promptSequence}`;
@@ -1925,7 +1952,7 @@ class AcpRuntime {
           {
             kind: "prompt",
             ownerSessionId: this.nativeSessionId,
-            turnId: turn?.turnId,
+            turnId: arrival.turnId,
             resolve,
             cancel: () => resolve({ behavior: "deny" }),
           },
@@ -1935,15 +1962,51 @@ class AcpRuntime {
     };
   }
 
-  private async incomingRequest(method: string, params: unknown): Promise<Record<string, unknown>> {
-    const promptPermission = this.promptPermissionForRequest();
+  private promptFormElicitationForRequest(
+    arrival: RequestArrival,
+    signal: AbortSignal,
+  ): AcpRequestContext["promptFormElicitation"] {
+    return (request) => {
+      const withdrawn = signal.aborted || arrival.isExpired();
+      if (withdrawn || this.isInteractionClosed() || this.activePrompt?.cancelling) {
+        return Promise.resolve({ action: "cancel" });
+      }
+      if (!this.isOpen || arrival.turnId === undefined) {
+        return Promise.resolve({ action: "decline" });
+      }
+      return this.promptForm(
+        {
+          mode: "form",
+          message: request.message,
+          requestedSchema: request.requestedSchema,
+        },
+        {
+          ownerSessionId: this.nativeSessionId,
+          title: request.title,
+          turnId: arrival.turnId,
+        },
+        signal,
+      );
+    };
+  }
+
+  private async incomingRequest(
+    method: string,
+    params: unknown,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const arrival = this.captureArrival();
+    const promptPermission = this.promptPermissionForRequest(arrival);
+    const promptFormElicitation = this.promptFormElicitationForRequest(arrival, signal);
     await this.notificationLane;
     const request = { method, params: jsonValue(params ?? null) };
     const context: AcpRequestContext = {
       sessionId: this.options.boundarySessionId,
+      nativeSessionId: this.nativeSessionId || undefined,
       request: this.request,
       config: this.publishingConfigAccess(),
       promptPermission,
+      promptFormElicitation,
       emit: (update) => this.emitVendorUpdate(update),
     };
     for (const transformer of this.transformers) {
@@ -2030,6 +2093,7 @@ class AcpRuntime {
   }
 
   async closeSession(): Promise<void> {
+    this.closingSession = true;
     const closingObservers = this.closeObservers();
     if (closingObservers) await closingObservers;
     if (this.cancelPendingPermissions()) {
@@ -2374,7 +2438,7 @@ class AcpRuntime {
   }
 
   private isPermissionRequestCancelled(isRootSession: boolean, signal?: AbortSignal): boolean {
-    if (this.closing || this.processFailed || signal?.aborted) return true;
+    if (this.isInteractionClosed() || signal?.aborted) return true;
     return isRootSession && this.activePrompt?.cancelling === true;
   }
 
@@ -2435,6 +2499,43 @@ class AcpRuntime {
     });
   }
 
+  private promptForm(
+    request: AcpFormElicitationInput,
+    options: {
+      ownerSessionId: string;
+      toolName?: string;
+      toolCallId?: string;
+      title?: string;
+      turnId: string | undefined;
+    },
+    signal?: AbortSignal,
+  ): Promise<AcpFormElicitationResponse> {
+    const form = AcpFormElicitation.parse(request, {
+      toolName: options.toolName,
+      title: options.title,
+    });
+    if (!form) {
+      return Promise.resolve({ action: "decline" });
+    }
+    const permissionId = options.toolCallId
+      ? `elicitation:${options.toolCallId}:${++this.elicitationSequence}`
+      : `elicitation:${++this.elicitationSequence}`;
+    return new Promise((resolve) => {
+      this.openPermission(
+        {
+          kind: "elicitation",
+          ownerSessionId: options.ownerSessionId,
+          form,
+          resolve,
+          cancel: () => resolve({ action: "cancel" }),
+          turnId: options.turnId,
+        },
+        { id: permissionId, ...form.request },
+        signal,
+      );
+    });
+  }
+
   private async createElicitation(
     request: CreateElicitationRequest,
     signal?: AbortSignal,
@@ -2455,28 +2556,8 @@ class AcpRuntime {
         : undefined;
     const toolName =
       isRootSession && toolCallId ? this.toolCalls.get(toolCallId)?.presentation.name : undefined;
-    const form = AcpFormElicitation.parse(request, { toolName });
-    if (!form) {
-      return { action: "decline" };
-    }
-    const permissionId = toolCallId
-      ? `elicitation:${toolCallId}:${++this.elicitationSequence}`
-      : `elicitation:${++this.elicitationSequence}`;
     const turnId = isRootSession ? this.activePrompt?.turnId : undefined;
-    return new Promise((resolve) => {
-      this.openPermission(
-        {
-          kind: "elicitation",
-          ownerSessionId,
-          form,
-          resolve,
-          cancel: () => resolve({ action: "cancel" }),
-          turnId,
-        },
-        { id: permissionId, ...form.request },
-        signal,
-      );
-    });
+    return this.promptForm(request, { ownerSessionId, toolName, toolCallId, turnId }, signal);
   }
 
   private shouldBypassSessionUpdateRouter(message: unknown): boolean {
@@ -3448,6 +3529,7 @@ class AcpRuntime {
     const active = this.steerableTurn();
     if (
       !active ||
+      this.connection.signal.aborted ||
       !this.options.options.acpOptions?.deferTurnOnRunningTools ||
       (!active.deferred && (!this.steerPendingPrompt || active.wirePromptsInFlight === 0))
     ) {

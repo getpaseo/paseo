@@ -211,7 +211,20 @@ export interface AcpIncomingRequest {
   params: JsonValue;
 }
 
+export interface AcpFormElicitationRequest {
+  message: string;
+  requestedSchema: Readonly<Record<string, JsonValue>>;
+  title?: string;
+}
+
+export type AcpFormElicitationResult =
+  | { action: "accept"; content: Record<string, JsonValue> }
+  | { action: "decline" }
+  | { action: "cancel" };
+
 export interface AcpRequestContext extends AcpContext {
+  /** The agent's own id for this session. Absent until the agent has opened it. */
+  readonly nativeSessionId?: string;
   /**
    * Asks the user and resolves with their answer. Resolves `{ behavior: "deny" }` without an
    * answer when the turn ends or is stopped, the session closes, or the agent disconnects.
@@ -221,6 +234,13 @@ export interface AcpRequestContext extends AcpContext {
   promptPermission(
     request: Omit<ProviderPermissionRequest, "id">,
   ): Promise<ProviderPermissionResponse>;
+  /**
+   * Shows an MCP form elicitation on the question card and resolves with the user's answer.
+   * Resolves `{ action: "cancel" }` when the turn ends or is stopped, the session closes, the agent
+   * disconnects, or the agent withdraws the request, including before this is called. Declines at
+   * once when no turn was running as the request arrived or when `requestedSchema` is unsupported.
+   */
+  promptFormElicitation(request: AcpFormElicitationRequest): Promise<AcpFormElicitationResult>;
   /** Publishes an update to the session. */
   emit(update: AcpVendorUpdate): void;
   /**

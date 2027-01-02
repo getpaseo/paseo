@@ -15,6 +15,7 @@ import type {
 import { z } from "zod";
 import { selectGrokAuthMethod } from "./auth.js";
 import { grokEnv } from "./cli.js";
+import { grokElicitRequest } from "./elicit.js";
 import { mapGrokError } from "./errors.js";
 import { createGrokInstallation } from "./installation.js";
 import {
@@ -25,8 +26,8 @@ import {
   resolveGrokContextWindow,
   resolveGrokModelSelection,
 } from "./models.js";
-import { approveGrokPlan, grokPlanTimeline } from "./plan.js";
-import { askGrokQuestions } from "./questions.js";
+import { grokPlanRequest, grokPlanTimeline } from "./plan.js";
+import { grokQuestionRequest } from "./questions.js";
 import { checkGrokStatus } from "./status.js";
 import { steerGrokPrompt } from "./steer.js";
 import { createGrokSubagentObserver } from "./subagents.js";
@@ -77,18 +78,33 @@ const fullAccessMode = {
   permissionTier: "dangerous",
 } as const;
 
-type ExtensionAnswer = (
-  params: unknown,
-  context: AcpRequestContext,
-) => Promise<Extract<AcpRequestResult, { handled: true }>["result"]>;
+type ExtensionReply = Extract<AcpRequestResult, { handled: true }>["result"];
+
+interface ExtensionRequest {
+  answer(params: unknown, context: AcpRequestContext): Promise<ExtensionReply>;
+  /** The reply when the request names another session. */
+  refusal: ExtensionReply;
+}
 
 // What Grok asks the client, under either spelling of its extension prefix.
-const extensionRequests = new Map<string, ExtensionAnswer>([
-  ["_x.ai/ask_user_question", askGrokQuestions],
-  ["x.ai/ask_user_question", askGrokQuestions],
-  ["_x.ai/exit_plan_mode", approveGrokPlan],
-  ["x.ai/exit_plan_mode", approveGrokPlan],
+const extensionRequests = new Map<string, ExtensionRequest>([
+  ["_x.ai/ask_user_question", grokQuestionRequest],
+  ["x.ai/ask_user_question", grokQuestionRequest],
+  ["_x.ai/exit_plan_mode", grokPlanRequest],
+  ["x.ai/exit_plan_mode", grokPlanRequest],
+  ["_x.ai/mcp/elicit", grokElicitRequest],
+  ["x.ai/mcp/elicit", grokElicitRequest],
 ]);
+
+const requestOwnerSchema = z.object({ sessionId: z.string().optional() });
+
+// Another session's request, such as a subagent's, must not be asked in this one.
+function namesThisSession(params: unknown, context: AcpRequestContext): boolean {
+  const owner = requestOwnerSchema.safeParse(params);
+  if (!owner.success) return false;
+  const { sessionId } = owner.data;
+  return sessionId === undefined || sessionId === context.nativeSessionId;
+}
 
 // Grok answers extension requests with the payload under a second `result`.
 const extensionResultSchema = z.object({ result: z.json() });
@@ -173,9 +189,10 @@ function createGrokTransformer() {
       return "handled";
     },
     async request({ method, params }, context) {
-      const answer = extensionRequests.get(method);
-      if (!answer) return { handled: false };
-      return { handled: true, result: await answer(params, context) };
+      const extension = extensionRequests.get(method);
+      if (!extension) return { handled: false };
+      if (!namesThisSession(params, context)) return { handled: true, result: extension.refusal };
+      return { handled: true, result: await extension.answer(params, context) };
     },
     steer: steerGrokPrompt,
     notification(notification, context) {
