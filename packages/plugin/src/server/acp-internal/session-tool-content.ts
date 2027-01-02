@@ -1,3 +1,4 @@
+import type { ProviderToolCallDetail } from "../provider.js";
 import { contentBlockToText } from "./session-message-assembler.js";
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -42,13 +43,7 @@ export function shouldCollapseToSubAgentDetail(
   return sessionIds.length === 1 && !hasRichNonSessionOutput(content);
 }
 
-export interface SubAgentToolCallDetail {
-  type: "sub_agent";
-  childSessionId: string;
-  description: string;
-  subAgentType?: string;
-  log: string;
-}
+export type SubAgentToolCallDetail = Extract<ProviderToolCallDetail, { type: "sub_agent" }>;
 
 /**
  * Builds a `sub_agent` tool call detail when tool call content collapses to a single

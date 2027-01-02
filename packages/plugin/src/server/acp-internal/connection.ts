@@ -2823,16 +2823,7 @@ class AcpRuntime {
       this.emitSubagentEvent({
         type: "timeline.item",
         sessionId: child.routingSessionId,
-        item: {
-          type: "todo",
-          id: "acp-plan",
-          items: update.entries.map((entry, index) => ({
-            id: String(index),
-            text: entry.content,
-            completed: entry.status === "completed",
-            status: entry.status,
-          })),
-        },
+        item: planUpdateToTodoItem(update),
       });
       return;
     }
@@ -2840,11 +2831,7 @@ class AcpRuntime {
       this.emitSubagentEvent({
         type: "timeline.item",
         sessionId: child.routingSessionId,
-        item: {
-          type: "compaction",
-          id: update.compactionId,
-          status: update.status === "completed" ? "completed" : "loading",
-        },
+        item: compactionUpdateToTimelineItem(update),
       });
     }
     // Ignore child available_commands_update, config_option_update, current_mode_update,
@@ -2874,24 +2861,10 @@ class AcpRuntime {
     const id = this.resolveChunkIdIn(child.fallbackChunkIds, kind, update.messageId);
     const text = `${child.messages.get(id) ?? ""}${chunkText}`;
     child.messages.set(id, text);
-    const item: ProviderTimelineItem =
-      kind === "user_message_chunk"
-        ? {
-            type: "user_message",
-            id,
-            text,
-            ...(update.messageId ? { messageId: update.messageId } : {}),
-          }
-        : {
-            type: kind === "agent_message_chunk" ? "assistant_message" : "reasoning",
-            id,
-            text,
-            ...(kind === "agent_message_chunk" ? { messageId: update.messageId ?? undefined } : {}),
-          };
     this.emitSubagentEvent({
       type: "timeline.item",
       sessionId: child.routingSessionId,
-      item,
+      item: chunkUpdateToTimelineItem({ kind, id, text, messageId: update.messageId }),
     });
   }
 
@@ -2998,14 +2971,12 @@ class AcpRuntime {
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
-        item: {
-          type: update.sessionUpdate === "agent_message_chunk" ? "assistant_message" : "reasoning",
+        item: chunkUpdateToTimelineItem({
+          kind: update.sessionUpdate,
           id,
           text,
-          ...(update.sessionUpdate === "agent_message_chunk"
-            ? { messageId: update.messageId ?? undefined }
-            : {}),
-        },
+          messageId: update.messageId,
+        }),
       });
       this.noteDeferredChunk(update.sessionUpdate, wireSeq);
       return;
@@ -3035,12 +3006,12 @@ class AcpRuntime {
     this.emit({
       type: "timeline.item",
       sessionId: this.options.boundarySessionId,
-      item: {
-        type: "user_message",
+      item: chunkUpdateToTimelineItem({
+        kind: "user_message_chunk",
         id,
         text,
-        ...(update.messageId ? { messageId: update.messageId } : {}),
-      },
+        messageId: update.messageId,
+      }),
     });
   }
 
@@ -3080,16 +3051,7 @@ class AcpRuntime {
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
-        item: {
-          type: "todo",
-          id: "acp-plan",
-          items: update.entries.map((entry, index) => ({
-            id: String(index),
-            text: entry.content,
-            completed: entry.status === "completed",
-            status: entry.status,
-          })),
-        },
+        item: planUpdateToTodoItem(update),
       });
       return;
     }
@@ -3137,11 +3099,7 @@ class AcpRuntime {
       return;
     }
     if (update.sessionUpdate === "compaction_update") {
-      this.publishCompaction({
-        type: "compaction",
-        id: update.compactionId,
-        status: update.status === "completed" ? "completed" : "loading",
-      });
+      this.publishCompaction(compactionUpdateToTimelineItem(update));
     }
   }
 
@@ -5137,6 +5095,53 @@ async function settlesWithin(promise: Promise<void>, timeoutMs: number): Promise
   } finally {
     if (timer !== null) clearTimeout(timer);
   }
+}
+
+function planUpdateToTodoItem(
+  update: Extract<SessionUpdate, { sessionUpdate: "plan" }>,
+): Extract<ProviderTimelineItem, { type: "todo" }> {
+  return {
+    type: "todo",
+    id: "acp-plan",
+    items: update.entries.map((entry, index) => ({
+      id: String(index),
+      text: entry.content,
+      completed: entry.status === "completed",
+      status: entry.status,
+    })),
+  };
+}
+
+function compactionUpdateToTimelineItem(
+  update: Extract<SessionUpdate, { sessionUpdate: "compaction_update" }>,
+): Extract<ProviderTimelineItem, { type: "compaction" }> {
+  return {
+    type: "compaction",
+    id: update.compactionId,
+    status: update.status === "completed" ? "completed" : "loading",
+  };
+}
+
+function chunkUpdateToTimelineItem(input: {
+  kind: FallbackChunkKind;
+  id: string;
+  text: string;
+  messageId: string | null | undefined;
+}): ProviderTimelineItem {
+  if (input.kind === "user_message_chunk") {
+    return {
+      type: "user_message",
+      id: input.id,
+      text: input.text,
+      ...(input.messageId ? { messageId: input.messageId } : {}),
+    };
+  }
+  return {
+    type: input.kind === "agent_message_chunk" ? "assistant_message" : "reasoning",
+    id: input.id,
+    text: input.text,
+    ...(input.kind === "agent_message_chunk" ? { messageId: input.messageId ?? undefined } : {}),
+  };
 }
 
 function abortError(signal: AbortSignal): Error {

@@ -39,6 +39,10 @@ export const PROVIDER_CAPABILITIES = [
 
 export type ProviderCapability = (typeof PROVIDER_CAPABILITIES)[number];
 
+export const PROVIDER_SUBSESSION_STATUSES = ["running", "completed", "failed", "canceled"] as const;
+
+export type ProviderSubsessionStatus = (typeof PROVIDER_SUBSESSION_STATUSES)[number];
+
 export const ProviderCatalogRefreshModeSchema = z.enum(["background", "on_demand"]);
 
 export type ProviderCatalogRefreshMode = z.infer<typeof ProviderCatalogRefreshModeSchema>;
@@ -871,7 +875,7 @@ export type ProviderEvent =
       /** ID of the spawning tool call in the direct parent's timeline. */
       toolCallId?: string;
       /** Initial subsession status. Defaults to `"running"` when omitted. */
-      status?: "running" | "completed" | "failed" | "canceled";
+      status?: ProviderSubsessionStatus;
       /** Optional initial subtitle shown beside the subsession status (e.g. `"State unknown"`). */
       subtitle?: string | null;
       capabilities: readonly string[];
@@ -889,7 +893,7 @@ export type ProviderEvent =
       cwd?: string | null;
       toolCallId?: string | null;
       subtitle?: string | null;
-      status?: "running" | "completed" | "failed" | "canceled";
+      status?: ProviderSubsessionStatus;
     }
   | { type: "session.ready"; requestId?: string; sessionId: string }
   | { type: "session.closed"; sessionId: string; error?: ProviderError }
@@ -1680,7 +1684,7 @@ const providerPermissionRequestSchema: z.ZodType<ProviderPermissionRequest> = z
   })
   .strip();
 
-const subsessionStatusSchema = z.enum(["running", "completed", "failed", "canceled"]);
+const subsessionStatusSchema = z.enum(PROVIDER_SUBSESSION_STATUSES);
 
 export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnion("type", [
   z.object({ type: z.literal("catalog"), requestId: idSchema, catalog: catalogSchema }).strip(),

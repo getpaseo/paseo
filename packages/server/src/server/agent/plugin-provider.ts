@@ -37,6 +37,7 @@ import {
   type ProviderPrompt,
   type ProviderRegistration,
   type ProviderSessionConfig,
+  type ProviderSubsessionStatus,
   type ProviderContent,
   type ProviderTimelineItem,
 } from "@getpaseo/plugin/server/provider";
@@ -1616,21 +1617,21 @@ class PluginAgentClient implements AgentClient {
       return;
     }
     const closedDuringAttach: ClosedAttachedChild[] = [];
-    this.attachChildToRoot(root, session, opened, closedDuringAttach);
+    this.attachChildToRoot({ root, session, opened, closedDuringAttach });
     this.drainPendingChildren(closedDuringAttach);
     this.pruneClosedAttachedChildren(closedDuringAttach);
   }
 
-  private attachChildToRoot(
-    root: PluginAgentSession,
-    session: ProviderRuntimeSession,
-    opened: Extract<ProviderEvent, { type: "session.opened" }>,
-    closedDuringAttach: ClosedAttachedChild[],
-  ): void {
-    const isOpen = root.attachChild(session, opened);
-    this.rootsBySession.set(session.id, root);
+  private attachChildToRoot(input: {
+    root: PluginAgentSession;
+    session: ProviderRuntimeSession;
+    opened: Extract<ProviderEvent, { type: "session.opened" }>;
+    closedDuringAttach: ClosedAttachedChild[];
+  }): void {
+    const isOpen = input.root.attachChild(input.session, input.opened);
+    this.rootsBySession.set(input.session.id, input.root);
     if (!isOpen) {
-      closedDuringAttach.push({ root, sessionId: session.id });
+      input.closedDuringAttach.push({ root: input.root, sessionId: input.session.id });
     }
   }
 
@@ -1654,7 +1655,12 @@ class PluginAgentClient implements AgentClient {
           continue;
         }
         this.pendingChildren.splice(index, 1);
-        this.attachChildToRoot(root, pending.session, pending.opened, closedDuringAttach);
+        this.attachChildToRoot({
+          root,
+          session: pending.session,
+          opened: pending.opened,
+          closedDuringAttach,
+        });
         attached = true;
       }
     }
@@ -1703,10 +1709,7 @@ class PluginAgentSession implements AgentSession {
     { session: ProviderRuntimeSession; childId: string; unsubscribe: () => void }
   >();
   private readonly childSnapshots = new Map<string, Map<string, TimelineTextSnapshot>>();
-  private readonly childStatuses = new Map<
-    string,
-    "running" | "completed" | "failed" | "canceled"
-  >();
+  private readonly childStatuses = new Map<string, ProviderSubsessionStatus>();
   private replayedSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] = [];
   private readonly pendingLiveSubagentEvents: Extract<
     AgentStreamEvent,
@@ -2134,7 +2137,15 @@ class PluginAgentSession implements AgentSession {
     let childClosed = false;
     let attaching = true;
     const unsubscribe = child.attach((event) => {
-      if (this.acceptChildEvent(child.id, childId, event, snapshots, attaching)) {
+      if (
+        this.acceptChildEvent({
+          childSessionId: child.id,
+          childId,
+          event,
+          snapshots,
+          deferIdentityCleanup: attaching,
+        })
+      ) {
         childClosed = true;
       }
     });
@@ -2437,12 +2448,13 @@ class PluginAgentSession implements AgentSession {
     });
   }
 
-  private acceptChildTerminal(
-    childSessionId: string,
-    childId: string,
-    event: Extract<ProviderEvent, { type: "session.runtime_failed" | "session.closed" }>,
-    deferIdentityCleanup: boolean,
-  ): boolean {
+  private acceptChildTerminal(input: {
+    childSessionId: string;
+    childId: string;
+    event: Extract<ProviderEvent, { type: "session.runtime_failed" | "session.closed" }>;
+    deferIdentityCleanup: boolean;
+  }): boolean {
+    const { childSessionId, childId, event, deferIdentityCleanup } = input;
     const isRunning = this.childStatuses.get(childSessionId) === "running";
     if (event.type === "session.closed" && event.error) {
       this.childStatuses.set(childSessionId, "failed");
@@ -2470,13 +2482,14 @@ class PluginAgentSession implements AgentSession {
     return true;
   }
 
-  private acceptChildEvent(
-    childSessionId: string,
-    childId: string,
-    event: ProviderEvent,
-    snapshots: Map<string, TimelineTextSnapshot>,
-    deferIdentityCleanup: boolean,
-  ): boolean {
+  private acceptChildEvent(input: {
+    childSessionId: string;
+    childId: string;
+    event: ProviderEvent;
+    snapshots: Map<string, TimelineTextSnapshot>;
+    deferIdentityCleanup: boolean;
+  }): boolean {
+    const { childSessionId, childId, event, snapshots, deferIdentityCleanup } = input;
     if (event.type === "timeline.item") {
       const item = mapTimelineItem(event.item, snapshots);
       if (item) {
@@ -2503,7 +2516,12 @@ class PluginAgentSession implements AgentSession {
       return false;
     }
     if (event.type === "session.runtime_failed" || event.type === "session.closed") {
-      return this.acceptChildTerminal(childSessionId, childId, event, deferIdentityCleanup);
+      return this.acceptChildTerminal({
+        childSessionId,
+        childId,
+        event,
+        deferIdentityCleanup,
+      });
     }
     return false;
   }
