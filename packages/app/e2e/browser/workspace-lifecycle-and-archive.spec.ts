@@ -25,7 +25,6 @@ import {
   openArchivedAgentsFromCommandCenter,
   openArchivedAgentsMenu,
   reconnectWithFailingArchivedAgents,
-  reopenArchivedAgentsMenu,
   scrollArchivedAgentsUntil,
   searchArchivedAgents,
   seedArchivedAgents,
@@ -708,8 +707,7 @@ test.describe("Workspace archived agents", () => {
       await closeActiveAgentWithShortcut(page, pelican.id);
       await selectWorkspaceAgentTab(page, quokka.id);
       await closeActiveAgentWithShortcut(page, quokka.id);
-      await openArchivedAgentsMenu(page);
-      await expectArchivedAgentsMenu(page, [quokka.title, pelican.title]);
+      await openArchivedAgentsMenu(page, { expectedTitles: [quokka.title, pelican.title] });
     });
 
     await test.step("an agent archived while the menu is open joins it", async () => {
@@ -755,13 +753,12 @@ test.describe("Workspace archived agents", () => {
     const gate = await installDaemonWebSocketGate(page);
     await page.goto(buildHostWorkspaceRoute(getServerId(), workspaceId));
     await waitForWorkspaceTabsVisible(page);
-    await openArchivedAgentsMenu(page);
-    await expectArchivedAgentsMenu(page, [otter.title, heron.title]);
+    await openArchivedAgentsMenu(page, { expectedTitles: [otter.title, heron.title] });
 
     const refresh = await reconnectWithFailingArchivedAgents(page, gate);
 
     await test.step("the rows stay, with no load error", async () => {
-      await reopenArchivedAgentsMenu(page, [otter.title, heron.title]);
+      await openArchivedAgentsMenu(page, { expectedTitles: [otter.title, heron.title] });
       expect(await refresh.sawLoadError()).toBe(false);
     });
 
@@ -771,7 +768,9 @@ test.describe("Workspace archived agents", () => {
         titles: [`Marmot ${nonce}`],
       });
       await refresh.recover();
-      await reopenArchivedAgentsMenu(page, [marmot.title, otter.title, heron.title]);
+      await openArchivedAgentsMenu(page, {
+        expectedTitles: [marmot.title, otter.title, heron.title],
+      });
     });
   });
 
@@ -798,8 +797,7 @@ test.describe("Workspace archived agents", () => {
     await waitForWorkspaceTabsVisible(page);
 
     await test.step("the menu fills its rows with agents that have no parent", async () => {
-      await openArchivedAgentsMenu(page);
-      await expectArchivedAgentsMenu(page, roots.slice(0, 5));
+      await openArchivedAgentsMenu(page, { expectedTitles: roots.slice(0, 5) });
     });
 
     await test.step("Show all lists only them, with and without a search", async () => {
@@ -822,8 +820,7 @@ test.describe("Workspace archived agents", () => {
     await page.goto(buildHostWorkspaceRoute(getServerId(), workspaceId));
 
     await test.step("the menu page lists them and opens one", async () => {
-      await openArchivedAgentsMenu(page);
-      await expectArchivedAgentsMenu(page, [otter.title, heron.title]);
+      await openArchivedAgentsMenu(page, { expectedTitles: [otter.title, heron.title] });
       await openArchivedAgentFromMenu(page, heron.title);
       await expect(page.getByText("This agent is archived").filter({ visible: true })).toBeVisible({
         timeout: 30_000,

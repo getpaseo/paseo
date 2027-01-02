@@ -15,6 +15,8 @@ import type { SeedDaemonClient } from "./seed-client";
 import { seedSubagent } from "./subagents";
 
 const LIST_TITLE = "Archived agents";
+const LIST_TITLE_PATTERN = new RegExp(`^${LIST_TITLE}`);
+const MENU_OPEN_ATTEMPT = { timeout: 2_000 };
 
 interface ArchivingClient extends IdleAgentSeedClient {
   archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
@@ -61,34 +63,40 @@ function menuItem(page: Page, name: string | RegExp): Locator {
   return page.getByRole("menuitem", { name }).filter({ visible: true });
 }
 
-/** Opens the workspace header menu and its Archived agents page or flyout. */
-export async function openArchivedAgentsMenu(
-  page: Page,
-  options?: { timeout: number },
-): Promise<void> {
-  await page.getByTestId("workspace-header-menu-trigger").filter({ visible: true }).click(options);
-  await menuItem(page, new RegExp(`^${LIST_TITLE}`)).click(options);
+function archivedAgentsMenuContent(page: Page): Locator {
+  return page.locator('[data-testid^="archived-agents-menu-"]:visible');
 }
 
 /**
- * For after a reconnect, when the header can remount and close its menu at no set moment: opens
- * the menu until it lists exactly these agents.
+ * Opens the workspace header menu and its Archived agents page or flyout, retrying if an initial
+ * layout transition or reconnect remounts the header and closes the menu mid-sequence.
+ *
+ * When `expectedTitles` is provided, keeps retrying until the opened menu lists those agents in
+ * order.
  */
-export async function reopenArchivedAgentsMenu(
+export async function openArchivedAgentsMenu(
   page: Page,
-  titles: readonly string[],
+  options?: { expectedTitles?: readonly string[] },
 ): Promise<void> {
-  const attempt = { timeout: 2_000 };
   await expect(async () => {
-    await page.keyboard.press("Escape");
-    await openArchivedAgentsMenu(page, attempt);
-    await expectArchivedAgentsMenu(page, titles, attempt);
+    await closeHeaderMenu(page, MENU_OPEN_ATTEMPT);
+    await page
+      .getByTestId("workspace-header-menu-trigger")
+      .filter({ visible: true })
+      .click(MENU_OPEN_ATTEMPT);
+    await menuItem(page, LIST_TITLE_PATTERN).click(MENU_OPEN_ATTEMPT);
+    if (options?.expectedTitles) {
+      await expectArchivedAgentsMenu(page, options.expectedTitles, MENU_OPEN_ATTEMPT);
+    } else {
+      await expect(archivedAgentsMenuContent(page).first()).toBeVisible(MENU_OPEN_ATTEMPT);
+    }
   }).toPass({ timeout: 60_000 });
 }
 
-export async function closeHeaderMenu(page: Page): Promise<void> {
+export async function closeHeaderMenu(page: Page, options?: { timeout: number }): Promise<void> {
   await page.keyboard.press("Escape");
-  await expect(menuItem(page, new RegExp(`^${LIST_TITLE}`))).toHaveCount(0);
+  await expect(menuItem(page, LIST_TITLE_PATTERN)).toHaveCount(0, options);
+  await expect(archivedAgentsMenuContent(page)).toHaveCount(0, options);
 }
 
 /** The menu lists exactly these agents, latest archived first. */
@@ -100,9 +108,9 @@ export async function expectArchivedAgentsMenu(
   const rows = page.locator('[data-testid^="archived-agents-menu-agent-"]:visible');
   await expect(rows).toHaveCount(titles.length, options);
   for (const [index, title] of titles.entries()) {
-    await expect(rows.nth(index)).toContainText(title);
+    await expect(rows.nth(index)).toContainText(title, options);
   }
-  await expect(menuItem(page, "Show all")).toBeVisible();
+  await expect(menuItem(page, "Show all")).toBeVisible(options);
 }
 
 export async function expectArchivedAgentsMenuEmpty(page: Page): Promise<void> {
