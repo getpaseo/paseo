@@ -22,6 +22,9 @@ function keychainReturning(token: string | null): CursorKeychainReader {
   return async () => token;
 }
 
+const usageEndpoint = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
+const planEndpoint = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo";
+
 function jwtFor(sub: string, nonce: string): string {
   return `e30.${Buffer.from(JSON.stringify({ sub, nonce })).toString("base64url")}.signature`;
 }
@@ -63,12 +66,12 @@ function writeCursorAuthJsonAt(dir: string, accessToken: string): void {
   writeFileSync(join(dir, "auth.json"), JSON.stringify({ accessToken }));
 }
 
-function mockFetch(handlers: Map<string, () => Response>): typeof fetch {
-  return vi.fn(async (url: RequestInfo | URL) => {
+function mockFetch(handlers: Map<string, (init?: RequestInit) => Response>): typeof fetch {
+  return vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const key = url.toString();
     const handler = handlers.get(key);
     if (!handler) throw new Error(`Unmocked fetch: ${key}`);
-    return handler();
+    return handler(init);
   }) as unknown as typeof fetch;
 }
 
@@ -181,6 +184,89 @@ describe("cursor usage source", () => {
           limit: 40,
           resetsAt: null,
         }),
+      ],
+    });
+  });
+
+  function usageWithPlan(planHandler: (init?: RequestInit) => Response, apiPercentUsed = 0) {
+    return mockFetch(
+      new Map([
+        [
+          usageEndpoint,
+          () =>
+            jsonResponse({
+              billingCycleEnd: "2027-01-02T18:03:47.000Z",
+              planUsage: { totalPercentUsed: 51, autoPercentUsed: 100, apiPercentUsed },
+            }),
+        ],
+        [planEndpoint, planHandler],
+      ]),
+    );
+  }
+
+  it.each([
+    ["Free", "Free", 0],
+    [" hObBy ", "Hobby", 0],
+    ["free", "Free", 12.5],
+  ] as const)(
+    "suppresses the Third Party window on verified %s plans",
+    async (planName, expectedLabel, apiPercentUsed) => {
+      process.env["CURSOR_ACCESS_TOKEN"] = "fixture-token";
+      const planRequests: Array<RequestInit | undefined> = [];
+      const api = usageWithPlan((init) => {
+        planRequests.push(init);
+        return jsonResponse({ planInfo: { planName } });
+      }, apiPercentUsed);
+
+      const report = await fetchFirst(api);
+
+      expect(report).toMatchObject({
+        status: "available",
+        planLabel: expectedLabel,
+        windows: [
+          expect.objectContaining({ id: "plan_usage", usedPct: 51, summary: true }),
+          expect.objectContaining({ id: "cursor_usage", usedPct: 100 }),
+        ],
+      });
+      expect(planRequests).toEqual([
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({ Authorization: "Bearer fixture-token" }),
+          body: "{}",
+          redirect: "error",
+          signal: expect.any(AbortSignal),
+        }),
+      ]);
+    },
+  );
+
+  it.each([
+    ["Pro", () => jsonResponse({ planInfo: { planName: "Pro" } })],
+    ["Pro+", () => jsonResponse({ planInfo: { planName: "Pro+" } })],
+    ["Ultra", () => jsonResponse({ planInfo: { planName: "Ultra" } })],
+    ["Enterprise", () => jsonResponse({ planInfo: { planName: "Enterprise" } })],
+    ["unknown", () => jsonResponse({ planInfo: { planName: "Free trial" } })],
+    ["missing", () => jsonResponse({})],
+    ["malformed", () => jsonResponse({ planInfo: { planName: 42 } })],
+    ["rejected", () => jsonResponse({ planInfo: { planName: "Free" } }, 403)],
+    [
+      "offline",
+      () => {
+        throw new TypeError("offline");
+      },
+    ],
+  ] as const)("keeps the Third Party window when the plan is %s", async (_plan, planHandler) => {
+    process.env["CURSOR_ACCESS_TOKEN"] = "fixture-token";
+
+    const report = await fetchFirst(usageWithPlan(planHandler, 25));
+
+    expect(report).toMatchObject({
+      status: "available",
+      planLabel: undefined,
+      windows: [
+        expect.objectContaining({ id: "plan_usage", usedPct: 51, summary: true }),
+        expect.objectContaining({ id: "cursor_usage", usedPct: 100 }),
+        expect.objectContaining({ id: "third_party_usage", label: "Third Party", usedPct: 25 }),
       ],
     });
   });
@@ -543,9 +629,20 @@ describe("cross-platform credential discovery and encrypted token handling", () 
   const encryptedV99 = `cursor-safe-storage:v99:${Buffer.from("ciphertext").toString("base64")}`;
   let homeDir: string;
   let originalEnv: Record<string, string | undefined>;
-  let authorizations: Array<string | null>;
-  const recordingFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
-    authorizations.push(new Headers(init?.headers).get("Authorization"));
+  let requests: Array<{ url: string; authorization: string | null }>;
+  const expectDashboardAuthorizations = (token: string) => {
+    const authorization = `Bearer ${token}`;
+    expect(requests).toEqual(
+      expect.arrayContaining([
+        { url: usageEndpoint, authorization },
+        { url: planEndpoint, authorization },
+      ]),
+    );
+    expect(requests.filter((request) => request.authorization !== authorization)).toEqual([]);
+  };
+  const recordingFetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const authorization = new Headers(init?.headers).get("Authorization");
+    requests.push({ url: String(url), authorization });
     return jsonResponse({
       planUsage: { totalPercentUsed: 20, autoPercentUsed: 19, apiPercentUsed: 42 },
       billingCycleStart: null,
@@ -567,7 +664,7 @@ describe("cross-platform credential discovery and encrypted token handling", () 
     ]) {
       delete process.env[key];
     }
-    authorizations = [];
+    requests = [];
   });
 
   afterEach(() => {
@@ -620,7 +717,7 @@ describe("cross-platform credential discovery and encrypted token handling", () 
       await expect(fetchUsage(input, recordingFetch, { platform, readKeychain })).rejects.toThrow(
         "Cursor login store no longer exists",
       );
-      expect(authorizations).toEqual([]);
+      expect(requests).toEqual([]);
     });
   });
 
@@ -640,7 +737,7 @@ describe("cross-platform credential discovery and encrypted token handling", () 
       accounts[0]!.input as Parameters<typeof fetchUsage>[0],
       recordingFetch,
     );
-    expect(authorizations).toEqual(["Bearer cursor_cli_jwt"]);
+    expectDashboardAuthorizations("cursor_cli_jwt");
     expect(report.status).toBe("available");
   });
 
@@ -680,7 +777,7 @@ describe("cross-platform credential discovery and encrypted token handling", () 
       recordingFetch,
       { platform: "darwin", readKeychain },
     );
-    expect(authorizations).toEqual([`Bearer ${jwtFor("user-mac", "keychain")}`]);
+    expectDashboardAuthorizations(jwtFor("user-mac", "keychain"));
     expect(report).toMatchObject({
       status: "available",
       windows: [
@@ -716,7 +813,7 @@ describe("cross-platform credential discovery and encrypted token handling", () 
       recordingFetch,
       { platform: "darwin", readKeychain },
     );
-    expect(authorizations).toEqual(["Bearer cursor_keychain_jwt"]);
+    expectDashboardAuthorizations("cursor_keychain_jwt");
     expect(report.status).toBe("available");
   });
 
