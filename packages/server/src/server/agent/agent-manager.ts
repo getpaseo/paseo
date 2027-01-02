@@ -9477,15 +9477,14 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     options: HandleStreamEventOptions | undefined,
   ): boolean {
-    return (
-      this.shuttingDown &&
-      !options?.fromHistory &&
-      agent.lifecycle !== "running" &&
-      !agent.activeForegroundTurnId &&
-      !agent.activeTurnId &&
-      !this.runs.hasRun(agent.id) &&
-      !agent.pendingTurnClaim
-    );
+    const isLiveDuringShutdown = this.shuttingDown && !options?.fromHistory;
+    if (!isLiveDuringShutdown) return false;
+    const hasActiveTurn =
+      agent.lifecycle === "running" ||
+      agent.activeForegroundTurnId !== null ||
+      agent.activeTurnId !== null;
+    const hasPendingWork = this.runs.hasRun(agent.id) || agent.pendingTurnClaim !== null;
+    return !hasActiveTurn && !hasPendingWork;
   }
 
   private finishStreamEvent(

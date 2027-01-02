@@ -2217,6 +2217,7 @@ test("an idle Claude runtime killed by the same stop signal does not fail its ag
     return true;
   }) as ChildProcess["kill"];
   const spawnSpy = vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);
+  onTestFinished(() => spawnSpy.mockRestore());
   let spawnClaude: Options["spawnClaudeCodeProcess"];
   const turnEvents: unknown[] = [
     {
@@ -2302,7 +2303,6 @@ test("an idle Claude runtime killed by the same stop signal does not fail its ag
     expect((await agentStorage.get(agent.id))?.lastError ?? undefined).toBeUndefined();
   } finally {
     if (!stopped) await handle.daemon.stop().catch(() => undefined);
-    spawnSpy.mockRestore();
     await rm(path.dirname(handle.paseoHome), { recursive: true, force: true });
     await rm(handle.workDir, { recursive: true, force: true });
   }

@@ -10873,13 +10873,17 @@ test("preserves terminal fallback when no active turn identity was observed", as
   );
 });
 
-async function startIdleAgentForRuntimeExit(label: string) {
+async function setupShutdownRuntimeAgent<TSession extends TestAgentSession = TestAgentSession>(
+  label: string,
+  createSession: (config: AgentSessionConfig) => TSession = (config) =>
+    new TestAgentSession(config) as TSession,
+) {
   const workdir = mkdtempSync(join(tmpdir(), `agent-manager-${label}-`));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
-  let session: TestAgentSession | null = null;
+  let session: TSession | null = null;
   class CapturingClient extends TestAgentClient {
     override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      session = new TestAgentSession(config);
+      session = createSession(config);
       return session;
     }
   }
@@ -10893,13 +10897,6 @@ async function startIdleAgentForRuntimeExit(label: string) {
   const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
   });
-  await manager.runAgent(agent.id, "finish a task");
-  await manager.flush();
-  expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
-  // Reading the finished turn clears its unread attention, like a user who saw it complete.
-  await manager.clearAgentAttention(agent.id);
-  await manager.flush();
-  attentionReasons.length = 0;
   const dispatchedStreamTypes: string[] = [];
   const dispatchedStateEvents: Array<{ lifecycle: string; lastSettledTurnId: string | null }> = [];
   manager.subscribe(
@@ -10919,15 +10916,6 @@ async function startIdleAgentForRuntimeExit(label: string) {
     await manager.flush();
     rmSync(workdir, { recursive: true, force: true });
   });
-  const runtimeExited = async () => {
-    // Providers like Claude and OMP report an idle runtime death as a turn failure with no turn of its own.
-    session!.pushEvent({
-      type: "turn_failed",
-      provider: "codex",
-      error: "Claude stopped unexpectedly (signal SIGTERM).",
-    });
-    await manager.flush();
-  };
   const systemErrors = async () =>
     (await readAllAgentTimelineItems(manager, agent.id)).filter(
       (item) => item.type === "assistant_message" && item.text.includes("[System Error]"),
@@ -10940,9 +10928,31 @@ async function startIdleAgentForRuntimeExit(label: string) {
     attentionReasons,
     dispatchedStreamTypes,
     dispatchedStateEvents,
-    runtimeExited,
     systemErrors,
   };
+}
+
+async function startIdleAgentForRuntimeExit(label: string) {
+  const fixture = await setupShutdownRuntimeAgent(label);
+  await fixture.manager.runAgent(fixture.agentId, "finish a task");
+  await fixture.manager.flush();
+  expect(fixture.manager.getAgent(fixture.agentId)?.lifecycle).toBe("idle");
+  // Reading the finished turn clears its unread attention, like a user who saw it complete.
+  await fixture.manager.clearAgentAttention(fixture.agentId);
+  await fixture.manager.flush();
+  fixture.attentionReasons.length = 0;
+  fixture.dispatchedStreamTypes.length = 0;
+  fixture.dispatchedStateEvents.length = 0;
+  const runtimeExited = async () => {
+    // Providers like Claude and OMP report an idle runtime death as a turn failure with no turn of its own.
+    fixture.session.pushEvent({
+      type: "turn_failed",
+      provider: "codex",
+      error: "Claude stopped unexpectedly (signal SIGTERM).",
+    });
+    await fixture.manager.flush();
+  };
+  return { ...fixture, runtimeExited };
 }
 
 test("an idle runtime that exits during daemon shutdown does not fail the agent", async () => {
@@ -10999,10 +11009,7 @@ test("an idle runtime that exits outside daemon shutdown still fails the agent",
 });
 
 test("a foreground turn that fails during daemon shutdown still fails the agent", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-shutdown-foreground-failure-"));
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
   const turnStarted = deferred<void>();
-  let session: FailingTurnSession | null = null;
   class FailingTurnSession extends TestAgentSession {
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "shutdown-foreground-turn";
@@ -11020,45 +11027,30 @@ test("a foreground turn that fails during daemon shutdown still fails the agent"
       });
     }
   }
-  class FailingTurnClient extends TestAgentClient {
-    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      session = new FailingTurnSession(config);
-      return session;
-    }
-  }
-  const manager = new AgentManager({
-    clients: { codex: new FailingTurnClient() },
-    registry: storage,
-    logger,
-  });
-  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
-    workspaceId: undefined,
-  });
-  onTestFinished(async () => {
-    await manager.closeAgent(agent.id).catch(() => undefined);
-    await manager.flush();
-    rmSync(workdir, { recursive: true, force: true });
-  });
+  const fixture = await setupShutdownRuntimeAgent(
+    "shutdown-foreground-failure",
+    (config) => new FailingTurnSession(config),
+  );
 
-  manager.beginShutdown();
-  const runPromise = manager.runAgent(agent.id, "keep working");
+  fixture.manager.beginShutdown();
+  const runPromise = fixture.manager.runAgent(fixture.agentId, "keep working");
   const expectedRejection = expect(runPromise).rejects.toThrow("Claude stopped mid-turn.");
   await turnStarted.promise;
-  session!.failTurn("shutdown-foreground-turn");
+  fixture.session.failTurn("shutdown-foreground-turn");
   await expectedRejection;
-  await manager.flush();
+  await fixture.manager.flush();
 
-  const failed = manager.getAgent(agent.id);
+  const failed = fixture.manager.getAgent(fixture.agentId);
   expect(failed?.lifecycle).toBe("error");
   expect(failed?.lastError).toBe("Claude stopped mid-turn.");
   expect(failed?.attention).toMatchObject({ requiresAttention: true, attentionReason: "error" });
-  expect(await readAllAgentTimelineItems(manager, agent.id)).toContainEqual(
+  expect(await readAllAgentTimelineItems(fixture.manager, fixture.agentId)).toContainEqual(
     expect.objectContaining({
       type: "assistant_message",
       text: expect.stringContaining("Claude stopped mid-turn."),
     }),
   );
-  expect(await storage.get(agent.id)).toMatchObject({
+  expect(await fixture.storage.get(fixture.agentId)).toMatchObject({
     lastStatus: "error",
     requiresAttention: true,
     attentionReason: "error",
@@ -11066,43 +11058,27 @@ test("a foreground turn that fails during daemon shutdown still fails the agent"
 });
 
 test("a pending foreground turn that fails before returning a turnId during daemon shutdown still fails the agent", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-shutdown-pending-start-failure-"));
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
   class RejectingStartSession extends TestAgentSession {
     override async startTurn(): Promise<{ turnId: string }> {
       throw new Error("Codex stopped before returning a turnId.");
     }
   }
-  class RejectingStartClient extends TestAgentClient {
-    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      return new RejectingStartSession(config);
-    }
-  }
-  const manager = new AgentManager({
-    clients: { codex: new RejectingStartClient() },
-    registry: storage,
-    logger,
-  });
-  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
-    workspaceId: undefined,
-  });
-  onTestFinished(async () => {
-    await manager.closeAgent(agent.id).catch(() => undefined);
-    await manager.flush();
-    rmSync(workdir, { recursive: true, force: true });
-  });
+  const fixture = await setupShutdownRuntimeAgent(
+    "shutdown-pending-start-failure",
+    (config) => new RejectingStartSession(config),
+  );
 
-  manager.beginShutdown();
-  await expect(manager.runAgent(agent.id, "keep working")).rejects.toThrow(
+  fixture.manager.beginShutdown();
+  await expect(fixture.manager.runAgent(fixture.agentId, "keep working")).rejects.toThrow(
     "Codex stopped before returning a turnId.",
   );
-  await manager.flush();
+  await fixture.manager.flush();
 
-  const failed = manager.getAgent(agent.id);
+  const failed = fixture.manager.getAgent(fixture.agentId);
   expect(failed?.lifecycle).toBe("error");
   expect(failed?.lastError).toBe("Codex stopped before returning a turnId.");
   expect(failed?.attention).toMatchObject({ requiresAttention: true, attentionReason: "error" });
-  expect(await readAllAgentTimelineItems(manager, agent.id)).toContainEqual(
+  expect(await readAllAgentTimelineItems(fixture.manager, fixture.agentId)).toContainEqual(
     expect.objectContaining({
       type: "assistant_message",
       text: expect.stringContaining("Codex stopped before returning a turnId."),
