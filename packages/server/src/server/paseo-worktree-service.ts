@@ -154,13 +154,11 @@ async function createPaseoWorktreeWithPriority(
     return rollbackCreatedPaseoWorktree(
       {
         cwd: createdWorktree.repoRoot,
-        worktreePath: createdWorktree.worktree.worktreePath,
+        createdWorktree: createdWorktree.worktree,
         teardownCwds: [],
         paseoHome: input.paseoHome,
         worktreesBaseRoot: input.worktreesRoot,
         worktreeManagers: deps.worktreeManagers,
-        worktreeManagerPluginId: createdWorktree.worktree.worktreeManagerPluginId ?? null,
-        removeReason: "rollback",
         untrusted: Boolean(createdWorktree.untrustedSource),
         caller: input.caller,
       },

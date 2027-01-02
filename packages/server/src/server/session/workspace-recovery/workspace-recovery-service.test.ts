@@ -258,6 +258,64 @@ describe("workspace recovery", () => {
         .toString()
         .includes("without-subproject"),
     ).toBe(false);
+    // The pre-existing local branch must never be deleted on restore rollback.
+    expect(
+      execFileSync("git", ["rev-parse", "--verify", `refs/heads/${branch}`], {
+        cwd: repoDir,
+        encoding: "utf8",
+        stdio: "pipe",
+      }).trim(),
+    ).toBeTruthy();
+  });
+
+  test("removes the newly minted branch when restore-from-base rolls back on a missing project subdirectory", async () => {
+    const { tempDir, repoDir } = createGitRepository();
+    const paseoHome = join(tempDir, "paseo-home");
+    const worktreesRoot = join(tempDir, "worktrees");
+    const created = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "missing-subdir-from-base",
+      source: { kind: "branch-off", baseBranch: "main", branchName: "temp-base-branch" },
+      paseoHome,
+      worktreesRoot,
+    });
+    const worktreeRoot = realpathSync(created.worktreePath);
+    const workspaceCwd = join(worktreeRoot, "packages", "missing-app");
+    rmSync(worktreeRoot, { recursive: true, force: true });
+    execFileSync("git", ["worktree", "prune"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["branch", "-D", "temp-base-branch"], { cwd: repoDir, stdio: "pipe" });
+
+    const project = createProject({ rootPath: repoDir });
+    const workspace = createWorkspace({
+      workspaceId: "ws-missing-subdir-from-base",
+      cwd: workspaceCwd,
+      branch: null,
+      baseBranch: "main",
+      worktreeRoot,
+      mainRepoRoot: repoDir,
+    });
+    const service = createWorkspaceRecoveryService({
+      paseoHome,
+      worktreesRoot,
+      getWorkspace: async (workspaceId) =>
+        workspaceId === workspace.workspaceId ? workspace : null,
+      getProject: async (projectId) => (projectId === project.projectId ? project : null),
+      isDirectory: async (targetPath) =>
+        existsSync(targetPath) && statSync(targetPath).isDirectory(),
+      unarchiveWorkspace: async () => {},
+    });
+
+    await expect(service.restore(workspace.workspaceId)).rejects.toThrow(
+      "Selected project directory is missing from the recreated worktree",
+    );
+    expect(existsSync(worktreeRoot)).toBe(false);
+    expect(
+      execFileSync("git", ["for-each-ref", "--format=%(refname:short)", "refs/heads/restored"], {
+        cwd: repoDir,
+        encoding: "utf8",
+        stdio: "pipe",
+      }).trim(),
+    ).toBe("");
   });
 
   test("keeps the workspace archived when its persisted source repository is missing", async () => {
