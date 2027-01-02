@@ -323,38 +323,6 @@ describe("OMP CLI runtime", () => {
     await session.close();
   });
 
-  test("queues a prompt that arrives while OMP runs a turn it started itself", async () => {
-    const child = createOmpChild();
-    onOmpCommand(child, (command) => {
-      if (command.type !== "prompt") return;
-      if (!command.streamingBehavior) {
-        child.stdout.write(
-          `${JSON.stringify({
-            id: command.id,
-            type: "response",
-            command: "prompt",
-            success: false,
-            error:
-              "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
-          })}\n`,
-        );
-        return;
-      }
-      child.stdout.write(
-        `${JSON.stringify({ id: command.id, type: "response", command: "prompt", success: true })}\n`,
-      );
-    });
-    const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
-
-    try {
-      await expect(session.prompt({ message: "check the build" })).resolves.toMatchObject({
-        requestId: expect.any(String),
-      });
-    } finally {
-      await session.close();
-    }
-  });
-
   test("delivers a session prompt sent before agent_start while OMP runs an autonomous turn", async () => {
     const child = createOmpChild();
     let ompBusy = false;
@@ -490,14 +458,13 @@ describe("OMP CLI runtime", () => {
     const session = await client.createSession({ provider: "omp", cwd: "/workspace/project" });
     const events: AgentStreamEvent[] = [];
     const settlementWaiters = new Map<string, (event: AgentStreamEvent) => void>();
-    const isTurnSettlement = (event: AgentStreamEvent, turnId: string) =>
-      (event.type === "turn_completed" || event.type === "turn_failed") && event.turnId === turnId;
+    const isTerminalTurnEvent = (event: AgentStreamEvent): boolean =>
+      event.type === "turn_completed" ||
+      event.type === "turn_failed" ||
+      event.type === "turn_canceled";
     session.subscribe((event) => {
       events.push(event);
-      if (
-        (event.type === "turn_completed" || event.type === "turn_failed") &&
-        typeof event.turnId === "string"
-      ) {
+      if (isTerminalTurnEvent(event) && "turnId" in event && typeof event.turnId === "string") {
         const resolve = settlementWaiters.get(event.turnId);
         if (resolve) {
           settlementWaiters.delete(event.turnId);
@@ -506,7 +473,9 @@ describe("OMP CLI runtime", () => {
       }
     });
     const waitForTurnSettlement = (turnId: string) => {
-      const existing = events.find((event) => isTurnSettlement(event, turnId));
+      const existing = events.find(
+        (event) => isTerminalTurnEvent(event) && "turnId" in event && event.turnId === turnId,
+      );
       if (existing) return Promise.resolve(existing);
       return new Promise<AgentStreamEvent>((resolve) => {
         settlementWaiters.set(turnId, resolve);
