@@ -74,7 +74,7 @@ Available flags:
 
 - `--keep-terminals`: Leave workspace terminals running so the next daemon started for the same home reattaches to them.
 - `--force`: Force-kill a local daemon process if graceful shutdown fails. Requires a local home and cannot be combined with `--keep-terminals`.
-- `--timeout <seconds>`: Graceful exit deadline (default: `15`).
+- `--timeout <seconds>`: Wait up to `30` seconds by default for the local daemon to stop and close its terminals. With `--host` or `--keep-terminals`, the default is `15` seconds.
 
 ### Restart the daemon
 

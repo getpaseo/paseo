@@ -628,6 +628,33 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
   );
 
   test.skipIf(!POSIX)(
+    "POSIX: a plain stop waits for both unresponsive workers to be reaped",
+    async () => {
+      const harness = await startSupervisor();
+      const client = await connect(harness);
+      const workspaceId = await createWorkspace(client, harness);
+      const terminal = await createMarkedTerminal(client, harness, workspaceId, "MARKER-STOP");
+      const daemonPid = await daemonWorkerPid(client);
+      const workerRecord = await currentWorkerRecord(harness.home);
+      await client.close();
+
+      // The supervisor has to finish stopping the daemon before it can reap the terminal.
+      process.kill(daemonPid, "SIGSTOP");
+      process.kill(workerRecord.pid, "SIGSTOP");
+      await expect(stopDaemonInstance(harness.home)).resolves.toMatchObject({
+        action: "stopped",
+        forced: false,
+      });
+      await waitForProcessExit(
+        { kind: "terminal-worker", record: workerRecord },
+        { timeoutMs: 5_000 },
+      );
+      await waitForProcessExit({ kind: "tcp", port: terminal.port }, { timeoutMs: 5_000 });
+      expect(await liveRecords(harness.home)).toEqual([]);
+    },
+  );
+
+  test.skipIf(!POSIX)(
     "POSIX: stop --force kills a stopped (SIGSTOP) worker and its terminal",
     async () => {
       const harness = await startSupervisor();

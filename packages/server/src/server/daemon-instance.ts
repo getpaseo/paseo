@@ -195,7 +195,10 @@ export async function stopDaemonInstance(
   forced: boolean;
   usedLifecycleRpc: boolean;
 }> {
-  const { timeoutMs = 15_000, killTimeoutMs = 3_000 } = options;
+  // The supervisor can spend 10s stopping the daemon worker before it starts terminal
+  // cleanup. A stalled terminal worker can then take 5s to answer, 5s to exit and 3s
+  // to confirm termination. Leave room for process checks and the final lock release.
+  const { timeoutMs = options.keepTerminals ? 15_000 : 30_000, killTimeoutMs = 3_000 } = options;
   assertStopOptions(options);
   const deadline = Date.now() + timeoutMs;
   const target = await resolveStopTarget(home, options.instance);
