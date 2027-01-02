@@ -80,11 +80,15 @@ describe("readWorkspaceSwitcherCandidates", () => {
 
     const candidates = readWorkspaceSwitcherCandidates({
       mru: [],
-      currentWorkspace: { serverId: SERVER_ID, workspaceId: "scratch" },
+      current: { serverId: SERVER_ID, workspaceId: "scratch" },
     });
 
     expect(
-      candidates.map(({ workspaceId, project }) => [workspaceId, project?.name ?? null]),
+      candidates.map((candidate) =>
+        candidate.kind === "workspace"
+          ? [candidate.workspaceId, candidate.project?.name ?? null]
+          : [candidate.screenId, null],
+      ),
     ).toEqual([
       ["scratch", null],
       ["main", "Paseo"],

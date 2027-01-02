@@ -3,14 +3,43 @@ import {
   buildWorkspaceSwitcherCandidates,
   DEFAULT_WORKSPACE_SWITCHER_LIMIT,
   isWorkspaceCandidateEligible,
+  switcherCandidateKey,
+  type SwitcherCandidate,
+  type SwitcherScreenCandidate,
   type SwitcherWorkspaceCandidate,
 } from "./candidates";
+
+function idOf(candidate: SwitcherCandidate): string {
+  return candidate.kind === "workspace" ? candidate.workspaceId : candidate.screenId;
+}
+
+function makeScreen(
+  screenId: string,
+  overrides: Partial<SwitcherScreenCandidate> = {},
+): SwitcherScreenCandidate {
+  return {
+    kind: "screen",
+    key: `screen:host-a:notes:${screenId}`,
+    serverId: "host-a",
+    pluginId: "notes",
+    screenId,
+    params: {},
+    title: `Screen ${screenId}`,
+    icon: null,
+    ...overrides,
+  };
+}
+
+function screenVisit(screenId: string) {
+  return { serverId: "host-a", pluginId: "notes", screenId, params: {} };
+}
 
 function makeWorkspace(
   id: string,
   overrides: Partial<SwitcherWorkspaceCandidate> = {},
 ): SwitcherWorkspaceCandidate {
   return {
+    kind: "workspace",
     serverId: "host-a",
     workspaceId: id,
     workspaceKey: `${overrides.serverId ?? "host-a"}:${id}`,
@@ -39,11 +68,12 @@ describe("buildWorkspaceSwitcherCandidates", () => {
         { serverId: "host-a", workspaceId: "b" },
         { serverId: "host-a", workspaceId: "c" },
       ],
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       availableWorkspaces: [wsC, wsB, wsA],
+      availableScreens: [],
     });
 
-    expect(candidates.map((item) => item.workspaceId)).toEqual(["a", "b", "c"]);
+    expect(candidates.map(idOf)).toEqual(["a", "b", "c"]);
   });
 
   it("backfills cold-start slots up to 5 from activity-sorted non-background workspaces", () => {
@@ -62,12 +92,13 @@ describe("buildWorkspaceSwitcherCandidates", () => {
 
     const candidates = buildWorkspaceSwitcherCandidates({
       mru: [{ serverId: "host-a", workspaceId: "w1" }],
-      currentWorkspace: { serverId: "host-a", workspaceId: "w1" },
+      current: { serverId: "host-a", workspaceId: "w1" },
       availableWorkspaces: workspaces,
+      availableScreens: [],
     });
 
     expect(candidates).toHaveLength(DEFAULT_WORKSPACE_SWITCHER_LIMIT);
-    expect(candidates.map((item) => item.workspaceId)).toEqual(["w1", "w4", "w2", "w5", "w3"]);
+    expect(candidates.map(idOf)).toEqual(["w1", "w4", "w2", "w5", "w3"]);
   });
 
   it("excludes archived, deleted, and archiving workspaces from MRU and backfill", () => {
@@ -84,14 +115,15 @@ describe("buildWorkspaceSwitcherCandidates", () => {
         { serverId: "host-a", workspaceId: "archiving" },
         { serverId: "host-a", workspaceId: "live" },
       ],
-      currentWorkspace: { serverId: "host-a", workspaceId: "live" },
+      current: { serverId: "host-a", workspaceId: "live" },
       availableWorkspaces: [archiving, live, other],
+      availableScreens: [],
     });
 
-    expect(candidates.map((item) => item.workspaceId)).toEqual(["live", "other"]);
+    expect(candidates.map(idOf)).toEqual(["live", "other"]);
   });
 
-  it("places currentWorkspace first even if MRU has not recorded it yet", () => {
+  it("places the current workspace first even if MRU has not recorded it yet", () => {
     const wsA = makeWorkspace("a", { activityAt: new Date("2026-12-05T01:00:00Z") });
     const wsB = makeWorkspace("b", { activityAt: new Date("2026-12-05T02:00:00Z") });
     const wsC = makeWorkspace("c", { activityAt: new Date("2026-12-05T03:00:00Z") });
@@ -101,11 +133,12 @@ describe("buildWorkspaceSwitcherCandidates", () => {
         { serverId: "host-a", workspaceId: "b" },
         { serverId: "host-a", workspaceId: "c" },
       ],
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       availableWorkspaces: [wsA, wsB, wsC],
+      availableScreens: [],
     });
 
-    expect(candidates.map((item) => item.workspaceId)).toEqual(["a", "b", "c"]);
+    expect(candidates.map(idOf)).toEqual(["a", "b", "c"]);
   });
 
   it("handles cross-host workspaces with identical workspaceId independently", () => {
@@ -117,11 +150,12 @@ describe("buildWorkspaceSwitcherCandidates", () => {
         { serverId: "host-b", workspaceId: "shared" },
         { serverId: "host-a", workspaceId: "shared" },
       ],
-      currentWorkspace: { serverId: "host-b", workspaceId: "shared" },
+      current: { serverId: "host-b", workspaceId: "shared" },
       availableWorkspaces: [hostA, hostB],
+      availableScreens: [],
     });
 
-    expect(candidates.map((item) => item.workspaceKey)).toEqual(["host-b:shared", "host-a:shared"]);
+    expect(candidates.map(switcherCandidateKey)).toEqual(["host-b:shared", "host-a:shared"]);
   });
 
   it("validates live eligibility before committing a frozen candidate", () => {
@@ -131,5 +165,58 @@ describe("buildWorkspaceSwitcherCandidates", () => {
     ).toBe(false);
     expect(isWorkspaceCandidateEligible({ background: true, archivingAt: null })).toBe(false);
     expect(isWorkspaceCandidateEligible(null)).toBe(false);
+  });
+});
+
+describe("buildWorkspaceSwitcherCandidates with plugin screens", () => {
+  it("interleaves visited screens with workspaces in visit order", () => {
+    const candidates = buildWorkspaceSwitcherCandidates({
+      mru: [
+        { serverId: "host-a", workspaceId: "a" },
+        screenVisit("inbox"),
+        { serverId: "host-a", workspaceId: "b" },
+      ],
+      current: { serverId: "host-a", workspaceId: "a" },
+      availableWorkspaces: [makeWorkspace("a"), makeWorkspace("b")],
+      availableScreens: [makeScreen("inbox")],
+    });
+
+    expect(candidates.map(idOf)).toEqual(["a", "inbox", "b"]);
+  });
+
+  it("anchors the current screen first so the previous workspace is next", () => {
+    const candidates = buildWorkspaceSwitcherCandidates({
+      mru: [screenVisit("inbox"), { serverId: "host-a", workspaceId: "a" }],
+      current: screenVisit("inbox"),
+      availableWorkspaces: [makeWorkspace("a")],
+      availableScreens: [makeScreen("inbox")],
+    });
+
+    expect(candidates.map(idOf)).toEqual(["inbox", "a"]);
+  });
+
+  it("skips a visited screen that is no longer available", () => {
+    const candidates = buildWorkspaceSwitcherCandidates({
+      mru: [screenVisit("gone"), { serverId: "host-a", workspaceId: "a" }],
+      current: null,
+      availableWorkspaces: [makeWorkspace("a")],
+      availableScreens: [],
+    });
+
+    expect(candidates.map(idOf)).toEqual(["a"]);
+  });
+
+  it("never backfills an unvisited screen and counts screens toward the limit", () => {
+    const workspaces = ["w1", "w2", "w3", "w4", "w5"].map((id) => makeWorkspace(id));
+    const candidates = buildWorkspaceSwitcherCandidates({
+      mru: [screenVisit("inbox")],
+      current: null,
+      availableWorkspaces: workspaces,
+      availableScreens: [makeScreen("inbox"), makeScreen("unvisited")],
+    });
+
+    expect(candidates).toHaveLength(DEFAULT_WORKSPACE_SWITCHER_LIMIT);
+    expect(candidates[0]).toMatchObject({ kind: "screen", screenId: "inbox" });
+    expect(candidates.map(idOf)).not.toContain("unvisited");
   });
 });

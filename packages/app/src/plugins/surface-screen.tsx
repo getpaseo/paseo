@@ -2,7 +2,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import { useIsFocused } from "expo-router/react-navigation";
 import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useCallback, useMemo, type ComponentType } from "react";
+import { useCallback, useEffect, useMemo, type ComponentType } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
@@ -22,6 +22,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostRuntimeConnectionStatus, useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { ShortcutKey } from "@/utils/format-shortcut";
+import { recordPluginScreenVisit } from "@/workspace-switcher/mru";
 import { usePluginHostNavigation } from "./host-navigation";
 import { usePluginOpenScreen } from "./navigation";
 import { PluginIconView } from "./icons";
@@ -227,7 +228,12 @@ export function PluginSurfaceScreenView({
     if (sidebarItem && plugin) return plugin.i18n.resolve(sidebarItem.title, plugin.locale);
     return pluginId || "Plugin";
   }, [params, plugin, pluginId, sidebarItem, surface]);
-  const icon = sidebarItem?.icon ?? null;
+  const icon = sidebarItem?.icon ?? surface?.icon ?? null;
+  const screenId = surface?.id ?? null;
+  useEffect(() => {
+    if (!focused || !plugin || !screenId) return;
+    recordPluginScreenVisit({ serverId, pluginId, screenId, params });
+  }, [focused, params, plugin, pluginId, screenId, serverId]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const headerLeft = useMemo(
