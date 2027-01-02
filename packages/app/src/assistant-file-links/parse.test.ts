@@ -101,6 +101,144 @@ describe("parseFileProtocolUrl", () => {
       lineStart: 12,
       lineEnd: 20,
     });
+    expect(parseFileProtocolUrl("file:///C:/src/Test.java#L11")).toEqual({
+      raw: "file:///C:/src/Test.java#L11",
+      path: "C:/src/Test.java",
+      lineStart: 11,
+      lineEnd: undefined,
+    });
+  });
+
+  it("parses colon line and line-column suffixes on Windows, POSIX, and UNC file URLs", () => {
+    expect(parseFileProtocolUrl("file:///C:/src/Test.java:11")).toEqual({
+      raw: "file:///C:/src/Test.java:11",
+      path: "C:/src/Test.java",
+      lineStart: 11,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///C:/src/Test.java:11:5")).toEqual({
+      raw: "file:///C:/src/Test.java:11:5",
+      path: "C:/src/Test.java",
+      lineStart: 11,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///C:/src/Test.java:11-20")).toEqual({
+      raw: "file:///C:/src/Test.java:11-20",
+      path: "C:/src/Test.java",
+      lineStart: 11,
+      lineEnd: 20,
+    });
+    expect(parseFileProtocolUrl("file:///C:/src/Test.java:11:5-20:8")).toEqual({
+      raw: "file:///C:/src/Test.java:11:5-20:8",
+      path: "C:/src/Test.java",
+      lineStart: 11,
+      lineEnd: 20,
+    });
+    expect(parseFileProtocolUrl("file:///C:/path/to/my%20file.java:11:5")).toEqual({
+      raw: "file:///C:/path/to/my%20file.java:11:5",
+      path: "C:/path/to/my file.java",
+      lineStart: 11,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///C%3A/src/Test.java:11")).toEqual({
+      raw: "file:///C%3A/src/Test.java:11",
+      path: "C:/src/Test.java",
+      lineStart: 11,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///Users/a/file.ts:10:2")).toEqual({
+      raw: "file:///Users/a/file.ts:10:2",
+      path: "/Users/a/file.ts",
+      lineStart: 10,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file://server/share/file.ts:10")).toEqual({
+      raw: "file://server/share/file.ts:10",
+      path: "/share/file.ts",
+      lineStart: 10,
+      lineEnd: undefined,
+    });
+  });
+
+  it("preserves Windows drive colons and literal colons in POSIX filenames", () => {
+    expect(parseFileProtocolUrl("file:///C:/11")).toEqual({
+      raw: "file:///C:/11",
+      path: "C:/11",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///C:/")).toEqual({
+      raw: "file:///C:/",
+      path: "C:/",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///C:/:11")).toEqual({
+      raw: "file:///C:/:11",
+      path: "C:/:11",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///Users/a/foo:bar.ts")).toEqual({
+      raw: "file:///Users/a/foo:bar.ts",
+      path: "/Users/a/foo:bar.ts",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///Users/a/2026-01-01T12:30:00.log")).toEqual({
+      raw: "file:///Users/a/2026-01-01T12:30:00.log",
+      path: "/Users/a/2026-01-01T12:30:00.log",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///Users/a/dir:12/file.ts")).toEqual({
+      raw: "file:///Users/a/dir:12/file.ts",
+      path: "/Users/a/dir:12/file.ts",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///Users/a/foo%3A12")).toEqual({
+      raw: "file:///Users/a/foo%3A12",
+      path: "/Users/a/foo:12",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///Users/a/foo%3A12:5")).toEqual({
+      raw: "file:///Users/a/foo%3A12:5",
+      path: "/Users/a/foo:12",
+      lineStart: 5,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///Users/a/foo:12#L5")).toEqual({
+      raw: "file:///Users/a/foo:12#L5",
+      path: "/Users/a/foo:12",
+      lineStart: 5,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///Users/a/:10")).toEqual({
+      raw: "file:///Users/a/:10",
+      path: "/Users/a/:10",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///Users/a/foo:12#section")).toEqual({
+      raw: "file:///Users/a/foo:12#section",
+      path: "/Users/a/foo:12",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///Users/a/foo:0")).toEqual({
+      raw: "file:///Users/a/foo:0",
+      path: "/Users/a/foo:0",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+    expect(parseFileProtocolUrl("file:///Users/a/foo:20-10")).toEqual({
+      raw: "file:///Users/a/foo:20-10",
+      path: "/Users/a/foo:20-10",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
   });
 
   it("rejects non-file URLs and invalid ranges", () => {
@@ -648,6 +786,8 @@ describe("slash-prefixed drive links in Windows workspaces", () => {
     ["/E:/demo/repo/docs/guide.md:12", "E:/demo/repo/docs/guide.md", 12],
     ["E:/demo/repo/tools/tool.vbs", "E:/demo/repo/tools/tool.vbs", undefined],
     ["file:///E:/demo/repo/tools/tool.vbs", "E:/demo/repo/tools/tool.vbs", undefined],
+    ["file:///E:/demo/repo/src/Test.java:11", "E:/demo/repo/src/Test.java", 11],
+    ["file:///E:/demo/repo/src/Test.java:11:5", "E:/demo/repo/src/Test.java", 11],
   ])("resolves %s to the workspace read target", (href, path, lineStart) => {
     const workspaceRoot = "E:\\demo\\repo";
     const target = parseAssistantFileLink(href, {
