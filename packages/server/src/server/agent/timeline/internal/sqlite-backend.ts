@@ -19,6 +19,7 @@ import type {
 import { readLastAssistantMessage } from "../../assistant-message.js";
 import {
   TimelineProjection,
+  canContinueInterruptedReply,
   continuesInterruptedReply,
   foldTimelineRow,
   mergeAssistantEntries,
@@ -918,10 +919,9 @@ function foldSourceRow(
     coverSourceSeq(sql, record, row.seq, fold.row);
     return fold.row.seqStart;
   }
-  const continuingAssistant =
-    fold.row.item.type === "assistant_message" && Boolean(fold.row.item.messageId?.trim())
-      ? findContinuingAssistantRow(sql, record.id, fold.row)
-      : undefined;
+  const continuingAssistant = canContinueInterruptedReply(fold.row.item)
+    ? findContinuingAssistantRow(sql, record.id, fold.row)
+    : undefined;
   if (continuingAssistant) {
     const merged = mergeAssistantEntries(continuingAssistant, fold.row);
     const updated: ProjectedTimelineRow = { ...merged, seq: merged.seqEnd };
@@ -1293,8 +1293,8 @@ function findContinuingAssistantRow(
   );
   if (!candidate || candidate.item_type !== "assistant_message") return undefined;
   const previous = parseRow(candidate);
-  const canContinue = continuesInterruptedReply(previous, entry, () =>
-    interveningSourceRanges(sql, scopeId, previous.seqEnd + 1, entry.seqStart - 1),
+  const canContinue = continuesInterruptedReply(previous, entry, (startSeq, endSeq) =>
+    interveningSourceRanges(sql, scopeId, startSeq, endSeq),
   );
   return canContinue ? previous : undefined;
 }

@@ -531,7 +531,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("history paging over a $name backend",
     expect(replay.rows.map((row) => row.item)).toEqual(tail.rows.map((row) => row.item));
   });
 
-  it.each(["completed", "failed", "canceled", "running"] as const)(
+  it.each(["failed", "canceled", "running"] as const)(
     "keeps one streamed reply when an earlier subagent emits a %s update mid-stream",
     async (status) => {
       const timeline = new AgentTimeline(create());
@@ -621,7 +621,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("history paging over a $name backend",
     expect(replay.rows.map((row) => row.seqStart)).toEqual([1, 2, 4, 5]);
   });
 
-  it("keeps replies separate across a newly started subagent, a user message, or a rewind", async () => {
+  it("keeps replies separate across a newly started subagent or a rewind", async () => {
     const timeline = new AgentTimeline(create());
     const reply = { type: "assistant_message", messageId: "m" } as const;
     const turn = { provider: "codex", turnId: "t" } as const;

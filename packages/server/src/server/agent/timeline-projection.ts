@@ -346,27 +346,32 @@ function assistantContinuationIndex(
   if (index === rows.length - 1 && previous.seqEnd + 1 === entry.seqStart) {
     return continuesAssistantMessage(previous, entry) ? index : null;
   }
-  const canContinue = continuesInterruptedReply(previous, entry, () =>
-    sourceRangesInSpan(rows, sourceRanges, previous.seqEnd + 1, entry.seqStart - 1),
+  const canContinue = continuesInterruptedReply(previous, entry, (startSeq, endSeq) =>
+    sourceRangesInSpan(rows, sourceRanges, startSeq, endSeq),
   );
   return canContinue ? index : null;
 }
 
+/** Whether an assistant chunk carries a provider message ID eligible to cross an interruption. */
+export function canContinueInterruptedReply(item: AgentTimelineItem): boolean {
+  return item.type === "assistant_message" && Boolean(item.messageId?.trim());
+}
+
 /**
  * Whether `entry` continues `previous` across notices, plugins, or folded updates to earlier
- * subagent rows. `interveningRanges` must yield every source range covering
- * `[previous.seqEnd + 1, entry.seqStart - 1]` in ascending `startSeq` order.
+ * subagent rows. `interveningRanges` receives the inclusive gap `[startSeq, endSeq]` and must
+ * yield every source range covering it in ascending `startSeq` order.
  */
 export function continuesInterruptedReply(
   previous: WorkingEntry,
   entry: WorkingEntry,
-  interveningRanges: () => Iterable<TimelineSourceRangeRow>,
+  interveningRanges: (startSeq: number, endSeq: number) => Iterable<TimelineSourceRangeRow>,
 ): boolean {
   if (
     previous.item.type !== "assistant_message" ||
     entry.item.type !== "assistant_message" ||
+    !canContinueInterruptedReply(entry.item) ||
     !continuesAssistantMessage(previous, entry) ||
-    !entry.item.messageId?.trim() ||
     previous.item.messageId !== entry.item.messageId ||
     previous.seqEnd >= entry.seqStart
   ) {
@@ -377,7 +382,7 @@ export function continuesInterruptedReply(
   if (gapStart > gapEnd) return true;
   // Account for every sequence in the gap so a regular tool update or rewind still splits the reply.
   let expected = gapStart;
-  for (const range of interveningRanges()) {
+  for (const range of interveningRanges(gapStart, gapEnd)) {
     if (range.endSeq < expected) continue;
     if (range.startSeq > expected) return false;
     if (!isAllowedReplyInterruptionRow(range.row, previous)) return false;
