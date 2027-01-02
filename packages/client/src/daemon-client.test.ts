@@ -10123,7 +10123,7 @@ test("closeItems scales timeout proportionally and preserves failedAgents", asyn
   }
 });
 
-test("waitForFinish chains timeouts past the 32-bit timer limit and cleans up on finish or close", async () => {
+test("waitForFinish chains waits past the 32-bit timer limit, keeps wire timeoutMs safe for older daemons, and cleans up on finish or close", async () => {
   useHeartbeatClock();
   try {
     const mock = createMockTransport();
@@ -10145,38 +10145,63 @@ test("waitForFinish chains timeouts past the 32-bit timer limit and cleans up on
     const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
     const graceMs = 5_000;
     const maxTimerDelayMs = 2_147_483_647;
+    const secondHopMs = thirtyDaysMs - maxTimerDelayMs;
 
-    // 1. Multi-hop timeout fires at exact timeout + grace, preserving full wire timeoutMs.
-    const timedOutWait = client.waitForFinish("agent-long-wait", thirtyDaysMs);
-    const timedOutSettled = vi.fn();
-    void timedOutWait.then(timedOutSettled, timedOutSettled);
+    // 1. Multi-hop wait keeps every wire timeoutMs <= 2^31 - 1 (safe for older daemons)
+    //    and continues seamlessly into the next hop until the full 30 days elapse.
+    const fullTimeoutWait = client.waitForFinish("agent-long-wait", thirtyDaysMs);
+    const fullTimeoutSettled = vi.fn();
+    void fullTimeoutWait.then(fullTimeoutSettled, fullTimeoutSettled);
 
-    const request = parseSentFrame(mock.sent[0]);
-    expect(request.timeoutMs).toBe(thirtyDaysMs);
+    const hop1 = parseSentFrame(mock.sent[0]);
+    expect(hop1.timeoutMs).toBe(maxTimerDelayMs);
     expect(vi.getTimerCount()).toBe(1);
 
-    // Cross the first 32-bit timer hop; still pending.
+    // Advance through hop 1; daemon reports timeout for hop 1, client starts hop 2.
     await vi.advanceTimersByTimeAsync(maxTimerDelayMs);
-    expect(timedOutSettled).not.toHaveBeenCalled();
+    expect(fullTimeoutSettled).not.toHaveBeenCalled();
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "wait_for_finish_response",
+        payload: {
+          requestId: hop1.requestId,
+          status: "timeout",
+          final: null,
+          error: null,
+          lastMessage: null,
+        },
+      }),
+    );
+
+    await vi.waitFor(() => expect(mock.sent).toHaveLength(2));
+    const hop2 = parseSentFrame(mock.sent[1]);
+    expect(hop2.timeoutMs).toBe(secondHopMs);
+    expect(fullTimeoutSettled).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(1);
 
-    // 1ms before full 30d + 5s grace; still pending.
-    await vi.advanceTimersByTimeAsync(thirtyDaysMs + graceMs - maxTimerDelayMs - 1);
-    expect(timedOutSettled).not.toHaveBeenCalled();
-
-    // Final millisecond triggers client timeout with zero dangling timers.
-    const rejection = expect(timedOutWait).rejects.toThrow(
-      `No response to wait_for_finish_request after ${thirtyDaysMs + graceMs}ms`,
+    // Daemon reports timeout at end of hop 2 (exact 30d); client resolves with timeout and zero timers.
+    await vi.advanceTimersByTimeAsync(secondHopMs);
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "wait_for_finish_response",
+        payload: {
+          requestId: hop2.requestId,
+          status: "timeout",
+          final: null,
+          error: null,
+          lastMessage: null,
+        },
+      }),
     );
-    await vi.advanceTimersByTimeAsync(1);
-    await rejection;
+    await expect(fullTimeoutWait).resolves.toMatchObject({ status: "timeout" });
     expect(vi.getTimerCount()).toBe(0);
 
-    // 2. Exact 2^31 - 1 boundary (where timeout + grace crosses 2^31 - 1).
+    // 2. Exact 2^31 - 1 boundary: wire timeoutMs is 2^31 - 1, while client grace deadline
+    //    (2^31 - 1 + 5000) crosses 2^31 - 1 and chains cleanly in waitForWithCancel.
     const boundaryWait = client.waitForFinish("agent-boundary", maxTimerDelayMs);
     const boundarySettled = vi.fn();
     void boundaryWait.then(boundarySettled, boundarySettled);
-    const boundaryRequest = parseSentFrame(mock.sent[1]);
+    const boundaryRequest = parseSentFrame(mock.sent[2]);
     expect(boundaryRequest.timeoutMs).toBe(maxTimerDelayMs);
     await vi.advanceTimersByTimeAsync(maxTimerDelayMs + graceMs - 1);
     expect(boundarySettled).not.toHaveBeenCalled();
@@ -10187,17 +10212,32 @@ test("waitForFinish chains timeouts past the 32-bit timer limit and cleans up on
     await boundaryRejection;
     expect(vi.getTimerCount()).toBe(0);
 
-    // 3. Finishing mid-chain clears the active chained timer cleanly.
+    // 3. Finishing on hop 2 resolves immediately and clears the active timer cleanly.
     const earlyFinishWait = client.waitForFinish("agent-early-finish", thirtyDaysMs);
-    const earlyRequest = parseSentFrame(mock.sent[2]);
-    await vi.advanceTimersByTimeAsync(maxTimerDelayMs);
+    const earlyHop1 = parseSentFrame(mock.sent[3]);
+    expect(earlyHop1.timeoutMs).toBe(maxTimerDelayMs);
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "wait_for_finish_response",
+        payload: {
+          requestId: earlyHop1.requestId,
+          status: "timeout",
+          final: null,
+          error: null,
+          lastMessage: null,
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(mock.sent).toHaveLength(5));
+    const earlyHop2 = parseSentFrame(mock.sent[4]);
+    expect(earlyHop2.timeoutMs).toBe(secondHopMs);
     expect(vi.getTimerCount()).toBe(1);
 
     mock.triggerMessage(
       wrapSessionMessage({
         type: "wait_for_finish_response",
         payload: {
-          requestId: earlyRequest.requestId,
+          requestId: earlyHop2.requestId,
           status: "idle",
           final: null,
           error: null,
@@ -10208,7 +10248,8 @@ test("waitForFinish chains timeouts past the 32-bit timer limit and cleans up on
     await expect(earlyFinishWait).resolves.toMatchObject({ status: "idle" });
     expect(vi.getTimerCount()).toBe(0);
 
-    // 4. Disconnecting mid-chain rejects cleanly and leaves zero dangling timers.
+    // 4. Disconnecting mid-chain (after crossing the client's 32-bit timer hop) rejects cleanly
+    //    and leaves zero dangling timers.
     const closedWait = client.waitForFinish("agent-close-mid-chain", thirtyDaysMs);
     await vi.advanceTimersByTimeAsync(maxTimerDelayMs);
     expect(vi.getTimerCount()).toBe(1);

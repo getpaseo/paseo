@@ -95,21 +95,26 @@ describe("scheduleLongTimeout", () => {
     }
   });
 
-  it("emits no TimeoutOverflowWarning under real Node timers for a 30-day delay", async () => {
-    const warnings: Error[] = [];
-    const onWarning = (warning: Error) => {
-      warnings.push(warning);
-    };
-    process.on("warning", onWarning);
-    const fired = vi.fn();
-    const cancel = scheduleLongTimeout(fired, 30 * 24 * 60 * 60 * 1000);
+  it("never passes a delay above MAX_TIMER_DELAY_MS to setTimeout across multi-hop waits", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
     try {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(fired).not.toHaveBeenCalled();
-      expect(warnings.filter((warning) => warning.name === "TimeoutOverflowWarning")).toEqual([]);
+      const fired = vi.fn();
+      const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+      scheduleLongTimeout(fired, thirtyDaysMs);
+
+      await vi.advanceTimersByTimeAsync(thirtyDaysMs);
+      expect(fired).toHaveBeenCalledTimes(1);
+
+      const scheduledDelays = setTimeoutSpy.mock.calls.map(([, delay]) => delay);
+      expect(scheduledDelays).toEqual([MAX_TIMER_DELAY_MS, thirtyDaysMs - MAX_TIMER_DELAY_MS]);
+      for (const delay of scheduledDelays) {
+        expect(delay).toBeGreaterThan(0);
+        expect(delay).toBeLessThanOrEqual(MAX_TIMER_DELAY_MS);
+      }
     } finally {
-      cancel();
-      process.off("warning", onWarning);
+      setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 });

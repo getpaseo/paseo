@@ -12,7 +12,7 @@ import {
   type FrameCodec,
 } from "@getpaseo/protocol/frame-transport";
 import { WS_CLOSE_DAEMON_AUTH_FAILED } from "@getpaseo/protocol/websocket-close-codes";
-import { scheduleLongTimeout } from "@getpaseo/protocol/long-timeout";
+import { MAX_TIMER_DELAY_MS, scheduleLongTimeout } from "@getpaseo/protocol/long-timeout";
 import {
   HOST_ROUTE_OPCODE,
   encodeHostRouteFrame,
@@ -9328,27 +9328,43 @@ export class DaemonClientCore {
   }
 
   async waitForFinish(agentId: string, timeout = 60000): Promise<WaitForFinishResult> {
-    const requestId = this.createRequestId();
     const hasTimeout = Number.isFinite(timeout) && timeout > 0;
-    const message = this.codec.parseInbound({
-      type: "wait_for_finish_request",
-      requestId,
-      agentId,
-      ...(hasTimeout ? { timeoutMs: timeout } : {}),
-    });
-    const payload = await this.sendCorrelatedRequest({
-      requestId,
-      message,
-      responseType: "wait_for_finish_response",
-      timeout: hasTimeout ? timeout + WAIT_FOR_FINISH_GRACE_MS : 0,
-      options: { skipQueue: true },
-    });
-    return {
-      status: payload.status,
-      final: payload.final,
-      error: payload.error,
-      lastMessage: payload.lastMessage,
-    };
+    let remainingMs = hasTimeout ? timeout : 0;
+
+    while (true) {
+      const requestId = this.createRequestId();
+      const stepMs = hasTimeout ? Math.min(remainingMs, MAX_TIMER_DELAY_MS) : 0;
+      const message = this.codec.parseInbound({
+        type: "wait_for_finish_request",
+        requestId,
+        agentId,
+        ...(hasTimeout ? { timeoutMs: stepMs } : {}),
+      });
+      const payload = await this.sendCorrelatedRequest({
+        requestId,
+        message,
+        responseType: "wait_for_finish_response",
+        timeout: hasTimeout ? stepMs + WAIT_FOR_FINISH_GRACE_MS : 0,
+        options: { skipQueue: true },
+      });
+      if (!hasTimeout || payload.status !== "timeout") {
+        return {
+          status: payload.status,
+          final: payload.final,
+          error: payload.error,
+          lastMessage: payload.lastMessage,
+        };
+      }
+      remainingMs -= stepMs;
+      if (remainingMs <= 0) {
+        return {
+          status: payload.status,
+          final: payload.final,
+          error: payload.error,
+          lastMessage: payload.lastMessage,
+        };
+      }
+    }
   }
 
   // ============================================================================
