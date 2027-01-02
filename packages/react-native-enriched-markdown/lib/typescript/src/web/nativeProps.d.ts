@@ -23,7 +23,7 @@ import type { EnrichedMarkdownTextProps as WebMarkdownTextProps } from '../types
  * The `react-native` and native-props imports are type-only, so nothing from
  * either reaches the web bundle.
  */
-type NativeOnlyPropName = Exclude<keyof NativeMarkdownTextProps, keyof WebMarkdownTextProps | keyof ViewProps>;
+type NativeOnlyPropName = Exclude<keyof NativeMarkdownTextProps, keyof WebMarkdownTextProps | keyof ViewProps | 'ref'>;
 export declare const NATIVE_ONLY_PROP_NAMES: Record<NativeOnlyPropName, true>;
 /**
  * Removes native-only props so they are never forwarded to a DOM element.

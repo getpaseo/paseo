@@ -13,7 +13,7 @@ let container: HTMLDivElement;
 
 const toast = { show: () => () => {}, copied: () => {}, error: () => {} };
 const queryClient = new QueryClient();
-const openImageMenu = () => {};
+const noop = () => {};
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
@@ -31,7 +31,7 @@ afterEach(() => {
 
 // React warns once per prop name per test file, so both shapes render in one test in a file of
 // their own: an earlier render that already logged the warning would hide a regression.
-it("keeps the native-only onImageContextMenu prop off the web Markdown DOM", () => {
+it("keeps native-only Markdown props off the web DOM without React console errors", () => {
   const consoleError = vi.spyOn(console, "error");
 
   // An assistant reply renders with onImageContextMenu={undefined} on web.
@@ -49,10 +49,17 @@ it("keeps the native-only onImageContextMenu prop off the web Markdown DOM", () 
   expect(container.querySelector(".enrm-text")?.textContent).toBe("hello");
 
   flushSync(() => {
-    root.render(<EnrichedMarkdownText markdown="hello" onImageContextMenu={openImageMenu} />);
+    root.render(
+      <EnrichedMarkdownText
+        markdown="hello"
+        onImageContextMenu={noop}
+        onLinkContextMenu={noop}
+        onLinkHover={noop}
+      />,
+    );
   });
   expect(container.querySelector(".enrm-text")?.textContent).toBe("hello");
 
-  const warnings = consoleError.mock.calls.map((args) => args.map(String).join(" "));
-  expect(warnings.filter((warning) => warning.includes("onImageContextMenu"))).toEqual([]);
+  const errors = consoleError.mock.calls.map((args) => args.map(String).join(" "));
+  expect(errors).toEqual([]);
 });
