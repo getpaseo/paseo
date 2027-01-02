@@ -6002,7 +6002,8 @@ describe("Claude question permission notifications", () => {
   // JSON instead of the question.
   async function requestPermission(
     toolName: string,
-    input: Record<string, unknown>,
+    input: unknown,
+    options: Record<string, unknown> = {},
   ): Promise<Extract<AgentStreamEvent, { type: "permission_requested" }>["request"]> {
     const client = new ClaudeAgentClient({
       logger: createTestLogger(),
@@ -6016,11 +6017,11 @@ describe("Claude question permission notifications", () => {
       const internal = session as unknown as {
         handlePermissionRequest: (
           toolName: string,
-          input: Record<string, unknown>,
+          input: unknown,
           options: Record<string, unknown>,
         ) => Promise<unknown>;
       };
-      void internal.handlePermissionRequest(toolName, input, {}).catch(() => undefined);
+      void internal.handlePermissionRequest(toolName, input, options).catch(() => undefined);
 
       const requested = events.find(
         (event): event is Extract<AgentStreamEvent, { type: "permission_requested" }> =>
@@ -6115,6 +6116,79 @@ describe("Claude question permission notifications", () => {
     expect(request.title).toBe("Allow network access to example.com");
     expect(request.input).toEqual({ host: "example.com" });
     expect(payload.body).toBe("Allow network access to example.com");
+  });
+
+  test("includes valid port and avoids duplicating ports or breaking IPv6 hosts", async () => {
+    const withPort = await requestPermission("SandboxNetworkAccess", {
+      host: "  api.example.com  ",
+      port: 8443,
+    });
+    expect(withPort.title).toBe("Allow network access to api.example.com:8443");
+
+    const withStringPort = await requestPermission("SandboxNetworkAccess", {
+      host: "api.example.com",
+      port: "8443",
+    });
+    expect(withStringPort.title).toBe("Allow network access to api.example.com:8443");
+
+    const withInlinePort = await requestPermission("SandboxNetworkAccess", {
+      host: "api.example.com:8443",
+      port: 8443,
+    });
+    expect(withInlinePort.title).toBe("Allow network access to api.example.com:8443");
+
+    const ipv6WithPort = await requestPermission("SandboxNetworkAccess", {
+      host: "::1",
+      port: 3000,
+    });
+    expect(ipv6WithPort.title).toBe("Allow network access to [::1]:3000");
+
+    const bracketedIpv6WithPort = await requestPermission("SandboxNetworkAccess", {
+      host: "[::1]",
+      port: 3000,
+    });
+    expect(bracketedIpv6WithPort.title).toBe("Allow network access to [::1]:3000");
+
+    const bracketedIpv6WithInlinePort = await requestPermission("SandboxNetworkAccess", {
+      host: "[::1]:3000",
+      port: 3000,
+    });
+    expect(bracketedIpv6WithInlinePort.title).toBe("Allow network access to [::1]:3000");
+
+    const withInvalidPort = await requestPermission("SandboxNetworkAccess", {
+      host: "example.com",
+      port: 70000,
+    });
+    expect(withInvalidPort.title).toBe("Allow network access to example.com");
+  });
+
+  test("preserves decisionReason alongside the sandbox network title", async () => {
+    const request = await requestPermission(
+      "SandboxNetworkAccess",
+      { host: "example.com" },
+      { decisionReason: "Host is not in allowedDomains" },
+    );
+
+    const payload = buildAgentAttentionNotificationPayload({
+      reason: "permission",
+      serverId: "srv",
+      workspaceId: "workspace",
+      agentId: "agent",
+      permissionRequest: request,
+    });
+
+    expect(request.title).toBe("Allow network access to example.com");
+    expect(request.description).toBe("Host is not in allowedDomains");
+    expect(payload.body).toBe(
+      "Allow network access to example.com - Host is not in allowedDomains",
+    );
+  });
+
+  test("falls back safely when SandboxNetworkAccess input is missing or malformed", async () => {
+    for (const malformedInput of [{}, { host: "   " }, { host: 42 }, { host: null }, null]) {
+      const request = await requestPermission("SandboxNetworkAccess", malformedInput);
+      expect(request.title).toBeUndefined();
+    }
   });
 
   test("leaves other tools unsummarised", async () => {
