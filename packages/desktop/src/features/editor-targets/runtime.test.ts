@@ -54,10 +54,47 @@ describe("editor target runtime", () => {
         command: '"C:/Program Files/Editors & Tools/bin/code.cmd"',
         args: ['"C:/repo & workspace"', '"C:/repo/src/file & calculator.ts"'],
         options: {
-          detached: true,
+          detached: false,
           env: { PATH: "C:/Program Files/Editors & Tools/bin" },
           shell: true,
           stdio: "ignore",
+          windowsHide: true,
+        },
+        unrefed: true,
+      },
+    ]);
+  });
+
+  it("launches direct Windows executables detached without hiding their GUI window", async () => {
+    const records: SpawnRecord[] = [];
+    const runtime = createEditorTargetRuntime({
+      platform: "win32",
+      env: {
+        PATH: "C:/Users/me/AppData/Local/Programs/cursor",
+        ELECTRON_RUN_AS_NODE: "1",
+      },
+      pathExists: (targetPath) =>
+        targetPath === "C:/Users/me/AppData/Local/Programs/cursor/Cursor.exe",
+      spawn: recordSpawns(records),
+    });
+
+    const command = runtime.resolveCommand(["Cursor"]);
+    if (!command) throw new Error("Expected the editor executable to resolve");
+    await runtime.spawnDetached({
+      command,
+      args: ["C:/repo & workspace"],
+    });
+
+    expect(records).toEqual([
+      {
+        command: "C:/Users/me/AppData/Local/Programs/cursor/Cursor.exe",
+        args: ["C:/repo & workspace"],
+        options: {
+          detached: true,
+          env: { PATH: "C:/Users/me/AppData/Local/Programs/cursor" },
+          shell: false,
+          stdio: "ignore",
+          windowsHide: false,
         },
         unrefed: true,
       },

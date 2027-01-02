@@ -208,11 +208,19 @@ export function createEditorTargetRuntime(
       await new Promise<void>((resolve, reject) => {
         let child: SpawnedProcess;
         try {
+          // On Windows, CreateProcessW ignores CREATE_NO_WINDOW when DETACHED_PROCESS
+          // (`detached: true`) is also set, so .cmd/.bat shims flash a console window unless
+          // launched non-detached with `windowsHide: true` (libuv's job object sets
+          // JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, so the editor spawned by the shim outlives
+          // this process). Keep `windowsHide: false` for direct executables: Node maps
+          // `windowsHide: true` to UV_PROCESS_WINDOWS_HIDE (SW_HIDE), which hides a directly
+          // launched GUI .exe window.
           child = spawn(launchCommand, launchArgs, {
-            detached: true,
+            detached: !commandScript,
             env: createExternalProcessEnv(env, platform),
             shell: commandScript,
             stdio: "ignore",
+            windowsHide: commandScript,
           });
         } catch (error) {
           reject(error);
