@@ -292,6 +292,7 @@ function mergeStoredAgentSnapshot(
     hasTitleOverride: boolean;
     hasInternalOverride: boolean;
     hasPreviousSessionsOverride: boolean;
+    preserveResumeOnStartup: boolean;
     options?: {
       title?: string | null;
       internal?: boolean;
@@ -319,18 +320,29 @@ function mergeStoredAgentSnapshot(
   if (previousSessions && previousSessions.length > 0) {
     record.previousSessions = previousSessions;
   }
-  record.resumeOnStartup = stillOwesResume(existing, agent.lifecycle);
+  record.resumeOnStartup = stillOwesResume(
+    existing,
+    agent.lifecycle,
+    overrides.preserveResumeOnStartup,
+  );
   return record;
 }
 
-/** A turn that ends owes no resume. Opening a stored agent also reaches idle, without a turn. */
+/**
+ * A turn that ends owes no resume. Opening a stored agent also reaches idle, without a turn.
+ * A daemon shutdown ends the turn only to tell clients how it stopped, so it keeps the intent
+ * captured for the next start.
+ */
 function stillOwesResume(
   existing: StoredAgentRecord | null | undefined,
   lifecycle: ManagedAgent["lifecycle"],
+  preserve: boolean,
 ): boolean {
+  if (!existing?.resumeOnStartup) return false;
+  if (preserve) return true;
   const turnEnded =
-    existing?.lastStatus === "running" && (lifecycle === "idle" || lifecycle === "error");
-  return Boolean(existing?.resumeOnStartup) && !turnEnded;
+    existing.lastStatus === "running" && (lifecycle === "idle" || lifecycle === "error");
+  return !turnEnded;
 }
 
 export interface AgentRecordChange {
@@ -669,6 +681,7 @@ export class AgentStorage {
       internal?: boolean;
       previousSessions?: StoredPersistenceHandle[];
       pendingFields?: Pick<ManagedAgent, "metadata"> | Pick<ManagedAgent, "labels">;
+      preserveResumeOnStartup?: boolean;
     },
   ): Promise<void> {
     await this.load();
@@ -678,6 +691,7 @@ export class AgentStorage {
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "internal");
     const hasPreviousSessionsOverride =
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "previousSessions");
+    const preserveResumeOnStartup = options?.preserveResumeOnStartup === true;
     const fields = options?.pendingFields;
     let updatedAt: Date;
     const result = await this.queueRecordMutation(
@@ -692,6 +706,7 @@ export class AgentStorage {
           hasTitleOverride,
           hasInternalOverride,
           hasPreviousSessionsOverride,
+          preserveResumeOnStartup,
           options,
         });
       },

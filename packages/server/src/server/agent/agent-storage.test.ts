@@ -1146,6 +1146,23 @@ describe("AgentStorage", () => {
     ]);
   });
 
+  test("a preserved resume survives a running turn reaching idle", async () => {
+    const running = {
+      ...storedRecord("shutdown"),
+      lastStatus: "running" as const,
+      resumeOnStartup: true,
+    };
+    await storage.upsert(running);
+    const idle = createManagedAgent({ id: "shutdown", provider: "codex", lifecycle: "idle" });
+
+    await storage.applySnapshot(idle);
+    expect((await storage.get("shutdown"))?.resumeOnStartup).toBe(false);
+
+    await storage.upsert(running);
+    await storage.applySnapshot(idle, { preserveResumeOnStartup: true });
+    expect((await storage.get("shutdown"))?.resumeOnStartup).toBe(true);
+  });
+
   test("clearing a resume keeps the write queued before it and skips records without one", async () => {
     const createdAt = new Date().toISOString();
     const record = parseStoredAgentRecord({
