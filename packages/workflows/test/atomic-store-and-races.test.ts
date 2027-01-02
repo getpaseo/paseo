@@ -586,6 +586,54 @@ states:
     expect(executedInputs).toEqual([{ tag: "new" }]);
     expect(leases.active.size).toBe(0);
   });
+
+  it("revokes newly minted leases if the post-mint ownership read throws", async () => {
+    const leases = createLeaseRecorder();
+    const slot = leases.auth("gh");
+    const hooked = interleave(createMemoryWorkflowStore(), "loadRun");
+    const executed: unknown[] = [];
+    const gh: WorkflowIntegration = {
+      id: "gh",
+      auth: {
+        ...slot,
+        async mint(grant, ctx) {
+          const lease = await slot.mint(grant, ctx);
+          hooked.arm(async () => {
+            throw new Error("store read failed");
+          });
+          return lease;
+        },
+      },
+      steps: {
+        act: {
+          inputSchema: { type: "object" },
+          outcomes: ["ok"],
+          async execute(input) {
+            executed.push(input);
+            return { status: "completed", outcome: "ok" };
+          },
+        },
+      },
+    };
+    const wf = `
+id: mint_read_fail
+on: [{ event: manual.run, next: act }]
+states:
+  act:
+    kind: gh.act
+    auth: { gh: {} }
+    input: {}
+    on: { ok: success }
+`;
+    const host = createHost([wf], { store: hooked.store, engine: { integrations: [gh] } });
+
+    const run = await host.engine.start({ workflowId: "mint_read_fail" });
+
+    expect(run.status).toBe("failed");
+    expect(executed).toEqual([]);
+    expect(leases.active.size).toBe(0);
+    expect(leases.revoked).toEqual(["gh_lease_1"]);
+  });
 });
 
 describe("single-worker crash recovery", () => {

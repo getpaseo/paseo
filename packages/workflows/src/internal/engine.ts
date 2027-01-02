@@ -601,11 +601,16 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       }
   > => {
     const { secrets, leases } = await mintStepAuth(attemptId, authSpec);
-    const taken = await findTakenAttempt(runId, attemptId);
-    if (taken !== undefined) {
-      return { taken: true, reason: taken.reason, leases };
+    try {
+      const taken = await findTakenAttempt(runId, attemptId);
+      if (taken !== undefined) {
+        return { taken: true, reason: taken.reason, leases };
+      }
+      return { taken: false, secrets, leases };
+    } catch (error) {
+      await revokeLeases(attemptId, leases);
+      throw error;
     }
-    return { taken: false, secrets, leases };
   };
 
   /**
