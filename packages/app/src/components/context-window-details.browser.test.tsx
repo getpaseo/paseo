@@ -7,7 +7,13 @@ import { page } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
 import { ContextWindowDetails } from "./context-window-details";
 
-const CONTEXT = { percentage: 40, usedTokens: 80_000, maxTokens: 200_000 };
+interface DetailsContext {
+  percentage: number | null;
+  usedTokens: number;
+  maxTokens: number | null;
+}
+
+const CONTEXT: DetailsContext = { percentage: 40, usedTokens: 80_000, maxTokens: 200_000 };
 
 let root: Root;
 let host: HTMLDivElement;
@@ -27,14 +33,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderDetails(sessionMetrics: AgentMetric[]): void {
+function renderDetails(sessionMetrics: AgentMetric[], context: DetailsContext = CONTEXT): void {
   act(() =>
     root.render(
       <QueryClientProvider client={new QueryClient()}>
         <ContextWindowDetails
           serverId="server"
           agentId="agent"
-          context={CONTEXT}
+          context={context}
           sessionCost="$1.20"
           sessionMetrics={sessionMetrics}
           showTitle
@@ -62,4 +68,12 @@ it("leaves the cost to the provider when it reports one", async () => {
 
   await expect.element(page.getByText("$1.25")).toBeVisible();
   expect(page.getByText("Session cost $1.20").elements()).toHaveLength(0);
+});
+
+it("shows the used tokens when the window size is unknown", async () => {
+  renderDetails([], { percentage: null, usedTokens: 20_300, maxTokens: null });
+
+  await expect.element(page.getByText("20k tokens used")).toBeVisible();
+  expect(page.getByText("No context data").elements()).toHaveLength(0);
+  expect(page.getByText(/% used/).elements()).toHaveLength(0);
 });
