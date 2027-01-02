@@ -96,6 +96,24 @@ Paseo releases resumable idle agent runtimes after one hour when its baseline sa
 
 Changes apply live in Settings and on `paseo reload`. Active work, subagents, pending finish notifications, and running ACP terminals prevent cleanup.
 
+### System prompts {#system-prompts}
+
+Set `daemon.appendSystemPrompt` in `config.json` to request additional system instructions for agent sessions:
+
+```json
+{
+  "daemon": {
+    "appendSystemPrompt": "Always answer in haiku."
+  }
+}
+```
+
+Delivery depends on the provider adapter. Paseo's ACP adapter cannot apply `daemon.appendSystemPrompt` or per-agent `systemPrompt`, including instructions supplied by plugin hooks. This applies to custom providers using `extends: "acp"` and built-in providers that use the ACP adapter. These instructions do not reach the provider through Paseo. Use a provider with a supported instruction channel or configure instructions through the agent's own supported mechanism.
+
+When nonblank instructions are configured, the ACP adapter logs one warning per interactive session opening, including resume. The warning identifies the provider and affected fields without logging instruction text. History-only sessions do not warn.
+
+A successful config reload, `paseo daemon config get`, or fields present in persisted configuration confirms configuration state, not delivery to the provider. Paseo retains the requested configuration even when the selected adapter cannot apply it.
+
 ### Worktrees
 
 Paseo creates managed worktrees under `$PASEO_HOME/worktrees` by default. Set `worktrees.root` to place new worktrees elsewhere (relative paths resolve against `PASEO_HOME`, and changes require a daemon restart):

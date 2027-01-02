@@ -178,6 +178,8 @@ You can also declare multiple entries by hand in `~/.paseo/config.json`:
 
 Add any agent that speaks [ACP](https://agentclientprotocol.com) over stdio by setting `extends` to `"acp"` and providing `command`. Paseo spawns the process, sends an `initialize` JSON-RPC request, and reads the capabilities, modes, and models that the agent reports at runtime.
 
+Before configuring instructions, see [System prompts](/docs/configuration#system-prompts) for the ACP adapter's limitations and supported alternatives.
+
 ```json
 {
   "agents": {
