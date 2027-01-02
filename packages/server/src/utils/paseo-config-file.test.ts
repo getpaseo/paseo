@@ -1583,15 +1583,19 @@ describe("ProjectConfigStore read budget timeouts and abandoned queue cancellati
   it("still delivers a warm watch edit once slots free after a reload timeout without another read or event", async () => {
     vi.useRealTimers();
     const watched = makeDir("watched", { scripts: { old: { command: "echo old" } } });
-    const probe = makeDir("probe", { scripts: { probe: { command: "echo probe" } } });
     const observer = new ControlledFileObserver();
     const { store, occupyFilesystemSlots } = createHarness(observer);
 
+    let markChanged!: () => void;
+    const changed = new Promise<void>((res) => {
+      markChanged = res;
+    });
     let changeCount = 0;
     const unsub = store.observe({
       repoRoot: watched,
       onChange: () => {
         changeCount += 1;
+        markChanged();
       },
     });
     try {
@@ -1612,11 +1616,7 @@ describe("ProjectConfigStore read budget timeouts and abandoned queue cancellati
       expect(changeCount).toBe(0);
 
       releaseSlots();
-      // Draining a fresh root through FIFO pLimit(2) guarantees the queued reload has completed.
-      expect(await store.readForProjection(probe)).toEqual({
-        ok: true,
-        config: { scripts: { probe: { command: "echo probe" } } },
-      });
+      await changed;
 
       expect(changeCount).toBe(1);
       const measured = await countFilesystemRequests(() => store.readForProjection(watched));
