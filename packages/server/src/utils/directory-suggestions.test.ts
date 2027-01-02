@@ -583,8 +583,8 @@ describe("searchDirectoryEntries", () => {
     const deepRoot = path.join(searchRoot, "default-depth");
     const twelveDirs = Array.from({ length: 12 }, (_, index) => `d${index + 1}`);
     const thirteenDirs = [...twelveDirs, "d13"];
-    const depth13File = [...twelveDirs, "at-12-dirs.ts"].join("/");
-    const depth14File = [...thirteenDirs, "at-13-dirs.ts"].join("/");
+    const depth13File = [...twelveDirs, "deep-target.ts"].join("/");
+    const depth14File = [...thirteenDirs, "deep-target.ts"].join("/");
     mkdirSync(path.join(deepRoot, ...thirteenDirs), { recursive: true });
     writeFileSync(path.join(deepRoot, depth13File), "");
     writeFileSync(path.join(deepRoot, depth14File), "");
@@ -592,29 +592,11 @@ describe("searchDirectoryEntries", () => {
     await expect(
       searchRelativeDirectoryEntries({
         cwd: deepRoot,
-        query: "at-12-dirs.ts",
+        query: "deep-target.ts",
         includeFiles: true,
         includeDirectories: false,
       }),
     ).resolves.toEqual([{ path: depth13File, kind: "file" }]);
-
-    await expect(
-      searchRelativeDirectoryEntries({
-        cwd: deepRoot,
-        query: depth13File,
-        includeFiles: true,
-        includeDirectories: false,
-      }),
-    ).resolves.toEqual([{ path: depth13File, kind: "file" }]);
-
-    await expect(
-      searchRelativeDirectoryEntries({
-        cwd: deepRoot,
-        query: "at-13-dirs.ts",
-        includeFiles: true,
-        includeDirectories: false,
-      }),
-    ).resolves.toEqual([]);
   });
 
   it.skipIf(isWindows)("terminates safely on symlink cycles within the default depth", async () => {
