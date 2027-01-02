@@ -184,7 +184,7 @@ it("deduplicates concurrent loads and reveals all mounted instances once loaded"
 
   expect(downloads).toBe(1);
   await act(async () => finishLoading(TerminalReady));
-  await expect.poll(() => page.getByText("terminal ready").elements().length).toBe(2);
+  expect(page.getByText("terminal ready").elements()).toHaveLength(2);
 });
 
 it("shows the panel in an instance that mounts while another finishes loading", async () => {
@@ -260,19 +260,21 @@ it("resolves a lazy panel while a sibling external store streams continuously", 
   await expect.element(page.getByText("loading settings")).toBeVisible();
   const resolvePanel = await deferred.started;
 
-  cleanups.push(
-    startFrameStream((seq) => {
-      version = seq;
-      listeners.forEach((listener) => listener());
-    }),
-  );
+  const stream = startFrameStream((seq) => {
+    version = seq;
+    listeners.forEach((listener) => listener());
+  });
+  cleanups.push(stream.stop);
 
   const readChunkCount = () => Number(page.getByTestId("stream-chunk").element().textContent);
-  await expect.poll(readChunkCount).toBeGreaterThan(0);
-  const countBeforeResolve = readChunkCount();
+  const tickBeforeResolve = await stream.waitForNextTick();
+  expect(readChunkCount()).toBeGreaterThanOrEqual(tickBeforeResolve);
 
   // Chunk finishes downloading while 60 Hz store updates are actively streaming.
   resolvePanel(RealisticSettingsPanel);
   await expect.element(page.getByText("settings ready"), { timeout: 1500 }).toBeVisible();
-  await expect.poll(readChunkCount).toBeGreaterThan(countBeforeResolve);
+
+  const tickAfterResolve = await stream.waitForNextTick();
+  expect(tickAfterResolve).toBeGreaterThan(tickBeforeResolve);
+  expect(readChunkCount()).toBeGreaterThanOrEqual(tickAfterResolve);
 });

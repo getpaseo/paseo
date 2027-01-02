@@ -44,21 +44,37 @@ export function createDeferredLoader<P extends object>() {
 }
 
 /**
- * Drives `onTick` on every animation frame until the returned stop callback runs.
+ * Drives `onTick` on every animation frame until stopped, and resolves `waitForNextTick()` on the
+ * next delivered frame so tests synchronize on real frame events without polling.
  */
-export function startFrameStream(onTick: (seq: number) => void): () => void {
+export function startFrameStream(onTick: (seq: number) => void): {
+  stop: () => void;
+  waitForNextTick: () => Promise<number>;
+} {
   let active = true;
   let seq = 0;
   let rafId = 0;
+  const waiters = new Set<(tick: number) => void>();
   const step = () => {
     if (!active) return;
     seq += 1;
     onTick(seq);
+    for (const resolve of waiters) {
+      resolve(seq);
+    }
+    waiters.clear();
     rafId = requestAnimationFrame(step);
   };
   rafId = requestAnimationFrame(step);
-  return () => {
-    active = false;
-    cancelAnimationFrame(rafId);
+  return {
+    stop: () => {
+      active = false;
+      cancelAnimationFrame(rafId);
+      waiters.clear();
+    },
+    waitForNextTick: () =>
+      new Promise<number>((resolve) => {
+        waiters.add(resolve);
+      }),
   };
 }

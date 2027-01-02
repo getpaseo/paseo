@@ -318,20 +318,19 @@ describe("LazySettingsScreen recovery", () => {
     root.render(<AppHarness />);
     await expect.element(page.getByTestId("chat-head-count")).toHaveTextContent("0");
 
-    beforeUnmount.push(
-      startFrameStream((seq) => {
-        const item: StreamItem = {
-          id: `msg-${seq}`,
-          kind: "assistant_message",
-          text: `chunk ${seq}`,
-          timestamp: new Date(),
-        };
-        useSessionStore.getState().setAgentStreamState(serverId, agentId, {
-          head: [item],
-          tail: [item],
-        });
-      }),
-    );
+    const stream = startFrameStream((seq) => {
+      const item: StreamItem = {
+        id: `msg-${seq}`,
+        kind: "assistant_message",
+        text: `chunk ${seq}`,
+        timestamp: new Date(),
+      };
+      useSessionStore.getState().setAgentStreamState(serverId, agentId, {
+        head: [item],
+        tail: [item],
+      });
+    });
+    beforeUnmount.push(stream.stop);
 
     const readHeadId = () =>
       useSessionStore.getState().sessions[serverId]?.agentStreamHead.get(agentId)?.[0]?.id ?? null;
@@ -340,14 +339,16 @@ describe("LazySettingsScreen recovery", () => {
     await expect.element(page.getByTestId("settings-screen-loading")).toBeVisible();
     const resolveChunk = await deferred.started;
 
-    const headIdAtLoading = readHeadId();
-    await expect.poll(readHeadId).not.toBe(headIdAtLoading);
-    const headIdBeforeResolve = readHeadId();
+    const tickBeforeResolve = await stream.waitForNextTick();
+    expect(readHeadId()).toBe(`msg-${tickBeforeResolve}`);
 
     resolveChunk(RealisticSettingsScreen);
     await expect
       .element(page.getByTestId("loaded-settings-screen"), { timeout: 1500 })
       .toHaveTextContent("section");
-    await expect.poll(readHeadId).not.toBe(headIdBeforeResolve);
+
+    const tickAfterResolve = await stream.waitForNextTick();
+    expect(tickAfterResolve).toBeGreaterThan(tickBeforeResolve);
+    expect(readHeadId()).toBe(`msg-${tickAfterResolve}`);
   });
 });
