@@ -6021,7 +6021,7 @@ export class Session {
       const supportsProjectless = source
         ? this.supportsForSource(CLIENT_CAPS.projectlessWorkspaces, source)
         : this.supports(CLIENT_CAPS.projectlessWorkspaces);
-      if (request.source.kind === "managed_directory" && !supportsProjectless) {
+      if (!supportsProjectless && (await this.isProjectlessWorkspaceSource(request.source))) {
         throw new Error(PROJECTLESS_CLIENT_REQUIRED_ERROR);
       }
       const agentInput = request.agent;
@@ -6056,6 +6056,7 @@ export class Session {
                   : request.firstAgentContext,
               },
               id,
+              supportsProjectless,
             );
             const workspace = await this.workspaceRegistry.get(descriptor.id);
             return {
@@ -8556,9 +8557,20 @@ export class Session {
     };
   }
 
+  private async isProjectlessWorkspaceSource(
+    source: Extract<SessionInboundMessage, { type: "workspace.create.request" }>["source"],
+  ): Promise<boolean> {
+    if (source.kind === "managed_directory") return true;
+    if (source.kind !== "directory" || source.projectId) return false;
+    return (
+      (await resolveManagedWorkspaceScopeAsync(expandTilde(source.path), this.paseoHome)) !== null
+    );
+  }
+
   private async createRequestedWorkspace(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
-    workspaceId?: string,
+    workspaceId: string | undefined,
+    supportsProjectless: boolean,
   ): Promise<WorkspaceDescriptorPayload> {
     if (request.internal)
       throw new Error(
@@ -8578,6 +8590,12 @@ export class Session {
       );
       // Launch uses the caller's agent input, so naming must read the same selection.
       creationRequest = { ...transformed, type, requestId, agent: request.agent };
+      if (
+        !supportsProjectless &&
+        (await this.isProjectlessWorkspaceSource(creationRequest.source))
+      ) {
+        throw new Error(PROJECTLESS_CLIENT_REQUIRED_ERROR);
+      }
     }
     if (creationRequest.firstAgentContext && request.agent?.images?.length) {
       // Attach derived naming data after the public workspace hook has validated its result.
