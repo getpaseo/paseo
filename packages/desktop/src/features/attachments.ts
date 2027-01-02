@@ -161,11 +161,10 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
       () => undefined,
     );
     attachmentLockTails.set(attachmentId, tail);
-    void tail.then(() => {
+    void tail.finally(() => {
       if (attachmentLockTails.get(attachmentId) === tail) {
         attachmentLockTails.delete(attachmentId);
       }
-      return true;
     });
     return result;
   }
@@ -193,7 +192,12 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
     touchWindowAttachment(windowId, attachmentId);
     inFlightWriteCounts.set(attachmentId, (inFlightWriteCounts.get(attachmentId) ?? 0) + 1);
     try {
-      return await withAttachmentLock(attachmentId, write);
+      return await withAttachmentLock(attachmentId, async () => {
+        // Re-touch once the lock is held so an earlier queued delete on this
+        // window cannot leave the freshly written file unprotected from GC.
+        touchWindowAttachment(windowId, attachmentId);
+        return await write();
+      });
     } finally {
       const nextCount = (inFlightWriteCounts.get(attachmentId) ?? 1) - 1;
       if (nextCount <= 0) {
@@ -351,9 +355,9 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
 
     async deleteManagedAttachmentFile(input, windowId = DEFAULT_WINDOW_ID) {
       const filePath = parseAttachmentPath(input.path);
-      await assertManagedAttachmentPath(filePath);
       const attachmentId = parseAttachmentIdFromPath(filePath);
       const remove = async () => {
+        await assertManagedAttachmentPath(filePath);
         const windowState = windows.get(windowId);
         if (attachmentId && windowState) {
           windowState.touchedAt.delete(attachmentId);
@@ -409,11 +413,10 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
           toDelete.map((entry) => {
             const id = path.parse(entry.name).name;
             return withAttachmentLock(id, async () => {
-              // Re-check protection inside the per-ID lock: a write that started
-              // after the snapshot (or while this delete waited on the lock) must
-              // never have its freshly written file removed. Writes enqueued
-              // after this delete run afterwards and recreate the file.
-              if (collectProtectedIds().has(id)) {
+              // Re-check window readiness and protection inside the per-ID lock:
+              // a write or window reload that started after the snapshot (or while
+              // this delete waited on the lock) must not lose its file.
+              if (hasUnreportedWindow() || collectProtectedIds().has(id)) {
                 return false;
               }
               await rm(path.join(dirPath, entry.name), { force: true });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -214,7 +214,12 @@ export function createWindowStateStore({
         // No await between the finalized check and this rename: saveSync cannot
         // interleave here, so a stale async rename can never overwrite the
         // synchronous final write.
-        renameSync(tempPath, filePath);
+        try {
+          renameSync(tempPath, filePath);
+        } catch (error) {
+          await unlink(tempPath).catch(() => undefined);
+          throw error;
+        }
       }
       const queued = persistQueue.then(write, write);
       persistQueue = queued.catch(() => undefined);
@@ -227,7 +232,16 @@ export function createWindowStateStore({
       mkdirSync(userDataPath, { recursive: true });
       const tempPath = tempFilePath();
       writeFileSync(tempPath, contents, "utf8");
-      renameSync(tempPath, filePath);
+      try {
+        renameSync(tempPath, filePath);
+      } catch (error) {
+        try {
+          unlinkSync(tempPath);
+        } catch {
+          // Best-effort cleanup of our temp file on rename failure.
+        }
+        throw error;
+      }
     },
   };
 }

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -462,6 +462,17 @@ describe("desktop-settings", () => {
     const reloaded = await createDesktopSettingsStore({ userDataPath }).get();
     expect(reloaded.updates.mode).toBe("off");
     expect(reloaded.releaseChannel).toBe("stable");
+  });
+
+  it("keeps non-ENOENT I/O errors fail-closed without quarantining or overwriting", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+    // Making desktop-settings.json a directory forces an EISDIR read failure.
+    await mkdir(settingsFilePath(userDataPath));
+    const store = createDesktopSettingsStore({ userDataPath });
+
+    await expect(store.get()).rejects.toThrow();
+    expect(await readdir(userDataPath)).toEqual(["desktop-settings.json"]);
   });
 
   it("replaces an unusable modelled value on the write path", async () => {

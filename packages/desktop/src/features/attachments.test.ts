@@ -263,6 +263,41 @@ describe("desktop attachment files", () => {
     await expect(readFile(written.path)).resolves.toEqual(Buffer.from([7, 7, 7]));
   });
 
+  it("serializes delete and write for the same attachment so a newer write stays protected", async () => {
+    await useTempPaseoHome();
+    const manager = createDesktopAttachmentManager();
+    manager.registerWindow(1);
+    manager.registerWindow(2);
+
+    const initial = await manager.writeAttachmentBytes(
+      { attachmentId: "att_delete_write_race", bytes: new Uint8Array([1]), extension: ".png" },
+      1,
+    );
+    await manager.garbageCollectManagedAttachmentFiles(
+      { referencedIds: ["att_delete_write_race"] },
+      1,
+    );
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2);
+
+    // Window 1 deletes and immediately rewrites the same attachment ID.
+    const deleting = manager.deleteManagedAttachmentFile({ path: initial.path }, 1);
+    const writing = manager.writeAttachmentBytes(
+      {
+        attachmentId: "att_delete_write_race",
+        bytes: new Uint8Array([7, 7, 7]),
+        extension: ".png",
+      },
+      1,
+    );
+    const [, written] = await Promise.all([deleting, writing]);
+
+    // Window 2 runs GC before window 1 reports again; window 1's rewrite must stay protected.
+    await expect(
+      manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2),
+    ).resolves.toBe(0);
+    await expect(readFile(written.path)).resolves.toEqual(Buffer.from([7, 7, 7]));
+  });
+
   it("finds existing managed attachments and returns null when missing", async () => {
     await useTempPaseoHome();
     const manager = createDesktopAttachmentManager();

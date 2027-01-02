@@ -495,6 +495,106 @@ describe("BrowserProxyManager", () => {
     expect(wires[1]!.openedTargets).toEqual([{ host: "localhost", port: 5173 }]);
   });
 
+  test("redials the current target when a superseded dial rejects", async () => {
+    const session = createFakeSession();
+    const dialedTargets: string[] = [];
+    const wires: Array<ReturnType<typeof createEchoTunnelWire>> = [];
+    const firstDialStarted = createGate();
+    const releaseFirstDial = createGate();
+
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async ({ target }) => {
+        dialedTargets.push(String(target));
+        if (dialedTargets.length === 1) {
+          firstDialStarted.resolve();
+          await releaseFirstDial.promise;
+          throw new Error("old target unreachable");
+        }
+        const created = createEchoTunnelWire();
+        wires.push(created);
+        return created.wire;
+      },
+      getSessionForPartition: () => session,
+    });
+    managers.push(manager);
+
+    const ensuring = manager.ensureHostProxy({
+      serverId: "remote-stale-failure",
+      target: "tcp://10.0.0.32:6767",
+    });
+    await firstDialStarted.promise;
+
+    manager.updateHostProxyTarget({
+      serverId: "remote-stale-failure",
+      target: "tcp://10.0.0.33:6767",
+    });
+    releaseFirstDial.resolve();
+
+    const ready = await ensuring;
+    expect(ready.status).toBe("ready");
+    expect(ready.error).toBeNull();
+    expect(dialedTargets).toEqual(["tcp://10.0.0.32:6767", "tcp://10.0.0.33:6767"]);
+
+    const reply = await socks5ConnectAndExchange(ready.socksPort!, "localhost", 5173, "ok");
+    expect(reply).toBe("ECHO:ok");
+    expect(wires).toHaveLength(1);
+  });
+
+  test("invalidates an in-flight dial when forceReconnect is requested", async () => {
+    const session = createFakeSession();
+    const wires: Array<ReturnType<typeof createEchoTunnelWire>> = [];
+    const closedWires = new Set<number>();
+    const firstDialStarted = createGate();
+    const releaseFirstDial = createGate();
+
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async () => {
+        const created = createEchoTunnelWire();
+        const wireIndex = wires.length;
+        wires.push(created);
+        const originalClose = created.wire.close.bind(created.wire);
+        created.wire.close = () => {
+          closedWires.add(wireIndex);
+          originalClose();
+        };
+        if (wireIndex === 0) {
+          firstDialStarted.resolve();
+          await releaseFirstDial.promise;
+        }
+        return created.wire;
+      },
+      getSessionForPartition: () => session,
+    });
+    managers.push(manager);
+
+    const first = manager.ensureHostProxy({
+      serverId: "remote-force-inflight",
+      target: "tcp://10.0.0.34:6767",
+    });
+    await firstDialStarted.promise;
+
+    const forced = manager.ensureHostProxy({
+      serverId: "remote-force-inflight",
+      target: "tcp://10.0.0.34:6767",
+      forceReconnect: true,
+    });
+    releaseFirstDial.resolve();
+
+    const [firstResult, forcedResult] = await Promise.all([first, forced]);
+    expect(firstResult.status).toBe("ready");
+    expect(forcedResult.status).toBe("ready");
+    expect(closedWires.has(0)).toBe(true);
+
+    const reply = await socks5ConnectAndExchange(forcedResult.socksPort!, "localhost", 5173, "hi");
+    expect(reply).toBe("ECHO:hi");
+    expect(wires[0]!.openedTargets).toEqual([]);
+    expect(wires[1]!.openedTargets).toEqual([{ host: "localhost", port: 5173 }]);
+  });
+
   test("refuses to bind an invalid profile slug", async () => {
     const manager = createBrowserProxyManager({
       verifySocketOwner: async () => true,
