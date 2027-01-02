@@ -1,10 +1,10 @@
 import type { ForgeWeb } from "@getpaseo/protocol/messages";
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
 import { createForgeShorthand, type ForgeShorthand } from "./shorthand";
+import { bindForgeShorthandToMessage as bind } from "./shorthand";
+export { bind as bindForgeShorthandToMessage, createForgeShorthand, type ForgeShorthand };
 
-export { createForgeShorthand, type ForgeShorthand } from "./shorthand";
-
-const ForgeShorthandContext = createContext<ForgeShorthand | null>(null);
+export const ForgeShorthandContext = createContext<ForgeShorthand | null>(null);
 
 /** Makes `#12`-style references in descendant Markdown open on the workspace forge. */
 export function ForgeShorthandProvider({
@@ -36,6 +36,11 @@ export function ForgeShorthandProvider({
 
 export function useForgeShorthand(): ForgeShorthand | null {
   return useContext(ForgeShorthandContext);
+}
+
+export function useBoundForgeShorthand(t: string, on: boolean): ForgeShorthand | null {
+  const a = useForgeShorthand();
+  return useMemo(() => (on && a ? bind(a, t) : null), [a, t, on]);
 }
 
 /** Carries the shorthand environment across a portal. */

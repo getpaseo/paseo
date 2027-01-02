@@ -29,7 +29,11 @@ import type { MarkdownPhase } from "@/hooks/use-revealed-text";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useLeavePluginOverlay } from "@/plugins/overlay-leave";
 import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
-import { useForgeShorthand } from "@/git/forge-shorthand";
+import {
+  ForgeShorthandContext,
+  useBoundForgeShorthand,
+  type ForgeShorthand,
+} from "@/git/forge-shorthand";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -234,6 +238,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
     () => (isEphemeral ? retainEphemeralMarkdownOccurrence(imageOccurrence) : undefined),
     [imageOccurrence, isEphemeral],
   );
+  const boundMessage = useBoundForgeShorthand(props.text, props.forgeShorthand !== false);
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
   const registry = useContext(CodeFenceRegistryContext);
   // A message that never streamed is one document. One that did keeps its fences where they are.
@@ -257,6 +262,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
       streaming={false}
       messagePhase={messagePhase}
       holdsFence={part.holdsFence}
+      boundShorthand={boundMessage}
       imageOccurrence={imageOccurrence}
       ephemeralOccurrence={isEphemeral}
     />
@@ -269,6 +275,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
         {...props}
         messagePhase={messagePhase}
         holdsFence={tail.holdsFence}
+        boundShorthand={boundMessage}
         imageOccurrence={imageOccurrence}
         ephemeralOccurrence={isEphemeral}
       />,
@@ -288,6 +295,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
           messagePhase={messagePhase}
           preStabilized
           holdsFence={tail.holdsFence}
+          boundShorthand={boundMessage}
           imageOccurrence={imageOccurrence}
           ephemeralOccurrence={isEphemeral}
         />,
@@ -308,6 +316,8 @@ interface MarkdownPartProps extends MarkdownRendererProps {
   /** Identity of the message's image acquisitions, shared by its parts. */
   imageOccurrence: string;
   ephemeralOccurrence?: boolean;
+  /** Binding for the whole message, shared by head and tail parts. */
+  boundShorthand: ForgeShorthand | null;
 }
 
 const CommandMarkdownPart = memo(function CommandMarkdownPart(props: MarkdownPartProps) {
@@ -402,7 +412,7 @@ interface MarkdownPartBodyProps {
   softBreaks: MarkdownSoftBreaks;
   revealedText?: string;
   commandHints: CommandHints | null;
-  activeForgeShorthand: ReturnType<typeof useForgeShorthand>;
+  boundShorthand: ForgeShorthand | null;
   activeMatchers: MarkdownMatchers | undefined;
   environment: ReturnType<typeof useAssistantFileLinkEnvironment>;
   onImagePress?: (event: { url: string }) => void;
@@ -411,6 +421,7 @@ interface MarkdownPartBodyProps {
 function MarkdownPartBody({
   source,
   text,
+  boundShorthand: bound,
   compact,
   muted,
   selectable,
@@ -420,7 +431,6 @@ function MarkdownPartBody({
   softBreaks,
   revealedText,
   commandHints,
-  activeForgeShorthand,
   activeMatchers,
   environment,
   onImagePress,
@@ -445,7 +455,7 @@ function MarkdownPartBody({
       if (streaming && url === PENDING_MARKDOWN_LINK) return { kind: "inert" };
       const command = commandHints && matchCommandLink(url, sourceType, commandHints.names);
       if (command) return { kind: "command", command };
-      const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
+      const forgeUrl = sourceType === "text" ? bound?.resolve(url) : null;
       if (forgeUrl) return { kind: "web", url: forgeUrl };
       const matcherPress =
         activeMatchers && sourceType === "text" && !isBuiltInLink(url)
@@ -465,7 +475,7 @@ function MarkdownPartBody({
     [
       streaming,
       commandHints,
-      activeForgeShorthand,
+      bound,
       activeMatchers,
       isBuiltInLink,
       arriving,
@@ -535,7 +545,7 @@ function MarkdownPartBody({
     builtInLinkPattern,
   );
   const segments = useCodeFenceSegments({ markdown, streaming, messagePhase });
-  return (
+  const tree = (
     <LinkModeContext.Provider value={linkMode}>
       <CodeFenceDocument markdown={markdown} streaming={streaming} messagePhase={messagePhase}>
         <LinkMenu describeLink={describeLink}>
@@ -574,6 +584,7 @@ function MarkdownPartBody({
       </CodeFenceDocument>
     </LinkModeContext.Provider>
   );
+  return <ForgeShorthandContext.Provider value={bound}>{tree}</ForgeShorthandContext.Provider>;
 }
 
 function MarkdownPartWithImages({
@@ -626,7 +637,6 @@ const MarkdownPart = memo(function MarkdownPart({
   preStabilized = false,
   agentCommands: _agentCommands,
   destinations = "host",
-  forgeShorthand = true,
   softBreaks = "break",
   matchers,
   revealedText,
@@ -635,12 +645,11 @@ const MarkdownPart = memo(function MarkdownPart({
   holdsFence,
   imageOccurrence,
   ephemeralOccurrence,
+  boundShorthand: bound,
   ...imageContext
 }: MarkdownPartProps & { commandHints?: CommandHints | null }) {
   const httpsOnly = destinations === "https";
   const environment = useAssistantFileLinkEnvironment();
-  const workspaceForgeShorthand = useForgeShorthand();
-  const activeForgeShorthand = forgeShorthand ? workspaceForgeShorthand : null;
   const serverId = imageContext.serverId ?? environment.serverId;
   const activeMatchers = useActiveMatchers(matchers, serverId);
   const stabilizerRef = useRef<ReturnType<typeof createStreamingMarkdownStabilizer> | null>(null);
@@ -654,7 +663,7 @@ const MarkdownPart = memo(function MarkdownPart({
     workspaceRoot,
     {
       commandNames: commandHints?.names,
-      forgeReferencePattern: activeForgeShorthand?.pattern,
+      forgeReferencePattern: bound?.pattern,
       destinations,
       matcherPatterns: activeMatchers?.patterns,
     },
@@ -681,7 +690,7 @@ const MarkdownPart = memo(function MarkdownPart({
         softBreaks={softBreaks}
         revealedText={revealedText}
         commandHints={commandHints}
-        activeForgeShorthand={activeForgeShorthand}
+        boundShorthand={bound}
         activeMatchers={activeMatchers}
         environment={environment}
       />
@@ -704,7 +713,7 @@ const MarkdownPart = memo(function MarkdownPart({
       softBreaks={softBreaks}
       revealedText={revealedText}
       commandHints={commandHints}
-      activeForgeShorthand={activeForgeShorthand}
+      boundShorthand={bound}
       activeMatchers={activeMatchers}
       environment={environment}
     />
