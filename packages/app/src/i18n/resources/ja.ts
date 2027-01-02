@@ -3797,6 +3797,7 @@ export const ja: TranslationResources = {
         nextWorkspace: "次のワークスペース",
         previousTab: "前のタブ",
         nextTab: "次のタブ",
+        renameTab: "タブの名前を変更",
         splitPaneRight: "右にペインを分割",
         splitPaneDown: "下にペインを分割",
         focusPaneLeft: "左のペインにフォーカス",

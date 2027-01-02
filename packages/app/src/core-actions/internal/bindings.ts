@@ -664,6 +664,22 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     repeat: false,
     when: { commandCenter: false, focusScope: "other" },
   },
+  // --- Rename ---
+  // No default keys. Each one is listed so it can be given keys in Settings.
+  {
+    id: "workspace-rename",
+    actionId: "paseo.workspace.rename",
+    combo: "",
+    repeat: false,
+    when: { commandCenter: false },
+  },
+  {
+    id: "workspace-tab-rename-current",
+    actionId: "paseo.workspace.tab.rename-current",
+    combo: "",
+    repeat: false,
+    when: { commandCenter: false },
+  },
   // --- Git ---
   // No default keys. Each one is listed so it can be given keys in Settings.
   ...GIT_COMMANDS.map(({ id, bindingId }) => ({

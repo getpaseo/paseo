@@ -67,6 +67,7 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
       },
       { actionId: "paseo.workspace.next", labelKey: "settings.shortcuts.help.nextWorkspace" },
       { actionId: "paseo.workspace.pin", labelKey: "Pin chat" },
+      { actionId: "paseo.workspace.rename", labelKey: "sidebar.workspace.actions.rename" },
       { actionId: "paseo.workspace.archive", labelKey: "settings.shortcuts.help.archiveWorkspace" },
       { actionId: "paseo.workspace.archive.undo", labelKey: "Undo archive workspace" },
     ],
@@ -106,6 +107,10 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
       },
       { actionId: "paseo.workspace.tab.previous", labelKey: "settings.shortcuts.help.previousTab" },
       { actionId: "paseo.workspace.tab.next", labelKey: "settings.shortcuts.help.nextTab" },
+      {
+        actionId: "paseo.workspace.tab.rename-current",
+        labelKey: "settings.shortcuts.help.renameTab",
+      },
       {
         actionId: "paseo.workspace.pane.split.right",
         labelKey: "settings.shortcuts.help.splitPaneRight",

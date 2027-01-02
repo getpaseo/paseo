@@ -3800,6 +3800,7 @@ export const ptBR: TranslationResources = {
         nextWorkspace: "Próximo workspace",
         previousTab: "Aba anterior",
         nextTab: "Próxima aba",
+        renameTab: "Renomear aba",
         splitPaneRight: "Dividir painel à direita",
         splitPaneDown: "Dividir painel abaixo",
         focusPaneLeft: "Focar painel à esquerda",

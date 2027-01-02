@@ -3887,6 +3887,7 @@ export const ru: TranslationResources = {
         nextWorkspace: "Следующее рабочее пространство",
         previousTab: "Предыдущая вкладка",
         nextTab: "Следующая вкладка",
+        renameTab: "Переименовать вкладку",
         splitPaneRight: "Разделить панель справа",
         splitPaneDown: "Разделить панель вниз",
         focusPaneLeft: "Перейти на панель слева",

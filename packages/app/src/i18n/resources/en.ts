@@ -3914,6 +3914,7 @@ export const en = {
         nextWorkspace: "Next workspace",
         previousTab: "Previous tab",
         nextTab: "Next tab",
+        renameTab: "Rename tab",
         splitPaneRight: "Split pane right",
         splitPaneDown: "Split pane down",
         focusPaneLeft: "Focus pane left",
