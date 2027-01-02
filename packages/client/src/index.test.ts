@@ -1041,7 +1041,12 @@ test("a background agent in an existing workspace is sent to a host with backgro
 });
 
 test("agent handles delegate create, send, timeline refetch, archive, and local updates", async () => {
-  const { client, ws } = await connectClient();
+  const { client, ws } = await connectClient({
+    archiveAgentScoped: true,
+    ownedSubscriptions: true,
+    providerUsageList: true,
+    providersSnapshotCwd: true,
+  });
   const createdAgent = createAgent();
 
   const createPromise = client.agents.create({
@@ -1269,6 +1274,25 @@ test("agent handles delegate create, send, timeline refetch, archive, and local 
   });
   expect(agent.current()?.archivedAt).toBe("2026-05-16T01:00:00.000Z");
   expect(agent.archivedAt).toBe("2026-05-16T01:00:00.000Z");
+
+  const scopedPromise = agent.archiveWithScope("tree");
+  const scopedRequest = parseSentSessionMessage(ws.sent.at(-1));
+  expect(scopedRequest).toMatchObject({
+    type: "agent.archive.scoped.request",
+    agentId: "agent_sdk",
+    scope: "tree",
+  });
+  ws.message(
+    sessionMessage({
+      type: "agent_archived",
+      payload: {
+        requestId: scopedRequest.requestId,
+        agentId: "agent_sdk",
+        archivedAt: "2026-05-16T01:00:00.000Z",
+      },
+    }),
+  );
+  await expect(scopedPromise).resolves.toEqual({ archivedAt: "2026-05-16T01:00:00.000Z" });
 
   unsubscribe();
   await client.close();
@@ -2639,6 +2663,7 @@ test("agent queue asks for a host update when the daemon lacks agentMessageQueue
 
 const AGENT_CONTROL_FEATURES = {
   unarchiveAgent: true,
+
   agentConfigApply: true,
   providerOptionControls: true,
   providerSwitching: true,

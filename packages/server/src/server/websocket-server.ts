@@ -3946,6 +3946,7 @@ export class VoiceAssistantWebSocketServer {
         workspaceArchiveWarnings: true,
         // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
         unarchiveAgent: true,
+        archiveAgentScoped: true,
         // COMPAT(syncErrorCodes): added in v0.23.0, remove gate after 2027-06-26.
         syncErrorCodes: true,
         // COMPAT(liveHeartbeats): added in v0.23.0, remove gate after 2027-06-26.

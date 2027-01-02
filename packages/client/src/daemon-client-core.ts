@@ -4635,10 +4635,17 @@ export class DaemonClientCore {
     });
   }
 
-  async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
+  async archiveAgent(agentId: string, scope?: "self" | "tree"): Promise<{ archivedAt: string }> {
+    if (scope && this.hostFeatures()?.archiveAgentScoped !== true)
+      throw new HostFeatureUnsupportedError(
+        "archiveAgentScoped",
+        "Update the host to choose an archive scope.",
+      );
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
-      type: "archive_agent_request",
+      ...(scope
+        ? { type: "agent.archive.scoped.request" as const, scope }
+        : { type: "archive_agent_request" as const }),
       agentId,
       requestId,
     });
