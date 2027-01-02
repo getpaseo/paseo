@@ -25,6 +25,7 @@ const FORBIDDEN_PATTERNS = [
   /packages\/relay\//,
   /@getpaseo\/relay/,
   /@getpaseo\/server\/network/,
+  /packages\/server\/(?:src|dist\/server)\/server\/network\//,
   /node_modules\/chalk\//,
   /node_modules\/@clack\//,
   /persisted-config\.[jt]s$/,
@@ -130,8 +131,9 @@ describe("CLI startup import boundary", () => {
         .map((line) => line.slice("LOAD:".length))
         .filter((url) => url.startsWith("file://"));
       expect(loadedFileUrls.length).toBeGreaterThan(0);
-      // The entry resolves the Paseo home for the compile cache before it loads run.js.
-      expect(loadedFileUrls.length).toBeLessThan(13);
+      // The entry resolves the Paseo home for the compile cache before it loads run.js, and
+      // sharing daemon-endpoints with the lazy proxy chunk splits one existing protocol chunk.
+      expect(loadedFileUrls.length).toBeLessThan(14);
       const forbiddenLoaded = loadedFileUrls.filter(isForbiddenImport);
       expect(forbiddenLoaded).toEqual([]);
     },
