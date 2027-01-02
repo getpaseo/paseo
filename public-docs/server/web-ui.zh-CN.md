@@ -54,7 +54,7 @@ daemon 在与其 API（`/api/*`）、MCP 端点（`/mcp/*`）和 WebSocket 升�
 按暴露程度从低到高，有三种常见方式运行自托管界面：
 
 - **同一台机器**：daemon 和浏览器运行在同一主机上。打开 `http://localhost:6767/`，无需额外配置。
-- **私有网络（局域网或 VPN）**：从受信任局域网或 [Tailscale](https://tailscale.com) tailnet 中的其他设备访问 daemon。Tailscale 直连配置见[远程访问](/docs/server/remote-access#tailscale)。
+- **私有网络（局域网或 VPN）**：从受信任局域网或 [Tailscale](https://tailscale.com) tailnet 中的其他设备访问 daemon。Tailscale 明文 HTTP 直连配置见[远程访问](/docs/server/remote-access#tailscale)；如需让 daemon 保持在 localhost 并通过 HTTPS 访问（在 iOS 上下载文件时推荐），请使用下方的 [Tailscale Serve](#tunnels)。
 - **公开的反向代理或隧道**：在域名上通过 HTTPS 提供界面，在反向代理或隧道处终止 TLS，同时保持 daemon 绑定在 localhost 上。
 
 在 daemon 前面加代理之前，先确认本地直连正常工作，这样可以将 daemon 问题与代理配置问题区分开。
@@ -179,13 +179,13 @@ PASEO_TRUSTED_PROXIES=loopback,172.16.0.0/12 PASEO_WEB_UI_ENABLED=true paseo dae
 
 使用隧道可以获得转发到本地 daemon 的 HTTPS URL，无需管理反向代理或开放入站端口。
 
-- **Tailscale Serve** 将访问限制在你的 tailnet 内并自动管理 TLS：
+- **Tailscale Serve** 让 daemon 保持监听 `127.0.0.1:6767`，将访问限制在你的 tailnet 内，并自动管理 TLS：
 
   ```bash
   tailscale serve --bg http://127.0.0.1:6767
   ```
 
-  访问 `https://<your-machine>.<tailnet>.ts.net/`。只有你 tailnet 中的设备可以连接。
+  请在 `daemon.hostnames`（或 `PASEO_HOSTNAMES`）中允许你的 MagicDNS 主机名（或 `.ts.net`），以免 daemon 返回 `403` 拒绝请求——见 [DNS 重绑定防护](/docs/security#dns-rebinding-protection)。然后访问 `https://<your-machine>.<tailnet>.ts.net/`。只有你 tailnet 中的设备可以连接，移动端和桌面端也可以通过同一主机名、端口 `443` 并开启 **使用 SSL** 进行连接。
 
 - **Cloudflare Tunnel** 通过支持 TLS 和 WebSocket 的公开主机名暴露界面：
 

@@ -56,7 +56,7 @@ To reach a different daemon from the same browser session, add that daemon as an
 Three common ways to expose the self-hosted UI, ordered by exposure:
 
 - **Same machine**: Daemon and browser run on one host. Open `http://localhost:6767/` with no extra configuration.
-- **Private network (LAN or VPN)**: Reach the daemon from other devices on a trusted LAN or [Tailscale](https://tailscale.com) tailnet. See [Remote access](/docs/server/remote-access#tailscale) for direct Tailscale setup.
+- **Private network (LAN or VPN)**: Reach the daemon from other devices on a trusted LAN or [Tailscale](https://tailscale.com) tailnet. Use [Remote access](/docs/server/remote-access#tailscale) for direct plain-HTTP Tailscale setup, or [Tailscale Serve](#tunnels) below to keep the daemon on localhost behind HTTPS (recommended if you download files on iOS).
 - **Public reverse proxy or tunnel**: Serve the UI on a domain over HTTPS, terminating TLS at a reverse proxy or tunnel while keeping the daemon bound to localhost.
 
 Verify that a direct local connection works before placing a proxy in front of the daemon so you can separate daemon issues from proxy configuration issues.
@@ -181,13 +181,13 @@ If the UI loads over HTTPS but fails with a browser mixed-content error on `ws:/
 
 A tunnel provides an HTTPS URL forwarding to your local daemon without managing a reverse proxy or opening inbound ports.
 
-- **Tailscale Serve** keeps access private to your tailnet and manages TLS automatically:
+- **Tailscale Serve** keeps the daemon on `127.0.0.1:6767`, restricts access to your tailnet, and manages TLS automatically:
 
   ```bash
   tailscale serve --bg http://127.0.0.1:6767
   ```
 
-  Open `https://<your-machine>.<tailnet>.ts.net/`. Only devices on your tailnet can reach it.
+  Allow your MagicDNS hostname (or `.ts.net`) in `daemon.hostnames` (or `PASEO_HOSTNAMES`) so the daemon does not reject requests with `403` — see [DNS rebinding protection](/docs/security#dns-rebinding-protection). Then open `https://<your-machine>.<tailnet>.ts.net/`. Only devices on your tailnet can reach it, and mobile or desktop clients can connect to the same hostname on port `443` with **Use SSL** on.
 
 - **Cloudflare Tunnel** exposes the UI on a public hostname with TLS and WebSocket support:
 

@@ -144,7 +144,9 @@ Install [Tailscale](https://tailscale.com/download) on the daemon machine and yo
 
 If the host is already paired through the relay, Paseo adds the direct Tailscale connection to the same host profile.
 
-To open Paseo in a browser over HTTPS on your tailnet or a public domain, configure the [self-hosted web UI](/docs/server/web-ui).
+> **iOS file downloads require HTTPS.** Direct Tailscale connections with **Use SSL** off use plain `http://`, and iOS blocks those file downloads with App Transport Security error `NSURLErrorDomain Code=-1022` (Android allows cleartext HTTP). To download files on iOS or open Paseo in a browser over HTTPS on your tailnet, keep the daemon on `127.0.0.1:6767` behind [Tailscale Serve](/docs/server/web-ui#tunnels) and connect to your `*.ts.net` hostname on port `443` with **Use SSL** on. Remove any plain HTTP direct connection from that host profile; otherwise Paseo picks whichever network connection has lower latency and may keep using `http://`.
+
+To expose Paseo over HTTPS on a public domain or through another reverse proxy, configure the [self-hosted web UI](/docs/server/web-ui).
 
 ## Troubleshooting
 
