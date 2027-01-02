@@ -6,7 +6,11 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
+import { getIsElectron, isWeb } from "@/constants/platform";
+import { createWorkspaceBrowser } from "@/desktop/browser/store";
+import { useEnclosingPane } from "@/panels/pane-context";
+import { isHttpUrl } from "@/utils/http-url";
+import { openWorkspaceTargetBeside } from "@/workspace-tabs/open-beside";
 import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { PluginTimelineStreamItem } from "@/types/stream";
@@ -63,6 +67,20 @@ function PluginTimelineItemBody({
   );
   const parsed = parseRendererData(renderer, item.data);
   const compact = useIsCompactFormFactor();
+  const pane = useEnclosingPane();
+  const openBrowserBeside = useMemo(() => {
+    if (!getIsElectron() || !pane || pane.workspace.serverId !== serverId) return undefined;
+    const workspaceKey = pane.workspace.key;
+    return (url: string) => {
+      if (!isHttpUrl(url)) throw new Error("Only absolute HTTP(S) URLs are supported.");
+      const { browserId } = createWorkspaceBrowser({ initialUrl: url });
+      openWorkspaceTargetBeside({
+        workspaceKey,
+        parentTabId: pane.tabId,
+        target: { kind: "browser", browserId },
+      });
+    };
+  }, [pane, serverId]);
   const hosts = useHosts();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
@@ -91,6 +109,7 @@ function PluginTimelineItemBody({
     host,
     layout,
     navigation,
+    openBrowserBeside,
     timestamp: item.timestamp,
     item: {
       type: "plugin",
