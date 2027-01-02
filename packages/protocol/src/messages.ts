@@ -136,9 +136,11 @@ import { PluginIdSchema, PluginRequirementsSchema, PluginSourceSchema } from "./
 export {
   PluginIdSchema,
   PluginRequirementsSchema,
+  PluginProviderConnectTimeoutMsSchema,
   DirectoryPluginSourceSchema,
   PluginSourceSchema,
   type PluginRequirements,
+  type PluginProviderConnectTimeoutMs,
   type PluginSource,
 } from "./plugin-config.js";
 import { TerminalProfileSchema } from "./terminal-profile.js";
