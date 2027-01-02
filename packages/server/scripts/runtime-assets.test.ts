@@ -152,28 +152,21 @@ describe("server runtime-assets manifest", () => {
     }
   });
 
-  it("explicitly lists terminal worker, ghostty wasm, and OpenCode v2 state for daemon tracing", () => {
-    const inputs = getDaemonTraceAssetInputs();
+  it("derives daemon trace inputs from traced manifest entries using the configured prefix", () => {
+    const tracedAssets = SERVER_RUNTIME_ASSETS.filter((asset) => asset.trace);
+    const untracedAssets = SERVER_RUNTIME_ASSETS.filter((asset) => !asset.trace);
+    const defaultInputs = getDaemonTraceAssetInputs();
+    const prefixedInputs = getDaemonTraceAssetInputs({ serverPrefix: "custom/server" });
 
-    expect(inputs).toContain("packages/server/dist/server/skills/**");
-    expect(inputs).toContain("packages/server/dist/server/builtin-plugins/**");
-    expect(inputs).toContain("packages/server/dist/server/terminal-worker/**");
-    expect(inputs).toContain("packages/server/dist/server/terminal/shell-integration/**");
-    expect(inputs).toContain("packages/server/dist/server/terminal/ghostty-vt/wasm/**");
-    expect(inputs).toContain("packages/server/dist/server/terminal/terminal-ts-loader.mjs");
-    expect(inputs).toContain(
-      "packages/server/dist/server/server/speech/providers/local/sherpa/assets/silero_vad.onnx",
+    expect(defaultInputs).toHaveLength(tracedAssets.length);
+    expect(untracedAssets.length).toBeGreaterThan(0);
+    expect(prefixedInputs).toEqual(
+      defaultInputs.map((entry) => entry.replace(/^packages\/server\//, "custom/server/")),
     );
-    expect(inputs).toContain(
-      "packages/server/dist/server/server/agent/providers/opencode/bridge-plugin.bundle.mjs",
-    );
-    expect(inputs).toContain(
-      "packages/server/dist/server/server/agent/providers/opencode/v2/bridge-plugin.bundle.mjs",
-    );
-    expect(inputs).toContain(
-      "packages/server/dist/server/server/agent/providers/opencode/v2/state.mjs",
-    );
-    expect(inputs).toContain("packages/server/.env.example");
+
+    for (const asset of untracedAssets) {
+      expect(defaultInputs.some((entry) => entry.includes(asset.destination))).toBe(false);
+    }
   });
 
   it("lists all non-tsc server runtime code files and plugin directories for dependency auditing", () => {
