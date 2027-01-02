@@ -1147,6 +1147,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 workspaceId={workspaceId}
                 item={item}
                 serverId={resolvedServerId}
+                supportsTimelineCursor={supportsAgentForkContextCursor}
+                onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
               />,
             );
 
@@ -1163,6 +1165,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         setTurnExpanded,
         resolvedServerId,
         workspaceId,
+        supportsAgentForkContextCursor,
+        readOnly,
+        handleForkAssistantTurn,
       ],
     );
 

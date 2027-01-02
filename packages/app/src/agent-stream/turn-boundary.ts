@@ -1,4 +1,9 @@
-import { getAssistantReply, type StreamItem, type TimelinePosition } from "@/types/stream";
+import {
+  getAssistantReply,
+  type AssistantMessageItem,
+  type StreamItem,
+  type TimelinePosition,
+} from "@/types/stream";
 
 /** The daemon's timeline cursor; the row's anchor stays in the client. */
 interface TimelineBoundaryCursor {
@@ -33,4 +38,18 @@ export function resolveAssistantTurnForkBoundary(input: {
     };
   }
   return messageId ? { boundaryMessageId: messageId } : undefined;
+}
+
+export function resolveAssistantMessageForkBoundary(input: {
+  item: Pick<AssistantMessageItem, "messageId" | "timelineCursor">;
+  supportsTimelineCursor: boolean;
+}): AssistantTurnForkBoundary | undefined {
+  const { item } = input;
+  if (input.supportsTimelineCursor && item.timelineCursor) {
+    return {
+      boundaryCursor: { epoch: item.timelineCursor.epoch, seq: item.timelineCursor.seq },
+      ...(item.messageId ? { boundaryMessageId: item.messageId } : {}),
+    };
+  }
+  return item.messageId ? { boundaryMessageId: item.messageId } : undefined;
 }
