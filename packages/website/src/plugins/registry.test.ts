@@ -57,7 +57,7 @@ const plugin: Plugin = {
   installs: 42,
 };
 describe("plugin registry", () => {
-  it("displays a reviewed Git tag as the version while preserving the commit pin", () => {
+  it("displays a reviewed Git tag as the version and falls back to the short commit or npm version", () => {
     const gitPlugin = {
       ...plugin,
       artifact: {
@@ -67,14 +67,7 @@ describe("plugin registry", () => {
         tag: "v1.0.0",
       },
     };
-    const index = PluginRegistryIndexSchema.parse({
-      schemaVersion: 1,
-      registry: { name: "Test", url: "https://example.test" },
-      categories: [],
-      plugins: [gitPlugin],
-      featured: [],
-      generatedAt: "2026-10-03",
-    });
+    const index = PluginRegistryIndexSchema.parse(registryIndex({ plugins: [gitPlugin] }));
     expect(pluginVersion(index.plugins[0])).toBe("v1.0.0");
     expect(pluginVersion({ ...gitPlugin, artifact: { ...gitPlugin.artifact, tag: "   " } })).toBe(
       "aaaaaaaaaaaa",
