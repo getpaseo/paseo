@@ -174,6 +174,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
     // Each agent gets a distinct callerAgentId-scoped loopback URL alongside its per-agent bearer token.
     const launchA = launches[0]?.config.mcpServers?.paseo;
     const launchB = launches[1]?.config.mcpServers?.paseo;
+    expect(expectedUrlA).not.toBe(expectedUrlB);
     expect(launchA).toEqual({
       type: "http",
       url: expectedUrlA,
@@ -184,9 +185,6 @@ describe("Agent MCP per-agent capability token authentication", () => {
       url: expectedUrlB,
       headers: { Authorization: `Bearer ${tokenB!}` },
     });
-    expect(launchA && "url" in launchA ? launchA.url : null).not.toBe(
-      launchB && "url" in launchB ? launchB.url : null,
-    );
 
     // Stored agent records must never contain capability tokens or internal paseo MCP server.
     await daemon.daemon.agentStorage.flush();
