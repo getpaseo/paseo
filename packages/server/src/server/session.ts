@@ -6376,6 +6376,16 @@ export class Session {
     const callerAgent = await this.resolveCreationCaller(request.callerAgentId);
 
     let config = request.config;
+    // Match MCP create_agent: when an agent calls create_agent / `paseo run` without an explicit
+    // modeId for the same provider, inherit the caller's active mode (#12438).
+    if (
+      callerAgent &&
+      config.modeId === undefined &&
+      callerAgent.provider === config.provider &&
+      callerAgent.modeId
+    ) {
+      config = { ...config, modeId: callerAgent.modeId };
+    }
 
     const intent = await resolveCreateAgentIntent({
       explicitWorkspaceId: createdWorktree?.workspace.workspaceId ?? request.workspaceId,
@@ -8533,20 +8543,23 @@ export class Session {
 
   private async resolveCreationCaller(
     callerAgentId?: string,
-  ): Promise<(CreateAgentCaller & { background?: boolean }) | null> {
+  ): Promise<
+    (CreateAgentCaller & { background?: boolean; provider?: string; modeId?: string | null }) | null
+  > {
     if (!callerAgentId) return null;
-    let caller: (CreateAgentCaller & { background?: boolean }) | null =
-      this.agentManager.getAgent(callerAgentId);
-    if (!caller) {
-      const stored = await this.agentStorage.get(callerAgentId);
-      if (stored && !stored.archivedAt) caller = stored;
-    }
+    const live = this.agentManager.getAgent(callerAgentId);
+    const stored = !live ? await this.agentStorage.get(callerAgentId) : null;
+    const caller = live ?? (stored && !stored.archivedAt ? stored : null);
     if (!caller) throw new Error(`Caller agent ${callerAgentId} not found`);
     return {
       id: caller.id,
       cwd: caller.cwd,
       workspaceId: caller.workspaceId,
       background: caller.background,
+      provider: caller.provider,
+      modeId: live
+        ? (live.currentModeId ?? live.config?.modeId ?? null)
+        : (stored?.config?.modeId ?? null),
     };
   }
 
