@@ -225,6 +225,38 @@ describe("DaemonConfigStore", () => {
     expect(loadPersistedConfig(paseoHome).daemon?.relay?.requireProtectedSecurity).toBe(false);
   });
 
+  test("saves the worktree root for restart without replacing service ports", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const servicePorts = { range: "41000-41999" };
+    const persisted = { version: 1, worktrees: { servicePorts } } as const;
+    writeFileSync(path.join(paseoHome, "config.json"), JSON.stringify(persisted));
+    const newStore = (startupPersisted: PersistedConfig) =>
+      new DaemonConfigStore(paseoHome, reloadableConfig(startupPersisted), undefined, {
+        startupPersisted,
+        reloadSource: {
+          resolve: (next) => ({ mutable: reloadableConfig(next), overrideControlledPaths: [] }),
+        },
+      });
+
+    const store = newStore(persisted);
+    expect(store.get().worktrees).toEqual({ root: null, restartRequired: false });
+    await expect(store.patch({ worktrees: { root: "scratch/worktrees" } })).resolves.toMatchObject({
+      worktrees: { root: "scratch/worktrees", restartRequired: true },
+    });
+    const saved = loadPersistedConfig(paseoHome);
+    expect(saved.worktrees).toEqual({ root: "scratch/worktrees", servicePorts });
+    expect((await store.reload()).restartRequiredPaths).toContain("worktrees.root");
+
+    const restarted = newStore(saved);
+    expect(restarted.get().worktrees).toEqual({
+      root: "scratch/worktrees",
+      restartRequired: false,
+    });
+    await restarted.patch({ worktrees: { root: null } });
+    expect(loadPersistedConfig(paseoHome).worktrees).toEqual({ servicePorts });
+  });
+
   test("reload defaults requireProtectedSecurity to true when omitted and applies explicit false", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);
