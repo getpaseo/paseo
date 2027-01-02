@@ -17,6 +17,8 @@ function deferred(): { promise: Promise<void>; resolve(): void } {
 
 type WorktreeAutoNameOptions = ConstructorParameters<typeof WorkspaceAutoName>[0];
 
+const FIRST_AGENT_CONTEXT = { prompt: "Name this workspace" };
+
 function createWorktreeAutoNameHarness(options: {
   generateWorkspaceName: WorktreeAutoNameOptions["generateWorkspaceName"];
   attemptBranchAutoName: WorktreeAutoNameOptions["attemptBranchAutoName"];
@@ -57,7 +59,15 @@ function createWorktreeAutoNameHarness(options: {
   });
 
   return {
-    autoName,
+    run: async () => {
+      vi.useFakeTimers();
+      try {
+        autoName.scheduleForWorktree({ workspace, firstAgentContext: FIRST_AGENT_CONTEXT });
+        await vi.runAllTimersAsync();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
     getWorkspace: () => workspace,
     updateCalls,
     emitWorkspaceUpdateForCwd,
@@ -66,7 +76,6 @@ function createWorktreeAutoNameHarness(options: {
 }
 
 test("worktree auto-name preserves null from branch generation without calling generator again", async () => {
-  const firstAgentContext = { prompt: "Name this workspace" };
   const steps: (string | null)[] = [];
   let generateCalls = 0;
   const harness = createWorktreeAutoNameHarness({
@@ -78,31 +87,23 @@ test("worktree auto-name preserves null from branch generation without calling g
     },
     attemptBranchAutoName: async ({ cwd, generateBranchNameFromContext }) => {
       steps.push("attempt");
-      steps.push(await generateBranchNameFromContext({ cwd, firstAgentContext }));
+      steps.push(
+        await generateBranchNameFromContext({ cwd, firstAgentContext: FIRST_AGENT_CONTEXT }),
+      );
       return { attempted: true, renamed: false, branchName: null };
     },
   });
 
-  vi.useFakeTimers();
-  try {
-    harness.autoName.scheduleForWorktree({
-      workspace: harness.getWorkspace(),
-      firstAgentContext,
-    });
-    await vi.runAllTimersAsync();
-    expect(generateCalls).toBe(1);
-    expect(steps).toEqual(["attempt", "generate:1", null]);
-    expect(harness.getWorkspace()).toMatchObject({ title: null, branch: "original" });
-    expect(harness.updateCalls).not.toHaveBeenCalled();
-    expect(harness.emitWorkspaceUpdateForCwd).not.toHaveBeenCalled();
-    expect(harness.notifyGitMutation).not.toHaveBeenCalled();
-  } finally {
-    vi.useRealTimers();
-  }
+  await harness.run();
+  expect(generateCalls).toBe(1);
+  expect(steps).toEqual(["attempt", "generate:1", null]);
+  expect(harness.getWorkspace()).toMatchObject({ title: null, branch: "original" });
+  expect(harness.updateCalls).not.toHaveBeenCalled();
+  expect(harness.emitWorkspaceUpdateForCwd).not.toHaveBeenCalled();
+  expect(harness.notifyGitMutation).not.toHaveBeenCalled();
 });
 
 test("worktree auto-name generates title once when branch naming skips generation", async () => {
-  const firstAgentContext = { prompt: "Name this workspace" };
   const steps: string[] = [];
   const harness = createWorktreeAutoNameHarness({
     generateWorkspaceName: async () => {
@@ -115,25 +116,15 @@ test("worktree auto-name generates title once when branch naming skips generatio
     },
   });
 
-  vi.useFakeTimers();
-  try {
-    harness.autoName.scheduleForWorktree({
-      workspace: harness.getWorkspace(),
-      firstAgentContext,
-    });
-    await vi.runAllTimersAsync();
-    expect(steps).toEqual(["attempt", "generate"]);
-    expect(harness.getWorkspace()).toMatchObject({ title: "Generated", branch: "original" });
-    expect(harness.updateCalls).toHaveBeenCalledTimes(1);
-    expect(harness.emitWorkspaceUpdateForCwd).toHaveBeenCalledTimes(1);
-    expect(harness.notifyGitMutation).not.toHaveBeenCalled();
-  } finally {
-    vi.useRealTimers();
-  }
+  await harness.run();
+  expect(steps).toEqual(["attempt", "generate"]);
+  expect(harness.getWorkspace()).toMatchObject({ title: "Generated", branch: "original" });
+  expect(harness.updateCalls).toHaveBeenCalledTimes(1);
+  expect(harness.emitWorkspaceUpdateForCwd).toHaveBeenCalledTimes(1);
+  expect(harness.notifyGitMutation).not.toHaveBeenCalled();
 });
 
 test("worktree auto-name reuses the single generation result when branch rename succeeds", async () => {
-  const firstAgentContext = { prompt: "Name this workspace" };
   let generateCalls = 0;
   const harness = createWorktreeAutoNameHarness({
     generateWorkspaceName: async () => {
@@ -141,33 +132,26 @@ test("worktree auto-name reuses the single generation result when branch rename 
       return { title: "Fix worktree naming", branch: "fix/worktree-naming" };
     },
     attemptBranchAutoName: async ({ cwd, generateBranchNameFromContext }) => {
-      const branchName = await generateBranchNameFromContext({ cwd, firstAgentContext });
+      const branchName = await generateBranchNameFromContext({
+        cwd,
+        firstAgentContext: FIRST_AGENT_CONTEXT,
+      });
       return { attempted: true, renamed: true, branchName };
     },
   });
 
-  vi.useFakeTimers();
-  try {
-    harness.autoName.scheduleForWorktree({
-      workspace: harness.getWorkspace(),
-      firstAgentContext,
-    });
-    await vi.runAllTimersAsync();
-    expect(generateCalls).toBe(1);
-    expect(harness.getWorkspace()).toMatchObject({
-      title: "Fix worktree naming",
-      branch: "fix/worktree-naming",
-    });
-    expect(harness.updateCalls).toHaveBeenCalledTimes(1);
-    expect(harness.emitWorkspaceUpdateForCwd).toHaveBeenCalledTimes(1);
-    expect(harness.notifyGitMutation).toHaveBeenCalledWith("/workspace", "rename-branch");
-  } finally {
-    vi.useRealTimers();
-  }
+  await harness.run();
+  expect(generateCalls).toBe(1);
+  expect(harness.getWorkspace()).toMatchObject({
+    title: "Fix worktree naming",
+    branch: "fix/worktree-naming",
+  });
+  expect(harness.updateCalls).toHaveBeenCalledTimes(1);
+  expect(harness.emitWorkspaceUpdateForCwd).toHaveBeenCalledTimes(1);
+  expect(harness.notifyGitMutation).toHaveBeenCalledWith("/workspace", "rename-branch");
 });
 
 test("worktree auto-name does not retry when generator rejects", async () => {
-  const firstAgentContext = { prompt: "Name this workspace" };
   let generateCalls = 0;
   const logger = pino({ level: "silent" });
   const warn = vi.spyOn(logger, "warn");
@@ -178,27 +162,18 @@ test("worktree auto-name does not retry when generator rejects", async () => {
       throw new Error("generator boom");
     },
     attemptBranchAutoName: async ({ cwd, generateBranchNameFromContext }) => {
-      await generateBranchNameFromContext({ cwd, firstAgentContext });
+      await generateBranchNameFromContext({ cwd, firstAgentContext: FIRST_AGENT_CONTEXT });
       return { attempted: true, renamed: false, branchName: null };
     },
   });
 
-  vi.useFakeTimers();
-  try {
-    harness.autoName.scheduleForWorktree({
-      workspace: harness.getWorkspace(),
-      firstAgentContext,
-    });
-    await vi.runAllTimersAsync();
-    expect(generateCalls).toBe(1);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(harness.getWorkspace()).toMatchObject({ title: null, branch: "original" });
-    expect(harness.updateCalls).not.toHaveBeenCalled();
-    expect(harness.emitWorkspaceUpdateForCwd).not.toHaveBeenCalled();
-    expect(harness.notifyGitMutation).not.toHaveBeenCalled();
-  } finally {
-    vi.useRealTimers();
-  }
+  await harness.run();
+  expect(generateCalls).toBe(1);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(harness.getWorkspace()).toMatchObject({ title: null, branch: "original" });
+  expect(harness.updateCalls).not.toHaveBeenCalled();
+  expect(harness.emitWorkspaceUpdateForCwd).not.toHaveBeenCalled();
+  expect(harness.notifyGitMutation).not.toHaveBeenCalled();
 });
 
 test("auto-name preserves workspace archival that lands during its metadata write", async () => {

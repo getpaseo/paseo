@@ -117,11 +117,11 @@ export class WorkspaceAutoName {
   }): Promise<void> {
     const worktreeRoot = input.workspace.worktreeRoot ?? input.workspace.cwd;
     let generationPromise: Promise<GeneratedWorkspaceName | null> | null = null;
-    const generateOnce = (firstAgentContext: FirstAgentContext) => {
+    const generateOnce = () => {
       if (!generationPromise) {
         generationPromise = this.generateFromContext({
           cwd: input.workspace.cwd,
-          firstAgentContext,
+          firstAgentContext: input.firstAgentContext,
           currentSelection: input.currentSelection,
         });
       }
@@ -130,13 +130,13 @@ export class WorkspaceAutoName {
     const result: AttemptFirstAgentBranchAutoNameResult = await this.attemptBranchAutoName({
       cwd: worktreeRoot,
       firstAgentContext: input.firstAgentContext,
-      generateBranchNameFromContext: async ({ firstAgentContext }) => {
-        const nextGenerated = await generateOnce(firstAgentContext);
+      generateBranchNameFromContext: async () => {
+        const nextGenerated = await generateOnce();
         return nextGenerated?.branch ?? null;
       },
     });
 
-    const generated = await generateOnce(input.firstAgentContext);
+    const generated = await generateOnce();
     const generatedTitle = generated?.title ?? null;
     if (!generatedTitle) {
       return;
