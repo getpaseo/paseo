@@ -56,4 +56,4 @@ Applying Unistyles theme-reactive styles (`StyleSheet.create((theme) => ...)`) d
 Unistyles web fixes must patch `src`, `lib/module`, and `lib/commonjs` and be registered in `scripts/postinstall-patches.mjs`. Keep both patches:
 
 - Separate media-query lists for `colorScheme` reads (Chromium defers listener events while hidden).
-- Backport of PR #1354 for CSSOM per-rule `#unistyles-web` updates (`sheet.cssRules`, not `textContent`).
+- CSSOM per-rule `#unistyles-web` updates from PR #1354 (`sheet.cssRules`, not `textContent`), included since the upgrade to Unistyles 3.9.1.
