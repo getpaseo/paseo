@@ -1093,6 +1093,7 @@ class AcpRuntime {
       ),
     );
     void this.connection.closed.then(() => {
+      this.transportClosed = true;
       if (child) {
         // The pipe can close and reject pending RPCs before the child emits "close".
         this.hadWorkAtTransportClose = this.hasPendingWork();
@@ -1130,8 +1131,13 @@ class AcpRuntime {
     if (!this.isOpen) void this.close().catch(() => undefined);
   };
 
+  private closingSession = false;
+  private transportClosed = false;
+
   private isShuttingDown(): boolean {
-    if (this.closing || this.processFailed) return true;
+    if (this.closing || this.closingSession || this.transportClosed || this.processFailed) {
+      return true;
+    }
     return this.options.signal?.aborted === true;
   }
 
@@ -2065,6 +2071,7 @@ class AcpRuntime {
   }
 
   async closeSession(): Promise<void> {
+    this.closingSession = true;
     const closingObservers = this.closeObservers();
     if (closingObservers) await closingObservers;
     if (this.cancelPendingPermissions()) {

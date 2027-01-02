@@ -680,7 +680,9 @@ export const vendorExtensions: AcpTransformer = {
 
 - `request` 回答 Agent 发来的请求。第一个返回 `handled: true` 的转换器生效；如果没有，Agent 会收到
   “method not found”。回合停止、会话关闭或 Agent 断开连接时，`promptPermission` 会以
-  `{ behavior: "deny" }` 结束。
+  `{ behavior: "deny" }` 结束。`promptFormElicitation` 会在当前回合内把 MCP 表单 schema 显示在提问卡片上：
+  接受时返回 `{ action: "accept", content }`（已校验答案），拒绝、不支持或不在活跃回合内时返回
+  `{ action: "decline" }`，回合结束或停止、会话关闭或 Agent 断开连接时返回 `{ action: "cancel" }`。
 - `steer` 把后续提示词送进正在运行的回合。Agent 接受后返回 `"steered"`。实现该钩子会声明
   `prompt.steer`。
 - 除了命令、配置、时间线条目和通知，`notification` 还可以返回 `usage` 和 `metrics` 更新。

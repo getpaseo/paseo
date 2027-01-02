@@ -14,13 +14,13 @@ export async function elicitGrokMcpForm(params: unknown, context: AcpRequestCont
   if (!parsed.success) return { outcome: "decline" as const };
   const { serverName, message, mode, requestedSchema } = parsed.data;
   if (mode !== "form" || !requestedSchema) return { outcome: "decline" as const };
-  const title = serverName.trim();
   const response = await context.promptFormElicitation({
-    ...(title ? { title } : {}),
+    title: serverName,
     message,
     requestedSchema,
   });
-  return response.content !== undefined
-    ? { outcome: response.action, content: response.content }
-    : { outcome: response.action };
+  if (response.action === "accept") {
+    return { outcome: "accept" as const, content: response.content };
+  }
+  return { outcome: response.action };
 }

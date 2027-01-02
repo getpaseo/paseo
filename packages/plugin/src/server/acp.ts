@@ -211,6 +211,17 @@ export interface AcpIncomingRequest {
   params: JsonValue;
 }
 
+export interface AcpFormElicitationRequest {
+  message: string;
+  requestedSchema: Readonly<Record<string, JsonValue>>;
+  title?: string;
+}
+
+export type AcpFormElicitationResult =
+  | { action: "accept"; content: Record<string, JsonValue> }
+  | { action: "decline" }
+  | { action: "cancel" };
+
 export interface AcpRequestContext extends AcpContext {
   /**
    * Asks the user and resolves with their answer. Resolves `{ behavior: "deny" }` without an
@@ -228,11 +239,7 @@ export interface AcpRequestContext extends AcpContext {
    * turn that was running as the request arrived has already ended) or when `requestedSchema` is
    * unsupported.
    */
-  promptFormElicitation(request: {
-    message: string;
-    requestedSchema: Readonly<Record<string, JsonValue>>;
-    title?: string;
-  }): Promise<{ action: "accept" | "decline" | "cancel"; content?: Record<string, JsonValue> }>;
+  promptFormElicitation(request: AcpFormElicitationRequest): Promise<AcpFormElicitationResult>;
   /** Publishes an update to the session. */
   emit(update: AcpVendorUpdate): void;
   /**

@@ -23,6 +23,8 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import {
   runAcpProvider,
+  type AcpFormElicitationRequest,
+  type AcpFormElicitationResult,
   type AcpOptions,
   type AcpRequestContext,
   type AcpSessionObserverContext,
@@ -13305,20 +13307,13 @@ describe("ACP promptFormElicitation", () => {
     onEnter?: () => void;
     beforePrompt?: () => Promise<void>;
   }) {
-    const outcomes: Array<{
-      action: "accept" | "decline" | "cancel";
-      content?: Record<string, JsonValue>;
-    }> = [];
+    const outcomes: AcpFormElicitationResult[] = [];
     const transformer: AcpTransformer = {
       async request(request, context) {
         if (request.method !== "_vendor/elicit") return { handled: false };
         hooks?.onEnter?.();
         await hooks?.beforePrompt?.();
-        const params = request.params as {
-          message: string;
-          requestedSchema: Record<string, JsonValue>;
-          title?: string;
-        };
+        const params = request.params as AcpFormElicitationRequest;
         const response = await context.promptFormElicitation(params);
         outcomes.push(response);
         return { handled: true, result: response };
@@ -13578,77 +13573,103 @@ describe("ACP promptFormElicitation", () => {
   });
 
   it("declines after turn end and cancels after Stop when the handler awaits before prompting", async () => {
-    let markEntered!: () => void;
-    const entered = new Promise<void>((resolve) => {
-      markEntered = resolve;
-    });
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const ended = await openExtensionSession({
-      harness: holdPrompts,
-      transformers: [
-        formElicitingTransformer({ onEnter: markEntered, beforePrompt: () => gate }).transformer,
-      ],
-    });
-    await sendPrompt(ended.connection, "m-1");
-    await waitForEvent(ended.events, (event) => event.type === "session.turn");
+    async function openGatedElicitation(
+      turnId: string,
+      harness: ConnectorHarnessOptions = holdPrompts,
+    ) {
+      const entered = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const session = await openExtensionSession({
+        harness,
+        transformers: [
+          formElicitingTransformer({
+            onEnter: entered.resolve,
+            beforePrompt: () => gate.promise,
+          }).transformer,
+        ],
+      });
+      await sendPrompt(session.connection, turnId);
+      await waitForEvent(session.events, (event) => event.type === "session.turn");
+      const reply = session.agent().request("_vendor/elicit", {
+        message: "Delayed form",
+        requestedSchema: richSchema,
+      });
+      await entered.promise;
+      return { ...session, reply, release: gate.resolve };
+    }
 
-    const afterEnd = ended.agent().request("_vendor/elicit", {
-      message: "Late form",
-      requestedSchema: richSchema,
-    });
-    await entered;
+    const ended = await openGatedElicitation("m-1");
     ended.agent().respond(heldPrompt(ended.agent()), { stopReason: "end_turn" });
     await turnEnded(ended.events, "acp:m-1");
-    release();
+    ended.release();
 
-    await expect(afterEnd).resolves.toEqual({ action: "decline" });
+    await expect(ended.reply).resolves.toEqual({ action: "decline" });
     expect(permissionRequests(ended.events)).toEqual([]);
 
-    let markStoppedEntered!: () => void;
-    const stoppedEntered = new Promise<void>((resolve) => {
-      markStoppedEntered = resolve;
-    });
-    let releaseStopped!: () => void;
-    const stoppedGate = new Promise<void>((resolve) => {
-      releaseStopped = resolve;
-    });
-    const stopped = await openExtensionSession({
-      harness: {
-        ...holdPrompts,
-        handleMessage(instance, message) {
-          if (!("method" in message) || message.method !== "session/cancel") return false;
-          instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
-          return true;
-        },
+    const stopped = await openGatedElicitation("m-2", {
+      ...holdPrompts,
+      handleMessage(instance, message) {
+        if (!("method" in message) || message.method !== "session/cancel") return false;
+        instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
+        return true;
       },
-      transformers: [
-        formElicitingTransformer({
-          onEnter: markStoppedEntered,
-          beforePrompt: () => stoppedGate,
-        }).transformer,
-      ],
     });
-    await sendPrompt(stopped.connection, "m-2");
-    await waitForEvent(stopped.events, (event) => event.type === "session.turn");
-
-    const afterStop = stopped.agent().request("_vendor/elicit", {
-      message: "Stopped form",
-      requestedSchema: richSchema,
-    });
-    await stoppedEntered;
     await stopped.connection.send({
       type: "session.interrupt",
       requestId: "stop-2",
       sessionId: "session-1",
     });
     await turnEnded(stopped.events, "acp:m-2");
-    releaseStopped();
+    stopped.release();
 
-    await expect(afterStop).resolves.toEqual({ action: "cancel" });
+    await expect(stopped.reply).resolves.toEqual({ action: "cancel" });
     expect(permissionRequests(stopped.events)).toEqual([]);
+  });
+
+  it("cancels a delayed form when session.close is awaiting the peer reply", async () => {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const closeRequested = Promise.withResolvers<void>();
+    let finishClose: (() => void) | undefined;
+    const session = await openExtensionSession({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method === "session/prompt") return true;
+          if (request.method === "session/close") {
+            finishClose = () => instance.respond(request, {});
+            closeRequested.resolve();
+            return true;
+          }
+          return false;
+        },
+      },
+      transformers: [
+        formElicitingTransformer({
+          onEnter: entered.resolve,
+          beforePrompt: () => gate.promise,
+        }).transformer,
+      ],
+    });
+    await sendPrompt(session.connection, "m-close");
+    await waitForEvent(session.events, (event) => event.type === "session.turn");
+
+    const reply = session.agent().request("_vendor/elicit", {
+      message: "Closing form",
+      requestedSchema: richSchema,
+    });
+    await entered.promise;
+
+    await session.connection.send({
+      type: "session.close",
+      requestId: "close-1",
+      sessionId: "session-1",
+    });
+    await closeRequested.promise;
+    gate.resolve();
+
+    await expect(reply).resolves.toEqual({ action: "cancel" });
+    expect(permissionRequests(session.events)).toEqual([]);
+    finishClose?.();
   });
 });
 
