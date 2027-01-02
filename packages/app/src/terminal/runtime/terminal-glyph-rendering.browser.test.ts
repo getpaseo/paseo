@@ -20,7 +20,7 @@ interface RowImage {
 const views: TerminalView[] = [];
 const header = "HEADER_0123456789 한글 日本語";
 
-function mountTerminal(left: number): TerminalView {
+function mountTerminal(left: number, fontFamily = "monospace"): TerminalView {
   const root = document.createElement("div");
   Object.assign(root.style, {
     position: "fixed",
@@ -39,7 +39,7 @@ function mountTerminal(left: number): TerminalView {
     root,
     host,
     scrollback: 1000,
-    fontFamily: "monospace",
+    fontFamily,
     fontSize: 16,
     theme: { background: "#101010", foreground: "#eeeeee", cursor: "#eeeeee" },
   });
@@ -134,10 +134,133 @@ function coloredOutput(input: { cells: number; offset: number }): string {
   return `${output}\x1b[0m`;
 }
 
+function unmountTerminal(view: TerminalView): void {
+  const index = views.indexOf(view);
+  if (index >= 0) views.splice(index, 1);
+  view.runtime.unmount();
+  view.root.remove();
+}
+
+async function mountSingle(left: number, fontFamily = "monospace"): Promise<TerminalView> {
+  await page.viewport(1000, 600);
+  const view = mountTerminal(left, fontFamily);
+  await document.fonts.ready;
+  await expect
+    .poll(() => view.host.querySelectorAll(".xterm-screen canvas").length)
+    .toBeGreaterThan(0);
+  webglCanvas(view);
+  await write(view, "\x1b[?25l");
+  return view;
+}
+
+function rejectLeadingWhitespaceCanvasFonts(): () => void {
+  const restorers: Array<() => void> = [];
+  const constructors = [
+    globalThis.CanvasRenderingContext2D,
+    globalThis.OffscreenCanvasRenderingContext2D,
+  ];
+  for (const ctor of constructors) {
+    const prototype = ctor?.prototype;
+    const descriptor = prototype ? Object.getOwnPropertyDescriptor(prototype, "font") : undefined;
+    if (!prototype || !descriptor?.set) continue;
+    const originalSet = descriptor.set;
+    Object.defineProperty(prototype, "font", {
+      ...descriptor,
+      set(value: string) {
+        if (typeof value === "string" && /^[ \t\r\n\f]/.test(value)) return;
+        originalSet.call(this, value);
+      },
+    });
+    restorers.push(() => {
+      Object.defineProperty(prototype, "font", descriptor);
+    });
+  }
+  return () => {
+    for (const restore of restorers) restore();
+  };
+}
+
 afterEach(() => {
   for (const view of views.splice(0)) {
     view.runtime.unmount();
     view.root.remove();
+  }
+});
+
+it("keeps configured monospace glyphs under WebGL when ctx.font rejects leading whitespace", async () => {
+  const fontFamily = "'DejaVu Sans Mono', monospace";
+  const sample = "\x1b[0mWelcome \x1b[1mhelp\x1b[0m \x1b[3mital\x1b[0m \x1b[1;3mbi\x1b[0m";
+
+  const baseline = await mountSingle(0, fontFamily);
+  await write(baseline, sample);
+  const expected = await captureHeader({ view: baseline });
+  unmountTerminal(baseline);
+
+  const restoreCanvasFont = rejectLeadingWhitespaceCanvasFonts();
+  try {
+    const affected = await mountSingle(0, fontFamily);
+    await write(affected, sample);
+    const actual = await captureHeader({ view: affected });
+    expectSamePixels({
+      expected,
+      actual,
+      label: "WebGL glyphs when ctx.font rejects leading whitespace",
+    });
+
+    if (typeof OffscreenCanvas !== "undefined") {
+      const offscreenContext = new OffscreenCanvas(1, 1).getContext("2d");
+      if (offscreenContext) {
+        offscreenContext.font = " normal 16px monospace";
+        expect(offscreenContext.font).toBe("16px monospace");
+      }
+    }
+
+    const patchedSet = Object.getOwnPropertyDescriptor(
+      CanvasRenderingContext2D.prototype,
+      "font",
+    )?.set;
+    const second = await mountSingle(460, fontFamily);
+    expect(
+      Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, "font")?.set,
+      "second mount should not double-wrap ctx.font",
+    ).toBe(patchedSet);
+    await write(second, sample);
+    const secondActual = await captureHeader({ view: second });
+    expectSamePixels({
+      expected,
+      actual: secondActual,
+      label: "second WebGL terminal after idempotent guard",
+    });
+  } finally {
+    for (const view of views.splice(0)) {
+      view.runtime.unmount();
+      view.root.remove();
+    }
+    restoreCanvasFont();
+  }
+});
+
+it("leaves canvas font setters untouched when leading whitespace is accepted", async () => {
+  const canvasSetBefore = Object.getOwnPropertyDescriptor(
+    CanvasRenderingContext2D.prototype,
+    "font",
+  )?.set;
+  const offscreenSetBefore =
+    typeof OffscreenCanvasRenderingContext2D !== "undefined"
+      ? Object.getOwnPropertyDescriptor(OffscreenCanvasRenderingContext2D.prototype, "font")?.set
+      : undefined;
+
+  const view = await mountSingle(0, "'DejaVu Sans Mono', monospace");
+  await write(view, "Welcome to fish");
+  await captureHeader({ view });
+
+  expect(Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, "font")?.set).toBe(
+    canvasSetBefore,
+  );
+  if (typeof OffscreenCanvasRenderingContext2D !== "undefined") {
+    expect(
+      Object.getOwnPropertyDescriptor(OffscreenCanvasRenderingContext2D.prototype, "font")?.set,
+    ).toBe(offscreenSetBefore);
   }
 });
 

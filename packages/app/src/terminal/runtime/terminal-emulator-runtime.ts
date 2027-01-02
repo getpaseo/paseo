@@ -44,6 +44,86 @@ import { resolveTerminalFontFamily, resolveTerminalFontSize } from "./terminal-f
 import { imageExtension, readTerminalFile, type TerminalFile } from "../file-paste";
 
 const FIND_HIGHLIGHT_LIMIT = 20_000;
+const LEADING_CSS_WHITESPACE = /^[ \t\r\n\f]+/;
+const wrappedCanvasFontSetters = new WeakSet<(value: string) => void>();
+
+interface CanvasFontRealm {
+  document?: Document;
+  CanvasRenderingContext2D?: { prototype: CanvasRenderingContext2D };
+  OffscreenCanvasRenderingContext2D?: { prototype: OffscreenCanvasRenderingContext2D };
+}
+
+function rejectsLeadingCanvasFontWhitespace(targetWindow: CanvasFontRealm): boolean {
+  const context = targetWindow.document?.createElement("canvas").getContext("2d");
+  if (!context) {
+    return false;
+  }
+  context.font = " normal 24px monospace";
+  const withLeadingSpace = context.font;
+  context.font = "normal 24px monospace";
+  const withoutLeadingSpace = context.font;
+  return withLeadingSpace !== withoutLeadingSpace;
+}
+
+// @xterm/addon-webgl builds non-italic canvas font strings with a leading space
+// (`" normal 16px ..."`). Electron/Chromium builds carrying Chromium's ParseFont
+// change without its ConsumeWhitespace follow-up (electron/electron#55616,
+// xtermjs/xterm.js#6297) reject leading whitespace on ctx.font and fall back to
+// `10px sans-serif`. Probe once per realm and trim leading CSS whitespace only
+// when the runtime actually rejects it. Remove once @xterm/addon-webgl trims its
+// canvas font strings upstream.
+function ensureCanvasFontLeadingWhitespaceFix(targetWindow: CanvasFontRealm): void {
+  const primarySet = targetWindow.CanvasRenderingContext2D?.prototype
+    ? Object.getOwnPropertyDescriptor(targetWindow.CanvasRenderingContext2D.prototype, "font")?.set
+    : undefined;
+  if (primarySet && wrappedCanvasFontSetters.has(primarySet)) {
+    return;
+  }
+  if (!rejectsLeadingCanvasFontWhitespace(targetWindow)) {
+    return;
+  }
+
+  for (const constructor of [
+    targetWindow.CanvasRenderingContext2D,
+    targetWindow.OffscreenCanvasRenderingContext2D,
+  ]) {
+    const prototype = constructor?.prototype;
+    const descriptor = prototype ? Object.getOwnPropertyDescriptor(prototype, "font") : undefined;
+    if (
+      !prototype ||
+      !descriptor?.set ||
+      !descriptor.configurable ||
+      wrappedCanvasFontSetters.has(descriptor.set)
+    ) {
+      continue;
+    }
+    const originalSet = descriptor.set;
+    const wrappedSet = function (
+      this: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+      value: string,
+    ): void {
+      if (typeof value === "string" && value.length > 0) {
+        const firstCode = value.charCodeAt(0);
+        if (
+          firstCode === 0x20 ||
+          firstCode === 0x09 ||
+          firstCode === 0x0a ||
+          firstCode === 0x0c ||
+          firstCode === 0x0d
+        ) {
+          originalSet.call(this, value.replace(LEADING_CSS_WHITESPACE, ""));
+          return;
+        }
+      }
+      originalSet.call(this, value);
+    };
+    wrappedCanvasFontSetters.add(wrappedSet);
+    Object.defineProperty(prototype, "font", {
+      ...descriptor,
+      set: wrappedSet,
+    });
+  }
+}
 
 export interface TerminalEmulatorRuntimeMountInput {
   root: HTMLDivElement;
@@ -733,6 +813,7 @@ export class TerminalEmulatorRuntime {
       webglAddonRaf = null;
       try {
         disposeWebglRenderer();
+        ensureCanvasFontLeadingWhitespaceFix(input.host.ownerDocument.defaultView ?? window);
         webglAddon = new WebglAddon();
         webglAddon.onContextLoss(() => {
           disposeWebglRenderer();
