@@ -5,9 +5,11 @@ import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { ContextMenuContent, ContextMenuItem } from "@/components/ui/context-menu";
 import { WorkspaceTabDragScope } from "@/components/workspace-tab-drag-scope";
 import { CoreActionsProvider } from "@/core-actions";
 import { DragProvider } from "@/dnd";
+import { holdTouch } from "@/dnd/testing";
 import {
   PointerCapabilitiesProvider,
   type PointerCapabilitiesSource,
@@ -43,6 +45,11 @@ afterEach(async () => {
 });
 
 const NOOP = () => {};
+const renderTestMenu: TabStripProps["renderMenu"] = (tab) => (
+  <ContextMenuContent testID={`tab-menu-${tab.tabId}`}>
+    <ContextMenuItem onSelect={NOOP}>Copy agent id</ContextMenuItem>
+  </ContextMenuContent>
+);
 
 interface DragCallbacks {
   onReorderTabsInPane?: (paneId: string, tabIds: string[]) => void;
@@ -310,6 +317,65 @@ describe("TabStrip", () => {
       .toBe(true);
     pointer(window, "pointerup", dropX);
     expect(reorders).toEqual([{ paneId: "pane", tabIds: ["b", "a", "c"] }]);
+  });
+
+  describe("holding a tab with a finger", () => {
+    const menu = () => page.getByTestId("tab-menu-a");
+    const ghost = () => page.getByTestId("workspace-tab-drag-ghost");
+
+    async function holdTabA() {
+      const reorders: string[][] = [];
+      await renderStrip(
+        ["a", "b", "c"],
+        { paneId: "pane", renderMenu: renderTestMenu },
+        { onReorderTabsInPane: (_paneId, tabIds) => reorders.push(tabIds) },
+        TOUCH_POINTER_SOURCE,
+      );
+      const finger = await holdTouch(chip("a").element(), 1);
+      return { finger, reorders };
+    }
+
+    it("opens the tab menu when the finger stays still or trembles, and never lifts the tab", async () => {
+      const { finger, reorders } = await holdTabA();
+      finger.moveBy(1, 2);
+      await expect.element(ghost()).not.toBeInTheDocument();
+      finger.longPress();
+      await expect.element(menu()).toBeVisible();
+
+      finger.release();
+      await expect.element(menu()).toBeVisible();
+      expect(reorders).toEqual([]);
+    });
+
+    it("drags the tab when the finger moves before the menu opens, and keeps the menu closed", async () => {
+      const { finger, reorders } = await holdTabA();
+      const past = chip("b").element().getBoundingClientRect().width * 1.3;
+      finger.moveBy(12, 0);
+      await expect.element(ghost()).toBeVisible();
+      finger.longPress();
+      await expect.element(menu()).not.toBeInTheDocument();
+
+      finger.moveBy(past, 0);
+      finger.release();
+      expect(reorders).toEqual([["b", "a", "c"]]);
+    });
+
+    it("closes the open menu and drags the tab once the finger moves on", async () => {
+      const { finger, reorders } = await holdTabA();
+      const past = chip("b").element().getBoundingClientRect().width * 1.3;
+      finger.longPress();
+      await expect.element(menu()).toBeVisible();
+
+      finger.moveBy(12, 0);
+      await expect.element(ghost()).not.toBeInTheDocument();
+      finger.moveBy(31, 0);
+      await expect.element(ghost()).toBeVisible();
+      await expect.element(menu()).not.toBeInTheDocument();
+
+      finger.moveBy(past, 0);
+      finger.release();
+      expect(reorders).toEqual([["b", "a", "c"]]);
+    });
   });
 
   it("activates chip on Enter, closes from Close button on Enter/Space without lifting, and reorders on Space/Arrow/Enter/Escape", async () => {

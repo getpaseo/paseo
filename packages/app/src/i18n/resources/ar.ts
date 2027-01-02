@@ -519,6 +519,19 @@ export const ar: TranslationResources = {
         noTranscript: "لم يُرصد أي كلام",
         noAudio: "لم يُلتقط أي صوت",
       },
+      input: {
+        title: "الميكروفون",
+        selectMicrophone: "اختيار الميكروفون ({{device}})",
+        systemDefault: "الافتراضي للنظام",
+        phoneMicrophone: "ميكروفون الهاتف",
+        wiredHeadset: "سماعة رأس سلكية",
+        usbMicrophone: "ميكروفون USB",
+        bluetoothHeadset: "سماعة بلوتوث",
+        inUse: "قيد الاستخدام",
+        disconnected: "غير متصل",
+        switchedToPhoneMic: "تم التبديل إلى ميكروفون الهاتف",
+        couldNotConnect: "تعذر الاتصال بـ {{device}}",
+      },
     },
     question: {
       responseFailed: "تعذر إرسال ردك. حاول مرة أخرى.",
@@ -657,6 +670,13 @@ export const ar: TranslationResources = {
       linkCopiedLabel: "الرابط",
       openFailed: "تعذر فتح الرابط",
     },
+    imageActions: {
+      copyImage: "نسخ الصورة",
+      saveImageAs: "حفظ الصورة باسم…",
+      imageCopiedLabel: "الصورة",
+      copyFailed: "تعذر نسخ الصورة",
+      saveFailed: "تعذر حفظ الصورة",
+    },
     fileActions: {
       revealInFiles: "إظهار في الملفات",
       openInDefaultApp: "فتح بالتطبيق الافتراضي",
@@ -794,6 +814,7 @@ export const ar: TranslationResources = {
         reservedName: "هذا الاسم محجوز. اختر اسمًا آخر.",
         invalidName: "أدخل اسمًا لا يتجاوز 80 حرفًا.",
         notFound: "لم يعد هذا الملف موجودًا.",
+        loadFailed: "تعذر تحميل ملفات المتصفح.",
         saveFailed: "تعذر حفظ الملف. حاول مرة أخرى.",
         attachFailed: "تعذر فتح علامة التبويب هذه في ملف المتصفح الخاص بها.",
       },
@@ -1068,6 +1089,7 @@ export const ar: TranslationResources = {
       actions: {
         moreOptions: "المزيد من الخيارات",
         moreActions: "المزيد من الإجراءات",
+        gitActions: "إجراءات Git",
         commit: {
           label: "يقترف",
           pending: "ارتكاب...",
@@ -1254,9 +1276,19 @@ export const ar: TranslationResources = {
           pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
+      branch: {
+        notPublished: "غير منشور",
+        upstreamGone: "الفرع البعيد محذوف",
+        detached: "منفصل",
+        signInFailed: "فشل تسجيل الدخول",
+        fetchFailed: "فشل الجلب",
+        fetchedAgo: "تم الجلب {{time}}",
+        lastFetched: "آخر جلب {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "الفرع الأساسي",
+          comparedTo: "مقابل {{baseRef}}",
         },
         openChangesTab: "فتح علامة تبويب التغييرات",
         openDiffTab: "فتح علامة تبويب الفرق",
@@ -1272,7 +1304,6 @@ export const ar: TranslationResources = {
         split: "فرق جنبًا إلى جنب",
         switchToUnified: "التبديل إلى الفرق الموحد",
         switchToSplit: "التبديل إلى الفرق جنبًا إلى جنب",
-        options: "خيارات الفرق",
         inlineDiff: "فرق مضمّن",
         hideWhitespace: "إخفاء المسافة البيضاء",
         showWhitespace: "إظهار المسافة البيضاء",
@@ -1294,7 +1325,12 @@ export const ar: TranslationResources = {
         all: "كل التغييرات",
         uncommitted: "غير ملتزم",
         committed: "ملتزم",
-        branchUnknown: "مجهول",
+        conflicts_zero: "{{count}} تعارض",
+        conflicts_one: "{{count}} تعارض",
+        conflicts_two: "{{count}} تعارض",
+        conflicts_few: "{{count}} تعارضات",
+        conflicts_many: "{{count}} تعارضًا",
+        conflicts_other: "{{count}} تعارض",
         base: "قاعدة",
         newFile: "جديد",
         deletedFile: "تم الحذف",
@@ -1385,6 +1421,11 @@ export const ar: TranslationResources = {
           noActivity: "لا يوجد نشاط بعد",
         },
         approvals: "{{given}} من {{required}} موافقات",
+        readyToMerge: "جاهز للدمج",
+        mergeConflicts: {
+          title: "تعارضات الدمج",
+          hint: "حدّث من {{baseRef}} ثم حلّها",
+        },
         accessibility: {
           pullRequest: "سحب الطلب #{{number}}",
           pullRequest_mr: "طلب دمج !{{number}}",
@@ -2039,8 +2080,9 @@ export const ar: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "تعذّر تحميل الفروع. أعد فتح قائمة الفروع للمحاولة مرة أخرى.",
-    triggerTooltip: "تبديل فرع مساحة العمل",
     currentBranch: "الفرع الحالي:{{branchName}}. اضغط لتبديل الفرع.",
+    detachedHead: "منفصل عند {{commit}}. اضغط لتبديل الفرع.",
+    unknown: "فرع غير معروف",
     placeholder: "تبديل الفرع...",
     searchPlaceholder: "تصفية الفروع...",
     empty: "لم يتم العثور على فروع.",
@@ -2265,6 +2307,7 @@ export const ar: TranslationResources = {
   devices: {
     title: "الأجهزة",
     waysToConnect: "طرق الاتصال",
+    waysToConnectOff: "متوقف",
     docs: "الوثائق",
     docsAccessibility: "افتح وثائق الاتصال",
     refresh: "تحديث",
@@ -3245,12 +3288,9 @@ export const ar: TranslationResources = {
     loading: "جارٍ تحميل الإعدادات...",
     loadFailed: "تعذّر تحميل الإعدادات",
     groups: {
-      app: "هذا الجهاز",
-      host: "Host",
-    },
-    hostPicker: {
-      switchHost: "تبديل المضيف",
-      local: "محلي",
+      app: "هذا التطبيق",
+      onThisDevice: "على هذا الجهاز",
+      onThisHost: "على هذا المضيف",
     },
     backToWorkspace: "خلف",
     addHost: "أضف مضيفًا",
@@ -3281,9 +3321,6 @@ export const ar: TranslationResources = {
       about: "عن",
     },
     clientHosts: {
-      title: "المضيفون المحفوظون",
-      info: "المضيفون الذين يتصل بهم هذا الجهاز. الأسماء والأيقونات والشارات والمسارات هنا تؤثر على هذا الجهاز فقط.",
-      backToHosts: "العودة إلى المضيفين",
       routesTitle: "كيف يتصل هذا الجهاز",
       routesInfo:
         "المسارات المحفوظة التي يستخدمها هذا الجهاز للوصول إلى هذا المضيف. يختار Paseo أسرع مسار متاح.",
@@ -3370,7 +3407,7 @@ export const ar: TranslationResources = {
     },
     hostSections: {
       projects: "المشاريع",
-      connections: "اتصالات",
+      connection: "الاتصال",
       agents: "Agents",
       tools: "الأدوات والتعليمات",
       agentProfiles: "ملفات الوكيل",
@@ -3784,6 +3821,8 @@ export const ar: TranslationResources = {
     shortcuts: {
       dialogTitle: "الاختصارات",
       searchPlaceholder: "البحث في الاختصارات",
+      clearSearch: "مسح البحث",
+      noSearchMatches: 'لا توجد اختصارات تطابق "{{query}}"',
       unavailableOnMobile: "اختصارات لوحة المفاتيح متاحة فقط على سطح المكتب",
       capturePrompt: "اضغط على الاختصار...",
       captureIndexPrompt: "اختم برقم من 1 إلى 9.",
@@ -3892,7 +3931,7 @@ export const ar: TranslationResources = {
         guidance: "أزل هذا المضيف وأضفه مرة أخرى بكلمة مروره.",
       },
       appearance: {
-        title: "المظهر",
+        title: "الاسم والأيقونة",
         name: {
           label: "الاسم",
         },
@@ -4044,6 +4083,10 @@ export const ar: TranslationResources = {
           accessibilityLabel: "تمكين الأدوات",
           updateFailed: "تعذر تحديث الأدوات.",
         },
+        defaultSystemPrompt: {
+          title: "موجه النظام الافتراضي",
+          hint: "إخبار الوكلاء بأنهم يعملون داخل Paseo وبميزات Paseo المفعّلة",
+        },
         systemPrompt: {
           title: "موجه النظام",
           hint: "إضافة موجه النظام إلى كافة الوكلاء",
@@ -4076,7 +4119,6 @@ export const ar: TranslationResources = {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Connect to this host to manage workspaces",
       },
-      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
         sectionTitle: "Terminal profiles",

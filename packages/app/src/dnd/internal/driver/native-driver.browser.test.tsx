@@ -294,18 +294,18 @@ const NestedContentDragList = memo(function NestedContentDragList({
   id,
   session,
   listRenders,
-  setActiveRef,
+  lockScrollRef,
 }: {
   id: string;
   session: DragSession;
   listRenders: string[];
-  setActiveRef?: { current: ((active: boolean) => void) | null };
+  lockScrollRef?: { current: (() => () => void) | null };
 }) {
   listRenders.push(id);
   const overlayX = useSharedValue(0);
   const overlayY = useSharedValue(0);
-  const { setActive } = useContentDrag();
-  if (setActiveRef) setActiveRef.current = setActive;
+  const { lockScroll } = useContentDrag();
+  if (lockScrollRef) lockScrollRef.current = lockScroll;
   const source = useMemo(
     () => ({
       id: `${id}:row`,
@@ -541,7 +541,8 @@ describe("PointerDragGroup native driver mount", () => {
   it("pauses outer scroll via withContentDrag without re-rendering sibling nested lists (#629)", () => {
     const session = createDragSession();
     const listRenders: string[] = [];
-    const setActiveRef = createRef<((active: boolean) => void) | null>();
+    const lockScrollRef = createRef<(() => () => void) | null>();
+    let releaseScroll: (() => void) | undefined;
 
     const children = (
       <View>
@@ -549,7 +550,7 @@ describe("PointerDragGroup native driver mount", () => {
           id="project-a"
           session={session}
           listRenders={listRenders}
-          setActiveRef={setActiveRef}
+          lockScrollRef={lockScrollRef}
         />
         <NestedContentDragList id="project-b" session={session} listRenders={listRenders} />
         <NestedContentDragList id="project-c" session={session} listRenders={listRenders} />
@@ -574,13 +575,13 @@ describe("PointerDragGroup native driver mount", () => {
 
     listRenders.length = 0;
     act(() => {
-      setActiveRef.current?.(true);
+      releaseScroll = lockScrollRef.current?.();
     });
     expect(scrollEl?.getAttribute("data-scroll-enabled")).toBe("false");
     expect(listRenders).toEqual([]);
 
     act(() => {
-      setActiveRef.current?.(false);
+      releaseScroll?.();
     });
     expect(scrollEl?.getAttribute("data-scroll-enabled")).toBe("true");
     expect(listRenders).toEqual([]);

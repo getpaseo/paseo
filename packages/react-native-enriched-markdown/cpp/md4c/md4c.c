@@ -4048,34 +4048,6 @@ md_resolve_bracket_link(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines,
         }
 
         md_analyze_link_contents(ctx, lines, n_lines, opener_index+1, closer_index);
-
-        /* If the link text is formed by nothing but permissive autolink,
-         * suppress the autolink.
-         * See https://github.com/mity/md4c/issues/152 for more info. */
-        if(ctx->parser.flags & MD_FLAG_PERMISSIVEAUTOLINKS) {
-            MD_MARK* first_nested;
-            MD_MARK* last_nested;
-
-            first_nested = opener + 1;
-            while(first_nested->ch == _T('D')  &&  first_nested < closer)
-                first_nested++;
-
-            last_nested = closer - 1;
-            while(first_nested->ch == _T('D')  &&  last_nested > opener)
-                last_nested--;
-
-            if((first_nested->flags & MD_MARK_RESOLVED)  &&
-               first_nested->beg == opener->end  &&
-               ISANYOF_(first_nested->ch, _T("@:."))  &&
-               first_nested->next == (last_nested - ctx->marks)  &&
-               last_nested->end == closer->beg)
-            {
-                first_nested->ch = _T('D');
-                first_nested->flags &= ~MD_MARK_RESOLVED;
-                last_nested->ch = _T('D');
-                last_nested->flags &= ~MD_MARK_RESOLVED;
-            }
-        }
     }
 
     return 0;
@@ -4549,6 +4521,29 @@ md_analyze_permissive_autolink_segment(MD_CTX* ctx, OFF off, OFF end, OFF* p_end
     return n_components;
 }
 
+/* CJK, fullwidth and typographic punctuation ends a bare URL, because CJK prose
+ * continues without a space. CJK letters do not, so they stay in a path.
+ * Same ranges as PUNCTUATION_BOUNDARY_RANGES in packages/app/src/components/markdown/source.ts,
+ * which ends the bare URLs this analyzer leaves as text. Change both together. */
+static int
+md_is_url_boundary_punct(MD_CTX* ctx, OFF off)
+{
+    static const unsigned ranges[][2] = {
+        { 0x2018, 0x2019 }, { 0x201c, 0x201d }, { 0x2026, 0x2026 }, { 0x3000, 0x3003 },
+        { 0x3008, 0x3011 }, { 0x3014, 0x301f }, { 0xff01, 0xff0f }, { 0xff1a, 0xff20 },
+        { 0xff3b, 0xff40 }, { 0xff5b, 0xff65 }
+    };
+    SZ char_size;
+    unsigned codepoint = md_decode_unicode(ctx->text, off, ctx->size, &char_size);
+    size_t i;
+
+    for(i = 0; i < SIZEOF_ARRAY(ranges); i++) {
+        if(ranges[i][0] <= codepoint  &&  codepoint <= ranges[i][1])
+            return true;
+    }
+    return false;
+}
+
 static void
 md_analyze_permissive_autolink(MD_CTX* ctx, int mark_index)
 {
@@ -4614,7 +4609,7 @@ md_analyze_permissive_autolink(MD_CTX* ctx, int mark_index)
         OFF n_open_brackets = 0;
         OFF n_close_brackets = 0;
 
-        /* Scan a continuous URL tail, stopping at whitespace or '<'.
+        /* Scan a continuous URL tail, stopping at whitespace, '<' or boundary punctuation.
          * Keep the mark check so URLs cannot cross resolved Markdown syntax. */
         while(off < line_end) {
             SZ char_size;
@@ -4624,6 +4619,8 @@ md_analyze_permissive_autolink(MD_CTX* ctx, int mark_index)
                     codepoint < 0x20 || codepoint == 0x7f)
                 break;
             if(codepoint >= 128) {
+                if(md_is_url_boundary_punct(ctx, off))
+                    break;
                 off += char_size;
                 continue;
             }
@@ -4666,7 +4663,7 @@ md_analyze_permissive_autolink(MD_CTX* ctx, int mark_index)
      * resolved closer mark just after the suspected autolink. */
     if(end < line_end && !ISUNICODEWHITESPACE(end) &&
             !ISANYOF(end, _T(")}].!?,;:")) &&
-            !(opener->ch != '@' && ISANYOF(end, _T(":*_~'\"<")))) {
+            !(opener->ch != '@' && (ISANYOF(end, _T(":*_~'\"<")) || md_is_url_boundary_punct(ctx, end)))) {
         MD_MARK* mark;
 
         mark = md_scan_right_for_resolved_mark(ctx, right_cursor, end, &right_cursor);
@@ -4821,7 +4818,9 @@ md_analyze_link_contents(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines,
     emph_mark_types[n_emph_mark_types] = _T('\0');
     md_analyze_marks(ctx, lines, n_lines, mark_beg, mark_end, emph_mark_types, NULL);
 
-    if(ctx->parser.flags & MD_FLAG_PERMISSIVEAUTOLINKS) {
+    /* A link cannot contain another link, so a URL in the text of a link or an
+     * image (mark_beg > 0) stays text. */
+    if(mark_beg == 0  &&  (ctx->parser.flags & MD_FLAG_PERMISSIVEAUTOLINKS)) {
         /* These have to be processed last, as they may be greedy and expand
          * from their original mark. Also their implementation must be careful
          * not to cross any (previously) resolved marks when doing so. */

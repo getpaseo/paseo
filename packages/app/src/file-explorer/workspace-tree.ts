@@ -12,6 +12,7 @@ import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type AgentFileExplorerState } from "@/stores/session-store";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
+import { parentExplorerPath } from "@/utils/explorer-paths";
 import { isAbsolutePath } from "@/utils/path";
 import { isWorkspaceRootPath, resolveWorkspaceFilePaths } from "@/workspace/file-open";
 import type { WorkspaceRef } from "@/workspace/ref";
@@ -98,6 +99,16 @@ export function reloadWorkspaceExplorerDirectoryBatch(
         .sessions[tree.workspace.serverId]?.fileExplorer.get(tree.workspace.key),
     updateState: (updater) => updateWorkspaceExplorerState(tree.workspace, updater),
     listDirectory: (path) => fetchWorkspaceDirectory(tree, path),
+    onMissingDirectories: (missing) => {
+      usePanelStore.getState().setExpandedPathsForWorkspace(tree.workspace, (current) =>
+        current.filter((path) => {
+          for (let dir = path; dir !== "."; dir = parentExplorerPath(dir)) {
+            if (missing.has(dir)) return false;
+          }
+          return true;
+        }),
+      );
+    },
     fallbackError: i18n.t("workspace.fileExplorer.errors.failedToListDirectory"),
   });
 }

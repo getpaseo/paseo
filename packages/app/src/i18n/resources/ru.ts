@@ -519,6 +519,19 @@ export const ru: TranslationResources = {
         noTranscript: "Речь не распознана",
         noAudio: "Звук не записан",
       },
+      input: {
+        title: "Микрофон",
+        selectMicrophone: "Выбрать микрофон ({{device}})",
+        systemDefault: "Системный по умолчанию",
+        phoneMicrophone: "Микрофон телефона",
+        wiredHeadset: "Проводная гарнитура",
+        usbMicrophone: "USB-микрофон",
+        bluetoothHeadset: "Bluetooth-гарнитура",
+        inUse: "Используется",
+        disconnected: "Отключено",
+        switchedToPhoneMic: "Переключено на микрофон телефона",
+        couldNotConnect: "Не удалось подключиться к {{device}}",
+      },
     },
     question: {
       responseFailed: "Не удалось отправить ответ. Попробуйте ещё раз.",
@@ -656,6 +669,13 @@ export const ru: TranslationResources = {
       copyLink: "Копировать ссылку",
       linkCopiedLabel: "Ссылка",
       openFailed: "Не удалось открыть ссылку",
+    },
+    imageActions: {
+      copyImage: "Копировать изображение",
+      saveImageAs: "Сохранить изображение как…",
+      imageCopiedLabel: "Изображение",
+      copyFailed: "Не удалось скопировать изображение",
+      saveFailed: "Не удалось сохранить изображение",
     },
     fileActions: {
       revealInFiles: "Показать в «Файлах»",
@@ -795,6 +815,7 @@ export const ru: TranslationResources = {
         reservedName: "Это название зарезервировано. Выберите другое.",
         invalidName: "Введите название длиной до 80 символов.",
         notFound: "Этот профиль больше не существует.",
+        loadFailed: "Не удалось загрузить профили браузера.",
         saveFailed: "Не удалось сохранить профиль. Повторите попытку.",
         attachFailed: "Не удалось открыть эту вкладку в ее профиле браузера.",
       },
@@ -1060,6 +1081,7 @@ export const ru: TranslationResources = {
       actions: {
         moreOptions: "Дополнительные параметры",
         moreActions: "Дополнительные действия",
+        gitActions: "Действия Git",
         commit: {
           label: "Создать коммит",
           pending: "Создание коммита...",
@@ -1246,9 +1268,19 @@ export const ru: TranslationResources = {
           pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
+      branch: {
+        notPublished: "Не опубликована",
+        upstreamGone: "Ветка на сервере удалена",
+        detached: "Отсоединена",
+        signInFailed: "Ошибка входа",
+        fetchFailed: "Ошибка получения",
+        fetchedAgo: "Получено {{time}}",
+        lastFetched: "Последнее получение {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "Базовая ветка",
+          comparedTo: "vs {{baseRef}}",
         },
         openChangesTab: "Открыть вкладку «Изменения»",
         openDiffTab: "Открыть вкладку «Дифф»",
@@ -1264,7 +1296,6 @@ export const ru: TranslationResources = {
         split: "Параллельный дифф",
         switchToUnified: "Переключиться на унифицированный дифф",
         switchToSplit: "Переключиться на параллельный дифф",
-        options: "Параметры диффа",
         inlineDiff: "Встроенный дифф",
         hideWhitespace: "Скрыть пробельные изменения",
         showWhitespace: "Показать пробельные изменения",
@@ -1286,7 +1317,10 @@ export const ru: TranslationResources = {
         all: "Все изменения",
         uncommitted: "Незафиксированные изменения",
         committed: "Зафиксированные изменения",
-        branchUnknown: "Неизвестная ветка",
+        conflicts_one: "{{count}} конфликт",
+        conflicts_few: "{{count}} конфликта",
+        conflicts_many: "{{count}} конфликтов",
+        conflicts_other: "{{count}} конфликта",
         base: "базовая ветка",
         newFile: "Новый",
         deletedFile: "Файл удалён",
@@ -1377,6 +1411,11 @@ export const ru: TranslationResources = {
           noActivity: "Активности пока нет",
         },
         approvals: "Одобрено: {{given}} из {{required}}",
+        readyToMerge: "Готов к слиянию",
+        mergeConflicts: {
+          title: "Конфликты слияния",
+          hint: "Обновитесь из {{baseRef}} и устраните их",
+        },
         accessibility: {
           pullRequest: "PR #{{number}}",
           pullRequest_mr: "MR !{{number}}",
@@ -2028,8 +2067,9 @@ export const ru: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "Не удалось загрузить ветки. Откройте список заново, чтобы повторить попытку.",
-    triggerTooltip: "Переключить ветку рабочего пространства",
     currentBranch: "Текущая ветка: {{branchName}}. Нажмите, чтобы переключить ветку.",
+    detachedHead: "HEAD отсоединён на {{commit}}. Нажмите, чтобы сменить ветку.",
+    unknown: "Неизвестная ветка",
     placeholder: "Сменить ветку...",
     searchPlaceholder: "Фильтровать ветки...",
     empty: "Ветки не найдены.",
@@ -2255,6 +2295,7 @@ export const ru: TranslationResources = {
   devices: {
     title: "Устройства",
     waysToConnect: "Способы подключения",
+    waysToConnectOff: "Выключено",
     docs: "Документация",
     docsAccessibility: "Открыть документацию по подключению",
     refresh: "Обновить",
@@ -3220,12 +3261,9 @@ export const ru: TranslationResources = {
     loading: "Загрузка настроек...",
     loadFailed: "Не удалось загрузить настройки",
     groups: {
-      app: "Это устройство",
-      host: "Хост",
-    },
-    hostPicker: {
-      switchHost: "Сменить хост",
-      local: "Локальный",
+      app: "Это приложение",
+      onThisDevice: "На этом устройстве",
+      onThisHost: "На этом хосте",
     },
     backToWorkspace: "Назад",
     addHost: "Добавить хост",
@@ -3256,9 +3294,6 @@ export const ru: TranslationResources = {
       about: "О приложении",
     },
     clientHosts: {
-      title: "Сохранённые хосты",
-      info: "Хосты, к которым подключается это устройство. Имена, значки, бейджи и маршруты здесь влияют только на это устройство.",
-      backToHosts: "Назад к хостам",
       routesTitle: "Как подключается это устройство",
       routesInfo:
         "Сохранённые маршруты, по которым это устройство подключается к хосту. Paseo выбирает самый быстрый.",
@@ -3385,7 +3420,7 @@ export const ru: TranslationResources = {
     },
     hostSections: {
       projects: "Проекты",
-      connections: "Подключения",
+      connection: "Подключение",
       agents: "Агенты",
       tools: "Инструменты и промпты",
       agentProfiles: "Профили агентов",
@@ -3809,6 +3844,8 @@ export const ru: TranslationResources = {
     shortcuts: {
       dialogTitle: "Сочетания клавиш",
       searchPlaceholder: "Поиск сочетаний клавиш",
+      clearSearch: "Очистить поиск",
+      noSearchMatches: "Нет сочетаний клавиш по запросу «{{query}}»",
       unavailableOnMobile: "Сочетания клавиш доступны только на рабочем столе.",
       capturePrompt: "Нажмите сочетание клавиш...",
       captureIndexPrompt: "Завершите цифрой от 1 до 9.",
@@ -3918,7 +3955,7 @@ export const ru: TranslationResources = {
         guidance: "Удалите этот хост и добавьте его снова с его паролем.",
       },
       appearance: {
-        title: "Оформление",
+        title: "Имя и значок",
         name: {
           label: "Имя",
         },
@@ -4074,6 +4111,10 @@ export const ru: TranslationResources = {
           accessibilityLabel: "Включить инструменты",
           updateFailed: "Не удалось обновить инструменты.",
         },
+        defaultSystemPrompt: {
+          title: "Системный промпт по умолчанию",
+          hint: "Сообщает агентам, что они работают в Paseo и какие функции Paseo включены",
+        },
         systemPrompt: {
           title: "Системный промпт",
           hint: "Добавляет системный промпт всем агентам",
@@ -4109,14 +4150,6 @@ export const ru: TranslationResources = {
             "Автоматически архивировать рабочие пространства Paseo без незафиксированных изменений после слияния их pull request",
         },
         unavailable: "Подключитесь к этому хосту, чтобы управлять рабочими пространствами",
-      },
-      terminalAgents: {
-        title: "Агенты в терминале",
-        hooks: {
-          label: "Включить хуки для агентов в терминале",
-          description:
-            "Получать уведомления и сведения о состоянии агентов в терминале. Хуки будут добавлены в файлы конфигурации агентов.",
-        },
       },
       terminalProfiles: {
         unavailable: "Подключитесь к этому хосту, чтобы управлять профилями терминала",

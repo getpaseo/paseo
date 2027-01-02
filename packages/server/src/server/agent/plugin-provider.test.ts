@@ -4001,7 +4001,7 @@ test("plugin provider import keeps the stats the plugin reported with its histor
   }
 });
 
-test.each(["goose", "hermes", "mistral-vibe"])(
+test.each(["goose", "hermes", "mistral-vibe", "grok"])(
   "resumes a %s session saved by the generic ACP provider",
   async (provider) => {
     const logger = createTestLogger();
@@ -6068,4 +6068,142 @@ test("cold listing surfaces status() failures and does not block shutdown", asyn
   resolveHangingStatus?.({ available: true });
   await expect(hangingListing).rejects.toThrow("Provider runtime is closed");
   expect(hangingConnects).toBe(0);
+});
+
+test("keeps non-root plugin ACP permission alive across parent turn end and cancel through AgentManager", async () => {
+  const logger = createTestLogger();
+  let promptRequest: { id: string | number; method: string; params?: unknown } | null = null;
+  let agentPeer: {
+    notify(method: string, params?: unknown): void;
+    request(method: string, params?: unknown): Promise<unknown>;
+    respond(request: { id: string | number }, result: unknown): void;
+    close(): void;
+  } | null = null;
+  const registration = runAcpProvider({
+    id: "child-perm-plugin",
+    label: "Child Perm Plugin",
+    connector() {
+      let controller!: ReadableStreamDefaultController<AcpStreamMessage>;
+      let nextId = 1;
+      const pending = new Map<string | number, (result: unknown) => void>();
+      const send = (message: AcpStreamMessage) => {
+        controller.enqueue(message);
+      };
+      const readable = new ReadableStream<AcpStreamMessage>({
+        start(nextController) {
+          controller = nextController;
+        },
+      });
+      const writable = new WritableStream<AcpStreamMessage>({
+        write(msg) {
+          if (!("method" in msg)) {
+            if ("id" in msg && msg.id !== null && "result" in msg) {
+              pending.get(msg.id)?.(msg.result);
+              pending.delete(msg.id);
+            }
+            return;
+          }
+          if (msg.method === "session/cancel" && promptRequest) {
+            const req = promptRequest;
+            promptRequest = null;
+            send({ jsonrpc: "2.0", id: req.id, result: { stopReason: "cancelled" } });
+            return;
+          }
+          if (!("id" in msg) || msg.id === null) return;
+          if (msg.method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+          } else if (msg.method === "session/new") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "root-acp" } });
+          } else if (msg.method === "session/prompt") {
+            promptRequest = { id: msg.id, method: msg.method, params: msg.params };
+          }
+        },
+      });
+      agentPeer = {
+        notify: (method, params) => send({ jsonrpc: "2.0", method, params }),
+        request: (method, params) =>
+          new Promise((resolve) => {
+            const id = `agent-req-${nextId++}`;
+            pending.set(id, resolve);
+            send({ jsonrpc: "2.0", id, method, params });
+          }),
+        respond: (request, result) => send({ jsonrpc: "2.0", id: request.id, result }),
+        close: () => controller.close(),
+      };
+      return {
+        readable,
+        writable,
+      };
+    },
+  });
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([registration]);
+  const registry = buildProviderRegistry(logger, { pluginProviders: plugins.definitions() });
+  const manager = new AgentManager({
+    logger,
+    clients: { "child-perm-plugin": registry["child-perm-plugin"].createClient(logger) },
+    providerDefinitions: { "child-perm-plugin": registry["child-perm-plugin"] },
+  });
+  try {
+    const agent = await manager.createAgent(
+      { provider: "child-perm-plugin", cwd: process.cwd() },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const run = await startAgentRun(manager, agent.id, "start parent", logger);
+    if (run.disposition === "turn_started") await run.started;
+    await expect.poll(() => promptRequest).not.toBeNull();
+
+    const parentPermPromise = agentPeer!.request("session/request_permission", {
+      sessionId: "root-acp",
+      toolCall: { toolCallId: "call_001", title: "Parent edit", status: "pending" },
+      options: [
+        { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+        { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    const childPermPromise = agentPeer!.request("session/request_permission", {
+      sessionId: "child-acp",
+      toolCall: { toolCallId: "call_001", title: "Child edit", status: "pending" },
+      options: [
+        { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+        { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    await expect.poll(() => manager.getPendingPermissions(agent.id).length).toBe(2);
+    const childPerm = manager
+      .getPendingPermissions(agent.id)
+      .find((request) => request.title === "Child edit")!;
+    expect(childPerm).toBeDefined();
+
+    // Parent turn cancel withdraws only the root permission and leaves the child permission live.
+    await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
+    await expect(parentPermPromise).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+    expect(manager.getPendingPermissions(agent.id).map((request) => request.id)).toEqual([
+      childPerm.id,
+    ]);
+
+    await manager.respondToPermission(agent.id, childPerm.id, { behavior: "allow" });
+    await expect(childPermPromise).resolves.toEqual({
+      outcome: { outcome: "selected", optionId: "allow-once" },
+    });
+    expect(manager.getPendingPermissions(agent.id)).toEqual([]);
+
+    // Unexpected transport disconnect clears a pending child permission in AgentManager too.
+    void agentPeer!.request("session/request_permission", {
+      sessionId: "child-acp",
+      toolCall: { toolCallId: "child-disconnect", title: "Child disconnect", status: "pending" },
+      options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+    });
+    await expect
+      .poll(() => manager.getPendingPermissions(agent.id).length, { timeout: 10_000 })
+      .toBe(1);
+    agentPeer!.close();
+    await expect
+      .poll(() => manager.getPendingPermissions(agent.id), { timeout: 10_000 })
+      .toEqual([]);
+  } finally {
+    await plugins.shutdown();
+    await manager.flush();
+  }
 });

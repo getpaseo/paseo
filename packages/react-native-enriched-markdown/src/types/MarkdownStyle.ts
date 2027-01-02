@@ -363,6 +363,19 @@ interface SubscriptStyle {
   baselineOffsetScale?: number;
 }
 
+interface FindMatchStyle {
+  /**
+   * Text color of the active match, over any color the text already had.
+   * @default '#181B1A'
+   */
+  color?: string;
+  /**
+   * Fill behind the active match.
+   * @default '#C09664'
+   */
+  backgroundColor?: string;
+}
+
 interface HighlightStyle {
   /**
    * Text color inside the highlight span.
@@ -427,6 +440,11 @@ export interface MarkdownStyle {
   superscript?: SuperscriptStyle;
   subscript?: SubscriptStyle;
   highlight?: HighlightStyle;
+  /**
+   * The match `findActiveIndex` highlights.
+   * @platform gpui
+   */
+  findMatch?: FindMatchStyle;
 }
 
 /**

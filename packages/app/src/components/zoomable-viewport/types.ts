@@ -9,6 +9,11 @@ export interface ZoomableViewportAction {
   testID?: string;
 }
 
+export interface ViewportContextMenuEvent {
+  pageX: number;
+  pageY: number;
+}
+
 export interface ZoomableViewportProps {
   contentSize: ViewportSize;
   children: ReactNode;
@@ -17,6 +22,7 @@ export interface ZoomableViewportProps {
   fit?: ViewportFitOptions;
   maxScale?: number;
   minScale?: number;
+  onContentContextMenu?: (event: ViewportContextMenuEvent) => void;
   onPressOutsideContent?: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;

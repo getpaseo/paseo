@@ -511,6 +511,19 @@ export const zhCN: TranslationResources = {
         noTranscript: "未检测到语音",
         noAudio: "未录到音频",
       },
+      input: {
+        title: "麦克风",
+        selectMicrophone: "选择麦克风（{{device}}）",
+        systemDefault: "系统默认",
+        phoneMicrophone: "手机麦克风",
+        wiredHeadset: "有线耳机",
+        usbMicrophone: "USB 麦克风",
+        bluetoothHeadset: "蓝牙耳机",
+        inUse: "使用中",
+        disconnected: "已断开连接",
+        switchedToPhoneMic: "已切换至手机麦克风",
+        couldNotConnect: "无法连接到 {{device}}",
+      },
     },
     question: {
       responseFailed: "未能发送你的回复，请重试。",
@@ -649,6 +662,13 @@ export const zhCN: TranslationResources = {
       linkCopiedLabel: "链接",
       openFailed: "无法打开链接",
     },
+    imageActions: {
+      copyImage: "复制图片",
+      saveImageAs: "图片另存为…",
+      imageCopiedLabel: "图片",
+      copyFailed: "无法复制图片",
+      saveFailed: "无法保存图片",
+    },
     fileActions: {
       revealInFiles: "在文件中显示",
       openInDefaultApp: "用默认应用打开",
@@ -786,6 +806,7 @@ export const zhCN: TranslationResources = {
         reservedName: "此名称为保留名称，请选择其他名称。",
         invalidName: "请输入不超过 80 个字符的名称。",
         notFound: "该配置文件已不存在。",
+        loadFailed: "无法加载浏览器配置文件。",
         saveFailed: "无法保存配置文件，请重试。",
         attachFailed: "无法在其浏览器配置文件中打开此标签页。",
       },
@@ -1036,6 +1057,7 @@ export const zhCN: TranslationResources = {
       actions: {
         moreOptions: "更多选项",
         moreActions: "更多操作",
+        gitActions: "Git 操作",
         commit: {
           label: "提交",
           pending: "正在提交...",
@@ -1220,9 +1242,19 @@ export const zhCN: TranslationResources = {
           pluginWarning: "{{plugin}}：{{warning}}",
         },
       },
+      branch: {
+        notPublished: "未发布",
+        upstreamGone: "上游分支已删除",
+        detached: "分离状态",
+        signInFailed: "登录失败",
+        fetchFailed: "获取失败",
+        fetchedAgo: "获取于 {{time}}",
+        lastFetched: "上次获取：{{time}}",
+      },
       diff: {
         baseBranch: {
           title: "基准分支",
+          comparedTo: "对比 {{baseRef}}",
         },
         openChangesTab: "打开“更改”标签页",
         openDiffTab: "打开差异标签页",
@@ -1238,7 +1270,6 @@ export const zhCN: TranslationResources = {
         split: "并排差异",
         switchToUnified: "切换到统一差异视图",
         switchToSplit: "切换到并排差异视图",
-        options: "差异选项",
         inlineDiff: "内联差异",
         hideWhitespace: "隐藏空白差异",
         showWhitespace: "显示空白差异",
@@ -1260,7 +1291,8 @@ export const zhCN: TranslationResources = {
         all: "全部更改",
         uncommitted: "未提交",
         committed: "已提交",
-        branchUnknown: "未知",
+        conflicts_one: "{{count}} 个冲突",
+        conflicts_other: "{{count}} 个冲突",
         base: "基准",
         newFile: "新增",
         deletedFile: "已删除",
@@ -1351,6 +1383,11 @@ export const zhCN: TranslationResources = {
           noActivity: "暂无动态",
         },
         approvals: "{{given}} / {{required}} 批准",
+        readyToMerge: "可以合并",
+        mergeConflicts: {
+          title: "合并冲突",
+          hint: "从 {{baseRef}} 更新并解决冲突",
+        },
         accessibility: {
           pullRequest: "拉取请求 #{{number}}",
           pullRequest_mr: "合并请求 !{{number}}",
@@ -1989,8 +2026,9 @@ export const zhCN: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "无法加载分支，请重新打开选择器以重试。",
-    triggerTooltip: "切换工作区分支",
     currentBranch: "当前分支：{{branchName}}。按下以切换分支。",
+    detachedHead: "分离于 {{commit}}。按下以切换分支。",
+    unknown: "未知分支",
     placeholder: "切换分支...",
     searchPlaceholder: "筛选分支...",
     empty: "没有找到分支。",
@@ -2210,6 +2248,7 @@ export const zhCN: TranslationResources = {
   devices: {
     title: "设备",
     waysToConnect: "连接方式",
+    waysToConnectOff: "已关闭",
     docs: "文档",
     docsAccessibility: "打开连接文档",
     refresh: "刷新",
@@ -3131,12 +3170,9 @@ export const zhCN: TranslationResources = {
     loading: "正在加载设置...",
     loadFailed: "无法加载设置",
     groups: {
-      app: "此设备",
-      host: "主机",
-    },
-    hostPicker: {
-      switchHost: "切换主机",
-      local: "本机",
+      app: "此应用",
+      onThisDevice: "在此设备上",
+      onThisHost: "在此主机上",
     },
     backToWorkspace: "返回",
     addHost: "添加主机",
@@ -3167,9 +3203,6 @@ export const zhCN: TranslationResources = {
       about: "关于",
     },
     clientHosts: {
-      title: "已保存的主机",
-      info: "此设备连接的主机。这里的名称、图标、徽章和连接路径仅影响此设备。",
-      backToHosts: "返回主机",
       routesTitle: "此设备的连接方式",
       routesInfo: "此设备连接到该主机的已保存路径。Paseo 会自动选择最快的可用路径。",
       addRoute: "添加路径",
@@ -3292,7 +3325,7 @@ export const zhCN: TranslationResources = {
     },
     hostSections: {
       projects: "项目",
-      connections: "连接",
+      connection: "连接",
       agents: "智能体",
       tools: "工具与提示词",
       agentProfiles: "智能体配置文件",
@@ -3695,6 +3728,8 @@ export const zhCN: TranslationResources = {
     shortcuts: {
       dialogTitle: "快捷键",
       searchPlaceholder: "搜索快捷键",
+      clearSearch: "清除搜索",
+      noSearchMatches: "没有匹配“{{query}}”的快捷键",
       unavailableOnMobile: "键盘快捷键仅在桌面端可用",
       capturePrompt: "按下快捷键...",
       captureIndexPrompt: "请以 1 到 9 的数字结尾。",
@@ -3803,7 +3838,7 @@ export const zhCN: TranslationResources = {
         guidance: "移除此主机，然后使用其密码重新添加。",
       },
       appearance: {
-        title: "外观",
+        title: "名称和图标",
         name: {
           label: "名称",
         },
@@ -3958,6 +3993,10 @@ export const zhCN: TranslationResources = {
           accessibilityLabel: "启用工具",
           updateFailed: "无法更新工具设置。",
         },
+        defaultSystemPrompt: {
+          title: "默认系统提示词",
+          hint: "告知智能体它们正在 Paseo 中运行，以及启用了哪些 Paseo 功能",
+        },
         systemPrompt: {
           title: "系统提示词",
           hint: "为所有智能体添加系统提示词",
@@ -3992,13 +4031,6 @@ export const zhCN: TranslationResources = {
           description: "拉取请求合并后，自动归档没有未提交更改的 Paseo 工作区",
         },
         unavailable: "连接到这个主机以管理工作区",
-      },
-      terminalAgents: {
-        title: "终端智能体",
-        hooks: {
-          label: "启用终端智能体钩子",
-          description: "获取终端智能体的通知和状态。此操作会在智能体配置文件中安装钩子。",
-        },
       },
       terminalProfiles: {
         unavailable: "连接到此主机以管理终端配置",

@@ -18,7 +18,9 @@
 //! covers. That question is a [`TextGeometry`], so the rules above can be tested
 //! without a window.
 
+use crate::find::FindMatch;
 use crate::layout::{text_with_image_alts, ImageAtom, LaidOutDocument, LaidOutItem};
+use crate::render::subtract_ranges;
 use react_native_gpui::host_component::{rich_text_index_at, rich_text_range_rects, RichParagraph};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -93,17 +95,38 @@ impl TextGeometry for ShapedText {
     }
 }
 
-/// The highlights of one selection, by the block they belong to.
+/// What is marked on a view's text: the selection, and the active find match.
 #[derive(Default)]
-pub struct Highlights(HashMap<BlockSource, Vec<HighlightRect>>);
+pub struct Highlights {
+    selected: HashMap<BlockSource, (Range<usize>, Vec<HighlightRect>)>,
+    found: Option<FindMatch>,
+}
 
 impl Highlights {
+    /// The selection's rectangles in `source`.
     pub fn rects(&self, source: BlockSource) -> &[HighlightRect] {
-        self.0.get(&source).map_or(&[], Vec::as_slice)
+        let selected = self.selected.get(&source);
+        selected.map_or(&[], |(_, rects)| rects.as_slice())
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.selected.is_empty()
+    }
+
+    pub(crate) fn with_match(mut self, found: FindMatch) -> Self {
+        self.found = Some(found);
+        self
+    }
+
+    /// The parts of `source` to paint as the find match. What is selected shows
+    /// as selected.
+    pub(crate) fn match_ranges(&self, source: BlockSource) -> Vec<Range<usize>> {
+        let Some(found) = self.found.as_ref().filter(|found| found.source == source) else {
+            return Vec::new();
+        };
+        let selected = self.selected.get(&source).map(|(range, _)| range.clone());
+        subtract_ranges(found.range.clone(), selected.as_slice())
     }
 }
 
@@ -272,10 +295,13 @@ impl SelectionState {
             }
             let rects = geometry.range_rects(block.paragraph, block.width, from..to);
             if !rects.is_empty() {
-                highlights.insert(block.source, rects);
+                highlights.insert(block.source, (from..to, rects));
             }
         }
-        Highlights(highlights)
+        Highlights {
+            selected: highlights,
+            found: None,
+        }
     }
 
     /// The selection of `tag` as a range that is not collapsed, does not end
@@ -483,7 +509,9 @@ fn locate(
             },
         )
         .map(|(index, block, _)| (index, block))?;
-    let scrolled = block.text_scroll.map_or(0.0, scroll_x);
+    let scrolled = block
+        .scroller
+        .map_or(0.0, |scroller| scroll_x(scroller.item));
     let x = point.0 - block.origin.0 + scrolled;
     let y = point.1 - block.origin.1;
     let text = block.text();
@@ -555,26 +583,37 @@ enum Join {
     Tab,
 }
 
+/// What scrolls a block's text sideways.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TextScroller {
+    pub(crate) item: usize,
+    /// Where the scrolled content starts, in the document.
+    pub(crate) left: f32,
+    /// How much of the content shows.
+    pub(crate) viewport: f32,
+    pub(crate) content: f32,
+}
+
 /// A run of text a reader can select, with where it is and how it is shaped.
-struct TextBlock<'a> {
-    source: BlockSource,
-    paragraph: &'a RichParagraph,
-    atoms: &'a [ImageAtom],
+pub(crate) struct TextBlock<'a> {
+    pub(crate) source: BlockSource,
+    pub(crate) paragraph: &'a RichParagraph,
+    pub(crate) atoms: &'a [ImageAtom],
     /// What a press lands in: the paragraph's box, a code block's card, a cell.
     hit: HighlightRect,
     /// Where the text starts, in the document.
-    origin: (f32, f32),
+    pub(crate) origin: (f32, f32),
     /// The width the shaper lays the text out in.
-    width: f32,
+    pub(crate) width: f32,
     height: f32,
     /// The scroller whose offset moves the hit box.
     box_scroll: Option<usize>,
     /// The scroller whose offset moves the text.
-    text_scroll: Option<usize>,
+    pub(crate) scroller: Option<TextScroller>,
     join: Join,
 }
 
-fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
+pub(crate) fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
     let mut blocks = Vec::new();
     for (item_idx, item) in doc.items.iter().enumerate() {
         match item {
@@ -592,7 +631,7 @@ fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
                 width: p.width.max(0.0),
                 height: p.height.max(0.0),
                 box_scroll: None,
-                text_scroll: None,
+                scroller: None,
                 join: Join::Newline,
             }),
             LaidOutItem::CodeBlock(cb) => {
@@ -611,7 +650,12 @@ fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
                     width: view.text_width,
                     height: view.text_height,
                     box_scroll: None,
-                    text_scroll: view.scrolls.then_some(item_idx),
+                    scroller: view.scrolls.then_some(TextScroller {
+                        item: item_idx,
+                        left: cb.x + view.x,
+                        viewport: view.width,
+                        content: view.text_width,
+                    }),
                     join: Join::Newline,
                 });
             }
@@ -636,7 +680,12 @@ fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
                         width,
                         height,
                         box_scroll: scrolls.then_some(item_idx),
-                        text_scroll: scrolls.then_some(item_idx),
+                        scroller: scrolls.then_some(TextScroller {
+                            item: item_idx,
+                            left: table.x,
+                            viewport: table.width,
+                            content: table.content_width.max(table.width),
+                        }),
                         join: if cell.starts_row {
                             Join::Newline
                         } else {
@@ -651,12 +700,12 @@ fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
     blocks
 }
 
-fn paragraph_text(paragraph: &RichParagraph) -> String {
+pub(crate) fn paragraph_text(paragraph: &RichParagraph) -> String {
     paragraph.runs.iter().map(|run| run.text.as_str()).collect()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::layout::layout_document;
     use crate::model::MarkdownSnapshot;
@@ -668,7 +717,7 @@ mod tests {
 
     /// A shaper with fixed-width characters and hard line breaks, so a column
     /// and a line name a character exactly.
-    struct Grid;
+    pub(crate) struct Grid;
 
     impl Grid {
         /// The byte offset of the character at `column` on `line`, wrapping every
@@ -786,15 +835,15 @@ mod tests {
         snapshot
     }
 
-    fn text(content: &str) -> Value {
+    pub(crate) fn text(content: &str) -> Value {
         json!({ "type": "Text", "content": content })
     }
 
-    fn paragraph(content: &str) -> Value {
+    pub(crate) fn paragraph(content: &str) -> Value {
         json!({ "type": "Paragraph", "children": [text(content)] })
     }
 
-    fn doc_of(children: Value) -> LaidOutDocument {
+    pub(crate) fn doc_of(children: Value) -> LaidOutDocument {
         layout_document(&snapshot(children), Some(600.0))
     }
 
@@ -1210,6 +1259,7 @@ mod tests {
                 }],
                 ..Default::default()
             },
+            links: Vec::new(),
             text_width: 100.0,
             text_height: LINE_H,
         };

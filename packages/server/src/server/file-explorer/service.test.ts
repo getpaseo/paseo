@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rm,
   stat,
@@ -860,6 +861,77 @@ describe("file explorer service", () => {
       await expect(
         deleteExplorerEntry({ root, relativePath: "../outside" }),
       ).resolves.toMatchObject({ status: "error" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  const inlineLimit = 10 * 1024 * 1024;
+
+  it("rejects a file larger than the inline cap without reading it", async () => {
+    const root = await createTempDir("paseo-file-inline-cap-");
+    try {
+      const filePath = path.join(root, "huge.txt");
+      await writeFile(filePath, "");
+      // Sparse file one byte over the cap: no bulk allocation needed to create it.
+      await truncate(filePath, inlineLimit + 1);
+
+      await expect(readExplorerFileBytes({ root, relativePath: "huge.txt" })).rejects.toThrow(
+        "File is too large to display",
+      );
+      await expect(readExplorerFile({ root, relativePath: "huge.txt" })).rejects.toThrow(
+        "File is too large to display",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a file exactly at the inline cap unchanged", async () => {
+    const root = await createTempDir("paseo-file-inline-cap-exact-");
+    try {
+      const filePath = path.join(root, "exact.txt");
+      await writeFile(filePath, "");
+      await truncate(filePath, inlineLimit - 1);
+      await appendFile(filePath, Buffer.from([0x7f]));
+
+      const result = await readExplorerFileBytes({ root, relativePath: "exact.txt" });
+
+      expect(result.size).toBe(inlineLimit);
+      expect(result.bytes.byteLength).toBe(inlineLimit);
+      expect(result.bytes[inlineLimit - 1]).toBe(0x7f);
+      // Sparse zeros classify as binary, as before the cap existed.
+      expect(result.kind).toBe("binary");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts only one concurrent save of the same revision", async () => {
+    const root = await createTempDir("paseo-file-write-race-");
+    try {
+      const target = { root, relativePath: "notes.txt" };
+      const filePath = path.join(root, target.relativePath);
+      await writeFile(filePath, "before");
+      const current = await readExplorerFileBytes(target);
+      const edits = Array.from({ length: 16 }, (_, i) => `edit ${i}`);
+      const results = await Promise.all(
+        edits.map((content) =>
+          writeExplorerFile({
+            ...target,
+            content,
+            expectedModifiedAt: current.modifiedAt,
+            expectedRevision: current.revision,
+          }),
+        ),
+      );
+      expect(results.filter((result) => result.status === "written")).toHaveLength(1);
+      expect(results.filter((result) => result.status === "conflict")).toHaveLength(
+        edits.length - 1,
+      );
+      const winner = results.findIndex((result) => result.status === "written");
+      expect(await readFile(filePath, "utf8")).toBe(edits[winner]);
+      expect(await readdir(root)).toEqual([target.relativePath]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

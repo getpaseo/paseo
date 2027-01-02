@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +18,7 @@ import {
 } from "./protocol.js";
 import { WORKER_SOURCE } from "./worker-source.js";
 
+const WORKER_FILE_NAME = "process-launcher-worker.cjs";
 const MAX_SUN_PATH_BYTES = 103;
 const HEADER_READ_TIMEOUT_MS = 5_000;
 const CLOSE_GRACE_TIMEOUT_MS = 2_000;
@@ -89,6 +90,13 @@ function buildHelperEnv(): NodeJS.ProcessEnv {
     }
   }
   return env;
+}
+
+async function prepareDefaultHelper(socketDir: string): Promise<HelperCommandSpec> {
+  // Inline source would let an unrelated pkill -f pattern match the shared helper.
+  const workerPath = path.join(socketDir, WORKER_FILE_NAME);
+  await writeFile(workerPath, WORKER_SOURCE, { mode: 0o600 });
+  return { executable: process.execPath, args: [workerPath] };
 }
 
 async function createPrivateSocketDirectory(preferredBaseDir?: string): Promise<{
@@ -264,12 +272,13 @@ export class ProxySession {
         this.options.socketBaseDir,
       );
       this.socketDir = socketDir;
+      const command = this.options.helperCommand ?? (await prepareDefaultHelper(socketDir));
       if (this.status === "closing" || this.status === "closed") {
         await this.cleanupSocketDir();
         return;
       }
       await this.listenUnixSocket(socketPath);
-      await this.spawnHelperAndWaitReady(socketPath);
+      await this.spawnHelperAndWaitReady(socketPath, command);
     } catch (error) {
       this.handleUnexpectedDeath(error instanceof Error ? error : new Error(String(error)), true);
       throw error;
@@ -300,16 +309,11 @@ export class ProxySession {
     });
   }
 
-  private spawnHelperAndWaitReady(socketPath: string): Promise<void> {
+  private spawnHelperAndWaitReady(socketPath: string, command: HelperCommandSpec): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const command = this.options.helperCommand?.executable ?? process.execPath;
-      const args = this.options.helperCommand
-        ? [...this.options.helperCommand.args]
-        : ["-e", WORKER_SOURCE];
-
       let helper: ChildProcess;
       try {
-        helper = nodeSpawn(command, args, {
+        helper = nodeSpawn(command.executable, command.args, {
           env: buildHelperEnv(),
           stdio: ["ignore", "ignore", "ignore", "ipc"],
         });

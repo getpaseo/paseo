@@ -16,7 +16,13 @@ import { InstallPluginSheet } from "./install-sheet";
 import { listingInstallChoice, type InstallTarget } from "./install-target";
 import { InstalledTab } from "./installed-tab";
 import { PluginGalleryMenu } from "./menus";
-import { hostsHaveSettled, manageableHosts, readyHosts, type PluginHost } from "./plugin-hosts";
+import {
+  directoryHosts,
+  hostsHaveSettled,
+  manageableHosts,
+  readyHosts,
+  type PluginHost,
+} from "./plugin-hosts";
 import { PluginsOffAlert } from "./plugins-off-alert";
 import { useMergedPluginDirectory } from "./queries";
 import { usePluginGallery, type PluginGallery } from "./use-plugin-gallery";
@@ -79,11 +85,12 @@ function useGalleryTabs(installedCount: number | null) {
   );
 }
 
-/** Which tab shows. The directory is for installing, so it needs a host to install on. */
+/** Which tab shows. Browse needs a readable directory or a connected manageable host. */
 function useGalleryTab(hosts: readonly PluginHost[], installedCount: number) {
   const [chosenTab, setChosenTab] = useState<GalleryTab | null>(null);
   const ready = readyHosts(hosts).length > 0;
-  const canBrowse = manageableHosts(hosts).length > 0;
+  const canBrowse =
+    directoryHosts(hosts).length > 0 || manageableHosts(readyHosts(hosts)).length > 0;
   // The opening tab is chosen once, so installing the first plugin does not move the user off Browse.
   if (chosenTab === null && ready && hostsHaveSettled(hosts))
     setChosenTab(installedCount === 0 && canBrowse ? "browse" : "installed");

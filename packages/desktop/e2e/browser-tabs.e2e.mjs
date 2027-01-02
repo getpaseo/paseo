@@ -2,6 +2,7 @@
 
 import { Agent as IpcAgent } from "undici";
 import { execFileSync, spawn } from "node:child_process";
+import { randomInt } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -60,28 +61,25 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-// Holds every listener until all are bound, so the ports differ from each other. The kernel can
-// hand a released port to the next bind on port 0, so nothing in this process may bind port 0
-// between this call and the children binding these ports.
+// Holds every listener until all are bound, so the ports differ from each other. They are picked
+// below the range the kernel serves port 0 from, so a daemon that opens a server on a free port is
+// never handed one of these before the child it belongs to binds it.
 async function reservePorts(count) {
   const servers = [];
   try {
-    for (let index = 0; index < count; index += 1) {
+    while (servers.length < count) {
       const server = net.createServer();
       server.unref();
-      await new Promise((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", resolve);
+      const bound = await new Promise((resolve, reject) => {
+        server.once("error", (error) => {
+          if (error.code === "EADDRINUSE") resolve(false);
+          else reject(error);
+        });
+        server.listen(randomInt(20_000, 30_000), "127.0.0.1", () => resolve(true));
       });
-      servers.push(server);
+      if (bound) servers.push(server);
     }
-    return servers.map((server) => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        throw new Error("Failed to reserve a local port");
-      }
-      return address.port;
-    });
+    return servers.map((server) => server.address().port);
   } finally {
     await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
   }
@@ -279,6 +277,7 @@ async function settleDesktopStartup(page, { approveSeededPlugin = false } = {}) 
 }
 
 const CSP_PAGE_PATH = "/csp-no-eval";
+const SANDBOXED_TEXT_PATH = "/sandboxed-text";
 const UPLOAD_FIXTURE_PATH = "/upload-fixture";
 
 async function startTargetPage() {
@@ -329,6 +328,14 @@ async function startTargetPage() {
         "content-security-policy": "default-src 'self'; script-src 'self'",
       });
       response.end("<!doctype html><title>CSP page</title><h1>CSP page heading</h1>");
+      return;
+    }
+    if (request.url === SANDBOXED_TEXT_PATH) {
+      response.writeHead(200, {
+        "content-type": "text/plain; charset=utf-8",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      });
+      response.end("Sandboxed text document");
       return;
     }
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -665,6 +672,35 @@ async function verifyEvaluateOnPageWithoutUnsafeEval(client, targetUrl) {
     assert(
       /Content Security Policy/.test(JSON.parse(probe.resultJson)),
       `The CSP page did not refuse eval(): ${probe.resultJson}`,
+    );
+  } finally {
+    await callBrowserTool(client, "browser_close_tab", { browserId });
+  }
+}
+
+// A document sandboxed without allow-scripts refuses injected scripts; the tools must still read it.
+async function verifySandboxedTextIsReadable(client, targetUrl) {
+  const { browserId } = await callBrowserTool(client, "browser_new_tab", {
+    url: new URL(SANDBOXED_TEXT_PATH, targetUrl).href,
+  });
+  try {
+    await callBrowserTool(client, "browser_wait", {
+      browserId,
+      text: "Sandboxed text document",
+      timeoutMs: 15_000,
+    });
+    const { snapshot } = await callBrowserTool(client, "browser_snapshot", { browserId });
+    assert(
+      snapshot.includes("Sandboxed text document"),
+      `The snapshot lacks the text of the sandboxed document: ${snapshot}`,
+    );
+    const evaluated = await callBrowserTool(client, "browser_evaluate", {
+      browserId,
+      function: "async () => document.body.innerText",
+    });
+    assert(
+      JSON.parse(evaluated.resultJson) === "Sandboxed text document",
+      `browser_evaluate could not read the sandboxed document: ${evaluated.resultJson}`,
     );
   } finally {
     await callBrowserTool(client, "browser_close_tab", { browserId });
@@ -1200,6 +1236,7 @@ async function runRegression({
 
   await verifyReactFormFill((name, args) => callBrowserTool(client, name, args), targetUrl);
   await verifyEvaluateOnPageWithoutUnsafeEval(client, targetUrl);
+  await verifySandboxedTextIsReadable(client, targetUrl);
   await verifyExpiredWaitNamesItsCondition(client, targetUrl);
 
   const created = await callBrowserTool(client, "browser_new_tab", { url: targetUrl });
@@ -1933,6 +1970,7 @@ async function main() {
     const checkAuthentication = () =>
       runAuthenticationRegression({
         page,
+        serverId: status.serverId,
         daemonPort,
         url: target.url,
         externalOpenLog: process.platform === "linux" ? externalOpenLog : null,

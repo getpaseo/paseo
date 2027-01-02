@@ -49,30 +49,30 @@ describe("shouldCollapseWideWorkspaceAccessories", () => {
       { centerWidth: 834, leadingSlot: "button" },
       false,
     ],
-    ["iPad Pro 11 portrait sidebar open (514pt)", { centerWidth: 514 }, true],
+    ["iPad Pro 11 portrait sidebar open (514pt)", { centerWidth: 514 }, false],
     [
       "Duo portrait sidebar closed (669pt - 144pt clock = 509pt)",
       { centerWidth: 669, topRightObstructionWidth: 144, leadingSlot: "button" },
-      true,
-    ],
-    [
-      "590pt without web Open in editor or host notice fits (>=140pt)",
-      { centerWidth: 590, hasOpenInEditor: false },
       false,
     ],
     [
-      "590pt with web Open in editor collapses (<140pt)",
-      { centerWidth: 590, hasOpenInEditor: true },
+      "460pt without web Open in editor or host notice fits (>=140pt)",
+      { centerWidth: 460, hasOpenInEditor: false },
+      false,
+    ],
+    [
+      "460pt with web Open in editor collapses (<140pt)",
+      { centerWidth: 460, hasOpenInEditor: true },
       true,
     ],
     [
-      "590pt with HostRefusal trigger collapses (<140pt)",
-      { centerWidth: 590, hasHostNotice: true },
+      "460pt with HostRefusal trigger collapses (<140pt)",
+      { centerWidth: 460, hasHostNotice: true },
       true,
     ],
     [
-      "590pt with sidebar toggle placeholder reserves 44pt and collapses",
-      { centerWidth: 590, leadingSlot: "placeholder" },
+      "460pt with sidebar toggle placeholder reserves 44pt and collapses",
+      { centerWidth: 460, leadingSlot: "placeholder" },
       true,
     ],
     [
@@ -86,8 +86,8 @@ describe("shouldCollapseWideWorkspaceAccessories", () => {
       true,
     ],
     [
-      "890pt iPad landscape with 3 plugin buttons (496pt) collapses instead of crushing title",
-      { centerWidth: 890, pluginButtonsMaxWidth: 496 },
+      "760pt tablet with 3 plugin buttons (496pt) collapses instead of crushing title",
+      { centerWidth: 760, pluginButtonsMaxWidth: 496 },
       true,
     ],
     [
@@ -96,8 +96,8 @@ describe("shouldCollapseWideWorkspaceAccessories", () => {
       false,
     ],
     [
-      "650pt tablet with 1 plugin + overflow trigger (200pt) folds when Open in editor is present",
-      { centerWidth: 650, pluginButtonsMaxWidth: 200, hasOpenInEditor: true },
+      "520pt tablet with 1 plugin + overflow trigger (200pt) folds when Open in editor is present",
+      { centerWidth: 520, pluginButtonsMaxWidth: 200, hasOpenInEditor: true },
       true,
     ],
   ])("%s", (_label, overrides, expected) => {

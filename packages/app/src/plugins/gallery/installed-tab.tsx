@@ -9,10 +9,9 @@ import type { PluginListing } from "@getpaseo/protocol/plugin-registry";
 import { SettingsCard, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { Switch } from "@/components/ui/switch";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { pluginDisplayName } from "@/plugins/plugin-list";
-import { usePluginActivity, useWhere } from "./host-copy";
+import { useChangeLabel, usePluginActivity, useWhere } from "./host-copy";
 import { PluginHostMenu } from "./host-menu";
 import { OfflineHosts } from "./host-states";
 import { installedPluginChoice, type InstallTarget } from "./install-target";
@@ -21,9 +20,12 @@ import {
   listingAuthor,
   listingAuthorAvatar,
   listingText,
+  matchesListingText,
   shortRevision,
   updateVersion,
 } from "./listing";
+import { PluginActionsMenu } from "./menus";
+import type { PluginChange } from "./operations";
 import {
   pluginExceptions,
   type HostCopy,
@@ -54,16 +56,12 @@ export function matchesInstalledQuery(
 ): boolean {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return true;
-  const localized = listing ? listingText(listing, language) : undefined;
-  return [
-    plugin.id,
-    plugin.name ?? "",
-    plugin.description ?? "",
-    ...(localized ? [localized.name, localized.description] : []),
-  ]
-    .join("\n")
-    .toLowerCase()
-    .includes(normalized);
+  if (listing && matchesListingText(listing, language, normalized)) {
+    return true;
+  }
+  return [plugin.id, plugin.name, plugin.description].some((field) =>
+    field?.toLowerCase().includes(normalized),
+  );
 }
 
 interface EntryRowProps {
@@ -158,60 +156,97 @@ function UpdateRow(props: EntryRowProps) {
   );
 }
 
-function PluginBadges({ copy, required }: { copy?: HostCopy; required: boolean }): ReactNode {
+/** What is unusual about the plugin, beside its name. The negative margin keeps the row's height. */
+function PluginBadges({
+  off,
+  copy,
+  required,
+}: {
+  off: boolean;
+  copy?: HostCopy;
+  required: boolean;
+}): ReactNode {
   const { t } = useTranslation();
+  const failed = copy?.error !== undefined;
+  const blocked = copy?.blocked === true;
+  const unremarkable = !off && !required && !failed && !blocked;
+  if (unremarkable) return null;
   return (
-    <>
+    <View style={styles.badges}>
+      {off ? (
+        <StatusBadge label={t("settings.plugins.status.disabled")} variant="muted" size="xs" />
+      ) : null}
       {required ? (
         <StatusBadge label={t("settings.plugins.status.required")} variant="muted" size="xs" />
       ) : null}
-      {copy?.error !== undefined ? (
+      {failed ? (
         <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
       ) : null}
-      {copy?.blocked ? (
+      {blocked ? (
         <StatusBadge
           label={t("settings.plugins.clientExecution.blockedBadge")}
           variant="warning"
           size="xs"
         />
       ) : null}
-    </>
+    </View>
   );
 }
 
-/** A plugin on the only host: its switch, and any trouble as a badge and the error. */
+/** A plugin on the only host: its actions, and any trouble as a badge and the error. */
 function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
-  const { t, i18n } = useTranslation();
+  const { i18n } = useTranslation();
+  const compact = useIsCompactFormFactor();
+  const changeLabel = useChangeLabel();
   const { gallery, entry, listing } = props;
   const { commands } = gallery;
-  const { plugin } = copy;
+  const { host, plugin } = copy;
   const row = useEntryRow(props);
   const { run } = usePluginActivity(gallery, { pluginId: entry.id }, entry);
-  const toggle = useCallback(
-    (enabled: boolean) => commands.change(enabled ? "enable" : "disable", [copy]),
+  const pendingAction = run.progress?.kind;
+  // Installs and updates show on the button that starts them, in Updates.
+  const change =
+    pendingAction === "install" || pendingAction === "update" ? undefined : pendingAction;
+  const notes: PluginRowNote[] = [];
+  if (change) notes.push({ text: changeLabel(change), tone: "muted" });
+  const onChange = useCallback(
+    (next: PluginChange) => commands.change(next, [copy]),
     [commands, copy],
   );
+  const onRemove = useCallback(() => void commands.remove([copy]), [commands, copy]);
+  const off = !plugin.enabled;
   const badge = useMemo(
-    () => <PluginBadges copy={copy} required={plugin.required === true} />,
-    [copy, plugin.required],
+    () => <PluginBadges off={off} copy={copy} required={plugin.required === true} />,
+    [copy, off, plugin.required],
   );
+  // A phone row cannot fit a folder path and what is happening to the plugin.
+  const noRoomForPath = compact && change !== undefined && !listing;
+  let meta: string | undefined;
+  if (!noRoomForPath) meta = installedMeta(entry, listing);
   return (
     <PluginRow
       {...row}
+      off={off}
       badge={badge}
       description={installedPluginDescription(plugin, listing, i18n.language)}
-      meta={installedMeta(entry, listing)}
+      meta={meta}
+      notes={notes}
       authorAvatar={listing && listingAuthorAvatar(listing)}
-      error={copy.error}
+      // The error is about the run being replaced, so the change takes its line.
+      error={change ? undefined : copy.error}
       testID={`plugin-row-${entry.id}`}
     >
-      <Switch
-        value={plugin.enabled}
-        onValueChange={toggle}
-        disabled={run.progress !== null || !copy.host.canManage}
-        accessibilityLabel={`${row.name}: ${t(
-          plugin.enabled ? "settings.plugins.actions.disable" : "settings.plugins.actions.enable",
-        )}`}
+      <PluginActionsMenu
+        serverId={host.serverId}
+        plugin={plugin}
+        canManage={host.canManage}
+        listing={listing}
+        repositoryUrl={listing?.repository.url}
+        pendingAction={pendingAction}
+        pending={change !== undefined}
+        onChange={onChange}
+        onRemove={onRemove}
+        togglesPlugin
       />
     </PluginRow>
   );
@@ -222,9 +257,8 @@ function useExceptionNotes(entry: PluginAcrossHosts): PluginRowNote[] {
   const where = useWhere();
   const { failed, disabled, disabledEverywhere } = pluginExceptions(entry);
   const notes: PluginRowNote[] = [];
-  if (disabledEverywhere)
-    notes.push({ text: t("settings.plugins.gallery.hosts.disabled"), tone: "muted" });
-  else if (disabled.length > 0)
+  // Disabled everywhere is the row's badge, not a note about particular hosts.
+  if (!disabledEverywhere && disabled.length > 0)
     notes.push({
       text: t("settings.plugins.gallery.hosts.disabledOn", { where: where(disabled) }),
       tone: "muted",
@@ -256,7 +290,8 @@ function InstalledEverywhereRow({
     [entry, onInstall],
   );
   const required = entry.copies.every((copy) => copy.plugin.required === true);
-  const badge = useMemo(() => <PluginBadges required={required} />, [required]);
+  const off = pluginExceptions(entry).disabledEverywhere;
+  const badge = useMemo(() => <PluginBadges off={off} required={required} />, [off, required]);
   // A phone row has room for the author or what needs attention, not both.
   const attention = compact && notes.length > 0;
   let meta: string | undefined = installedMeta(entry, listing);
@@ -265,6 +300,7 @@ function InstalledEverywhereRow({
   return (
     <PluginRow
       {...row}
+      off={off}
       badge={badge}
       description={installedPluginDescription(entry.plugin, listing, i18n.language)}
       meta={meta}
@@ -393,6 +429,7 @@ export function InstalledTab({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  badges: { flexDirection: "row", gap: theme.spacing[2], marginVertical: -theme.spacing[1] },
   empty: { padding: theme.spacing[6], alignItems: "center", gap: theme.spacing[3] },
   emptyText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   // Only the label shows, so the padding and border around it hang past the card's edge.

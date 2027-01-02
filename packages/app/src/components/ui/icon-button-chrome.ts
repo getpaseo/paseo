@@ -115,7 +115,8 @@ export function iconButtonChromeStyle({
   round = false,
   style,
 }: IconButtonChromeOptions): StyleProp<ViewStyle> {
-  const highlighted = state?.active || state?.hovered || state?.pressed || state?.open;
+  const highlighted =
+    state?.active || (!disabled && Boolean(state?.hovered || state?.pressed || state?.open));
   return [
     resolveIconButtonFrame(size, compact),
     round ? styles.round : null,
@@ -146,13 +147,17 @@ export function useIconButtonChromeGlyphSize(size: IconButtonChromeSize, compact
 /**
  * The margin that pulls a button out by how far its frame reaches past its glyph. A row that hangs
  * its edge buttons by it keeps their glyphs, not their frames, on the row's content rail.
+ * `inkInset` is how far a glyph's ink stops short of its box, so the ink reaches the rail too.
  */
-export function iconButtonChromeHang(size: IconButtonChromeSize): LayoutValue {
+export function iconButtonChromeHang(
+  size: IconButtonChromeSize,
+  inkInset: SizingValue = { touch: 0, pointer: 0 },
+): LayoutValue {
   const frame = ICON_BUTTON_SIZES[size];
   const glyph = GLYPH_SIZES[size];
   return bySizing({
-    touch: (glyph.touch - frame.touch) / 2,
-    pointer: (glyph.pointer - frame.pointer) / 2,
+    touch: (glyph.touch - frame.touch) / 2 - inkInset.touch,
+    pointer: (glyph.pointer - frame.pointer) / 2 - inkInset.pointer,
   });
 }
 
@@ -187,9 +192,9 @@ export function webExpandedProps(expanded: boolean | undefined): Record<string, 
     : null;
 }
 
-// Icon buttons sit in header and toolbar rows that clip overflow, so the keyboard focus ring
+// Toolbar controls sit in header and toolbar rows that clip overflow, so the keyboard focus ring
 // from public/index.html is drawn inside the frame instead of around it.
-const FOCUS_RING_INSET = -2;
+export const FOCUS_RING_INSET = -2;
 
 const styles = StyleSheet.create((theme) => ({
   large: {

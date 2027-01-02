@@ -638,8 +638,13 @@ test("timeline reads of stored history leave the provider closed until a prompt 
       manager.tryRunOutOfBand(agent.id, "first prompt"),
       manager.tryRunOutOfBand(agent.id, "second prompt"),
     ]);
-    // The prompt resumed once, and the concurrent prompts after the removed-cwd read share one
-    // resume. Every resume is interactive, so no history session needs replacing.
+    // Ordinary prompts leave loading to dispatch. Only commands need a provider here.
+    expect(purposes).toEqual([{ purpose: "interactive", authoritativeConfig: true }]);
+    await Promise.all([
+      manager.tryRunOutOfBand(agent.id, "/first"),
+      manager.tryRunOutOfBand(agent.id, "/second"),
+    ]);
+    // Concurrent commands share one interactive resume after the removed-cwd read.
     expect(purposes).toEqual([
       { purpose: "interactive", authoritativeConfig: true },
       { purpose: "interactive", authoritativeConfig: true },

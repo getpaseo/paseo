@@ -285,7 +285,7 @@ export async function runInviteCommand(
     const links = composeInviteLinks({
       token: created.token,
       relayPairingUrl: await control.getRelayPairingUrl().catch(() => null),
-      directEndpoint: control.getDirectEndpoint(),
+      directEndpoints: await control.getDirectEndpoints(),
     });
     return single(
       {

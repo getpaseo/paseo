@@ -45,6 +45,14 @@ export function areEquivalentPaths(left: string, right: string): boolean {
   );
 }
 
+/**
+ * Canonical lookup key for `areEquivalentPaths`-compatible Map/Set indexing.
+ * Preserves POSIX case sensitivity and folds definite Windows paths.
+ */
+export function pathComparisonKey(value: string): string {
+  return normalizePathForComparison(value, looksLikeDefiniteWindowsPath(value));
+}
+
 export function createPathEquivalenceMatcher(target: string): (candidate: string) => boolean {
   const targetLooksWindows = looksLikeDefiniteWindowsPath(target);
   const compareAsWindows = targetLooksWindows;

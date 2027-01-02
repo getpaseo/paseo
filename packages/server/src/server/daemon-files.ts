@@ -9,7 +9,7 @@ import {
 import { getMainListenAddress } from "./listeners.js";
 import {
   getPidLockInfo,
-  isPidLockOwnerRunning,
+  getPidLockOwnerState,
   isSamePidLock,
   type PidLockInfo,
 } from "./pid-lock.js";
@@ -35,7 +35,7 @@ export class DaemonInstanceError extends Error {
 
 export async function readDaemonInstance(home: string): Promise<PidLockInfo | null> {
   const lock = await getPidLockInfo(home);
-  if (!lock || !isPidLockOwnerRunning(lock)) return null;
+  if (!lock || getPidLockOwnerState(lock) === "absent") return null;
   // COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
   return withWorkerOwnerEndpoint(home, lock);
 }

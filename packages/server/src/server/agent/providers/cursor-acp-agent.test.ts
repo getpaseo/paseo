@@ -1,4 +1,4 @@
-import type { SessionConfigOption } from "@agentclientprotocol/sdk";
+import { methods, type SessionConfigOption } from "@agentclientprotocol/sdk";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -56,14 +56,21 @@ describe("CursorACPAgentClient model discovery", () => {
       return {
         child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
         connection: {
-          newSession: vi.fn().mockResolvedValue(this.response),
-          extMethod: async () => ({
-            models: (this.response.models?.availableModels ?? []).map((model) => ({
-              value: model.modelId,
-              name: model.name,
-              configOptions: [],
-            })),
-          }),
+          agent: {
+            request: async (method: string) => {
+              if (method === methods.agent.session.new) return this.response;
+              if (method === "cursor/list_available_models") {
+                return {
+                  models: (this.response.models?.availableModels ?? []).map((model) => ({
+                    value: model.modelId,
+                    name: model.name,
+                    configOptions: [],
+                  })),
+                };
+              }
+              throw new Error(`Unexpected ACP request: ${method}`);
+            },
+          },
         },
         initialize: { agentCapabilities: {} },
       } as SpawnedACPProcess;
@@ -252,25 +259,37 @@ describe("CursorACPAgentClient session start", () => {
   ): ACPAgentSession {
     class StubbedCursorSession extends ACPAgentSession {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
+        const setSessionConfigOption =
+          session.setSessionConfigOption ??
+          vi.fn().mockResolvedValue({ configOptions: session.configOptions });
         return {
           child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
           connection: {
-            newSession: vi.fn().mockResolvedValue({
-              sessionId: "session-1",
-              models: {
-                currentModelId: session.currentModelId,
-                availableModels: [
-                  { modelId: "composer-2.5", name: "Composer 2.5", description: null },
-                  { modelId: "kimi-k3", name: "Kimi K3", description: null },
-                ],
+            agent: {
+              request: async (method: string, params?: unknown) => {
+                if (method === methods.agent.session.new) {
+                  return {
+                    sessionId: "session-1",
+                    models: {
+                      currentModelId: session.currentModelId,
+                      availableModels: [
+                        { modelId: "composer-2.5", name: "Composer 2.5", description: null },
+                        { modelId: "kimi-k3", name: "Kimi K3", description: null },
+                      ],
+                    },
+                    configOptions: session.configOptions,
+                  };
+                }
+                // cursor-agent switches the model without returning refreshed config options.
+                if (method === "session/set_model") return undefined;
+                if (method === methods.agent.session.setConfigOption) {
+                  return setSessionConfigOption(
+                    params as { sessionId: string; configId: string; value: string },
+                  );
+                }
+                throw new Error(`Unexpected ACP request: ${method}`);
               },
-              configOptions: session.configOptions,
-            }),
-            // cursor-agent switches the model without returning refreshed config options.
-            unstable_setSessionModel: vi.fn().mockResolvedValue(undefined),
-            setSessionConfigOption:
-              session.setSessionConfigOption ??
-              vi.fn().mockResolvedValue({ configOptions: session.configOptions }),
+            },
           },
           initialize: { agentCapabilities: {} },
         } as SpawnedACPProcess;

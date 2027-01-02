@@ -16,6 +16,7 @@ const FEATURED_AGENTS = [
   { name: "Muse Code", Icon: AGENT_ICONS["muse-code"] },
   { name: "Antigravity", Icon: AGENT_ICONS.antigravity },
   { name: "Mistral Vibe", Icon: AGENT_ICONS["mistral-vibe"] },
+  { name: "Grok Build", Icon: AGENT_ICONS.grok },
 ] as const;
 
 export function AgentsSection() {
@@ -34,7 +35,7 @@ export function AgentsSection() {
   return (
     <Section>
       <Split text={text}>
-        <ul className="grid grid-cols-2 gap-x-6 gap-y-7 sm:grid-cols-3 sm:gap-y-8.5">
+        <ul className="grid grid-cols-2 gap-x-6 gap-y-7 sm:gap-y-8.5">
           {FEATURED_AGENTS.map(({ name, Icon }) => (
             <li
               key={name}

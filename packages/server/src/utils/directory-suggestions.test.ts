@@ -69,7 +69,7 @@ async function searchRelativeDirectoryEntries(options: {
     includeDirectories: options.includeDirectories,
     matchMode: options.matchMode,
     pathQueryPolicy: "slashes",
-    blankQueryBehavior: "children",
+    blankQueryBehavior: "tree",
     traversableHiddenDirectoryNames: WORKSPACE_SEARCH_HIDDEN_DIRECTORIES,
     limit: options.limit,
     maxDepth: options.maxDepth,
@@ -232,6 +232,29 @@ describe("searchDirectoryEntries", () => {
       }),
     ).resolves.toEqual(rootEntries);
 
+    await expect(
+      searchDirectoryEntries({
+        ...common,
+        query: "",
+        blankQueryBehavior: "tree",
+      }),
+    ).resolves.toEqual([
+      { path: "projects", kind: "directory" },
+      { path: "src", kind: "directory" },
+      { path: "projects/paseo-desktop", kind: "directory" },
+      { path: "src/components", kind: "directory" },
+    ]);
+
+    for (const explicitQuery of [".", "./", "~", `${searchRoot}${path.sep}`]) {
+      await expect(
+        searchDirectoryEntries({
+          ...common,
+          query: explicitQuery,
+          blankQueryBehavior: "tree",
+        }),
+      ).resolves.toEqual(rootEntries);
+    }
+
     const suffixRootBrowses = await Promise.all([
       searchDirectoryEntries({
         ...common,
@@ -247,6 +270,224 @@ describe("searchDirectoryEntries", () => {
       }),
     ]);
     expect(suffixRootBrowses).toEqual([rootEntries, rootEntries]);
+  });
+
+  it("returns flattened nested files for blank workspace tree queries while respecting ignore and hidden rules", async () => {
+    const repoRoot = path.join(searchRoot, "skills-shape");
+    mkdirSync(repoRoot, { recursive: true });
+    initGitRepo(repoRoot, "ignored-dir/\nignored.md\n");
+    for (const name of ["AGENTS.md", "CLAUDE.md", "README.md", "ignored.md", ".env"]) {
+      writeFileSync(path.join(repoRoot, name), "");
+    }
+    mkdirSync(path.join(repoRoot, "ignored-dir"), { recursive: true });
+    writeFileSync(path.join(repoRoot, "ignored-dir", "secret.md"), "");
+    mkdirSync(path.join(repoRoot, ".hidden-dir"), { recursive: true });
+    writeFileSync(path.join(repoRoot, ".hidden-dir", "skip.md"), "");
+    mkdirSync(path.join(repoRoot, ".github", "workflows"), { recursive: true });
+    writeFileSync(path.join(repoRoot, ".github", "workflows", "validate.yml"), "");
+    mkdirSync(path.join(repoRoot, "hub", ".paseo"), { recursive: true });
+    writeFileSync(path.join(repoRoot, "hub", ".paseo", "hub.yml"), "");
+    mkdirSync(path.join(repoRoot, "skills", "tdd"), { recursive: true });
+    writeFileSync(path.join(repoRoot, "skills", "tdd", "SKILL.md"), "");
+
+    const files = await searchRelativeDirectoryEntries({
+      cwd: repoRoot,
+      query: "",
+      respectGitIgnore: true,
+      includeFiles: true,
+      includeDirectories: false,
+      limit: 100,
+    });
+
+    expect(files).toEqual([
+      { path: "AGENTS.md", kind: "file" },
+      { path: "CLAUDE.md", kind: "file" },
+      { path: "README.md", kind: "file" },
+      { path: ".github/workflows/validate.yml", kind: "file" },
+      { path: "hub/.paseo/hub.yml", kind: "file" },
+      { path: "skills/tdd/SKILL.md", kind: "file" },
+    ]);
+  });
+
+  it("preserves round-robin sibling turns for typed file searches when directories are excluded", async () => {
+    const repoRoot = path.join(searchRoot, "typed-sibling-fairness");
+    for (let index = 0; index < 6; index += 1) {
+      mkdirSync(path.join(repoRoot, "a", `sub-${index}`), { recursive: true });
+    }
+    mkdirSync(path.join(repoRoot, "z"), { recursive: true });
+    writeFileSync(path.join(repoRoot, "z", "target.ts"), "");
+
+    const files = await searchRelativeDirectoryEntries({
+      cwd: repoRoot,
+      query: "target.ts",
+      includeFiles: true,
+      includeDirectories: false,
+      maxEntriesScanned: 8,
+    });
+
+    expect(files).toEqual([{ path: "z/target.ts", kind: "file" }]);
+  });
+
+  it("yields files fairly across top-level folders that only contain subdirectories", async () => {
+    const repoRoot = path.join(searchRoot, "fair-yield");
+    mkdirSync(path.join(repoRoot, "docs"), { recursive: true });
+    for (let index = 0; index < 30; index += 1) {
+      writeFileSync(path.join(repoRoot, "docs", `doc-${String(index).padStart(2, "0")}.md`), "");
+    }
+    mkdirSync(path.join(repoRoot, "packages", "app"), { recursive: true });
+    mkdirSync(path.join(repoRoot, "packages", "server"), { recursive: true });
+    writeFileSync(path.join(repoRoot, "packages", "app", "index.ts"), "");
+    writeFileSync(path.join(repoRoot, "packages", "server", "index.ts"), "");
+
+    const files = await searchRelativeDirectoryEntries({
+      cwd: repoRoot,
+      query: "",
+      includeFiles: true,
+      includeDirectories: false,
+      limit: 6,
+    });
+
+    expect(files.map((entry) => entry.path)).toEqual([
+      "docs/doc-00.md",
+      "docs/doc-01.md",
+      "docs/doc-02.md",
+      "docs/doc-03.md",
+      "packages/app/index.ts",
+      "packages/server/index.ts",
+    ]);
+  });
+
+  it("returns root directories and files first followed by nested entries for blank mixed tree queries", async () => {
+    const repoRoot = path.join(searchRoot, "mixed-tree");
+    mkdirSync(path.join(repoRoot, "docs", "guides"), { recursive: true });
+    mkdirSync(path.join(repoRoot, "src", "components"), { recursive: true });
+    writeFileSync(path.join(repoRoot, "README.md"), "");
+    writeFileSync(path.join(repoRoot, "docs", "intro.md"), "");
+    writeFileSync(path.join(repoRoot, "docs", "guides", "setup.md"), "");
+    writeFileSync(path.join(repoRoot, "src", "index.ts"), "");
+    writeFileSync(path.join(repoRoot, "src", "components", "button.tsx"), "");
+
+    const entries = await searchRelativeDirectoryEntries({
+      cwd: repoRoot,
+      query: "",
+      includeFiles: true,
+      includeDirectories: true,
+      limit: 6,
+    });
+
+    expect(entries).toEqual([
+      { path: "docs", kind: "directory" },
+      { path: "src", kind: "directory" },
+      { path: "README.md", kind: "file" },
+      { path: "docs/guides", kind: "directory" },
+      { path: "src/components", kind: "directory" },
+      { path: "docs/intro.md", kind: "file" },
+    ]);
+  });
+
+  it("stops walking blank tree queries once limit distinct files are collected", async () => {
+    const wideRoot = path.join(searchRoot, "early-stop");
+    mkdirSync(wideRoot, { recursive: true });
+    const dirNames = Array.from(
+      { length: 25 },
+      (_, index) => `dir-${String(index).padStart(2, "0")}`,
+    );
+    for (const name of dirNames) {
+      mkdirSync(path.join(wideRoot, name), { recursive: true });
+    }
+    const childFiles: FilesystemEntry[] = Array.from({ length: 10 }, (_, index) => ({
+      name: `file-${index}.ts`,
+      kind: "file",
+    }));
+    const listings = new Map<string, FilesystemEntry[]>([
+      [wideRoot, dirNames.map((name) => ({ name, kind: "directory" }))],
+      ...dirNames.map((name): [string, FilesystemEntry[]] => [
+        path.join(wideRoot, name),
+        childFiles,
+      ]),
+    ]);
+    const reads: string[] = [];
+    const readDirectory: ReadDirectory = async (directory) => {
+      reads.push(directory);
+      return listings.get(directory) ?? [];
+    };
+
+    const entries = await searchDirectoryEntries({
+      root: wideRoot,
+      query: "",
+      pathFormat: "relative",
+      pathQueryPolicy: "slashes",
+      blankQueryBehavior: "tree",
+      includeFiles: true,
+      includeDirectories: false,
+      limit: 5,
+      readDirectory,
+    });
+
+    expect(entries).toHaveLength(5);
+    expect(reads).toEqual([
+      wideRoot,
+      ...dirNames.slice(0, 5).map((name) => path.join(wideRoot, name)),
+    ]);
+  });
+
+  it("counts directory reads against maxEntriesScanned when files are requested in deep empty trees", async () => {
+    const createEmptyTree = (name: string) => {
+      const root = path.join(searchRoot, name);
+      for (let branch = 0; branch < 4; branch += 1) {
+        for (let child = 0; child < 4; child += 1) {
+          mkdirSync(path.join(root, `branch-${branch}`, `child-${child}`, "leaf"), {
+            recursive: true,
+          });
+        }
+      }
+      return root;
+    };
+    const blankRoot = createEmptyTree("empty-tree-blank");
+    const suffixRoot = createEmptyTree("empty-tree-suffix");
+    let readCount = 0;
+    const readDirectory: ReadDirectory = async (directory) => {
+      readCount += 1;
+      return readdirSync(directory, { withFileTypes: true }).map((entry) => ({
+        name: entry.name,
+        kind: entry.isDirectory() ? "directory" : "file",
+      }));
+    };
+
+    const blankEntries = await searchDirectoryEntries({
+      root: blankRoot,
+      query: "",
+      pathFormat: "relative",
+      pathQueryPolicy: "slashes",
+      blankQueryBehavior: "tree",
+      includeFiles: true,
+      includeDirectories: false,
+      maxDepth: 12,
+      maxEntriesScanned: 8,
+      readDirectory,
+    });
+    const blankReads = readCount;
+
+    readCount = 0;
+    const suffixEntries = await searchDirectoryEntries({
+      root: suffixRoot,
+      query: "nested/missing.ts",
+      pathFormat: "relative",
+      pathQueryPolicy: "slashes",
+      matchMode: "suffix",
+      includeFiles: true,
+      includeDirectories: false,
+      maxDepth: 12,
+      maxEntriesScanned: 8,
+      readDirectory,
+    });
+
+    expect(blankEntries).toEqual([]);
+    expect(blankReads).toBeGreaterThan(1);
+    expect(blankReads).toBeLessThanOrEqual(8);
+    expect(suffixEntries).toEqual([]);
+    expect(readCount).toBeGreaterThan(1);
+    expect(readCount).toBeLessThanOrEqual(8);
   });
 
   it("matches rooted queries against the full path at any depth", async () => {

@@ -2,50 +2,59 @@
 // public-docs/providers/mistral-vibe.md, so change the two together.
 
 import { Brain, Gauge, History, KeyRound, MessageCircle, SquareSlash } from "lucide-react";
-import { useTranslation } from "react-i18next";
-import { QuietLink } from "~/components/quiet-link";
-import { PICTURE_GAP_CLASS, Point, PointGrid, Section, SectionHead } from "~/components/section";
-import { useLocalizePath } from "~/i18n";
+import {
+  ProviderDetails,
+  ProviderDocsLink,
+  type ProviderDetailFeature,
+} from "~/components/provider-details";
 
 const DOCS_PATH = "/docs/providers/mistral-vibe";
 
-const FEATURES = [
-  { key: "signIn", icon: KeyRound },
-  { key: "thinking", icon: Brain },
-  { key: "questions", icon: MessageCircle },
-  { key: "commands", icon: SquareSlash },
-  { key: "sessions", icon: History },
-  { key: "usage", icon: Gauge },
-] as const;
+const FEATURES: readonly ProviderDetailFeature[] = [
+  {
+    icon: KeyRound,
+    titleKey: "agentPages.mistral-vibe.details.signInTitle",
+    descriptionKey: "agentPages.mistral-vibe.details.signInDescription",
+  },
+  {
+    icon: Brain,
+    titleKey: "agentPages.mistral-vibe.details.thinkingTitle",
+    descriptionKey: "agentPages.mistral-vibe.details.thinkingDescription",
+  },
+  {
+    icon: MessageCircle,
+    titleKey: "agentPages.mistral-vibe.details.questionsTitle",
+    descriptionKey: "agentPages.mistral-vibe.details.questionsDescription",
+  },
+  {
+    icon: SquareSlash,
+    titleKey: "agentPages.mistral-vibe.details.commandsTitle",
+    descriptionKey: "agentPages.mistral-vibe.details.commandsDescription",
+  },
+  {
+    icon: History,
+    titleKey: "agentPages.mistral-vibe.details.sessionsTitle",
+    descriptionKey: "agentPages.mistral-vibe.details.sessionsDescription",
+  },
+  {
+    icon: Gauge,
+    titleKey: "agentPages.mistral-vibe.details.usageTitle",
+    descriptionKey: "agentPages.mistral-vibe.details.usageDescription",
+  },
+];
 
 export function MistralVibeDocsLink() {
-  const { t } = useTranslation();
-  const localize = useLocalizePath();
-  return <QuietLink href={localize(DOCS_PATH)}>{t("agentPages.mistral-vibe.docsLink")}</QuietLink>;
+  return <ProviderDocsLink docsPath={DOCS_PATH} labelKey="agentPages.mistral-vibe.docsLink" />;
 }
 
 export function MistralVibeDetails() {
-  const { t } = useTranslation();
   return (
-    <Section>
-      <SectionHead
-        title={t("agentPages.mistral-vibe.details.title")}
-        description={t("agentPages.mistral-vibe.details.description")}
-      >
-        <MistralVibeDocsLink />
-      </SectionHead>
-      <div className={PICTURE_GAP_CLASS}>
-        <PointGrid>
-          {FEATURES.map((feature) => (
-            <Point
-              key={feature.key}
-              icon={feature.icon}
-              title={t(`agentPages.mistral-vibe.details.${feature.key}Title`)}
-              description={t(`agentPages.mistral-vibe.details.${feature.key}Description`)}
-            />
-          ))}
-        </PointGrid>
-      </div>
-    </Section>
+    <ProviderDetails
+      docsPath={DOCS_PATH}
+      docsLinkKey="agentPages.mistral-vibe.docsLink"
+      titleKey="agentPages.mistral-vibe.details.title"
+      descriptionKey="agentPages.mistral-vibe.details.description"
+      features={FEATURES}
+    />
   );
 }

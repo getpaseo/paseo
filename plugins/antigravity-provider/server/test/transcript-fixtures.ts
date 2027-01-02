@@ -69,6 +69,39 @@ export function invokeSubagentRecords(
   ];
 }
 
+export const QUOTA_EXHAUSTED_ERROR =
+  "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits.";
+
+export function pendingReadFileRecord(stepIndex: number, filePath = "/quota.txt"): PlannerRecord {
+  return {
+    step_index: stepIndex,
+    type: "PLANNER_RESPONSE",
+    status: "DONE",
+    tool_calls: [{ name: "read_file", args: { Path: JSON.stringify(filePath) } }],
+  };
+}
+
+export function subagentErrorNoticeRecord(
+  stepIndex: number,
+  childId: string,
+  error: string,
+  options?: {
+    timestamp?: string;
+    sender?: string;
+    label?: string;
+  },
+): { step_index: number; type: "SYSTEM_MESSAGE"; status: "DONE"; content: string } {
+  const timestamp = options?.timestamp ?? "2026-12-04T05:00:01Z";
+  const sender = options?.sender ?? "system";
+  const label = options?.label ?? "Backend Rust Auditor (research)";
+  return {
+    step_index: stepIndex,
+    type: "SYSTEM_MESSAGE",
+    status: "DONE",
+    content: `<SYSTEM_MESSAGE>\n[Message] timestamp=${timestamp} sender=${sender} priority=MESSAGE_PRIORITY_HIGH content=The subagent ${label} with id "${childId}" encountered an error and has either stopped or failed to start execution: ${error}\n</SYSTEM_MESSAGE>`,
+  };
+}
+
 export function killSubagentRecords(
   stepIndex: number,
   conversationId: string,

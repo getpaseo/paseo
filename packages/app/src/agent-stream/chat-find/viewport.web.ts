@@ -1,4 +1,5 @@
 import type { ChatFindOperations } from "./model";
+import { occurrenceWithin, revealWhenDrawn } from "./reveal";
 import type { ChatFindProps } from "./types";
 import { findMessageMatches, findMessageRows, findRenderedMatches } from "./ranges.web";
 
@@ -23,56 +24,28 @@ export function createFindViewport({
     },
     // The source message owns navigation; the rendered occurrence owns its position.
     reveal(messageId, query, occurrence, signal) {
-      return new Promise((resolve, reject) => {
-        let frame = 0;
-        let started = false;
-        const deadline = performance.now() + 5000;
-        const cleanup = () => {
-          cancelAnimationFrame(frame);
-          signal.removeEventListener("abort", cancelled);
-        };
-        const cancelled = () => {
-          cleanup();
-          reject(new Error("Search cancelled"));
-        };
-        const poll = () => {
-          if (signal.aborted) {
-            cancelled();
-            return;
-          }
-          if (performance.now() >= deadline) {
-            cleanup();
-            reject(new Error("Could not reveal this match; retry"));
-            return;
-          }
-          const current = getBindings();
-          if (!current.visibleMessageIds.has(messageId)) {
-            current.revealLoadedMessage(messageId);
-            frame = requestAnimationFrame(poll);
-            return;
-          }
+      let started = false;
+      return revealWhenDrawn({
+        messageId,
+        signal,
+        getBindings,
+        nextFrame: (callback) => {
+          requestAnimationFrame(callback);
+        },
+        now: () => performance.now(),
+        immediately: false,
+        attempt({ viewportRef }) {
           if (!started) {
-            current.viewportRef.current?.scrollToMessage?.(messageId);
+            viewportRef.current?.scrollToMessage(messageId);
             started = true;
           }
           const rows = findMessageRows(getRoot(), messageId);
-          if (!rows.some((row) => row.getBoundingClientRect().height)) {
-            frame = requestAnimationFrame(poll);
-            return;
-          }
-          if (rows.some((row) => row.querySelector('[aria-busy="true"]'))) {
-            frame = requestAnimationFrame(poll);
-            return;
-          }
+          if (!rows.some((row) => row.getBoundingClientRect().height)) return null;
+          if (rows.some((row) => row.querySelector('[aria-busy="true"]'))) return null;
           const ranges = findMessageMatches(getRoot(), messageId, query);
-          const index =
-            occurrence < 0 ? ranges.length - 1 : Math.min(occurrence, ranges.length - 1);
+          const index = occurrenceWithin(occurrence, ranges.length);
           const range = ranges[index];
-          cleanup();
-          if (!range) {
-            resolve({ occurrence: 0, count: 0 });
-            return;
-          }
+          if (!range) return { occurrence: 0, count: 0 };
           // The settle loop re-resolves the range every frame because scrolling
           // invalidates it. Re-counting the whole message would let a row mounting or
           // unmounting mid-scroll shift which occurrence a fixed index names, so the
@@ -81,24 +54,21 @@ export function createFindViewport({
           const indexInRow = ranges
             .slice(0, index)
             .filter((earlier) => rowOf(earlier) === row).length;
-          current.viewportRef.current?.scrollToMessage?.(messageId, {
+          viewportRef.current?.scrollToMessage(messageId, {
             signal,
-            targetTop() {
+            region() {
+              const rowId = row?.dataset.historyRowId;
               const selected = row ? findRenderedMatches(row, query)[indexInRow] : undefined;
-              if (!selected) return null;
+              if (!row || !rowId || !selected) return null;
               CSS.highlights.set(highlightName, new Highlight(selected));
-              const widget = getRoot()?.querySelector<HTMLElement>(
-                '[data-chat-find-widget="true"]',
-              );
-              const clearance = widget ? widget.getBoundingClientRect().height + 8 : 0;
-              return selected.getBoundingClientRect().top - clearance;
+              const match = selected.getBoundingClientRect();
+              const top = match.top - row.getBoundingClientRect().top;
+              return { rowId, top, height: match.height };
             },
           });
           CSS.highlights.set(highlightName, new Highlight(range));
-          resolve({ occurrence: index, count: ranges.length });
-        };
-        signal.addEventListener("abort", cancelled, { once: true });
-        frame = requestAnimationFrame(poll);
+          return { occurrence: index, count: ranges.length };
+        },
       });
     },
   };

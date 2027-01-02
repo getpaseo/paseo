@@ -1,4 +1,12 @@
-import { TimelineDeliveryHistory, type TimelineDelivery } from "../../timeline-delivery.js";
+import {
+  isTimelineNoticeResetActivity,
+  TimelineDeliveryHistory,
+  timelineNoticeDedupeKey,
+  timelineNoticeDelivery,
+  TimelineNoticeLedger,
+  type TimelineDelivery,
+  type TimelineNoticeLedgerEntry,
+} from "../../timeline-delivery.js";
 import { randomUUID } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import type {
@@ -149,6 +157,7 @@ export interface TimelineSearchResult {
 }
 
 const DEFAULT_WALK_BATCH_SIZE = 200;
+const PROMPT_BATCH_SIZE = 64;
 
 export class TimelineRewindPendingError extends Error {
   constructor(readonly intent: TimelineRewindIntent) {
@@ -339,8 +348,31 @@ export class AgentTimeline {
       const last = gap === 1 ? await this.backendFor(scope).lastItem(scope) : undefined;
       const resolved =
         plan.kind === "check_reply" ? resolveReply(plan, entries, gap, last, options) : plan;
+      // A later answer seals the gap. Report it only after ruling out append-only recovery.
+      if (
+        resolved.kind === "unchanged" &&
+        plan.kind === "check_reply" &&
+        plan.previous &&
+        replyStatus(plan.previous.reply.item, entries, options?.replies) === "completed" &&
+        replyStatus(plan.reply.item, entries, options?.replies) === "completed"
+      ) {
+        const rows = await this.backendFor(scope).rowsAfter(scope, {
+          afterSeq: plan.previous.promptSeq,
+          limit: 4,
+        });
+        if (
+          hasMissingPreviousReply(rows, plan.previous.promptSeq, plan, head.seq) &&
+          options?.canRecoverReply?.() !== false
+        ) {
+          return {
+            kind: "diverged",
+            reason: "A completed Codex reply is missing before the last prompt",
+          };
+        }
+      }
       if (resolved.kind !== "append") return resolved;
       const commits = await this.commit(scope, resolved.entries);
+      this.observeCommittedNotices(scope, commits);
       const failure = publishCommitted(options?.publish, commits);
       return failure
         ? { kind: "unpublished", commits, error: failure.error }
@@ -452,17 +484,30 @@ export class AgentTimeline {
         }
       }
       if (await this.backendFor(scope).isRetired(scope, entry)) return { kind: "dropped" };
-      const delivery = options?.delivery;
+      let delivery = options?.delivery;
+      if (!delivery && timelineNoticeDedupeKey(entry.item) !== null) {
+        delivery = timelineNoticeDelivery(entry.item);
+      }
       let record: ReturnType<TimelineDelivery> | undefined;
       if (delivery) {
-        const key = sizeKey(scope);
-        const history = this.deliveries.get(key) ?? new TimelineDeliveryHistory();
-        this.deliveries.set(key, history);
+        const history = this.deliveryHistory(scope);
+        if (delivery.requiresNoticeLedger) {
+          const ledger = history.state(TimelineNoticeLedger);
+          if (!ledger.isSeeded) {
+            await this.ensureNoticeLedgerSeeded(scope, ledger);
+          }
+        }
         record = delivery(history);
         if (!record) return { kind: "dropped" };
       }
       const [commit] = await this.commit(scope, [entry]);
       record?.(commit.row.seq);
+      if (!delivery && isTimelineNoticeResetActivity(entry.item)) {
+        this.deliveries
+          .get(sizeKey(scope))
+          ?.state(TimelineNoticeLedger)
+          .observeActivity(commit.row.seq);
+      }
       const failure = publishCommitted(options?.publish, commit);
       return failure
         ? { kind: "unpublished", ...commit, error: failure.error }
@@ -479,6 +524,7 @@ export class AgentTimeline {
     return this.run(scope, async () => {
       const commits =
         entries.length === 0 ? [] : await this.commit(scope, entries.map(providerHistoryEntry));
+      this.observeCommittedNotices(scope, commits);
       const failure = publishCommitted(options?.publish, commits);
       return failure
         ? { kind: "unpublished", commits, error: failure.error }
@@ -608,12 +654,25 @@ export class AgentTimeline {
     };
   }
 
-  /** The active user prompt rows and the head they belong to, without replies or tool output. */
+  /**
+   * The active user prompt rows and the head they belong to, without replies or tool output. Other
+   * chats are served between batches. This chat's own changes wait, so the list is of one moment.
+   */
   readPrompts(scope: TimelineScope): Promise<TimelinePrompts> {
-    return this.run(scope, async () => ({
-      head: await this.requireHead(scope),
-      rows: await this.backendFor(scope).promptRows(scope),
-    }));
+    return this.run(scope, async () => {
+      const head = await this.requireHead(scope);
+      const backend = this.backendFor(scope);
+      const rows: PromptTimelineRow[] = [];
+      for (;;) {
+        const batch = await backend.promptRows(scope, {
+          afterSeq: rows.at(-1)?.seqStart,
+          limit: PROMPT_BATCH_SIZE,
+        });
+        rows.push(...batch);
+        if (batch.length < PROMPT_BATCH_SIZE) return { head, rows };
+        await setImmediate();
+      }
+    });
   }
 
   /** What the history shows of messages sent to the agent, to tell which ones reached it. */
@@ -940,6 +999,48 @@ export class AgentTimeline {
     }
   }
 
+  private deliveryHistory(scope: TimelineScope): TimelineDeliveryHistory {
+    const key = sizeKey(scope);
+    let history = this.deliveries.get(key);
+    if (!history) {
+      history = new TimelineDeliveryHistory();
+      this.deliveries.set(key, history);
+    }
+    return history;
+  }
+
+  private observeCommittedNotices(scope: TimelineScope, commits: readonly TimelineCommit[]): void {
+    const history = this.deliveries.get(sizeKey(scope));
+    if (!history || commits.length === 0) return;
+    const ledger = history.state(TimelineNoticeLedger);
+    if (!ledger.isSeeded) return;
+    for (const commit of commits) {
+      ledger.observeCommitted(commit.row.item, commit.row.seq);
+    }
+  }
+
+  private async ensureNoticeLedgerSeeded(
+    scope: TimelineScope,
+    ledger: TimelineNoticeLedger,
+  ): Promise<void> {
+    const entries: TimelineNoticeLedgerEntry[] = [];
+    let floorSeq = 0;
+    await this.backendFor(scope).walkActiveCommitsBack(scope, ({ seq, item }) => {
+      if (isTimelineNoticeResetActivity(item)) {
+        floorSeq = seq;
+        entries.push({ seq, key: null });
+        return false;
+      }
+      const key = timelineNoticeDedupeKey(item);
+      if (key !== null) {
+        entries.push({ seq, key });
+      }
+      return true;
+    });
+    entries.reverse();
+    ledger.seed(entries, floorSeq);
+  }
+
   private async commit(
     scope: TimelineScope,
     entries: readonly TimelineEntry[],
@@ -1109,6 +1210,40 @@ function resolveReply(
     return { kind: "append", entries: plan.continuation };
   }
   return { kind: "append", entries: [plan.reply, ...(plan.continuation ?? [])] };
+}
+
+function hasMissingPreviousReply(
+  rows: readonly ProjectedTimelineRow[],
+  previousSeq: number,
+  plan: ReplyPlan,
+  headSeq: number,
+): boolean {
+  const reply = plan.reply.item;
+  const prompt = rows[plan.promptSeq - previousSeq - 1];
+  const last = rows.at(-1);
+  return (
+    prompt?.item.type === "user_message" &&
+    rows.every(
+      (row, index) =>
+        row.seqStart === previousSeq + index + 1 &&
+        (row === last || row.seqStart === row.seqEnd) &&
+        !row.rejected &&
+        (row.provider === undefined || row.provider === "codex") &&
+        (row === prompt || row === last || row.item.type === "notification"),
+    ) &&
+    last?.provider === "codex" &&
+    last.seqStart <= plan.promptSeq + 2 &&
+    last.seqEnd === headSeq &&
+    // A streamed answer can span many events, but an interruption may lie beyond our row limit.
+    last.sourceSeqRanges.length === 1 &&
+    last.sourceSeqRanges[0].startSeq === last.seqStart &&
+    last.sourceSeqRanges[0].endSeq === headSeq &&
+    (!prompt.turnId || !last.turnId || prompt.turnId === last.turnId) &&
+    last.item.type === "assistant_message" &&
+    reply.type === "assistant_message" &&
+    last.item.messageId === reply.messageId &&
+    last.item.text === reply.text
+  );
 }
 
 function providerHistoryEntry(entry: TimelineEntry): TimelineEntry {

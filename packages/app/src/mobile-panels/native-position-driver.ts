@@ -1,9 +1,10 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Animated, Easing } from "react-native";
+import { Animated, Easing, Platform } from "react-native";
 import {
   createPanelPositionSink,
   PANEL_SLIDE_BEZIER,
   PANEL_SLIDE_DURATION_MS,
+  PANEL_SLIDE_SPRING,
   type PanelPosition,
   type PanelProjection,
 } from "./position";
@@ -21,6 +22,7 @@ export interface PanelPositionDriver {
 
 export interface NativeDriverOptions {
   useNativeDriver?: boolean;
+  os?: typeof Platform.OS;
 }
 
 function createAnimatedValue(initial: number, useNativeDriver: boolean): Animated.Value {
@@ -29,25 +31,48 @@ function createAnimatedValue(initial: number, useNativeDriver: boolean): Animate
     : new Animated.Value(initial);
 }
 
+/**
+ * Android's native driver replays a timing as 60 values a second and never interpolates between
+ * them, so a 120 Hz display shows every position twice. It solves a spring afresh on each vsync.
+ */
+function createPanelSlide(
+  value: Animated.Value,
+  to: number,
+  { useNativeDriver, os }: Required<NativeDriverOptions>,
+): Animated.CompositeAnimation {
+  if (os === "android") {
+    return Animated.spring(value, {
+      ...PANEL_SLIDE_SPRING,
+      toValue: to,
+      velocity: 0,
+      overshootClamping: true,
+      useNativeDriver,
+      isInteraction: false,
+    });
+  }
+  return Animated.timing(value, {
+    toValue: to,
+    duration: PANEL_SLIDE_DURATION_MS,
+    easing: Easing.bezier(...PANEL_SLIDE_BEZIER),
+    useNativeDriver,
+    isInteraction: false,
+  });
+}
+
 export function usePanelPositionDriver(
   initialPosition: number,
   onArrive: (seq: number) => void,
   options?: NativeDriverOptions,
 ): PanelPositionDriver {
   const useNativeDriver = options?.useNativeDriver ?? true;
+  const os = options?.os ?? Platform.OS;
   const [driver] = useState<PanelPositionDriver>(() => {
     const value = createAnimatedValue(initialPosition, useNativeDriver);
     const apply = createPanelPositionSink(
       {
         set: (position) => value.setValue(position),
         slide: (to, onFinished) => {
-          Animated.timing(value, {
-            toValue: to,
-            duration: PANEL_SLIDE_DURATION_MS,
-            easing: Easing.bezier(...PANEL_SLIDE_BEZIER),
-            useNativeDriver,
-            isInteraction: false,
-          }).start(({ finished }) => {
+          createPanelSlide(value, to, { useNativeDriver, os }).start(({ finished }) => {
             if (finished) onFinished();
           });
         },

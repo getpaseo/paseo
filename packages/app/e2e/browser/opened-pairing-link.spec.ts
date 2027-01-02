@@ -5,7 +5,7 @@ import { openSettings } from "../support/helpers/app";
 import {
   buildPairingLink,
   connectToConfirmedHost,
-  expectHostInHostPicker,
+  expectHostInSettings,
   expectReplaceLoginQuestion,
   openPairingLink,
   PAIRING_LANDING_ROUTE,
@@ -22,7 +22,7 @@ import { renameHostFromSettings } from "../support/helpers/hosts";
 import { expectInviteRefused } from "../support/helpers/paste-invite";
 import { inviteLinkFor, pairingLinkFor, startRelayHost } from "../support/helpers/relay-host";
 import { expectAppRoute } from "../support/helpers/route-assertions";
-import { openClientHostSettings } from "../support/helpers/settings";
+import { openHostConnectionPage } from "../support/helpers/settings";
 
 test("an opened link asks a protected host's password, and says when its invite is spent", async ({
   page,
@@ -47,7 +47,7 @@ test("an opened link asks a protected host's password, and says when its invite 
 
     await test.step("the saved host is renamed", async () => {
       await openSettings(page);
-      await openClientHostSettings(page, serverId);
+      await openHostConnectionPage(page, serverId);
       await renameHostFromSettings(page, savedLabel);
     });
 
@@ -93,7 +93,7 @@ test("an opened link to an unreachable host saves nothing and can be retried", a
 
     await test.step("closing it saves no host", async () => {
       await cancelOpenedLink(page);
-      await expectHostInHostPicker(page, serverId, "not listed");
+      await expectHostInSettings(page, serverId, "not listed");
     });
 
     await test.step("Pair tries the link again once the host is back", async () => {
@@ -154,7 +154,7 @@ test("a second link opened in the same tab cancels the one still connecting", as
 
     await test.step("the first host was never saved", async () => {
       await openSettings(page);
-      await expectHostInHostPicker(page, slowHost.serverId, "not listed");
+      await expectHostInSettings(page, slowHost.serverId, "not listed");
     });
   } finally {
     try {

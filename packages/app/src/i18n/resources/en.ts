@@ -510,6 +510,19 @@ export const en = {
         noTranscript: "No speech detected",
         noAudio: "No audio captured",
       },
+      input: {
+        title: "Microphone",
+        selectMicrophone: "Select microphone ({{device}})",
+        systemDefault: "System default",
+        phoneMicrophone: "Phone microphone",
+        wiredHeadset: "Wired headset",
+        usbMicrophone: "USB microphone",
+        bluetoothHeadset: "Bluetooth headset",
+        inUse: "In use",
+        disconnected: "Disconnected",
+        switchedToPhoneMic: "Switched to phone microphone",
+        couldNotConnect: "Could not connect to {{device}}",
+      },
     },
     question: {
       responseFailed: "Could not send your response. Try again.",
@@ -648,6 +661,13 @@ export const en = {
       linkCopiedLabel: "Link",
       openFailed: "Couldn't open link",
     },
+    imageActions: {
+      copyImage: "Copy Image",
+      saveImageAs: "Save Image As…",
+      imageCopiedLabel: "Image",
+      copyFailed: "Couldn't copy image",
+      saveFailed: "Couldn't save image",
+    },
     fileActions: {
       revealInFiles: "Reveal in Files",
       openInDefaultApp: "Open in default app",
@@ -785,6 +805,7 @@ export const en = {
         reservedName: "This name is reserved",
         invalidName: "Use up to 80 characters",
         notFound: "Profile not found",
+        loadFailed: "Unable to load browser profiles",
         saveFailed: "Unable to save profile",
         attachFailed: "Unable to open browser profile",
       },
@@ -1038,6 +1059,7 @@ export const en = {
       actions: {
         moreOptions: "More options",
         moreActions: "More actions",
+        gitActions: "Git actions",
         commit: {
           label: "Commit",
           pending: "Committing...",
@@ -1224,9 +1246,19 @@ export const en = {
           pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
+      branch: {
+        notPublished: "Not published",
+        upstreamGone: "Upstream gone",
+        detached: "Detached",
+        signInFailed: "Sign-in failed",
+        fetchFailed: "Fetch failed",
+        fetchedAgo: "Fetched {{time}}",
+        lastFetched: "Last fetched {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "Change base",
+          comparedTo: "vs {{baseRef}}",
         },
         openChangesTab: "Open Changes tab",
         openDiffTab: "Open Diff tab",
@@ -1242,7 +1274,6 @@ export const en = {
         split: "Side-by-side diff",
         switchToUnified: "Switch to unified diff",
         switchToSplit: "Switch to side-by-side diff",
-        options: "Diff options",
         inlineDiff: "Inline diff",
         hideWhitespace: "Hide whitespace",
         showWhitespace: "Show whitespace",
@@ -1264,7 +1295,8 @@ export const en = {
         all: "All changes",
         uncommitted: "Uncommitted",
         committed: "Committed",
-        branchUnknown: "Unknown",
+        conflicts_one: "{{count}} conflict",
+        conflicts_other: "{{count}} conflicts",
         base: "base",
         newFile: "New",
         deletedFile: "Deleted",
@@ -1355,6 +1387,11 @@ export const en = {
           noActivity: "No activity yet",
         },
         approvals: "{{given}} of {{required}} approvals",
+        readyToMerge: "Ready to merge",
+        mergeConflicts: {
+          title: "Merge conflicts",
+          hint: "Update from {{baseRef}} and resolve them",
+        },
         accessibility: {
           pullRequest: "Pull request #{{number}}",
           pullRequest_mr: "Merge request !{{number}}",
@@ -2001,8 +2038,9 @@ export const en = {
     openPath: "Open path",
   },
   branchSwitcher: {
-    triggerTooltip: "Switch workspace branch",
     currentBranch: "Current branch: {{branchName}}. Press to switch branch.",
+    detachedHead: "Detached at {{commit}}. Press to switch branch.",
+    unknown: "Unknown branch",
     placeholder: "Switch branch...",
     searchPlaceholder: "Filter branches...",
     empty: "No branches found.",
@@ -2225,6 +2263,7 @@ export const en = {
   devices: {
     title: "Devices",
     waysToConnect: "Ways to connect",
+    waysToConnectOff: "Off",
     docs: "Docs",
     docsAccessibility: "Open connectivity documentation",
     refresh: "Refresh",
@@ -3162,12 +3201,9 @@ export const en = {
     loading: "Loading settings...",
     loadFailed: "Unable to load settings",
     groups: {
-      app: "This device",
-      host: "Host",
-    },
-    hostPicker: {
-      switchHost: "Switch host",
-      local: "Local",
+      app: "This app",
+      onThisDevice: "On this device",
+      onThisHost: "On this host",
     },
     backToWorkspace: "Back",
     addHost: "Add host",
@@ -3198,9 +3234,6 @@ export const en = {
       about: "About",
     },
     clientHosts: {
-      title: "Saved hosts",
-      info: "Hosts this device connects to. Names, icons, badges, and routes here only affect this device.",
-      backToHosts: "Back to hosts",
       routesTitle: "How this device connects",
       routesInfo:
         "Saved routes this device uses to reach this host. Paseo picks the fastest available route.",
@@ -3326,7 +3359,7 @@ export const en = {
     },
     hostSections: {
       projects: "Projects",
-      connections: "Connections",
+      connection: "Connection",
       agents: "Agents",
       tools: "Tools & prompts",
       agentProfiles: "Agent profiles",
@@ -3424,6 +3457,13 @@ export const en = {
       removeConfirmTitle: "Uninstall {{name}}?",
       removeConfirmMessage: "Its download and settings on this host are deleted.",
       removeConfirmLocalMessage: "Its settings are deleted. Its folder stays on disk.",
+      disableRequiredTitle: "Disable {{name}}?",
+      disableRequiredMessage:
+        "{{name}} is marked as required. Disabling it removes that mark, so new and reopened agents can run without it.",
+      disableRequiredHostsMessage:
+        "{{name}} is marked as required on {{hosts}}. Disabling it removes that mark, so new and reopened agents can run without it.",
+      removeRequiredNote:
+        "{{name}} is marked as required. New and reopened agents can run without it.",
       states: {
         offlineDescription: "Reconnect to this host to manage its plugins.",
         updateTitle: "Update this host to manage plugins",
@@ -3832,6 +3872,8 @@ export const en = {
     shortcuts: {
       dialogTitle: "Shortcuts",
       searchPlaceholder: "Search shortcuts",
+      clearSearch: "Clear search",
+      noSearchMatches: 'No shortcuts match "{{query}}"',
       unavailableOnMobile: "Keyboard shortcuts are only available on desktop",
       capturePrompt: "Press shortcut...",
       captureIndexPrompt: "End with a number from 1 to 9.",
@@ -3940,7 +3982,7 @@ export const en = {
         guidance: "Remove this host and add it again with its password.",
       },
       appearance: {
-        title: "Appearance",
+        title: "Name & icon",
         name: {
           label: "Name",
         },
@@ -4095,6 +4137,10 @@ export const en = {
           accessibilityLabel: "Enable tools",
           updateFailed: "Unable to update tools.",
         },
+        defaultSystemPrompt: {
+          title: "Default system prompt",
+          hint: "Tell agents they are running in Paseo and which Paseo features are enabled",
+        },
         systemPrompt: {
           title: "System prompt",
           hint: "Adds a system prompt to all agents",
@@ -4130,14 +4176,6 @@ export const en = {
             "Automatically archive clean Paseo workspaces after their pull request is merged",
         },
         unavailable: "Connect to this host to manage workspaces",
-      },
-      terminalAgents: {
-        title: "Terminal agents",
-        hooks: {
-          label: "Enable terminal agent hooks",
-          description:
-            "Get notifications and status from terminal agents. This installs hooks in your agent config files.",
-        },
       },
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
@@ -4626,6 +4664,7 @@ type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
 type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
 type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 type WorkspaceTabsBulkUnsavedPluralKey = `bulkUnsaved_${PluralCategory}`;
+type DiffConflictsPluralKey = `conflicts_${PluralCategory}`;
 type WorkspaceTabsBulkPluralKey =
   `${"archiveAgents" | "closeTerminals" | "closeTabs"}_${PluralCategory}`;
 
@@ -4633,6 +4672,10 @@ type WorkspaceTabsBulkPluralKey =
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
 export type TranslationResources = TranslationResourcesBase & {
   workspace: TranslationResourcesBase["workspace"] & {
+    git: TranslationResourcesBase["workspace"]["git"] & {
+      diff: TranslationResourcesBase["workspace"]["git"]["diff"] &
+        Partial<Record<DiffConflictsPluralKey, string>>;
+    };
     tabs: TranslationResourcesBase["workspace"]["tabs"] & {
       confirmations: TranslationResourcesBase["workspace"]["tabs"]["confirmations"] &
         Partial<Record<WorkspaceTabsBulkUnsavedPluralKey, string>> & {

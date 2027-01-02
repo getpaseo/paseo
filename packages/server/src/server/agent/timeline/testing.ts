@@ -15,9 +15,11 @@ import type { AgentTimeline } from "./internal/agent-timeline.js";
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  CommittedTimelineEntry,
   DeliveryEvidence,
   DeliveryKeys,
   MaybePromise,
+  PromptRowsPage,
   PromptTimelineRow,
   RetiredChildSelector,
   TimelineBackendAppendResult,
@@ -150,8 +152,8 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   isRetired(scope: TimelineScope, entry: TimelineEntry): Promise<boolean> {
     return this.defer(() => this.inner.isRetired(scope, entry));
   }
-  promptRows(scope: TimelineScope): Promise<PromptTimelineRow[]> {
-    return this.defer(() => this.inner.promptRows(scope));
+  promptRows(scope: TimelineScope, page?: PromptRowsPage): Promise<PromptTimelineRow[]> {
+    return this.defer(() => this.inner.promptRows(scope, page));
   }
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): Promise<TimelineHead> {
     return this.defer(() => this.inner.setRewind(scope, rewind));
@@ -255,6 +257,12 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   }
   lastItem(scope: TimelineScope): Promise<AgentTimelineItem | null> {
     return this.defer(() => this.inner.lastItem(scope));
+  }
+  walkActiveCommitsBack(
+    scope: TimelineScope,
+    visit: (entry: CommittedTimelineEntry) => boolean,
+  ): Promise<void> {
+    return this.defer(() => this.inner.walkActiveCommitsBack(scope, visit));
   }
   lastAssistantMessage(scope: TimelineScope, turnId?: string): Promise<string | null> {
     return this.defer(() => this.inner.lastAssistantMessage(scope, turnId));

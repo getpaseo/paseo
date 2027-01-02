@@ -57,7 +57,8 @@ export function hitTestDiffDocument(input: {
   };
 }
 
-// The pinned header covers the rows behind it, so those rows must not take the pointer.
+// The active pinned header stays on top at the viewport top while incoming headers slide
+// underneath it, so points inside the pinned header always hit the pinned file.
 function pinnedHeaderFileAt(
   files: readonly DiffFileSection[],
   scrollTop: number,

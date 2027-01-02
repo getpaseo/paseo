@@ -10,6 +10,7 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  CommittedTimelineEntry,
   DeliveryEvidence,
   DeliveryKeys,
   TimelineBackendAppendResult,
@@ -24,7 +25,7 @@ import type {
   TimelineScope,
   TimelineSeed,
 } from "./backend.js";
-import { isPromptRow, UnknownTimelineError, type PromptTimelineRow } from "./backend.js";
+import { UnknownTimelineError, type PromptRowsPage, type PromptTimelineRow } from "./backend.js";
 import { fetchTimelinePage } from "./fetch-page.js";
 import { buildSourceRow } from "./source-row.js";
 
@@ -161,8 +162,8 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     return this.requireState(scope).projection.isRetired(entry);
   }
 
-  promptRows(scope: TimelineScope): PromptTimelineRow[] {
-    return this.requireState(scope).projection.getRows().filter(isPromptRow).map(cloneRow);
+  promptRows(scope: TimelineScope, page?: PromptRowsPage): PromptTimelineRow[] {
+    return this.requireState(scope).projection.promptRows(page);
   }
 
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): TimelineHead {
@@ -311,6 +312,13 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
   lastItem(scope: TimelineScope): AgentTimelineItem | null {
     const state = this.requireState(scope);
     return state.projection.getLastItem(state.nextSeq - 1);
+  }
+
+  walkActiveCommitsBack(
+    scope: TimelineScope,
+    visit: (entry: CommittedTimelineEntry) => boolean,
+  ): void {
+    this.requireState(scope).projection.walkActiveCommitsBack(visit);
   }
 
   lastAssistantMessage(scope: TimelineScope, turnId?: string): string | null {

@@ -49,6 +49,7 @@ export function createManagedAgent(overrides: ManagedAgentOverrides = {}): Manag
     availableModes: [],
     currentModeId: config.modeId ?? null,
     pendingPermissions: new Map<string, AgentPermissionRequest>(),
+    pendingPermissionTurnIds: new Map<string, string>(),
     bufferedPermissionResolutions: new Map(),
     inFlightPermissionResponses: new Set<string>(),
     policyAnsweredPermissions: new Set<string>(),

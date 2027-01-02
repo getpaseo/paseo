@@ -5,16 +5,17 @@
 
 import { cp, rm } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 import {
   BuiltinPluginLoader,
   prebuildBuiltinPlugin,
 } from "../dist/server/server/plugins/builtin/index.js";
 import { resolveDaemonVersion } from "../dist/server/server/daemon-version.js";
+import { getServerRuntimeAsset, SERVER_PACKAGE_ROOT } from "./runtime-assets.mjs";
 
-const source = fileURLToPath(new URL("../../../plugins", import.meta.url));
-const target = fileURLToPath(new URL("../dist/server/builtin-plugins", import.meta.url));
+const builtinPluginsAsset = getServerRuntimeAsset("builtin-plugins");
+const source = path.resolve(SERVER_PACKAGE_ROOT, builtinPluginsAsset.source);
+const target = path.resolve(SERVER_PACKAGE_ROOT, builtinPluginsAsset.destination);
 
 function isShipped(file) {
   const segments = path.relative(source, file).split(path.sep);

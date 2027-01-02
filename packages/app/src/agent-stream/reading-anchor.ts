@@ -60,7 +60,7 @@ function findHiddenAnchorReplacement(input: {
 
 // Content coordinates survive user scrolling. Layout commits replace the geometry;
 // scroll events reuse it, without another DOM measurement pass.
-export function createReadingAnchor() {
+export function createReadingAnchor(getTopClearance: () => number = () => 0) {
   // The row being read keeps its top. A disclosure pins the edge of its row the trigger sits on,
   // with the offset at the toggle: a toggle that shrinks the content lets the browser clamp the
   // offset before the next reconcile reads it.
@@ -72,8 +72,11 @@ export function createReadingAnchor() {
   } | null = null;
   const anchorTop = (row: RowGeometry) => ({ id: row.id, edge: "top" as const, position: row.top });
   let geometry: readonly RowGeometry[] = [];
-  const readingRow = (scrollTop: number) =>
-    geometry.find((row) => row.top + row.height > scrollTop + READING_POSITION_OFFSET_PX);
+  // The reading line sits below whatever covers the top of the timeline.
+  const readingRow = (scrollTop: number) => {
+    const line = scrollTop + getTopClearance() + READING_POSITION_OFFSET_PX;
+    return geometry.find((row) => row.top + row.height > line);
+  };
   const getRowId = (replacements = NO_REPLACEMENTS) =>
     anchor ? (replacements.get(anchor.id) ?? anchor.id) : null;
   const project = (

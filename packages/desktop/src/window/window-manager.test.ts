@@ -53,11 +53,32 @@ describe("window-manager", () => {
       expect(
         readWindowChromeUpdate({
           backgroundColor: "#181B1A",
+          appearance: "system",
+          darkBackgroundColor: "#181B1A",
+          lightBackgroundColor: "#FFFFFF",
           trafficLightOffsetY: -5,
         }),
       ).toEqual({
         backgroundColor: "#181B1A",
+        appearance: "system",
+        darkBackgroundColor: "#181B1A",
+        lightBackgroundColor: "#FFFFFF",
         trafficLightOffsetY: -5,
+      });
+    });
+
+    it("accepts appearance-only updates and ignores unknown appearance values", () => {
+      expect(readWindowChromeUpdate({ appearance: "light" })).toEqual({
+        appearance: "light",
+      });
+      expect(readWindowChromeUpdate({ appearance: "sepia" })).toBeNull();
+      expect(
+        readWindowChromeUpdate({
+          backgroundColor: "#1f1f1e",
+          appearance: "sepia",
+        }),
+      ).toEqual({
+        backgroundColor: "#1f1f1e",
       });
     });
 

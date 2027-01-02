@@ -1,4 +1,4 @@
-import type { SessionConfigOption } from "@agentclientprotocol/sdk";
+import { methods, type SessionConfigOption } from "@agentclientprotocol/sdk";
 import { expect, test } from "vitest";
 import { ZodError } from "zod";
 
@@ -55,20 +55,27 @@ class CursorCatalogConnection {
     ],
   };
 
-  async extMethod(method: string, params: Record<string, unknown>) {
-    if (method !== "cursor/list_available_models" || Object.keys(params).length !== 0) {
-      throw new Error(`Unsupported catalog request: ${method}`);
-    }
-    if (this.error) throw this.error;
-    return this.catalog;
-  }
-
-  async setSessionConfigOption({ value }: { value: string }) {
-    this.selectedModel = value;
-    this.selectionHistory.push(value);
-    const thinking = value === "grok-4.6" ? effortThinking : booleanThinking;
-    return { configOptions: [thinking] };
-  }
+  readonly agent = {
+    request: async (method: string, params?: unknown): Promise<unknown> => {
+      if (method === methods.agent.session.setConfigOption) {
+        const { value } = params as { value: string };
+        this.selectedModel = value;
+        this.selectionHistory.push(value);
+        const thinking = value === "grok-4.6" ? effortThinking : booleanThinking;
+        return { configOptions: [thinking] };
+      }
+      if (
+        method !== "cursor/list_available_models" ||
+        typeof params !== "object" ||
+        params === null ||
+        Object.keys(params).length !== 0
+      ) {
+        throw new Error(`Unsupported catalog request: ${method}`);
+      }
+      if (this.error) throw this.error;
+      return this.catalog;
+    },
+  };
 }
 
 function createCatalogContext(
@@ -76,7 +83,7 @@ function createCatalogContext(
   configOptions: SessionConfigOption[] = [modelOption, booleanThinking],
 ): ACPCatalogModelResolverContext {
   return {
-    connection,
+    connection: connection as unknown as ACPCatalogModelResolverContext["connection"],
     sessionId: "catalog-session",
     models: deriveModelDefinitionsFromACP("acp", null, configOptions),
     configOptions,

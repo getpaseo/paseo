@@ -513,6 +513,19 @@ export const ptBR: TranslationResources = {
         noTranscript: "Nenhuma fala detectada",
         noAudio: "Nenhum áudio captado",
       },
+      input: {
+        title: "Microfone",
+        selectMicrophone: "Selecionar microfone ({{device}})",
+        systemDefault: "Padrão do sistema",
+        phoneMicrophone: "Microfone do telefone",
+        wiredHeadset: "Fone com fio",
+        usbMicrophone: "Microfone USB",
+        bluetoothHeadset: "Fone Bluetooth",
+        inUse: "Em uso",
+        disconnected: "Desconectado",
+        switchedToPhoneMic: "Alterado para o microfone do telefone",
+        couldNotConnect: "Não foi possível conectar a {{device}}",
+      },
     },
     question: {
       responseFailed: "Não foi possível enviar sua resposta. Tente novamente.",
@@ -651,6 +664,13 @@ export const ptBR: TranslationResources = {
       linkCopiedLabel: "Link",
       openFailed: "Não foi possível abrir o link",
     },
+    imageActions: {
+      copyImage: "Copiar imagem",
+      saveImageAs: "Salvar imagem como…",
+      imageCopiedLabel: "Imagem",
+      copyFailed: "Não foi possível copiar a imagem",
+      saveFailed: "Não foi possível salvar a imagem",
+    },
     fileActions: {
       revealInFiles: "Mostrar em Arquivos",
       openInDefaultApp: "Abrir no app padrão",
@@ -788,6 +808,7 @@ export const ptBR: TranslationResources = {
         reservedName: "Este nome é reservado. Escolha outro nome.",
         invalidName: "Informe um nome com até 80 caracteres.",
         notFound: "Este perfil não existe mais.",
+        loadFailed: "Não foi possível carregar os perfis do navegador.",
         saveFailed: "Não foi possível salvar o perfil. Tente novamente.",
         attachFailed: "Não foi possível abrir esta aba no seu perfil do navegador.",
       },
@@ -1040,6 +1061,7 @@ export const ptBR: TranslationResources = {
       actions: {
         moreOptions: "Mais opções",
         moreActions: "Mais ações",
+        gitActions: "Ações do Git",
         commit: {
           label: "Commit",
           pending: "Fazendo commit...",
@@ -1227,9 +1249,19 @@ export const ptBR: TranslationResources = {
           pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
+      branch: {
+        notPublished: "Não publicada",
+        upstreamGone: "Branch remota removida",
+        detached: "Desanexada",
+        signInFailed: "Falha ao entrar",
+        fetchFailed: "Falha no fetch",
+        fetchedAgo: "Último fetch {{time}}",
+        lastFetched: "Último fetch {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "Branch base",
+          comparedTo: "vs {{baseRef}}",
         },
         openChangesTab: "Abrir a aba Alterações",
         openDiffTab: "Abrir a aba Diff",
@@ -1245,7 +1277,6 @@ export const ptBR: TranslationResources = {
         split: "Diff lado a lado",
         switchToUnified: "Alternar para diff unificado",
         switchToSplit: "Alternar para diff lado a lado",
-        options: "Opções do diff",
         inlineDiff: "Diff embutido",
         hideWhitespace: "Ocultar espaços em branco",
         showWhitespace: "Mostrar espaços em branco",
@@ -1267,7 +1298,8 @@ export const ptBR: TranslationResources = {
         all: "Todas as alterações",
         uncommitted: "Sem commit",
         committed: "Com commit",
-        branchUnknown: "Desconhecido",
+        conflicts_one: "{{count}} conflito",
+        conflicts_other: "{{count}} conflitos",
         base: "base",
         newFile: "Novo",
         deletedFile: "Excluído",
@@ -1358,6 +1390,11 @@ export const ptBR: TranslationResources = {
           noActivity: "Nenhuma atividade ainda",
         },
         approvals: "{{given}} de {{required}} aprovações",
+        readyToMerge: "Pronta para merge",
+        mergeConflicts: {
+          title: "Conflitos de merge",
+          hint: "Atualize a partir de {{baseRef}} e resolva-os",
+        },
         accessibility: {
           pullRequest: "Pull request #{{number}}",
           pullRequest_mr: "Merge request !{{number}}",
@@ -2000,8 +2037,9 @@ export const ptBR: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "Não foi possível carregar as branches. Reabra o seletor para tentar novamente.",
-    triggerTooltip: "Trocar branch do workspace",
     currentBranch: "Branch atual: {{branchName}}. Pressione para trocar de branch.",
+    detachedHead: "HEAD desanexado em {{commit}}. Pressione para trocar de branch.",
+    unknown: "Branch desconhecida",
     placeholder: "Trocar branch...",
     searchPlaceholder: "Filtrar branches...",
     empty: "Nenhuma branch encontrada.",
@@ -2223,6 +2261,7 @@ export const ptBR: TranslationResources = {
   devices: {
     title: "Dispositivos",
     waysToConnect: "Formas de conexão",
+    waysToConnectOff: "Desativado",
     docs: "Docs",
     docsAccessibility: "Abrir documentação de conectividade",
     refresh: "Atualizar",
@@ -3177,12 +3216,9 @@ export const ptBR: TranslationResources = {
     loading: "Carregando configurações...",
     loadFailed: "Não foi possível carregar as configurações",
     groups: {
-      app: "Este dispositivo",
-      host: "Host",
-    },
-    hostPicker: {
-      switchHost: "Trocar host",
-      local: "Local",
+      app: "Este aplicativo",
+      onThisDevice: "Neste dispositivo",
+      onThisHost: "Neste host",
     },
     backToWorkspace: "Voltar",
     addHost: "Adicionar host",
@@ -3213,9 +3249,6 @@ export const ptBR: TranslationResources = {
       about: "Sobre",
     },
     clientHosts: {
-      title: "Hosts salvos",
-      info: "Hosts aos quais este dispositivo se conecta. Nomes, ícones, selos e rotas aqui afetam apenas este dispositivo.",
-      backToHosts: "Voltar para hosts",
       routesTitle: "Como este dispositivo se conecta",
       routesInfo:
         "Rotas salvas que este dispositivo usa para alcançar este host. O Paseo escolhe a mais rápida disponível.",
@@ -3305,7 +3338,7 @@ export const ptBR: TranslationResources = {
     },
     hostSections: {
       projects: "Projetos",
-      connections: "Conexões",
+      connection: "Conexão",
       agents: "Agentes",
       tools: "Ferramentas e instruções",
       agentProfiles: "Perfis de agente",
@@ -3724,6 +3757,8 @@ export const ptBR: TranslationResources = {
     shortcuts: {
       dialogTitle: "Atalhos",
       searchPlaceholder: "Pesquisar atalhos",
+      clearSearch: "Limpar pesquisa",
+      noSearchMatches: 'Nenhum atalho corresponde a "{{query}}"',
       unavailableOnMobile: "Atalhos de teclado estão disponíveis apenas no desktop",
       capturePrompt: "Pressione o atalho...",
       captureIndexPrompt: "Termine com um número de 1 a 9.",
@@ -3834,7 +3869,7 @@ export const ptBR: TranslationResources = {
         guidance: "Remova este host e adicione-o novamente com a senha dele.",
       },
       appearance: {
-        title: "Aparência",
+        title: "Nome e ícone",
         name: {
           label: "Nome",
         },
@@ -3988,6 +4023,10 @@ export const ptBR: TranslationResources = {
           accessibilityLabel: "Ativar ferramentas",
           updateFailed: "Não foi possível atualizar as ferramentas.",
         },
+        defaultSystemPrompt: {
+          title: "Prompt do sistema padrão",
+          hint: "Informa aos agentes que estão sendo executados no Paseo e quais recursos do Paseo estão ativados",
+        },
         systemPrompt: {
           title: "Prompt do sistema",
           hint: "Adiciona um prompt do sistema a todos os agentes",
@@ -4020,7 +4059,6 @@ export const ptBR: TranslationResources = {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Conecte-se a este host para gerenciar workspaces",
       },
-      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Conecte-se a este host para gerenciar perfis de terminal",
         sectionTitle: "Perfis de terminal",

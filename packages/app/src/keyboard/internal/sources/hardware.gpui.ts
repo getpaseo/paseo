@@ -54,6 +54,15 @@ export interface TabNavigationSuppression {
 }
 
 /**
+ * Whether native accessibility click synthesis on unmodified `Enter` / `Space`
+ * should be suppressed on a GPUI window while the active overlay owns those keys.
+ */
+export interface KeyActivationSuppression {
+  enter: boolean;
+  space: boolean;
+}
+
+/**
  * Computes which plain Tab directions JavaScript currently owns from the active
  * overlay's declared keys and the app's claimed shortcuts. Modified shortcuts
  * (such as `Ctrl+Tab` or `Cmd+Tab`) never suppress unmodified Tab traversal.
@@ -78,11 +87,26 @@ export function resolveTabNavigationSuppression(
   return { tab, shiftTab };
 }
 
+/**
+ * Computes which unmodified click-activation keys the active overlay owns so
+ * native accessibility click synthesis does not double-activate focused controls.
+ */
+export function resolveKeyActivationSuppression(
+  overlayKeys: readonly string[],
+): KeyActivationSuppression {
+  return {
+    enter: overlayKeys.includes("Enter"),
+    space: overlayKeys.includes("Space") || overlayKeys.includes(" "),
+  };
+}
+
 let overlayKeys: readonly string[] = [];
 let claimedShortcuts: readonly ClaimedShortcut[] = [];
 let tabSuppression: TabNavigationSuppression = { tab: false, shiftTab: false };
+let keyActivationSuppression: KeyActivationSuppression = { enter: false, space: false };
 const claimListeners = new Set<(shortcuts: readonly ClaimedShortcut[]) => void>();
 const tabSuppressionListeners = new Set<(next: TabNavigationSuppression) => void>();
+const keyActivationSuppressionListeners = new Set<(next: KeyActivationSuppression) => void>();
 
 function notifyTabSuppressionIfChanged(): void {
   const next = resolveTabNavigationSuppression(overlayKeys, claimedShortcuts);
@@ -93,9 +117,22 @@ function notifyTabSuppressionIfChanged(): void {
   for (const listener of tabSuppressionListeners) listener(next);
 }
 
+function notifyKeyActivationSuppressionIfChanged(): void {
+  const next = resolveKeyActivationSuppression(overlayKeys);
+  if (
+    next.enter === keyActivationSuppression.enter &&
+    next.space === keyActivationSuppression.space
+  ) {
+    return;
+  }
+  keyActivationSuppression = next;
+  for (const listener of keyActivationSuppressionListeners) listener(next);
+}
+
 export function setHardwareKeyboardOverlayKeys(keys: readonly string[]): void {
   overlayKeys = keys;
   notifyTabSuppressionIfChanged();
+  notifyKeyActivationSuppressionIfChanged();
 }
 
 export const hardwareKeyboardClaimPolicy: ShortcutClaimPolicy = "every-shortcut";
@@ -125,6 +162,17 @@ export function subscribeHardwareKeyboardTabSuppression(
   listener(tabSuppression);
   return () => {
     tabSuppressionListeners.delete(listener);
+  };
+}
+
+/** Calls `listener` with the current Enter/Space activation suppression state, then on change. */
+export function subscribeHardwareKeyboardKeyActivationSuppression(
+  listener: (next: KeyActivationSuppression) => void,
+): () => void {
+  keyActivationSuppressionListeners.add(listener);
+  listener(keyActivationSuppression);
+  return () => {
+    keyActivationSuppressionListeners.delete(listener);
   };
 }
 

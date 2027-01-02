@@ -104,7 +104,7 @@ export const SPONSOR_SPOT_COUNT = 8;
 export const SPONSOR_SPOT_PRICE = "$500";
 
 /** Stripe Payment Link for the monthly spot subscription. */
-export const SPONSOR_SPOT_CHECKOUT_URL = "https://buy.stripe.com/8x24gBczR7LNaokcve2sM00";
+export const SPONSOR_SPOT_CHECKOUT_URL = "https://buy.stripe.com/7sYcMYdU5f2H7e1gik0Fi00";
 
 export const SPONSOR_CONTACT_EMAIL = "mo@paseo.sh";
 export const SPONSOR_CONTACT_HREF = `mailto:${SPONSOR_CONTACT_EMAIL}?subject=Paseo%20sponsorship`;

@@ -7,7 +7,7 @@ import {
   SettingsSelect,
   SettingsSwitch,
 } from "@/components/settings";
-import { isNative } from "@/constants/platform";
+import { CHAT_OUTLINE_SUPPORTED } from "@/chat-rail";
 import { useAppSettings, type ChatDisplay } from "@/hooks/use-settings";
 
 const CHAT_DISPLAYS: readonly ChatDisplay[] = ["full", "collapseToolCalls", "collapseTurns"];
@@ -55,14 +55,14 @@ export function ChatSection() {
             options={chatDisplayOptions}
             onValueChange={changeChatDisplay}
           />
-          {isNative ? null : (
+          {CHAT_OUTLINE_SUPPORTED ? (
             <SettingsSwitch
               label={t("settings.appearance.chatOutline.title")}
               hint={t("settings.appearance.chatOutline.description")}
               value={settings.chatOutlineEnabled}
               onValueChange={changeChatOutline}
             />
-          )}
+          ) : null}
         </SettingsCard>
       </SettingsSection>
     </View>

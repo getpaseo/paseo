@@ -180,6 +180,7 @@ export function fakeTwoWayAudio({
   let engine: { recording: boolean; sessionActive: boolean } | null = null;
   const calls = { initialize: 0, tearDown: 0 };
   const log: string[] = [];
+  const dictationDeviceIds: Array<string | null | undefined> = [];
   const startGate = createOperationGate("start");
   const stopGate = createOperationGate("stop");
   const listeners: { [K in keyof TwoWayAudioEvents]: Set<Listener<TwoWayAudioEvents[K]>> } = {
@@ -236,10 +237,11 @@ export function fakeTwoWayAudio({
       }
       return completeStart();
     },
-    startDictation() {
+    startDictation(inputDeviceId?: string | null) {
       if (!engine || !captureAvailable) {
         return false;
       }
+      dictationDeviceIds.push(inputDeviceId);
       log.push("start:begin");
       if (holdStart) {
         return startGate.wait().then(() => (captureAvailable ? completeStart() : false));
@@ -300,6 +302,7 @@ export function fakeTwoWayAudio({
     native,
     calls,
     log,
+    dictationDeviceIds,
     hasEngine: () => engine !== null,
     isRecording: () => engine?.recording ?? false,
     sessionActive: () => engine?.sessionActive ?? false,

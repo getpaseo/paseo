@@ -83,10 +83,13 @@ function editDetail({ call, input, text }: ToolCallParts): ProviderToolCallDetai
       unifiedDiff: text,
     };
   }
+  // A diff's `oldText: null` is a new file, whose old side is empty rather than unknown.
+  const newFileSide = diff?.createsFile ? "" : undefined;
+  const oldString = diff?.oldText ?? fileText(input, "oldString", "oldText") ?? newFileSide;
   return {
     type: "edit",
     filePath,
-    oldString: diff?.oldText ?? fileText(input, "oldString", "oldText"),
+    oldString,
     newString: diff?.newText ?? fileText(input, "newString", "newText"),
     unifiedDiff: string(input, "unifiedDiff") ?? text,
   };
@@ -167,16 +170,21 @@ function contentText(content: JsonValue | undefined): string | undefined {
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
-function contentDiff(
-  content: JsonValue | undefined,
-): { path?: string; oldText?: string; newText?: string } | undefined {
+interface ContentDiff {
+  path?: string;
+  oldText?: string;
+  newText?: string;
+  createsFile: boolean;
+}
+
+function contentDiff(content: JsonValue | undefined): ContentDiff | undefined {
   const diff = contentBlocks(content).find((block) => block.type === "diff");
   if (!diff) return undefined;
-  return {
-    path: string(diff, "path"),
-    oldText: typeof diff.oldText === "string" ? diff.oldText : undefined,
-    newText: typeof diff.newText === "string" ? diff.newText : undefined,
-  };
+  const path = string(diff, "path");
+  const oldText = typeof diff.oldText === "string" ? diff.oldText : undefined;
+  const newText = typeof diff.newText === "string" ? diff.newText : undefined;
+  const createsFile = diff.oldText === null;
+  return { path, oldText, newText, createsFile };
 }
 
 function contentBlocks(content: JsonValue | undefined): JsonRecord[] {
