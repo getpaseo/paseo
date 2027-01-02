@@ -45,7 +45,7 @@ import { imageExtension, readTerminalFile, type TerminalFile } from "../file-pas
 
 const FIND_HIGHLIGHT_LIMIT = 20_000;
 const LEADING_CSS_WHITESPACE = /^[ \t\r\n\f]+/;
-const wrappedCanvasFontSetters = new WeakSet<(value: string) => void>();
+const checkedCanvasFontSetters = new WeakSet<(value: string) => void>();
 
 interface CanvasFontRealm {
   document?: Document;
@@ -76,10 +76,13 @@ function ensureCanvasFontLeadingWhitespaceFix(targetWindow: CanvasFontRealm): vo
   const primarySet = targetWindow.CanvasRenderingContext2D?.prototype
     ? Object.getOwnPropertyDescriptor(targetWindow.CanvasRenderingContext2D.prototype, "font")?.set
     : undefined;
-  if (primarySet && wrappedCanvasFontSetters.has(primarySet)) {
+  if (primarySet && checkedCanvasFontSetters.has(primarySet)) {
     return;
   }
   if (!rejectsLeadingCanvasFontWhitespace(targetWindow)) {
+    if (primarySet) {
+      checkedCanvasFontSetters.add(primarySet);
+    }
     return;
   }
 
@@ -93,7 +96,7 @@ function ensureCanvasFontLeadingWhitespaceFix(targetWindow: CanvasFontRealm): vo
       !prototype ||
       !descriptor?.set ||
       !descriptor.configurable ||
-      wrappedCanvasFontSetters.has(descriptor.set)
+      checkedCanvasFontSetters.has(descriptor.set)
     ) {
       continue;
     }
@@ -102,22 +105,11 @@ function ensureCanvasFontLeadingWhitespaceFix(targetWindow: CanvasFontRealm): vo
       this: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
       value: string,
     ): void {
-      if (typeof value === "string" && value.length > 0) {
-        const firstCode = value.charCodeAt(0);
-        if (
-          firstCode === 0x20 ||
-          firstCode === 0x09 ||
-          firstCode === 0x0a ||
-          firstCode === 0x0c ||
-          firstCode === 0x0d
-        ) {
-          originalSet.call(this, value.replace(LEADING_CSS_WHITESPACE, ""));
-          return;
-        }
-      }
-      originalSet.call(this, value);
+      const normalized =
+        typeof value === "string" ? value.replace(LEADING_CSS_WHITESPACE, "") : value;
+      originalSet.call(this, normalized);
     };
-    wrappedCanvasFontSetters.add(wrappedSet);
+    checkedCanvasFontSetters.add(wrappedSet);
     Object.defineProperty(prototype, "font", {
       ...descriptor,
       set: wrappedSet,

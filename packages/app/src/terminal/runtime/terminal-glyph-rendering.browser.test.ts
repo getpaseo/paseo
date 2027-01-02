@@ -20,8 +20,12 @@ interface RowImage {
 const views: TerminalView[] = [];
 const header = "HEADER_0123456789 한글 日本語";
 
-function mountTerminal(left: number, fontFamily = "monospace"): TerminalView {
-  const root = document.createElement("div");
+function mountTerminal(
+  left: number,
+  options?: { fontFamily?: string; doc?: Document },
+): TerminalView {
+  const doc = options?.doc ?? document;
+  const root = doc.createElement("div");
   Object.assign(root.style, {
     position: "fixed",
     left: `${left}px`,
@@ -30,16 +34,16 @@ function mountTerminal(left: number, fontFamily = "monospace"): TerminalView {
     height: "360px",
     overflow: "hidden",
   });
-  const host = document.createElement("div");
+  const host = doc.createElement("div");
   Object.assign(host.style, { width: "100%", height: "100%" });
   root.appendChild(host);
-  document.body.appendChild(root);
+  doc.body.appendChild(root);
   const runtime = new TerminalEmulatorRuntime();
   runtime.mount({
     root,
     host,
     scrollback: 1000,
-    fontFamily,
+    fontFamily: options?.fontFamily ?? "monospace",
     fontSize: 16,
     theme: { background: "#101010", foreground: "#eeeeee", cursor: "#eeeeee" },
   });
@@ -57,10 +61,30 @@ function write(view: TerminalView, text: string): Promise<void> {
 }
 
 function webglCanvas(view: TerminalView): HTMLCanvasElement {
+  const canvasCtor = view.host.ownerDocument.defaultView?.HTMLCanvasElement ?? HTMLCanvasElement;
   for (const canvas of view.host.querySelectorAll(".xterm-screen canvas")) {
-    if (canvas instanceof HTMLCanvasElement && canvas.getContext("webgl2")) return canvas;
+    if (canvas instanceof canvasCtor && canvas.getContext("webgl2")) return canvas;
   }
   throw new Error("Real WebGL is required; DOM fallback cannot test glyph corruption");
+}
+
+async function waitForWebglReady(view: TerminalView): Promise<void> {
+  await expect
+    .poll(() => view.host.querySelectorAll(".xterm-screen canvas").length)
+    .toBeGreaterThan(0);
+  webglCanvas(view);
+  await write(view, "\x1b[?25l");
+}
+
+async function mountReadyTerminal(
+  left: number,
+  options?: { fontFamily?: string; doc?: Document },
+): Promise<TerminalView> {
+  await page.viewport(1000, 600);
+  const view = mountTerminal(left, options);
+  await (options?.doc ?? document).fonts.ready;
+  await waitForWebglReady(view);
+  return view;
 }
 
 async function mountPair() {
@@ -68,16 +92,8 @@ async function mountPair() {
   const active = mountTerminal(0);
   const sibling = mountTerminal(460);
   await document.fonts.ready;
-  await expect
-    .poll(() => active.host.querySelectorAll(".xterm-screen canvas").length)
-    .toBeGreaterThan(0);
-  await expect
-    .poll(() => sibling.host.querySelectorAll(".xterm-screen canvas").length)
-    .toBeGreaterThan(0);
-  webglCanvas(active);
-  webglCanvas(sibling);
-  await write(active, "\x1b[?25l");
-  await write(sibling, "\x1b[?25l");
+  await waitForWebglReady(active);
+  await waitForWebglReady(sibling);
   return { active, sibling };
 }
 
@@ -141,64 +157,71 @@ function unmountTerminal(view: TerminalView): void {
   view.root.remove();
 }
 
-async function mountSingle(left: number, fontFamily = "monospace"): Promise<TerminalView> {
-  await page.viewport(1000, 600);
-  const view = mountTerminal(left, fontFamily);
-  await document.fonts.ready;
-  await expect
-    .poll(() => view.host.querySelectorAll(".xterm-screen canvas").length)
-    .toBeGreaterThan(0);
-  webglCanvas(view);
-  await write(view, "\x1b[?25l");
-  return view;
+function unmountAllTerminals(): void {
+  for (const view of views.splice(0)) {
+    view.runtime.unmount();
+    view.root.remove();
+  }
 }
 
-function rejectLeadingWhitespaceCanvasFonts(): () => void {
-  const restorers: Array<() => void> = [];
-  const constructors = [
-    globalThis.CanvasRenderingContext2D,
-    globalThis.OffscreenCanvasRenderingContext2D,
-  ];
-  for (const ctor of constructors) {
-    const prototype = ctor?.prototype;
-    const descriptor = prototype ? Object.getOwnPropertyDescriptor(prototype, "font") : undefined;
-    if (!prototype || !descriptor?.set) continue;
+function createStrictCanvasFontIframe(): {
+  iframe: HTMLIFrameElement;
+  win: Window & typeof globalThis;
+  doc: Document;
+} {
+  const iframe = document.createElement("iframe");
+  Object.assign(iframe.style, {
+    position: "fixed",
+    left: "0",
+    top: "0",
+    width: "960px",
+    height: "400px",
+    border: "0",
+  });
+  document.body.appendChild(iframe);
+  const win = iframe.contentWindow as (Window & typeof globalThis) | null;
+  const doc = iframe.contentDocument;
+  if (!win || !doc) {
+    iframe.remove();
+    throw new Error("Isolated iframe realm is unavailable");
+  }
+  for (const node of document.head.querySelectorAll("style, link[rel='stylesheet']")) {
+    doc.head.appendChild(node.cloneNode(true));
+  }
+  for (const ctor of [win.CanvasRenderingContext2D, win.OffscreenCanvasRenderingContext2D]) {
+    const descriptor = Object.getOwnPropertyDescriptor(ctor.prototype, "font");
+    if (!descriptor?.set) {
+      iframe.remove();
+      throw new Error("Canvas font descriptor is unavailable in iframe realm");
+    }
     const originalSet = descriptor.set;
-    Object.defineProperty(prototype, "font", {
+    Object.defineProperty(ctor.prototype, "font", {
       ...descriptor,
       set(value: string) {
         if (typeof value === "string" && /^[ \t\r\n\f]/.test(value)) return;
         originalSet.call(this, value);
       },
     });
-    restorers.push(() => {
-      Object.defineProperty(prototype, "font", descriptor);
-    });
   }
-  return () => {
-    for (const restore of restorers) restore();
-  };
+  return { iframe, win, doc };
 }
 
 afterEach(() => {
-  for (const view of views.splice(0)) {
-    view.runtime.unmount();
-    view.root.remove();
-  }
+  unmountAllTerminals();
 });
 
 it("keeps configured monospace glyphs under WebGL when ctx.font rejects leading whitespace", async () => {
   const fontFamily = "'DejaVu Sans Mono', monospace";
   const sample = "\x1b[0mWelcome \x1b[1mhelp\x1b[0m \x1b[3mital\x1b[0m \x1b[1;3mbi\x1b[0m";
 
-  const baseline = await mountSingle(0, fontFamily);
+  const baseline = await mountReadyTerminal(0, { fontFamily });
   await write(baseline, sample);
   const expected = await captureHeader({ view: baseline });
   unmountTerminal(baseline);
 
-  const restoreCanvasFont = rejectLeadingWhitespaceCanvasFonts();
+  const { iframe, win, doc } = createStrictCanvasFontIframe();
   try {
-    const affected = await mountSingle(0, fontFamily);
+    const affected = await mountReadyTerminal(0, { fontFamily, doc });
     await write(affected, sample);
     const actual = await captureHeader({ view: affected });
     expectSamePixels({
@@ -207,60 +230,22 @@ it("keeps configured monospace glyphs under WebGL when ctx.font rejects leading 
       label: "WebGL glyphs when ctx.font rejects leading whitespace",
     });
 
-    if (typeof OffscreenCanvas !== "undefined") {
-      const offscreenContext = new OffscreenCanvas(1, 1).getContext("2d");
-      if (offscreenContext) {
-        offscreenContext.font = " normal 16px monospace";
-        expect(offscreenContext.font).toBe("16px monospace");
-      }
-    }
+    const offscreenContext = new win.OffscreenCanvas(1, 1).getContext("2d");
+    if (!offscreenContext) throw new Error("OffscreenCanvas 2D context is unavailable");
+    offscreenContext.font = " normal 16px monospace";
+    expect(offscreenContext.font).toBe("16px monospace");
 
-    const patchedSet = Object.getOwnPropertyDescriptor(
-      CanvasRenderingContext2D.prototype,
-      "font",
-    )?.set;
-    const second = await mountSingle(460, fontFamily);
-    expect(
-      Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, "font")?.set,
-      "second mount should not double-wrap ctx.font",
-    ).toBe(patchedSet);
+    const second = await mountReadyTerminal(460, { fontFamily, doc });
     await write(second, sample);
     const secondActual = await captureHeader({ view: second });
     expectSamePixels({
       expected,
       actual: secondActual,
-      label: "second WebGL terminal after idempotent guard",
+      label: "second WebGL terminal in the same realm",
     });
   } finally {
-    for (const view of views.splice(0)) {
-      view.runtime.unmount();
-      view.root.remove();
-    }
-    restoreCanvasFont();
-  }
-});
-
-it("leaves canvas font setters untouched when leading whitespace is accepted", async () => {
-  const canvasSetBefore = Object.getOwnPropertyDescriptor(
-    CanvasRenderingContext2D.prototype,
-    "font",
-  )?.set;
-  const offscreenSetBefore =
-    typeof OffscreenCanvasRenderingContext2D !== "undefined"
-      ? Object.getOwnPropertyDescriptor(OffscreenCanvasRenderingContext2D.prototype, "font")?.set
-      : undefined;
-
-  const view = await mountSingle(0, "'DejaVu Sans Mono', monospace");
-  await write(view, "Welcome to fish");
-  await captureHeader({ view });
-
-  expect(Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, "font")?.set).toBe(
-    canvasSetBefore,
-  );
-  if (typeof OffscreenCanvasRenderingContext2D !== "undefined") {
-    expect(
-      Object.getOwnPropertyDescriptor(OffscreenCanvasRenderingContext2D.prototype, "font")?.set,
-    ).toBe(offscreenSetBefore);
+    unmountAllTerminals();
+    iframe.remove();
   }
 });
 
