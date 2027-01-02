@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import path from "node:path";
+import type { Logger } from "pino";
 import type { ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
 import {
@@ -24,8 +25,17 @@ export interface ProviderImageOutput {
   path?: string | null;
   url?: string | null;
   data?: string | null;
+  bytes?: Uint8Array | null;
   mimeType?: string | null;
   altText?: string | null;
+}
+
+export interface MaterializeToolCallImagesOptions {
+  fallbackFilePath?: string | null;
+  logger?: Pick<Logger, "warn">;
+  callId?: string | null;
+  materialize?: typeof materializeProviderImage;
+  materializeBytes?: typeof materializeProviderImageBytes;
 }
 
 export interface MaterializedProviderImage {
@@ -141,6 +151,21 @@ export async function materializeProviderImageBytes(input: {
   });
 }
 
+function parseBase64DataUri(raw: string): { data: string; mimeType?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("data:")) {
+    return { data: trimmed };
+  }
+  const separator = trimmed.indexOf(";base64,");
+  if (separator < 0 || separator >= 256) {
+    return { data: trimmed };
+  }
+  return {
+    mimeType: trimmed.slice(5, separator),
+    data: trimmed.slice(separator + 8),
+  };
+}
+
 export async function materializeProviderImage(image: {
   data: string;
   mimeType: string | null;
@@ -150,15 +175,9 @@ export async function materializeProviderImage(image: {
   if (image.data.length > maxEncodedCharacters + 256) {
     throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
   }
-  let data = image.data;
-  let mimeType = image.mimeType ?? "image/png";
-  if (data.startsWith("data:")) {
-    const separator = data.indexOf(";base64,");
-    if (separator >= 0 && separator < 256) {
-      mimeType = data.slice(5, separator);
-      data = data.slice(separator + 8);
-    }
-  }
+  const parsed = parseBase64DataUri(image.data);
+  const data = parsed.data;
+  const mimeType = parsed.mimeType ?? image.mimeType ?? "image/png";
   if (data.length > maxEncodedCharacters) {
     throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
   }
@@ -311,6 +330,129 @@ export function sanitizeToolCallImages(
     });
   }
   return kept.length > 0 ? kept : undefined;
+}
+
+function pushSafeToolCallImageCandidate(
+  candidates: ToolCallImage[],
+  source: string | null | undefined,
+  mimeType: string | null | undefined,
+  alt: string | undefined,
+): boolean {
+  const trimmed = nonEmptyString(source);
+  if (!trimmed || !isSafeToolCallImageSource(trimmed)) {
+    return false;
+  }
+  const normalizedMimeType = nonEmptyString(mimeType) ?? undefined;
+  candidates.push({
+    source: trimmed,
+    ...(normalizedMimeType !== undefined ? { mimeType: normalizedMimeType } : {}),
+    ...(alt !== undefined ? { alt } : {}),
+  });
+  return true;
+}
+
+function resolveInlineImageData(
+  image: ProviderImageOutput,
+  rawPath: string | null,
+  rawUrl: string | null,
+): string | null {
+  if (typeof image.data === "string") {
+    return image.data;
+  }
+  if (rawUrl && isDataImageSource(rawUrl)) {
+    return rawUrl;
+  }
+  if (rawPath && isDataImageSource(rawPath)) {
+    return rawPath;
+  }
+  return null;
+}
+
+async function materializeSingleToolCallImage(
+  image: ProviderImageOutput,
+  candidates: ToolCallImage[],
+  options: {
+    fallbackFilePath?: string | null;
+    logger?: Pick<Logger, "warn">;
+    callId?: string | null;
+    materialize: typeof materializeProviderImage;
+    materializeBytes: typeof materializeProviderImageBytes;
+  },
+): Promise<void> {
+  const alt = nonEmptyString(image.altText) ?? undefined;
+  const explicitMimeType = nonEmptyString(image.mimeType);
+  const rawPath = nonEmptyString(image.path);
+  const rawUrl = nonEmptyString(image.url);
+  const inlineBytes = image.bytes ?? null;
+  const inlineData = resolveInlineImageData(image, rawPath, rawUrl);
+
+  if (inlineBytes === null && inlineData === null) {
+    if (!pushSafeToolCallImageCandidate(candidates, rawPath, explicitMimeType, alt)) {
+      pushSafeToolCallImageCandidate(candidates, rawUrl, explicitMimeType, alt);
+    }
+    return;
+  }
+
+  const dataUriMimeType =
+    inlineData !== null ? nonEmptyString(parseBase64DataUri(inlineData).mimeType) : null;
+  const fallbackMimeType = dataUriMimeType ?? explicitMimeType;
+  try {
+    const saved =
+      inlineBytes !== null
+        ? await options.materializeBytes({ bytes: inlineBytes, mimeType: explicitMimeType ?? "" })
+        : await options.materialize({ data: inlineData!, mimeType: explicitMimeType });
+    candidates.push({
+      source: saved.path,
+      mimeType: saved.mimeType,
+      ...(alt !== undefined ? { alt } : {}),
+    });
+  } catch (error) {
+    options.logger?.warn(
+      {
+        err: error,
+        ...(options.callId ? { callId: options.callId } : {}),
+      },
+      "tool_call_image_materialize_failed",
+    );
+    if (pushSafeToolCallImageCandidate(candidates, rawPath, fallbackMimeType, alt)) {
+      return;
+    }
+    if (
+      pushSafeToolCallImageCandidate(candidates, options.fallbackFilePath, fallbackMimeType, alt)
+    ) {
+      return;
+    }
+    pushSafeToolCallImageCandidate(candidates, rawUrl, fallbackMimeType, alt);
+  }
+}
+
+/**
+ * Resolves built-in provider image outputs into sanitized `ToolCallImage` references.
+ * Prefers supplied inline bytes/base64 over volatile paths, logging a warning and falling
+ * back to `image.path` or `fallbackFilePath` if materialization fails.
+ */
+export async function materializeToolCallImages(
+  rawImages: readonly ProviderImageOutput[],
+  options: MaterializeToolCallImagesOptions = {},
+): Promise<ToolCallImage[] | undefined> {
+  if (rawImages.length === 0) {
+    return undefined;
+  }
+
+  const context = {
+    fallbackFilePath: options.fallbackFilePath,
+    logger: options.logger,
+    callId: options.callId,
+    materialize: options.materialize ?? materializeProviderImage,
+    materializeBytes: options.materializeBytes ?? materializeProviderImageBytes,
+  };
+  const candidates: ToolCallImage[] = [];
+
+  for (const image of rawImages) {
+    await materializeSingleToolCallImage(image, candidates, context);
+  }
+
+  return candidates.length > 0 ? sanitizeToolCallImages(candidates) : undefined;
 }
 
 // Recognizes markdown rendered for a materialized provider image: its source is a content-hashed

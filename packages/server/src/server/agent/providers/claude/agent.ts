@@ -143,12 +143,7 @@ import {
 } from "../../timeline-delivery.js";
 import { runUpdateCommand, updatedForNewAgents } from "../update-command.js";
 import { THINKING_APPLIES_NEXT_TURN_NOTICE } from "../../provider-notices.js";
-import {
-  isProviderImageMarkdown,
-  materializeProviderImage,
-  renderProviderImageOutputAsAssistantMarkdown,
-  type ProviderImageOutput,
-} from "../provider-image-output.js";
+import { materializeToolCallImages, type ProviderImageOutput } from "../provider-image-output.js";
 
 import {
   AgentTurnStartCanceledError,
@@ -971,42 +966,79 @@ function coerceToolResultContentToString(content: unknown): string {
   return deterministicStringify(content);
 }
 
-function toBase64ImageOutput(block: unknown): ProviderImageOutput | null {
+function toClaudeToolResultImageOutput(block: unknown): ProviderImageOutput | null {
   const record = toObjectRecord(block);
   if (!record || record.type !== "image") {
     return null;
   }
   const source = toObjectRecord(record.source);
-  if (!source || source.type !== "base64" || typeof source.data !== "string") {
+  if (!source) {
     return null;
   }
-  return {
-    data: source.data,
-    mimeType: typeof source.media_type === "string" ? source.media_type : null,
-  };
+  if (source.type === "base64" && typeof source.data === "string") {
+    return {
+      data: source.data,
+      mimeType: typeof source.media_type === "string" ? source.media_type : null,
+    };
+  }
+  if (source.type === "url" && typeof source.url === "string") {
+    return {
+      url: source.url,
+      mimeType: typeof source.media_type === "string" ? source.media_type : null,
+    };
+  }
+  return null;
 }
 
-// Claude returns images inside tool_result content as base64 Anthropic blocks. Left in place they
+// Claude returns images inside tool_result content as Anthropic image blocks. Left in place they
 // reach coerceToolResultContentToString, which JSON.stringifies the whole array — dumping base64
-// into the tool output. We pull those blocks out to render them as image markdown and leave a
-// "[image]" placeholder so image-only results still produce non-empty output.
+// into the tool output. Pull those blocks out to materialize onto tool_call.images, omitting image
+// blocks from text output when images attach (and falling back to "[image]" only when every image
+// fails materialization with no fallback path so base64 never leaks).
 function splitClaudeToolResultImages(content: unknown): {
   images: ProviderImageOutput[];
-  text: unknown;
+  textWithoutImages: unknown;
+  textWithPlaceholders: unknown;
 } {
   if (!Array.isArray(content)) {
-    return { images: [], text: content };
+    return { images: [], textWithoutImages: content, textWithPlaceholders: content };
   }
   const images: ProviderImageOutput[] = [];
-  const text = content.map((block) => {
-    const image = toBase64ImageOutput(block);
+  const textWithoutImages: unknown[] = [];
+  const textWithPlaceholders: unknown[] = [];
+  for (const block of content) {
+    const image = toClaudeToolResultImageOutput(block);
     if (image) {
       images.push(image);
-      return { type: "text", text: "[image]" };
+      textWithPlaceholders.push({ type: "text", text: "[image]" });
+      continue;
     }
-    return block;
-  });
-  return { images, text };
+    textWithoutImages.push(block);
+    textWithPlaceholders.push(block);
+  }
+  return { images, textWithoutImages, textWithPlaceholders };
+}
+
+function readToolResultFallbackFilePath(
+  input: AgentMetadata | null | undefined,
+  toolUseResult: unknown,
+): string | null {
+  if (input) {
+    for (const key of ["file_path", "filePath", "path"]) {
+      const value = input[key];
+      if (typeof value === "string" && value.trim().length > 0) {
+        return value;
+      }
+    }
+  }
+  const resultRecord = toObjectRecord(toolUseResult);
+  const fileRecord = toObjectRecord(resultRecord?.file);
+  for (const candidate of [fileRecord?.filePath, resultRecord?.filePath, resultRecord?.file_path]) {
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 function normalizeClaudeAdvisorToolResultBlock(block: ClaudeContentChunk): ClaudeContentChunk {
@@ -7331,6 +7363,35 @@ class ClaudeAgentSession implements AgentSession {
     );
   }
 
+  private async resolveToolResultContentAndImages({
+    content,
+    entry,
+    toolUseResult,
+    callId,
+  }: {
+    content: unknown;
+    entry: ToolUseCacheEntry | undefined;
+    toolUseResult: unknown;
+    callId: string | null;
+  }) {
+    const {
+      images: rawImages,
+      textWithoutImages,
+      textWithPlaceholders,
+    } = splitClaudeToolResultImages(content);
+    const attachedImages =
+      rawImages.length > 0
+        ? await materializeToolCallImages(rawImages, {
+            fallbackFilePath: readToolResultFallbackFilePath(entry?.input, toolUseResult),
+            logger: this.logger,
+            callId,
+          })
+        : undefined;
+    const text =
+      attachedImages && attachedImages.length > 0 ? textWithoutImages : textWithPlaceholders;
+    return { attachedImages, text };
+  }
+
   private async handleToolResult(
     block: ClaudeContentChunk,
     items: AgentTimelineItem[],
@@ -7347,9 +7408,14 @@ class ClaudeAgentSession implements AgentSession {
 
     const normalizedBlock = normalizeClaudeAdvisorToolResultBlock(block);
 
-    // Pull image blocks out of the result so base64 never reaches the tool output, and render each
-    // one as an assistant_message markdown image after the tool_call (matching how Codex emits).
-    const { images, text } = splitClaudeToolResultImages(normalizedBlock.content);
+    // Pull image blocks out of the result so base64 never reaches the tool output, materialize
+    // them onto tool_call.images, and omit image blocks from text when images attach.
+    const { attachedImages, text } = await this.resolveToolResultContentAndImages({
+      content: normalizedBlock.content,
+      entry,
+      toolUseResult,
+      callId,
+    });
     const output = this.buildToolOutput(text, normalizedBlock, entry);
 
     const settledToolCall = normalizedBlock.is_error
@@ -7358,6 +7424,7 @@ class ClaudeAgentSession implements AgentSession {
           callId,
           input: entry?.input ?? null,
           output: output ?? null,
+          images: attachedImages,
           mcpServerNames: this.mcpServerNames(),
           error: { ...normalizedBlock, content: text },
         })
@@ -7366,22 +7433,12 @@ class ClaudeAgentSession implements AgentSession {
           callId,
           input: entry?.input ?? null,
           output: output ?? null,
+          images: attachedImages,
           toolUseResult,
           mcpServerNames: this.mcpServerNames(),
         });
     this.pushToolCall(settledToolCall, items);
     this.rememberSettledSubagentToolCall(settledToolCall, entry);
-
-    for (const [imageIndex, image] of images.entries()) {
-      const imageItem = await renderProviderImageOutputAsAssistantMarkdown(image, {
-        materialize: materializeProviderImage,
-        toolCallId: callId,
-        imageIndex,
-      });
-      if (imageItem) {
-        items.push(imageItem);
-      }
-    }
 
     if (typeof block.tool_use_id === "string") {
       this.toolUseCache.delete(block.tool_use_id);
@@ -8238,10 +8295,6 @@ function convertClaudeHistoryEntryPreamble(
   return { proceed: { content } };
 }
 
-function isProviderImageMessage(item: AgentTimelineItem): boolean {
-  return item.type === "assistant_message" && isProviderImageMarkdown(item.text);
-}
-
 /**
  * A message steered into a running turn. Claude Code gives it no user entry: it records a
  * queued_command attachment in prompt mode, under the uuid Paseo minted for the message, which is
@@ -8303,12 +8356,8 @@ export async function convertClaudeHistoryEntry(
   if (hasToolBlock && normalizedBlocks) {
     const mapped = await mapBlocks(normalizedBlocks);
     if (entry.type === "user") {
-      // tool_result handling (handleToolResult) emits image markdown as an assistant_message
-      // alongside the tool_call. User-entry text blocks also map to assistant_message in this path
-      // and must stay suppressed, so keep tool_calls plus only the image assistant_messages.
-      const toolItems = mapped.filter(
-        (item) => item.type === "tool_call" || isProviderImageMessage(item),
-      );
+      // User-entry text blocks map to assistant_message in this path and must stay suppressed.
+      const toolItems = mapped.filter((item) => item.type === "tool_call");
       return timeline.length ? [...timeline, ...toolItems] : toolItems;
     }
     return mapped;

@@ -142,7 +142,8 @@ import {
 } from "./codex/thread-history.js";
 import {
   materializeProviderImage,
-  renderProviderImageOutputAsAssistantMarkdown,
+  materializeToolCallImages,
+  sanitizeToolCallImages,
   type ProviderImageOutput,
 } from "./provider-image-output.js";
 import { normalizeProviderReplayTimestamp } from "../provider-history-timestamps.js";
@@ -2295,6 +2296,9 @@ function looksLikeRawBase64Image(value: string): boolean {
 function codexImageOutputFromResult(result: unknown): ProviderImageOutput | null {
   if (typeof result === "string") {
     const trimmed = result.trim();
+    if (!trimmed) {
+      return null;
+    }
     if (/^data:image\//i.test(trimmed) || looksLikeRawBase64Image(trimmed)) {
       return { data: trimmed };
     }
@@ -2304,48 +2308,172 @@ function codexImageOutputFromResult(result: unknown): ProviderImageOutput | null
   if (!resultRecord) {
     return null;
   }
+  const filePath = firstStringField(resultRecord, ["path", "savedPath", "saved_path"]);
+  const url = firstStringField(resultRecord, ["url"]);
+  const data = firstStringField(resultRecord, ["data"]);
+  const mimeType = firstStringField(resultRecord, ["mimeType", "mime_type"]);
+  if (!filePath && !url && !data) {
+    return null;
+  }
   return {
-    path: firstStringField(resultRecord, ["path", "savedPath", "saved_path"]),
-    url: firstStringField(resultRecord, ["url"]),
-    data: firstStringField(resultRecord, ["data"]),
-    mimeType: firstStringField(resultRecord, ["mimeType", "mime_type"]),
+    path: filePath,
+    url,
+    data,
+    mimeType,
   };
 }
 
-async function mapCodexThreadImageItem(
-  normalizedType: string,
+const CODEX_IMAGE_GENERATION_IN_PROGRESS_STATUSES: ReadonlySet<string> = new Set([
+  "in_progress",
+  "inprogress",
+  "generating",
+  "pending",
+  "running",
+]);
+
+function isCodexImageGenerationInProgressStatus(status: unknown): boolean {
+  return (
+    typeof status === "string" &&
+    CODEX_IMAGE_GENERATION_IN_PROGRESS_STATUSES.has(status.trim().toLowerCase())
+  );
+}
+
+function mapCodexImageViewItem(
+  itemId: string,
   normalizedItem: Record<string, unknown>,
-): Promise<AgentTimelineItem | null> {
-  const itemId = firstStringField(normalizedItem, ["id"]);
-  if (normalizedType === "imageView") {
-    return await renderProviderImageOutputAsAssistantMarkdown(
-      {
-        path: firstStringField(normalizedItem, ["path"]),
-      },
-      { toolCallId: itemId, imageIndex: 0 },
-    );
+  inFlight: boolean,
+): ToolCallTimelineItem | null {
+  const filePath = firstStringField(normalizedItem, ["path"]);
+  if (!filePath) {
+    return null;
   }
+  const status = inFlight ? "running" : "completed";
+  const images =
+    status === "completed" ? sanitizeToolCallImages([{ source: filePath }]) : undefined;
+  return {
+    type: "tool_call",
+    callId: itemId,
+    name: "view_image",
+    status,
+    error: null,
+    detail: { type: "read", filePath },
+    ...(images !== undefined ? { images } : {}),
+  };
+}
 
-  if (normalizedItem.status === "failed") {
-    return mapCodexToolCallEnvelope({
-      callId: itemId,
-      name: "image_generation",
-      input: { prompt: firstStringField(normalizedItem, ["revisedPrompt", "revised_prompt"]) },
-      error: normalizedItem.failure ?? { message: "Image generation failed" },
-    });
+function buildCodexGeneratedRawImages(
+  savedPath: string | null,
+  result: ProviderImageOutput | null,
+): ProviderImageOutput[] {
+  if (!savedPath && !result) {
+    return [];
   }
-
-  const savedPath = firstStringField(normalizedItem, ["savedPath", "saved_path"]);
-  const result = codexImageOutputFromResult(normalizedItem.result);
-  return await renderProviderImageOutputAsAssistantMarkdown(
+  return [
     {
       path: savedPath ?? result?.path ?? null,
       url: result?.url ?? null,
       data: result?.data ?? null,
       mimeType: result?.mimeType ?? null,
     },
-    { materialize: materializeProviderImage, toolCallId: itemId, imageIndex: 0 },
-  );
+  ];
+}
+
+async function mapCodexImageGenerationItem(
+  itemId: string,
+  normalizedItem: Record<string, unknown>,
+  options?: {
+    inFlight?: boolean;
+    logger?: Pick<Logger, "warn">;
+  },
+): Promise<ToolCallTimelineItem | null> {
+  const prompt = firstStringField(normalizedItem, ["revisedPrompt", "revised_prompt"]);
+  const detail: ToolCallTimelineItem["detail"] = {
+    type: "unknown",
+    input: { prompt },
+    output: null,
+  };
+
+  if (normalizedItem.status === "failed") {
+    return {
+      type: "tool_call",
+      callId: itemId,
+      name: "image_generation",
+      status: "failed",
+      error: normalizedItem.failure ?? { message: "Image generation failed" },
+      detail,
+    };
+  }
+
+  if (options?.inFlight === true && normalizedItem.status !== "completed") {
+    return {
+      type: "tool_call",
+      callId: itemId,
+      name: "image_generation",
+      status: "running",
+      error: null,
+      detail,
+    };
+  }
+
+  const savedPath = firstStringField(normalizedItem, ["savedPath", "saved_path"]);
+  const result = codexImageOutputFromResult(normalizedItem.result);
+  if (!savedPath && !result && isCodexImageGenerationInProgressStatus(normalizedItem.status)) {
+    return null;
+  }
+
+  const images = await materializeToolCallImages(buildCodexGeneratedRawImages(savedPath, result), {
+    fallbackFilePath: savedPath,
+    logger: options?.logger,
+    callId: itemId,
+  });
+
+  return {
+    type: "tool_call",
+    callId: itemId,
+    name: "image_generation",
+    status: "completed",
+    error: null,
+    detail,
+    ...(images !== undefined ? { images } : {}),
+  };
+}
+
+async function mapCodexThreadImageItem(
+  normalizedType: string,
+  normalizedItem: Record<string, unknown>,
+  options?: {
+    inFlight?: boolean;
+    logger?: Pick<Logger, "warn">;
+  },
+): Promise<ToolCallTimelineItem | null> {
+  const itemId = firstStringField(normalizedItem, ["id"]);
+  if (!itemId) {
+    return null;
+  }
+  if (normalizedType === "imageView") {
+    return mapCodexImageViewItem(itemId, normalizedItem, options?.inFlight === true);
+  }
+  return await mapCodexImageGenerationItem(itemId, normalizedItem, options);
+}
+
+async function mapCodexToolThreadItem(
+  normalizedType: string,
+  normalizedItem: Record<string, unknown>,
+  options?: { cwd?: string | null; logger?: Pick<Logger, "warn"> },
+): Promise<ToolCallTimelineItem | null> {
+  const toolCall = mapCodexToolCallFromThreadItem(normalizedItem, { cwd: options?.cwd ?? null });
+  if (!toolCall || normalizedType !== "mcpToolCall") {
+    return toolCall;
+  }
+  const { images: rawMcpImages } = splitCodexMcpToolResultImages(normalizedItem.result);
+  if (rawMcpImages.length === 0) {
+    return toolCall;
+  }
+  const images = await materializeToolCallImages(rawMcpImages, {
+    logger: options?.logger,
+    callId: toolCall.callId,
+  });
+  return images !== undefined ? { ...toolCall, images } : toolCall;
 }
 
 function mapCodexAgentMessage(item: Record<string, unknown>): AgentTimelineItem {
@@ -2366,12 +2494,12 @@ export async function threadItemToTimeline(
     cwd?: string | null;
     /** Codex has not finished the item. Only items without their own status read it. */
     inFlight?: boolean;
+    logger?: Pick<Logger, "warn">;
   },
 ): Promise<AgentTimelineItem | null> {
   const itemRecord = toObjectRecord(item);
   if (!itemRecord) return null;
   const includeUserMessage = options?.includeUserMessage ?? true;
-  const cwd = options?.cwd ?? null;
   const normalizedType = normalizeCodexThreadItemType(itemRecord.type);
   const normalizedItem: Record<string, unknown> =
     normalizedType && normalizedType !== itemRecord.type
@@ -2379,10 +2507,10 @@ export async function threadItemToTimeline(
       : itemRecord;
 
   if (normalizedType === "imageView" || normalizedType === "imageGeneration") {
-    return await mapCodexThreadImageItem(normalizedType, normalizedItem);
+    return await mapCodexThreadImageItem(normalizedType, normalizedItem, options);
   }
   if (normalizedType && CODEX_TOOL_THREAD_ITEM_TYPES.has(normalizedType)) {
-    return mapCodexToolCallFromThreadItem(normalizedItem, { cwd });
+    return await mapCodexToolThreadItem(normalizedType, normalizedItem, options);
   }
   if (normalizedType === "sleep") {
     return mapCodexSleepItem(normalizedItem, options);
@@ -2405,41 +2533,6 @@ export async function threadItemToTimeline(
     default:
       return null;
   }
-}
-
-async function mcpToolResultImagesToTimeline(item: unknown): Promise<AgentTimelineItem[]> {
-  const itemRecord = toObjectRecord(item);
-  if (!itemRecord) {
-    return [];
-  }
-  const normalizedType = normalizeCodexThreadItemType(itemRecord.type);
-  if (normalizedType !== "mcpToolCall") {
-    return [];
-  }
-
-  const callId = firstStringField(itemRecord, ["id"]);
-  const { images } = splitCodexMcpToolResultImages(itemRecord.result);
-  const items: AgentTimelineItem[] = [];
-  for (const [imageIndex, image] of images.entries()) {
-    const imageItem = await renderProviderImageOutputAsAssistantMarkdown(image, {
-      materialize: materializeProviderImage,
-      toolCallId: callId,
-      imageIndex,
-    });
-    if (imageItem) items.push(imageItem);
-  }
-  return items;
-}
-
-async function threadItemToTimelineEntries(
-  item: unknown,
-  options?: Parameters<typeof threadItemToTimeline>[1],
-): Promise<AgentTimelineItem[]> {
-  const timelineItem = await threadItemToTimeline(item, options);
-  if (!timelineItem) {
-    return [];
-  }
-  return [timelineItem, ...(await mcpToolResultImagesToTimeline(item))];
 }
 
 function updateHistoricalCollabAgentCalls(
@@ -2689,36 +2782,38 @@ async function projectCodexThreadHistory(
     ) {
       continue;
     }
-    for (const timelineItem of await threadItemToTimelineEntries(item, {
+    const timelineItem = await threadItemToTimeline(item, {
       cwd: params.cwd,
       inFlight: row.inFlight,
-    })) {
-      const timestamp =
-        readCodexHistoryTimestamp(item) ?? readCodexHistoryRowTimestamp(row, timelineItem);
-      const settledTimelineItem =
-        historicalSubAgentActivity && timelineItem.type === "tool_call"
-          ? settleHistoricalSubAgentActivity(timelineItem, historicalSubAgentActivity.kind)
-          : timelineItem;
-      const verification =
-        timelineItem.type === "assistant_message" || timelineItem.type === "user_message"
-          ? verifyReply(row, timelineItem, rowIndex)
-          : undefined;
-      timeline.push({
-        // Cap each item as it is projected so a large history is never held uncapped.
-        item: limitAgentTimelineItemContent(settledTimelineItem),
-        timestamp: timestamp ?? undefined,
-        ...(timelineItem.type === "user_message" && row.turnId !== undefined
-          ? { providerTurnId: row.turnId }
-          : {}),
-        ...(verification && (await verification)),
+    });
+    if (!timelineItem) {
+      continue;
+    }
+    const timestamp =
+      readCodexHistoryTimestamp(item) ?? readCodexHistoryRowTimestamp(row, timelineItem);
+    const settledTimelineItem =
+      historicalSubAgentActivity && timelineItem.type === "tool_call"
+        ? settleHistoricalSubAgentActivity(timelineItem, historicalSubAgentActivity.kind)
+        : timelineItem;
+    const verification =
+      timelineItem.type === "assistant_message" || timelineItem.type === "user_message"
+        ? verifyReply(row, timelineItem, rowIndex)
+        : undefined;
+    timeline.push({
+      // Cap each item as it is projected so a large history is never held uncapped.
+      item: limitAgentTimelineItemContent(settledTimelineItem),
+      timestamp: timestamp ?? undefined,
+      ...(timelineItem.type === "user_message" && row.turnId !== undefined
+        ? { providerTurnId: row.turnId }
+        : {}),
+      ...(verification && (await verification)),
+    });
+    for (const childThreadId of readCodexSpawnedSubAgentThreadIds(item)) {
+      subAgentsByThreadId.set(childThreadId, {
+        timelineIndex: timeline.length - 1,
+        pendingFollowUp: null,
+        legacyCollaboration: historicalSubAgentActivity === null,
       });
-      for (const childThreadId of readCodexSpawnedSubAgentThreadIds(item)) {
-        subAgentsByThreadId.set(childThreadId, {
-          timelineIndex: timeline.length - 1,
-          pendingFollowUp: null,
-          legacyCollaboration: historicalSubAgentActivity === null,
-        });
-      }
     }
   }
 }
@@ -7716,18 +7811,6 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private emitProviderSubagentTimelineItems(
-    threadId: string | null,
-    timelineItems: readonly AgentTimelineItem[],
-  ): void {
-    if (!threadId) {
-      return;
-    }
-    for (const timelineItem of timelineItems) {
-      this.emitProviderSubagentTimeline(threadId, timelineItem);
-    }
-  }
-
   private handleSubAgentChildItemCompleted(
     callId: string,
     itemId: string | undefined,
@@ -8516,11 +8599,11 @@ export class CodexAppServerAgentSession implements AgentSession {
     const timelineItem = await threadItemToTimeline(parsed.item, {
       includeUserMessage: false,
       cwd: this.config.cwd ?? null,
+      logger: this.logger,
     });
     if (!timelineItem) {
       return;
     }
-    const imageItems = await mcpToolResultImagesToTimeline(parsed.item);
     if (!this.ownsNotificationTurn(foregroundTurnId)) return;
     const registeredChildThreadIds =
       timelineItem.type === "tool_call"
@@ -8535,7 +8618,6 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (childSubAgentCallId) {
       this.emitCompletedProviderSubagentItem(parsed, timelineItem);
       this.handleSubAgentChildItemCompleted(childSubAgentCallId, parsed.item.id, timelineItem);
-      this.emitProviderSubagentTimelineItems(parsed.threadId, imageItems);
       await this.replayPendingSubAgentNotifications(registeredChildThreadIds);
       return;
     }
@@ -8565,9 +8647,6 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.keepDenialReason(timelineItem, itemId);
     }
     this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: timelineItem });
-    for (const imageItem of imageItems) {
-      this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: imageItem });
-    }
     if (itemId) {
       this.emittedItemCompletedIds.add(itemId);
       this.emittedItemStartedIds.delete(itemId);
@@ -8698,6 +8777,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       includeUserMessage: false,
       cwd: this.config.cwd ?? null,
       inFlight: true,
+      logger: this.logger,
     });
     if (!timelineItem || timelineItem.type !== "tool_call") {
       return;

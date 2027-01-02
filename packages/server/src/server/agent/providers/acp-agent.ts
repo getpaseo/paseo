@@ -1,5 +1,9 @@
-import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type { ProviderOptions, ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
+import {
+  getRasterImageMimeTypeFromPath,
+  normalizeRasterImageMimeType,
+} from "@getpaseo/protocol/raster-image";
 import { readFileStamp } from "../../../utils/file-stamp.js";
 import { isWebUrl } from "./tool-call-detail-primitives.js";
 import {
@@ -154,6 +158,7 @@ import {
 } from "../provider-launch-config.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "./provider-runner.js";
+import { materializeToolCallImages, sanitizeToolCallImages } from "./provider-image-output.js";
 import { resolveResumeProcessCwd } from "./resume-process-cwd.js";
 import {
   buildStringCommandShellInvocation,
@@ -943,6 +948,8 @@ export interface ACPToolSnapshot {
   locations?: ToolCallLocation[] | null;
   rawInput?: unknown;
   rawOutput?: unknown;
+  images?: ToolCallImage[];
+  imageContentDigest?: string | null;
 }
 
 interface PendingPermission {
@@ -2440,6 +2447,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
   private readonly canceledToolCallsBySession = new Map<string, Set<string>>();
   private readonly pendingUserMessageBySession = new Map<string, PendingUserMessage>();
   private readonly fallbackAssistantMessageIdBySession = new Map<string, string>();
+  private readonly sessionUpdateQueues = new Map<string, Promise<void>>();
   private readonly pendingLiveSubagentEvents: AgentStreamEvent[] = [];
   private readonly terminalEntries = new Map<string, TerminalEntry>();
   private readonly persistedHistory: Array<
@@ -2628,6 +2636,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
             mcpServers: this.acpMcpServers(),
           }),
         );
+        await this.drainSessionUpdates();
         this.flushAllPendingUserMessages();
         this.subagents.endReplay();
         this.historyPending = this.persistedHistory.length > 0;
@@ -2765,11 +2774,17 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     void connection.agent
       .request(methods.agent.session.prompt, promptRequest)
       .then((response) => {
-        if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
+        const complete = () => {
+          if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
+            return;
+          }
+          this.handlePromptResponse(response, turnId);
+        };
+        if (this.sessionUpdateQueues.size === 0) {
+          complete();
           return;
         }
-        this.handlePromptResponse(response, turnId);
-        return;
+        return this.drainSessionUpdates().then(complete);
       })
       .catch((error) => {
         if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
@@ -2781,15 +2796,25 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
           failOnDisconnect();
           return;
         }
-        const summary = summarizeACPRequestError(error);
-        this.finishTurn({
-          type: "turn_failed",
-          provider: this.provider,
-          error: summary.message,
-          code: summary.code,
-          diagnostic: this.collectDiagnostic(summary.diagnostic ?? summary.message),
-          turnId,
-        });
+        const fail = () => {
+          if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
+            return;
+          }
+          const summary = summarizeACPRequestError(error);
+          this.finishTurn({
+            type: "turn_failed",
+            provider: this.provider,
+            error: summary.message,
+            code: summary.code,
+            diagnostic: this.collectDiagnostic(summary.diagnostic ?? summary.message),
+            turnId,
+          });
+        };
+        if (this.sessionUpdateQueues.size === 0) {
+          fail();
+          return;
+        }
+        return this.drainSessionUpdates().then(fail);
       })
       .finally(() => connection.signal.removeEventListener("abort", failOnDisconnect));
 
@@ -2805,6 +2830,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
         signal: AbortSignal.timeout(ACP_DISCONNECT_EXIT_GRACE_MS),
       }).catch(() => undefined);
     }
+    await this.drainSessionUpdates();
     if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
       return;
     }
@@ -3692,6 +3718,14 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     const child = this.subagents.getChild(params.sessionId);
     const turnId = isRootSession ? this.activeForegroundTurnId : null;
 
+    const pendingSessionUpdate = this.sessionUpdateQueues.get(params.sessionId);
+    if (pendingSessionUpdate) {
+      await pendingSessionUpdate.catch(() => undefined);
+      if (this.closed || signal?.aborted) {
+        return { outcome: { outcome: "cancelled" } };
+      }
+    }
+
     // Match Zed acp.rs:3189-3220 when Paseo is not handling the request locally.
     const requestId = randomUUID();
     const previousToolCall = this.getToolCallMap(params.sessionId).get(params.toolCall.toolCallId);
@@ -3758,6 +3792,41 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
 
     const update = params.update;
+    const keys =
+      update.sessionUpdate === "subagent_update" && update.sessionId !== params.sessionId
+        ? [params.sessionId, update.sessionId]
+        : [params.sessionId];
+    const prior = Promise.all(
+      keys.map((key) =>
+        (this.sessionUpdateQueues.get(key) ?? Promise.resolve()).catch(() => undefined),
+      ),
+    );
+    const next = prior.then(() => this.processSessionUpdate(params));
+    const settled = next.finally(() => {
+      for (const key of keys) {
+        if (this.sessionUpdateQueues.get(key) === settled) {
+          this.sessionUpdateQueues.delete(key);
+        }
+      }
+    });
+    for (const key of keys) {
+      this.sessionUpdateQueues.set(key, settled);
+    }
+    return next;
+  }
+
+  private async drainSessionUpdates(): Promise<void> {
+    while (this.sessionUpdateQueues.size > 0) {
+      await Promise.allSettled(Array.from(this.sessionUpdateQueues.values()));
+    }
+  }
+
+  private async processSessionUpdate(params: SessionNotification): Promise<void> {
+    if (this.closed || !this.sessionId) {
+      return;
+    }
+
+    const update = params.update;
     if (
       update.sessionUpdate === "subagent_update" ||
       update.sessionUpdate === "session_message" ||
@@ -3774,7 +3843,10 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     if (params.sessionId !== this.sessionId) {
       if (this.subagents.getChild(params.sessionId)) {
         this.subagents.flushSession(params.sessionId);
-        const events = this.handleChildSessionUpdate(params.sessionId, update);
+        const events = await this.handleChildSessionUpdate(params.sessionId, update);
+        if (this.closed) {
+          return;
+        }
         this.deliverTranslatedEvents(events);
         return;
       }
@@ -3790,7 +3862,10 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
 
     this.subagents.flushSession(this.sessionId);
-    const events = this.translateSessionUpdate(update);
+    const events = await this.translateSessionUpdate(update);
+    if (this.closed) {
+      return;
+    }
     this.logger.trace(
       {
         agentId: this.agentId,
@@ -4363,9 +4438,9 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     return error instanceof Error && error.message === this.featureUnavailableMessage(featureId);
   }
 
-  private translateSessionUpdate(update: SessionUpdate): AgentStreamEvent[] {
+  private async translateSessionUpdate(update: SessionUpdate): Promise<AgentStreamEvent[]> {
     const rootSessionId = this.sessionId!;
-    const shared = this.translateSharedTimelineUpdate(rootSessionId, update);
+    const shared = await this.translateSharedTimelineUpdate(rootSessionId, update);
     if (shared !== null) {
       return shared;
     }
@@ -4411,10 +4486,10 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
   }
 
-  private translateSharedTimelineUpdate(
+  private async translateSharedTimelineUpdate(
     sessionId: string,
     update: SessionUpdate,
-  ): AgentStreamEvent[] | null {
+  ): Promise<AgentStreamEvent[] | null> {
     if (update.sessionUpdate === "user_message_chunk") {
       return this.handleUserMessageChunk(sessionId, update);
     }
@@ -4440,19 +4515,19 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
         this.clearFallbackAssistantMessageId(sessionId);
         return [
           ...pendingUserEvents,
-          ...this.handleToolCallUpdate(sessionId, update.toolCallId, update, undefined),
+          ...(await this.handleToolCallUpdate(sessionId, update.toolCallId, update, undefined)),
         ];
       }
       case "tool_call_update": {
         const pendingUserEvents = this.flushPendingUserMessage(sessionId);
         return [
           ...pendingUserEvents,
-          ...this.handleToolCallUpdate(
+          ...(await this.handleToolCallUpdate(
             sessionId,
             update.toolCallId,
             update,
             this.getToolCallMap(sessionId).get(update.toolCallId),
-          ),
+          )),
         ];
       }
       case "plan": {
@@ -4468,14 +4543,14 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
   }
 
-  private handleChildSessionUpdate(
+  private async handleChildSessionUpdate(
     childSessionId: string,
     update: SessionUpdate,
-  ): AgentStreamEvent[] {
+  ): Promise<AgentStreamEvent[]> {
     // Child commands, config options, usage, mode, and session info must never
     // mutate or add cost to the parent session.
     return (
-      this.translateSharedTimelineUpdate(childSessionId, update) ??
+      (await this.translateSharedTimelineUpdate(childSessionId, update)) ??
       this.flushPendingUserMessage(childSessionId)
     );
   }
@@ -4657,22 +4732,61 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     return [this.wrapSessionTimeline(sessionId, item)];
   }
 
-  private handleToolCallUpdate(
+  private async resolveToolSnapshotImages({
+    toolCallId,
+    update,
+    previous,
+    snapshot,
+  }: {
+    toolCallId: string;
+    update: ToolCall | ToolCallUpdate;
+    previous: ACPToolSnapshot | undefined;
+    snapshot: ACPToolSnapshot;
+  }): Promise<{ images?: ToolCallImage[]; imageContentDigest?: string | null }> {
+    if (update.content === undefined && snapshot.content === previous?.content) {
+      return {
+        images: previous?.images,
+        imageContentDigest: previous?.imageContentDigest,
+      };
+    }
+
+    const extracted = extractAcpToolCallImages(snapshot.content);
+    const digest = digestExtractedAcpImages(extracted);
+    const hadImages = (previous?.images?.length ?? 0) > 0;
+    if (digest === null) {
+      return {
+        images: hadImages ? [] : undefined,
+        imageContentDigest: null,
+      };
+    }
+    if (previous && previous.imageContentDigest === digest) {
+      return {
+        images: previous.images,
+        imageContentDigest: digest,
+      };
+    }
+    const materialized = await materializeToolCallImages(
+      extracted.map((image) => ({
+        data: image.base64,
+        mimeType: image.mimeType,
+      })),
+      {
+        logger: this.logger,
+        callId: toolCallId,
+      },
+    );
+    return {
+      images: materialized ?? (hadImages ? [] : undefined),
+      imageContentDigest: digest,
+    };
+  }
+
+  private async handleToolCallUpdate(
     ownerSessionId: string,
     toolCallId: string,
     update: ToolCall | ToolCallUpdate,
     previous: ACPToolSnapshot | undefined,
-  ): AgentStreamEvent[] {
-    const snapshot = this.transformToolSnapshot(
-      mergeToolSnapshot({
-        toolCallId,
-        update,
-        previous,
-        mcpServerNames: this.mcpServerNames(),
-      }),
-    );
-    this.getToolCallMap(ownerSessionId).set(toolCallId, snapshot);
-
+  ): Promise<AgentStreamEvent[]> {
     const canceledSet = this.canceledToolCallsBySession.get(ownerSessionId);
     if ((update.status === "completed" || update.status === "failed") && canceledSet) {
       canceledSet.delete(toolCallId);
@@ -4683,6 +4797,32 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
         (pending) => pending.ownerSessionId === ownerSessionId && pending.toolCallId === toolCallId,
       );
     }
+
+    const baseSnapshot = this.transformToolSnapshot(
+      mergeToolSnapshot({
+        toolCallId,
+        update,
+        previous,
+        mcpServerNames: this.mcpServerNames(),
+      }),
+    );
+    const resolvedImages = await this.resolveToolSnapshotImages({
+      toolCallId,
+      update,
+      previous,
+      snapshot: baseSnapshot,
+    });
+    if (this.closed) {
+      return [];
+    }
+    const snapshot: ACPToolSnapshot = {
+      ...baseSnapshot,
+      ...(resolvedImages.images !== undefined ? { images: resolvedImages.images } : {}),
+      ...(resolvedImages.imageContentDigest !== undefined
+        ? { imageContentDigest: resolvedImages.imageContentDigest }
+        : {}),
+    };
+    this.getToolCallMap(ownerSessionId).set(toolCallId, snapshot);
 
     const events: AgentStreamEvent[] = [];
     this.subagents.linkToolCall(ownerSessionId, toolCallId, snapshot.content);
@@ -5344,19 +5484,166 @@ interface ToolSnapshotContext {
   subagents?: Pick<AcpSubagentSessions, "getChild">;
 }
 
+interface ExtractedAcpToolImage {
+  readonly base64: string;
+  readonly mimeType: string;
+}
+
+const SYNTHETIC_READ_IMAGE_STATUS_LINE = /^Read image file:\s*\S[^\r\n]*$/i;
+
+function isSyntheticReadImageStatusLine(content: string | undefined): boolean {
+  if (content === undefined) {
+    return false;
+  }
+  const trimmed = content.trim();
+  return (
+    trimmed.length > 0 &&
+    !trimmed.includes("\n") &&
+    !trimmed.includes("\r") &&
+    SYNTHETIC_READ_IMAGE_STATUS_LINE.test(trimmed)
+  );
+}
+
+function nonEmptyAcpString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+function stripAcpBase64DataUriPrefix(raw: string): { base64: string; mimeType?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("data:")) {
+    return { base64: trimmed };
+  }
+  const separator = trimmed.indexOf(";base64,");
+  if (separator < 0 || separator >= 256) {
+    return { base64: trimmed };
+  }
+  return {
+    mimeType: trimmed.slice(5, separator),
+    base64: trimmed.slice(separator + 8),
+  };
+}
+
+function extractAcpImageContentBlock(block: Record<string, unknown>): ExtractedAcpToolImage | null {
+  const rawData = nonEmptyAcpString(block.data);
+  if (!rawData) {
+    return null;
+  }
+  const parsed = stripAcpBase64DataUriPrefix(rawData);
+  const suppliedMime = nonEmptyAcpString(block.mimeType) ?? parsed.mimeType;
+  const mimeType = normalizeRasterImageMimeType(suppliedMime);
+  if (!mimeType || !parsed.base64) {
+    return null;
+  }
+  return { base64: parsed.base64, mimeType };
+}
+
+function extractAcpBlobResourceBlock(block: Record<string, unknown>): ExtractedAcpToolImage | null {
+  if (!isRecord(block.resource)) {
+    return null;
+  }
+  const rawBlob = nonEmptyAcpString(block.resource.blob);
+  if (!rawBlob) {
+    return null;
+  }
+  const parsed = stripAcpBase64DataUriPrefix(rawBlob);
+  const explicitMime = nonEmptyAcpString(block.resource.mimeType) ?? parsed.mimeType;
+  let mimeType: string | null = null;
+  if (explicitMime !== undefined) {
+    mimeType = normalizeRasterImageMimeType(explicitMime);
+  } else if (typeof block.resource.uri === "string") {
+    mimeType = getRasterImageMimeTypeFromPath(block.resource.uri);
+  }
+  if (!mimeType || !parsed.base64) {
+    return null;
+  }
+  return { base64: parsed.base64, mimeType };
+}
+
+function extractAcpToolCallImages(
+  content: ToolCallContent[] | null | undefined,
+): ExtractedAcpToolImage[] {
+  if (!content) {
+    return [];
+  }
+  const extracted: ExtractedAcpToolImage[] = [];
+  for (const item of content) {
+    if (item.type !== "content" || !isRecord(item.content)) {
+      continue;
+    }
+    const block = item.content;
+    let image: ExtractedAcpToolImage | null = null;
+    if (block.type === "image") {
+      image = extractAcpImageContentBlock(block);
+    } else if (block.type === "resource") {
+      image = extractAcpBlobResourceBlock(block);
+    }
+    if (image) {
+      extracted.push(image);
+    }
+  }
+  return extracted;
+}
+
+function digestExtractedAcpImages(images: readonly ExtractedAcpToolImage[]): string | null {
+  if (images.length === 0) {
+    return null;
+  }
+  const hash = createHash("sha256");
+  for (const image of images) {
+    hash.update(image.mimeType);
+    hash.update("\0");
+    hash.update(image.base64);
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+function isAcpToolImageContentBlock(block: unknown): boolean {
+  if (!isRecord(block)) {
+    return false;
+  }
+  if (block.type === "image") {
+    return true;
+  }
+  if (block.type === "resource") {
+    return extractAcpBlobResourceBlock(block) !== null;
+  }
+  return false;
+}
+
 function mapToolSnapshotToTimeline({
   snapshot,
   terminals,
   subagents,
 }: ToolSnapshotContext): ToolCallTimelineItem {
   const status = mapToolStatus(snapshot.status);
-  const detail = mapToolDetail({ snapshot, terminals, subagents });
+  let detail = mapToolDetail({ snapshot, terminals, subagents });
+  let images = snapshot.images;
+  if (
+    images === undefined &&
+    status === "completed" &&
+    detail.type === "read" &&
+    getRasterImageMimeTypeFromPath(detail.filePath) !== null
+  ) {
+    images = sanitizeToolCallImages([{ source: detail.filePath }]);
+  }
+  if (
+    detail.type === "read" &&
+    (images?.length ?? 0) > 0 &&
+    isSyntheticReadImageStatusLine(detail.content)
+  ) {
+    detail = {
+      ...detail,
+      content: undefined,
+    };
+  }
   const base = {
     type: "tool_call" as const,
     callId: snapshot.toolCallId,
     name: snapshot.kind ?? snapshot.title,
     ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
     detail,
+    ...(images !== undefined ? { images } : {}),
     metadata: {
       kind: snapshot.kind ?? undefined,
       title: snapshot.title,
@@ -5602,6 +5889,9 @@ function extractToolText(content: ToolCallContent[] | null | undefined): string 
   const parts: string[] = [];
   for (const item of content) {
     if (item.type === "content") {
+      if (isAcpToolImageContentBlock(item.content)) {
+        continue;
+      }
       const text = contentBlockToText(item.content);
       if (text) {
         parts.push(text);

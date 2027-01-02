@@ -644,25 +644,34 @@ export function splitCodexMcpToolResultImages(result: unknown): CodexMcpToolResu
   }
 
   const images: CodexMcpToolResultImage[] = [];
-  const content = result.content.map((block) => {
+  const remainingContent: unknown[] = [];
+  for (const block of result.content) {
     const image = readMcpImageContent(block);
-    if (!image) {
-      return block;
+    if (image) {
+      images.push(image);
+      continue;
     }
-    images.push(image);
-    return { type: "text", text: "[image]" };
-  });
+    remainingContent.push(block);
+  }
 
   if (images.length === 0) {
     return { images, output: result };
   }
 
+  if (remainingContent.length > 0) {
+    return {
+      images,
+      output: {
+        ...result,
+        content: remainingContent,
+      },
+    };
+  }
+
+  const { content: _omittedContent, ...rest } = result;
   return {
     images,
-    output: {
-      ...result,
-      content,
-    },
+    output: toNullableObject(rest),
   };
 }
 
@@ -1036,7 +1045,7 @@ function mapMcpToolCallItem(
   const input = item.arguments ?? null;
   const { output } = splitCodexMcpToolResultImages(item.result ?? null);
   const error = item.error ?? null;
-  const status = normalizeToolCallStatus(item.status, error, output);
+  const status = normalizeToolCallStatus(item.status, error, item.result ?? output);
 
   return {
     callId: item.id,

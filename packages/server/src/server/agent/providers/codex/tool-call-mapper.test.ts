@@ -1321,7 +1321,7 @@ describe("codex tool-call mapper", () => {
     });
   });
 
-  it("replaces mcp image result blocks with placeholder text in tool output", () => {
+  it("omits mcp image result blocks from tool output when extracting images", () => {
     const item = expectMapped(
       mapCodexToolCallFromThreadItem({
         type: "mcpToolCall",
@@ -1350,14 +1350,41 @@ describe("codex tool-call mapper", () => {
         type: "unknown",
         input: { browserId: "11111111-1111-4111-8111-111111111111" },
         output: {
-          content: [
-            { type: "text", text: "Captured browser screenshot (1x1)." },
-            { type: "text", text: "[image]" },
-          ],
+          content: [{ type: "text", text: "Captured browser screenshot (1x1)." }],
         },
       },
     });
     expect(JSON.stringify(item)).not.toContain("iVBORw0KGgo=");
+    expect(JSON.stringify(item)).not.toContain("[image]");
+  });
+
+  it("drops empty content array for image-only mcp results while keeping completed status", () => {
+    const item = expectMapped(
+      mapCodexToolCallFromThreadItem({
+        type: "mcpToolCall",
+        id: "codex-image-only",
+        server: "paseo",
+        tool: "browser_screenshot",
+        arguments: { browserId: "b-1" },
+        result: {
+          content: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }],
+        },
+      }),
+    );
+
+    expect(item).toEqual({
+      type: "tool_call",
+      callId: "codex-image-only",
+      name: "paseo.browser_screenshot",
+      mcp: { server: "paseo", tool: "browser_screenshot" },
+      status: "completed",
+      error: null,
+      detail: {
+        type: "unknown",
+        input: { browserId: "b-1" },
+        output: null,
+      },
+    });
   });
 
   it("normalizes codex paseo_voice.speak mcp calls and extracts spoken text", () => {

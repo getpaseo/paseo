@@ -29,6 +29,7 @@ const originalPaseoHome = process.env.PASEO_HOME;
 let testHome: string | null = null;
 let materializeProviderImage: typeof import("./provider-image-output.js").materializeProviderImage;
 let materializeProviderImageBytes: typeof import("./provider-image-output.js").materializeProviderImageBytes;
+let materializeToolCallImages: typeof import("./provider-image-output.js").materializeToolCallImages;
 
 function useTempPaseoHome(): string {
   testHome = mkdtempSync(path.join(os.tmpdir(), "paseo-provider-images-"));
@@ -177,7 +178,7 @@ describe("isProviderImageMarkdown", () => {
 beforeEach(async () => {
   useTempPaseoHome();
   vi.resetModules();
-  ({ materializeProviderImage, materializeProviderImageBytes } =
+  ({ materializeProviderImage, materializeProviderImageBytes, materializeToolCallImages } =
     await import("./provider-image-output.js"));
 });
 
@@ -635,6 +636,104 @@ describe("sanitizeToolCallImages", () => {
 
     expect(
       sanitizeToolCallImages([{ source: "http://example.com/only-unsafe.png" }]),
+    ).toBeUndefined();
+  });
+});
+
+describe("materializeToolCallImages", () => {
+  test("prefers supplied inline data or raw bytes over volatile paths", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const webpBase64 = Buffer.from("RIFF-webp-payload").toString("base64");
+
+    const images = await materializeToolCallImages(
+      [
+        {
+          bytes: pngBytes,
+          mimeType: "image/png",
+          path: "/tmp/volatile-1.png",
+          altText: "From bytes",
+        },
+        {
+          data: `data:image/webp;base64,${webpBase64}`,
+          path: "/tmp/volatile-2.webp",
+          altText: "From data URI",
+        },
+      ],
+      { fallbackFilePath: "/tmp/fallback.png" },
+    );
+
+    expect(images).toHaveLength(2);
+    expect(images?.[0]).toEqual({
+      source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+      mimeType: "image/png",
+      alt: "From bytes",
+    });
+    expect(images?.[1]).toEqual({
+      source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.webp$/),
+      mimeType: "image/webp",
+      alt: "From data URI",
+    });
+    expect(readFileSync(images![0]!.source).equals(Buffer.from(pngBytes))).toBe(true);
+    expect(readFileSync(images![1]!.source).toString()).toBe("RIFF-webp-payload");
+  });
+
+  test("logs a warning and falls back to safe image.path or fallbackFilePath when materialization fails", async () => {
+    const warnings: Array<{ payload: unknown; message?: string }> = [];
+    const logger = {
+      warn(payload: unknown, message?: string) {
+        warnings.push({ payload, message });
+      },
+    };
+
+    const withImagePath = await materializeToolCallImages(
+      [{ data: "!!!", mimeType: "image/png", path: "/workspace/preferred.png", altText: "Shot" }],
+      { fallbackFilePath: "/workspace/fallback.png", logger, callId: "call-1" },
+    );
+    expect(withImagePath).toEqual([
+      { source: "/workspace/preferred.png", mimeType: "image/png", alt: "Shot" },
+    ]);
+
+    const withFallbackPath = await materializeToolCallImages(
+      [{ data: "!!!", mimeType: "image/jpeg" }],
+      { fallbackFilePath: "/workspace/fallback.jpg", logger, callId: "call-2" },
+    );
+    expect(withFallbackPath).toEqual([
+      { source: "/workspace/fallback.jpg", mimeType: "image/jpeg" },
+    ]);
+
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toMatchObject({
+      payload: expect.objectContaining({ callId: "call-1" }),
+      message: "tool_call_image_materialize_failed",
+    });
+    expect(warnings[1]).toMatchObject({
+      payload: expect.objectContaining({ callId: "call-2" }),
+      message: "tool_call_image_materialize_failed",
+    });
+  });
+
+  test("rejects unsafe schemes, SVG sources, and non-raster MIME types including on fallback", async () => {
+    const images = await materializeToolCallImages(
+      [
+        { url: "http://example.com/insecure.png" },
+        { url: "blob:https://example.com/id" },
+        { url: "javascript:alert(1)" },
+        { path: "/workspace/icon.svg" },
+        { data: "data:image/svg+xml;base64,PHN2Zz4=", path: "/workspace/deceptive.png" },
+        { data: "YWJj", mimeType: "application/pdf", path: "/workspace/doc.png" },
+        { url: "https://cdn.example.com/chart.png", mimeType: "IMAGE/PNG" },
+      ],
+      { fallbackFilePath: "/workspace/also-fallback.png" },
+    );
+
+    expect(images).toEqual([
+      { source: "https://cdn.example.com/chart.png", mimeType: "image/png" },
+    ]);
+    expect(await materializeToolCallImages([])).toBeUndefined();
+    expect(
+      await materializeToolCallImages([{ path: "/workspace/only.svg" }], {
+        fallbackFilePath: "/workspace/not-used-when-no-inline.png",
+      }),
     ).toBeUndefined();
   });
 });
