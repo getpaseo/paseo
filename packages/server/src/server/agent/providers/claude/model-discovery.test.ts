@@ -14,6 +14,7 @@ import {
   killExitingClaudeModelDiscoveries,
   parseClaudeInitializationResult,
 } from "./model-discovery.js";
+import { MAX_CLAUDE_STDERR_CHARS } from "./query.js";
 
 type MockInitResponse = Partial<SDKControlInitializeResponse> & Record<string, unknown>;
 
@@ -250,6 +251,7 @@ describe("discoverClaudeModels", () => {
         expect(context.runtimeSettings).toEqual({
           env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" },
         });
+        expect(context.launchEnv).toEqual({ CLAUDE_CODE_SAFE_MODE: "1" });
         const cwd = input.options.cwd;
         return {
           initializationResult: async () => {
@@ -564,6 +566,10 @@ describe("discoverClaudeModels", () => {
 
     const discovery = await discoverClaudeModels({
       resolveBinary: async () => fakeClaude,
+      runtimeSettings: {
+        env: { CLAUDE_CODE_SAFE_MODE: "0" },
+        unsetEnv: ["CLAUDE_CODE_SAFE_MODE"],
+      },
       env: { ...process.env, CLAUDE_CODE_SAFE_MODE: undefined },
     });
     expect(discovery).toEqual({
@@ -580,13 +586,14 @@ describe("discoverClaudeModels", () => {
     });
   });
 
-  it("attaches child stderr to the thrown error when discovery fails", async () => {
+  it("attaches a bounded child stderr tail to the thrown error when discovery fails", async () => {
     const tempDir = await createTempDir("paseo-fake-claude-stderr-");
     const fakeClaude = path.join(tempDir, "fake-claude.mjs");
     await fs.writeFile(
       fakeClaude,
       [
-        'process.stderr.write("  fatal discovery startup failure  \\n", () => process.exit(1));',
+        `const noisyPrefix = "LEADING_NOISE " + "x".repeat(${MAX_CLAUDE_STDERR_CHARS});`,
+        "process.stderr.write(`${noisyPrefix}\\nfatal discovery startup failure  \\n`, () => process.exit(1));",
       ].join("\n"),
     );
 
@@ -601,6 +608,15 @@ describe("discoverClaudeModels", () => {
     }
 
     expect(caught).toBeInstanceOf(Error);
-    expect(caught).toMatchObject({ stderr: "fatal discovery startup failure" });
+    const stderr =
+      typeof caught === "object" && caught !== null && "stderr" in caught
+        ? caught.stderr
+        : undefined;
+    if (typeof stderr !== "string") {
+      throw new Error("Expected discovery failure error to attach stderr");
+    }
+    expect(stderr.length).toBeLessThanOrEqual(MAX_CLAUDE_STDERR_CHARS);
+    expect(stderr).not.toContain("LEADING_NOISE");
+    expect(stderr.endsWith("fatal discovery startup failure")).toBe(true);
   });
 });

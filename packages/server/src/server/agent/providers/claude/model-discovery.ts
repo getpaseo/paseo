@@ -14,6 +14,7 @@ import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 import { type ClaudeEffortLevel, isClaudeEffortLevel } from "./model-manifest.js";
 import {
+  MAX_CLAUDE_STDERR_CHARS,
   claudeQuery,
   loadClaudeQuery,
   type ClaudeQueryInput,
@@ -187,6 +188,7 @@ export async function discoverClaudeModels(
   let child: ChildProcess | undefined;
   let discoveryCwd: string | undefined;
   let stderr = "";
+  let settled = false;
   try {
     signal.throwIfAborted();
     const binary = await raceProviderRefreshAbort(signal, options.resolveBinary());
@@ -210,7 +212,8 @@ export async function discoverClaudeModels(
           settingSources: ["user"],
           settings: { disableAllHooks: true },
           stderr: (chunk) => {
-            stderr += chunk;
+            if (settled) return;
+            stderr = (stderr + chunk).slice(-MAX_CLAUDE_STDERR_CHARS);
           },
           // No abortController: the SDK kills the process when it aborts, and the end of
           // the wait must not.
@@ -219,8 +222,8 @@ export async function discoverClaudeModels(
       {
         queryFactory,
         runtimeSettings: options.runtimeSettings,
-        // Discovery belongs to no session, so it has no session env or wrap.
-        launchEnv: undefined,
+        // Discovery belongs to no session, so it has no wrap; force safe mode over provider overrides.
+        launchEnv: { CLAUDE_CODE_SAFE_MODE: "1" },
         wrap: undefined,
         onChildProcess: (process) => {
           child = process;
@@ -236,6 +239,8 @@ export async function discoverClaudeModels(
     }
     throw error;
   } finally {
+    settled = true;
+    stderr = "";
     clearTimeout(timer);
     endInput();
     if (query && child && discoveryCwd && !hasExited(child)) {
