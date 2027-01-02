@@ -62,6 +62,7 @@ export interface ProviderInstanceRuntime {
 }
 
 export interface ProviderInstancePort {
+  readonly hasSecretFields: boolean;
   readonly directories: ProviderInstanceContext["directories"];
   readonly hasConfiguredDirectory: boolean;
   readonly selectedManagedDirPath: string | undefined;
@@ -363,6 +364,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   }
 
   return {
+    hasSecretFields: secretKeys.length > 0,
     get hasConfiguredDirectory() {
       return Object.keys(this.directories).length > 0;
     },

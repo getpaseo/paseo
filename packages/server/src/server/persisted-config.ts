@@ -372,7 +372,12 @@ export const PersistedConfigSchema = z
           })
           .strict()
           .optional(),
-        usage: z.object({ enabled: z.boolean().optional() }).optional(),
+        usage: z
+          .object({
+            enabled: z.boolean().optional(),
+            disabledSources: z.array(z.string().trim().min(1)).optional(),
+          })
+          .optional(),
         // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
         browserTools: z
           .object({

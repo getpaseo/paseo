@@ -39,6 +39,7 @@ nav: 配置
 | `daemon.tools.groups.changeRequests`       | `boolean`            | `true`                                   | 为 Agent 启用变更请求（PR/MR）工具组。                                                                                                             |
 | `daemon.tools.groups.browser`              | `boolean`            | `false`                                  | 为 Agent 启用浏览器自动化工具组。替代已弃用的 `daemon.browserTools.enabled`。                                                                      |
 | `daemon.usage.enabled`                     | `boolean`            | `true`                                   | 启用主机级的用量发现与供应商用量检查。                                                                                                             |
+| `daemon.usage.disabledSources`             | `string[]`           | `[]`                                     | 按来源 ID 跳过账号发现和用量检查。例如，设置为 `["claude"]` 后仍可使用 Claude Code，并保留 Codex 用量检查。                                        |
 | `daemon.git.maxProcessesPerSecond`         | `number`             | `64`                                     | 每秒允许启动的 Git 进程数上限（正整数）。                                                                                                          |
 | `daemon.git.maxProcessConcurrency`         | `number`             | `8`                                      | 允许并发运行的 Git 进程数上限（正整数）。                                                                                                          |
 | `daemon.autoArchiveAfterMerge`             | `boolean`            | `false`                                  | 分支合并后自动归档可安全移除的 worktree 工作区。                                                                                                   |
@@ -144,6 +145,7 @@ nav: 配置
 ### 需要重启（`paseo daemon restart`） {#require-restart}
 
 - `daemon.listen`：修改第一个（主）监听地址
+- `daemon.usage.disabledSources` 请填写用量来源 ID，例如 `claude`、`codex`。误填插件 ID（如 `claude-usage-source`）时，用量检查仍会运行。守护进程会在启动日志中列出未匹配的 ID 和已注册的来源 ID。
 - `daemon.mcpServer.*`（通过 MCP Server 设置与 RPC 可实时生效；直接编辑 `config.json` 需要重启）
 - `worktrees.*`（`worktrees.root`、`worktrees.servicePorts`）
 - `features.webUi.*`（`enabled`、`distDir`）

@@ -121,6 +121,7 @@ interface PluginServiceDependencies {
     typeof import("../authentication/index.js").AuthenticationService
   >[0];
   usageAgents?: AgentUsageLookup;
+  disabledUsageSources?: readonly string[];
   tunnelManager?: TunnelManager;
   settingsDirectory?: string;
   dataDirectory: string;
@@ -158,6 +159,7 @@ export class PluginService {
   private readonly listeners = new Set<(pluginId: string) => void>();
   private readonly providers = new Map<string, HostedProviderRegistration>();
   private readonly usageSources: UsageSourceRegistry;
+  private readonly disabledUsageSources: ReadonlySet<string>;
   private readonly usageSourceIdsByPlugin = new Map<string, string[]>();
   private readonly tunnelManager: TunnelManager | null;
   private readonly tunnelProviderIdsByPlugin = new Map<string, string[]>();
@@ -182,6 +184,7 @@ export class PluginService {
     private readonly dependencies: PluginServiceDependencies,
   ) {
     this.logger = logger.child({ module: "plugin-service" });
+    this.disabledUsageSources = new Set(dependencies.disabledUsageSources);
     this.usageSources = new UsageSourceRegistry(
       Date.now,
       300_000,
@@ -430,6 +433,10 @@ export class PluginService {
     return this.usageSources.listReports(options);
   }
 
+  excludedUsageProviders(): ReadonlySet<string> | undefined {
+    return this.usageSources.excludedProviders();
+  }
+
   resolveTargetUsageReports(...args: Parameters<UsageSourceRegistry["resolveTargetReports"]>) {
     return this.usageSources.resolveTargetReports(...args);
   }
@@ -498,6 +505,7 @@ export class PluginService {
         }
       }
     }
+    this.warnUnmatchedUsageSources();
     this.startupComplete = true;
     this.configStore.onFieldChange("pluginsEnabled", (value) => {
       this.usageSources.invalidateDiscovery();
@@ -1174,6 +1182,17 @@ export class PluginService {
     await this.tunnelManager.unregisterPlugin(pluginId);
   }
 
+  private warnUnmatchedUsageSources(): void {
+    if (!this.disabledUsageSources.size) return;
+    const registered = new Set([...this.usageSourceIdsByPlugin.values()].flat());
+    const unknownSourceIds = [...this.disabledUsageSources].filter((id) => !registered.has(id));
+    if (!unknownSourceIds.length) return;
+    this.logger.warn(
+      { unknownSourceIds, registeredSourceIds: [...registered].sort() },
+      "Unmatched IDs in daemon.usage.disabledSources leave usage checks enabled",
+    );
+  }
+
   private publishUsageSources(pluginId: string): void {
     const metadata = this.runtime.getUsageSourceRegistrations(pluginId);
     const registered: string[] = [];
@@ -1205,6 +1224,7 @@ export class PluginService {
           (pluginRegistersProvider || this.builtinPluginIds.has(pluginId));
         this.usageSources.register({
           id: source.id,
+          disabled: this.disabledUsageSources.has(source.id),
           label: source.label,
           icon: source.icon,
           refresh: source.refresh,

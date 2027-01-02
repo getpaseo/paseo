@@ -41,6 +41,7 @@ Stored at `$PASEO_HOME/config.json` (`~/.paseo/config.json` by default). The dae
 | `daemon.tools.groups.changeRequests`       | `boolean`            | `true`                                       | Enable change-request (PR/MR) tools for agents.                                                                                                               |
 | `daemon.tools.groups.browser`              | `boolean`            | `false`                                      | Enable browser automation tools for agents. Replaces deprecated `daemon.browserTools.enabled`.                                                                |
 | `daemon.usage.enabled`                     | `boolean`            | `true`                                       | Enable host-wide plan usage discovery and vendor checks.                                                                                                      |
+| `daemon.usage.disabledSources`             | `string[]`           | `[]`                                         | Skip login discovery and usage checks by source ID. For example, `["claude"]` leaves Claude Code available and keeps Codex usage checks enabled.              |
 | `daemon.git.maxProcessesPerSecond`         | `number`             | `64`                                         | Positive integer limit on Git processes started per second.                                                                                                   |
 | `daemon.git.maxProcessConcurrency`         | `number`             | `8`                                          | Positive integer limit on concurrent Git processes.                                                                                                           |
 | `daemon.autoArchiveAfterMerge`             | `boolean`            | `false`                                      | Automatically archive safe worktree workspaces after their branch is merged.                                                                                  |
@@ -146,6 +147,7 @@ Running `paseo reload` (or `paseo daemon config set`) validates the entire `conf
 ### Require restart (`paseo daemon restart`) {#require-restart}
 
 - `daemon.listen` — changing the first (primary) listen address
+- `daemon.usage.disabledSources` — Use source IDs such as `claude` and `codex`. A plugin ID such as `claude-usage-source` leaves checks enabled. The daemon logs unmatched IDs and registered source IDs at startup.
 - `daemon.mcpServer.*` (managed live via MCP Server settings and RPCs; direct `config.json` edits require a restart)
 - `worktrees.*` (`worktrees.root`, `worktrees.servicePorts`)
 - `features.webUi.*` (`enabled`, `distDir`)

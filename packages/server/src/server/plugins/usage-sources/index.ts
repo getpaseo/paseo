@@ -32,6 +32,7 @@ export function withoutLaunch({
 
 export interface UsageSource {
   id: string;
+  disabled?: boolean;
   label: string;
   icon?: string;
   /** Provider whose resolved launch this source owns and may receive during discovery. */
@@ -194,6 +195,7 @@ export type TargetUsageReport =
  */
 export class UsageSourceRegistry {
   private readonly sources = new Map<string, UsageSource>();
+  private readonly disabledSources = new Map<string, string | undefined>();
   private readonly known = new Map<string, KnownReport>();
   private defaults = new Map<string, KnownReport>();
   private defaultsByScope = new Map<string, Map<string, KnownReport>>();
@@ -240,13 +242,28 @@ export class UsageSourceRegistry {
   ) {}
 
   register(source: UsageSource): void {
-    if (this.sources.has(source.id)) throw new Error(`Duplicate usage source: ${source.id}`);
+    if (this.sources.has(source.id) || this.disabledSources.has(source.id))
+      throw new Error(`Duplicate usage source: ${source.id}`);
+    // Discovery itself can read credentials, even for offline usage observations.
+    if (source.disabled) {
+      this.disabledSources.set(source.id, source.provider);
+      return;
+    }
     this.sources.set(source.id, source);
     this.byTarget.clear();
     this.targetDiscovery.clear();
   }
 
+  /** Resolving an instance can read secrets before discovery. A shared launch stays available. */
+  excludedProviders(): ReadonlySet<string> | undefined {
+    if (!this.disabledSources.size) return undefined;
+    const excluded = new Set([...this.disabledSources.values()].filter((id) => id !== undefined));
+    for (const { provider } of this.sources.values()) if (provider) excluded.delete(provider);
+    return excluded;
+  }
+
   unregister(id: string): void {
+    if (this.disabledSources.delete(id)) return;
     const prefix = `${id}:`;
     this.sources.delete(id);
     this.discoveryReportedSources.delete(id);

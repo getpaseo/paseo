@@ -189,18 +189,37 @@ describe("provider snapshot manager instances", () => {
     await expect(updateCheck()).resolves.toEqual(refusedWithoutKey);
   });
 
-  test("usage discovery sees the instance's env, and skips an instance that cannot resolve", async () => {
+  test("usage discovery skips excluded instances before reading secrets and honors login changes", async () => {
+    const reads: string[] = [];
+    useStorage({ afterSecrets: (id) => reads.push(id) });
     manager.replacePluginProviders([plugin("inst", hooks())]);
     useInstance();
 
+    const excluded = new Set(["inst"]);
+    await manager.listUsageProviders(excluded);
+    expect(await manager.resolveTargetUsageScope({ provider: "work" }, excluded)).toBeNull();
+    expect(reads).toEqual([]);
+
     expect(await environments()).toEqual([]);
     expect(await manager.resolveTargetUsageScope({ provider: "work" })).toBeNull();
+    expect(reads).toContain("work");
 
     await manager.setInstanceSecrets("work", { apiKey: "sk-work" });
     const [environment] = await environments();
 
     expect(environment).toMatchObject({ provider: "inst", env: { INSTANCE_KEY: "sk-work" } });
     expect(environment.env).not.toHaveProperty("INSTANCE_AMBIENT");
+  });
+
+  test("OpenRouter can still use the OMP environment when OMP's meter is off", async () => {
+    manager.applyMutableProviderConfig({
+      omp: { enabled: true, instanceSettings: {}, env: { OMP_HOME: "/work" } },
+    });
+    const target = { provider: "omp", model: "openrouter/example" };
+    expect(await manager.resolveTargetUsageScope(target, new Set(["omp"]))).toMatchObject({
+      ...target,
+      env: { OMP_HOME: "/work" },
+    });
   });
 
   test("a hook-only instance with no env or command of its own is still discovered", async () => {
