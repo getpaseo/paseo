@@ -872,10 +872,21 @@ interface GitHubPollQuery {
   fragments?: string;
 }
 
+const GraphqlBatchErrorsSchema = z.array(
+  z.object({
+    path: z.array(z.union([z.string(), z.number()])).optional(),
+  }),
+);
+
+interface GraphqlBatchErrors {
+  hasGlobalError: boolean;
+  aliasErrors: Set<string>;
+}
+
 interface GitHubPollResponse {
   cwd: string;
   aliases: Record<string, unknown>;
-  stdout: string;
+  errors: GraphqlBatchErrors;
   rateLimit: z.infer<typeof GitHubGraphqlRateLimitSchema> | null;
   paused: boolean;
 }
@@ -981,27 +992,35 @@ function shouldRetryMissingBatchRepository(input: {
   );
 }
 
-function hasPathlessGraphqlError(stdout: string): boolean {
+function classifyGraphqlBatchErrors(stdout: string): GraphqlBatchErrors {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stdout);
+    parsed = JSON.parse(stdout || "{}");
   } catch {
-    return false;
+    return { hasGlobalError: true, aliasErrors: new Set() };
   }
   if (!parsed || typeof parsed !== "object") {
-    return false;
+    return { hasGlobalError: true, aliasErrors: new Set() };
   }
-  const errors = (parsed as Record<string, unknown>).errors;
-  if (!Array.isArray(errors)) {
-    return false;
+  const rawErrors = (parsed as Record<string, unknown>).errors;
+  if (rawErrors === undefined) {
+    return { hasGlobalError: false, aliasErrors: new Set() };
   }
-  return errors.some((error) => {
-    if (!error || typeof error !== "object") {
-      return true;
+  const errors = GraphqlBatchErrorsSchema.safeParse(rawErrors);
+  if (!errors.success) {
+    return { hasGlobalError: true, aliasErrors: new Set() };
+  }
+  const aliasErrors = new Set<string>();
+  let hasGlobalError = false;
+  for (const error of errors.data) {
+    const alias = error.path?.[0];
+    if (typeof alias !== "string") {
+      hasGlobalError = true;
+    } else {
+      aliasErrors.add(alias);
     }
-    const path = (error as Record<string, unknown>).path;
-    return !Array.isArray(path) || typeof path[0] !== "string";
-  });
+  }
+  return { hasGlobalError, aliasErrors };
 }
 
 function parseGraphqlBatchRateLimit(
@@ -2028,7 +2047,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     );
     const exactSlots = GITHUB_POLL_BATCH_MAX - workspaceSlots;
     await Promise.all([
-      ...legacyTargets.map((target) => runGitHubPoll(target)),
+      ...legacyTargets.map((target) => runGitHubPoll(target, startedAt)),
       runGitHubPollGroup(entries, startedAt, read, workspaceSlots),
       runWatchedChangeRequests(host, urls, startedAt, read, exactSlots),
     ]);
@@ -2124,15 +2143,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             selections: () =>
               selections.filter(({ url }) => isObserved(url)).map(({ graphql }) => graphql),
           });
+          if (response.errors.hasGlobalError) {
+            throw new Error("GitHub could not complete the polling request.");
+          }
           const data = { ...response.aliases };
-          const errors = z
-            .array(z.object({ path: z.array(z.union([z.string(), z.number()])).optional() }))
-            .optional()
-            .parse(JSON.parse(response.stdout).errors);
-          for (const error of errors ?? []) {
-            const alias = error.path?.[0];
-            if (typeof alias !== "string")
-              throw new Error("GitHub could not complete the polling request.");
+          for (const alias of response.errors.aliasErrors) {
             delete data[alias];
           }
           return data;
@@ -2279,9 +2294,10 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         stdout = error instanceof GitHubCommandError ? (error.stdout ?? "") : "";
         aliases = partial;
       }
+      const errors = classifyGraphqlBatchErrors(stdout);
       const rateLimit = parseGraphqlBatchRateLimit(stdout);
       const paused = rateLimit ? pauseGitHubPollsAtReserve(host, rateLimit) : false;
-      return { cwd, stdout, aliases, rateLimit, paused };
+      return { cwd, aliases, errors, rateLimit, paused };
     });
   }
 
@@ -2342,12 +2358,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       args,
       startedAt,
       batchCwd: response.cwd,
-      allowMissingRepoFallback: !hasPathlessGraphqlError(response.stdout),
+      allowMissingRepoFallback: !response.errors.hasGlobalError,
     });
     if (distribution.pendingChecks.length > 0) {
       await loadBatchPullRequestChecks(distribution.pendingChecks, startedAt, response.cwd);
     }
-    await Promise.all(distribution.legacyFallback.map((target) => runGitHubPoll(target)));
+    await Promise.all(
+      distribution.legacyFallback.map((target) => runGitHubPoll(target, startedAt)),
+    );
     if (distribution.redirected.length > 0) {
       await runGitHubPollBatch(distribution.redirected, startedAt, read);
     }
@@ -2680,11 +2698,20 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     });
   }
 
-  async function runGitHubPoll(target: GitHubPollTarget): Promise<void> {
+  async function runGitHubPoll(target: GitHubPollTarget, startedAt: number): Promise<void> {
     const cwd = target.cwd;
     const host = peekRepoHost(cwd).value ?? "github.com";
+    const cacheKey = getPollTargetKey(target);
     try {
       await queueHostPoll(host, async () => {
+        // Fast-poll cadence (20s) is shorter than the default response cache TTL
+        // (30s). Drop a pre-cycle cache entry so due per-target polls and batch
+        // fallbacks actually re-read from this checkout instead of replaying
+        // stale status, while preserving any fresher direct read started later.
+        const cachedEntry = cache.get(cacheKey);
+        if (cachedEntry && cachedEntry.expiresAt - ttlMs <= startedAt) {
+          cache.delete(cacheKey);
+        }
         try {
           await api.getCurrentPullRequestStatus({
             cwd,
