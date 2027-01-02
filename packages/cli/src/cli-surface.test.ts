@@ -268,7 +268,7 @@ describe("canonical CLI surface", () => {
     expect((await createCli()).helpInformation()).toContain("--host <host>");
   });
 
-  it("shows project, workspace, and heartbeat commands while hiding worktree compatibility and empty speech stub", async () => {
+  it("shows project, workspace, and heartbeat commands while hiding worktree compatibility", async () => {
     const cli = await createCli();
     const help = cli.helpInformation();
     expect(help).toContain("project");
@@ -276,6 +276,14 @@ describe("canonical CLI surface", () => {
     expect(help).toContain("heartbeat");
     expect(help).not.toContain("worktree");
     expect(help).not.toContain("speech");
+  });
+
+  it("rejects removed speech command instead of exiting silently", async () => {
+    const cli = await createCliForArgv(["speech"]);
+    throwInsteadOfExiting(cli);
+    await expect(cli.parseAsync(["node", "paseo", "speech"])).rejects.toMatchObject({
+      code: "commander.unknownCommand",
+    });
   });
 
   it("offers identical top-level and daemon config reload commands", async () => {

@@ -296,13 +296,6 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/plugin/index.js")).createPluginCommand(),
   },
   {
-    name: "speech",
-    args: [],
-    description: "Speech commands",
-    hidden: true,
-    load: async () => (await import("./commands/speech/index.js")).createSpeechCommand(),
-  },
-  {
     name: "project",
     args: [],
     description: "Manage projects",
