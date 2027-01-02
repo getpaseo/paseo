@@ -189,6 +189,15 @@ describe("agent MCP caller resolver", () => {
 
     expect(
       await resolveAgentMcpCaller({
+        authorizationHeader: undefined,
+        queryCallerAgentId: "agent-1",
+        resolveAgentToken,
+        accessService,
+      }),
+    ).toEqual({ kind: "unauthorized" });
+
+    expect(
+      await resolveAgentMcpCaller({
         authorizationHeader: "Basic dXNlcjpwYXNz",
         queryCallerAgentId: undefined,
         resolveAgentToken,

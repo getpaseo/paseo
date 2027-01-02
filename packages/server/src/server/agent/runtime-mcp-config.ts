@@ -33,6 +33,13 @@ export function stripInternalPaseoMcpServer(config: AgentSessionConfig): AgentSe
 
 export function withRuntimePaseoMcpServer(params: {
   config: AgentSessionConfig;
+  /**
+   * Scopes the injected loopback URL (`?callerAgentId=<agentId>`) per agent so
+   * MCP clients that cache tool descriptors by URL and header names do not
+   * serve one agent's tool list to another. Server-side identity remains bound
+   * to `mcpAuthToken` and verified against `callerAgentId`.
+   */
+  agentId: string;
   mcpBaseUrl: string | null;
   /**
    * Per-agent capability token authenticating the injected connection to the
@@ -50,7 +57,7 @@ export function withRuntimePaseoMcpServer(params: {
     mcpServers: {
       [PASEO_MCP_SERVER_NAME]: {
         type: "http",
-        url: params.mcpBaseUrl,
+        url: scopeAgentMcpUrl(params.mcpBaseUrl, params.agentId),
         ...(params.mcpAuthToken
           ? { headers: { Authorization: `Bearer ${params.mcpAuthToken}` } }
           : {}),
@@ -58,6 +65,15 @@ export function withRuntimePaseoMcpServer(params: {
       ...storedConfig.mcpServers,
     },
   };
+}
+
+function scopeAgentMcpUrl(mcpBaseUrl: string, agentId: string): string {
+  if (agentId.trim().length === 0) {
+    return mcpBaseUrl;
+  }
+  const url = new URL(mcpBaseUrl);
+  url.searchParams.set("callerAgentId", agentId);
+  return url.toString();
 }
 
 function isInternalPaseoMcpServer(config: McpServerConfig): boolean {

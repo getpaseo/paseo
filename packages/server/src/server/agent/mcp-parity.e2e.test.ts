@@ -732,10 +732,11 @@ describe("Suite A: Core Fixes", () => {
       );
       agentId = snapshot.id;
 
-      const expectedUrl = new URL(
-        "/_internal/mcp/agents",
-        `http://${formatHostForHttpUrl(listenTarget!.host)}:${listenTarget!.port}`,
-      ).toString();
+      const expectedUrl = buildExpectedAgentMcpUrl({
+        host: listenTarget!.host,
+        port: listenTarget!.port,
+        agentId,
+      });
       const expectedToken = daemonHandle.daemon.agentManager.getAgentMcpToken(agentId);
       expect(expectedToken).toBeTruthy();
 
