@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { type AcpSessionObserverEvent, runAcpProvider } from "@getpaseo/plugin/server/acp";
-import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderConnection,
+  ProviderEvent,
+  ProviderPersistence,
+} from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { antigravityLoadReplayEndsAtResponse, createAntigravityProvider } from "./provider.js";
 import { createAntigravitySubagentObserver, resolveAntigravityAppDataDir } from "./subagents.js";
@@ -440,36 +444,70 @@ it("publishes Antigravity skills separately from built-in commands", async () =>
   }
 });
 
-it.each([true, false])(
-  "loads a saved stream-JSON session with ACP system prompt support %s",
-  async (supportsSystemPrompt) => {
-    const { directory, launch } = await launchAgent(`
-      if (process.argv.includes("--version")) {
-        console.log("1.5.18");
-        process.exit(0);
-      }
-      const { appendFileSync } = require("node:fs");
-      const { createInterface } = require("node:readline");
-      const configOptions = [
-        { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon",
-          options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "gemini-3.8-flash", name: "Gemini 3.8 Flash" }, { value: "gemini-4-neon-high", name: "Gemini 4 Neon High" }] },
-        { id: "thought_level", name: "Thinking", category: "thought_level", type: "select", currentValue: "low",
-          options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
-        { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "accept-edits",
-          options: [{ value: "default", name: "Default" }, { value: "accept-edits", name: "Accept edits" }] },
-      ];
-      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
-      createInterface({ input: process.stdin }).on("line", (line) => {
-        appendFileSync(process.env.CAPTURE, line + "\\n");
-        const { id, method, params } = JSON.parse(line);
-        switch (method) {
-          case "initialize":
-            send({ id, result: { protocolVersion: 1, agentCapabilities: {
-              loadSession: true,
-              _meta: { antigravity: { systemPrompt: { append: ${supportsSystemPrompt} } } },
-            } } });
-            break;
-          case "session/load":
+interface CapturedAcpRequest {
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+async function capturedAcpRequests(
+  capture: string,
+  startLine: number,
+): Promise<CapturedAcpRequest[]> {
+  const text = await readFile(capture, "utf8");
+  return text
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .slice(startLine)
+    .map((line) => JSON.parse(line) as CapturedAcpRequest);
+}
+
+const antigravitySessionAcpScript = ({
+  supportsSystemPrompt,
+  replaySavedHistory = false,
+}: {
+  supportsSystemPrompt: boolean;
+  replaySavedHistory?: boolean;
+}) => `
+  if (process.argv.includes("--version")) {
+    console.log("1.5.18");
+    process.exit(0);
+  }
+  const { appendFileSync } = require("node:fs");
+  const { createInterface } = require("node:readline");
+  const configOptions = [
+    { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon",
+      options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "gemini-3.8-flash", name: "Gemini 3.8 Flash" }, { value: "gemini-4-neon-high", name: "Gemini 4 Neon High" }] },
+    { id: "thought_level", name: "Thinking", category: "thought_level", type: "select", currentValue: "low",
+      options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+    { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "accept-edits",
+      options: [{ value: "default", name: "Default" }, { value: "accept-edits", name: "Accept edits" }] },
+  ];
+  const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+  createInterface({ input: process.stdin }).on("line", (line) => {
+    appendFileSync(process.env.CAPTURE, line + "\\n");
+    const { id, method, params } = JSON.parse(line);
+    switch (method) {
+      case "initialize":
+        send({ id, result: { protocolVersion: 1, agentCapabilities: {
+          loadSession: true,
+          _meta: { antigravity: { systemPrompt: { append: ${supportsSystemPrompt} } } },
+        } } });
+        break;
+      case "session/new":
+        if (process.env.FAIL_NEW === "1") {
+          send({ id, error: { code: -32000, message: "new failed" } });
+        } else {
+          send({ id, result: { sessionId: "created-conversation", configOptions } });
+          send({ method: "session/update", params: { sessionId: "created-conversation", update: {
+            sessionUpdate: "available_commands_update", availableCommands: [] } } });
+        }
+        break;
+      case "session/load":
+        if (params.sessionId === "fail-load") {
+          send({ id, error: { code: -32000, message: "load failed" } });
+        } else {
+          if (${replaySavedHistory}) {
             send({ method: "session/update", params: { sessionId: params.sessionId, update: {
               sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Saved reply" },
             } } });
@@ -477,18 +515,31 @@ it.each([true, false])(
               sessionUpdate: "tool_call", toolCallId: "write", name: "write_file", title: "File notes.txt",
               status: "completed", kind: "edit", rawInput: { Path: "/repo/notes.txt", Content: "hello" },
             } } });
-            send({ id, result: { configOptions } });
-            break;
-          case "session/set_config_option":
-            configOptions.find(option => option.id === params.configId).currentValue = params.value;
-            send({ id, result: { configOptions } });
-            break;
-          case "session/close":
-            send({ id, result: {} });
-            break;
+          }
+          send({ id, result: { configOptions } });
+          if (!${replaySavedHistory}) {
+            send({ method: "session/update", params: { sessionId: params.sessionId, update: {
+              sessionUpdate: "available_commands_update", availableCommands: [] } } });
+          }
         }
-      });
-    `);
+        break;
+      case "session/set_config_option":
+        configOptions.find(option => option.id === params.configId).currentValue = params.value;
+        send({ id, result: { configOptions } });
+        break;
+      case "session/close":
+        send({ id, result: {} });
+        break;
+    }
+  });
+`;
+
+it.each([true, false])(
+  "loads a saved stream-JSON session with ACP system prompt support %s",
+  async (supportsSystemPrompt) => {
+    const { directory, launch } = await launchAgent(
+      antigravitySessionAcpScript({ supportsSystemPrompt, replaySavedHistory: true }),
+    );
     const provider = createAntigravityProvider();
     expect(await provider.status!({ launch })).toMatchObject({ available: true });
     const connection = await provider.connect({
@@ -586,16 +637,192 @@ it.each([true, false])(
       });
       const load = requests.find((request) => request.method === "session/load");
       expect(load.params.sessionId).toBe("saved-conversation");
-      expect(load.params._meta).toEqual(
-        supportsSystemPrompt
-          ? { antigravity: { systemPrompt: { append: "A test system instruction" } } }
-          : undefined,
-      );
+      expect(load.params._meta).toBeUndefined();
     } finally {
       await connection.close();
     }
   },
 );
+
+async function openAntigravitySession(
+  connection: ProviderConnection,
+  events: ProviderEvent[],
+  capture: string,
+  input: {
+    sessionId: string;
+    cwd: string;
+    env?: Record<string, string>;
+    systemPrompt?: string;
+    persistence?: ProviderPersistence;
+  },
+): Promise<{ requests: CapturedAcpRequest[]; settled: ProviderEvent }> {
+  const before = (await capturedAcpRequests(capture, 0)).length;
+  events.length = 0;
+  await connection.send({
+    type: "session.open",
+    requestId: `open-${input.sessionId}`,
+    sessionId: input.sessionId,
+    history: "skip",
+    ...(input.persistence ? { persistence: input.persistence } : {}),
+    config: {
+      cwd: input.cwd,
+      env: input.env ?? {},
+      mcpServers: {},
+      settings: {},
+      persist: true,
+      ...(input.systemPrompt !== undefined ? { systemPrompt: input.systemPrompt } : {}),
+    },
+  });
+  await expect.poll(() => events.find(isSettledEvent), { timeout: 3_000 }).toBeDefined();
+  const settled = events.find(isSettledEvent);
+  if (!settled) throw new Error("ACP session open did not settle");
+  const requests = (await capturedAcpRequests(capture, before)).filter(
+    (captured) => captured.method === "session/new" || captured.method === "session/load",
+  );
+  if (requests.length === 0) throw new Error("ACP session open request was not captured");
+  return { requests, settled };
+}
+
+function onlyOpenRequest(requests: readonly CapturedAcpRequest[]): CapturedAcpRequest {
+  expect(requests).toHaveLength(1);
+  const request = requests[0];
+  if (!request) throw new Error("Expected a single ACP session open request");
+  return request;
+}
+
+it("appends the system prompt only when ACP dispatches session/new", async () => {
+  const { directory, launch } = await launchAgent(
+    antigravitySessionAcpScript({ supportsSystemPrompt: true }),
+  );
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["session.configure", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    const created = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "created",
+      cwd: directory,
+      systemPrompt: "ALPHA",
+    });
+    const createdRequest = onlyOpenRequest(created.requests);
+    expect(createdRequest.method).toBe("session/new");
+    expect(createdRequest.params?._meta).toEqual({
+      antigravity: { systemPrompt: { append: "ALPHA" } },
+    });
+    expect(created.settled).toMatchObject({ type: "session.ready" });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "session.opened",
+        persistence: { version: 1, data: { sessionId: "created-conversation" } },
+      }),
+    );
+
+    const reopenSame = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "reopen-same",
+      cwd: directory,
+      systemPrompt: "ALPHA",
+      persistence: { version: 1, data: { sessionId: "created-conversation" } },
+    });
+    const reopenRequest = onlyOpenRequest(reopenSame.requests);
+    expect(reopenRequest.method).toBe("session/load");
+    expect(reopenRequest.params?.sessionId).toBe("created-conversation");
+    expect(reopenRequest.params?.cwd).toBe(directory);
+    expect(reopenRequest.params?._meta).toBeUndefined();
+
+    const futureVersion = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "future-version",
+      cwd: directory,
+      systemPrompt: "ALPHA",
+      persistence: { version: 2, data: { sessionId: "saved" } },
+    });
+    expect(onlyOpenRequest(futureVersion.requests).method).toBe("session/load");
+    expect(onlyOpenRequest(futureVersion.requests).params?._meta).toBeUndefined();
+
+    const emptyPrompt = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "empty-prompt",
+      cwd: directory,
+      systemPrompt: "",
+    });
+    expect(onlyOpenRequest(emptyPrompt.requests).method).toBe("session/new");
+    expect(onlyOpenRequest(emptyPrompt.requests).params?._meta).toBeUndefined();
+
+    const whitespacePrompt = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "whitespace-prompt",
+      cwd: directory,
+      systemPrompt: "   \n\t  ",
+    });
+    expect(onlyOpenRequest(whitespacePrompt.requests).method).toBe("session/new");
+    expect(onlyOpenRequest(whitespacePrompt.requests).params?._meta).toBeUndefined();
+
+    const missingPrompt = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "missing-prompt",
+      cwd: directory,
+    });
+    expect(onlyOpenRequest(missingPrompt.requests).method).toBe("session/new");
+    expect(onlyOpenRequest(missingPrompt.requests).params?._meta).toBeUndefined();
+
+    const failedNew = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "failed-new",
+      cwd: directory,
+      env: { FAIL_NEW: "1" },
+      systemPrompt: "ALPHA",
+    });
+    expect(failedNew.requests.map((request) => request.method)).toEqual(["session/new"]);
+    expect(failedNew.settled).toMatchObject({ type: "request.failed" });
+    expect(events.some((event) => event.type === "session.opened")).toBe(false);
+
+    const failedLoad = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "failed-load",
+      cwd: directory,
+      systemPrompt: "ALPHA",
+      persistence: { version: 1, data: { sessionId: "fail-load" } },
+    });
+    expect(failedLoad.requests.map((request) => request.method)).toEqual(["session/load"]);
+    expect(failedLoad.settled).toMatchObject({ type: "request.failed" });
+    expect(events.some((event) => event.type === "session.opened")).toBe(false);
+
+    const coldRecovery = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "cold-recovery",
+      cwd: directory,
+      systemPrompt: "ALPHA",
+    });
+    const coldRecoveryRequest = onlyOpenRequest(coldRecovery.requests);
+    expect(coldRecoveryRequest.method).toBe("session/new");
+    expect(coldRecoveryRequest.params?._meta).toEqual({
+      antigravity: { systemPrompt: { append: "ALPHA" } },
+    });
+    expect(coldRecovery.settled).toMatchObject({ type: "session.ready" });
+  } finally {
+    await connection.close();
+  }
+});
+
+it("does not append the system prompt when the agent lacks the append capability", async () => {
+  const { directory, launch } = await launchAgent(
+    antigravitySessionAcpScript({ supportsSystemPrompt: false }),
+  );
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["session.configure", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    const created = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "created",
+      cwd: directory,
+      systemPrompt: "ALPHA",
+    });
+    expect(onlyOpenRequest(created.requests).method).toBe("session/new");
+    expect(onlyOpenRequest(created.requests).params?._meta).toBeUndefined();
+  } finally {
+    await connection.close();
+  }
+});
 
 const completedToolCalls = [
   {
