@@ -260,6 +260,10 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
         ? readLegacyLocalCredential(home)
         : await resolveLegacyLocalCredentialForPreIpcEndpoint(home, host);
   }
+  const webSocketAgent =
+    options.target.kind === "endpoint"
+      ? (await import("@getpaseo/server/network")).createWebSocketProxyAgent()
+      : undefined;
   const client = createLeanHostClient(host, {
     clientId: await getOrCreateCliClientId(home),
     clientType: "cli",
@@ -271,6 +275,7 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
     },
     ...(password ? { password } : {}),
     ...(legacyLocalCredential ? { legacyLocalCredential } : {}),
+    ...(webSocketAgent ? { webSocketAgent } : {}),
     // Owner IPC admits without a key; password-only CLI commands stay stateless instead of
     // silently enrolling a lasting device key, while invite and key-auth flows use the key store.
     // An invite enrolls a new key, so one home can move to another account on a host.
