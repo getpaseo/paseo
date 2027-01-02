@@ -13556,6 +13556,7 @@ describe("native archive across Codex profiles sharing a thread", () => {
     const blockerB = randomUUID();
     const ab = randomUUID();
     const ba = randomUUID();
+    const other2 = randomUUID();
     await f.storage.upsert({
       ...f.base,
       id: blockerA,
@@ -13574,16 +13575,6 @@ describe("native archive across Codex profiles sharing a thread", () => {
     });
     await f.storage.upsert({
       ...f.base,
-      id: ab,
-      archivedAt: f.stamp,
-      provider: f.personal.provider,
-      persistence: { provider: f.personal.provider, sessionId: "ab-a", nativeHandle: "thread-a" },
-      previousSessions: [
-        { provider: f.work.provider, sessionId: "ab-b", nativeHandle: "thread-b" },
-      ],
-    });
-    await f.storage.upsert({
-      ...f.base,
       id: ba,
       archivedAt: f.stamp,
       provider: f.work.provider,
@@ -13592,29 +13583,69 @@ describe("native archive across Codex profiles sharing a thread", () => {
         { provider: f.personal.provider, sessionId: "ba-a", nativeHandle: "thread-a" },
       ],
     });
+    await f.storage.upsert({
+      ...f.base,
+      id: other2,
+      provider: f.work.provider,
+      persistence: { provider: f.work.provider, sessionId: "other-2" },
+    });
 
     // Hold both individual thread locks before queueing two operations that list the threads in opposite orders.
     const holdA = f.manager.archiveAgent(blockerA);
     const holdB = f.manager.archiveAgent(blockerB);
     await Promise.all([pausedA.promise, pausedB.promise]);
 
-    const restoreAB = f.manager.unarchiveSnapshot(ab);
-    const restoreBA = f.manager.unarchiveSnapshot(ba);
-    // Let both queued restores finish their storage reads and enter the lock queues before releasing the blockers.
+    await f.storage.upsert({
+      ...f.base,
+      id: ab,
+      provider: f.personal.provider,
+      persistence: { provider: f.personal.provider, sessionId: "ab-a", nativeHandle: "thread-a" },
+      previousSessions: [
+        { provider: f.work.provider, sessionId: "ab-b", nativeHandle: "thread-b" },
+      ],
+    });
+
+    const abArchived = deferred<void>();
+    const unsubscribe = f.storage.onRecordChange((change) => {
+      if (change.next?.id === ab && change.next.archivedAt) abArchived.resolve();
+    });
+    onTestFinished(unsubscribe);
+
+    const archiveAB = f.manager.archiveAgent(ab);
+    await abArchived.promise;
+    unsubscribe();
+    // Let the queued archive finish entering its lock queue before starting the opposite-order restore.
     await f.manager.archiveAgent(f.other);
+
+    // Wait for `restoreBA` to complete its final handle ownership check (`thread-a`) before
+    // flushing its continuation into `withNativeArchiveLocks`, ensuring both operations overlap on the locks.
+    const restoreCheckedLastHandle = deferred<void>();
+    const origListByProviderSession = f.storage.listByProviderSession.bind(f.storage);
+    const listSpy = vi
+      .spyOn(f.storage, "listByProviderSession")
+      .mockImplementation(async (provider, handle, opts) => {
+        const result = await origListByProviderSession(provider, handle, opts);
+        if (handle === "thread-a") restoreCheckedLastHandle.resolve();
+        return result;
+      });
+    onTestFinished(() => listSpy.mockRestore());
+
+    const restoreBA = f.manager.unarchiveSnapshot(ba);
+    await restoreCheckedLastHandle.promise;
+    listSpy.mockRestore();
+    // One unrelated storage-backed archive guarantees `restoreBA` has synchronously queued on the lock.
+    await f.manager.archiveAgent(other2);
 
     resumeA.resolve();
     resumeB.resolve();
-    await Promise.all([holdA, holdB, restoreAB, restoreBA]);
+    await Promise.all([holdA, holdB, archiveAB, restoreBA]);
 
-    expect((await f.storage.get(ab))?.archivedAt).toBeNull();
+    expect((await f.storage.get(ab))?.archivedAt).toEqual(expect.any(String));
     expect((await f.storage.get(ba))?.archivedAt).toBeNull();
     expect(f.personal.unarchivedHandles).toEqual([
-      { provider: "codex", sessionId: "ab-a", nativeHandle: "thread-a" },
       { provider: "codex", sessionId: "ba-a", nativeHandle: "thread-a" },
     ]);
     expect(f.work.unarchivedHandles).toEqual([
-      { provider: "codex-work", sessionId: "ab-b", nativeHandle: "thread-b" },
       { provider: "codex-work", sessionId: "ba-b", nativeHandle: "thread-b" },
     ]);
   });
