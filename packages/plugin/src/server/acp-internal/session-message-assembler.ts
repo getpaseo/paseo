@@ -192,6 +192,15 @@ export class AcpSessionMessageAssembler {
     return renderSessionMessageContent(buffer.content).length > 0;
   }
 
+  getPendingSenderSessionId(targetSessionId: string, messageId?: string | null): string | null {
+    const targetId =
+      typeof messageId === "string" && messageId.length > 0
+        ? messageId
+        : this.activeMessageIdBySession.get(targetSessionId);
+    if (targetId === undefined) return null;
+    return this.pendingBySession.get(targetSessionId)?.get(targetId)?.senderSessionId ?? null;
+  }
+
   flushMessage(targetSessionId: string, messageId?: string | null): AcpAssembledMessage[] {
     const targetId =
       typeof messageId === "string" && messageId.length > 0

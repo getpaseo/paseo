@@ -4568,12 +4568,21 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
         .flatMap((message) => this.translateAssembledSessionMessage(message)),
     ];
 
-    // Outside an active turn or replay window (e.g. parent-only post-idle
-    // replies or chunked replies ended by a participant-only upsert), no
-    // further frame is guaranteed to flush the assembled message.
+    // Outside an active turn or replay window, flush complete standalone
+    // replies immediately once neither target nor sender child is still running
+    // (e.g. post-idle parent-only replies). Keep messages from still-active
+    // children buffered until their flush/idle boundary so later chunks arrive whole.
+    const senderSessionId = this.sessionMessages.getPendingSenderSessionId(
+      targetSessionId,
+      update.messageId,
+    );
+    const participantStillActive =
+      this.subagents.getChild(targetSessionId)?.isActive === true ||
+      (senderSessionId !== null && this.subagents.getChild(senderSessionId)?.isActive === true);
     if (
       !this.isReplayingHistory &&
       this.activeForegroundTurnId === null &&
+      !participantStillActive &&
       update.sessionUpdate === "session_message" &&
       this.sessionMessages.hasRenderableActiveMessage(targetSessionId, update.messageId)
     ) {
