@@ -74,7 +74,7 @@ import {
   usePanelStore,
   type MobilePanelView,
 } from "@/stores/panel-store";
-import { hasSoftwareKeyboard } from "@/keyboard";
+import { hasSoftwareKeyboard, supportsConfigurableComposerSendKeys } from "@/keyboard";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useShallow } from "zustand/shallow";
 import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
@@ -107,6 +107,7 @@ import {
   type ComposerKeyPressEvent,
   type MessageInputRef,
 } from "./input/input";
+import { useComposerAutocompleteOverlay } from "./autocomplete-overlay";
 import type { ImageAttachment, MessagePayload, TextReplacement } from "./types";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { DraftCommandTarget } from "@/agent-commands";
@@ -676,6 +677,8 @@ function ComposerAutocompleteBindingInner({
   configuration,
   inputRef,
   show,
+  isInputFocused,
+  isEditorCovered,
   onKeyReservationChange,
   ref,
 }: {
@@ -688,6 +691,8 @@ function ComposerAutocompleteBindingInner({
   >;
   inputRef: React.RefObject<MessageInputRef | null>;
   show: boolean;
+  isInputFocused: boolean;
+  isEditorCovered: boolean;
   onKeyReservationChange: (keys: readonly PromptReservedKey[]) => void;
   ref: React.Ref<ComposerAutocompleteHandle>;
 }) {
@@ -714,6 +719,21 @@ function ComposerAutocompleteBindingInner({
     isShown,
     handleKeyPress,
   ]);
+  useComposerAutocompleteOverlay({
+    enabled: !supportsConfigurableComposerSendKeys,
+    isShown,
+    isInputFocused,
+    isEditorCovered,
+    keys: autocomplete.handledKeys,
+    getInputSnapshot: () => {
+      const snapshot = inputRef.current?.getInputSnapshot();
+      if (snapshot) return snapshot;
+      const fallbackText = text.getSnapshot();
+      const pos = Math.min(cursor.getState(), fallbackText.length);
+      return { text: fallbackText, selection: { start: pos, end: pos } };
+    },
+    onKeyPress: handleKeyPress,
+  });
   const selectOption = autocomplete.onSelectOption;
   const onSelect = useCallback(
     (option: AutocompleteOption) => {
@@ -1277,6 +1297,9 @@ function ComposerContentImpl({
     () => textSource.getSnapshot().trim().length > 0,
   );
   const [isInputFocused, setIsInputFocused] = useKeyedState(targetKey, false);
+  // Driven directly by MessageInput's mounted overlay state (unkeyed so a host switch that keeps
+  // the same dictation target does not reset coverage to false while the overlay stays visible).
+  const [isEditorCovered, setIsEditorCovered] = useState(false);
   const cursor = useKeyedObject(targetKey, createCursorStore);
   const cursorPublication = useMemo(
     () => new AfterPaintPublication<number>((position) => cursor.setState(position)),
@@ -2380,6 +2403,9 @@ function ComposerContentImpl({
       onAttentionInputFocus?.();
     }
   });
+  const handleOverlayVisibleChange = useStableEvent((visible: boolean) => {
+    setIsEditorCovered(visible);
+  });
 
   const handleLightboxClose = useCallback(() => {
     setLightboxMetadata(null);
@@ -2635,6 +2661,7 @@ function ComposerContentImpl({
         reservedKeys={reservedKeys}
         onSelectionChange={handleSelectionChange}
         onFocusChange={handleFocusChange}
+        onOverlayVisibleChange={handleOverlayVisibleChange}
         inputWrapperStyle={inputWrapperStyle}
         attachmentSlot={attachmentTray}
         inputMode={inputMode}
@@ -2712,6 +2739,8 @@ function ComposerContentImpl({
                   recall={recall}
                   inputRef={messageInputRef}
                   show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
+                  isInputFocused={isInputFocused}
+                  isEditorCovered={isEditorCovered}
                   onKeyReservationChange={setAutocompleteKeys}
                   ref={autocompleteRef}
                   configuration={autocompleteConfiguration}

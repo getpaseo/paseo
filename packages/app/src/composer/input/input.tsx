@@ -234,6 +234,7 @@ export interface MessageInputProps {
   /** Reports selection updates from user input and programmatic replacements. */
   onSelectionChange?: (selection: { start: number; end: number }) => void;
   onFocusChange?: (focused: boolean) => void;
+  onOverlayVisibleChange?: (visible: boolean) => void;
   onHeightChange?: (height: number) => void;
   /** Extra styles merged onto the input wrapper (e.g. elevated background). */
   inputWrapperStyle?: import("react-native").ViewStyle;
@@ -1190,6 +1191,7 @@ interface ResolvedMessageInputProps {
   reservedKeys: readonly PromptReservedKey[] | undefined;
   onSelectionChangeCallback: ((selection: { start: number; end: number }) => void) | undefined;
   onFocusChange: ((focused: boolean) => void) | undefined;
+  onOverlayVisibleChange: ((visible: boolean) => void) | undefined;
   onHeightChange: ((height: number) => void) | undefined;
   inputWrapperStyle: import("react-native").ViewStyle | undefined;
   attachmentSlot: React.ReactNode;
@@ -1246,6 +1248,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     reservedKeys: props.reservedKeys,
     onSelectionChangeCallback: props.onSelectionChange,
     onFocusChange: props.onFocusChange,
+    onOverlayVisibleChange: props.onOverlayVisibleChange,
     onHeightChange: props.onHeightChange,
     inputWrapperStyle: props.inputWrapperStyle,
     attachmentSlot: props.attachmentSlot,
@@ -1335,6 +1338,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       reservedKeys: callerReservedKeys,
       onSelectionChangeCallback,
       onFocusChange,
+      onOverlayVisibleChange,
       onHeightChange,
       inputWrapperStyle,
       attachmentSlot,
@@ -1697,6 +1701,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     }, [showDictationOverlay]);
     const showRealtimeOverlay = isRealtimeVoiceForCurrentAgent;
     const showOverlay = showDictationOverlay || showRealtimeOverlay;
+    const reportOverlayVisible = useStableEvent((visible: boolean) => {
+      onOverlayVisibleChange?.(visible);
+    });
+    useLayoutEffect(() => {
+      reportOverlayVisible(showOverlay);
+    }, [reportOverlayVisible, showOverlay]);
+    useEffect(() => () => reportOverlayVisible(false), [reportOverlayVisible]);
     const surfacePresentation = resolveComposerSurfacePresentation(showOverlay);
 
     useEffect(() => {
