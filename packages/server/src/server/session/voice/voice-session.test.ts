@@ -64,20 +64,61 @@ class FakeVoiceSttSession extends EventEmitter implements StreamingTranscription
 interface FakeVoiceHost extends VoiceSessionHost {
   readonly emitted: SessionOutboundMessage[];
   readonly spokenInput: Array<{ agentId: string; text: string }>;
+  readonly reloadCount: number;
+  pauseNextReload(): {
+    readonly started: Promise<void>;
+    resolve(): void;
+    reject(error: Error): void;
+  };
 }
 
 function createFakeHost(): FakeVoiceHost {
   const emitted: SessionOutboundMessage[] = [];
   const spokenInput: Array<{ agentId: string; text: string }> = [];
+  let reloadCount = 0;
+  let pendingReloadGate: {
+    markStarted: () => void;
+    wait: Promise<void>;
+  } | null = null;
   return {
     emitted,
     spokenInput,
+    get reloadCount() {
+      return reloadCount;
+    },
+    pauseNextReload() {
+      let markStarted = () => {};
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      let resolveGate = () => {};
+      let rejectGate = (_error: Error) => {};
+      const wait = new Promise<void>((resolve, reject) => {
+        resolveGate = resolve;
+        rejectGate = reject;
+      });
+      pendingReloadGate = { markStarted, wait };
+      return {
+        started,
+        resolve: resolveGate,
+        reject: rejectGate,
+      };
+    },
     emit: (msg) => {
       emitted.push(msg);
     },
     loadAgent: async (agentId) =>
       ({ id: agentId, config: { systemPrompt: undefined } }) as unknown as ManagedAgent,
-    reloadAgentSession: async (agentId) => ({ id: agentId }) as unknown as ManagedAgent,
+    reloadAgentSession: async (agentId) => {
+      reloadCount += 1;
+      const gate = pendingReloadGate;
+      pendingReloadGate = null;
+      if (gate) {
+        gate.markStarted();
+        await gate.wait;
+      }
+      return { id: agentId } as unknown as ManagedAgent;
+    },
     rewriteClosedAgentConfig: async () => {},
     sendSpokenInput: async (agentId, text) => {
       spokenInput.push({ agentId, text });
@@ -216,21 +257,14 @@ describe("VoiceSession streaming transcription", () => {
 
   test("applies voice mode switches in request order when turning on is slow", async () => {
     const { voiceSession, host } = createVoiceSession();
-    let finishReload = () => {};
-    const reloading = new Promise<void>((resolve) => {
-      finishReload = resolve;
-    });
-    const reload = vi.fn(async (agentId: string) => {
-      await reloading;
-      return { id: agentId } as unknown as ManagedAgent;
-    });
-    host.reloadAgentSession = reload;
+    const reload = host.pauseNextReload();
 
     const on = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-on");
-    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    await reload.started;
     const off = voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-off");
-    await settle();
-    finishReload();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(host.emitted.filter((m) => m.type === "set_voice_mode_response")).toEqual([]);
+    reload.resolve();
     await Promise.all([on, off]);
 
     const responses = host.emitted.flatMap((message) =>
@@ -243,31 +277,19 @@ describe("VoiceSession streaming transcription", () => {
       ["req-off", false],
     ]);
     expect(voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(false);
-    expect(reload).toHaveBeenCalledTimes(2);
+    expect(host.reloadCount).toBe(2);
     await voiceSession.cleanup();
   });
 
   test("continues processing queued voice mode switches after an earlier switch rejects", async () => {
     const { voiceSession, host } = createVoiceSession();
-    let failFirstReload = () => {};
-    const firstReloading = new Promise<void>((_, reject) => {
-      failFirstReload = () => reject(new Error("reload failed"));
-    });
-    let calls = 0;
-    const reload = vi.fn(async (agentId: string) => {
-      calls += 1;
-      if (calls === 1) {
-        await firstReloading;
-      }
-      return { id: agentId } as unknown as ManagedAgent;
-    });
-    host.reloadAgentSession = reload;
+    const reload = host.pauseNextReload();
 
     const first = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
-    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    await reload.started;
     const retry = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-retry");
 
-    failFirstReload();
+    reload.reject(new Error("reload failed"));
     await expect(first).rejects.toThrow("reload failed");
     await retry;
 
@@ -289,26 +311,18 @@ describe("VoiceSession streaming transcription", () => {
     const { voiceSession, host } = createVoiceSession();
     const loadAgent = vi.fn(host.loadAgent);
     host.loadAgent = loadAgent;
-    let finishReload = () => {};
-    const reloading = new Promise<void>((resolve) => {
-      finishReload = resolve;
-    });
-    const reload = vi.fn(async (agentId: string) => {
-      await reloading;
-      return { id: agentId } as unknown as ManagedAgent;
-    });
-    host.reloadAgentSession = reload;
+    const reload = host.pauseNextReload();
 
     const first = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-on-1");
-    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    await reload.started;
     const queued = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
 
     voiceSession.cancel();
-    finishReload();
+    reload.resolve();
     await Promise.all([first, queued]);
 
     expect(loadAgent).toHaveBeenCalledTimes(1);
-    expect(reload).toHaveBeenCalledTimes(2);
+    expect(host.reloadCount).toBe(2);
     expect(voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(false);
     expect(host.emitted.filter((m) => m.type === "set_voice_mode_response")).toEqual([]);
     await voiceSession.cleanup();
