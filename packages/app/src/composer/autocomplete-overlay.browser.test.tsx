@@ -7,6 +7,7 @@ import { ComposerKeyboardScopeProvider } from "@/composer/keyboard-scope";
 import type { TextReplacement } from "@/composer/types";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { dictationStore } from "@/dictation";
 import {
   PointerCapabilitiesProvider,
   type PointerCapabilitiesSource,
@@ -15,12 +16,13 @@ import { useAutocomplete } from "@/hooks/use-autocomplete";
 import { createHardwareKeyboardTestRig } from "@/keyboard/testing";
 import { promptCompletion } from "@/rich-text";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { installSyntheticMicrophone } from "@/test-utils/synthetic-microphone";
 import { MessageInput, type ComposerKeyPressEvent, type MessageInputRef } from "./input/input";
 import { useComposerAutocompleteOverlay } from "./autocomplete-overlay";
 
 vi.stubGlobal("React", React);
 
-const DICTATION_TARGET = { key: "draft", sendsTo: "draft", open: null };
+const DICTATION_TARGET = { key: "autocomplete-overlay-draft", sendsTo: "draft", open: null };
 const EMPTY_ATTACHMENTS: [] = [];
 const EMPTY_MENU_ITEMS: [] = [];
 function getEmptyMenuItems(): [] {
@@ -45,14 +47,14 @@ function FocusedComposerHarness({
   panelActive,
   paneFocused = panelActive,
   activeComposer,
-  isEditorCovered = false,
   inputHandleRef,
+  overlayVisibleStates,
 }: {
   panelActive: boolean;
   paneFocused?: boolean;
   activeComposer: boolean;
-  isEditorCovered?: boolean;
   inputHandleRef?: React.RefObject<MessageInputRef | null>;
+  overlayVisibleStates?: boolean[];
 }) {
   return (
     <CoreRegistriesProvider>
@@ -66,8 +68,8 @@ function FocusedComposerHarness({
                 isCommandCenterTarget={activeComposer}
               >
                 <ComposerFocusOverlayBridge
-                  isEditorCovered={isEditorCovered}
                   inputHandleRef={inputHandleRef}
+                  overlayVisibleStates={overlayVisibleStates}
                 />
                 <button type="button">Outside</button>
               </ComposerKeyboardScopeProvider>
@@ -80,17 +82,26 @@ function FocusedComposerHarness({
 }
 
 function ComposerFocusOverlayBridge({
-  isEditorCovered,
   inputHandleRef,
+  overlayVisibleStates,
 }: {
-  isEditorCovered: boolean;
   inputHandleRef?: React.RefObject<MessageInputRef | null>;
+  overlayVisibleStates?: boolean[];
 }) {
   const localInputRef = React.useRef<MessageInputRef | null>(null);
   const inputRef = inputHandleRef ?? localInputRef;
   const [value, setValue] = React.useState("/");
   const [isInputFocused, setIsInputFocused] = React.useState(false);
-  const [isInputOverlayVisible, setIsInputOverlayVisible] = React.useState(false);
+  const [isEditorCovered, setIsEditorCovered] = React.useState(false);
+  const handleOverlayVisibleChange = React.useCallback(
+    (visible: boolean) => {
+      setIsEditorCovered(visible);
+      if (overlayVisibleStates && overlayVisibleStates.at(-1) !== visible) {
+        overlayVisibleStates.push(visible);
+      }
+    },
+    [overlayVisibleStates],
+  );
 
   const completion = promptCompletion(value, value.length);
   const autocomplete = useAutocomplete<string, ComposerKeyPressEvent>({
@@ -113,7 +124,7 @@ function ComposerFocusOverlayBridge({
     enabled: true,
     isShown: true,
     isInputFocused,
-    isEditorCovered: isInputOverlayVisible || isEditorCovered,
+    isEditorCovered,
     keys: autocomplete.handledKeys,
     getInputSnapshot: () =>
       inputRef.current?.getInputSnapshot() ?? {
@@ -130,7 +141,7 @@ function ComposerFocusOverlayBridge({
       onChangeText={setValue}
       onSubmit={NOOP}
       onFocusChange={setIsInputFocused}
-      onOverlayVisibleChange={setIsInputOverlayVisible}
+      onOverlayVisibleChange={handleOverlayVisibleChange}
       attachments={EMPTY_ATTACHMENTS}
       cwd="/workspace"
       getAttachmentMenuItems={getEmptyMenuItems}
@@ -149,16 +160,24 @@ describe("composer autocomplete overlay focus and reveal lifecycle", () => {
     cleanup();
   });
 
-  it("claims overlay keys on real MessageInput focus, releases on blur/hide/cover without blurring, and inserts on Enter", async () => {
+  it("claims overlay keys on real MessageInput focus, releases on blur/hide/dictation, and inserts on Enter", async () => {
+    installSyntheticMicrophone();
     const rig = createHardwareKeyboardTestRig();
     const inputHandleRef = React.createRef<MessageInputRef | null>();
+    const overlayVisibleStates: boolean[] = [];
     try {
       const { rerender } = render(
-        <FocusedComposerHarness panelActive activeComposer inputHandleRef={inputHandleRef} />,
+        <FocusedComposerHarness
+          panelActive
+          activeComposer
+          inputHandleRef={inputHandleRef}
+          overlayVisibleStates={overlayVisibleStates}
+        />,
       );
 
       // Unfocused composer must not claim hardware keys even while `/` is in the draft.
       expect(rig.currentIosOverlayKeys()).toEqual([]);
+      expect(overlayVisibleStates).toEqual([false]);
 
       // Focusing MessageInput forwards onFocusChange(true) -> overlay claims autocomplete keys.
       const textbox = page.getByRole("textbox", { name: "Message agent..." });
@@ -167,26 +186,22 @@ describe("composer autocomplete overlay focus and reveal lifecycle", () => {
         .poll(() => rig.currentIosOverlayKeys())
         .toEqual(["ArrowUp", "ArrowDown", "Tab", "Enter", "Escape"]);
 
-      // Covering the editor (dictation/voice) releases keys without blurring the input, then reclaims.
-      rerender(
-        <FocusedComposerHarness
-          panelActive
-          activeComposer
-          isEditorCovered
-          inputHandleRef={inputHandleRef}
-        />,
-      );
-      expect(rig.currentIosOverlayKeys()).toEqual([]);
-      expect(inputHandleRef.current?.isFocused()).toBe(true);
+      // Starting real dictation drives MessageInput's own onOverlayVisibleChange(true),
+      // releasing autocomplete keys so Enter cannot accept suggestions over dictation.
+      const startFailure = await dictationStore.start({
+        target: DICTATION_TARGET,
+        serverId: "srv-1",
+        muteOutput: false,
+      });
+      expect(startFailure).toBeNull();
+      await expect.poll(() => overlayVisibleStates).toEqual([false, true]);
+      await expect.poll(() => rig.currentIosOverlayKeys()).toEqual([]);
+      act(() => rig.press("Enter"));
+      expect(inputHandleRef.current?.getText()).toBe("/");
 
-      rerender(
-        <FocusedComposerHarness
-          panelActive
-          activeComposer
-          isEditorCovered={false}
-          inputHandleRef={inputHandleRef}
-        />,
-      );
+      // Cancelling dictation clears MessageInput's overlay and restores fine-pointer focus and keys.
+      await dictationStore.cancel(DICTATION_TARGET.key);
+      await expect.poll(() => overlayVisibleStates).toEqual([false, true, false]);
       await expect
         .poll(() => rig.currentIosOverlayKeys())
         .toEqual(["ArrowUp", "ArrowDown", "Tab", "Enter", "Escape"]);
@@ -256,6 +271,7 @@ describe("composer autocomplete overlay focus and reveal lifecycle", () => {
       await expect.poll(() => inputHandleRef.current?.getText()).toBe("/help ");
       await expect.element(textbox).toHaveTextContent("/help");
     } finally {
+      await dictationStore.cancel(DICTATION_TARGET.key);
       cleanup();
       rig.cleanup();
     }
