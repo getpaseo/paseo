@@ -1464,6 +1464,25 @@ const openPullRequest = {
 } as const;
 
 describe("Fetch floor", () => {
+  it("leaves only the menu after merging a worktree with no configured remotes", () => {
+    const actions = buildGitActions(
+      createInput({
+        isPaseoOwnedWorktree: true,
+        isOnBaseBranch: false,
+        hasConfiguredRemote: false,
+      }),
+    );
+
+    expect(actions.primary).toBeNull();
+    expect(idsOf(actions)).not.toContain("fetch");
+  });
+
+  it("keeps Fetch for a configured remote even when the branch has no sync target", () => {
+    const actions = buildGitActions(createInput({ hasConfiguredRemote: true }));
+
+    expect(actions.primary?.id).toBe("fetch");
+  });
+
   it("is the primary action on a clean checkout at 0/0", () => {
     const actions = buildGitActions(createInput({ hasRemote: true }));
 

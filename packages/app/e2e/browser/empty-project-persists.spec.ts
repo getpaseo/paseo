@@ -195,7 +195,13 @@ test.describe("Project with no workspaces persists", () => {
       });
       await workspaceRow.click();
       await openChangesTreePanel(page);
-      await expect(page.getByTestId("changes-primary-cta")).toHaveAccessibleName("Fetch");
+      const actions = page.getByTestId("changes-actions-menu-trigger");
+      await expect(actions).toBeVisible();
+      await actions.click();
+      const menu = page.getByTestId("changes-primary-cta-menu");
+      await expect(menu.getByTestId("changes-menu-commit")).toBeVisible();
+      await expect(menu.getByTestId("changes-menu-fetch")).toHaveCount(0);
+      await page.keyboard.press("Escape");
 
       await archiveWorkspaceFromSidebar(page, workspace.workspaceId);
 

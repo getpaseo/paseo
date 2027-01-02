@@ -102,8 +102,7 @@ export function GitActionsSplitButton({ gitActions }: { gitActions: GitActions }
     return null;
   }
 
-  // COMPAT(checkoutRemoteOps): added in v0.23.0, remove after 2027-06-28. An older daemon has no
-  // Fetch to fall back on, so a checkout with nothing to do leaves only the menu.
+  // An idle checkout without a remote still needs access to the Git menu.
   if (!primary) {
     return (
       <DropdownMenu>

@@ -6983,6 +6983,9 @@ const CheckoutStatusCommonSchema = z.object({
   // How fetching this repository's remotes is going. Also absent when the daemon does not fetch
   // for this checkout, as when it has no remote.
   fetchState: CheckoutFetchStateSchema.optional(),
+  // Whether any remote is configured, regardless of name or branch tracking. Older daemons
+  // report only hasRemote (origin) and the remotes used by the current branch.
+  hasConfiguredRemote: z.boolean().optional(),
   baseRefExact: z.string().nullable().optional(),
   comparisonBaseRef: z.string().nullable().optional(),
   // The exact ref a worktree created from this repository starts from when no base is named:

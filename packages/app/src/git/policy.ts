@@ -213,6 +213,8 @@ export interface BuildGitActionsInput extends SyncRemotes {
   hasConflicts: boolean;
   /** Null when the daemon does not fetch for this checkout, or does not report it. */
   fetchState: CheckoutFetchState | null;
+  /** Older daemons only report origin and branch-specific remotes. */
+  hasConfiguredRemote?: boolean;
   /** The host can run Fetch, Sync, Pull (Rebase) and Force Push. */
   supportsRemoteOps: boolean;
   shipDefault: "merge" | "pr";
@@ -281,11 +283,15 @@ export function actionsWithoutPrimary(gitActions: GitActions): GitAction[] {
   );
 }
 
+function canFetch(input: BuildGitActionsInput): boolean {
+  return input.supportsRemoteOps && input.hasConfiguredRemote !== false;
+}
+
 function getActionGroups(input: BuildGitActionsInput): GitActionId[][] {
   const remoteOps = input.supportsRemoteOps;
   const feature = !input.isOnBaseBranch;
   const sync: GitActionId[] = [
-    ...(remoteOps ? (["fetch"] as const) : []),
+    ...(canFetch(input) ? (["fetch"] as const) : []),
     "pull",
     ...(remoteOps ? (["pull-rebase"] as const) : []),
     "push",
@@ -321,8 +327,7 @@ function getPullRequestActionIds(input: BuildGitActionsInput): GitActionId[] {
 }
 
 function getPrimaryActionId(input: BuildGitActionsInput): GitActionId | null {
-  // Fetch is the floor, so a clean checkout in sync still has a button.
-  const floor = input.supportsRemoteOps ? "fetch" : null;
+  const floor = canFetch(input) ? "fetch" : null;
   // Conflicts keep Commit in place, unavailable, until they are resolved.
   if (input.hasConflicts || input.hasUncommittedChanges) {
     return "commit";

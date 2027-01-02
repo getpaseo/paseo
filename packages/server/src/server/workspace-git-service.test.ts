@@ -195,6 +195,7 @@ function createCheckoutSnapshotFacts(cwd: string): CheckoutSnapshotFacts {
     comparisonBaseRef: null,
     branchRemoteName: "origin",
     branchMergeRef: "refs/heads/main",
+    hasConfiguredRemote: true,
     fetchRemotes: ["origin"],
     upstreamStatus: { state: "none" },
     pushTarget: null,

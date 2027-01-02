@@ -12225,6 +12225,7 @@ test("workspace PR status survives session cleanup and reconnect", async () => {
     comparisonBaseRef: null,
     branchRemoteName: "origin",
     branchMergeRef: "refs/heads/feature",
+    hasConfiguredRemote: true,
     fetchRemotes: ["origin"],
     upstreamStatus: { state: "none" },
     pushTarget: null,

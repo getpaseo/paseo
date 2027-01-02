@@ -47,6 +47,7 @@ function createFacts(cwd: string): CheckoutSnapshotFacts {
     comparisonBaseRef: null,
     branchRemoteName: null,
     branchMergeRef: null,
+    hasConfiguredRemote: false,
     fetchRemotes: [],
     upstreamStatus: { state: "none" },
     pushTarget: null,

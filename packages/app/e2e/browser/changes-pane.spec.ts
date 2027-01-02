@@ -1549,7 +1549,7 @@ test("compact Changes offers the next Git action, every other one, and the diff'
     await explorer.getByTestId("changes-primary-cta-caret").click();
     const menu = page.getByTestId("changes-primary-cta-menu");
     await expect(menu.getByRole("menuitem", { name: "Commit", exact: true })).toHaveCount(1);
-    await expect(menu.getByRole("menuitem").first()).toContainText("Fetch");
+    await expect(menu.getByTestId("changes-menu-fetch")).toHaveCount(0);
     await page.keyboard.press("Escape");
   });
 

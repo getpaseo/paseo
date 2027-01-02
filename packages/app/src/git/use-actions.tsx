@@ -103,6 +103,7 @@ type CheckoutFacts = Pick<
   | "hasUncommittedChanges"
   | "hasConflicts"
   | "fetchState"
+  | "hasConfiguredRemote"
   | "aheadCount"
   | "behindBaseCount"
   | "aheadOfOrigin"
@@ -139,10 +140,11 @@ function readCheckoutFacts(gitStatus: CheckoutStatusPayload | null): CheckoutFac
     ...(gitStatus ? readSyncRemotes(gitStatus) : NO_SYNC_REMOTES),
     ...(gitStatus ? readBaseBranchRelation(gitStatus) : NOT_ON_A_BASE),
     upstream: gitStatus ? readUpstreamState(gitStatus) : "unknown",
-    isPaseoOwnedWorktree: gitStatus?.isPaseoOwnedWorktree ?? false,
+    isPaseoOwnedWorktree: gitStatus?.isPaseoOwnedWorktree === true,
     hasUncommittedChanges: Boolean(gitStatus?.isDirty),
     hasConflicts: gitStatus?.hasConflicts === true,
     fetchState: gitStatus?.fetchState ?? null,
+    hasConfiguredRemote: gitStatus?.hasConfiguredRemote,
     aheadCount: gitStatus?.aheadBehind?.ahead ?? 0,
     behindBaseCount: gitStatus?.aheadBehind?.behind ?? 0,
     aheadOfOrigin: gitStatus?.aheadOfOrigin ?? null,

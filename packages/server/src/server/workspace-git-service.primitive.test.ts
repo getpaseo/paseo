@@ -90,6 +90,7 @@ function createCheckoutFacts(
     comparisonBaseRef: null,
     branchRemoteName: null,
     branchMergeRef: null,
+    hasConfiguredRemote: true,
     fetchRemotes: [],
     upstreamStatus: { state: "none" },
     pushTarget: null,
