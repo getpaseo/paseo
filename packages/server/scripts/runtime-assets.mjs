@@ -82,9 +82,9 @@ export const SERVER_RUNTIME_ASSETS = Object.freeze([
     auditCode: false,
   }),
   Object.freeze({
-    id: "terminal-ts-loader",
-    source: "src/terminal/terminal-ts-loader.mjs",
-    destination: "dist/server/terminal/terminal-ts-loader.mjs",
+    id: "ts-extension-loader",
+    source: "src/server/internal-process/internal/ts-extension-loader.mjs",
+    destination: "dist/server/server/internal-process/internal/ts-extension-loader.mjs",
     kind: "file",
     reader: "in-process",
     placement: "copy-lib",

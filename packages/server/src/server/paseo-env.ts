@@ -215,25 +215,6 @@ export function createExternalCommandProcessEnv(
   return buildExternalProcessEnv(baseEnv, overlays);
 }
 
-// `baseEnv` is the child's whole environment: keys a caller removed from it must not
-// come back from the daemon's own process.env.
-export function buildSelfNodeCommand(
-  args: string[],
-  baseEnv: ProcessEnvRecord = process.env,
-): {
-  command: string;
-  args: string[];
-  env: ExternalProcessEnv;
-} {
-  const env = buildExternalProcessEnv(baseEnv, []);
-  env[ELECTRON_RUN_AS_NODE] = "1";
-  return {
-    command: process.execPath,
-    args,
-    env,
-  };
-}
-
 export function resolvePaseoNodeEnv(env: NodeJS.ProcessEnv): PaseoNodeEnv | undefined {
   const value = env[PASEO_NODE_ENV];
   return value === "development" || value === "production" || value === "test" ? value : undefined;

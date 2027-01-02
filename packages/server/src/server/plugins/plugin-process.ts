@@ -41,7 +41,7 @@ import {
   PluginSubscriptionHandlers,
   type PluginSubscriptionHandler,
 } from "./subscription-handlers.js";
-import { fileURLToPath } from "node:url";
+import { shouldAutoStartScriptEntry } from "../internal-process/index.js";
 import type { ZodType } from "zod";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
@@ -1642,7 +1642,7 @@ export function createPluginWorker(options: {
   return { shutdown };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+export function startPluginProcess(): void {
   let worker: ReturnType<typeof createPluginWorker> | null = null;
   let closedByShutdown = false;
   const handlers = new Set<(message: PluginProcessRequest) => void>();
@@ -1682,4 +1682,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     if (worker) for (const handler of handlers) handler(raw as PluginProcessRequest);
   });
+}
+
+if (shouldAutoStartScriptEntry(import.meta.url)) {
+  startPluginProcess();
 }

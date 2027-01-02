@@ -2,8 +2,8 @@ import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
-import { fileURLToPath } from "node:url";
 import type pino from "pino";
+import { spawnInternalIpcWorker } from "../../../internal-process/index.js";
 
 import { decodePcm16AudioInput } from "../../audio.js";
 import { LOCAL_STT_AUTO_COMMIT_SECONDS } from "./config.js";
@@ -109,40 +109,14 @@ interface LocalSpeechWorkerClientOptions {
   forkWorker?: () => LocalSpeechWorkerProcess;
 }
 
-function resolveWorkerUrl(): URL {
-  const currentUrl = import.meta.url;
-  if (currentUrl.endsWith(".ts")) {
-    return new URL("./worker-process.ts", currentUrl);
-  }
-  return new URL("./worker-process.js", currentUrl);
-}
-
-function resolveWorkerExecArgv(): string[] {
-  if (!import.meta.url.endsWith(".ts")) {
-    return [];
-  }
-  const loaderUrl = new URL("../../../../terminal/terminal-ts-loader.mjs", import.meta.url).href;
-  const importSource = [
-    'import { register } from "node:module";',
-    'import { pathToFileURL } from "node:url";',
-    `register(${JSON.stringify(loaderUrl)}, pathToFileURL("./"));`,
-  ].join(" ");
-  return [
-    "--experimental-strip-types",
-    "--import",
-    `data:text/javascript,${encodeURIComponent(importSource)}`,
-  ];
-}
-
 export function forkLocalSpeechWorker(forkChild: typeof fork = fork): LocalSpeechWorkerProcess {
   const env = { ...process.env };
   applySherpaLoaderEnv(env);
-  return forkChild(fileURLToPath(resolveWorkerUrl()), [], {
+  return spawnInternalIpcWorker({
+    role: "speech-worker",
     env,
-    execArgv: resolveWorkerExecArgv(),
-    serialization: "advanced",
     stdio: ["ignore", "ignore", "pipe", "ipc"],
-    windowsHide: true,
+    forkImpl: forkChild,
   }) as LocalSpeechWorkerProcess;
 }
 

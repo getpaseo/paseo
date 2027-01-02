@@ -1,11 +1,12 @@
-import { fork, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, test } from "vitest";
+
+import { spawnInternalIpcWorker } from "../../../internal-process/index.js";
 
 import { parsePcm16MonoWav, wordSimilarity } from "../../../test-utils/dictation-e2e.js";
 import { ensureSherpaOnnxModels } from "./sherpa/model-downloader.js";
@@ -33,38 +34,12 @@ function fixturePath(fileName: string): string {
   return path.resolve(process.cwd(), "..", "app", "e2e", "support", "fixtures", fileName);
 }
 
-function resolveWorkerUrl(): URL {
-  const currentUrl = import.meta.url;
-  if (currentUrl.endsWith(".ts")) {
-    return new URL("./worker-process.ts", currentUrl);
-  }
-  return new URL("./worker-process.js", currentUrl);
-}
-
-function resolveWorkerExecArgv(): string[] {
-  if (!import.meta.url.endsWith(".ts")) {
-    return [];
-  }
-  const loaderUrl = new URL("../../../../terminal/terminal-ts-loader.mjs", import.meta.url).href;
-  const importSource = [
-    'import { register } from "node:module";',
-    'import { pathToFileURL } from "node:url";',
-    `register(${JSON.stringify(loaderUrl)}, pathToFileURL("./"));`,
-  ].join(" ");
-  return [
-    "--experimental-strip-types",
-    "--import",
-    `data:text/javascript,${encodeURIComponent(importSource)}`,
-  ];
-}
-
 function forkWorker(): ChildProcess {
   const env = { ...process.env, PASEO_LOG_LEVEL: "silent" };
   applySherpaLoaderEnv(env);
-  const worker = fork(fileURLToPath(resolveWorkerUrl()), [], {
+  const worker = spawnInternalIpcWorker({
+    role: "speech-worker",
     env,
-    execArgv: resolveWorkerExecArgv(),
-    serialization: "advanced",
     stdio: ["ignore", "ignore", "pipe", "ipc"],
   });
   worker.setMaxListeners(100);
