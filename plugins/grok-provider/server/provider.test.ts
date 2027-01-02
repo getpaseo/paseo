@@ -2570,6 +2570,11 @@ describe("Grok Build subagents", () => {
       return events.findLast((event) => "sessionId" in event && event.sessionId === child);
     }
 
+    function aroundReady(events: ProviderEvent[]) {
+      const ready = events.findIndex((event) => event.type === "session.ready");
+      return { history: events.slice(0, ready), live: events.slice(ready) };
+    }
+
     function childClosed(session: Awaited<ReturnType<typeof reload>>) {
       return session.until("session.closed", (event) => event.sessionId === child);
     }
@@ -2625,6 +2630,25 @@ describe("Grok Build subagents", () => {
         expect(turns(session.events)).toEqual(["started", state]);
       },
     );
+
+    // Paseo appends a row sent after session.ready again on every reload.
+    it("publishes a recorded failure as history, and only once", async () => {
+      const failed = { ...finish, status: "failed", error: "The shell crashed" };
+      const session = await reload({
+        replay: parentHistory(failed),
+        afterLoad: childHistory,
+        held: [{ ...finishedAgain, params: { sessionId: saved, update: failed } }],
+      });
+      const failedRows = [...childRows, { type: "error", message: "The shell crashed" }];
+
+      expect(rows(aroundReady(session.events).history, child)).toMatchObject(failedRows);
+
+      await releaseHeldFrames(session);
+
+      expect(rows(session.events, child)).toMatchObject(failedRows);
+      expect(rows(aroundReady(session.events).live, child)).toEqual([]);
+      expect(turns(session.events)).toEqual(["started", "failed"]);
+    });
 
     it("keeps a recorded finish when the session closes first", async () => {
       const session = await reload({ replay: parentHistory(finish), afterLoad: childHistory });

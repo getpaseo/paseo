@@ -75,6 +75,10 @@ const chunkSchema = z.object({
   _meta: z.object({ hideFromScrollback: z.boolean() }).nullish().catch(undefined),
 });
 
+function outcomeOf(finish: Finish): Outcome {
+  return OUTCOMES[finish.status] ?? (finish.error ? "failed" : "completed");
+}
+
 interface Message {
   kind: ChunkKind;
   id: string;
@@ -92,6 +96,8 @@ class Subagent {
   recordedFinish: Finish | undefined;
   private turn = 0;
   private running = false;
+  /** Whether the rows this turn's outcome adds to the transcript are published. */
+  private reported = false;
   /** The last reply text published this turn. */
   private lastReply = "";
   /** False once a tool call follows the last reply, so the turn still owes its answer. */
@@ -115,6 +121,7 @@ class Subagent {
     if (this.running) return;
     this.turn += 1;
     this.running = true;
+    this.reported = false;
     this.replied = false;
     this.lastReply = "";
     this.context.emit({ ...this.turnEvent(), state: "started" });
@@ -160,13 +167,25 @@ class Subagent {
   }
 
   finish(finish: Finish): void {
-    const outcome = OUTCOMES[finish.status] ?? (finish.error ? "failed" : "completed");
-    this.end(outcome, finish);
+    this.end(outcomeOf(finish), finish);
   }
 
-  private end(outcome: Outcome, result: Pick<Finish, "output" | "error"> = {}): void {
-    if (!this.running) return;
+  /**
+   * Cancels a subagent the loaded history leaves unfinished. For a recorded finish, publishes its
+   * rows now, as history: Paseo appends a row sent later again on every reload.
+   */
+  historyLoaded(): void {
+    if (!this.recordedFinish) this.end("canceled");
+    // With no transcript yet, those rows would come ahead of it.
+    else if (this.messageCount > 0) {
+      this.report(outcomeOf(this.recordedFinish), this.recordedFinish);
+    }
+  }
+
+  private report(outcome: Outcome, result: Pick<Finish, "output" | "error">): void {
     this.endMessage();
+    if (this.reported) return;
+    this.reported = true;
     const output = this.replied ? "" : visibleReply(result.output ?? "", { ended: true });
     if (output && output !== this.lastReply) {
       this.row({
@@ -175,10 +194,16 @@ class Subagent {
         text: output,
       });
     }
-    const error = { message: result.error || "Subagent failed" };
     if (outcome === "failed") {
-      this.row({ type: "error", id: `${this.sessionId}:error:${this.turn}`, ...error });
+      const message = result.error || "Subagent failed";
+      this.row({ type: "error", id: `${this.sessionId}:error:${this.turn}`, message });
     }
+  }
+
+  private end(outcome: Outcome, result: Pick<Finish, "output" | "error"> = {}): void {
+    if (!this.running) return;
+    this.report(outcome, result);
+    const error = { message: result.error || "Subagent failed" };
     for (const item of this.openRows.values()) {
       if (outcome === "failed") this.row({ ...item, status: "failed", error });
       else this.row({ ...item, status: outcome, error: null });
@@ -269,9 +294,7 @@ class GrokSubagentObserver implements AcpSessionObserver {
   onReady(): void {
     // A loaded session runs in a new process, so a subagent its history leaves unfinished has ended.
     if (this.context.history !== "replay") return;
-    for (const subagent of this.subagents.values()) {
-      if (!subagent.recordedFinish) subagent.settle();
-    }
+    for (const subagent of this.subagents.values()) subagent.historyLoaded();
   }
 
   // Grok has not sent a recorded finish again, and by now the transcript has long arrived.
