@@ -424,13 +424,55 @@ function isStoredAgentSnapshotEnvelope(s: Record<string, unknown>): boolean {
   );
 }
 
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+function isOptionalRecord(value: unknown): boolean {
+  return value === undefined || isRecord(value);
+}
+
+function isOptionalArrayOf(value: unknown, check: (entry: unknown) => boolean): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(check));
+}
+
+function isStoredPermissionAction(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.label === "string" &&
+    (value.behavior === "allow" || value.behavior === "deny") &&
+    isOptionalString(value.variant) &&
+    isOptionalString(value.intent)
+  );
+}
+
+function isOptionalMcpIdentity(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (isRecord(value) && typeof value.server === "string" && typeof value.tool === "string")
+  );
+}
+
+function isOptionalToolCallDetail(value: unknown): boolean {
+  return value === undefined || (isRecord(value) && typeof value.type === "string");
+}
+
 function isStoredPendingPermission(value: unknown): boolean {
   return (
     isRecord(value) &&
     typeof value.id === "string" &&
     typeof value.provider === "string" &&
     typeof value.name === "string" &&
-    typeof value.kind === "string"
+    typeof value.kind === "string" &&
+    isOptionalString(value.title) &&
+    isOptionalString(value.description) &&
+    isOptionalMcpIdentity(value.mcp) &&
+    isOptionalRecord(value.input) &&
+    isOptionalToolCallDetail(value.detail) &&
+    isOptionalArrayOf(value.suggestions, isRecord) &&
+    isOptionalArrayOf(value.actions, isStoredPermissionAction) &&
+    isOptionalRecord(value.metadata)
   );
 }
 

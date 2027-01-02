@@ -2584,6 +2584,20 @@ describe("ReplicaCache asleep agent metadata", () => {
       },
     ],
     [
+      "pendingPermissions entry with malformed nested action",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.pendingPermissions = [
+          {
+            id: "permission-1",
+            provider: "codex",
+            name: "plan",
+            kind: "plan",
+            actions: [null],
+          },
+        ];
+      },
+    ],
+    [
       "non-array controls",
       (snapshot: Record<string, unknown>) => {
         snapshot.controls = "not-an-array";
