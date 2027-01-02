@@ -29,6 +29,7 @@ import type { InstalledPlugin } from "@/plugins/types";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 
 export interface ComposerPendingFile {
+  failure?: { retry: () => void; remove: () => void };
   id: number;
   fileName: string;
 }
@@ -128,14 +129,16 @@ function useComposerAttachmentEntries({
       (file): AttachmentEntry => ({
         key: `pending:${file.id}`,
         lead: { type: "icon", icon: pendingIcon },
-        title: file.fileName,
+        title: file.failure ? t("composer.attachments.fileUploadFailed") : file.fileName,
         type: "",
         kind: fileKind(file.fileName),
-        open: null,
-        openLabel: file.fileName,
-        onRemove: null,
-        removeLabel: "",
-        testID: "composer-pending-file-attachment",
+        open: file.failure ? { type: "call", run: file.failure.retry } : null,
+        openLabel: file.failure ? t("common.actions.retry") : file.fileName,
+        onRemove: file.failure?.remove ?? null,
+        removeLabel: labels.removeFile,
+        testID: file.failure
+          ? "composer-failed-file-attachment"
+          : "composer-pending-file-attachment",
       }),
     );
     // A sent message lists its images before its other attachments, so a draft does too.

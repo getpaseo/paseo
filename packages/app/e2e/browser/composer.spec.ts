@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { observeFileUploads } from "../support/helpers/file-uploads";
 import type { Locator } from "@playwright/test";
 import { textDragBounds } from "../support/helpers/text-selection";
 import { expect, isolatedHostTest, test, type Page } from "../support/fixtures";
@@ -1231,6 +1233,48 @@ test.describe("Composer whitespace, fullscreen, and viewport", () => {
 });
 
 test.describe("Composer attachments", () => {
+  test("large clipboard text uploads exact bytes and retries a real upload failure", async ({
+    page,
+    withWorkspace,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const uploads = await observeFileUploads(page);
+    const workspace = await withWorkspace({ prefix: "attach-large-paste-" });
+    await workspace.navigateTo();
+    await clickNewChat(page);
+    await expectComposerVisible(page);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await fillComposerDraft(page, "keep this draft");
+    const text = "中文🙂 code\r\n  ".repeat(100_000);
+    await page.evaluate((value) => navigator.clipboard.writeText(value), text);
+    await page.keyboard.press("ControlOrMeta+V");
+    await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(1);
+    await expectComposerText(page, "keep this draft");
+    await expect.poll(() => uploads.uploadedPaths.length).toBe(1);
+    expect(await readFile(uploads.uploadedPaths[0], "utf8")).toBe(text);
+    await page.screenshot({ path: testInfo.outputPath("large-paste-attached.png") });
+
+    // Corrupt one size declaration so the real daemon rejects the transferred bytes.
+    uploads.failNextUpload();
+    await page.evaluate((value) => navigator.clipboard.writeText(value), text);
+    await page.keyboard.press("ControlOrMeta+V");
+    const failed = page.getByTestId("composer-failed-file-attachment");
+    await expect(failed).toBeVisible();
+    await expect(failed).toContainText("Upload failed. Retry or remove.");
+    await expectComposerText(page, "keep this draft");
+    await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeDisabled();
+    await page.screenshot({ path: testInfo.outputPath("large-paste-upload-failed.png") });
+    // Replace the clipboard to prove retry retains the original content.
+    await page.evaluate(() => navigator.clipboard.writeText("different clipboard"));
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(page.getByTestId("composer-failed-file-attachment")).toHaveCount(0);
+    await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(2);
+    await expect.poll(() => uploads.uploadedPaths.length).toBe(2);
+    expect(await readFile(uploads.uploadedPaths[1], "utf8")).toBe(text);
+    await expectComposerText(page, "keep this draft");
+    await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
+    await page.screenshot({ path: testInfo.outputPath("large-paste-retried.png") });
+  });
   test("pastes, drops, attaches, previews, and removes files and images while keeping drafts", async ({
     page,
     withWorkspace,
