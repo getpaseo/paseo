@@ -1613,7 +1613,9 @@ class AcpRuntime {
   }
 
   private async endTurnForReplacement(active: ActiveTurn): Promise<void> {
-    if (active.kind === "foreground" && active.deferred && active.wirePromptsInFlight === 0) {
+    const isHeldOnlyByTools =
+      active.kind === "foreground" && active.deferred !== null && active.wirePromptsInFlight === 0;
+    if (isHeldOnlyByTools) {
       // Wire session/prompt already resolved; finish the deferred turn without sending
       // session/cancel so running background tools stay alive into the follow-up turn.
       this.finishDeferredTurn(active, { type: "complete", terminalizeTools: false });
@@ -1685,10 +1687,11 @@ class AcpRuntime {
     turn: AutonomousTurn,
     update: Extract<SessionStateUpdate, { state: "idle" }>,
   ): void {
-    const { stopReason } = update;
+    const defaultStopReason = turn.cancelling ? "cancelled" : "end_turn";
+    const stopReason = update.stopReason ?? defaultStopReason;
     if (update.stopReason === "error") {
       this.finishTurn(turn.turnId, "failed", update.error);
-    } else if (stopReason === "cancelled" || (stopReason === undefined && turn.cancelling)) {
+    } else if (stopReason === "cancelled") {
       this.finishTurn(turn.turnId, "canceled", undefined, { suppressTrailingToolEcho: true });
     } else {
       this.finishTurn(turn.turnId, "completed");
@@ -4310,7 +4313,8 @@ class AcpRuntime {
   private canSteerTurn(active: ActiveTurn, stops: number): boolean {
     if (this.isShuttingDown()) return false;
     if (this.activeTurn !== active || this.stopCount !== stops) return false;
-    return !active.cancelling && (active.kind === "autonomous" || active.outcome === null);
+    if (active.cancelling) return false;
+    return active.kind === "autonomous" || active.outcome === null;
   }
 
   private steerableTurn(): ActiveTurn | null {
