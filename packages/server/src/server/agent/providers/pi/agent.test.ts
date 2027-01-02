@@ -3724,6 +3724,164 @@ describe("PiRpcAgentSession steering", () => {
     expect(result).toEqual({ status: "accepted" });
     expect(fakeSession.extensionUiResponses).toEqual([]);
     expect(session.getPendingPermissions()).toHaveLength(1);
+
+    await session.respondToPermission("perm-1", {
+      behavior: "allow",
+      selectedActionId: "Yes",
+    });
+    expect(fakeSession.extensionUiResponses).toEqual([
+      { id: "perm-1", response: { confirmed: true } },
+    ]);
+    expect(session.getPendingPermissions()).toEqual([]);
+  });
+
+  test("cancels pending extension UI dialogs on interrupt so abort does not hang or leak", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const { turnId } = await session.startTurn("work");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-dialog-1",
+      method: "editor",
+      title: "Edit notes",
+    });
+    await events.nextPermissionRequest();
+
+    const dialogCancelled = Promise.withResolvers<void>();
+    const originalRespond = fakeSession.respondToExtensionUiRequest.bind(fakeSession);
+    fakeSession.respondToExtensionUiRequest = (id, response) => {
+      originalRespond(id, response);
+      if (id === "ui-dialog-1" && response.cancelled === true) {
+        dialogCancelled.resolve();
+      }
+    };
+    fakeSession.abort = async () => {
+      await dialogCancelled.promise;
+    };
+
+    await session.interrupt();
+
+    expect(fakeSession.extensionUiResponses).toEqual([
+      { id: "ui-dialog-1", response: { cancelled: true } },
+    ]);
+    expect(session.getPendingPermissions()).toEqual([]);
+    await expect(events.nextPermissionResolution()).resolves.toEqual({
+      type: "permission_resolved",
+      provider: "pi",
+      requestId: "ui-dialog-1",
+      resolution: { behavior: "deny", message: "Interrupted" },
+      turnId,
+    });
+    await expect(events.nextTurnCancellation()).resolves.toEqual({
+      type: "turn_canceled",
+      provider: "pi",
+      reason: "interrupted",
+      turnId,
+    });
+    expect(await session.canStopRuntime!()).toBe(true);
+  });
+
+  test("clears pending extension UI dialogs on unexpected process exit so runtime can be collected", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const { turnId } = await session.startTurn("work");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-dialog-exit",
+      method: "select",
+      title: "Choose option",
+      options: ["A", "B"],
+    });
+    await events.nextPermissionRequest();
+    fakeSession.getStateError = new Error("Pi RPC process is closed");
+
+    fakeSession.emit({ type: "process_exit", error: "Pi exited unexpectedly" });
+
+    expect(fakeSession.extensionUiResponses).toEqual([]);
+    expect(session.getPendingPermissions()).toEqual([]);
+    await expect(events.nextPermissionResolution()).resolves.toEqual({
+      type: "permission_resolved",
+      provider: "pi",
+      requestId: "ui-dialog-exit",
+      resolution: { behavior: "deny", message: "Pi exited unexpectedly" },
+      turnId,
+    });
+    expect(await session.canStopRuntime!()).toBe(true);
+  });
+
+  test("clears pending extension UI dialogs on close without sending cancellation frames", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    await session.startTurn("work");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-dialog-close",
+      method: "input",
+      title: "Enter value",
+    });
+    await events.nextPermissionRequest();
+
+    await session.close();
+
+    expect(fakeSession.extensionUiResponses).toEqual([]);
+    expect(session.getPendingPermissions()).toEqual([]);
+    expect(events.eventTypes()).not.toContain("permission_resolved");
+  });
+
+  test("keeps bridged ask_user_question dialog open on steer and cancels it cleanly on interrupt", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const { turnId } = await session.startTurn("ask me");
+    fakeSession.emit({
+      type: "tool_execution_start",
+      toolCallId: "call-q-1",
+      toolName: "ask_user_question",
+      args: {
+        questions: [
+          {
+            question: "Pick a color",
+            header: "Color",
+            options: [
+              { label: "Blue", description: "Cool tone" },
+              { label: "Red", description: "Warm tone" },
+            ],
+          },
+        ],
+      },
+    });
+    const requested = await events.nextPermissionRequest();
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "select-q-1",
+      method: "select",
+      title: "Pick a color",
+      options: ["Blue", "Red", "Other"],
+    });
+
+    const steerResult = await session.steerActiveTurn("wait a second", {
+      expectedTurnId: turnId,
+      clearPendingPermissions: true,
+    });
+    expect(steerResult).toEqual({ status: "accepted" });
+    expect(fakeSession.extensionUiResponses).toEqual([]);
+    expect(session.getPendingPermissions().map((request) => request.id)).toEqual([
+      requested.request.id,
+    ]);
+
+    await session.interrupt();
+
+    expect(fakeSession.extensionUiResponses).toEqual([
+      { id: "select-q-1", response: { cancelled: true } },
+    ]);
+    expect(session.getPendingPermissions()).toEqual([]);
+    await expect(events.nextPermissionResolution()).resolves.toEqual({
+      type: "permission_resolved",
+      provider: "pi",
+      requestId: requested.request.id,
+      resolution: { behavior: "deny", message: "Interrupted" },
+      turnId,
+    });
+    expect(await session.canStopRuntime!()).toBe(true);
   });
 
   test("leaves permissions open for a steer without the clearing flag", async () => {
