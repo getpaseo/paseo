@@ -4,6 +4,7 @@ import type { EvaluatedPlugin } from "./types";
 export function emptyPluginContributions(): Omit<EvaluatedPlugin, "id" | "cleanup"> {
   return {
     surfaces: [],
+    updateIndicators: [],
     settingsScreens: [],
     sidebarViews: [],
     sidebarItems: { header: [], footer: [] },

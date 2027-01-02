@@ -1,5 +1,9 @@
+import { usePluginInstallations } from "@/plugins/registry";
+import { PluginInstallationProvider } from "@/plugins/installation-provider";
+import { SurfaceErrorBoundary } from "@/plugins/surface-error-boundary";
+import type { InstalledPlugin } from "@/plugins/types";
 import { router } from "expo-router";
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useEffect, useState, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -82,8 +86,69 @@ function listingOf(entry: PluginAcrossHosts, directory: MergedPluginDirectory) {
 }
 
 /** What every row for an installed plugin shows and opens: its page on the first host it is on. */
+
+function renderNoIndicator() {
+  return null;
+}
+function UpdateIndicator({
+  plugin,
+  report,
+}: {
+  plugin: InstalledPlugin;
+  report: (plugin: InstalledPlugin, value: boolean) => void;
+}) {
+  const Indicator = plugin.updateIndicators[0];
+  const onChange = useCallback((value: boolean) => report(plugin, value), [plugin, report]);
+  useEffect(() => () => report(plugin, false), [plugin, report]);
+  if (!Indicator) return null;
+  return (
+    <PluginInstallationProvider plugin={plugin}>
+      <SurfaceErrorBoundary
+        installation={plugin}
+        Surface={Indicator}
+        renderError={renderNoIndicator}
+      >
+        <Indicator hostId={plugin.serverId} onChange={onChange} />
+      </SurfaceErrorBoundary>
+    </PluginInstallationProvider>
+  );
+}
 function useEntryRow({ entry, listing, directory }: EntryRowProps) {
   const name = pluginDisplayName(entry.plugin);
+  const { t } = useTranslation();
+  const installations = usePluginInstallations(entry.id);
+  const [updates, setUpdates] = useState<ReadonlySet<InstalledPlugin>>(() => new Set());
+  const report = useCallback(
+    (plugin: InstalledPlugin, value: boolean) =>
+      setUpdates((previous) => {
+        if (previous.has(plugin) === value) return previous;
+        const next = new Set(previous);
+        if (value) next.add(plugin);
+        else next.delete(plugin);
+        return next;
+      }),
+    [],
+  );
+  const active = installations.filter(
+    (plugin) =>
+      plugin.updateIndicators.length > 0 &&
+      entry.copies.some(
+        (copy) => copy.host.serverId === plugin.serverId && copy.plugin.status === "running",
+      ),
+  );
+  const available = active.some((plugin) => updates.has(plugin));
+  const indicator =
+    active.length > 0 ? (
+      <>
+        {active.map((plugin) => (
+          <UpdateIndicator key={plugin.serverId} plugin={plugin} report={report} />
+        ))}
+        {available ? (
+          <View testID={`plugin-update-indicator-${entry.id}`} style={styles.updateDot} />
+        ) : null}
+      </>
+    ) : null;
+
   const { serverId } = entry.copies[0]!.host;
   const open = useCallback(
     () => router.push(buildPluginPageRoute(serverId, entry.id)),
@@ -96,7 +161,8 @@ function useEntryRow({ entry, listing, directory }: EntryRowProps) {
   return {
     name,
     icon: listing?.icon,
-    accessibilityLabel: name,
+    indicator,
+    accessibilityLabel: available ? `${name}, ${t("settings.host.skills.updateAvailable")}` : name,
     onPress: open,
     onPrepareOpen: prepare,
   };
@@ -134,7 +200,7 @@ function useUpdateMeta(gallery: PluginGallery, copies: readonly HostCopy[]) {
 function UpdateRow(props: EntryRowProps) {
   const { t } = useTranslation();
   const { gallery, entry } = props;
-  const row = useEntryRow(props);
+  const { indicator, ...row } = useEntryRow(props);
   const { progress, updateError } = usePluginActivity(gallery, { pluginId: entry.id }, entry);
   const meta = useUpdateMeta(gallery, entry.outdated);
   const { commands } = gallery;
@@ -145,6 +211,7 @@ function UpdateRow(props: EntryRowProps) {
   return (
     <PluginRow
       {...row}
+      badge={indicator}
       meta={meta}
       error={progress ? undefined : updateError}
       testID={`plugin-update-${entry.id}`}
@@ -201,7 +268,7 @@ function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
   const { gallery, entry, listing } = props;
   const { commands } = gallery;
   const { host, plugin } = copy;
-  const row = useEntryRow(props);
+  const { indicator, ...row } = useEntryRow(props);
   const { run } = usePluginActivity(gallery, { pluginId: entry.id }, entry);
   const pendingAction = run.progress?.kind;
   // Installs and updates show on the button that starts them, in Updates.
@@ -227,7 +294,16 @@ function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
     <PluginRow
       {...row}
       off={off}
-      badge={badge}
+      badge={
+        indicator ? (
+          <>
+            {indicator}
+            {badge}
+          </>
+        ) : (
+          badge
+        )
+      }
       description={installedPluginDescription(plugin, listing, i18n.language)}
       meta={meta}
       notes={notes}
@@ -281,7 +357,7 @@ function InstalledEverywhereRow({
   const { i18n } = useTranslation();
   const compact = useIsCompactFormFactor();
   const { gallery, entry, listing } = props;
-  const row = useEntryRow(props);
+  const { indicator, ...row } = useEntryRow(props);
   const subjects = { listingId: entry.listingId, pluginId: entry.id };
   const { progress, installError } = usePluginActivity(gallery, subjects, entry);
   const notes = useExceptionNotes(entry);
@@ -301,7 +377,16 @@ function InstalledEverywhereRow({
     <PluginRow
       {...row}
       off={off}
-      badge={badge}
+      badge={
+        indicator ? (
+          <>
+            {indicator}
+            {badge}
+          </>
+        ) : (
+          badge
+        )
+      }
       description={installedPluginDescription(entry.plugin, listing, i18n.language)}
       meta={meta}
       notes={notes}
@@ -430,6 +515,7 @@ export function InstalledTab({
 
 const styles = StyleSheet.create((theme) => ({
   badges: { flexDirection: "row", gap: theme.spacing[2], marginVertical: -theme.spacing[1] },
+  updateDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: theme.colors.statusDanger },
   empty: { padding: theme.spacing[6], alignItems: "center", gap: theme.spacing[3] },
   emptyText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   // Only the label shows, so the padding and border around it hang past the card's edge.

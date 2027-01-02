@@ -123,6 +123,8 @@ import {
   expectActionsMenuWithoutSettings,
   expectConflictPreservesDraft,
   expectNamedPluginRow,
+  expectUpdateIndicator,
+  expectUpdateIndicatorHidden,
   expectSavedTitle,
   expectSettingsFollowPluginSwitch,
   expectSettingsHidden,
@@ -1844,5 +1846,18 @@ test("retains plugin state offline and reconciles settings, changed code and rem
       await probe.reconnect();
       await expectRemovedPlugin(page);
     });
+  });
+});
+
+test("the plugin list shows the registered update indicator only while enabled", async ({
+  page,
+}) => {
+  await withSettingsPlugins(async ({ client }) => {
+    await openPlugins(page);
+    await expectUpdateIndicator(page);
+    await client.disablePlugin("settings-tabs");
+    await expectUpdateIndicatorHidden(page);
+    await client.enablePlugin("settings-tabs");
+    await expectUpdateIndicator(page);
   });
 });
