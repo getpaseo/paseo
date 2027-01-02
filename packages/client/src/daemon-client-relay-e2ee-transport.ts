@@ -203,6 +203,7 @@ export function createEncryptedTransport(
 
   return {
     supportsDrain: base.supportsDrain,
+    peerPublicKeyB64: daemonPublicKeyB64,
     maxFrameBytes: maxSecuredPlaintextByteLength(MAX_RELAY_WEBSOCKET_MESSAGE_BYTES),
     send: (data) => {
       if (!channel) {

@@ -1,0 +1,189 @@
+import { generateDeviceKeypair } from "@getpaseo/client/node";
+import type { HostSummary } from "@getpaseo/protocol/hosts";
+import type { RawData } from "ws";
+import { afterAll, afterEach, expect, test } from "vitest";
+import { createAdmissionHosts, type RunningHost } from "../test-utils/admission-host.js";
+import { startDaemonBridge, type BridgedFrames } from "../test-utils/daemon-bridge.js";
+import {
+  createPairingToken,
+  readSigningKeypair,
+  withHostPairings,
+} from "../test-utils/host-pairings.js";
+
+/** One daemon that dials another with its signing key, over real sockets. */
+
+const hosts = createAdmissionHosts();
+const bridges: { close(): Promise<void> }[] = [];
+afterEach(async () => {
+  await Promise.all(bridges.splice(0).map((bridge) => bridge.close()));
+  await hosts.stopAll();
+});
+afterAll(() => hosts.dispose());
+
+interface Pair {
+  dialer: RunningHost;
+  listener: RunningHost;
+  token: string;
+  listenerSigningKeyB64: string;
+}
+
+async function startPair(): Promise<Pair> {
+  const [dialer, listener] = await Promise.all([hosts.startEmpty({}), hosts.startEmpty({})]);
+  return {
+    dialer,
+    listener,
+    token: await createPairingToken(listener, []),
+    listenerSigningKeyB64: (await readSigningKeypair(listener.paseoHome)).publicKeyB64,
+  };
+}
+
+function pairingQuery({ token, listenerSigningKeyB64 }: Pair): string {
+  return new URLSearchParams({ pair: token, signingKey: listenerSigningKeyB64 }).toString();
+}
+
+/** Puts a proxy in front of the listener that can rewrite what it says, and records the dialer. */
+async function bridgeTo(listener: RunningHost, rewrite: (frame: Frame) => Frame = (f) => f) {
+  const sent: Frame[] = [];
+  const bridge = await startDaemonBridge(
+    listener.port,
+    (): BridgedFrames => ({
+      toDaemon: (text) => {
+        sent.push(JSON.parse(text) as Frame);
+        return text;
+      },
+      fromDaemon: (data: RawData, isBinary, send) => {
+        if (isBinary) return send(data);
+        send(JSON.stringify(rewrite(JSON.parse(data.toString()) as Frame)));
+      },
+    }),
+  );
+  bridges.push(bridge);
+  return {
+    endpoint: bridge.endpoint,
+    hellos: () => sent.filter((frame) => frame.type === "hello"),
+    proofs: () => sent.filter((frame) => frame.type === "hello.proof"),
+  };
+}
+
+type Frame = Record<string, unknown>;
+
+async function onlyHost(host: RunningHost): Promise<HostSummary | undefined> {
+  return (await (await host.operator()).listHosts()).hosts[0];
+}
+
+async function waitForHost(host: RunningHost, expected: Partial<HostSummary>): Promise<void> {
+  await expect.poll(() => onlyHost(host), { timeout: 15_000 }).toMatchObject(expected);
+}
+
+async function addHost(host: RunningHost, connection: string): Promise<void> {
+  await (await host.operator()).addHost({ connection });
+}
+
+const failedWith = (code: string) => ({
+  error: expect.objectContaining({ code }) as HostSummary["error"],
+});
+
+test("pairs over a direct link, keeps its token off the hello, and returns after a restart", async () => {
+  const pair = await startPair();
+  const bridge = await bridgeTo(pair.listener);
+  await addHost(pair.dialer, `tcp://${bridge.endpoint}?${pairingQuery(pair)}`);
+  await waitForHost(pair.dialer, { status: "online", serverId: pair.listener.serverId });
+
+  const [hello] = bridge.hellos();
+  expect(JSON.stringify(hello)).not.toContain(pair.token);
+  expect(hello).not.toHaveProperty("auth");
+  expect(bridge.proofs()[0]?.hostPairing).toMatchObject({
+    token: pair.token,
+    serverId: pair.dialer.serverId,
+  });
+  expect(JSON.stringify(await onlyHost(pair.dialer))).not.toContain(pair.token);
+
+  pair.dialer = await hosts.restart(pair.dialer, "none");
+  await waitForHost(pair.dialer, { status: "online" });
+});
+
+test("pairs over the relay, and reports being removed by the host it dials", async () => {
+  const pair = await startPair();
+  const { relay, serverId } = pair.listener;
+  const link = `relay://127.0.0.1:${relay.port}/${serverId}?key=${encodeURIComponent(relay.daemonPublicKeyB64)}&${pairingQuery(pair)}`;
+  await addHost(pair.dialer, link);
+  await waitForHost(pair.dialer, { status: "online", serverId });
+
+  const accountId = await withHostPairings(
+    pair.listener,
+    (pairings) => pairings.byServerId(pair.dialer.serverId)!.accountId,
+  );
+  await (await pair.listener.operator()).revokeAccessAccount(accountId);
+
+  const removed = { status: "error" as const, nextRetryAt: null, ...failedWith("removed_by_peer") };
+  await waitForHost(pair.dialer, removed);
+});
+
+test("never signs for a listener with another key, and stops dialing it", async () => {
+  const pair = await startPair();
+  const bridge = await bridgeTo(pair.listener);
+  const impostorPair = { ...pair, listenerSigningKeyB64: generateDeviceKeypair().publicKeyB64 };
+  await addHost(pair.dialer, `tcp://${bridge.endpoint}?${pairingQuery(impostorPair)}`);
+
+  await waitForHost(pair.dialer, {
+    status: "error",
+    nextRetryAt: null,
+    ...failedWith("host_key_changed"),
+  });
+  expect(bridge.proofs()).toEqual([]);
+  expect(JSON.stringify(bridge.hellos())).not.toContain(pair.token);
+});
+
+test("keeps trying a listener that cannot prove its key, and pairs once it can", async () => {
+  const pair = await startPair();
+  let updated = false;
+  // A daemon from before v0.24.0 answers the hello with a challenge that has no `hostAuth`.
+  const bridge = await bridgeTo(pair.listener, (frame) => {
+    if (frame.type !== "hello.challenge" || updated) return frame;
+    const { hostAuth: _hostAuth, ...older } = frame;
+    return older;
+  });
+  await addHost(pair.dialer, `tcp://${bridge.endpoint}?${pairingQuery(pair)}`);
+
+  await waitForHost(pair.dialer, {
+    status: "offline",
+    nextRetryAt: expect.any(String) as string,
+    ...failedWith("host_auth_unsupported"),
+  });
+  expect(bridge.proofs()).toEqual([]);
+
+  updated = true;
+  await waitForHost(pair.dialer, { status: "online" });
+});
+
+test("signs in with its key to a host it is paired with, whatever the saved link says", async () => {
+  const pair = await startPair();
+  const bridge = await bridgeTo(pair.listener);
+  const dialerKey = (await readSigningKeypair(pair.dialer.paseoHome)).publicKeyB64;
+  await addHost(pair.dialer, `tcp://${bridge.endpoint}?password=not-needed`);
+  await waitForHost(pair.dialer, { status: "online", serverId: pair.listener.serverId });
+  expect(bridge.hellos().at(-1)).not.toHaveProperty("hostAuth");
+
+  await Promise.all([
+    withHostPairings(pair.listener, (pairings) =>
+      pairings.enrollPeer({
+        serverId: pair.dialer.serverId,
+        signingKeyB64: dialerKey,
+        permissions: [],
+      }),
+    ),
+    withHostPairings(pair.dialer, (pairings) =>
+      pairings.enrollPeer({
+        serverId: pair.listener.serverId,
+        signingKeyB64: pair.listenerSigningKeyB64,
+        permissions: [],
+      }),
+    ),
+  ]);
+  pair.dialer = await hosts.restart(pair.dialer, "none");
+
+  await waitForHost(pair.dialer, { status: "online" });
+  const hello = bridge.hellos().at(-1);
+  expect(hello).toHaveProperty("hostAuth");
+  expect(JSON.stringify(hello)).not.toContain("not-needed");
+});

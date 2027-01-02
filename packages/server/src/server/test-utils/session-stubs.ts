@@ -3,6 +3,7 @@ import {
   createMemoryAgentMessageQueueStore,
 } from "../agent/agent-messages/index.js";
 import pino from "pino";
+import { generateDeviceKeypair } from "@getpaseo/client/node";
 import { randomUUID } from "node:crypto";
 import { afterEach, vi } from "vitest";
 import { tmpdir } from "node:os";
@@ -507,6 +508,7 @@ export function createTestServerAuth(options?: {
     paseoHome: options?.paseoHome ?? "/tmp/paseo-test",
     serverId: options?.serverId ?? "srv-test",
     daemonPublicKeyB64: Buffer.alloc(32, 1).toString("base64"),
+    hostSigningKey: generateDeviceKeypair(),
     passwordStore,
   });
   return {

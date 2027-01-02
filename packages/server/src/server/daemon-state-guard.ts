@@ -40,10 +40,14 @@ const SECRET_TOP_LEVEL_DIRECTORIES = new Set(["terminal-worker"]);
 const SECRET_TOP_LEVEL_PREFIXES = [
   "local-credential",
   "daemon-keypair.json",
+  "daemon-signing-keypair.json",
   "client-keypair.json",
   "hub-relationship",
   "hub-credentials.json",
   "hosts.json",
+  "paseo.db",
+  "paseo.db-wal",
+  "paseo.db-shm",
 ];
 
 function isBlanketBannedSecret(relativeToHome: string): boolean {

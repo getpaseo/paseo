@@ -3,6 +3,11 @@ import {
   isRelayPreimageRouteId,
   type ConnectionOffer,
 } from "./connection-offer-wire.js";
+import {
+  readHostPairingParams,
+  writeHostPairingParams,
+  type HostPairingLink,
+} from "./host-pairing-link.js";
 
 export interface HostPortParts {
   host: string;
@@ -14,12 +19,12 @@ export interface ConnectionUriParts extends HostPortParts {
   useTls: boolean;
 }
 
-export interface ParsedConnectionUri extends ConnectionUriParts {
+export interface ParsedConnectionUri extends ConnectionUriParts, HostPairingLink {
   password?: string;
   invite?: string;
 }
 
-/** The pairing invitation, when present, travels on `offer.invite`. */
+/** An invitation or a host pairing, when present, travels on `offer`. */
 export interface ParsedRelayConnectionUri {
   offer: ConnectionOffer;
   password?: string;
@@ -87,6 +92,7 @@ export function parseRelayConnectionUri(input: string): ParsedRelayConnectionUri
     routeId,
     ...(security === "protected" ? { minimumSecurityMode: "protected" as const } : {}),
     ...(invite ? { invite } : {}),
+    ...readHostPairingParams(url.searchParams),
   });
   return {
     offer,
@@ -113,6 +119,7 @@ export function serializeRelayConnectionUri(parts: ParsedRelayConnectionUri): st
   }
   if (parts.password) url.searchParams.set("password", parts.password);
   if (parts.offer.invite) url.searchParams.set("invite", parts.offer.invite);
+  writeHostPairingParams(url.searchParams, parts.offer);
   return url.toString();
 }
 
@@ -223,6 +230,7 @@ export function parseConnectionUri(input: string): ParsedConnectionUri {
     useTls: parsed.searchParams.get("ssl") === "true",
     ...(password ? { password } : {}),
     ...(invite ? { invite } : {}),
+    ...readHostPairingParams(parsed.searchParams),
   };
 }
 
@@ -238,6 +246,7 @@ export function serializeConnectionUriForStorage(parts: ParsedConnectionUri): st
   if (parts.invite) {
     url.searchParams.set("invite", parts.invite);
   }
+  writeHostPairingParams(url.searchParams, parts);
   return url.toString();
 }
 

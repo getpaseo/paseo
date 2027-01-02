@@ -5,6 +5,7 @@ import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import pino from "pino";
+import { generateDeviceKeypair } from "@getpaseo/client/node";
 import { afterEach, describe, expect, test } from "vitest";
 import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/messages";
 import { hashDaemonPasswordAsync } from "../auth.js";
@@ -139,6 +140,7 @@ describe("AccessService", () => {
       paseoHome: dir,
       serverId,
       daemonPublicKeyB64,
+      hostSigningKey: generateDeviceKeypair(),
       passwordStore,
       now: options?.now,
     });
@@ -2064,6 +2066,7 @@ describe("AccessService", () => {
       paseoHome: dir,
       serverId: "srv",
       daemonPublicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      hostSigningKey: generateDeviceKeypair(),
     });
 
     const { accounts, invitations } = service.listAccounts({

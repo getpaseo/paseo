@@ -941,6 +941,8 @@ function closeReasonForHelloRejection(reason: string): string {
       return "Invite already used";
     case "account_revoked":
       return "Account revoked";
+    case "wrong_invite_kind":
+      return "Wrong invite kind";
     default:
       return "Connection refused";
   }
@@ -1347,6 +1349,8 @@ export class VoiceAssistantWebSocketServer {
     this.hostLabel = getHostName();
     this.connectedHosts = new ConnectedHosts({
       home: paseoHome,
+      database: wsConfig.database,
+      pairings: auth.accessService.hostPairings,
       self: { serverId, label: this.hostLabel, version: this.daemonVersion },
       logger: logger.child({ module: "connected-hosts" }),
     });
@@ -3334,6 +3338,15 @@ export class VoiceAssistantWebSocketServer {
       nonce: challenge.nonce,
       daemonPublicKeyB64: challenge.daemonPublicKeyB64,
       serverId: this.serverId,
+      ...(challenge.hostAuth
+        ? {
+            hostAuth: {
+              alg: "ed25519",
+              publicKeyB64: challenge.hostAuth.listenerSigningKeyB64,
+              signatureB64: challenge.hostAuth.listenerSignatureB64,
+            },
+          }
+        : {}),
     };
     await ws.send(JSON.stringify(challengeFrame));
   }
@@ -3391,7 +3404,10 @@ export class VoiceAssistantWebSocketServer {
     }
 
     const { hello } = challengeState;
-    const answer = await this.answerHello(hello, pending, challengeState.proof);
+    const answer = await this.answerHello(hello, pending, {
+      ...challengeState.proof,
+      hostPairing: proof.hostPairing,
+    });
     if (answer.kind !== "admitted") {
       await this.deliverUnadmitted(ws, hello, pending, answer);
       return;

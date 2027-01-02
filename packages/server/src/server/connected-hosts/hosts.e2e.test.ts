@@ -11,7 +11,11 @@ import { buildCli } from "../../../../cli/scripts/build.mjs";
 import { afterAll, afterEach, expect, test } from "vitest";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { createPaseoApi } from "@getpaseo/client";
-import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
+import {
+  createHostClient,
+  createHostChannelTransport,
+  generateDeviceKeypair,
+} from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
 import { startDaemonBridge } from "../test-utils/daemon-bridge.js";
@@ -697,7 +701,7 @@ test("disabled host configuration and source survive a fresh daemon instance", a
   await paseo.hosts.update(host.registrationId, { enabled: false });
   // Windows exposes inherited ACLs, not POSIX owner/group/other mode bits.
   if (process.platform !== "win32")
-    expect((await stat(join(a.paseoHome, "hosts.json"))).mode & 0o777).toBe(0o600);
+    expect((await stat(join(a.paseoHome, "paseo.db"))).mode & 0o777).toBe(0o600);
   await a.close();
   const restarted = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
   cleanup.push(() => restarted.close());
@@ -1340,7 +1344,7 @@ test("disposing an origin during routed handshake settles acquisition and closes
 });
 
 test("source-key registration remains idempotent at directory capacity", async () => {
-  const { ConnectedHosts } = await import("./index.js");
+  const { ConnectedHosts, connectedHostsSchema } = await import("./index.js");
   const home = await createTempDir("hosts-capacity-");
   const rows = Array.from({ length: 128 }, (_, index) => ({
     registrationId: `saved-${index}`,
@@ -1357,7 +1361,18 @@ test("source-key registration remains idempotent at directory capacity", async (
     connection: "127.0.0.1:1",
   }));
   await writeFile(join(home, "hosts.json"), JSON.stringify(rows));
-  const registry = new ConnectedHosts({ home, self: { serverId: "self", label: "self" } });
+  const database = openDaemonDatabase({
+    path: ":memory:",
+    modules: [connectedHostsSchema],
+    logger: pino({ level: "silent" }),
+  });
+  cleanup.push(async () => database.close());
+  const registry = new ConnectedHosts({
+    home,
+    database,
+    pairings: { signingKey: generateDeviceKeypair(), byServerId: () => null },
+    self: { serverId: "self", label: "self" },
+  });
   cleanup.push(() => registry.close());
   const actor = { sourceId: "plugin:capacity", manageSources: false };
   await expect(

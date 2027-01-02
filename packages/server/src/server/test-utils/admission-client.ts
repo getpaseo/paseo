@@ -1,7 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/access";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import { buildHostAuthTranscript } from "@getpaseo/protocol/device-auth-transcript";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import { openClientSecureChannel, type Transport } from "@getpaseo/relay/e2ee";
 import { WebSocket } from "ws";
@@ -42,6 +44,12 @@ export interface Credentials {
   /** Declares `keeps_host_password`, as apps and the SDK do from #14807 on. */
   keepsHostPassword?: boolean;
   invite?: string;
+  /** Signs in as a host with `key`, as connected hosts do from v0.24.0 on. */
+  hostAuth?: { serverId: string; token?: string };
+  /** Sends this proof in place of a signed one, as a replay would. */
+  recordedProof?: Record<string, unknown>;
+  /** Hears each proof just before it is sent. */
+  onProof?: (proof: Record<string, unknown>) => void;
   /** Where a test holds the signed challenge, to change the host while the device is signing in. */
   beforeProof?: () => Promise<void>;
 }
@@ -104,6 +112,8 @@ export async function connectClient(
   connectionCounter += 1;
   const { password, upgradePassword = password, pluginAuth, key, invite } = credentials;
   const { keepsHostPassword, beforeProof = async () => {} } = credentials;
+  const { hostAuth, recordedProof, onProof } = credentials;
+  const hostNonce = Buffer.from(randomBytes(32)).toString("base64");
   let rejection: string | null = null;
   let closedAs: string | null = null;
   let serverInfo: Record<string, unknown> | null = null;
@@ -120,16 +130,30 @@ export async function connectClient(
       } else if (frame.type === "hello.rejected") {
         rejection = `refused ${frame.reason} [${(frame.accepts as string[]).join(", ")}]`;
       } else if (frame.type === "hello.challenge" && key) {
-        const transcript = buildDeviceAuthTranscript({
-          serverId: daemon.serverId,
-          daemonPublicKeyB64: String(frame.daemonPublicKeyB64),
-          nonce: String(frame.nonce),
-        });
-        const proof = {
+        const transcript = hostAuth
+          ? buildHostAuthTranscript({
+              role: "dialer",
+              serverId: daemon.serverId,
+              listenerX25519KeyB64: String(frame.daemonPublicKeyB64),
+              listenerSigningKeyB64: (frame.hostAuth as { publicKeyB64: string }).publicKeyB64,
+              dialerSigningKeyB64: key.publicKeyB64,
+              dialerNonce: hostNonce,
+              listenerNonce: String(frame.nonce),
+            })
+          : buildDeviceAuthTranscript({
+              serverId: daemon.serverId,
+              daemonPublicKeyB64: String(frame.daemonPublicKeyB64),
+              nonce: String(frame.nonce),
+            });
+        const proof = recordedProof ?? {
           type: "hello.proof",
           alg: "ed25519",
           signatureB64: Buffer.from(ed25519.sign(transcript, key.secretKey)).toString("base64"),
+          ...(hostAuth?.token
+            ? { hostPairing: { token: hostAuth.token, serverId: hostAuth.serverId } }
+            : {}),
         };
+        onProof?.(proof);
         void beforeProof().then(() => wire.send(proof));
       } else if (frame.type === "session") {
         const message = frame.message as SessionMessage;
@@ -170,6 +194,7 @@ export async function connectClient(
     ...(pluginAuth ? { auth: { kind: "plugin", payload: pluginAuth } } : {}),
     ...(key ? { device: { alg: "ed25519", publicKeyB64: key.publicKeyB64 } } : {}),
     ...(invite ? { invite } : {}),
+    ...(hostAuth ? { hostAuth: { nonce: hostNonce } } : {}),
     capabilities: {
       [CLIENT_CAPS.helloRejection]: true,
       [CLIENT_CAPS.evolvableHelloRejection]: true,

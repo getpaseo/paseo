@@ -4,7 +4,7 @@ A saved host belongs to the daemon that stores it. The app's saved connections a
 
 ## Ownership and authority
 
-- Credentials never come back through a read API. Keep `hosts.json` private in diagnostics and backups.
+- Credentials never come back through a read API. Keep `paseo.db`, and the `hosts.json` it was imported from, private in diagnostics and backups.
 - A routed call gets the caller's grants intersected with the link's current authority.
 - A routed API cannot take a second hop. Saving a host grants it no access back.
 - A producer that registers through a routed API is namespaced as `route:<link principal>:<origin serverId>:<producer>`. A direct client cannot claim its source key.

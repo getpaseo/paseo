@@ -1,4 +1,16 @@
+import {
+  HOST_PAIRING_PARAMS,
+  readHostPairingParams,
+  writeHostPairingParams,
+  type HostPairingLink,
+} from "./host-pairing-link.js";
+
 export const DEFAULT_SSH_DAEMON_PORT = 6767;
+
+const SSH_HOST_OPTIONS: ReadonlySet<string> = new Set([
+  "daemonPort",
+  ...Object.values(HOST_PAIRING_PARAMS),
+]);
 
 export interface SshTransportTarget {
   host: string;
@@ -23,7 +35,7 @@ export function validateSshHost(host: string): string {
   return normalized;
 }
 
-export function parseSshTransportUri(value: string): SshTransportTarget {
+export function parseSshTransportUri(value: string): SshTransportTarget & HostPairingLink {
   let url: URL;
   try {
     url = new URL(value);
@@ -37,7 +49,7 @@ export function parseSshTransportUri(value: string): SshTransportTarget {
   if (url.hash) throw new Error("SSH host URI does not support fragments");
 
   for (const key of url.searchParams.keys()) {
-    if (key !== "daemonPort") throw new Error(`Unsupported SSH host option: ${key}`);
+    if (!SSH_HOST_OPTIONS.has(key)) throw new Error(`Unsupported SSH host option: ${key}`);
   }
   const daemonPorts = url.searchParams.getAll("daemonPort");
   if (daemonPorts.length > 1) throw new Error("daemonPort may only be specified once");
@@ -57,12 +69,13 @@ export function parseSshTransportUri(value: string): SshTransportTarget {
       daemonPorts[0] === undefined
         ? DEFAULT_SSH_DAEMON_PORT
         : validatePort(daemonPorts[0], "Daemon port"),
+    ...readHostPairingParams(url.searchParams),
   };
 }
 
 /** The `ssh://` URI that {@link parseSshTransportUri} reads back as this target. */
 export function serializeSshTransportUri(
-  target: Omit<SshTransportTarget, "daemonPort"> & { daemonPort?: number },
+  target: Omit<SshTransportTarget, "daemonPort"> & { daemonPort?: number } & HostPairingLink,
 ): string {
   const host = validateSshHost(target.host);
   const at = host.lastIndexOf("@");
@@ -74,10 +87,13 @@ export function serializeSshTransportUri(
     target.daemonPort === undefined
       ? DEFAULT_SSH_DAEMON_PORT
       : validatePort(target.daemonPort, "Daemon port");
-  const query = daemonPort === DEFAULT_SSH_DAEMON_PORT ? "" : `?daemonPort=${daemonPort}`;
+  const params = new URLSearchParams();
+  if (daemonPort !== DEFAULT_SSH_DAEMON_PORT) params.set("daemonPort", String(daemonPort));
+  writeHostPairingParams(params, target);
+  const query = params.toString();
   return `ssh://${user ? `${encodeURIComponent(user)}@` : ""}${
     hostname.includes(":") ? `[${hostname}]` : hostname
-  }${sshPort}${query}`;
+  }${sshPort}${query && `?${query}`}`;
 }
 
 export function buildSshTunnelArgs(target: SshTransportTarget): string[] {

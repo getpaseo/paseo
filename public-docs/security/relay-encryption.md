@@ -26,7 +26,7 @@ Updated daemons and clients secure every relay session with the Noise Protocol F
 | Daemon static key    | Persistent X25519 keypair in `$PASEO_HOME/daemon-keypair.json` (`0600`) |
 | Key fingerprint      | `sha256:<hex>` of the daemon static public key                          |
 
-On first run, the daemon generates its persistent X25519 static keypair and writes it to `$PASEO_HOME/daemon-keypair.json` with mode `0600` on POSIX systems. No second daemon identity exists.
+On first run, the daemon generates its persistent X25519 static keypair and writes it to `$PASEO_HOME/daemon-keypair.json` with mode `0600` on POSIX systems. Relay encryption uses no other daemon key.
 
 ## Key exchange via URL fragments
 

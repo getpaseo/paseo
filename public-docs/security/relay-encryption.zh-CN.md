@@ -24,7 +24,7 @@ nav: 中继加密
 | daemon 静态密钥 | 保存在 `$PASEO_HOME/daemon-keypair.json` 的持久 X25519 密钥对（`0600`） |
 | 密钥指纹        | daemon 静态公钥的 `sha256:<hex>` 指纹                                   |
 
-首次运行时，daemon 会生成持久的 X25519 静态密钥对，并在 POSIX 系统上以 `0600` 权限写入 `$PASEO_HOME/daemon-keypair.json`。daemon 不存在第二套身份密钥。
+首次运行时，daemon 会生成持久的 X25519 静态密钥对，并在 POSIX 系统上以 `0600` 权限写入 `$PASEO_HOME/daemon-keypair.json`。中继加密不使用其他 daemon 密钥。
 
 ## 通过 URL 片段交换密钥 {#key-exchange-via-url-fragments}
 

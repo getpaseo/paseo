@@ -153,4 +153,20 @@ describe("connection offer", () => {
       expect(() => parseConnectionOffer(invalid)).toThrow();
     },
   );
+
+  it.each([
+    { v: 2, relay: { endpoint: "relay.paseo.sh:443", useTls: true } },
+    { v: 3, relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId: VALID_ROUTE_ID } },
+  ])("round-trips a host pairing through a v$v offer", (version) => {
+    const offer = ConnectionOfferSchema.parse({
+      ...version,
+      serverId: "srv_123",
+      daemonPublicKeyB64: "pubkey",
+      pair: "pair_secret",
+      signingKeyB64: Buffer.alloc(32, 251).toString("base64"),
+    });
+    expect(offer).toMatchObject({ pair: "pair_secret", signingKeyB64: expect.any(String) });
+    const url = `https://app.paseo.sh/#offer=${encodeConnectionOffer(offer)}`;
+    expect(parseConnectionOfferFromUrl(url)).toEqual(offer);
+  });
 });

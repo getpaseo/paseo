@@ -98,7 +98,10 @@ export function AddRemoteSshHostModal({
 
     let target: ReturnType<typeof parseSshTransportUri>;
     try {
-      target = parseSshTransportUri(rawTarget);
+      const { pair, signingKeyB64, ...parsed } = parseSshTransportUri(rawTarget);
+      // A link that pairs two daemons says nothing about signing this app in.
+      if (pair || signingKeyB64) throw new Error("Not a link for an app");
+      target = parsed;
     } catch {
       setErrorMessage(t("pairing.remoteSsh.errors.invalidTarget"));
       return;

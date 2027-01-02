@@ -1,3 +1,5 @@
+import { parseHostPairingLink, type HostPairingLink } from "./host-pairing-link.js";
+
 /**
  * Zero-Zod wire parser for relay-only pairing offers.
  *
@@ -15,7 +17,7 @@ export function isRelayPreimageRouteId(value: string): boolean {
   return RELAY_ROUTE_ID_PATTERN.test(value);
 }
 
-export interface ConnectionOfferV2 {
+export interface ConnectionOfferV2 extends HostPairingLink {
   v: 2;
   serverId: string;
   daemonPublicKeyB64: string;
@@ -29,7 +31,7 @@ export interface ConnectionOfferV2 {
   invite?: string;
 }
 
-export interface ConnectionOfferV3 {
+export interface ConnectionOfferV3 extends HostPairingLink {
   v: 3;
   serverId: string;
   daemonPublicKeyB64: string;
@@ -77,15 +79,17 @@ function extractOfferFragmentEncoded(input: string): string | null {
   return encoded.length > 0 ? encoded : null;
 }
 
-export function buildConnectionOffer(input: {
-  serverId: string;
-  daemonPublicKeyB64: string;
-  endpoint: string;
-  useTls?: boolean;
-  routeId?: string;
-  minimumSecurityMode?: "protected";
-  invite?: string;
-}): ConnectionOffer {
+export function buildConnectionOffer(
+  input: {
+    serverId: string;
+    daemonPublicKeyB64: string;
+    endpoint: string;
+    useTls?: boolean;
+    routeId?: string;
+    minimumSecurityMode?: "protected";
+    invite?: string;
+  } & HostPairingLink,
+): ConnectionOffer {
   const relay = {
     endpoint: input.endpoint,
     ...(input.useTls !== undefined ? { useTls: input.useTls } : {}),
@@ -94,6 +98,7 @@ export function buildConnectionOffer(input: {
     input.minimumSecurityMode === "protected" ? { minimumSecurityMode: "protected" } : {};
   const inviteField: { invite?: string } =
     typeof input.invite === "string" && input.invite.length > 0 ? { invite: input.invite } : {};
+  const pairing = parseHostPairingLink(input);
   if (input.routeId !== undefined) {
     return {
       v: 3,
@@ -102,6 +107,7 @@ export function buildConnectionOffer(input: {
       relay: { ...relay, routeId: input.routeId },
       ...minimumSecurity,
       ...inviteField,
+      ...pairing,
     };
   }
   return {
@@ -111,6 +117,7 @@ export function buildConnectionOffer(input: {
     relay,
     ...minimumSecurity,
     ...inviteField,
+    ...pairing,
   };
 }
 
@@ -178,6 +185,7 @@ export function parseConnectionOffer(payload: unknown): ConnectionOffer {
     routeId,
     minimumSecurityMode,
     invite,
+    ...parseHostPairingLink(record),
   });
 }
 

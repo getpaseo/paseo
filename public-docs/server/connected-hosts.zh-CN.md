@@ -8,7 +8,7 @@ nav: 互联主机
 
 互联主机让一台 Paseo daemon（daemon A）与另一台 Paseo daemon（daemon B）保持持久连接。连接到 daemon A 的 Agent、CLI 命令、使用 [`client.hosts`](/docs/reference/sdk#clienthosts) 的 SDK 客户端以及使用[插件 API](/docs/reference/plugins) 的服务端插件可以在 daemon B 上创建工作区、启动 Agent 会话并订阅远程活动，无需在每个调用方单独保存每台机器的凭据。
 
-已保存的互联主机归存储它们的 daemon 所有，保存在 `$PASEO_HOME/hosts.json` 中（POSIX 系统下权限为 `0600`）。该列表与 Paseo 桌面端或移动应用中保存的客户端主机配置相互独立。
+已保存的互联主机归存储它们的 daemon 所有，保存在 `$PASEO_HOME/paseo.db` 中（POSIX 系统下权限为 `0600`）。该列表与 Paseo 桌面端或移动应用中保存的客户端主机配置相互独立。
 
 ## 注册互联主机 {#register-a-connected-host}
 
@@ -38,7 +38,9 @@ daemon A 可以通过任意标准 Paseo daemon 端点连接到 daemon B：
 | `relay://`                 | `relay://...`（来自 `paseo daemon pair --json`） |
 | 配对 URL                   | `https://app.paseo.sh/#offer=...`                |
 
-连接 URI 中提供的凭据会保存在 `$PASEO_HOME/hosts.json` 中，读取 API 永远不会返回它们。备份 daemon 状态或收集诊断信息时，请保持 `$PASEO_HOME/hosts.json` 私密。
+连接 URI 中提供的凭据会保存在 `$PASEO_HOME/paseo.db` 中，读取 API 永远不会返回它们。备份 daemon 状态或收集诊断信息时，请保持该文件私密。
+
+0.24 之前的版本将主机保存在 `$PASEO_HOME/hosts.json` 中。daemon 只导入该文件一次，并保留原文件不变，因此其中仍包含旧凭据。不再需要退回旧版本时，请删除该文件。
 
 ## 管理已保存的主机 {#manage-saved-hosts}
 

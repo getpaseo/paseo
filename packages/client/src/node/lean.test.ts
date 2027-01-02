@@ -1,3 +1,5 @@
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { buildHostAuthTranscript } from "@getpaseo/protocol/device-auth-transcript";
 import { describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { KNOWN_HELLO_REJECTED_REASONS } from "@getpaseo/protocol/messages";
@@ -9,6 +11,7 @@ import {
 } from "@getpaseo/relay/e2ee";
 import { leanProtocolCodec } from "../daemon-protocol-codec-lean.js";
 import { strictProtocolCodec } from "../daemon-protocol-codec-strict.js";
+import { generateDeviceKeypair } from "../device-auth.js";
 import { createLeanHostClient } from "./lean.js";
 
 function handleDirectServerConnection(ws: WebSocket, beforeHosts: unknown[] = []): void {
@@ -83,9 +86,29 @@ function createRelayWireTransport(ws: WebSocket): Transport {
   return transport;
 }
 
+const RELAY_SERVER_INFO = {
+  type: "session",
+  message: {
+    type: "status",
+    payload: {
+      status: "server_info",
+      serverId: "srv_relay_lean",
+      hostname: "relay-host",
+      version: "0.18.1",
+      features: { relayProtectedSecurity: true },
+    },
+  },
+};
+
+interface HostHello {
+  device: { publicKeyB64: string };
+  hostAuth: { nonce: string };
+}
+
 async function handleRelayServerConnection(
   ws: WebSocket,
   daemonKeys: ReturnType<typeof generateKeyPair>,
+  answerHello: (hello: HostHello) => unknown = () => RELAY_SERVER_INFO,
 ): Promise<void> {
   const transport = createRelayWireTransport(ws);
   let secureChannel: Awaited<ReturnType<typeof openDaemonSecureChannel>> | null = null;
@@ -95,29 +118,47 @@ async function handleRelayServerConnection(
       onopen: () => {},
       onmessage: (data) => {
         const text = typeof data === "string" ? data : Buffer.from(data).toString("utf8");
-        const parsed = JSON.parse(text) as { type: string };
+        const parsed = JSON.parse(text) as { type: string } & HostHello;
         if (parsed.type === "hello") {
-          void secureChannel?.send(
-            JSON.stringify({
-              type: "session",
-              message: {
-                type: "status",
-                payload: {
-                  status: "server_info",
-                  serverId: "srv_relay_lean",
-                  hostname: "relay-host",
-                  version: "0.18.1",
-                  features: { relayProtectedSecurity: true },
-                },
-              },
-            }),
-          );
+          void secureChannel?.send(JSON.stringify(answerHello(parsed)));
+        }
+        if (parsed.type === "hello.proof") {
+          void secureChannel?.send(JSON.stringify(RELAY_SERVER_INFO));
         }
       },
       onclose: () => {},
       onerror: () => {},
     },
   });
+}
+
+function signedRelayChallenge(
+  hello: HostHello,
+  listener: ReturnType<typeof generateDeviceKeypair>,
+  x25519KeyB64: string,
+) {
+  const nonce = "bm9uY2U=";
+  const transcript = buildHostAuthTranscript({
+    role: "listener",
+    serverId: "srv_relay_lean",
+    listenerX25519KeyB64: x25519KeyB64,
+    listenerSigningKeyB64: listener.publicKeyB64,
+    dialerSigningKeyB64: hello.device.publicKeyB64,
+    dialerNonce: hello.hostAuth.nonce,
+    listenerNonce: nonce,
+  });
+  const signature = ed25519.sign(transcript, listener.privateKeyBytes);
+  return {
+    type: "hello.challenge",
+    nonce,
+    daemonPublicKeyB64: x25519KeyB64,
+    serverId: "srv_relay_lean",
+    hostAuth: {
+      alg: "ed25519",
+      publicKeyB64: listener.publicKeyB64,
+      signatureB64: Buffer.from(signature).toString("base64"),
+    },
+  };
 }
 
 describe("leanProtocolCodec", () => {
@@ -243,6 +284,28 @@ describe("leanProtocolCodec", () => {
       false,
     );
     expect(leanProtocolCodec.validateOutbound({ type: "unknown" }).success).toBe(false);
+  });
+
+  it("matches strictProtocolCodec on the host proof in hello.challenge", () => {
+    const hostAuth = { alg: "ed25519", publicKeyB64: "a2V5", signatureB64: "c2ln" };
+    const frames: [unknown, boolean][] = [
+      [undefined, true],
+      [hostAuth, true],
+      [null, false],
+      [{ ...hostAuth, alg: "rsa" }, false],
+      [{ ...hostAuth, publicKeyB64: 1 }, false],
+      [{ ...hostAuth, signatureB64: undefined }, false],
+    ];
+    for (const [value, valid] of frames) {
+      const frame = {
+        type: "hello.challenge",
+        nonce: "n",
+        daemonPublicKeyB64: "k",
+        hostAuth: value,
+      };
+      expect(leanProtocolCodec.validateOutbound(frame).success).toBe(valid);
+      expect(strictProtocolCodec.validateOutbound(frame).success).toBe(valid);
+    }
   });
 
   it("rejects session messages whose payload is missing or not a record, without rejecting payload-less valid types", () => {
@@ -670,6 +733,56 @@ describe("createLeanHostClient", () => {
     } finally {
       await client.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+
+  it("signs in as a host only when the Relay channel ends at the key the listener signed", async () => {
+    const listener = generateDeviceKeypair();
+    const listenerKeyB64 = exportPublicKey(generateKeyPair().publicKey);
+    const channelKeys = generateKeyPair();
+    const channelKeyB64 = exportPublicKey(channelKeys.publicKey);
+    let signedKeyB64 = listenerKeyB64;
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
+    const address = wss.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP address");
+    const challenge = (hello: HostHello) => signedRelayChallenge(hello, listener, signedKeyB64);
+    wss.on("connection", (ws) => {
+      void handleRelayServerConnection(ws, channelKeys, challenge);
+    });
+
+    const link = `relay://127.0.0.1:${address.port}/srv_relay_lean?key=${encodeURIComponent(channelKeyB64)}&signingKey=${encodeURIComponent(listener.publicKeyB64)}`;
+    const dial = () =>
+      createLeanHostClient(link, {
+        clientId: "cid_relay_host",
+        reconnect: { enabled: false },
+        hostAuth: { signingKey: generateDeviceKeypair() },
+        // Leaves the channel itself as the only witness of which key it ends at.
+        pinnedDaemonPublicKeyB64: signedKeyB64,
+      });
+    const forwarded = dial();
+    try {
+      await expect(forwarded.connect()).rejects.toMatchObject({ code: "host_key_changed" });
+      signedKeyB64 = channelKeyB64;
+      const honest = dial();
+      try {
+        await honest.connect();
+        expect(honest.getLastServerInfoMessage()?.serverId).toBe("srv_relay_lean");
+      } finally {
+        await honest.close();
+      }
+    } finally {
+      await forwarded.close();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+
+  it("does not open a client connection with a link that pairs two hosts", () => {
+    const signingKey = generateDeviceKeypair().publicKeyB64;
+    for (const query of ["pair=paseo_pair_x", `signingKey=${encodeURIComponent(signingKey)}`]) {
+      expect(() =>
+        createLeanHostClient(`tcp://127.0.0.1:6767?${query}`, { clientId: "cid_person" }),
+      ).toThrow("This link pairs two hosts");
     }
   });
 

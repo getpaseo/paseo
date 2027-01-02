@@ -132,6 +132,7 @@ import {
 import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
 import { creationStoreSchema } from "./creation/index.js";
 import { messageReceiptsSchema } from "./message-receipts/index.js";
+import { connectedHostsSchema } from "./connected-hosts/index.js";
 import { AgentStorage, agentStorageSchema } from "./agent/agent-storage.js";
 import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
 import { AccessService, accessSchema } from "./access/index.js";
@@ -192,6 +193,7 @@ import { startWorkerTerminalManager } from "../terminal/worker-terminal-manager.
 import { withTerminalCreateHook } from "../terminal/terminal-create-hook.js";
 import { cleanupLegacyTerminalAgentHooks } from "../terminal/agent-hooks/cleanup-legacy-hooks.js";
 import { daemonKeyFingerprint, loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
+import { loadOrCreateDaemonSigningKeypair } from "./daemon-signing-keypair.js";
 import { createRelayControl } from "./relay-control.js";
 import { createRelayRuntime } from "./relay-runtime.js";
 import { resolveRelayLocks, resolveRelayRuntimeConfig } from "./relay-settings.js";
@@ -643,6 +645,7 @@ export async function createPaseoDaemon(
         workspaceRegistrySchema,
         creationStoreSchema,
         messageReceiptsSchema,
+        connectedHostsSchema,
         agentStorageSchema,
         providerInstancesSchema,
       ],
@@ -977,6 +980,7 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     serverId,
     daemonPublicKeyB64: daemonKeyPair.publicKeyB64,
+    hostSigningKey: await loadOrCreateDaemonSigningKeypair(config.paseoHome, logger),
     passwordStore,
     logger: logger.child({ module: "access" }),
   });

@@ -1,9 +1,7 @@
 export { DaemonLinkEndpoint, VirtualHostSocket } from "./link.js";
 export { ConnectedHostSession } from "./session.js";
+export { connectedHostsSchema } from "./saved-hosts.js";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile, rm } from "node:fs/promises";
-import { join } from "node:path";
-import { z } from "zod";
 import type { Logger } from "pino";
 import {
   createHostClient,
@@ -11,11 +9,16 @@ import {
   createHostTransportFactory,
   parseHostTarget,
   HostTransportBudget,
+  type HostAuth,
 } from "@getpaseo/client/node";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type {
+  ConnectionState,
+  DaemonClient,
+  DaemonHelloRejection,
+} from "@getpaseo/client/internal/daemon-client";
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
-  HostSummarySchema,
   HostAddSchema,
   HostUpdateSchema,
   type HostDirectory,
@@ -29,7 +32,10 @@ import {
   type HelloClientPlatform,
   type WSHelloMessage,
 } from "@getpaseo/protocol/messages";
+import type { HostPairings } from "../access/index.js";
+import type { DaemonDatabase } from "../database/index.js";
 import { webSocketProxyAgent } from "../network/index.js";
+import { isTerminalFailure, SavedHosts, type SavedHost } from "./saved-hosts.js";
 
 function resolveNodeHostOs(platform: NodeJS.Platform): {
   platform: HelloClientPlatform;
@@ -50,8 +56,7 @@ export class HostError extends Error {
     super(message);
   }
 }
-const SavedSchema = HostSummarySchema.extend({ connection: z.string() });
-type Saved = z.infer<typeof SavedSchema>;
+type Saved = SavedHost & HostSummary;
 export interface HostActor {
   sourceId: string;
   manageSources: boolean;
@@ -72,6 +77,9 @@ interface Route {
 /** Daemon-owned configuration, identity pinning, retry and routed session lifetime. */
 export interface ConnectedHostsOptions {
   home: string;
+  database: DaemonDatabase;
+  /** The hosts this daemon signs in to with its key instead of a password. */
+  pairings: Pick<HostPairings, "signingKey" | "byServerId">;
   self: HostDirectory["self"] & { version?: string };
   logger?: Logger;
 }
@@ -86,30 +94,29 @@ export class ConnectedHosts {
   private readonly ready: Promise<void>;
   private closed = false;
   private readonly home: string;
+  private readonly saved: SavedHosts;
+  private readonly pairings: ConnectedHostsOptions["pairings"];
   private readonly self: HostDirectory["self"] & { version?: string };
   private readonly logger?: Logger;
   constructor(options: ConnectedHostsOptions) {
     this.home = options.home;
+    this.saved = new SavedHosts(options.database);
+    this.pairings = options.pairings;
     this.self = options.self;
     this.logger = options.logger;
     this.ready = this.load();
     void this.ready.catch(() => {});
   }
   private async load(): Promise<void> {
-    try {
-      this.rows = z
-        .array(SavedSchema)
-        .parse(JSON.parse(await readFile(join(this.home, "hosts.json"), "utf8")));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-        throw new Error("Cannot read saved connected hosts", { cause: error });
-    }
+    const hosts = await this.saved.load(this.home);
+    this.rows = hosts.map((host) =>
+      Object.assign(host, {
+        status: host.enabled ? ("connecting" as const) : ("disabled" as const),
+        nextRetryAt: null,
+      }),
+    );
     if (this.closed) return;
-    for (const row of this.rows) {
-      row.status = row.enabled ? "connecting" : "disabled";
-      row.nextRetryAt = null;
-      this.start(row);
-    }
+    for (const row of this.rows) this.start(row);
   }
   async list(): Promise<HostDirectory> {
     await this.ready;
@@ -124,16 +131,6 @@ export class ConnectedHosts {
   }
   private changed(): void {
     for (const listener of this.listeners) listener();
-  }
-  private async persist(rows: Saved[]): Promise<void> {
-    await mkdir(this.home, { recursive: true });
-    const temp = join(this.home, `.hosts-${randomUUID()}.tmp`);
-    try {
-      await writeFile(temp, JSON.stringify(rows), { mode: 0o600 });
-      await rename(temp, join(this.home, "hosts.json"));
-    } finally {
-      await rm(temp, { force: true });
-    }
   }
   private mutate<T>(run: () => Promise<T>): Promise<T> {
     const result = this.queue.then(async () => {
@@ -195,7 +192,7 @@ export class ConnectedHosts {
         nextRetryAt: null,
         error: null,
       };
-      await this.persist([...this.rows, row]);
+      this.saved.insert(row);
       this.rows.push(row);
       this.start(row);
       this.changed();
@@ -238,11 +235,9 @@ export class ConnectedHosts {
         row.error = null;
         row.nextRetryAt = null;
       }
-      const rows = this.rows.map((entry) => (entry === previous ? row : entry));
-      await this.persist(rows);
+      this.saved.update(row);
       if (restart) this.stop(id, row.enabled ? "host_offline" : "host_disabled");
       Object.assign(previous, row);
-      this.rows = rows.map((entry) => (entry === row ? previous : entry));
       if (restart) this.start(previous);
       this.changed();
       return this.summary(previous);
@@ -256,10 +251,9 @@ export class ConnectedHosts {
           "permission_denied",
           "Only the source or access manager can remove this host. Disable it to stop access.",
         );
-      const rows = this.rows.filter((entry) => entry !== row);
-      await this.persist(rows);
+      this.saved.remove(id);
       this.stop(id, "host_unknown");
-      this.rows = rows;
+      this.rows = this.rows.filter((entry) => entry !== row);
       this.changed();
     });
   }
@@ -289,6 +283,7 @@ export class ConnectedHosts {
     let attempts = resume?.failures ?? 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const { platform: hostPlatform, osName: hostOsName } = resolveNodeHostOs(process.platform);
+    const hostAuth = this.hostAuthFor(row);
     const client = createHostClient(row.connection, {
       clientId: `host-link-${this.self.serverId}-${row.registrationId}`,
       connectTimeoutMs: 10000,
@@ -301,6 +296,9 @@ export class ConnectedHosts {
         ...(hostOsName ? { osName: hostOsName } : {}),
       },
       hostLink: true,
+      // A link that signs in with a password depends on that password and never saves a device key.
+      capabilities: { [CLIENT_CAPS.keepsHostPassword]: true },
+      ...(hostAuth ? { hostAuth, serverId: row.serverId ?? undefined } : {}),
     });
     const live: Live = {
       client,
@@ -319,15 +317,11 @@ export class ConnectedHosts {
         const info = client.getLastServerInfoMessage();
         if (!info) throw new HostError("host_offline", "No daemon identity received");
         if (row.serverId && info.serverId !== row.serverId)
-          throw new HostError(
-            "server_id_mismatch",
-            "Daemon identity changed. Verify the destination and explicitly replace its identity.",
-          );
+          throw new HostError("server_id_mismatch", IDENTITY_CHANGED_MESSAGE);
         if (!row.serverId)
           await this.mutate(async () => {
             if (stopped) return;
-            const discovered = { ...row, serverId: info.serverId };
-            await this.persist(this.rows.map((entry) => (entry === row ? discovered : entry)));
+            this.saved.update({ ...row, serverId: info.serverId });
             row.serverId = info.serverId;
           });
         if (info.serverId === this.self.serverId)
@@ -358,7 +352,7 @@ export class ConnectedHosts {
             error: null,
             nextRetryAt: null,
           };
-          await this.persist(this.rows.map((entry) => (entry === row ? next : entry)));
+          this.saved.update(next);
           if (stopped || client.getLastServerInfoMessage() !== info || !client.isConnected) return;
           Object.assign(row, next);
           live.accepted = true;
@@ -371,13 +365,11 @@ export class ConnectedHosts {
         });
       } catch (error) {
         if (stopped) return;
-        row.error = connectionFailure(error, client.helloRejection !== null) ?? {
-          code: "host_offline",
-          message: "Host connection failed",
-        };
-        if (terminalFailures.has(row.error.code)) {
+        row.error = acceptanceFailure(error, client.helloRejection, hostAuth !== undefined);
+        if (isTerminalFailure(row.error)) {
           row.status = "error";
           row.nextRetryAt = null;
+          this.saved.update(row);
         } else {
           stopped = true;
           retry = this.scheduleAcceptanceRetry(row, attempts, transports);
@@ -401,20 +393,14 @@ export class ConnectedHosts {
       row.status = state.status === "connecting" ? "connecting" : "offline";
       row.nextRetryAt = state.status === "disconnected" ? (state.nextRetryAt ?? null) : null;
       if (state.status === "disconnected") {
-        row.error = connectionFailure(undefined, client.helloRejection !== null) ?? {
-          code: "host_offline",
-          message: "Cannot reach host. Check the connection; retrying automatically.",
-        };
-        if (row.error.code === "authentication_failed") {
+        row.error = disconnectFailure(state, client.helloRejection, hostAuth !== undefined);
+        if (isTerminalFailure(row.error)) {
           row.status = "error";
           row.nextRetryAt = null;
+          this.saved.update(row);
           client.setReconnectEnabled(false);
           void client.close();
-        } else if (state.failureCode === "ssh_authentication_failed") {
-          row.error = {
-            code: state.failureCode,
-            message: `${state.reason ?? "SSH authentication failed."} Retrying automatically.`,
-          };
+        } else if (row.error.code === "ssh_authentication_failed") {
           this.logger?.warn(
             {
               registrationId: row.registrationId,
@@ -428,6 +414,25 @@ export class ConnectedHosts {
       this.changed();
     });
     void client.connect().catch(() => {});
+  }
+  /** Signs in with this daemon's key when the host is paired, or its link is for pairing. */
+  private hostAuthFor(row: Saved): HostAuth | undefined {
+    const pairing = row.serverId === null ? null : this.pairings.byServerId(row.serverId);
+    const { pair, signingKeyB64 } = parseHostTarget(row.connection);
+    if (!pairing && !pair && !signingKeyB64) return undefined;
+    return {
+      signingKey: this.pairings.signingKey,
+      listenerSigningKeyB64: pairing?.signingKeyB64 ?? signingKeyB64,
+      ...(pair
+        ? {
+            pairing: {
+              token: pair,
+              serverId: this.self.serverId,
+              label: this.self.label.slice(0, 128),
+            },
+          }
+        : {}),
+    };
   }
   private scheduleAcceptanceRetry(
     row: Saved,
@@ -639,19 +644,63 @@ function acceptanceRetryDelayMs(failures: number): number {
   return Math.min(ACCEPTANCE_RETRY_BASE_MS * 2 ** failures, ACCEPTANCE_RETRY_MAX_MS);
 }
 
-const terminalFailures = new Set([
-  "server_id_mismatch",
-  "self_host",
-  "duplicate_host",
-  "authentication_failed",
-]);
+const IDENTITY_CHANGED_MESSAGE =
+  "Daemon identity changed. Verify the destination and explicitly replace its identity.";
 
-function connectionFailure(error: unknown, authenticationFailed: boolean): HostSummary["error"] {
+type HostFailure = NonNullable<HostSummary["error"]>;
+
+/** Why a connected daemon was not taken on as this host. */
+function acceptanceFailure(
+  error: unknown,
+  rejection: DaemonHelloRejection | null,
+  paired: boolean,
+): HostFailure {
   if (error instanceof HostError) return { code: error.code, message: error.message };
-  if (authenticationFailed)
+  if (rejection) return refusal(rejection, paired);
+  return { code: "host_offline", message: "Host connection failed" };
+}
+
+function disconnectFailure(
+  state: Extract<ConnectionState, { status: "disconnected" }>,
+  rejection: DaemonHelloRejection | null,
+  paired: boolean,
+): HostFailure {
+  if (rejection) return refusal(rejection, paired);
+  switch (state.failureCode) {
+    case "DAEMON_IDENTITY_MISMATCH":
+      return { code: "server_id_mismatch", message: IDENTITY_CHANGED_MESSAGE };
+    case "host_key_changed":
+      return {
+        code: state.failureCode,
+        message: "The host's key changed. Verify the destination and pair the hosts again.",
+      };
+    case "host_auth_unsupported":
+      return {
+        code: state.failureCode,
+        message: `${state.reason ?? "The host did not prove its identity."} Retrying automatically.`,
+      };
+    case "ssh_authentication_failed":
+      return {
+        code: state.failureCode,
+        message: `${state.reason ?? "SSH authentication failed."} Retrying automatically.`,
+      };
+    default:
+      return {
+        code: "host_offline",
+        message: "Cannot reach host. Check the connection; retrying automatically.",
+      };
+  }
+}
+
+function refusal(rejection: DaemonHelloRejection, paired: boolean): HostFailure {
+  if (paired && rejection.reason === "credential_revoked") {
     return {
-      code: "authentication_failed",
-      message: "Host rejected the credentials. Replace the connection credentials.",
+      code: "removed_by_peer",
+      message: "The host removed this one. Pair the hosts again to reconnect.",
     };
-  return null;
+  }
+  return {
+    code: "authentication_failed",
+    message: "Host rejected the credentials. Replace the connection credentials.",
+  };
 }
