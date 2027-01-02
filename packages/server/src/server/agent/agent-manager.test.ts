@@ -8677,6 +8677,39 @@ test("setAgentParent reparents a stored-only agent and rejects self, cycles, mis
     [PARENT_AGENT_ID_LABEL]: "remote-parent-1",
     [PARENT_SERVER_ID_LABEL]: "srv_remote",
   });
+  const restored = await manager.setAgentParent(c.id, { parentAgentId: a.id });
+  expect(restored.previousParentAgentId).toBe("remote-parent-1");
+  expect(restored.previousParentServerId).toBe("srv_remote");
+  expect(restored.parentServerId).toBe("srv_local");
+});
+
+test("setAgentParent rejects internal children before changing their labels or archive ownership", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-internal-parent-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const parent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    const child = await manager.createAgent({ provider: "codex", cwd, internal: true }, undefined, {
+      workspaceId: undefined,
+      labels: { [PARENT_AGENT_ID_LABEL]: "original" },
+    });
+    await expect(manager.setAgentParent(child.id, { parentAgentId: parent.id })).rejects.toThrow(
+      "Cannot reparent an internal agent",
+    );
+    expect(manager.getAgent(child.id)?.labels[PARENT_AGENT_ID_LABEL]).toBe("original");
+    await manager.archiveAgent(parent.id);
+    expect(manager.getAgent(child.id)?.id).toBe(child.id);
+  } finally {
+    await manager.flush();
+    await storage.flush();
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
 
 test("setAgentParent keeps remote children when a local parent with the same ID is archived", async () => {

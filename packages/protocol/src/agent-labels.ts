@@ -22,6 +22,21 @@ export function getParentAgentIdFromLabels(labels: Record<string, unknown> | nul
     : null;
 }
 
+export function getParentServerIdFromLabels(labels: AgentLabelSource["labels"]): string | null {
+  const value = labels?.[PARENT_SERVER_ID_LABEL];
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+export function getLocalParentAgentIdFromLabels(
+  labels: AgentLabelSource["labels"],
+  localServerId?: string,
+) {
+  const serverId = getParentServerIdFromLabels(labels);
+  return serverId === null || serverId === localServerId
+    ? getParentAgentIdFromLabels(labels)
+    : null;
+}
+
 export function isDelegatedAgent(agent: AgentLabelSource): boolean {
   return getParentAgentIdFromLabels(agent.labels) !== null;
 }
@@ -39,12 +54,8 @@ export function getParentAddressFromLabels(
 ): AgentAddress | null {
   const agentId = getParentAgentIdFromLabels(labels);
   if (!agentId) return null;
-  const parentServerId = labels?.[PARENT_SERVER_ID_LABEL];
   return {
-    serverId:
-      typeof parentServerId === "string" && parentServerId.trim()
-        ? parentServerId.trim()
-        : serverId,
+    serverId: getParentServerIdFromLabels(labels) ?? serverId,
     agentId,
   };
 }

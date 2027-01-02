@@ -1879,6 +1879,7 @@ function createToolCatalog(
     const workspaceRegistry = options.workspaceRegistry;
     const agentDirectory = getAgentDirectory();
     return new WorkspaceDirectory({
+      localServerId: options.serverId,
       logger: childLogger,
       projectRegistry: options.projectRegistry ?? { list: async () => [], get: async () => null },
       workspaceRegistry,

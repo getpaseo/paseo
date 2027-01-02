@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
 import {
   getParentAgentIdFromLabels,
+  getLocalParentAgentIdFromLabels,
+  PARENT_SERVER_ID_LABEL,
   getOpenAgentTabLabel,
   hasOpenAgentTab,
   isDelegatedAgent,
@@ -9,6 +11,15 @@ import {
 } from "./agent-labels.js";
 
 describe("agent label policy", () => {
+  test("only follows a local parent, including legacy records without a server ID", () => {
+    const labels = { [PARENT_AGENT_ID_LABEL]: " parent " };
+    const scoped = { ...labels, [PARENT_SERVER_ID_LABEL]: " local " };
+    expect(getLocalParentAgentIdFromLabels(labels, "local")).toBe("parent");
+    expect(getLocalParentAgentIdFromLabels(scoped, "local")).toBe("parent");
+    expect(getLocalParentAgentIdFromLabels(scoped, "other")).toBeNull();
+    expect(getLocalParentAgentIdFromLabels(scoped)).toBeNull();
+  });
+
   test("treats a non-empty parent agent label as delegation", () => {
     const labels = { [PARENT_AGENT_ID_LABEL]: " parent-agent \n" };
 

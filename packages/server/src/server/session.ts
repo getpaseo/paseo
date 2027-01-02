@@ -159,7 +159,7 @@ import {
   resolveManagedWorkspaceScope,
   resolveManagedWorkspaceScopeAsync,
 } from "../utils/managed-workspace.js";
-import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
+import { getLocalParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { applyRecordPatch } from "./record-patch.js";
 import type {
   WorkspaceGitRuntimeSnapshot,
@@ -1757,6 +1757,7 @@ export class Session {
       lifecycle: this.commandLifecycle,
     });
     this.workspaceDirectory = new WorkspaceDirectory({
+      localServerId: this.serverId,
       getArchivingAt: (workspaceId) => this.workspaceArchiveOperations.getArchivingAt(workspaceId),
       logger: this.sessionLogger,
       projectRegistry: this.projectRegistry,
@@ -5031,7 +5032,10 @@ export class Session {
         affectedWorkspaceIds.add(result.record.workspaceId);
       }
 
-      if (result.previousParentAgentId) {
+      if (
+        result.previousParentAgentId &&
+        (!result.previousParentServerId || result.previousParentServerId === this.serverId)
+      ) {
         const previousRootWorkspaceId = await this.resolveDelegationRootWorkspaceId(
           result.previousParentAgentId,
         );
@@ -5040,8 +5044,7 @@ export class Session {
         }
       }
 
-      const isLocalParent =
-        !result.parentServerId || !this.serverId || result.parentServerId === this.serverId;
+      const isLocalParent = !result.parentServerId || result.parentServerId === this.serverId;
       if (isLocalParent) {
         const nextRootWorkspaceId = await this.resolveDelegationRootWorkspaceId(
           result.parentAgentId,
@@ -7556,7 +7559,7 @@ export class Session {
         return null;
       }
 
-      const parentAgentId = getParentAgentIdFromLabels(source.labels);
+      const parentAgentId = getLocalParentAgentIdFromLabels(source.labels, this.serverId);
       if (!parentAgentId) {
         return source.workspaceId ?? null;
       }
@@ -9935,7 +9938,9 @@ export class Session {
       const candidates = agents
         .filter((agent) => !agent.archivedAt && !agent.background)
         .filter((agent) => agent.workspaceId === workspace.workspaceId)
-        .filter((agent) => resolveWorkspaceRootAgent(agent, agentsById)?.id === agent.id)
+        .filter(
+          (agent) => resolveWorkspaceRootAgent(agent, agentsById, this.serverId)?.id === agent.id,
+        )
         .filter(
           (agent) =>
             agent.status === "idle" || agent.status === "closed" || agent.status === "error",

@@ -44,6 +44,8 @@ import {
 } from "@getpaseo/protocol/agent-lifecycle";
 import {
   getParentAgentIdFromLabels,
+  getLocalParentAgentIdFromLabels,
+  getParentServerIdFromLabels,
   hasOpenAgentTab,
   isDelegatedAgent,
   isOpenAgentTabLabel,
@@ -1462,13 +1464,6 @@ function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatc
     }
   }
   return patch;
-}
-
-function getParentServerIdFromLabels(
-  labels: Record<string, string> | null | undefined,
-): string | null {
-  const value = labels?.[PARENT_SERVER_ID_LABEL];
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
 function touchesParentLabels(labels: AgentLabelPatch | undefined): boolean {
@@ -4824,13 +4819,8 @@ export class AgentManager {
     }
     const childOptions = caller ? { caller } : undefined;
     const parentAgentId = parent.id;
-    const belongsToParent = (labels: Record<string, string> | undefined) => {
-      const server = getParentServerIdFromLabels(labels);
-      return (
-        getParentAgentIdFromLabels(labels) === parentAgentId &&
-        (server === null || server === this.localServerId)
-      );
-    };
+    const belongsToParent = (labels: Record<string, string> | undefined) =>
+      getLocalParentAgentIdFromLabels(labels, this.localServerId) === parentAgentId;
     const records = await registry.listActive();
     for (const record of records) {
       if (record.archivedAt) {
@@ -5503,6 +5493,7 @@ export class AgentManager {
     record: StoredAgentRecord;
     live: boolean;
     previousParentAgentId: string | null;
+    previousParentServerId: string | null;
     parentAgentId: string;
     parentServerId: string | null;
   }> {
@@ -5565,11 +5556,7 @@ export class AgentManager {
       if (!nodeLabels) {
         return;
       }
-      const nextParentServer = getParentServerIdFromLabels(nodeLabels);
-      if (nextParentServer && nextParentServer !== this.localServerId) {
-        return;
-      }
-      cursor = getParentAgentIdFromLabels(nodeLabels);
+      cursor = getLocalParentAgentIdFromLabels(nodeLabels, this.localServerId);
     }
   }
 
@@ -5584,12 +5571,16 @@ export class AgentManager {
     record: StoredAgentRecord;
     live: boolean;
     previousParentAgentId: string | null;
+    previousParentServerId: string | null;
     parentAgentId: string;
     parentServerId: string | null;
   }> {
     const registry = this.requireRegistry();
     const liveAgent = this.agents.get(agentId);
     const storedRecord = await registry.get(agentId);
+    if (liveAgent?.internal || storedRecord?.internal) {
+      throw new Error("Cannot reparent an internal agent");
+    }
     if (!liveAgent && !storedRecord) {
       throw new Error(`Agent not found: ${agentId}`);
     }
@@ -5617,6 +5608,7 @@ export class AgentManager {
         record,
         live: Boolean(liveAgent),
         previousParentAgentId,
+        previousParentServerId,
         parentAgentId: input.parentAgentId,
         parentServerId: targetParentServerId,
       };
@@ -5637,6 +5629,7 @@ export class AgentManager {
       record: result.record,
       live: result.live,
       previousParentAgentId,
+      previousParentServerId,
       parentAgentId: input.parentAgentId,
       parentServerId: targetParentServerId,
     };

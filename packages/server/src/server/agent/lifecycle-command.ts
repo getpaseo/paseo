@@ -36,6 +36,7 @@ export interface LifecycleAgentManager {
     record: StoredAgentRecord;
     live: boolean;
     previousParentAgentId: string | null;
+    previousParentServerId: string | null;
     parentAgentId: string;
     parentServerId: string | null;
   }>;
@@ -202,6 +203,7 @@ export interface SetAgentParentResult {
   record: StoredAgentRecord;
   live: boolean;
   previousParentAgentId: string | null;
+  previousParentServerId: string | null;
   parentAgentId: string;
   parentServerId: string | null;
 }

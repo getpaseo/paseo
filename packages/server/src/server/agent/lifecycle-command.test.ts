@@ -134,6 +134,7 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
     record: StoredAgentRecord;
     live: boolean;
     previousParentAgentId: string | null;
+    previousParentServerId: string | null;
     parentAgentId: string;
     parentServerId: string | null;
   }> {
@@ -159,6 +160,7 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
       record,
       live: this.liveAgents.has(agentId),
       previousParentAgentId,
+      previousParentServerId: existing.labels[PARENT_SERVER_ID_LABEL] ?? null,
       parentAgentId: input.parentAgentId,
       parentServerId,
     };
@@ -356,6 +358,7 @@ describe("agent lifecycle commands", () => {
       agentId: "agent-1",
       live: false,
       previousParentAgentId: null,
+      previousParentServerId: null,
       parentAgentId: "parent-agent",
       parentServerId: "srv_local",
       record: {
