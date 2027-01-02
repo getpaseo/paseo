@@ -71,6 +71,7 @@ export class WorkspaceScriptRuntimeStore {
       active.delete(settled);
       if (active.size === 0) {
         this.activeLaunches.delete(entryKey);
+        this.launchSeq.delete(entryKey);
       }
       settle();
     }
