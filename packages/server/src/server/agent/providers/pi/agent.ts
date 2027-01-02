@@ -207,6 +207,10 @@ function mapPiCommandKind(source: PiRpcSlashCommand["source"]): AgentSlashComman
   return "command";
 }
 
+function isPaseoInternalExtensionCommand(command: PiRpcSlashCommand): boolean {
+  return command.source === "extension" && PASEO_PI_INTERNAL_EXTENSION_COMMANDS.has(command.name);
+}
+
 function mapPiSlashCommands(
   commands: readonly PiRpcSlashCommand[],
   handledCommands: readonly AgentSlashCommand[] = PI_HANDLED_BUILTIN_SLASH_COMMANDS,
@@ -215,7 +219,7 @@ function mapPiSlashCommands(
     handledCommands.map((command) => [command.name, { ...command }]),
   );
   for (const command of commands) {
-    if (PASEO_PI_INTERNAL_EXTENSION_COMMANDS.has(command.name)) {
+    if (isPaseoInternalExtensionCommand(command)) {
       continue;
     }
     const knownCommand = mappedCommands.get(command.name);
