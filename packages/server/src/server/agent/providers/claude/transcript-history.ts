@@ -223,17 +223,41 @@ export interface ClaudeReplayHistory {
   workflowEntriesByRunId: Map<string, AsyncIterable<TranscriptEntry>>;
 }
 
+export interface OpenedClaudeReplayHistory extends ClaudeReplayHistory {
+  close(): Promise<void>;
+}
+
+/** Open descriptors for a streaming replay. Callers must invoke `close()` in a `finally` block. */
+export async function openClaudeReplayHistory(
+  historyPath: string,
+): Promise<OpenedClaudeReplayHistory> {
+  const descriptors = new Map<string, FileHandle>();
+  let closed = false;
+  const close = async (): Promise<void> => {
+    if (closed) return;
+    closed = true;
+    await closeReplaySources(descriptors.values());
+  };
+  try {
+    const history = await indexHistory(historyPath, descriptors);
+    return { ...history, close };
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
+  }
+}
+
 /** Own descriptors through every pass so unlink or rename cannot invalidate discovered history.
  * Sources must be consumed before the callback returns. No transcript copies are needed. */
 export async function withClaudeReplayHistory<T>(
   historyPath: string,
   consume: (history: ClaudeReplayHistory) => Promise<T>,
 ): Promise<T> {
-  const descriptors = new Map<string, FileHandle>();
+  const history = await openClaudeReplayHistory(historyPath);
   try {
-    return await consume(await indexHistory(historyPath, descriptors));
+    return await consume(history);
   } finally {
-    await closeReplaySources(descriptors.values());
+    await history.close();
   }
 }
 

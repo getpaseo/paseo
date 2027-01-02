@@ -419,4 +419,100 @@ describe("ProviderSubagentStore", () => {
     await timeline.close();
     database.close();
   });
+
+  test("createHistoryIngestor streams chunked child timelines without retaining updates when collectUpdates is false", async () => {
+    const dbPath = nextTestDatabasePath();
+    const database = openTestTimelineDatabase(dbPath);
+    const timeline = new AgentTimeline(new SqliteTimelineBackend(database));
+    const subagents = new ProviderSubagentStore(timeline);
+
+    await subagents.apply("parent-1", "claude", {
+      type: "upsert",
+      id: "held-running",
+      title: "Held",
+      status: "running",
+      timestamp: "2026-12-16T01:00:00.000Z",
+    });
+
+    const ingestor = await subagents.createHistoryIngestor("parent-1", {
+      settleRunning: true,
+      collectUpdates: false,
+    });
+    await ingestor.push({
+      provider: "claude",
+      event: {
+        type: "upsert",
+        id: "held-running",
+        status: "completed",
+        subtitle: "Finished",
+      },
+    });
+    await ingestor.push({
+      provider: "claude",
+      event: {
+        type: "upsert",
+        id: "large-child",
+        title: "Worker",
+        status: "running",
+        timestamp: "2026-12-16T01:00:01.000Z",
+      },
+    });
+    for (let i = 0; i < 64; i += 1) {
+      await ingestor.push({
+        provider: "claude",
+        event: {
+          type: "timeline",
+          id: "large-child",
+          item: { type: "assistant_message", messageId: `m-${i}`, text: `chunk-${i}` },
+          timestamp: "2026-12-16T01:00:02.000Z",
+        },
+      });
+    }
+    // Prove bounded chunk writes commit incrementally while the stream is still open.
+    const midStream = await subagents.fetchTimeline("parent-1", "large-child", { limit: 5 });
+    expect(midStream.rows.at(-1)?.item).toEqual({
+      type: "assistant_message",
+      messageId: "m-63",
+      text: "chunk-63",
+    });
+    for (let i = 64; i < 150; i += 1) {
+      await ingestor.push({
+        provider: "claude",
+        event: {
+          type: "timeline",
+          id: "large-child",
+          item: { type: "assistant_message", messageId: `m-${i}`, text: `chunk-${i}` },
+          timestamp: "2026-12-16T01:00:02.000Z",
+        },
+      });
+    }
+    await ingestor.push({
+      provider: "claude",
+      event: {
+        type: "upsert",
+        id: "large-child",
+        status: "completed",
+        timestamp: "2026-12-16T01:00:03.000Z",
+      },
+    });
+
+    expect(await ingestor.flush()).toEqual([]);
+
+    const descriptors = await subagents.list("parent-1");
+    expect(descriptors).toMatchObject([
+      { id: "held-running", status: "completed", subtitle: "Finished" },
+      { id: "large-child", title: "Worker", status: "completed" },
+    ]);
+
+    const newest = await subagents.fetchTimeline("parent-1", "large-child", { limit: 3 });
+    expect(newest.hasOlder).toBe(true);
+    expect(newest.rows.map((row) => row.item)).toEqual([
+      { type: "assistant_message", messageId: "m-147", text: "chunk-147" },
+      { type: "assistant_message", messageId: "m-148", text: "chunk-148" },
+      { type: "assistant_message", messageId: "m-149", text: "chunk-149" },
+    ]);
+
+    await timeline.close();
+    database.close();
+  });
 });

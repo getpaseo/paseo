@@ -3,7 +3,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { generateReplayCorpus, generateWorkflowReplayCorpus } from "./replay-memory.fixture.js";
+import {
+  generateReplayCorpus,
+  generateVisibleChildReplayCorpus,
+  generateWorkflowReplayCorpus,
+} from "./replay-memory.fixture.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -1263,6 +1267,33 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
       mode: "workflow",
       generate: (root: string) => generateWorkflowReplayCorpus(root, 2),
       expected: { parentItems: 3, completed: 1, histories: 5 },
+    },
+    {
+      label: "a single 300 MiB visible child history",
+      mode: "visible-child",
+      generate: (root: string) => generateVisibleChildReplayCorpus(root),
+      expected: {
+        parentItems: 3,
+        completed: 1,
+        visibleChildMessages: 2_400,
+        firstChildPrefix: "record-0000:aaaa",
+        lastChildPrefix: "record-2399:aaaa",
+      },
+    },
+    {
+      label: "daemon hydration and pagination of a 300 MiB visible child history",
+      mode: "visible-child-daemon",
+      generate: (root: string) => generateVisibleChildReplayCorpus(root),
+      expected: {
+        subagentCount: 1,
+        subagentStatus: "completed",
+        newestCount: 3,
+        newestHasOlder: true,
+        newestLastPrefix: "record-2399:aaaa",
+        previousCount: 3,
+        previousLastPrefix: "record-2396:aaaa",
+        reopenedLastPrefix: "record-2399:aaaa",
+      },
     },
   ])(
     "opens $label with all history under a 256 MB heap",

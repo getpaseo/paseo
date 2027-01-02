@@ -1,7 +1,10 @@
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
+import { openDaemonDatabase } from "../../../database/index.js";
+import { AgentManager } from "../../agent-manager.js";
+import { createStoredAgentTimeline, timelineSchema } from "../../timeline/index.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { claudeProjectDirSync } from "./project-dir.js";
 
@@ -81,11 +84,142 @@ export function generateReplayCorpus(
   return { cwd, configDir };
 }
 
+async function runDaemonMemoryFixture(root: string, client: ClaudeAgentClient): Promise<void> {
+  const database = openDaemonDatabase({
+    path: path.join(root, "paseo.db"),
+    modules: [timelineSchema],
+    logger: pino({ level: "silent" }),
+  });
+  const timeline = createStoredAgentTimeline(database);
+  const manager = new AgentManager({
+    clients: { claude: client },
+    logger: pino({ level: "silent" }),
+    timeline,
+  });
+  const agentId = "00000000-0000-4000-8000-000000006175";
+  try {
+    await manager.resumeAgentFromPersistence(
+      { provider: "claude", sessionId: "large-session" },
+      { cwd: path.join(root, "repo") },
+      agentId,
+    );
+    const subagents = await manager.listProviderSubagents(agentId);
+    const newestPage = await manager.fetchProviderSubagentTimeline(agentId, "task-0", {
+      limit: 5,
+    });
+    const oldestInNewest = newestPage.rows[0]?.seq;
+    const previousPage =
+      oldestInNewest !== undefined
+        ? await manager.fetchProviderSubagentTimeline(agentId, "task-0", {
+            direction: "before",
+            cursor: { epoch: newestPage.epoch, seq: oldestInNewest },
+            limit: 5,
+          })
+        : { rows: [], hasOlder: false };
+    await manager.closeAgent(agentId);
+    // Reopening once SQLite holds the history must keep it without re-reading child timelines.
+    await manager.resumeAgentFromPersistence(
+      { provider: "claude", sessionId: "large-session" },
+      { cwd: path.join(root, "repo") },
+      agentId,
+    );
+    const reopenedNewest = await manager.fetchProviderSubagentTimeline(agentId, "task-0", {
+      limit: 5,
+    });
+    const prefixOf = (row: { item: { type: string; text?: string } } | undefined) =>
+      row?.item.type === "assistant_message" && typeof row.item.text === "string"
+        ? row.item.text.slice(0, 16)
+        : null;
+    console.log(
+      JSON.stringify({
+        subagentCount: subagents.length,
+        subagentStatus: subagents[0]?.status ?? null,
+        newestCount: newestPage.rows.length,
+        newestHasOlder: newestPage.hasOlder,
+        newestLastPrefix: prefixOf(newestPage.rows.at(-1)),
+        previousCount: previousPage.rows.length,
+        previousLastPrefix: prefixOf(previousPage.rows.at(-1)),
+        reopenedLastPrefix: prefixOf(reopenedNewest.rows.at(-1)),
+        maxRSSKiB: process.resourceUsage().maxRSS,
+      }),
+    );
+  } finally {
+    await manager.closeAgent(agentId).catch(() => {});
+    await timeline.close().catch(() => {});
+    database.close();
+  }
+}
+
+async function runProviderMemoryFixture(input: {
+  root: string;
+  mode: string;
+  client: ClaudeAgentClient;
+}): Promise<void> {
+  const { root, mode, client } = input;
+  const session = await client.resumeSession(
+    { provider: "claude", sessionId: "large-session" },
+    { cwd: path.join(root, "repo") },
+  );
+  let parentItems = 0;
+  const completed = new Set<string>();
+  const histories = new Set<string>();
+  let visibleChildMessages = 0;
+  let firstChildPrefix: string | null = null;
+  let lastChildPrefix: string | null = null;
+  for await (const event of session.streamHistory()) {
+    if (event.type === "timeline") {
+      parentItems++;
+      continue;
+    }
+    if (event.type !== "provider_subagent") continue;
+    if (event.event.type === "upsert" && event.event.status === "completed") {
+      completed.add(event.event.id);
+      continue;
+    }
+    if (event.event.type !== "timeline" || event.event.item.type !== "assistant_message") continue;
+    if (mode === "visible-child") {
+      visibleChildMessages++;
+      const prefix = event.event.item.text.slice(0, 16);
+      firstChildPrefix ??= prefix;
+      lastChildPrefix = prefix;
+    } else {
+      histories.add(event.event.item.text);
+    }
+  }
+  await session.close();
+  console.log(
+    JSON.stringify(
+      mode === "visible-child"
+        ? {
+            parentItems,
+            completed: completed.size,
+            visibleChildMessages,
+            firstChildPrefix,
+            lastChildPrefix,
+            maxRSSKiB: process.resourceUsage().maxRSS,
+          }
+        : {
+            parentItems,
+            completed: completed.size,
+            histories: histories.size,
+            maxRSSKiB: process.resourceUsage().maxRSS,
+          },
+    ),
+  );
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = process.argv[2];
-  if (!root) throw new Error("Usage: replay-memory.fixture.ts ROOT children|workflow [--generate]");
+  const mode = process.argv[3];
+  if (!root || !mode) {
+    throw new Error(
+      "Usage: replay-memory.fixture.ts ROOT children|workflow|visible-child|visible-child-daemon [--generate]",
+    );
+  }
   if (process.argv.includes("--generate")) {
-    if (process.argv[3] === "workflow") generateWorkflowReplayCorpus(root);
+    if (mode === "workflow") generateWorkflowReplayCorpus(root);
+    else if (mode === "visible-child" || mode === "visible-child-daemon")
+      generateVisibleChildReplayCorpus(root);
     else generateReplayCorpus(root);
   }
   process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude");
@@ -94,39 +228,77 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     queryFactory: () => {
       throw new Error("Replay must not query Claude");
     },
+    resolveBinary: async () => process.execPath,
     resolveVersion: async () => "2.1.220",
   });
-  const session = await client.resumeSession(
-    { provider: "claude", sessionId: "large-session" },
-    { cwd: path.join(root, "repo") },
-  );
-  let parentItems = 0;
-  const completed = new Set<string>();
-  const histories = new Set<string>();
-  for await (const event of session.streamHistory()) {
-    if (event.type === "timeline") parentItems++;
-    if (
-      event.type === "provider_subagent" &&
-      event.event.type === "upsert" &&
-      event.event.status === "completed"
-    )
-      completed.add(event.event.id);
-    if (
-      event.type === "provider_subagent" &&
-      event.event.type === "timeline" &&
-      event.event.item.type === "assistant_message"
-    )
-      histories.add(event.event.item.text);
+  if (mode === "visible-child-daemon") {
+    await runDaemonMemoryFixture(root, client);
+  } else {
+    await runProviderMemoryFixture({ root, mode, client });
   }
-  await session.close();
-  console.log(
-    JSON.stringify({
-      parentItems,
-      completed: completed.size,
-      histories: histories.size,
-      maxRSSKiB: process.resourceUsage().maxRSS,
-    }),
+}
+
+export function generateVisibleChildReplayCorpus(
+  root: string,
+  options: { records?: number; recordBytes?: number } = {},
+): { cwd: string; configDir: string } {
+  const records = options.records ?? 2_400;
+  const recordBytes = options.recordBytes ?? 128 * 1024;
+  const cwd = path.join(root, "repo");
+  const configDir = path.join(root, "claude");
+  mkdirSync(cwd, { recursive: true });
+  const project = claudeProjectDirSync(cwd, { configDir });
+  const subagents = path.join(project, "large-session", "subagents");
+  mkdirSync(subagents, { recursive: true });
+  const agentId = "child-0";
+  const taskId = "task-0";
+  writeFileSync(
+    path.join(project, "large-session.jsonl"),
+    [
+      { type: "user", message: { content: "Open the large child session" } },
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: taskId, name: "Task", input: { description: agentId } },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: taskId, content: "done" }] },
+      },
+    ]
+      .map((entry) => JSON.stringify(entry))
+      .join("\n") + "\n",
   );
+  writeFileSync(
+    path.join(subagents, `agent-${agentId}.meta.json`),
+    JSON.stringify({ toolUseId: taskId }),
+  );
+  const childPath = path.join(subagents, `agent-${agentId}.jsonl`);
+  const filler = "a".repeat(recordBytes);
+  const fd = openSync(childPath, "w");
+  try {
+    for (let i = 0; i < records; i++) {
+      const line =
+        JSON.stringify({
+          type: "assistant",
+          uuid: `child-msg-${i}`,
+          isSidechain: true,
+          agentId,
+          timestamp: "2026-07-26T06:28:00.000Z",
+          message: {
+            content: [{ type: "text", text: `record-${String(i).padStart(4, "0")}:${filler}` }],
+            stop_reason: i === records - 1 ? "end_turn" : null,
+          },
+        }) + "\n";
+      writeSync(fd, line);
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return { cwd, configDir };
 }
 
 export function generateWorkflowReplayCorpus(
