@@ -76,8 +76,7 @@ import { readSessionModels, type AcpSessionModels } from "./session-models.js";
 import {
   AcpSubagentSessions,
   contentBlockToText,
-  extractSessionContentIds,
-  shouldCollapseToSubAgentDetail,
+  resolveSubAgentToolCallDetail,
   type AcpSubagentRow,
   type AcpSubagentUpsertPatch,
 } from "./subagents.js";
@@ -3278,19 +3277,12 @@ class AcpRuntime {
   private toolCallDetail(snapshot: AcpToolCallSnapshot): ProviderToolCallDetail {
     if (snapshot.detail !== undefined) return snapshot.detail;
     if (this.acpSubagentsEnabled && Array.isArray(snapshot.content)) {
-      const referencedSessionIds = extractSessionContentIds(snapshot.content);
-      if (shouldCollapseToSubAgentDetail(referencedSessionIds, snapshot.content)) {
-        const childSessionId = referencedSessionIds[0]!;
-        const child = this.subagents.getChild(childSessionId);
-        return {
-          type: "sub_agent",
-          childSessionId,
-          description: child?.title ?? snapshot.title,
-          ...(child?.description ? { subAgentType: child.description } : {}),
-          // COMPAT(subagent-log): required by older app clients before v0.14.1
-          log: "",
-        };
-      }
+      const subAgentDetail = resolveSubAgentToolCallDetail(
+        snapshot.content,
+        snapshot.title,
+        (childSessionId) => this.subagents.getChild(childSessionId),
+      );
+      if (subAgentDetail) return subAgentDetail;
     }
     return standardToolCallDetail(snapshot);
   }

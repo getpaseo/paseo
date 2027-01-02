@@ -1615,9 +1615,9 @@ class PluginAgentClient implements AgentClient {
       this.pendingChildren.push({ session, opened });
       return;
     }
-    const closedDuringAttach: Array<{ root: PluginAgentSession; sessionId: string }> = [];
+    const closedDuringAttach: ClosedAttachedChild[] = [];
     this.attachChildToRoot(root, session, opened, closedDuringAttach);
-    this.attachPendingChildren(closedDuringAttach);
+    this.drainPendingChildren(closedDuringAttach);
     this.pruneClosedAttachedChildren(closedDuringAttach);
   }
 
@@ -1625,7 +1625,7 @@ class PluginAgentClient implements AgentClient {
     root: PluginAgentSession,
     session: ProviderRuntimeSession,
     opened: Extract<ProviderEvent, { type: "session.opened" }>,
-    closedDuringAttach: Array<{ root: PluginAgentSession; sessionId: string }>,
+    closedDuringAttach: ClosedAttachedChild[],
   ): void {
     const isOpen = root.attachChild(session, opened);
     this.rootsBySession.set(session.id, root);
@@ -1634,10 +1634,13 @@ class PluginAgentClient implements AgentClient {
     }
   }
 
-  private attachPendingChildren(
-    closedDuringAttach?: Array<{ root: PluginAgentSession; sessionId: string }>,
-  ): void {
-    const ownedClosed = closedDuringAttach ?? [];
+  private attachPendingChildren(): void {
+    const closedDuringAttach: ClosedAttachedChild[] = [];
+    this.drainPendingChildren(closedDuringAttach);
+    this.pruneClosedAttachedChildren(closedDuringAttach);
+  }
+
+  private drainPendingChildren(closedDuringAttach: ClosedAttachedChild[]): void {
     let attached = true;
     while (attached) {
       attached = false;
@@ -1651,23 +1654,23 @@ class PluginAgentClient implements AgentClient {
           continue;
         }
         this.pendingChildren.splice(index, 1);
-        this.attachChildToRoot(root, pending.session, pending.opened, ownedClosed);
+        this.attachChildToRoot(root, pending.session, pending.opened, closedDuringAttach);
         attached = true;
       }
     }
-    if (!closedDuringAttach) {
-      this.pruneClosedAttachedChildren(ownedClosed);
-    }
   }
 
-  private pruneClosedAttachedChildren(
-    closedDuringAttach: readonly { root: PluginAgentSession; sessionId: string }[],
-  ): void {
+  private pruneClosedAttachedChildren(closedDuringAttach: readonly ClosedAttachedChild[]): void {
     for (const entry of closedDuringAttach) {
       this.rootsBySession.delete(entry.sessionId);
       entry.root.pruneClosedChildIdentity(entry.sessionId);
     }
   }
+}
+
+interface ClosedAttachedChild {
+  root: PluginAgentSession;
+  sessionId: string;
 }
 
 interface TimelineTextSnapshot {

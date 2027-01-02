@@ -24,8 +24,7 @@ import type { ProviderCatalogRefreshMode, ProviderLaunch } from "@getpaseo/plugi
 import {
   AcpSubagentSessions,
   contentBlockToText,
-  extractSessionContentIds,
-  shouldCollapseToSubAgentDetail,
+  resolveSubAgentToolCallDetail,
   type AcpSubagentRecord,
   type AcpSubagentRow,
   type AcpSubagentUpsertPatch,
@@ -5408,19 +5407,12 @@ interface MapToolDetailContext {
 }
 
 function mapToolDetail({ snapshot, terminals, subagents }: ToolSnapshotContext): ToolCallDetail {
-  const referencedSessionIds = extractSessionContentIds(snapshot.content);
-  if (shouldCollapseToSubAgentDetail(referencedSessionIds, snapshot.content)) {
-    const childSessionId = referencedSessionIds[0];
-    const child = subagents?.getChild(childSessionId);
-    return {
-      type: "sub_agent",
-      childSessionId,
-      description: child?.title ?? snapshot.title,
-      ...(child?.description ? { subAgentType: child.description } : {}),
-      // COMPAT(subagent-log): required by older app clients before v0.14.1
-      log: "",
-    };
-  }
+  const subAgentDetail = resolveSubAgentToolCallDetail(
+    snapshot.content,
+    snapshot.title,
+    (childSessionId) => subagents?.getChild(childSessionId),
+  );
+  if (subAgentDetail) return subAgentDetail;
 
   const context: MapToolDetailContext = {
     snapshot,

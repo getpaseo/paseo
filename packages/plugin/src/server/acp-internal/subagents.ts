@@ -16,5 +16,7 @@ export { contentBlockToText } from "./session-message-assembler.js";
 
 export {
   extractSessionContentIds,
+  resolveSubAgentToolCallDetail,
   shouldCollapseToSubAgentDetail,
+  type SubAgentToolCallDetail,
 } from "./session-tool-content.js";
