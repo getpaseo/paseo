@@ -37,7 +37,11 @@ import {
   readAllAgentTimelineRows,
   TIMELINE_CONTRACT_BACKENDS,
 } from "./timeline/testing.js";
-import { AgentTurnStartCanceledError } from "./agent-sdk-types.js";
+import {
+  AgentMessageDeliveryUnconfirmedError,
+  AgentReplacementNotSubmittedError,
+  AgentTurnStartCanceledError,
+} from "./agent-sdk-types.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import {
   CodexAppServerAgentClient,
@@ -10855,7 +10859,7 @@ test("failed replacement cancellation preserves an autonomous running state", as
     await running;
 
     await expect(manager.replaceAgentRun(agent.id, "replacement prompt")).rejects.toThrow(
-      `Cannot replace agent ${agent.id} because its active run cancellation was not acknowledged`,
+      "Your replacement message was not sent",
     );
     expect(manager.getAgent(agent.id)).toMatchObject({
       lifecycle: "running",
@@ -17358,6 +17362,78 @@ test.each([false, true])(
 
 const OWNER_AUTHOR = { accountId: "owner", label: "Owner", avatarRevision: null };
 const ALEX_AUTHOR = { accountId: "acct_alex", label: "Alex", avatarRevision: "custom:abc" };
+
+test.each(["retryable refusal", "late echo"] as const)(
+  "a staged Codex user message retains its identity after a %s",
+  async (outcome) => {
+    const codex = new SessionRecordingAgentClient();
+    const manager = new AgentManager({ clients: { codex }, logger });
+    const agent = await manager.createAgent({ provider: "codex", cwd: process.cwd() }, undefined, {
+      workspaceId: undefined,
+    });
+    onTestFinished(() => manager.closeAgent(agent.id));
+    const session = codex.sessions[0]!;
+    const refused = outcome === "retryable refusal";
+    const error = refused
+      ? new AgentReplacementNotSubmittedError()
+      : new AgentMessageDeliveryUnconfirmedError("Acknowledgement timed out");
+    const image = {
+      id: "image",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      size: 42,
+      path: "/uploads/shot.png",
+    };
+    const options = {
+      clientMessageId: "first",
+      uploadedImages: [image],
+      authorsByMessageId: new Map([["first", ALEX_AUTHOR]]),
+    };
+    vi.spyOn(session, "startTurn")
+      .mockRejectedValueOnce(error)
+      .mockImplementationOnce(async () => {
+        // The provider delivers this echo while the second start is still pending.
+        const turnId = refused ? "retry" : "original";
+        session.pushEvent({
+          type: "timeline",
+          provider: "codex",
+          turnId,
+          item: {
+            type: "user_message",
+            text: "native text",
+            messageId: "native-first",
+            clientMessageId: "first",
+          },
+        });
+        session.pushEvent({ type: "turn_completed", provider: "codex", turnId });
+        if (!refused)
+          session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "next" });
+        return { turnId: refused ? "retry" : "next" };
+      });
+    await expect(manager.runAgent(agent.id, "First", options)).rejects.toBe(error);
+    const userRows = async () =>
+      (await manager.fetchTimeline(agent.id)).rows.filter(
+        (row) => row.item.type === "user_message",
+      );
+    expect(await userRows()).toEqual([]);
+    if (refused) await manager.runAgent(agent.id, "First", options);
+    else await manager.runAgent(agent.id, "Next", { clientMessageId: "second" });
+    const rows = await userRows();
+    expect(rows).toHaveLength(refused ? 1 : 2);
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        turnId: refused ? "retry" : "original",
+        providerMessageId: "native-first",
+        item: expect.objectContaining({
+          text: "First",
+          clientMessageId: "first",
+          author: ALEX_AUTHOR,
+          images: [image],
+        }),
+      }),
+    );
+  },
+);
 
 test.each([false, true])(
   "a person's prompt keeps the author the daemon stamped, live and after a restart, with provider echo=%s",

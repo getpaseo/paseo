@@ -57,6 +57,8 @@ import type { TerminalManager } from "../../terminal/terminal-manager.js";
 
 import {
   AgentTurnStartCanceledError,
+  AgentMessageDeliveryUnconfirmedError,
+  AgentReplacementNotSubmittedError,
   getAgentStreamEventTurnId,
   type TurnTerminalEvent,
   isTurnTerminalEvent,
@@ -174,6 +176,7 @@ import {
   type ForegroundTurnWaiter,
   type PendingForegroundRun,
   type SessionEvent,
+  type TrackedAgentRun,
 } from "./agent-run-state.js";
 import {
   invokeRewindCapability,
@@ -1697,11 +1700,23 @@ export class AgentManager {
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   private readonly activeStopCancellations = new Map<string, ActiveStopCancellation>();
   private readonly timedOutStopRuns = new WeakSet<object>();
+  // A late echo can be staged behind the next start. Only its reconciliation can
+  // release this metadata. A replacement session never inherits the old prompt.
+  private readonly unconfirmedPrompts = new WeakMap<
+    AgentSession,
+    {
+      clientMessageId: string;
+      displayText: string;
+      images?: readonly UploadedImage[];
+      author?: UserMessageAuthor;
+    }
+  >();
   private readonly pendingSubmittedPrompts = new Map<
     string,
     {
       agentId: string;
       displayText: string;
+      images?: readonly UploadedImage[];
       providerPromptText: string;
       authorsByMessageId: ReadonlyMap<string, UserMessageAuthor> | undefined;
     }
@@ -6023,6 +6038,9 @@ export class AgentManager {
       {
         agentId,
         displayText: submittedPromptText(effectivePrompt),
+        images: options.uploadedImagesByMessageId
+          ? options.uploadedImagesByMessageId.get(options.clientMessageId)
+          : options.uploadedImages,
         providerPromptText: renderProviderPromptText(effectivePrompt),
         authorsByMessageId: options.authorsByMessageId,
       },
@@ -6053,6 +6071,45 @@ export class AgentManager {
     }
   }
 
+  private rememberUnconfirmedPrompt(
+    error: unknown,
+    session: AgentSession | undefined,
+    agentId: string,
+    options?: AgentPromptSubmissionOptions,
+  ): void {
+    if (
+      !session ||
+      !(error instanceof AgentMessageDeliveryUnconfirmedError) ||
+      !options?.clientMessageId
+    )
+      return;
+    const clientMessageId = options.clientMessageId;
+    const pending = this.pendingSubmittedPrompts.get(
+      this.pendingSubmittedPromptKey(agentId, clientMessageId),
+    );
+    if (!pending) return;
+    this.unconfirmedPrompts.set(session, {
+      clientMessageId,
+      displayText: pending.displayText,
+      images: pending.images,
+      author: pending.authorsByMessageId?.get(clientMessageId),
+    });
+  }
+
+  private async recordRejectedPrompt(
+    agent: ActiveManagedAgent,
+    prompt: AgentPromptInput,
+    options: AgentPromptSubmissionOptions | undefined,
+  ): Promise<void> {
+    if (!options?.clientMessageId) return;
+    await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "rejected", {
+      messageId: options.clientMessageId,
+      uploadedImages: options.uploadedImages,
+      uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+      authorsByMessageId: options.authorsByMessageId,
+    });
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -6067,35 +6124,25 @@ export class AgentManager {
       return null;
     }
     let effectivePrompt = prompt;
+    let session: AgentSession | undefined;
     try {
       // A rewind still open from an earlier failure must settle before the conversation moves on.
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
       this.trackPendingSubmittedPrompt(agentId, options, effectivePrompt);
-      const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
+      session = agent.session;
+      const result = await session.startTurn(effectivePrompt, toProviderRunOptions(options));
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(agentId, options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
       return { turnId: result.turnId, effectivePrompt };
     } catch (error) {
+      this.rememberUnconfirmedPrompt(error, session, agentId, options);
       this.clearPendingSubmittedPrompt(agentId, options);
       if (error instanceof AgentTurnStartCanceledError) {
         if (!pendingRun.settled) {
-          if (options?.clientMessageId) {
-            await this.recordSubmittedPrompt(
-              agent,
-              effectivePrompt,
-              options.clientMessageId,
-              "rejected",
-              {
-                messageId: options.clientMessageId,
-                uploadedImages: options.uploadedImages,
-                uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-                authorsByMessageId: options.authorsByMessageId,
-              },
-            );
-          }
+          await this.recordRejectedPrompt(agent, effectivePrompt, options);
           await this.handleStreamEvent(agent, {
             type: "turn_canceled",
             provider: agent.provider,
@@ -6113,7 +6160,7 @@ export class AgentManager {
       if (isStaleProviderSessionError(error)) {
         this.runs.settleForegroundStart(pendingRun, {
           status: "failed",
-          error: error.message,
+          error,
           stale: true,
         });
         agent.pendingTurnClaim = null;
@@ -6122,28 +6169,21 @@ export class AgentManager {
         throw error;
       }
       agent.pendingTurnClaim = null;
-      const errorMsg = error instanceof Error ? error.message : "Failed to start turn";
-      this.runs.settleForegroundStart(pendingRun, { status: "failed", error: errorMsg });
+      const startError = error instanceof Error ? error : new Error("Failed to start turn");
+      this.runs.settleForegroundStart(pendingRun, { status: "failed", error: startError });
       try {
-        // A terminal rejection belongs after the submitted prompt even though no provider turn exists.
-        if (options?.clientMessageId) {
-          await this.recordSubmittedPrompt(
-            agent,
-            effectivePrompt,
-            options.clientMessageId,
-            "rejected",
-            {
-              messageId: options.clientMessageId,
-              uploadedImages: options.uploadedImages,
-              uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-              authorsByMessageId: options.authorsByMessageId,
-            },
-          );
+        // A missing acknowledgement may still receive an echo. A replacement refused
+        // before submission can retry with the same ID. Neither owns a rejected row.
+        if (
+          !(error instanceof AgentMessageDeliveryUnconfirmedError) &&
+          !(error instanceof AgentReplacementNotSubmittedError)
+        ) {
+          await this.recordRejectedPrompt(agent, effectivePrompt, options);
         }
         await this.handleStreamEvent(agent, {
           type: "turn_failed",
           provider: agent.provider,
-          error: errorMsg,
+          error: startError.message,
         });
         const wakeFollowUp = this.finalizeForegroundTurn(agent, { type: "turn_failed" });
         if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
@@ -6858,7 +6898,7 @@ export class AgentManager {
         try {
           const result = await this.cancelAgentRunNow({ agentId: agent.id, cause: "replace" });
           if (result.status === "refused") {
-            throw new AgentRunCancellationError(agent.id, "replace");
+            throw new AgentReplacementNotSubmittedError();
           }
           return {
             status: "reserved" as const,
@@ -6919,7 +6959,7 @@ export class AgentManager {
     // lifecycle still reads "running".
     const pendingRun = this.runs.getPendingRun(agentId);
     if (pendingRun?.start.status === "failed") {
-      throw new Error(pendingRun.start.error);
+      throw pendingRun.start.error;
     }
     if (
       (snapshot.lifecycle === "running" || pendingRun?.start.status === "started") &&
@@ -6989,7 +7029,7 @@ export class AgentManager {
 
         const currentPendingRun = this.runs.getPendingRun(agentId);
         if (currentPendingRun?.start.status === "failed") {
-          finishErr(new Error(currentPendingRun.start.error));
+          finishErr(currentPendingRun.start.error);
           return true;
         }
 
@@ -7172,10 +7212,15 @@ export class AgentManager {
     }
   }
 
-  private cancelPendingFollowUpClaim(
+  private cancelWithoutTrackedRun(
     agent: ActiveManagedAgent,
     cause: RunCancellationCause,
   ): AgentRunCancellationResult {
+    if (agent.pendingTurnClaim !== "queued_follow_up") {
+      return this.providerSwitchReservations.has(agent.id)
+        ? { status: "refused" }
+        : { status: "not_running" };
+    }
     if (cause === "stop") {
       for (const listener of this.stopListeners) listener(agent.id);
     }
@@ -7198,14 +7243,7 @@ export class AgentManager {
     const run =
       this.runs.getRun(agentId) ??
       (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);
-    if (!run) {
-      if (agent.pendingTurnClaim === "queued_follow_up") {
-        return this.cancelPendingFollowUpClaim(agent, cause);
-      }
-      return this.providerSwitchReservations.has(agentId)
-        ? { status: "refused" }
-        : { status: "not_running" };
-    }
+    if (!run) return this.cancelWithoutTrackedRun(agent, cause);
     if (cause === "stop") {
       for (const listener of this.stopListeners) listener(agentId);
       if (stopEntry && typeof agent.session.forceInterrupt === "function") {
@@ -7216,17 +7254,23 @@ export class AgentManager {
       }
     }
 
-    const interruptAcknowledged = await this.interruptSession({
-      session: agent.session,
+    const session = agent.session;
+    let interrupt = await this.interruptSession({
+      session,
       agentId,
       stopEntry,
     });
+    if (cause === "replace" && interrupt === "timed_out" && session.forceInterrupt) {
+      const retired = await this.retireForReplacement(agentId, session, run);
+      if (retired.status === "refused") return retired;
+      interrupt = "acknowledged";
+    }
     const settlement = await this.waitWithTimeout({
       operation: run.settledPromise,
       timeoutMs: Math.min(INTERRUPT_SETTLEMENT_TIMEOUT_MS, this.rescueTimeouts.interruptSessionMs),
     });
 
-    if (!interruptAcknowledged) {
+    if (interrupt !== "acknowledged") {
       if (settlement === "timed_out" && cause === "stop") {
         this.timedOutStopRuns.add(run);
       }
@@ -7306,7 +7350,7 @@ export class AgentManager {
     session: AgentSession;
     agentId: string;
     stopEntry?: ActiveStopCancellation;
-  }): Promise<boolean> {
+  }): Promise<"acknowledged" | "timed_out" | "refused"> {
     const startForce = () => {
       if (!stopEntry || typeof session.forceInterrupt !== "function") return null;
       stopEntry.forcePromise ??= this.forceInterruptSession(session, agentId);
@@ -7320,9 +7364,9 @@ export class AgentManager {
         if (forcePromise) {
           try {
             await forcePromise;
-            return true;
+            return "acknowledged";
           } catch {
-            return false;
+            return "refused";
           } finally {
             stopEntry.startForce = null;
           }
@@ -7349,9 +7393,9 @@ export class AgentManager {
         void interruptPromise.catch(() => undefined);
         try {
           await stopEntry.forcePromise;
-          return true;
+          return "acknowledged";
         } catch {
-          return false;
+          return "refused";
         }
       }
 
@@ -7360,24 +7404,42 @@ export class AgentManager {
           { agentId, timeoutMs: this.rescueTimeouts.interruptSessionMs },
           "Timed out interrupting session during cancel",
         );
-        return false;
+        return "timed_out";
       }
-      return true;
+      return "acknowledged";
     } catch (error) {
       if (stopEntry?.forcePromise) {
         try {
           await stopEntry.forcePromise;
-          return true;
+          return "acknowledged";
         } catch {
-          return false;
+          return "refused";
         }
       }
       this.logger.error({ err: error, agentId }, "Failed to interrupt session");
-      return false;
+      return "refused";
     } finally {
       if (stopEntry) {
         stopEntry.startForce = null;
       }
+    }
+  }
+
+  private async retireForReplacement(
+    agentId: string,
+    session: AgentSession,
+    run: TrackedAgentRun,
+  ): Promise<AgentRunCancellationResult> {
+    // A late timeout must never force a successor turn or a reloaded provider.
+    if (this.agents.get(agentId)?.session !== session) return { status: "refused" };
+    const current = this.runs.getRun(agentId);
+    if (current !== run) return { status: current ? "refused" : "settled" };
+    try {
+      await this.forceInterruptSession(session, agentId);
+      return { status: "settled" };
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Could not retire session for replacement");
+      return { status: "refused" };
     }
   }
 
@@ -9862,6 +9924,17 @@ export class AgentManager {
     });
   }
 
+  private submittedPromptMetadata(agent: ActiveManagedAgent, clientMessageId: string) {
+    const unconfirmed = this.unconfirmedPrompts.get(agent.session);
+    const late = unconfirmed?.clientMessageId === clientMessageId ? unconfirmed : undefined;
+    const pending = this.pendingSubmittedPrompts.get(
+      this.pendingSubmittedPromptKey(agent.id, clientMessageId),
+    );
+    const author = this.findPendingAuthor(agent.id, clientMessageId) ?? late?.author;
+    const images = pending?.images ?? late?.images;
+    return { late, author, images, displayText: pending?.displayText ?? late?.displayText };
+  }
+
   /** Returns whether the echo belongs to a prompt Paseo submitted, which it records only once. */
   private async reconcileSubmittedPromptEcho(
     agent: ActiveManagedAgent,
@@ -9872,17 +9945,18 @@ export class AgentManager {
     const { clientMessageId } = item;
     if (!clientMessageId) return false;
     const scope: TimelineScope = { agentId: agent.id };
+    const { late, author, images, displayText } = this.submittedPromptMetadata(
+      agent,
+      clientMessageId,
+    );
     const existing = await this.timeline.findSubmittedPrompt(scope, clientMessageId);
     if (!existing) {
-      const pending = this.pendingSubmittedPrompts.get(
-        this.pendingSubmittedPromptKey(agent.id, clientMessageId),
-      );
-      const author = this.findPendingAuthor(agent.id, clientMessageId);
       await this.recordSubmittedPromptItem(
         agent,
         {
           ...item,
-          text: pending ? pending.displayText : item.text,
+          text: displayText ?? item.text,
+          ...(images?.length ? { images: [...images] } : {}),
           messageId: clientMessageId,
           ...(author ? { author } : {}),
         },
@@ -9892,14 +9966,15 @@ export class AgentManager {
           ...(turnId ? { turnId } : {}),
         },
       );
-      return true;
-    }
-    if (existing.item.type !== "user_message") return false;
-    if (providerMessageId) {
+    } else if (existing.item.type !== "user_message") {
+      return false;
+    } else if (providerMessageId) {
       await this.timeline.attachProviderMessageId(scope, clientMessageId, providerMessageId, {
         providerPromptText: item.text,
       });
     }
+    if (late && this.unconfirmedPrompts.get(agent.session) === late)
+      this.unconfirmedPrompts.delete(agent.session);
     return true;
   }
 

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { AgentReplacementNotSubmittedError } from "../agent/agent-sdk-types.js";
 import type { Logger } from "pino";
 import type { DaemonDatabase } from "../database/index.js";
 import { ReceiptLifecycle } from "../receipt-lifecycle.js";
@@ -141,9 +142,20 @@ export class MessageReceipts {
     const fingerprint = digest(input.request);
     if (this.isDelivered(key, fingerprint)) return;
     const receipt = { fingerprint, agentId: input.agentId };
-    const outcome = await input.send(async () =>
-      this.table.save(key, { ...receipt, state: "pending" }),
-    );
+    let reserved = false;
+    let outcome: "queued" | void;
+    try {
+      outcome = await input.send(async () => {
+        this.table.save(key, { ...receipt, state: "pending" });
+        reserved = true;
+      });
+    } catch (error) {
+      // Only this attempt's reservation can be released. A lost reply leaves it pending.
+      if (reserved && error instanceof AgentReplacementNotSubmittedError) {
+        this.table.releasePending(key, fingerprint);
+      }
+      throw error;
+    }
     if (outcome !== "queued") this.table.save(key, { ...receipt, state: "completed" });
   }
 }

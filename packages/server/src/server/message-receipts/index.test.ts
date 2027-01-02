@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, utimes, writeFile } from "node:fs/promises";
+import { AgentReplacementNotSubmittedError } from "../agent/agent-sdk-types.js";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
@@ -81,6 +82,36 @@ test("ambiguous provider delivery is never blindly replayed after restart", asyn
     "agent_request_outcome_unknown",
   );
   expect(deliveries).toBe(1);
+});
+
+test("a refused replacement releases only its own pending receipt", async () => {
+  const directory = await createTempDir("agent-requests-");
+  const { requests, shutDown } = startDaemon(directory);
+  const refused = new AgentReplacementNotSubmittedError();
+  const input = {
+    agentId: "agent",
+    messageId: "replacement",
+    request: { text: "follow up" },
+    send: async (beforeDispatch: () => Promise<void>) => {
+      await beforeDispatch();
+      throw refused;
+    },
+  };
+  await expect(requests.send(input)).rejects.toBe(refused);
+
+  const lost = Object.assign(new Error("Missing acknowledgement"), { deliveryOutcome: "unknown" });
+  shutDown();
+  const restarted = startDaemon(directory).requests;
+  await expect(
+    restarted.send({
+      ...input,
+      send: async (beforeDispatch) => {
+        await beforeDispatch();
+        throw lost;
+      },
+    }),
+  ).rejects.toBe(lost);
+  await expect(restarted.send(input)).rejects.toThrow("agent_request_outcome_unknown");
 });
 
 test("a send that fails before beforeDispatch can be retried with the same message", async () => {
