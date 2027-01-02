@@ -1,4 +1,4 @@
-import { OpenCode } from "@opencode/client";
+import { OpenCode, type OpenCodeClient } from "@opencode/client";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -154,9 +154,12 @@ interface BindOutput {
   features?: { mcpTools?: boolean };
 }
 
+type BridgeClient = Pick<V2Api, "plugin"> & { rpc: Pick<OpenCodeClient["rpc"], "call"> };
+type BridgeConnection = Pick<OpenCodeBridge, "sharedV2Connection" | "hasMcpTools">;
+
 export function bridgeBindings(
-  client: ReturnType<typeof OpenCode.make>,
-  bridge: OpenCodeBridge | undefined,
+  client: BridgeClient,
+  bridge: BridgeConnection | undefined,
   advertised?: string,
   pluginDirectory?: string,
 ): Pick<SharedService, "bindSession" | "unbindSession" | "refreshLocation"> {
@@ -173,16 +176,19 @@ export function bridgeBindings(
         );
       }
       let result: Awaited<ReturnType<typeof client.rpc.call>>;
+      let bridgeToken: string | undefined;
       try {
+        const connection = bridge.sharedV2Connection(advertised);
+        bridgeToken = connection.token;
         result = await client.rpc.call({
           location,
           rpcID: "paseo.bridge",
           method: "bind",
-          input: { sessionID: sessionId, ...bridge.sharedV2Connection(advertised) },
+          input: { sessionID: sessionId, ...connection },
         });
       } catch (error) {
         throw new Error(
-          `Cannot bind the OpenCode session to the Paseo tool bridge. Configure a reachable bridge URL: ${describeError(error)}`,
+          `Cannot bind the OpenCode session to the Paseo tool bridge. Configure a reachable bridge URL: ${describeError(error, bridgeToken ? [bridgeToken] : undefined)}`,
           { cause: error },
         );
       }
@@ -218,20 +224,76 @@ export function bridgeBindings(
   };
 }
 
-function describeError(error: unknown): string {
+const MAX_ERROR_CAUSE_DEPTH = 8;
+
+function describeError(error: unknown, secrets: readonly string[] = []): string {
   const parts: string[] = [];
   const seen = new Set<unknown>();
   let current: unknown = error;
-  while (current !== undefined && current !== null && !seen.has(current) && parts.length < 5) {
+  for (
+    let depth = 0;
+    current !== undefined && current !== null && depth < MAX_ERROR_CAUSE_DEPTH;
+    depth += 1
+  ) {
+    if (seen.has(current)) break;
     seen.add(current);
-    if (!(current instanceof Error)) {
-      parts.push(String(current));
-      break;
-    }
-    const code = (current as { code?: unknown }).code;
-    const label = current.message || current.name;
-    parts.push(typeof code === "string" && !label.includes(code) ? `${label} (${code})` : label);
-    current = current.cause;
+    const { label, next } = inspectErrorStep(current);
+    if (label && !parts.includes(label)) parts.push(label);
+    current = next;
   }
-  return [...new Set(parts.filter(Boolean))].join(": ") || String(error);
+  const summary = parts.join(": ") || String(error);
+  return redactSecrets(summary, secrets);
+}
+
+function inspectErrorStep(current: unknown): { label?: string; next?: unknown } {
+  if (typeof current !== "object" || current === null) {
+    return { label: String(current), next: undefined };
+  }
+  const code = readStringProperty(current, "code");
+  if (current instanceof AggregateError && current.errors.length > 0 && !current.message) {
+    const first: unknown = current.errors[0];
+    const next = current.cause !== undefined ? current.cause : first;
+    const label = hasErrorCode(next, code) ? undefined : formatWithCode(current.name, code);
+    return { label, next };
+  }
+  const message = readStringProperty(current, "message");
+  const tag = readStringProperty(current, "_tag") ?? readStringProperty(current, "name");
+  const cause: unknown = Reflect.get(current, "cause");
+  const aggregateFirst = current instanceof AggregateError ? current.errors[0] : undefined;
+  const next = cause ?? aggregateFirst;
+  const base = message ?? tag ?? code;
+  if (base) return { label: formatWithCode(base, code), next };
+  return { label: String(current), next: undefined };
+}
+
+function hasErrorCode(value: unknown, code: string | undefined): boolean {
+  if (!code) return true;
+  if (typeof value !== "object" || value === null) return false;
+  return (
+    readStringProperty(value, "code") === code ||
+    readStringProperty(value, "message")?.includes(code) === true
+  );
+}
+
+function formatWithCode(label: string, code: string | undefined): string {
+  return code && !label.includes(code) ? `${label} (${code})` : label;
+}
+
+function readStringProperty(value: object, key: string): string | undefined {
+  const candidate: unknown = Reflect.get(value, key);
+  return typeof candidate === "string" && candidate.length > 0 ? candidate : undefined;
+}
+
+function redactSecrets(text: string, secrets: readonly string[]): string {
+  let result = text;
+  for (const secret of secrets) {
+    if (secret) result = result.replaceAll(secret, "[redacted]");
+  }
+  return result
+    .replace(/(\bauthorization\s*[:=]\s*(?:bearer|basic)\s+)\S+/gi, "$1[redacted]")
+    .replace(
+      /(\bbearer\s+)(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{8,}/gi,
+      "$1[redacted]",
+    )
+    .replace(/(https?:\/\/)([^/@\s]+@)/gi, "$1[redacted]@");
 }
