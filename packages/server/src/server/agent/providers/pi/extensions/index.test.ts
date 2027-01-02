@@ -1,13 +1,90 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { mkdtemp, appendFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ProviderSubagentInputEvent } from "../../../provider-subagents/store.js";
 import { createPiExtensionHost } from "./index.js";
 import { PiHistoryMapper } from "../history-mapper.js";
 import { parseToolArgs, parseToolResult } from "../tool-call-mapper.js";
 import type { PiExtension } from "./contract.js";
 import { PiPermissionResponseError } from "../extension-ui-answer.js";
 import { PiExtensionHost } from "./host.js";
+
+function createDeferred<T>() {
+  let resolvePromise: ((value: T) => void) | undefined;
+  let rejectPromise: ((reason?: unknown) => void) | undefined;
+  const promise = new Promise<T>((resolveFn, rejectFn) => {
+    resolvePromise = resolveFn;
+    rejectPromise = rejectFn;
+  });
+  return {
+    promise,
+    resolve(value: T): void {
+      resolvePromise?.(value);
+    },
+    reject(reason?: unknown): void {
+      rejectPromise?.(reason);
+    },
+  };
+}
+
+function childTimelineEvent(id: string, text: string): ProviderSubagentInputEvent {
+  return {
+    type: "timeline",
+    id,
+    item: { type: "assistant_message", text },
+  };
+}
+
+function createFakeFollower(options: { autoResolveAfter?: number } = {}) {
+  const reads: Array<ReturnType<typeof createDeferred<ProviderSubagentInputEvent[]>>> = [];
+  const waiters: Array<{ count: number; resolve: () => void }> = [];
+  let active = 0;
+  let maxConcurrent = 0;
+
+  return {
+    reads,
+    get maxConcurrent() {
+      return maxConcurrent;
+    },
+    waitForReadCount(count: number): Promise<void> {
+      if (reads.length >= count) return Promise.resolve();
+      return new Promise<void>((resolveFn) => {
+        waiters.push({ count, resolve: resolveFn });
+      });
+    },
+    resolveRead(index: number, events: ProviderSubagentInputEvent[]): void {
+      const deferred = reads[index];
+      if (!deferred) {
+        throw new Error(`Expected read #${index + 1} to have started`);
+      }
+      deferred.resolve(events);
+    },
+    reader: {
+      readNew: async (): Promise<ProviderSubagentInputEvent[]> => {
+        const deferred = createDeferred<ProviderSubagentInputEvent[]>();
+        reads.push(deferred);
+        if (options.autoResolveAfter !== undefined && reads.length > options.autoResolveAfter) {
+          deferred.resolve([]);
+        }
+        for (let i = waiters.length - 1; i >= 0; i -= 1) {
+          const waiter = waiters[i];
+          if (waiter && reads.length >= waiter.count) {
+            waiters.splice(i, 1);
+            waiter.resolve();
+          }
+        }
+        active += 1;
+        maxConcurrent = Math.max(maxConcurrent, active);
+        try {
+          return await deferred.promise;
+        } finally {
+          active -= 1;
+        }
+      },
+    },
+  };
+}
 
 const throwingAdapter: PiExtension = {
   id: "throwing-test-adapter",
@@ -79,6 +156,249 @@ describe("Pi extension host", () => {
     } finally {
       host.close();
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("skips overlapping follower ticks while a slow readNew() is in flight", async () => {
+    vi.useFakeTimers();
+    const follower = createFakeFollower();
+    const received: string[] = [];
+
+    const host = new PiExtensionHost(
+      [
+        {
+          id: "child",
+          createSession: () => ({
+            mapToolCall: () => ({
+              subagents: [{ type: "upsert", id: "child-1", status: "running" }],
+              childSessions: [{ id: "child-1", file: "/unused" }],
+            }),
+          }),
+        },
+      ],
+      undefined,
+      undefined,
+      undefined,
+      {},
+      () => follower.reader,
+    );
+
+    try {
+      host.follow((event) => {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "assistant_message"
+        ) {
+          received.push(event.event.item.text);
+        }
+      });
+
+      const launch = host.mapToolCall({
+        callId: "x",
+        toolName: "child",
+        args: {},
+        status: "running",
+        result: null,
+      });
+      await follower.waitForReadCount(1);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(follower.reads).toHaveLength(1);
+      expect(follower.maxConcurrent).toBe(1);
+
+      follower.resolveRead(0, [childTimelineEvent("child-1", "first")]);
+      await launch?.hydration;
+
+      expect(follower.reads).toHaveLength(1);
+      expect(received).toEqual(["first"]);
+
+      await vi.advanceTimersByTimeAsync(250);
+      await follower.waitForReadCount(2);
+      const secondDelivered = createDeferred<void>();
+      host.follow((event) => {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "assistant_message"
+        ) {
+          received.push(event.event.item.text);
+          secondDelivered.resolve();
+        }
+      });
+      follower.resolveRead(1, [childTimelineEvent("child-1", "second")]);
+      await secondDelivered.promise;
+      expect(received).toEqual(["first", "second"]);
+    } finally {
+      host.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("does not start queued or post-close readNew() calls or emit events after close()", async () => {
+    vi.useFakeTimers();
+    const follower = createFakeFollower({ autoResolveAfter: 1 });
+    const received: string[] = [];
+
+    const host = new PiExtensionHost(
+      [
+        {
+          id: "child",
+          createSession: () => ({
+            mapToolCall: (call) => ({
+              subagents: [
+                {
+                  type: "upsert",
+                  id: "child-1",
+                  status: call.status === "completed" ? "completed" : "running",
+                },
+              ],
+              childSessions: [{ id: "child-1", file: "/unused" }],
+            }),
+          }),
+        },
+      ],
+      undefined,
+      undefined,
+      undefined,
+      {},
+      () => follower.reader,
+    );
+
+    try {
+      host.follow((event) => {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "assistant_message"
+        ) {
+          received.push(event.event.item.text);
+        }
+      });
+
+      const launch = host.mapToolCall({
+        callId: "x",
+        toolName: "child",
+        args: {},
+        status: "running",
+        result: null,
+      });
+      await follower.waitForReadCount(1);
+
+      await vi.advanceTimersByTimeAsync(500);
+      const finish = host.mapToolCall({
+        callId: "x",
+        toolName: "child",
+        args: {},
+        status: "completed",
+        result: null,
+      });
+
+      host.close();
+
+      follower.resolveRead(0, [childTimelineEvent("child-1", "late")]);
+      await Promise.all([launch?.hydration, finish?.hydration]);
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(follower.reads).toHaveLength(1);
+      expect(received).toEqual([]);
+    } finally {
+      host.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("runs one sequential final read when a child finishes during an in-flight tick", async () => {
+    vi.useFakeTimers();
+    const follower = createFakeFollower();
+    const received: string[] = [];
+
+    const host = new PiExtensionHost(
+      [
+        {
+          id: "child",
+          createSession: () => ({
+            mapToolCall: (call) => ({
+              subagents: [
+                {
+                  type: "upsert",
+                  id: "child-1",
+                  status: call.status === "completed" ? "completed" : "running",
+                },
+              ],
+              childSessions: [{ id: "child-1", file: "/unused" }],
+            }),
+          }),
+        },
+      ],
+      undefined,
+      undefined,
+      undefined,
+      {},
+      () => follower.reader,
+    );
+
+    try {
+      host.follow((event) => {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "assistant_message"
+        ) {
+          received.push(event.event.item.text);
+        }
+      });
+
+      const launch = host.mapToolCall({
+        callId: "x",
+        toolName: "child",
+        args: {},
+        status: "running",
+        result: null,
+      });
+      await follower.waitForReadCount(1);
+      follower.resolveRead(0, []);
+      await launch?.hydration;
+
+      await vi.advanceTimersByTimeAsync(250);
+      await follower.waitForReadCount(2);
+
+      const finish = host.mapToolCall({
+        callId: "x",
+        toolName: "child",
+        args: {},
+        status: "completed",
+        result: null,
+      });
+      expect(follower.reads).toHaveLength(2);
+      expect(follower.maxConcurrent).toBe(1);
+
+      follower.resolveRead(1, [childTimelineEvent("child-1", "mid")]);
+      await follower.waitForReadCount(3);
+      expect(follower.maxConcurrent).toBe(1);
+
+      follower.resolveRead(2, [childTimelineEvent("child-1", "final")]);
+      await finish?.hydration;
+
+      expect(received).toEqual(["mid", "final"]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(follower.reads).toHaveLength(3);
+    } finally {
+      host.close();
+      vi.useRealTimers();
+    }
+  });
+
+  test("unrefs the follow interval so an unclosed host does not hold the event loop open", () => {
+    const countRefdTimeouts = () =>
+      process.getActiveResourcesInfo().filter((resource) => resource === "Timeout").length;
+    const host = new PiExtensionHost([]);
+    try {
+      const before = countRefdTimeouts();
+      host.follow(() => {});
+      expect(countRefdTimeouts()).toBe(before);
+    } finally {
+      host.close();
     }
   });
   test("names one launching call for a nested child, at launch and in later reports", () => {

@@ -35,9 +35,11 @@ interface Session {
 }
 
 interface Follower {
-  reader: PiChildSessionFollower;
-  /** Reads run in order so a final read cannot overtake a tick. */
-  pending: Promise<void>;
+  reader: Pick<PiChildSessionFollower, "readNew">;
+  /** Active read loop for this follower so ticks never overlap or build unbounded chains. */
+  inFlight?: Promise<void>;
+  /** Requests one sequential follow-up read when an explicit update/final read arrives mid-read. */
+  rerun: boolean;
 }
 
 export class PiExtensionHost {
@@ -49,6 +51,7 @@ export class PiExtensionHost {
   private onFollowEvent?: (event: AgentStreamEvent) => void;
   private followTimer?: ReturnType<typeof setInterval>;
   private pollingExtensions = false;
+  private closed = false;
 
   constructor(
     extensions: readonly PiExtension[],
@@ -56,6 +59,11 @@ export class PiExtensionHost {
     hydrationByteBudget = Number.POSITIVE_INFINITY,
     private readonly readChildSession: typeof mapPiChildSession = mapPiChildSession,
     context: PiExtensionSessionContext = {},
+    private readonly createChildFollower: (
+      id: string,
+      file: string,
+    ) => Pick<PiChildSessionFollower, "readNew"> = (id, file) =>
+      new PiChildSessionFollower(id, file),
   ) {
     this.remainingHydrationBytes = hydrationByteBudget;
     for (const extension of extensions) {
@@ -68,48 +76,86 @@ export class PiExtensionHost {
 
   /** Live sessions follow child files and adapter polls; replay hosts read each file once. */
   follow(onEvent: (event: AgentStreamEvent) => void): void {
+    if (this.closed) return;
     this.onFollowEvent = onEvent;
-    this.followTimer ??= setInterval(() => {
-      for (const [id, follower] of this.followers) void this.readFollower(id, follower);
-      void this.pollExtensions();
-    }, 250);
+    if (!this.followTimer) {
+      this.followTimer = setInterval(() => {
+        if (this.closed) return;
+        for (const [id, follower] of this.followers) void this.readFollower(id, follower);
+        void this.pollExtensions();
+      }, 250);
+      this.followTimer.unref?.();
+    }
   }
 
   close(): void {
+    this.closed = true;
     if (this.followTimer) clearInterval(this.followTimer);
     this.followTimer = undefined;
     this.onFollowEvent = undefined;
     this.followers.clear();
   }
 
-  private readFollower(id: string, follower: Follower): Promise<void> {
-    follower.pending = follower.pending
-      .then(async () => {
-        const events = await follower.reader.readNew();
-        for (const event of events) {
-          this.onFollowEvent?.({ type: "provider_subagent", provider: "pi", event });
-        }
-        return undefined;
-      })
-      .catch((error) => {
-        this.logger?.warn(
-          { err: error, operation: "follow", childId: id },
-          "Pi child follow failed",
-        );
-      });
-    return follower.pending;
+  private readFollower(
+    id: string,
+    follower: Follower,
+    options: { rerunIfBusy?: boolean } = {},
+  ): Promise<void> {
+    if (this.closed || !this.onFollowEvent) return Promise.resolve();
+    if (follower.inFlight) {
+      if (options.rerunIfBusy) follower.rerun = true;
+      return follower.inFlight;
+    }
+    let finished = false;
+    const run = (async () => {
+      try {
+        do {
+          follower.rerun = false;
+          await this.readFollowerOnce(id, follower);
+        } while (follower.rerun && !this.closed && this.onFollowEvent);
+      } finally {
+        finished = true;
+        follower.inFlight = undefined;
+        follower.rerun = false;
+      }
+    })();
+    if (!finished) {
+      follower.inFlight = run;
+    }
+    return run;
+  }
+
+  private async readFollowerOnce(id: string, follower: Follower): Promise<void> {
+    if (this.closed || !this.onFollowEvent) return;
+    try {
+      const events = await follower.reader.readNew();
+      for (const event of events) {
+        if (this.closed || !this.onFollowEvent) return;
+        this.onFollowEvent({ type: "provider_subagent", provider: "pi", event });
+      }
+    } catch (error) {
+      if (this.closed) return;
+      this.logger?.warn({ err: error, operation: "follow", childId: id }, "Pi child follow failed");
+    }
   }
 
   private async pollExtensions(): Promise<void> {
-    if (this.pollingExtensions || !this.onFollowEvent) return;
+    if (this.closed || this.pollingExtensions || !this.onFollowEvent) return;
     this.pollingExtensions = true;
     try {
       for (const { id, adapter } of this.sessions) {
+        if (this.closed || !this.onFollowEvent) return;
         const mapping = this.safe(id, "poll", () => adapter.poll?.());
         if (!mapping) continue;
         const output = this.prepare(id, mapping);
-        for (const event of output.events) this.onFollowEvent?.(event);
-        for (const event of await output.hydration) this.onFollowEvent?.(event);
+        for (const event of output.events) {
+          if (this.closed || !this.onFollowEvent) return;
+          this.onFollowEvent(event);
+        }
+        for (const event of await output.hydration) {
+          if (this.closed || !this.onFollowEvent) return;
+          this.onFollowEvent(event);
+        }
       }
     } finally {
       this.pollingExtensions = false;
@@ -176,9 +222,7 @@ export class PiExtensionHost {
         (event): AgentStreamEvent => ({ type: "provider_subagent", provider: "pi", event }),
       ),
     ];
-    const hydration = (
-      this.onFollowEvent ? this.followChildren(mapping) : this.readChildren(mapping)
-    ).catch((error): AgentStreamEvent[] => {
+    const hydration = this.hydrateChildren(mapping).catch((error): AgentStreamEvent[] => {
       this.logger?.warn(
         { err: error, extensionId: id, operation: "hydrate" },
         "Pi extension adapter failed",
@@ -186,6 +230,14 @@ export class PiExtensionHost {
       return [];
     });
     return { ...mapping, subagents, events, hydration };
+  }
+
+  private hydrateChildren(
+    mapping: PiExtensionToolMapping | PiExtensionCustomMapping,
+  ): Promise<AgentStreamEvent[]> {
+    if (this.closed) return Promise.resolve([]);
+    if (this.onFollowEvent) return this.followChildren(mapping);
+    return this.readChildren(mapping);
   }
 
   private rememberLaunchRow(call: PiExtensionToolCall, mapping: PiExtensionToolMapping): void {
@@ -206,11 +258,12 @@ export class PiExtensionHost {
   private async followChildren(
     mapping: PiExtensionToolMapping | PiExtensionCustomMapping,
   ): Promise<AgentStreamEvent[]> {
+    if (this.closed) return [];
     for (const { id, file } of mapping.childSessions ?? []) {
       if (!this.followers.has(id)) {
         this.followers.set(id, {
-          reader: new PiChildSessionFollower(id, file),
-          pending: Promise.resolve(),
+          reader: this.createChildFollower(id, file),
+          rerun: false,
         });
       }
     }
@@ -221,7 +274,7 @@ export class PiExtensionHost {
       ...new Set([...(mapping.childSessions ?? []).map(({ id }) => id), ...finished]),
     ].flatMap((id) => {
       const follower = this.followers.get(id);
-      return follower ? [this.readFollower(id, follower)] : [];
+      return follower ? [this.readFollower(id, follower, { rerunIfBusy: true })] : [];
     });
     for (const id of finished) this.followers.delete(id);
     await Promise.all(reads);
