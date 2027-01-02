@@ -16,7 +16,7 @@ import { resolvePaseoHome } from "../../paseo-home.js";
 import {
   getRasterImageExtension,
   hasSvgExtension,
-  isSvgMimeType,
+  isSupportedRasterImageMimeType,
   isSvgPath,
   normalizeMimeType,
 } from "@getpaseo/protocol/raster-image";
@@ -415,13 +415,13 @@ export function sanitizeToolCallImageUrl(value: string | null | undefined): stri
 function resolveNonInlineToolCallImage(
   image: Extract<ProviderToolCallImage, { type: "path" | "url" }>,
 ): ToolCallImage | null {
-  if (isSvgMimeType(image.mimeType)) return null;
+  const mimeType = normalizeMimeType(image.mimeType);
+  if (mimeType && !isSupportedRasterImageMimeType(mimeType)) return null;
   const source =
     image.type === "path"
       ? sanitizeToolCallImagePath(image.path)
       : sanitizeToolCallImageUrl(image.url);
   if (!source) return null;
-  const mimeType = normalizeMimeType(image.mimeType);
   const alt = nonEmptyString(image.alt);
   return {
     source,

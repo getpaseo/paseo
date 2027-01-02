@@ -2127,6 +2127,9 @@ class PluginAgentSession implements AgentSession {
   importedHistory(): ReturnType<ImportedHistory["result"]> {
     const history = new ImportedHistory();
     for (const event of this.history.read(this.provider)) history.add(event);
+    // The caller now holds every event recorded during openSession(); drop any buffered
+    // copies so a subsequent subscribe() does not replay them a second time.
+    this.bufferedEarlyEvents = [];
     return history.result();
   }
 

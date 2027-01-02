@@ -7538,4 +7538,101 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       await registry.shutdown();
     }
   });
+
+  test("does not duplicate buffered post-ready events on subscribe after importSession consumes importedHistory", async () => {
+    const logger = createTestLogger();
+    const rootGate = Promise.withResolvers<{ path: string }>();
+    const rootStarted = Promise.withResolvers<void>();
+
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.open") return false;
+        emit({
+          type: "session.opened",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          capabilities: CAPABILITIES,
+          restoration: "core",
+          persistence: input.persistence ?? { version: 1, data: { id: "import-no-dup" } },
+          cwd: input.config.cwd,
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: {
+            id: "import-img",
+            type: "tool_call",
+            callId: "import-img",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/shot.png" },
+            images: [{ type: "inline", data: "YWJj", mimeType: "image/png" }],
+            status: "completed",
+            error: null,
+          },
+        });
+        emit({
+          type: "session.opened",
+          sessionId: "import-child",
+          parentSessionId: input.sessionId,
+          toolCallId: "spawn-import",
+          capabilities: CAPABILITIES,
+          restoration: "parent",
+          cwd: input.config.cwd,
+        });
+        emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+        return true;
+      },
+    });
+
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => {
+        rootStarted.resolve();
+        return await rootGate.promise;
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const importing = client.importSession(
+        {
+          providerHandleId: `plugin:${JSON.stringify({ version: 1, data: { id: "import-no-dup" } })}`,
+          cwd: "/repo",
+        },
+        {
+          config: { provider: harness.registration.id, cwd: "/repo" },
+          storedConfig: { provider: harness.registration.id, cwd: "/repo" },
+        },
+      );
+      await rootStarted.promise;
+
+      harness.emit({
+        type: "timeline.item",
+        sessionId: "import-child",
+        item: { type: "assistant_message", id: "import-child-msg", text: "Delivered once" },
+      });
+
+      rootGate.resolve({ path: `/tmp/paseo-attachments/${"f".repeat(64)}.png` });
+      const imported = await importing;
+
+      expect(imported.providerSubagentEvents).toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            id: "import-child",
+            item: expect.objectContaining({ text: "Delivered once" }),
+          }),
+        }),
+      );
+
+      const liveAfterImport: AgentStreamEvent[] = [];
+      imported.session.subscribe((event) => liveAfterImport.push(event));
+      expect(liveAfterImport).toEqual([]);
+
+      await imported.session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
 });

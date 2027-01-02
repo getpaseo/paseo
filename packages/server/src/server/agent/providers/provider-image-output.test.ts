@@ -750,8 +750,10 @@ describe("materializeToolCallImages and raster MIME alignment", () => {
     expect(
       resolveToolCallImages([
         { type: "path", path: "/workspace/a.png", mimeType: "image/png" },
+        { type: "path", path: "/workspace/spoof.png", mimeType: "text/plain" },
         { type: "path", path: "/workspace/a\\.svg" },
         { type: "url", url: "https://example.com/b.webp" },
+        { type: "url", url: "https://example.com/report.html", mimeType: "text/html" },
         { type: "url", url: "https://example.com/a%5c.svg" },
         { type: "url", url: "http://insecure.example.com/c.png" },
       ]),
