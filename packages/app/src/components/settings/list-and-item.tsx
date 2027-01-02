@@ -4,13 +4,15 @@ import { StyleSheet } from "react-native-unistyles";
 import { PageLayout, type PageHost } from "@/components/page-layout";
 import { Button } from "@/components/ui/button";
 import {
-  SETTINGS_LIST_AND_ITEM_MIN_WIDTH,
+  SETTINGS_ITEM_COLUMN_MIN_WIDTH,
   SETTINGS_LIST_COLUMN_WIDTH,
   useIsCompactFormFactor,
 } from "@/constants/layout";
 import { useLatchedBoolean } from "@/hooks/use-latched-boolean";
 import { useSettingsScrollPosition } from "@/navigation/settings-presentation";
-import { useViewportSnapshot } from "@/shell-layout/viewport-context";
+import { useCenterRegionLayout } from "@/shell-layout";
+import { usePanelStore } from "@/stores/panel-store";
+import { settingsSidebarWidth } from "./sidebar-width";
 import { WindowChromeRegion } from "@/utils/desktop-window";
 import { SettingsIconButton, SettingsIconButtons, type SettingsIcon } from "./icon-button";
 import { SelectedRowContext } from "./item-row";
@@ -20,7 +22,12 @@ const ListColumnContext = createContext(false);
 
 /** Whether the window has room for a Settings list and its open item side by side. */
 export function useIsSettingsSplit(): boolean {
-  return useViewportSnapshot().width >= SETTINGS_LIST_AND_ITEM_MIN_WIDTH;
+  const { width } = useCenterRegionLayout();
+  const preferred = usePanelStore((s) => s.sidebarWidth);
+  return (
+    width - settingsSidebarWidth(preferred, width) >=
+    SETTINGS_LIST_COLUMN_WIDTH + SETTINGS_ITEM_COLUMN_MIN_WIDTH
+  );
 }
 
 /** True on an item's page while the list it came from shows beside it. */
