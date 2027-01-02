@@ -61,7 +61,11 @@ import {
 } from "../test-utils/tcp-test-program.js";
 import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 import { recordAccessError } from "./test-utils/record-access-error.js";
-import { prepareTerminalWorkerRuntime } from "./terminal-worker-runtime.js";
+import {
+  prepareTerminalWorkerRuntime,
+  resolveTerminalWorkerEntry,
+} from "./terminal-worker-runtime.js";
+import { writeWindowsSlowStartPreload } from "./test-utils/windows-slow-start-preload.js";
 import { makeTerminalWorkerSources } from "./test-utils/terminal-worker-sources.js";
 import { workerFrameCodecSnippet } from "./test-utils/worker-frame-fixture.js";
 import { TerminalCleanupNotConfirmedError } from "./terminal-cleanup-error.js";
@@ -3610,4 +3614,144 @@ it.skipIf(!isPlatform("win32"))(
     }
   },
   30000,
+);
+
+it.runIf(isPlatform("win32"))(
+  "keeps the worker and sibling terminal alive when closing a slow-starting Windows terminal",
+  async () => {
+    const paseoHome = createTemporaryHome();
+    const flagFile = join(paseoHome, "delay-conout.flag");
+    const preloadPath = writeWindowsSlowStartPreload({
+      dir: paseoHome,
+      flagFile,
+      delayMs: 7_000,
+      onlyInWorker: true,
+    });
+    const baseEntry = resolveTerminalWorkerEntry({ paseoHome, paseoVersion: "0.0.0-test" });
+    const launched = await launchTerminalWorker({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      entry: { ...baseEntry, execArgv: [...baseEntry.execArgv, "--require", preloadPath] },
+    });
+
+    manager = await startWorkerTerminalManager({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      logger: pino({ level: "silent" }),
+    });
+
+    const sibling = trackTerminal(
+      await manager.createTerminal({
+        workspaceId: "ws-win-slow-close",
+        cwd: paseoHome,
+        ...echoTerminalCommand("sibling:"),
+      }),
+    );
+    await expectEcho(sibling, "sibling:", "before-slow");
+
+    writeFileSync(flagFile, "1");
+    const slow = await manager.createTerminal({
+      workspaceId: "ws-win-slow-close",
+      cwd: paseoHome,
+      ...echoTerminalCommand("slow:"),
+    });
+
+    await manager.killTerminalAndWait(slow.id, { gracefulTimeoutMs: 500, forceTimeoutMs: 500 });
+    // Wait past the 7s ConPTY readiness delay so the deferred kill runs inside the worker.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+
+    // Worker and sibling must both survive, and the record must remain readable with no dead entry.
+    await expectEcho(sibling, "sibling:", "after-slow-close");
+    const files = await listTerminalWorkerRecords(paseoHome);
+    expect(files.filter((file) => "error" in file)).toEqual([]);
+    const record = await readTerminalWorkerRecord(launched.recordPath);
+    expect(record.pid).toBe(launched.record.pid);
+    expect(record.terminals.map((entry) => entry.id)).toEqual([sibling.id]);
+  },
+  60000,
+);
+
+it.runIf(isPlatform("win32"))(
+  "keeps the worker record readable across daemon restart and records the late pid for a slow-starting Windows terminal",
+  async () => {
+    const paseoHome = createTemporaryHome();
+    const flagFile = join(paseoHome, "delay-conout.flag");
+    const preloadPath = writeWindowsSlowStartPreload({
+      dir: paseoHome,
+      flagFile,
+      delayMs: 7_500,
+      onlyInWorker: true,
+    });
+    const baseEntry = resolveTerminalWorkerEntry({ paseoHome, paseoVersion: "0.0.0-test" });
+    const launched = await launchTerminalWorker({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      entry: { ...baseEntry, execArgv: [...baseEntry.execArgv, "--require", preloadPath] },
+    });
+
+    const first = await startWorkerTerminalManager({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      logger: pino({ level: "silent" }),
+    });
+    manager = first;
+
+    const sibling = await first.createTerminal({
+      workspaceId: "ws-win-slow-restart",
+      cwd: paseoHome,
+      ...echoTerminalCommand("sibling:"),
+    });
+    await expectEcho(sibling, "sibling:", "ready");
+
+    writeFileSync(flagFile, "1");
+    const slow = await first.createTerminal({
+      workspaceId: "ws-win-slow-restart",
+      cwd: paseoHome,
+      ...echoTerminalCommand("slow:"),
+    });
+
+    // While the slow terminal is still starting, <pid>.json must remain readable with no pid: 0 entry.
+    const filesDuringStart = await listTerminalWorkerRecords(paseoHome);
+    expect(filesDuringStart.filter((file) => "error" in file)).toEqual([]);
+    const recordDuringStart = await readTerminalWorkerRecord(launched.recordPath);
+    expect(recordDuringStart.terminals.every((entry) => entry.pid > 0)).toBe(true);
+
+    // Restart the daemon while the slow terminal is still pending its pid.
+    await first.detach();
+    const second = await startWorkerTerminalManager({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      logger: pino({ level: "silent" }),
+    });
+    manager = second;
+
+    const adopted = await second.getTerminals(paseoHome, { workspaceId: "ws-win-slow-restart" });
+    expect(adopted.map((session) => session.id).sort()).toEqual([sibling.id, slow.id].sort());
+
+    // Once the slow terminal finishes starting, its real positive pid is recorded in <pid>.json.
+    await waitForCondition(async () => {
+      const updated = await readTerminalWorkerRecord(launched.recordPath);
+      const entry = updated.terminals.find((item) => item.id === slow.id);
+      return entry !== undefined && entry.pid > 0;
+    }, 10_000);
+
+    const adoptedSibling = second.getTerminal(sibling.id)!;
+    const adoptedSlow = second.getTerminal(slow.id)!;
+    await expectEcho(adoptedSibling, "sibling:", "after-restart");
+    await expectEcho(adoptedSlow, "slow:", "after-late-start");
+
+    // A second daemon restart after late pid recording also adopts cleanly.
+    await second.detach();
+    const third = await startWorkerTerminalManager({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      logger: pino({ level: "silent" }),
+    });
+    manager = third;
+    const adoptedAgain = await third.getTerminals(paseoHome, {
+      workspaceId: "ws-win-slow-restart",
+    });
+    expect(adoptedAgain.map((session) => session.id).sort()).toEqual([sibling.id, slow.id].sort());
+  },
+  60000,
 );

@@ -51,6 +51,8 @@ let nodePtySpawnHelperChecked = false;
 const TERMINAL_TITLE_DEBOUNCE_MS = 150;
 const TERMINAL_EXIT_OUTPUT_LINE_LIMIT = 12;
 const TERMINAL_EXIT_OUTPUT_CHAR_LIMIT = 16000;
+const WINDOWS_PTY_START_WAIT_MS = 5000;
+const WINDOWS_PTY_START_POLL_MS = 10;
 
 export type { TerminalCommandFinishedInfo };
 
@@ -119,7 +121,10 @@ export interface TerminalSession {
 /** A session that owns its PTY in this process, so it knows the program's pid. */
 export interface LocalTerminalSession extends TerminalSession {
   setTitle(title: string): void;
-  readonly pid: number;
+  /** Positive OS pid of the terminal's program, or null until Windows reports it. Never 0. */
+  readonly pid: number | null;
+  /** Resolves once the terminal's program has started with a positive pid or exited. */
+  readonly started: Promise<void>;
   serializeReplay(options?: TerminalReplayOptions): {
     metadata: TerminalReplayMetadata;
     data: Uint8Array;
@@ -189,6 +194,30 @@ interface EnsureNodePtySpawnHelperExecutableOptions {
 
 interface WindowsPtyProcessReadiness {
   _agent?: { innerPid?: number };
+}
+
+function readPositivePtyPid(ptyProcess: pty.IPty): number | null {
+  if (ptyProcess.pid > 0) {
+    return ptyProcess.pid;
+  }
+  const innerPid = (ptyProcess as unknown as WindowsPtyProcessReadiness)._agent?.innerPid;
+  return typeof innerPid === "number" && innerPid > 0 ? innerPid : null;
+}
+
+async function waitForStartedWithBudget(started: Promise<void>, budgetMs: number): Promise<void> {
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  try {
+    await Promise.race([
+      started,
+      new Promise<void>((resolve) => {
+        timeoutId = setTimeout(resolve, budgetMs);
+      }),
+    ]);
+  } finally {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
+  }
 }
 
 function resolveNodePtyPackageRoot(): string | null {
@@ -684,6 +713,18 @@ export async function createTerminal(
   let disposed = false;
   let exitEmitted = false;
   let processExited = false;
+  let ptyKillCalled = false;
+  let closeRequested = false;
+  let closedBeforeStart = false;
+  let forceKilledPid: number | null = null;
+  let inFlightForceKill: Promise<void> | null = null;
+  let inFlightClose: Promise<void> | null = null;
+  let startPollTimer: ReturnType<typeof setTimeout> | null = null;
+  let startedSettled = false;
+  let resolveStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    resolveStarted = resolve;
+  });
   const processExitWaiters = new Set<() => void>();
   let exitInfo: TerminalExitInfo | null = null;
   // Recent output is retained as whole chunks plus a running char length so we
@@ -941,9 +982,82 @@ export async function createTerminal(
     writeOutputToHeadless(data);
   });
 
+  function readLivePtyPid(): number | null {
+    return readPositivePtyPid(ptyProcess);
+  }
+
+  function stopStartWatcher(): void {
+    if (startPollTimer) {
+      clearTimeout(startPollTimer);
+      startPollTimer = null;
+    }
+  }
+
+  function settleStarted(): void {
+    if (startedSettled) {
+      return;
+    }
+    startedSettled = true;
+    stopStartWatcher();
+    resolveStarted();
+  }
+
+  function markCloseRequested(): void {
+    if (!closeRequested && readLivePtyPid() === null) {
+      closedBeforeStart = true;
+    }
+    closeRequested = true;
+  }
+
+  function needsLateWindowsForceKill(): boolean {
+    if (!closedBeforeStart) {
+      return false;
+    }
+    const livePid = readLivePtyPid();
+    return livePid !== null && (forceKilledPid !== livePid || inFlightForceKill !== null);
+  }
+
+  function triggerLateWindowsForceKillIfClosed(): void {
+    if (process.platform !== "win32" || !closedBeforeStart) {
+      return;
+    }
+    const livePid = readLivePtyPid();
+    if (livePid === null || forceKilledPid === livePid) {
+      return;
+    }
+    void forceKillPtyProcess().catch(() => {
+      // process may already be gone
+    });
+  }
+
+  function pollPtyProcessStart(): void {
+    if (startedSettled) {
+      return;
+    }
+    if (readLivePtyPid() !== null) {
+      settleStarted();
+      triggerLateWindowsForceKillIfClosed();
+      return;
+    }
+    if (processExited) {
+      settleStarted();
+      return;
+    }
+    startPollTimer = setTimeout(() => {
+      startPollTimer = null;
+      pollPtyProcessStart();
+    }, WINDOWS_PTY_START_POLL_MS);
+    startPollTimer.unref();
+  }
+
   ptyProcess.onExit((event) => {
     killed = true;
     processExited = true;
+    settleStarted();
+    // On Windows, if close arrived while the program was still starting and node-pty's deferred
+    // kill closed ConPTY right after spawn, onExit can fire before the start poll sees the pid.
+    // Force-kill the late-started tree so a stubborn program cannot survive the console close.
+    triggerLateWindowsForceKillIfClosed();
     for (const waiter of Array.from(processExitWaiters)) {
       try {
         waiter();
@@ -961,20 +1075,21 @@ export async function createTerminal(
     disposeResources();
   });
 
-  async function waitForPtyProcessStart(): Promise<void> {
-    if (process.platform !== "win32") {
+  function beginStartWatcher(): void {
+    if (process.platform !== "win32" || readLivePtyPid() !== null || processExited) {
+      settleStarted();
       return;
     }
+    pollPtyProcessStart();
+  }
 
-    const started = (): boolean => {
-      const windowsPtyProcess = ptyProcess as unknown as WindowsPtyProcessReadiness;
-      return ptyProcess.pid > 0 || (windowsPtyProcess._agent?.innerPid ?? 0) > 0 || processExited;
-    };
+  beginStartWatcher();
 
-    const deadline = Date.now() + 5000;
-    while (!started() && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
+  async function waitForPtyProcessStart(): Promise<void> {
+    if (process.platform !== "win32" || startedSettled) {
+      return;
     }
+    await waitForStartedWithBudget(started, WINDOWS_PTY_START_WAIT_MS);
   }
 
   function serializeReplay(replayOptions?: TerminalReplayOptions) {
@@ -1164,6 +1279,7 @@ export async function createTerminal(
   }
 
   function kill(): void {
+    markCloseRequested();
     if (!killed) {
       killed = true;
       if (!processExited) {
@@ -1178,7 +1294,13 @@ export async function createTerminal(
     void waitForProcessExit(1000).finally(disposeResources);
   }
 
+  // Calling node-pty's Windows kill() more than once (across overlapping closes or a
+  // killAndWait timeout falling through to kill()) triggers 0xC0000374 heap corruption.
   function killPtyProcess(): void {
+    if (ptyKillCalled || processExited) {
+      return;
+    }
+    ptyKillCalled = true;
     ptyProcess.kill();
   }
 
@@ -1186,14 +1308,32 @@ export async function createTerminal(
   // processes only after a helper process it forks reports them. Closing the pseudoconsole
   // closes the output pipe, and node-pty reports that as the program's exit. A worker that
   // exits right after killAndWait drops the helper's kill, and the program keeps running.
-  // Kill the tree ourselves.
+  // Kill the tree ourselves, never signaling a non-positive pid (pid 0 kills the worker itself
+  // on Windows). On POSIX, only SIGKILL the terminal's own process so nohup children stay intact.
   async function forceKillPtyProcess(): Promise<void> {
+    const pid = readLivePtyPid();
+    if (pid === null || pid <= 0) {
+      return;
+    }
     if (process.platform !== "win32") {
       ptyProcess.kill("SIGKILL");
       return;
     }
-    const pid = ptyProcess.pid;
-    await signalProcessTree({ pid, kill: (signal) => process.kill(pid, signal) }, "SIGKILL");
+    if (forceKilledPid === pid && inFlightForceKill) {
+      await inFlightForceKill;
+      return;
+    }
+    forceKilledPid = pid;
+    const run = signalProcessTree(
+      { pid, kill: (signal) => process.kill(pid, signal) },
+      "SIGKILL",
+    ).finally(() => {
+      if (inFlightForceKill === run) {
+        inFlightForceKill = null;
+      }
+    });
+    inFlightForceKill = run;
+    await run;
   }
 
   function waitForProcessExit(timeoutMs: number): Promise<boolean> {
@@ -1220,14 +1360,23 @@ export async function createTerminal(
     });
   }
 
-  async function killAndWait(killOptions?: {
+  async function runKillAndWait(killOptions?: {
     gracefulTimeoutMs?: number;
     forceTimeoutMs?: number;
   }): Promise<void> {
     const gracefulTimeoutMs = killOptions?.gracefulTimeoutMs ?? 2000;
     const forceTimeoutMs = killOptions?.forceTimeoutMs ?? 1000;
 
+    markCloseRequested();
+
     if (processExited) {
+      if (process.platform === "win32" && needsLateWindowsForceKill()) {
+        try {
+          await forceKillPtyProcess();
+        } catch {
+          // process may already be gone
+        }
+      }
       kill();
       return;
     }
@@ -1244,17 +1393,31 @@ export async function createTerminal(
     }
 
     const exitedGracefully = await waitForProcessExit(gracefulTimeoutMs);
-    if (!exitedGracefully) {
+    if (!exitedGracefully || (process.platform === "win32" && needsLateWindowsForceKill())) {
       try {
         await forceKillPtyProcess();
       } catch {
         // process may already be gone
       }
-      await waitForProcessExit(forceTimeoutMs);
+      if (!exitedGracefully) {
+        await waitForProcessExit(forceTimeoutMs);
+      }
     }
 
     // Finalize bookkeeping (idempotent if ptyProcess.onExit already fired).
     kill();
+  }
+
+  function killAndWait(killOptions?: {
+    gracefulTimeoutMs?: number;
+    forceTimeoutMs?: number;
+  }): Promise<void> {
+    if (!inFlightClose) {
+      inFlightClose = runKillAndWait(killOptions).finally(() => {
+        inFlightClose = null;
+      });
+    }
+    return inFlightClose;
   }
 
   await waitForPtyProcessStart();
@@ -1265,7 +1428,10 @@ export async function createTerminal(
   return {
     id,
     createdAt: new Date().toISOString(),
-    pid: ptyProcess.pid,
+    get pid() {
+      return readLivePtyPid();
+    },
+    started,
     name,
     cwd,
     workspaceId,
