@@ -250,6 +250,47 @@ function mountTimeline(
         scrollContainer.scrollTop -= distance;
         scrollContainer.dispatchEvent(new Event("scroll"));
       }),
+    touchStart: (clientY: number) =>
+      act(() => {
+        const touch = new Touch({
+          identifier: 1,
+          target: scrollContainer,
+          clientX: 100,
+          clientY,
+        });
+        scrollContainer.dispatchEvent(
+          new TouchEvent("touchstart", {
+            touches: [touch],
+            changedTouches: [touch],
+            bubbles: true,
+          }),
+        );
+      }),
+    touchDragUp: (clientY: number, scrollDistance: number) =>
+      act(() => {
+        const touch = new Touch({
+          identifier: 1,
+          target: scrollContainer,
+          clientX: 100,
+          clientY,
+        });
+        scrollContainer.dispatchEvent(
+          new TouchEvent("touchmove", {
+            touches: [touch],
+            changedTouches: [touch],
+            bubbles: true,
+          }),
+        );
+        scrollContainer.scrollTop -= scrollDistance;
+        scrollContainer.dispatchEvent(new Event("scroll"));
+      }),
+    shrinkRowDom: (id: string, nextHeight: number) =>
+      act(() => {
+        const inner = rowElement(id).firstElementChild as HTMLElement | null;
+        if (!inner) throw new Error(`Expected inner content for row ${id}`);
+        inner.style.height = `${nextHeight}px`;
+        scrollContainer.dispatchEvent(new Event("scroll"));
+      }),
     // Resize observers and the hold's settle run on animation frames.
     settle: (frames = 4) =>
       act(async () => {
@@ -540,6 +581,87 @@ describe("web output following", () => {
     await timeline.settle();
 
     expect(timeline.distanceFromEnd()).toBe(0);
+  });
+
+  it("keeps following when upward wheel input coincides with DOM-only row shrinking at the end", async () => {
+    const timeline = await mountFollowing();
+    timeline.render({ liveHead: [row(20, 200)] });
+    await timeline.settle();
+    expect(timeline.distanceFromEnd()).toBe(0);
+
+    timeline.wheelUpTo(timeline.scrollTop());
+    timeline.shrinkRowDom("message-20", 120);
+    await timeline.settle(1);
+
+    timeline.render({ liveHead: [row(20, 260)] });
+    await timeline.settle();
+
+    expect(timeline.distanceFromEnd()).toBe(0);
+  });
+
+  it("stays detached when content shrinks to the bottom after an earlier partial downward scroll", async () => {
+    const history = Array.from({ length: 20 }, (_, index) => row(index));
+    const timeline = mountTimeline(history, { liveHead: [row(20, 240)] });
+    await timeline.settle();
+    expect(timeline.distanceFromEnd()).toBe(0);
+
+    timeline.scrollUp(200);
+    await timeline.settle();
+    // Scroll down partway without reaching the bottom.
+    timeline.scrollUp(-60);
+    await timeline.settle();
+    expect(timeline.distanceFromEnd()).toBeGreaterThan(ROW_HEIGHT);
+
+    // A shrinking live row clamps scrollTop to the new end without any downward scroll.
+    timeline.render({ liveHead: [row(20, 40)] });
+    await timeline.settle();
+    expect(timeline.distanceFromEnd()).toBe(0);
+
+    timeline.render({ liveHead: [row(20, 240)] });
+    await timeline.settle();
+
+    expect(timeline.distanceFromEnd()).toBeGreaterThan(ROW_HEIGHT);
+  });
+
+  it("stops following when a slow touch drag moves one pixel per event", async () => {
+    const timeline = await mountFollowing();
+
+    timeline.touchStart(300);
+    for (let step = 1; step <= 4; step += 1) {
+      timeline.touchDragUp(300 + step, 1);
+      timeline.render({ liveHead: [row(20, step * ROW_HEIGHT)] });
+      await timeline.settle(1);
+    }
+    const readingOffset = timeline.scrollTop();
+    timeline.render({ liveHead: [row(20, 240)] });
+    await timeline.settle();
+
+    expect(timeline.scrollTop()).toBe(readingOffset);
+    expect(timeline.distanceFromEnd()).toBeGreaterThan(ROW_HEIGHT);
+  });
+
+  it("updates the reading anchor during slow detached upward scrolling", async () => {
+    const history = Array.from({ length: 20 }, (_, index) => row(index));
+    const timeline = mountTimeline(history);
+    await timeline.settle();
+
+    // Detach near the end and let readingAnchor lock onto message-17.
+    timeline.scrollUp(8);
+    await timeline.settle();
+
+    // Slowly scroll up 1px at a time so the reader is now looking at message-14.
+    for (let step = 0; step < 120; step += 1) {
+      timeline.scrollUp(1);
+    }
+    await timeline.settle();
+    const readingTop = timeline.rowTop("message-14");
+
+    // Grow message-16 below message-14 (above the stale message-17 anchor); message-14 must stay put.
+    const grownHistory = history.map((item, index) => (index === 16 ? row(16, 200) : item));
+    timeline.render({ historyMounted: grownHistory });
+    await timeline.settle();
+
+    expect(timeline.rowTop("message-14")).toBe(readingTop);
   });
 });
 

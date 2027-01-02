@@ -425,6 +425,67 @@ function isScrollContainerOverscrolledPastBottom(
   return getScrollContainerDistanceFromBottom(scrollContainer) < -BOTTOM_OVERSCROLL_TOLERANCE_PX;
 }
 
+interface WebScrollMovementState {
+  upwardDistance: number;
+  downwardDistance: number;
+}
+
+interface WebScrollMovementResult extends WebScrollMovementState {
+  userScrolledUp: boolean;
+  returnedDown: boolean;
+  scrolledForReadingAnchor: boolean;
+}
+
+function advanceWebScrollMovement(input: {
+  state: WebScrollMovementState;
+  scrollDelta: number;
+  distanceFromBottom: number;
+  hasUpwardInputEvidence: boolean;
+  followOutput: boolean;
+  isJumpSettling: boolean;
+}): WebScrollMovementResult {
+  const {
+    state,
+    scrollDelta,
+    distanceFromBottom,
+    hasUpwardInputEvidence,
+    followOutput,
+    isJumpSettling,
+  } = input;
+
+  // Slow scrolling moves a pixel or less per event, so accumulate movement across events.
+  // Ignore clamping at the exact end (row shrink or rubber-band bounce-back).
+  let upwardDistance = 0;
+  if (hasUpwardInputEvidence) {
+    if (scrollDelta < 0) {
+      upwardDistance =
+        distanceFromBottom > 0 ? state.upwardDistance - scrollDelta : state.upwardDistance;
+    } else {
+      upwardDistance = Math.max(0, state.upwardDistance - scrollDelta);
+    }
+  }
+  const userScrolledUp = upwardDistance > USER_SCROLL_DELTA_EPSILON;
+  if (userScrolledUp) {
+    upwardDistance = 0;
+  }
+
+  // The way back to the end can be as slow; reset on upward movement, following, or jumps.
+  let downwardDistance = 0;
+  if (!followOutput && !isJumpSettling && scrollDelta >= 0) {
+    downwardDistance = state.downwardDistance + scrollDelta;
+  }
+  const returnedDown = scrollDelta > 0 && downwardDistance > USER_SCROLL_DELTA_EPSILON;
+
+  return {
+    upwardDistance,
+    downwardDistance,
+    userScrolledUp,
+    returnedDown,
+    scrolledForReadingAnchor:
+      Math.abs(scrollDelta) > USER_SCROLL_DELTA_EPSILON || userScrolledUp || returnedDown,
+  };
+}
+
 // Position updates do not change a row's content. Keep renderer work separate
 // from virtual measurements while retaining the same component across lanes.
 const StreamRowContent = React.memo(function StreamRowContent({
@@ -524,8 +585,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     | null
   >(null);
   const upwardInputEvidenceUntilRef = useRef(0);
-  const upwardScrollDistanceRef = useRef(0);
-  const downwardScrollDistanceRef = useRef(0);
+  const scrollMovementRef = useRef<WebScrollMovementState>({
+    upwardDistance: 0,
+    downwardDistance: 0,
+  });
   const lastTouchClientYRef = useRef<number | null>(null);
   const pendingAutoScrollFrameRef = useRef<number | null>(null);
   const pendingAutoScrollTimeoutRef = useRef<number | null>(null);
@@ -855,6 +918,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
   const clearUpwardInputEvidence = useCallback(() => {
     upwardInputEvidenceUntilRef.current = 0;
+    scrollMovementRef.current.upwardDistance = 0;
   }, []);
 
   const markUpwardInputEvidence = useCallback(() => {
@@ -882,6 +946,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     historyStartSettleSchedulerRef.current?.cancel();
     clearMouseScrollGesture();
     clearUpwardInputEvidence();
+    scrollMovementRef.current.downwardDistance = 0;
     lastTouchClientYRef.current = null;
   }, [
     cancelDeferredLayoutPass,
@@ -905,12 +970,15 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         return;
       }
       scrollElementToBottom(scrollContainer, behavior);
+      if (!hasUpwardInputEvidence()) {
+        scrollMovementRef.current.upwardDistance = 0;
+      }
       lastKnownScrollTopRef.current = scrollContainer.scrollTop;
       lastClampedBaselineScrollTopRef.current = scrollContainer.scrollTop;
       syncNearBottom(scrollContainer, onNearBottomChange);
       evaluateHistoryStart();
     },
-    [evaluateHistoryStart, onNearBottomChange],
+    [evaluateHistoryStart, hasUpwardInputEvidence, onNearBottomChange],
   );
 
   const scheduleStickToBottom = useCallback(() => {
@@ -1188,6 +1256,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const stopFollowingOutputFromUserIntent = useStableEvent(() => {
     finishInitialFill();
     cancelPendingStickToBottom();
+    scrollMovementRef.current = { upwardDistance: 0, downwardDistance: 0 };
     if (followOutputRef.current) {
       setFollowOutput(false);
     }
@@ -1206,33 +1275,26 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
     const currentScrollTop = scrollContainer.scrollTop;
     const isAtBottom = isScrollContainerAtBottom(scrollContainer);
-    const scrolledUp = currentScrollTop < lastKnownScrollTopRef.current - USER_SCROLL_DELTA_EPSILON;
-    const scrolledDown =
-      currentScrollTop > lastKnownScrollTopRef.current + USER_SCROLL_DELTA_EPSILON;
-    // Slow scrolling moves a pixel or less per event, so add the movement up. The sum is
-    // separate from lastKnownScrollTopRef, which every pin to the bottom overwrites.
-    upwardScrollDistanceRef.current = hasUpwardInputEvidence()
-      ? Math.max(
-          0,
-          upwardScrollDistanceRef.current + lastKnownScrollTopRef.current - currentScrollTop,
-        )
-      : 0;
-    const userScrolledUp = upwardScrollDistanceRef.current > USER_SCROLL_DELTA_EPSILON;
-    if (userScrolledUp) upwardScrollDistanceRef.current = 0;
-    // The way back to the end can be as slow.
-    downwardScrollDistanceRef.current = followOutputRef.current
-      ? 0
-      : Math.max(
-          0,
-          downwardScrollDistanceRef.current + currentScrollTop - lastKnownScrollTopRef.current,
-        );
-    const returnedDown = downwardScrollDistanceRef.current > USER_SCROLL_DELTA_EPSILON;
+    const jumpSettling = isJumpSettling();
+    const movement = advanceWebScrollMovement({
+      state: scrollMovementRef.current,
+      scrollDelta: currentScrollTop - lastKnownScrollTopRef.current,
+      distanceFromBottom: getScrollContainerDistanceFromBottom(scrollContainer),
+      hasUpwardInputEvidence: hasUpwardInputEvidence(),
+      followOutput: followOutputRef.current,
+      isJumpSettling: jumpSettling,
+    });
+    scrollMovementRef.current = {
+      upwardDistance: movement.upwardDistance,
+      downwardDistance: movement.downwardDistance,
+    };
 
-    if (!followOutputRef.current && isAtBottom && returnedDown && !isJumpSettling()) {
+    if (!followOutputRef.current && isAtBottom && movement.returnedDown && !jumpSettling) {
+      scrollMovementRef.current.downwardDistance = 0;
       setFollowOutput(true);
-    } else if (followOutputRef.current && userScrolledUp) {
+    } else if (followOutputRef.current && movement.userScrolledUp) {
       stopFollowingOutputFromUserIntent();
-    } else if (userScrolledUp) {
+    } else if (movement.userScrolledUp) {
       // Wheel listeners can run before or after the browser applies the scroll, so the
       // upward scroll itself re-arms loading when it reaches the start.
       rearmHistoryStartFromUserIntent();
@@ -1240,7 +1302,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
     lastKnownScrollTopRef.current = currentScrollTop;
     lastClampedBaselineScrollTopRef.current = currentScrollTop;
-    if (!followOutputRef.current && !isJumpSettling() && (scrolledUp || scrolledDown)) {
+    if (!followOutputRef.current && !jumpSettling && movement.scrolledForReadingAnchor) {
       readingAnchor.scroll(currentScrollTop);
     }
     updateScrollMetrics();
@@ -1483,13 +1545,15 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       }
     };
     const handleWheel = (event: WheelEvent) => {
+      if (event.ctrlKey) {
+        return;
+      }
       // At the end a movement down scrolls nothing, so it has to end the sum of the movement up itself.
-      if (event.deltaY > 0) upwardScrollDistanceRef.current = 0;
-      if (
-        !event.ctrlKey &&
-        event.deltaY < 0 &&
-        !canNestedScrollerConsumeUpwardInput(event.target, scrollContainer)
-      ) {
+      if (event.deltaY > 0) {
+        scrollMovementRef.current.upwardDistance = 0;
+        return;
+      }
+      if (event.deltaY < 0 && !canNestedScrollerConsumeUpwardInput(event.target, scrollContainer)) {
         markUpwardViewportInput();
       }
     };
@@ -1568,17 +1632,21 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         return;
       }
       const previousTouchY = lastTouchClientYRef.current;
-      if (previousTouchY !== null && touch.clientY < previousTouchY) {
-        upwardScrollDistanceRef.current = 0;
+      if (previousTouchY === null) {
+        lastTouchClientYRef.current = touch.clientY;
+        return;
       }
-      if (
-        previousTouchY !== null &&
-        touch.clientY > previousTouchY + 1 &&
-        !canNestedScrollerConsumeUpwardInput(event.target, scrollContainer)
-      ) {
-        markUpwardViewportInput();
+      if (touch.clientY < previousTouchY) {
+        scrollMovementRef.current.upwardDistance = 0;
+        lastTouchClientYRef.current = touch.clientY;
+        return;
       }
-      lastTouchClientYRef.current = touch.clientY;
+      if (touch.clientY > previousTouchY + USER_SCROLL_DELTA_EPSILON) {
+        if (!canNestedScrollerConsumeUpwardInput(event.target, scrollContainer)) {
+          markUpwardViewportInput();
+        }
+        lastTouchClientYRef.current = touch.clientY;
+      }
     };
     const handleTouchEnd = () => {
       lastTouchClientYRef.current = null;
@@ -1627,6 +1695,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     scrollContainerRef.current?.focus({ preventScroll: true }),
   );
   const scrollViewportToBottom = useStableEvent(() => {
+    clearUpwardInputEvidence();
+    scrollMovementRef.current.downwardDistance = 0;
     setFollowOutput(true);
     cancelPendingStickToBottom();
     forceStickToBottom();
