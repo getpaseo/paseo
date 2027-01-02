@@ -126,10 +126,10 @@ For most setups, add and manage extra accounts directly in **Settings → your h
 
 For **Claude** and **Codex** instances, the provider page includes dedicated multi-account controls:
 
-- **Config folder:** Choose **Default** (shares `~/.claude` or `~/.codex`), **Managed** (creates an isolated folder at `$PASEO_HOME/providers/<id>/` that Paseo deletes when you remove the provider), or **Custom** (uses a folder path you manage yourself and keeps it when you remove the provider).
+- **Config folder:** Choose **Managed** (creates an isolated folder at `$PASEO_HOME/providers/<id>/` that Paseo deletes when you remove the provider) or a distinct **Custom** folder (uses a folder path you manage yourself and keeps it when you remove the provider) whenever you want a separate CLI login. **Default** shares your main `~/.claude` or `~/.codex` folder and login.
 - **Share instructions and skills:** Available when **Config folder** is **Managed**. Links your main instructions, skills, and rules into the managed folder without sharing logins or session state.
 - **Credential source** and **Base URL:** Choose **CLI login**, **API key**, or (for Claude) **OAuth token**, and optionally set a custom endpoint. API keys and OAuth tokens saved in Settings live in `$PASEO_HOME/paseo.db`, not in `config.json`.
-- **Sign in from a terminal:** When **Credential source** is **CLI login**, Paseo shows the exact command to run on the daemon host so the login applies only to that account.
+- **Sign in from a terminal:** When **Credential source** is **CLI login**, Paseo shows the sign-in command to run on the daemon host. With **Managed** or **Custom**, the command sets the directory environment variables so the login applies only to that account. With **Default**, it runs the plain CLI login command and replaces your main CLI login.
 
 You can also add environment variables under **Advanced**, rename the provider, disable it, or select **Remove** from its menu. Removing a provider deletes its `config.json` entry, its saved secrets in `paseo.db`, and any managed folder under `$PASEO_HOME/providers/<id>/` (and for macOS managed Claude instances, its Keychain login item).
 

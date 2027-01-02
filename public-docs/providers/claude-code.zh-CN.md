@@ -25,13 +25,13 @@ Claude Code 内置于 Paseo 且默认启用。
 在 **设置 → 你的主机 → 提供商** 中可以并行运行多个 Claude 账号（例如工作与个人订阅，或单独的 API key）。
 
 1. 选择 **添加提供商**，选择 **复制你的一个提供商**，选定 **Claude**，输入 **名称**，然后选择 **创建**。你也可以打开 **Claude** 的操作菜单并选择 **复制一份**。
-2. 在新提供商页面中设置 **Config folder**：
+2. 在新提供商页面中，将 **Config folder** 设为 **托管** 或单独的 **自定义** 目录，使该账号使用独立登录：
    - **托管**：在 `$PASEO_HOME/providers/<id>/` 下创建独立目录，使用独立的登录态和配置。移除该提供商时，Paseo 会一并删除此目录以及它在 macOS 钥匙串中的登录项。
    - **自定义**：指向你自行管理的目录路径。移除该提供商时会保留该目录。
-   - **默认**：共享你的主 `~/.claude` 目录。
+   - **默认**：共享你的主 `~/.claude` 目录和 CLI 登录态。使用 **默认** 登录会替换主 **Claude** 提供商和终端正在使用的账号。
 3. 将 **Config folder** 设为 **托管** 后，如需复用主 `~/.claude` 中的 `CLAUDE.md`、`skills`、`commands`、`agents` 和 `rules`（且不共享登录态或会话状态），请打开 **Share instructions and skills**。
 4. 选择 **Credential source**（**CLI login**、**API key** 或 **OAuth token**），如使用兼容 Anthropic 的端点请填写 **Base URL**，然后选择 **保存**。
-5. 如果选择了 **CLI login**，请复制 **在终端中登录** 下方的命令并在 daemon 主机上运行。Paseo 已预填 `CLAUDE_CONFIG_DIR` 和 `CLAUDE_SECURESTORAGE_CONFIG_DIR` 以执行 `claude auth login`，登录仅作用于该账号。
+5. 如果选择了 **CLI login**，请复制 **在终端中登录** 下方的命令并在 daemon 主机上运行。当 **Config folder** 为 **托管** 或 **自定义** 时，Paseo 会预填 `CLAUDE_CONFIG_DIR` 和 `CLAUDE_SECURESTORAGE_CONFIG_DIR` 以执行 `claude auth login`，登录仅作用于该账号。当 **Config folder** 为 **默认** 时，命令会直接运行 `claude auth login` 并更新你的主 `~/.claude` 登录。
 
 在设置中填写的 API key 和 OAuth token 会保存在 `$PASEO_HOME/paseo.db` 中，不会写入 `config.json`。使用独立配置目录的账号会在 Paseo 中分别统计用量。
 
