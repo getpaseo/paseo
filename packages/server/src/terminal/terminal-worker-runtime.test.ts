@@ -280,7 +280,7 @@ describe("terminal worker runtime copy", () => {
     expect(readFileSync(second.scriptPath, "utf8")).toBe("// running bare copy\n");
   });
 
-  it("copies scoped packages and nested file paths while preserving executable modes", () => {
+  it("copies scoped packages and nested file paths", () => {
     const home = makeDir("tw-runtime-home-");
     const sources = makeSources();
     const scopedDir = makeDir("tw-scoped-pkg-");
@@ -289,8 +289,7 @@ describe("terminal worker runtime copy", () => {
       '{"name":"@scope/helper","version":"1.0.0"}\n',
     );
     mkdirSync(path.join(scopedDir, "bin"), { recursive: true });
-    writeFileSync(path.join(scopedDir, "bin", "tool"), "#!/bin/sh\n", { mode: 0o755 });
-    chmodSync(path.join(scopedDir, "bin", "tool"), 0o755);
+    writeFileSync(path.join(scopedDir, "bin", "tool"), "#!/bin/sh\n");
 
     const entry = prepareTerminalWorkerRuntime({
       paseoHome: home,
@@ -315,10 +314,46 @@ describe("terminal worker runtime copy", () => {
       "tool",
     );
     expect(readFileSync(stagedTool, "utf8")).toBe("#!/bin/sh\n");
-    if (!isPlatform("win32")) {
-      expect(statSync(stagedTool).mode & 0o111).toBe(0o111);
-    }
   });
+
+  it.skipIf(isPlatform("win32"))(
+    "preserves executable file modes on staged nested package files",
+    () => {
+      const home = makeDir("tw-runtime-home-");
+      const sources = makeSources();
+      const scopedDir = makeDir("tw-scoped-exec-pkg-");
+      writeFileSync(
+        path.join(scopedDir, "package.json"),
+        '{"name":"@scope/helper","version":"1.0.0"}\n',
+      );
+      mkdirSync(path.join(scopedDir, "bin"), { recursive: true });
+      writeFileSync(path.join(scopedDir, "bin", "tool"), "#!/bin/sh\n", { mode: 0o755 });
+      chmodSync(path.join(scopedDir, "bin", "tool"), 0o755);
+
+      const entry = prepareTerminalWorkerRuntime({
+        paseoHome: home,
+        paseoVersion: "1.0.0",
+        bundleDirectory: sources.bundleDirectory,
+        packages: [
+          {
+            name: "@scope/helper",
+            directory: scopedDir,
+            paths: ["package.json", path.join("bin", "tool")],
+          },
+        ],
+      });
+
+      const stagedTool = path.join(
+        path.dirname(entry.scriptPath),
+        "node_modules",
+        "@scope",
+        "helper",
+        "bin",
+        "tool",
+      );
+      expect(statSync(stagedTool).mode & 0o111).toBe(0o111);
+    },
+  );
 
   it("cleans up its temporary directory when a declared package path is missing", () => {
     const home = makeDir("tw-runtime-home-");
