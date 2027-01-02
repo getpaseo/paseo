@@ -2,7 +2,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import { useIsFocused } from "expo-router/react-navigation";
 import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useCallback, useMemo, type ComponentType } from "react";
+import { useCallback, useMemo, useState, type ComponentType } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
@@ -47,6 +47,12 @@ import {
   type PluginSurfacePlaceholderStatus,
 } from "./surface-contribution";
 import { resolvePluginPlatform } from "./platform";
+import {
+  ScreenHeaderActionsOutlet,
+  ScreenHeaderSlotProvider,
+  createScreenHeaderSlot,
+  useScreenHeaderActionsPresent,
+} from "./react-native/screen-header";
 
 const EMPTY_SHORTCUT_KEYS: ShortcutKey[] = [];
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -229,6 +235,9 @@ export function PluginSurfaceScreenView({
   }, [params, plugin, pluginId, sidebarItem, surface]);
   const icon = sidebarItem?.icon ?? null;
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
+  // What the screen renders in `ScreenHeaderActions`, drawn in the header below.
+  const [headerSlot] = useState(createScreenHeaderSlot);
+  const hasHeaderActions = useScreenHeaderActionsPresent(headerSlot);
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const headerLeft = useMemo(
     () => (
@@ -257,9 +266,24 @@ export function PluginSurfaceScreenView({
       ) : null,
     [filterHosts, identity, params, pluginId, serverId],
   );
+  const headerActions = useMemo(
+    () => (hasHeaderActions ? <ScreenHeaderActionsOutlet slot={headerSlot} /> : null),
+    [hasHeaderActions, headerSlot],
+  );
+  const compactActions = useMemo(
+    () =>
+      headerActions || hostFilter ? (
+        <>
+          {headerActions}
+          {hostFilter}
+        </>
+      ) : null,
+    [headerActions, hostFilter],
+  );
   const headerRight = useMemo(
     () => (
       <>
+        {headerActions}
         {hostFilter}
         <ToolbarPill floating={false}>
           <HeaderToggleButton
@@ -275,7 +299,7 @@ export function PluginSurfaceScreenView({
         </ToolbarPill>
       </>
     ),
-    [hostFilter, onClose],
+    [headerActions, hostFilter, onClose],
   );
 
   return (
@@ -286,7 +310,7 @@ export function PluginSurfaceScreenView({
           onBack={onClose}
           title={title}
           titleTestID="plugin-surface-title"
-          actions={hostFilter}
+          actions={compactActions}
         />
       ) : (
         <ScreenHeader left={headerLeft} right={headerRight} />
@@ -298,16 +322,18 @@ export function PluginSurfaceScreenView({
             installation={plugin}
             Surface={surface.Component}
           >
-            <ThemedSurfaceRenderer
-              Surface={surface.Component}
-              plugin={plugin}
-              surfaceKey={identity ? `${identity.kind}:${identity.id}` : "unknown"}
-              host={host}
-              layout={layout}
-              params={params}
-              focused={focused}
-              uniProps={pluginThemeMapping}
-            />
+            <ScreenHeaderSlotProvider value={headerSlot}>
+              <ThemedSurfaceRenderer
+                Surface={surface.Component}
+                plugin={plugin}
+                surfaceKey={identity ? `${identity.kind}:${identity.id}` : "unknown"}
+                host={host}
+                layout={layout}
+                params={params}
+                focused={focused}
+                uniProps={pluginThemeMapping}
+              />
+            </ScreenHeaderSlotProvider>
           </SurfaceErrorBoundary>
         ) : (
           <PluginSurfacePlaceholder
