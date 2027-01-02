@@ -89,10 +89,9 @@ import {
   type ClaudeHookObservationInput,
 } from "./subagents/live-source.js";
 import {
-  resolveReplaySubagents,
-  streamReplaySubagents,
+  prepareReplaySubagents,
   type ClaudeReplayParentFacts,
-  type ResolvedReplaySubagents,
+  type PreparedReplaySubagents,
 } from "./subagents/replay-source.js";
 import { mapTaskStatus } from "./subagents/task-status.js";
 import type { ProviderSubagentStatus } from "../../provider-subagents/store.js";
@@ -102,8 +101,8 @@ import {
   type SubagentObservation,
 } from "./subagents/observation.js";
 import {
-  resolveReplayWorkflowIds,
-  streamReplayWorkflows,
+  prepareReplayWorkflows,
+  type PreparedReplayWorkflows,
 } from "./subagents/workflow-replay-source.js";
 import { limitAgentTimelineItemContent } from "../../agent-timeline-content.js";
 import { readClaudeWorkflowResultFile } from "./subagents/workflow-output.js";
@@ -487,7 +486,33 @@ interface ClaudeReplayOwnership {
   toolOwners: ReadonlyMap<string, string>;
   /** The parent's Task calls, keyed by tool-call id, so their cards replay labeled as they were live. */
   subagentToolCalls: ReadonlyMap<string, ClaudeSubagentCardFacts>;
-  resolvedSubagents: ResolvedReplaySubagents;
+  subagents: PreparedReplaySubagents;
+  workflows: PreparedReplayWorkflows;
+}
+
+type PersistedParentEntryRoute =
+  | { kind: "skip" }
+  | { kind: "parent" }
+  | { kind: "child_notification"; subagentId: string };
+
+function classifyPersistedParentEntry(
+  entry: ClaudeHistoryEntry,
+  replay: ClaudeReplayOwnership,
+): PersistedParentEntryRoute {
+  if (entry.isSidechain) {
+    return { kind: "skip" };
+  }
+  const notificationToolUseId = readTaskNotificationToolUseIdFromHistoryRecord(entry);
+  if (notificationToolUseId && replay.restoredIds.has(notificationToolUseId)) {
+    return { kind: "skip" };
+  }
+  const notificationOwner = notificationToolUseId
+    ? replay.toolOwners.get(notificationToolUseId)
+    : undefined;
+  if (notificationOwner) {
+    return { kind: "child_notification", subagentId: notificationOwner };
+  }
+  return { kind: "parent" };
 }
 
 interface ClaudeSubagentCardFacts {
@@ -3046,7 +3071,6 @@ class ClaudeAgentSession implements AgentSession {
   // Clears back to null when a transcript read fails so a retry re-reads from disk.
   private historyReady: Promise<void> | null = null;
   private historySessionId: string | null = null;
-  private replayingHistoryDepth = 0;
   private turnState: TurnState = "idle";
   private readonly turnNamespace = randomUUID();
   private nextTurnOrdinal = 1;
@@ -3444,7 +3468,6 @@ class ClaudeAgentSession implements AgentSession {
       return;
     }
 
-    this.replayingHistoryDepth += 1;
     try {
       const replay = await this.resolvePersistedSidechains(replayHistory);
       const replayToolState: ReplayToolConversionState = {
@@ -3462,16 +3485,11 @@ class ClaudeAgentSession implements AgentSession {
         yieldCounter,
       );
       yield* this.streamPersistedSubagentObservations(
-        streamReplaySubagents({ resolved: replay.resolvedSubagents, convertEntry }),
+        replay.subagents.stream(convertEntry),
         yieldCounter,
       );
       yield* this.streamPersistedSubagentObservations(
-        streamReplayWorkflows({
-          workflows: replayHistory.workflows,
-          parentEntries: replayHistory.parentEntries,
-          entriesByRunId: replayHistory.workflowEntriesByRunId,
-          convertEntry,
-        }),
+        replay.workflows.stream(convertEntry),
         yieldCounter,
       );
       if (sawNotificationOwner) {
@@ -3483,7 +3501,6 @@ class ClaudeAgentSession implements AgentSession {
         );
       }
     } finally {
-      this.replayingHistoryDepth -= 1;
       await replayHistory.close();
     }
   }
@@ -3515,14 +3532,11 @@ class ClaudeAgentSession implements AgentSession {
     const replayTaskState = new ClaudeTaskState();
     let sawNotificationOwner = false;
     for await (const entry of entries) {
-      if (entry.isSidechain) {
+      const route = classifyPersistedParentEntry(entry, replay);
+      if (route.kind === "skip") {
         continue;
       }
-      const notificationToolUseId = readTaskNotificationToolUseIdFromHistoryRecord(entry);
-      if (notificationToolUseId && replay.restoredIds.has(notificationToolUseId)) {
-        continue;
-      }
-      if (notificationToolUseId && replay.toolOwners.has(notificationToolUseId)) {
+      if (route.kind === "child_notification") {
         sawNotificationOwner = true;
         continue;
       }
@@ -3571,15 +3585,8 @@ class ClaudeAgentSession implements AgentSession {
     yieldCounter: { count: number },
   ): AsyncGenerator<AgentStreamEvent> {
     for await (const entry of entries) {
-      if (entry.isSidechain) {
-        continue;
-      }
-      const notificationToolUseId = readTaskNotificationToolUseIdFromHistoryRecord(entry);
-      if (!notificationToolUseId || replay.restoredIds.has(notificationToolUseId)) {
-        continue;
-      }
-      const notificationOwner = replay.toolOwners.get(notificationToolUseId);
-      if (!notificationOwner) {
+      const route = classifyPersistedParentEntry(entry, replay);
+      if (route.kind !== "child_notification") {
         continue;
       }
       const historyTimestamp = normalizeProviderReplayTimestamp(entry.timestamp);
@@ -3590,7 +3597,7 @@ class ClaudeAgentSession implements AgentSession {
           provider: "claude",
           event: {
             type: "timeline",
-            id: notificationOwner,
+            id: route.subagentId,
             item,
             timestamp: historyTimestamp ?? undefined,
           },
@@ -7110,7 +7117,6 @@ class ClaudeAgentSession implements AgentSession {
 
   private async loadPersistedHistory(sessionId: string): Promise<void> {
     let historyPath: string | null = null;
-    this.replayingHistoryDepth += 1;
     try {
       this.taskState.reset();
       historyPath = await this.resolveHistoryPath(sessionId);
@@ -7124,7 +7130,7 @@ class ClaudeAgentSession implements AgentSession {
       }
       await withClaudeReplayHistory(historyPath, async (history) => {
         const replay = await this.resolvePersistedSidechains(history);
-        this.taskProtocolSource.restore(replay.resolvedSubagents.restored);
+        this.taskProtocolSource.restore(replay.subagents.restored);
         await this.observePersistedParentMetadata(history.parentEntries, replay);
       });
       this.pendingHistoryPath = historyPath;
@@ -7142,8 +7148,6 @@ class ClaudeAgentSession implements AgentSession {
         "Failed to load Claude history from transcript",
       );
       throw error;
-    } finally {
-      this.replayingHistoryDepth -= 1;
     }
   }
 
@@ -7183,22 +7187,25 @@ class ClaudeAgentSession implements AgentSession {
           : {}),
       });
     }
-    const resolvedSubagents = await resolveReplaySubagents({
+    const preparedSubagents = await prepareReplaySubagents({
       subagents,
       parent: parentFacts,
     });
-    const restoredIds = new Set<string>(resolvedSubagents.admitted.map((child) => child.link.id));
-    for (const workflowId of await resolveReplayWorkflowIds({
+    const preparedWorkflows = await prepareReplayWorkflows({
       workflows: history.workflows,
       parentEntries: history.parentEntries,
-    })) {
-      restoredIds.add(workflowId);
-    }
+      entriesByRunId: history.workflowEntriesByRunId,
+    });
+    const restoredIds = new Set<string>([
+      ...preparedSubagents.declaredIds,
+      ...preparedWorkflows.declaredIds,
+    ]);
     return {
       restoredIds,
-      toolOwners: resolvedSubagents.toolOwners,
+      toolOwners: preparedSubagents.toolOwners,
       subagentToolCalls: parentFacts.toolCalls,
-      resolvedSubagents,
+      subagents: preparedSubagents,
+      workflows: preparedWorkflows,
     };
   }
 
@@ -7207,15 +7214,7 @@ class ClaudeAgentSession implements AgentSession {
     replay: ClaudeReplayOwnership,
   ): Promise<void> {
     for await (const entry of entries) {
-      if (entry.isSidechain) {
-        continue;
-      }
-      const notificationToolUseId = readTaskNotificationToolUseIdFromHistoryRecord(entry);
-      if (
-        notificationToolUseId &&
-        (replay.restoredIds.has(notificationToolUseId) ||
-          replay.toolOwners.has(notificationToolUseId))
-      ) {
+      if (classifyPersistedParentEntry(entry, replay).kind !== "parent") {
         continue;
       }
       this.taskState.observe(entry);
@@ -7424,16 +7423,16 @@ class ClaudeAgentSession implements AgentSession {
     items: AgentTimelineItem[],
     replayToolState?: ReplayToolConversionState,
   ): boolean {
-    const handbackIds = replayToolState?.subagentHandbackIds ?? this.subagentHandbackIds;
-    if (typeof block.tool_use_id === "string" && handbackIds.has(block.tool_use_id)) {
-      handbackIds.delete(block.tool_use_id);
+    const { subagentHandbackIds } = this.activeToolConversionState(replayToolState);
+    if (typeof block.tool_use_id === "string" && subagentHandbackIds.has(block.tool_use_id)) {
+      subagentHandbackIds.delete(block.tool_use_id);
       return true;
     }
     const handback = readClaudeSubagentHandback(block);
     if (!handback) {
       return false;
     }
-    handbackIds.add(handback.callId);
+    subagentHandbackIds.add(handback.callId);
     if (handback.report) {
       items.push({ type: "assistant_message", text: handback.report });
     }
@@ -7445,8 +7444,8 @@ class ClaudeAgentSession implements AgentSession {
     items: AgentTimelineItem[],
     replayToolState?: ReplayToolConversionState,
   ): void {
-    const toolUseCache = replayToolState?.toolUseCache ?? this.toolUseCache;
-    const entry = this.upsertToolUseEntry(block, toolUseCache);
+    const { toolUseCache } = this.activeToolConversionState(replayToolState);
+    const entry = this.upsertToolUseEntry(block, toolUseCache, Boolean(replayToolState));
     if (!entry) {
       return;
     }
@@ -7496,10 +7495,15 @@ class ClaudeAgentSession implements AgentSession {
     return { attachedImages, text };
   }
 
-  private activeToolUseCache(
+  private activeToolConversionState(
     replayToolState?: ReplayToolConversionState,
-  ): Map<string, ToolUseCacheEntry> {
-    return replayToolState ? replayToolState.toolUseCache : this.toolUseCache;
+  ): ReplayToolConversionState {
+    return (
+      replayToolState ?? {
+        toolUseCache: this.toolUseCache,
+        subagentHandbackIds: this.subagentHandbackIds,
+      }
+    );
   }
 
   private async handleToolResult(
@@ -7508,7 +7512,7 @@ class ClaudeAgentSession implements AgentSession {
     toolUseResult: unknown,
     replayToolState?: ReplayToolConversionState,
   ): Promise<void> {
-    const toolUseCache = this.activeToolUseCache(replayToolState);
+    const { toolUseCache } = this.activeToolConversionState(replayToolState);
     const entry =
       typeof block.tool_use_id === "string" ? toolUseCache.get(block.tool_use_id) : undefined;
     const blockToolName = typeof block.tool_name === "string" ? block.tool_name : undefined;
@@ -7804,6 +7808,7 @@ class ClaudeAgentSession implements AgentSession {
   private upsertToolUseEntry(
     block: ClaudeContentChunk,
     toolUseCache: Map<string, ToolUseCacheEntry> = this.toolUseCache,
+    isReplay = false,
   ): ToolUseCacheEntry | null {
     const id = typeof block.id === "string" ? block.id : undefined;
     if (!id) {
@@ -7827,7 +7832,7 @@ class ClaudeAgentSession implements AgentSession {
     ) {
       const input = this.normalizeToolInput(block.input);
       if (input) {
-        this.applyToolInput(existing, input);
+        this.applyToolInput(existing, input, isReplay);
       }
     }
 
@@ -7892,13 +7897,13 @@ class ClaudeAgentSession implements AgentSession {
     return rightKeys.every((key) => left[key] === right[key]);
   }
 
-  private applyToolInput(entry: ToolUseCacheEntry, input: AgentMetadata): void {
+  private applyToolInput(entry: ToolUseCacheEntry, input: AgentMetadata, isReplay = false): void {
     entry.input = input;
     if (this.isCommandTool(entry.name, input)) {
       entry.classification = "command";
       entry.commandText = this.extractCommandText(input) ?? entry.commandText;
     } else {
-      const files = this.extractFileChanges(input);
+      const files = this.extractFileChanges(input, isReplay);
       if (files?.length) {
         entry.classification = "file_change";
         entry.files = files;
@@ -7939,11 +7944,14 @@ class ClaudeAgentSession implements AgentSession {
     return undefined;
   }
 
-  private extractFileChanges(input: AgentMetadata): { path: string; kind: string }[] | undefined {
+  private extractFileChanges(
+    input: AgentMetadata,
+    isReplay = false,
+  ): { path: string; kind: string }[] | undefined {
     if (typeof input.file_path === "string" && input.file_path.length > 0) {
       const relative = this.relativizePath(input.file_path);
       if (relative) {
-        return [{ path: relative, kind: this.detectFileKind(input.file_path) }];
+        return [{ path: relative, kind: this.detectFileKind(input.file_path, isReplay) }];
       }
     }
     if (typeof input.patch === "string" && input.patch.length > 0) {
@@ -7961,7 +7969,7 @@ class ClaudeAgentSession implements AgentSession {
         if (typeof value === "string" && value.length > 0) {
           files.push({
             path: this.relativizePath(value) ?? value,
-            kind: this.detectFileKind(value),
+            kind: this.detectFileKind(value, isReplay),
           });
         }
       }
@@ -7972,10 +7980,10 @@ class ClaudeAgentSession implements AgentSession {
     return undefined;
   }
 
-  private detectFileKind(filePath: string): string {
+  private detectFileKind(filePath: string, isReplay = false): string {
     // A historical target may be on an unreachable mount; its current state says nothing
     // about whether the past operation created or updated it.
-    if (this.replayingHistoryDepth > 0) {
+    if (isReplay) {
       return "update";
     }
     try {

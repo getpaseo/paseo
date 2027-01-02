@@ -145,11 +145,21 @@ export class ProviderSubagentStore {
    * Commits a batch of timeline items for one child in a single timeline transaction.
    * Resolves an empty array when the child is retired or `items` is empty.
    */
-  async applyTimelineBatch(
+  applyTimelineBatch(
     parentAgentId: string,
     provider: AgentProvider,
     subagentId: string,
     items: readonly { item: AgentTimelineItem; timestamp?: string }[],
+  ): Promise<ProviderSubagentStoreEvent[]> {
+    return this.writeTimelineItems(parentAgentId, provider, subagentId, items, true);
+  }
+
+  private async writeTimelineItems(
+    parentAgentId: string,
+    provider: AgentProvider,
+    subagentId: string,
+    items: readonly { item: AgentTimelineItem; timestamp?: string }[],
+    collectUpdates: boolean,
   ): Promise<ProviderSubagentStoreEvent[]> {
     if (items.length === 0) return [];
     const scope = childScope(parentAgentId, subagentId);
@@ -157,7 +167,7 @@ export class ProviderSubagentStore {
       scope,
       items.map((entry) => ({ item: entry.item, provider, timestamp: entry.timestamp })),
     );
-    if (!commits) return [];
+    if (!commits || !collectUpdates) return [];
     return commits.map(({ row, epoch }) => ({
       type: "timeline" as const,
       parentAgentId,
@@ -169,6 +179,66 @@ export class ProviderSubagentStore {
   }
 
   /**
+   * Groups consecutive timeline events for the same `(provider, id)` into `writeTimelineItems`
+   * transactions while applying non-timeline events in exact order. When `maxTimelineChunkSize` is
+   * set, long timeline runs flush incrementally instead of buffering in memory.
+   */
+  private createBatchWriter(
+    parentAgentId: string,
+    options: { collectUpdates: boolean; maxTimelineChunkSize?: number },
+  ): ProviderSubagentHistoryIngestor {
+    const updates: ProviderSubagentStoreEvent[] = [];
+    let pending: {
+      provider: AgentProvider;
+      subagentId: string;
+      items: Array<{ item: AgentTimelineItem; timestamp?: string }>;
+    } | null = null;
+
+    const flushPendingTimeline = async (): Promise<void> => {
+      if (!pending || pending.items.length === 0) {
+        pending = null;
+        return;
+      }
+      const { provider, subagentId, items } = pending;
+      pending = null;
+      const committed = await this.writeTimelineItems(
+        parentAgentId,
+        provider,
+        subagentId,
+        items,
+        options.collectUpdates,
+      );
+      for (const update of committed) updates.push(update);
+    };
+
+    return {
+      push: async ({ provider, event }) => {
+        if (event.type === "timeline") {
+          if (pending && (pending.provider !== provider || pending.subagentId !== event.id)) {
+            await flushPendingTimeline();
+          }
+          pending ??= { provider, subagentId: event.id, items: [] };
+          pending.items.push({ item: event.item, timestamp: event.timestamp });
+          if (
+            options.maxTimelineChunkSize !== undefined &&
+            pending.items.length >= options.maxTimelineChunkSize
+          ) {
+            await flushPendingTimeline();
+          }
+          return;
+        }
+        await flushPendingTimeline();
+        const update = await this.apply(parentAgentId, provider, event);
+        if (options.collectUpdates && update) updates.push(update);
+      },
+      flush: async () => {
+        await flushPendingTimeline();
+        return updates;
+      },
+    };
+  }
+
+  /**
    * Applies a sequence of provider child events in exact order while coalescing consecutive
    * timeline events for the same `(provider, id)` into a single `recordChildEntries` transaction.
    */
@@ -176,33 +246,11 @@ export class ProviderSubagentStore {
     parentAgentId: string,
     events: readonly { provider: AgentProvider; event: ProviderSubagentInputEvent }[],
   ): Promise<ProviderSubagentStoreEvent[]> {
-    const updates: ProviderSubagentStoreEvent[] = [];
-    for (let index = 0; index < events.length; ) {
-      const current = events[index];
-      if (current.event.type === "timeline") {
-        const subagentId = current.event.id;
-        const provider = current.provider;
-        const items: Array<{ item: AgentTimelineItem; timestamp?: string }> = [];
-        while (index < events.length) {
-          const candidate = events[index];
-          if (
-            candidate.provider !== provider ||
-            candidate.event.type !== "timeline" ||
-            candidate.event.id !== subagentId
-          )
-            break;
-          items.push({ item: candidate.event.item, timestamp: candidate.event.timestamp });
-          index += 1;
-        }
-        const committed = await this.applyTimelineBatch(parentAgentId, provider, subagentId, items);
-        updates.push(...committed);
-        continue;
-      }
-      const update = await this.apply(parentAgentId, current.provider, current.event);
-      if (update) updates.push(update);
-      index += 1;
+    const writer = this.createBatchWriter(parentAgentId, { collectUpdates: true });
+    for (const entry of events) {
+      await writer.push(entry);
     }
-    return updates;
+    return writer.flush();
   }
 
   /**
@@ -221,30 +269,10 @@ export class ProviderSubagentStore {
       string,
       { provider: AgentProvider; event: ProviderSubagentInputEvent }
     >();
-    const updates: ProviderSubagentStoreEvent[] = [];
-    let pending: {
-      provider: AgentProvider;
-      subagentId: string;
-      items: Array<{ item: AgentTimelineItem; timestamp?: string }>;
-    } | null = null;
-
-    const flushPendingTimeline = async (): Promise<void> => {
-      if (!pending || pending.items.length === 0) {
-        pending = null;
-        return;
-      }
-      const { provider, subagentId, items } = pending;
-      pending = null;
-      if (collectUpdates) {
-        const committed = await this.applyTimelineBatch(parentAgentId, provider, subagentId, items);
-        for (const update of committed) updates.push(update);
-      } else {
-        await this.timeline.recordChildEntries(
-          childScope(parentAgentId, subagentId),
-          items.map((entry) => ({ item: entry.item, provider, timestamp: entry.timestamp })),
-        );
-      }
-    };
+    const writer = this.createBatchWriter(parentAgentId, {
+      collectUpdates,
+      maxTimelineChunkSize: TIMELINE_BATCH_CHUNK_SIZE,
+    });
 
     return {
       push: async (entry) => {
@@ -257,31 +285,14 @@ export class ProviderSubagentStore {
           settlements.set(id, { provider, event: { type: "upsert", id, status, subtitle } });
           return;
         }
-        if (event.type === "timeline") {
-          if (pending && (pending.provider !== provider || pending.subagentId !== event.id)) {
-            await flushPendingTimeline();
-          }
-          if (!pending) {
-            pending = { provider, subagentId: event.id, items: [] };
-          }
-          pending.items.push({ item: event.item, timestamp: event.timestamp });
-          if (pending.items.length >= TIMELINE_BATCH_CHUNK_SIZE) {
-            await flushPendingTimeline();
-          }
-          return;
-        }
-        await flushPendingTimeline();
-        const update = await this.apply(parentAgentId, provider, event);
-        if (collectUpdates && update) updates.push(update);
+        await writer.push(entry);
       },
       flush: async () => {
-        await flushPendingTimeline();
         for (const entry of settlements.values()) {
-          const update = await this.apply(parentAgentId, entry.provider, entry.event);
-          if (collectUpdates && update) updates.push(update);
+          await writer.push(entry);
         }
         settlements.clear();
-        return updates;
+        return writer.flush();
       },
     };
   }

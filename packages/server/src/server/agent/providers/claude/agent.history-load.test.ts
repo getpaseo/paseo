@@ -1262,8 +1262,9 @@ describe("ClaudeAgentSession persisted history load", () => {
     },
   );
 
-  test("rolls back streamed subagent history in SQLite when streamHistory fails halfway", async () => {
-    const database = openTestTimelineDatabase();
+  test("rolls back committed child chunks on mid-stream failure and recovers truncated children after a crash before parent commit", async () => {
+    const dbPath = path.join(tempRoot, "paseo.db");
+    const database = openTestTimelineDatabase(dbPath);
     const timeline = createStoredAgentTimeline(database);
     const parentFile = transcriptPath();
     const subagentsDir = path.join(parentFile.slice(0, -".jsonl".length), "subagents");
@@ -1294,54 +1295,59 @@ describe("ClaudeAgentSession persisted history load", () => {
       path.join(subagentsDir, "agent-c1.meta.json"),
       JSON.stringify({ toolUseId: "task-1" }),
     );
+    const childRecordCount = 70;
     writeFileSync(
       path.join(subagentsDir, "agent-c1.jsonl"),
-      [
-        {
+      Array.from({ length: childRecordCount }, (_, index) =>
+        JSON.stringify({
           type: "assistant",
-          uuid: "c-a1",
+          uuid: `c-a${index}`,
           isSidechain: true,
           agentId: "c1",
-          message: { content: [{ type: "text", text: "child msg 1" }] },
-        },
-        {
-          type: "assistant",
-          uuid: "c-a2",
-          isSidechain: true,
-          agentId: "c1",
-          message: { content: [{ type: "text", text: "child msg 2" }], stop_reason: "end_turn" },
-        },
-      ]
-        .map((entry) => JSON.stringify(entry))
-        .join("\n"),
+          message: {
+            content: [{ type: "text", text: `child msg ${index}` }],
+            stop_reason: index === childRecordCount - 1 ? "end_turn" : null,
+          },
+        }),
+      ).join("\n"),
     );
 
-    const client = new ClaudeAgentClient({
-      logger: pino({ level: "silent" }),
-      queryFactory: () => {
-        throw new Error("history load must not start a query");
-      },
-      resolveBinary: async () => process.execPath,
-      resolveVersion: async () => "2.1.220",
-    });
+    const createClient = () =>
+      new ClaudeAgentClient({
+        logger: pino({ level: "silent" }),
+        queryFactory: () => {
+          throw new Error("history load must not start a query");
+        },
+        resolveBinary: async () => process.execPath,
+        resolveVersion: async () => "2.1.220",
+      });
 
-    let failOnce = true;
+    const client = createClient();
+    let failMode: "throw-after-chunk" | "none" = "throw-after-chunk";
+    let committedBeforeFailure = 0;
     const originalResume = client.resumeSession.bind(client);
     vi.spyOn(client, "resumeSession").mockImplementation(async (...args) => {
       const session = await originalResume(...args);
-      if (!failOnce) return session;
-      failOnce = false;
+      if (failMode === "none") return session;
+      failMode = "none";
       const originalStream = session.streamHistory.bind(session);
       session.streamHistory = async function* () {
-        let sawChildTimeline = false;
+        let emittedChildItems = 0;
         for await (const event of originalStream()) {
           yield event;
           if (event.type === "provider_subagent" && event.event.type === "timeline") {
-            sawChildTimeline = true;
-            throw new Error("simulated stream failure mid-child");
+            emittedChildItems += 1;
+            // After 65 items, the first 64-item chunk has already committed to SQLite.
+            if (emittedChildItems === 65) {
+              const midStream = await timeline.fetch(
+                { agentId, subagentId: "task-1" },
+                { limit: 100 },
+              );
+              committedBeforeFailure = midStream.rows.length;
+              throw new Error("simulated stream failure after committed chunk");
+            }
           }
         }
-        expect(sawChildTimeline).toBe(true);
       };
       return session;
     });
@@ -1356,24 +1362,77 @@ describe("ClaudeAgentSession persisted history load", () => {
 
     try {
       await expect(manager.resumeAgentFromPersistence(handle, { cwd }, agentId)).rejects.toThrow(
-        "simulated stream failure mid-child",
+        "simulated stream failure after committed chunk",
       );
+      expect(committedBeforeFailure).toBe(64);
       expect(manager.getAgent(agentId)).toBeNull();
       expect(await timeline.describe({ agentId })).toBeNull();
       expect(await timeline.listChildren(agentId)).toEqual([]);
 
-      // Retrying once the stream succeeds imports parent and full child history cleanly.
-      await manager.resumeAgentFromPersistence(handle, { cwd }, agentId);
-      const children = await manager.listProviderSubagents(agentId);
-      expect(children).toMatchObject([{ id: "task-1", status: "completed" }]);
-      const childPage = await manager.fetchProviderSubagentTimeline(agentId, "task-1");
-      expect(childPage.rows.map((row) => row.item)).toEqual([
-        { type: "assistant_message", messageId: "c-a1", text: "child msg 1" },
-        { type: "assistant_message", messageId: "c-a2", text: "child msg 2" },
-      ]);
+      // Simulate an abrupt crash (no catch rollback) leaving a committed 64-row child chunk in
+      // SQLite without a root parent scope, then reopen the database in a fresh AgentManager.
+      await timeline.recordChild({ agentId, subagentId: "task-1" }, () => ({
+        id: "task-1",
+        parentAgentId: agentId,
+        parentSubagentId: null,
+        provider: "claude",
+        title: "Task",
+        description: "c1",
+        status: "running",
+        createdAt: "2026-07-26T06:28:00.000Z",
+        updatedAt: "2026-07-26T06:28:00.000Z",
+        toolCallId: "task-1",
+        cwd: null,
+        subtitle: null,
+      }));
+      await timeline.recordChildEntries(
+        { agentId, subagentId: "task-1" },
+        Array.from({ length: 64 }, (_, index) => ({
+          provider: "claude" as const,
+          item: {
+            type: "assistant_message" as const,
+            messageId: `c-a${index}`,
+            text: `child msg ${index}`,
+          },
+        })),
+      );
+      expect(await timeline.describe({ agentId })).toBeNull();
+      expect(await timeline.listChildren(agentId)).toHaveLength(1);
     } finally {
       await manager.closeAgent(agentId).catch(() => {});
       await timeline.close();
+      database.close();
+    }
+
+    const reopenedDb = openTestTimelineDatabase(dbPath);
+    const reopenedTimeline = createStoredAgentTimeline(reopenedDb);
+    const reopenedManager = new AgentManager({
+      clients: { claude: createClient() },
+      logger: pino({ level: "silent" }),
+      timeline: reopenedTimeline,
+    });
+    try {
+      await reopenedManager.resumeAgentFromPersistence(handle, { cwd }, agentId);
+      const children = await reopenedManager.listProviderSubagents(agentId);
+      expect(children).toMatchObject([{ id: "task-1", status: "completed" }]);
+      const childPage = await reopenedManager.fetchProviderSubagentTimeline(agentId, "task-1", {
+        limit: 100,
+      });
+      expect(childPage.rows).toHaveLength(childRecordCount);
+      expect(childPage.rows[0]?.item).toEqual({
+        type: "assistant_message",
+        messageId: "c-a0",
+        text: "child msg 0",
+      });
+      expect(childPage.rows.at(-1)?.item).toEqual({
+        type: "assistant_message",
+        messageId: `c-a${childRecordCount - 1}`,
+        text: `child msg ${childRecordCount - 1}`,
+      });
+    } finally {
+      await reopenedManager.closeAgent(agentId).catch(() => {});
+      await reopenedTimeline.close();
+      reopenedDb.close();
     }
   });
 });

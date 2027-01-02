@@ -246,7 +246,7 @@ function observeSubtitle(
   };
 }
 
-export interface ResolvedReplaySubagent {
+interface ResolvedReplaySubagent {
   subagent: ClaudeReplaySubagentInput;
   link: ParentLink;
   toolCall: { title?: string; description?: string } | undefined;
@@ -258,10 +258,13 @@ export interface ResolvedReplaySubagent {
   childTail: ChildTail;
 }
 
-export interface ResolvedReplaySubagents {
-  admitted: readonly ResolvedReplaySubagent[];
-  toolOwners: ReadonlyMap<string, string>;
-  restored: readonly ClaudeRestoredSubagent[];
+export interface PreparedReplaySubagents {
+  readonly declaredIds: ReadonlySet<string>;
+  readonly toolOwners: ReadonlyMap<string, string>;
+  readonly restored: readonly ClaudeRestoredSubagent[];
+  stream(
+    convertEntry: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>,
+  ): AsyncGenerator<SubagentObservation>;
 }
 
 async function scanSubagentMetadata(
@@ -400,14 +403,16 @@ function recordReplayToolOwners(
 
 /**
  * Resolve admitted replay subagents and their lightweight metadata without retaining timeline items.
- * Sources passed to `streamReplaySubagents` must be repeatable iterables (e.g. indexed transcript
- * streams or arrays).
+ * Returns declared IDs, tool ownership, restored presentation metadata, and a streaming reader over
+ * the private scan result. Subagent entry iterables must be repeatable (e.g. indexed transcript
+ * streams or arrays) when `stream()` is called.
  */
-export async function resolveReplaySubagents(input: {
+export async function prepareReplaySubagents(input: {
   subagents: readonly ClaudeReplaySubagentInput[];
   parent: ClaudeReplayParentFacts;
-}): Promise<ResolvedReplaySubagents> {
+}): Promise<PreparedReplaySubagents> {
   const admitted: ResolvedReplaySubagent[] = [];
+  const declaredIds = new Set<string>();
   const toolOwners = new Map<string, string>();
   const restored: ClaudeRestoredSubagent[] = [];
   const unresolved = [...input.subagents].sort(
@@ -430,21 +435,28 @@ export async function resolveReplaySubagents(input: {
 
       // Only proven descendants may own notifications; ambient sidecars cannot claim them.
       const scanned = await scanSubagentMetadata(subagent, parent, toolOwners, restored, ownerId);
-      if (scanned) admitted.push(scanned);
+      if (scanned) {
+        admitted.push(scanned);
+        declaredIds.add(scanned.link.id);
+      }
       if (subagent.parentFacts) resolvedParents.set(link.id, subagent.parentFacts);
       unresolved.splice(index, 1);
       madeProgress = true;
     }
   }
-  return { admitted, toolOwners, restored };
+  return {
+    declaredIds,
+    toolOwners,
+    restored,
+    stream: (convertEntry) => streamResolvedSubagents(admitted, convertEntry),
+  };
 }
 
-/** Stream observations for previously resolved subagents without buffering child timelines. */
-export async function* streamReplaySubagents(input: {
-  resolved: ResolvedReplaySubagents;
-  convertEntry: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
-}): AsyncGenerator<SubagentObservation> {
-  for (const child of input.resolved.admitted) {
+async function* streamResolvedSubagents(
+  admitted: readonly ResolvedReplaySubagent[],
+  convertEntry: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>,
+): AsyncGenerator<SubagentObservation> {
+  for (const child of admitted) {
     const {
       subagent,
       link,
@@ -462,7 +474,7 @@ export async function* streamReplaySubagents(input: {
     if (subtitle) yield subtitle;
     for await (const entry of subagent.entries) {
       const timestamp = normalizeProviderReplayTimestamp(entry.timestamp);
-      for (const item of await input.convertEntry(entry)) {
+      for (const item of await convertEntry(entry)) {
         yield { kind: "timeline", id: link.id, item, ...(timestamp ? { timestamp } : {}) };
       }
     }
@@ -487,15 +499,12 @@ export async function observeReplaySubagents(input: {
   toolOwners: ReadonlyMap<string, string>;
   restored: readonly ClaudeRestoredSubagent[];
 }> {
-  const resolved = await resolveReplaySubagents(input);
+  const prepared = await prepareReplaySubagents(input);
   const observations: SubagentObservation[] = [];
-  for await (const observation of streamReplaySubagents({
-    resolved,
-    convertEntry: input.convertEntry,
-  })) {
+  for await (const observation of prepared.stream(input.convertEntry)) {
     observations.push(observation);
   }
-  return { observations, toolOwners: resolved.toolOwners, restored: resolved.restored };
+  return { observations, toolOwners: prepared.toolOwners, restored: prepared.restored };
 }
 
 function resolveReplayOwner(

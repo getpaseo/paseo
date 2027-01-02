@@ -467,6 +467,15 @@ describe("ProviderSubagentStore", () => {
           timestamp: "2026-12-16T01:00:02.000Z",
         },
       });
+      // Prove bounded chunk writes commit incrementally while the stream is still open.
+      if (i === 63) {
+        const midStream = await subagents.fetchTimeline("parent-1", "large-child", { limit: 5 });
+        expect(midStream.rows.at(-1)?.item).toEqual({
+          type: "assistant_message",
+          messageId: "m-63",
+          text: "chunk-63",
+        });
+      }
     }
     await ingestor.push({
       provider: "claude",

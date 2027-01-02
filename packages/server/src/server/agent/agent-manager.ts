@@ -8621,6 +8621,10 @@ export class AgentManager {
       return { kind: "created" };
     }
     if (!inMemory) {
+      // Root scope is absent here, so any leftover child scopes under `agentId` came from an
+      // interrupted earlier import (for example a crash or failed cleanup before parent commit).
+      // Clear them before reading so `createHistoryIngestor` never treats truncated chunks as held.
+      await this.timeline.delete(scope);
       const subagentIngestor = await this.providerSubagents.createHistoryIngestor(agentId, {
         collectUpdates: false,
       });
@@ -8665,9 +8669,11 @@ export class AgentManager {
   }
 
   /**
-   * Reads a provider history to its end before anything is written, so a stream that fails
-   * halfway changes nothing. When `onSubagentEvent` is supplied, provider subagent events are
-   * streamed directly to the caller instead of buffered in memory.
+   * Collects parent timeline entries and session metrics across the entire stream before returning.
+   * When `onSubagentEvent` is omitted, subagent events are also buffered so a mid-stream failure
+   * writes nothing. When `onSubagentEvent` is supplied, subagent events are delivered incrementally
+   * as the stream runs, and the caller is responsible for rolling back or recovering any partial
+   * writes if the stream fails.
    */
   private async readProviderHistory(
     stream: AsyncIterable<AgentStreamEvent>,
