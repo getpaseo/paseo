@@ -30,5 +30,5 @@ export function createHostClient(
   config: HostClientConfig,
   budget?: HostTransportBudget,
 ): DaemonClient {
-  return new DaemonClient(resolveHostClientConfig(connection, config, budget));
+  return new DaemonClient(resolveHostClientConfig({ connection, config, budget }));
 }

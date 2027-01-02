@@ -45,8 +45,24 @@ function pairingQuery({ token, listenerSigningKeyB64 }: Pair): string {
   return new URLSearchParams({ pair: token, signingKey: listenerSigningKeyB64 }).toString();
 }
 
-/** Puts a proxy in front of the listener that can rewrite what it says, and records the dialer. */
-async function bridgeTo(listener: RunningHost, rewrite: (frame: Frame) => Frame = (f) => f) {
+/** Changes the `hello.challenge` a listener sends. */
+type ChallengeRewrite = (challenge: Frame) => Frame;
+
+const asSent: ChallengeRewrite = (challenge) => challenge;
+
+/** A daemon from before v0.24.0 answers the hello with a challenge that has no `hostAuth`. */
+const withoutHostAuth: ChallengeRewrite = ({ hostAuth: _hostAuth, ...older }) => older;
+
+const claimingKey =
+  (publicKeyB64: string): ChallengeRewrite =>
+  (challenge) => ({
+    ...challenge,
+    hostAuth: { ...(challenge.hostAuth as Frame), publicKeyB64 },
+  });
+
+/** Puts a proxy in front of the listener that can rewrite its challenge, and records the dialer. */
+async function bridgeTo(listener: RunningHost) {
+  let rewriteChallenge = asSent;
   const sent: Frame[] = [];
   const helloTexts: string[] = [];
   const bridge = await startDaemonBridge(
@@ -60,7 +76,8 @@ async function bridgeTo(listener: RunningHost, rewrite: (frame: Frame) => Frame 
       },
       fromDaemon: (data: RawData, isBinary, send) => {
         if (isBinary) return send(data);
-        send(JSON.stringify(rewrite(JSON.parse(data.toString()) as Frame)));
+        const frame = JSON.parse(data.toString()) as Frame;
+        send(JSON.stringify(frame.type === "hello.challenge" ? rewriteChallenge(frame) : frame));
       },
     }),
   );
@@ -69,6 +86,10 @@ async function bridgeTo(listener: RunningHost, rewrite: (frame: Frame) => Frame 
     endpoint: bridge.endpoint,
     /** Cuts the open connection, as a network drop does. */
     disconnect: bridge.disconnect,
+    /** Applies to every challenge from now on. */
+    rewriteChallenges: (rewrite: ChallengeRewrite) => {
+      rewriteChallenge = rewrite;
+    },
     /** Each hello as it went over the wire. */
     helloTexts,
     hellos: () => sent.filter((frame) => frame.type === "hello"),
@@ -159,16 +180,11 @@ test.each([
 
 test("keeps the key proved while pairing after a restart, though the link named none", async () => {
   const pair = await startPair();
-  const impostorKey = generateDeviceKeypair().publicKeyB64;
-  let impostor = false;
-  const bridge = await bridgeTo(pair.listener, (frame) => {
-    if (!impostor || frame.type !== "hello.challenge") return frame;
-    return { ...frame, hostAuth: { ...(frame.hostAuth as Frame), publicKeyB64: impostorKey } };
-  });
+  const bridge = await bridgeTo(pair.listener);
   await addHost(pair.dialer, `tcp://${bridge.endpoint}?pair=${pair.token}`);
   await waitForHost(pair.dialer, { status: "online" });
 
-  impostor = true;
+  bridge.rewriteChallenges(claimingKey(generateDeviceKeypair().publicKeyB64));
   pair.dialer = await hosts.restart(pair.dialer, "none");
 
   await waitForHost(pair.dialer, {
@@ -221,13 +237,8 @@ test("never signs for a listener with another key, and stops dialing it", async 
 
 test("keeps trying a listener that cannot prove its key, and pairs once it can", async () => {
   const pair = await startPair();
-  let updated = false;
-  // A daemon from before v0.24.0 answers the hello with a challenge that has no `hostAuth`.
-  const bridge = await bridgeTo(pair.listener, (frame) => {
-    if (frame.type !== "hello.challenge" || updated) return frame;
-    const { hostAuth: _hostAuth, ...older } = frame;
-    return older;
-  });
+  const bridge = await bridgeTo(pair.listener);
+  bridge.rewriteChallenges(withoutHostAuth);
   await addHost(pair.dialer, `tcp://${bridge.endpoint}?${pairingQuery(pair)}`);
 
   await waitForHost(pair.dialer, {
@@ -237,7 +248,7 @@ test("keeps trying a listener that cannot prove its key, and pairs once it can",
   });
   expect(bridge.proofs()).toEqual([]);
 
-  updated = true;
+  bridge.rewriteChallenges(asSent);
   await waitForHost(pair.dialer, { status: "online" });
 });
 

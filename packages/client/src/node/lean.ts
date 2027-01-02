@@ -35,7 +35,7 @@ export function createLeanHostClient(
   budget?: HostTransportBudget,
 ): DaemonClientCore {
   return new DaemonClientCore({
-    ...resolveHostClientConfig(connection, config, budget),
+    ...resolveHostClientConfig({ connection, config, budget }),
     protocolCodec: config.protocolCodec ?? leanProtocolCodec,
   });
 }

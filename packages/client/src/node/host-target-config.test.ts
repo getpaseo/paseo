@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { generateDeviceKeypair } from "../device-auth.js";
-import { resolveHostClientConfig } from "./host-target-config.js";
+import { resolveHostClientConfig, type HostClientConfig } from "./host-target-config.js";
 
 const listenerKey = generateDeviceKeypair().publicKeyB64;
 const pairedKey = generateDeviceKeypair().publicKeyB64;
 const dialer = { signingKey: generateDeviceKeypair(), serverId: "srv_dialer", label: "Laptop" };
 const pin = `signingKey=${encodeURIComponent(listenerKey)}`;
 
-type DialingHost = NonNullable<Parameters<typeof resolveHostClientConfig>[1]["dialingHost"]>;
+type DialingHost = NonNullable<HostClientConfig["dialingHost"]>;
 interface Options {
   dialingHost?: DialingHost;
   serverId?: string;
@@ -19,8 +19,10 @@ const paired: DialingHost = {
 };
 
 function hostAuthOf(query: string, options: Options = {}) {
-  const link = `tcp://127.0.0.1:6767${query}`;
-  return resolveHostClientConfig(link, { clientId: "cid_test", ...options }).hostAuth;
+  return resolveHostClientConfig({
+    connection: `tcp://127.0.0.1:6767${query}`,
+    config: { clientId: "cid_test", ...options },
+  }).hostAuth;
 }
 
 /** The keys a listener must hold when it says it is `srv_paired`, and when it says another ID. */

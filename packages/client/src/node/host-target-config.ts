@@ -26,13 +26,14 @@ export type HostClientConfig = Omit<DaemonClientConfig, "url" | "hostAuth"> &
 const MAX_LABEL_LENGTH = 128;
 
 /** Turns a host connection string and the caller's own settings into a full client config. */
-export function resolveHostClientConfig(
-  connection: string,
-  config: HostClientConfig,
-  budget?: HostTransportBudget,
-): DaemonClientConfig {
+export function resolveHostClientConfig(input: {
+  connection: string;
+  config: HostClientConfig;
+  budget?: HostTransportBudget;
+}): DaemonClientConfig {
+  const { connection, budget } = input;
   const target = parseHostTarget(connection);
-  const { webSocketAgent, sshEnv, transportFactory, dialingHost, ...clientConfig } = config;
+  const { webSocketAgent, sshEnv, transportFactory, dialingHost, ...clientConfig } = input.config;
   const offer = target.kind === "socket" ? target.offer : undefined;
   const serverId = clientConfig.serverId ?? offer?.serverId;
   const hostAuth = resolveHostAuth({ link: target, serverId, dialer: dialingHost });
