@@ -1,4 +1,4 @@
-import { utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
@@ -7,6 +7,7 @@ import { parseGitdirMarkerPayload } from "./git-dir-layout.js";
 import { ownRetainedString } from "./own-retained-string.js";
 import { bufferHasPackedRefWithPrefix } from "./packed-refs.js";
 import { isSafeRefName, trimGitSpace } from "./ref-name.js";
+import { createSystemConfigDiscovery } from "./system-config-discovery.js";
 
 function makeFixedNow(value: number): () => number {
   return () => value;
@@ -133,5 +134,19 @@ describe("git-metadata internal primitives", () => {
       "utf8",
     );
     expect(bufferHasPackedRefWithPrefix(withReplace, "refs/replace/")).toBe(true);
+  });
+
+  it("discovers Windows Git system config paths from quoted PATH entries containing semicolons", async () => {
+    const gitRoot = join(tempDir, "git;tools");
+    const cmdDir = join(gitRoot, "cmd");
+    mkdirSync(cmdDir, { recursive: true });
+    writeFileSync(join(cmdDir, "git.exe"), "");
+
+    const discovery = createSystemConfigDiscovery({ now: () => 0, platform: "win32" });
+    const paths = await discovery.resolveSystemConfigPaths({
+      PATH: ` "${cmdDir}" ; "unclosed;${tempDir}`,
+    });
+    expect(paths).toContain(join(gitRoot, "etc", "gitconfig"));
+    expect(paths).toContain(join(gitRoot, "mingw64", "etc", "gitconfig"));
   });
 });

@@ -3,6 +3,7 @@ import { access, stat } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
+import { windowsPathEntries } from "@getpaseo/plugin/internal/windows-command";
 import which from "which";
 import {
   buildExecutableCacheKey,
@@ -30,15 +31,6 @@ function hasPathSeparator(value: string): boolean {
   return value.includes("/") || value.includes("\\");
 }
 
-function stripWindowsPathQuotes(entry: string): string {
-  return process.platform === "win32" &&
-    entry.length >= 2 &&
-    entry.startsWith('"') &&
-    entry.endsWith('"')
-    ? entry.slice(1, -1)
-    : entry;
-}
-
 function normalizeDirectory(dir: string): string {
   const resolved = resolve(dir);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
@@ -48,10 +40,9 @@ function extractAbsolutePathDirs(rawPath: string | undefined): string[] {
   if (!rawPath) {
     return [];
   }
-  return rawPath
-    .split(delimiter)
-    .map(stripWindowsPathQuotes)
-    .filter((entry) => entry.length > 0 && isAbsolute(entry));
+  const entries =
+    process.platform === "win32" ? [...windowsPathEntries(rawPath)] : rawPath.split(delimiter);
+  return entries.filter(isAbsolute);
 }
 
 async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promise<string[]> {
@@ -65,16 +56,24 @@ async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promis
     PATH: absolutePathDirs.join(delimiter),
     PATHEXT: readEnvValue(env, "PATHEXT") ?? process.env.PATHEXT,
   };
-  // On Windows, which prepends the process cwd even when it occurs later in PATH.
-  // Group by the first PATH occurrence and keep PATHEXT order inside each directory.
-  const byDirectory = new Map<string, string[]>(
-    absolutePathDirs.map((dir) => [normalizeDirectory(dir), []]),
-  );
-  const candidates = await enumerateCandidatesViaLibrary(name, filteredEnv);
-  for (const candidate of candidates) {
-    byDirectory.get(normalizeDirectory(dirname(candidate)))?.push(candidate);
+  if (process.platform === "win32") {
+    // On Windows, `which` prepends process.cwd() and re-splits PATH on every semicolon
+    // even inside quotes. Query each deduplicated directory directly so `which` only
+    // expands PATHEXT while keeping the original PATH order.
+    const seenDirs = new Set<string>();
+    const matches: string[] = [];
+    for (const dir of absolutePathDirs) {
+      const normalizedDir = normalizeDirectory(dir);
+      if (seenDirs.has(normalizedDir)) {
+        continue;
+      }
+      seenDirs.add(normalizedDir);
+      const found = await enumerateCandidatesViaLibrary(join(dir, name), filteredEnv);
+      matches.push(...found.filter((file) => normalizeDirectory(dirname(file)) === normalizedDir));
+    }
+    return matches;
   }
-  return Array.from(byDirectory.values()).flat();
+  return enumerateCandidatesViaLibrary(name, filteredEnv);
 }
 
 async function enumerateCandidatesViaLibrary(
