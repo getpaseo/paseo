@@ -14,6 +14,7 @@ import type { ScriptHealthState } from "./script-health-monitor.js";
 import { TunnelManager, type RegisteredTunnelProvider } from "./tunnels/index.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
+import { ProjectConfigUnavailableError } from "../utils/paseo-config-file.js";
 import type { PaseoConfig } from "@getpaseo/protocol/paseo-config-schema";
 import { createTestLogger } from "../test-utils/test-logger.js";
 
@@ -708,6 +709,57 @@ describe("script-status-projection", () => {
       });
     } finally {
       await tunnelManager.closeAll();
+      workspace.cleanup();
+    }
+  });
+
+  it("logs transient config read timeouts at debug instead of warning as parse failures", async () => {
+    const logger = createTestLogger();
+    const warnSpy = vi.spyOn(logger, "warn");
+    const debugSpy = vi.spyOn(logger, "debug");
+    const workspaceDirectory = "/tmp/unavailable-workspace";
+    const configPath = path.join(workspaceDirectory, "paseo.json");
+
+    const result = await readPaseoConfigForProjection({
+      workspaceDirectory,
+      logger,
+      projectConfigStore: {
+        readForProjection: async () => ({
+          ok: false,
+          configPath,
+          error: new ProjectConfigUnavailableError(),
+        }),
+      },
+    });
+
+    expect(result).toBeNull();
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(debugSpy).toHaveBeenCalledTimes(1);
+    expect(debugSpy).toHaveBeenCalledWith(
+      { configPath, workspaceDirectory },
+      "Timed out reading paseo.json; treating workspace as having no scripts",
+    );
+  });
+
+  it("still logs malformed paseo.json parse errors at warn", async () => {
+    const workspace = createWorkspaceRepo();
+    const logger = createTestLogger();
+    const warnSpy = vi.spyOn(logger, "warn");
+    const debugSpy = vi.spyOn(logger, "debug");
+    const store = createTestProjectConfigStore();
+    try {
+      writeFileSync(path.join(workspace.repoDir, "paseo.json"), "{ malformed json");
+      const result = await readPaseoConfigForProjection({
+        workspaceDirectory: workspace.repoDir,
+        logger,
+        projectConfigStore: store,
+      });
+
+      expect(result).toBeNull();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(debugSpy).not.toHaveBeenCalled();
+    } finally {
+      store.dispose();
       workspace.cleanup();
     }
   });
