@@ -1262,6 +1262,46 @@ describe("ClaudeAgentSession persisted history load", () => {
     },
   );
 
+  function failNextResumeAfterChildCommit(input: {
+    client: ClaudeAgentClient;
+    timeline: ReturnType<typeof createStoredAgentTimeline>;
+    agentId: string;
+    subagentId: string;
+    childRecordCount: number;
+  }): { committedBeforeFailure: () => number } {
+    const { client, timeline, agentId, subagentId, childRecordCount } = input;
+    let shouldFail = true;
+    let committed = 0;
+    const originalResume = client.resumeSession.bind(client);
+    vi.spyOn(client, "resumeSession").mockImplementation(async (...args) => {
+      const session = await originalResume(...args);
+      if (!shouldFail) return session;
+      shouldFail = false;
+      const originalStream = session.streamHistory.bind(session);
+      session.streamHistory = async function* () {
+        let emittedChildItems = 0;
+        for await (const event of originalStream()) {
+          yield event;
+          if (event.type === "provider_subagent" && event.event.type === "timeline") {
+            emittedChildItems += 1;
+            if (emittedChildItems < childRecordCount) {
+              const midStream = await timeline.fetch(
+                { agentId, subagentId },
+                { limit: childRecordCount },
+              );
+              if (midStream.rows.length > 0) {
+                committed = midStream.rows.length;
+                throw new Error("simulated stream failure after committed chunk");
+              }
+            }
+          }
+        }
+      };
+      return session;
+    });
+    return { committedBeforeFailure: () => committed };
+  }
+
   test("rolls back committed child chunks on mid-stream failure and recovers truncated children after a crash before parent commit", async () => {
     const dbPath = path.join(tempRoot, "paseo.db");
     const database = openTestTimelineDatabase(dbPath);
@@ -1323,35 +1363,14 @@ describe("ClaudeAgentSession persisted history load", () => {
       });
 
     const client = createClient();
-    let failMode: "throw-after-chunk" | "none" = "throw-after-chunk";
-    let committedBeforeFailure = 0;
-    const originalResume = client.resumeSession.bind(client);
-    vi.spyOn(client, "resumeSession").mockImplementation(async (...args) => {
-      const session = await originalResume(...args);
-      if (failMode === "none") return session;
-      failMode = "none";
-      const originalStream = session.streamHistory.bind(session);
-      session.streamHistory = async function* () {
-        let emittedChildItems = 0;
-        for await (const event of originalStream()) {
-          yield event;
-          if (event.type === "provider_subagent" && event.event.type === "timeline") {
-            emittedChildItems += 1;
-            // Fail as soon as a bounded chunk has committed to SQLite while items remain.
-            if (emittedChildItems < childRecordCount) {
-              const midStream = await timeline.fetch(
-                { agentId, subagentId: "task-1" },
-                { limit: childRecordCount },
-              );
-              if (midStream.rows.length > 0) {
-                committedBeforeFailure = midStream.rows.length;
-                throw new Error("simulated stream failure after committed chunk");
-              }
-            }
-          }
-        }
-      };
-      return session;
+    const agentId = "00000000-0000-4000-8000-000000006176";
+    const handle = { provider: "claude" as const, sessionId: SESSION_ID };
+    const fault = failNextResumeAfterChildCommit({
+      client,
+      timeline,
+      agentId,
+      subagentId: "task-1",
+      childRecordCount,
     });
 
     const manager = new AgentManager({
@@ -1359,15 +1378,13 @@ describe("ClaudeAgentSession persisted history load", () => {
       logger: pino({ level: "silent" }),
       timeline,
     });
-    const agentId = "00000000-0000-4000-8000-000000006176";
-    const handle = { provider: "claude" as const, sessionId: SESSION_ID };
 
     try {
       await expect(manager.resumeAgentFromPersistence(handle, { cwd }, agentId)).rejects.toThrow(
         "simulated stream failure after committed chunk",
       );
-      expect(committedBeforeFailure).toBeGreaterThan(0);
-      expect(committedBeforeFailure).toBeLessThan(childRecordCount);
+      expect(fault.committedBeforeFailure()).toBeGreaterThan(0);
+      expect(fault.committedBeforeFailure()).toBeLessThan(childRecordCount);
       expect(manager.getAgent(agentId)).toBeNull();
       expect(await timeline.describe({ agentId })).toBeNull();
       expect(await timeline.listChildren(agentId)).toEqual([]);

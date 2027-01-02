@@ -3478,12 +3478,12 @@ class ClaudeAgentSession implements AgentSession {
         this.convertHistoryEntry(entry, replayToolState);
       const yieldCounter = { count: 0 };
 
-      const sawNotificationOwner = yield* this.streamPersistedParentEntries(
-        replayHistory.parentEntries,
+      const sawNotificationOwner = yield* this.streamPersistedParentEntries({
+        entries: replayHistory.parentEntries,
         replay,
         convertEntry,
         yieldCounter,
-      );
+      });
       yield* this.streamPersistedSubagentObservations(
         replay.subagents.stream(convertEntry),
         yieldCounter,
@@ -3493,12 +3493,12 @@ class ClaudeAgentSession implements AgentSession {
         yieldCounter,
       );
       if (sawNotificationOwner) {
-        yield* this.streamPersistedNotificationOwnerEntries(
-          replayHistory.parentEntries,
+        yield* this.streamPersistedNotificationOwnerEntries({
+          entries: replayHistory.parentEntries,
           replay,
           convertEntry,
           yieldCounter,
-        );
+        });
       }
     } finally {
       await replayHistory.close();
@@ -3523,12 +3523,13 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  private async *streamPersistedParentEntries(
-    entries: AsyncIterable<ClaudeHistoryEntry>,
-    replay: ClaudeReplayOwnership,
-    convertEntry: (entry: ClaudeHistoryEntry) => Promise<AgentTimelineItem[]>,
-    yieldCounter: { count: number },
-  ): AsyncGenerator<AgentStreamEvent, boolean> {
+  private async *streamPersistedParentEntries(input: {
+    entries: AsyncIterable<ClaudeHistoryEntry>;
+    replay: ClaudeReplayOwnership;
+    convertEntry: (entry: ClaudeHistoryEntry) => Promise<AgentTimelineItem[]>;
+    yieldCounter: { count: number };
+  }): AsyncGenerator<AgentStreamEvent, boolean> {
+    const { entries, replay, convertEntry, yieldCounter } = input;
     const replayTaskState = new ClaudeTaskState();
     let sawNotificationOwner = false;
     for await (const entry of entries) {
@@ -3578,12 +3579,13 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  private async *streamPersistedNotificationOwnerEntries(
-    entries: AsyncIterable<ClaudeHistoryEntry>,
-    replay: ClaudeReplayOwnership,
-    convertEntry: (entry: ClaudeHistoryEntry) => Promise<AgentTimelineItem[]>,
-    yieldCounter: { count: number },
-  ): AsyncGenerator<AgentStreamEvent> {
+  private async *streamPersistedNotificationOwnerEntries(input: {
+    entries: AsyncIterable<ClaudeHistoryEntry>;
+    replay: ClaudeReplayOwnership;
+    convertEntry: (entry: ClaudeHistoryEntry) => Promise<AgentTimelineItem[]>;
+    yieldCounter: { count: number };
+  }): AsyncGenerator<AgentStreamEvent> {
+    const { entries, replay, convertEntry, yieldCounter } = input;
     for await (const entry of entries) {
       const route = classifyPersistedParentEntry(entry, replay);
       if (route.kind !== "child_notification") {

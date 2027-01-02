@@ -150,11 +150,12 @@ async function runDaemonMemoryFixture(root: string, client: ClaudeAgentClient): 
   }
 }
 
-async function runProviderMemoryFixture(
-  root: string,
-  mode: string,
-  client: ClaudeAgentClient,
-): Promise<void> {
+async function runProviderMemoryFixture(input: {
+  root: string;
+  mode: string;
+  client: ClaudeAgentClient;
+}): Promise<void> {
+  const { root, mode, client } = input;
   const session = await client.resumeSession(
     { provider: "claude", sessionId: "large-session" },
     { cwd: path.join(root, "repo") },
@@ -233,7 +234,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (mode === "visible-child-daemon") {
     await runDaemonMemoryFixture(root, client);
   } else {
-    await runProviderMemoryFixture(root, mode, client);
+    await runProviderMemoryFixture({ root, mode, client });
   }
 }
 
