@@ -127,14 +127,8 @@ export function adaptWebContents(
   const contentsId = contents.id;
   observeConsoleMessages(contents, contentsId);
   const cdpQueue = getCdpQueue(contentsId);
-  const dialogMonitor = getDialogMonitor(contents, contentsId, cdpQueue);
-  const sendDebugCommand = (command: string, params?: Record<string, unknown>) =>
-    cdpQueue.run(async () => {
-      if (!contents.debugger.isAttached()) {
-        contents.debugger.attach("1.3");
-      }
-      return contents.debugger.sendCommand(command, params ?? {});
-    });
+  const sendDebugCommand = createDebugCommandSender(contents, cdpQueue);
+  const dialogMonitor = getDialogMonitor(contents, contentsId, sendDebugCommand);
   return {
     id: contentsId,
     getURL: () => contents.getURL(),
@@ -169,6 +163,32 @@ export function adaptWebContents(
   };
 }
 
+interface CdpRuntimeEvaluateExceptionDetails {
+  text?: string;
+  exception?: {
+    description?: string;
+    value?: unknown;
+  };
+}
+
+interface CdpRuntimeEvaluateResponse {
+  result?: { value?: unknown };
+  exceptionDetails?: CdpRuntimeEvaluateExceptionDetails;
+}
+
+function createDebugCommandSender(
+  contents: BrowserAutomationWebContents,
+  cdpQueue: CdpSessionQueue,
+): CdpCommandSender {
+  return (command, params) =>
+    cdpQueue.run(async () => {
+      if (!contents.debugger.isAttached()) {
+        contents.debugger.attach("1.3");
+      }
+      return contents.debugger.sendCommand(command, params ?? {});
+    });
+}
+
 /**
  * A document sandboxed without `allow-scripts` refuses every injected script. DevTools can still
  * evaluate there, and the scripts of the document itself stay blocked.
@@ -178,28 +198,47 @@ async function executePageScript(
   sendDebugCommand: CdpCommandSender,
   code: string,
 ): Promise<unknown> {
+  const urlBefore = contents.isDestroyed() ? null : contents.getURL();
   try {
     return await contents.executeJavaScript(code);
   } catch (error) {
-    if (contents.isDestroyed() || (await runsScripts(contents))) {
+    if (
+      urlBefore === null ||
+      !isSameLiveDocument(contents, urlBefore) ||
+      (await runsScripts(contents)) ||
+      !isSameLiveDocument(contents, urlBefore)
+    ) {
       throw error;
     }
     const evaluated = (await sendDebugCommand("Runtime.evaluate", {
       expression: code,
       awaitPromise: true,
       returnByValue: true,
-    })) as {
-      result?: { value?: unknown };
-      exceptionDetails?: { text?: string; exception?: { description?: string } };
-    };
-    const thrown = evaluated.exceptionDetails;
+    })) as CdpRuntimeEvaluateResponse | undefined;
+    const thrown = evaluated?.exceptionDetails;
     if (thrown) {
-      throw new Error(thrown.exception?.description ?? thrown.text ?? "Script failed to execute", {
-        cause: error,
-      });
+      throw new Error(formatCdpException(thrown), { cause: error });
     }
-    return evaluated.result?.value;
+    return evaluated?.result?.value;
   }
+}
+
+function isSameLiveDocument(contents: BrowserAutomationWebContents, expectedUrl: string): boolean {
+  return !contents.isDestroyed() && contents.getURL() === expectedUrl;
+}
+
+function formatCdpException(details: CdpRuntimeEvaluateExceptionDetails): string {
+  const description = details.exception?.description;
+  if (typeof description === "string" && description.length > 0) {
+    return description;
+  }
+  if (details.exception && "value" in details.exception && details.exception.value !== undefined) {
+    return String(details.exception.value);
+  }
+  if (typeof details.text === "string" && details.text.length > 0) {
+    return details.text;
+  }
+  return "Script failed to execute";
 }
 
 async function runsScripts(contents: BrowserAutomationWebContents): Promise<boolean> {
@@ -281,13 +320,13 @@ function observeConsoleMessages(contents: BrowserAutomationWebContents, contents
 function getDialogMonitor(
   contents: BrowserAutomationWebContents,
   contentsId: number,
-  cdpQueue: CdpSessionQueue,
+  sendDebugCommand: CdpCommandSender,
 ): DialogMonitor {
   const existing = dialogMonitorsByContentsId.get(contentsId);
   if (existing) {
     return existing;
   }
-  const monitor = new DialogMonitor(contents, contentsId, cdpQueue);
+  const monitor = new DialogMonitor(contents, contentsId, sendDebugCommand);
   dialogMonitorsByContentsId.set(contentsId, monitor);
   return monitor;
 }
@@ -301,7 +340,7 @@ class DialogMonitor {
   public constructor(
     private readonly contents: BrowserAutomationWebContents,
     private readonly contentsId: number,
-    private readonly cdpQueue: CdpSessionQueue,
+    private readonly sendDebugCommand: CdpCommandSender,
   ) {}
 
   public async capture<T>(
@@ -418,18 +457,6 @@ class DialogMonitor {
     for (const collector of this.activeCollectors) {
       this.recordDialogs(collector, dialogs);
     }
-  }
-
-  private async sendDebugCommand(
-    command: string,
-    params?: Record<string, unknown>,
-  ): Promise<unknown> {
-    return this.cdpQueue.run(async () => {
-      if (!this.contents.debugger.isAttached()) {
-        this.contents.debugger.attach("1.3");
-      }
-      return this.contents.debugger.sendCommand(command, params ?? {});
-    });
   }
 
   private async sendDialogResponseCommand(

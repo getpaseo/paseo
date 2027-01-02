@@ -29,6 +29,7 @@ class FakeDebugger {
   public readonly promptDialogs: unknown[] = [];
   public failPromptDrain = false;
   public beforeCommand: ((command: string) => void) | null = null;
+  public runtimeEvaluateResult: ((expression: string) => unknown) | null = null;
   private messageListener:
     | ((event: unknown, method: string, params?: Record<string, unknown>) => void)
     | null = null;
@@ -64,6 +65,12 @@ class FakeDebugger {
           throw new Error("execution context destroyed");
         }
         return { result: { value: this.promptDialogs.splice(0) } };
+      }
+      if (
+        this.runtimeEvaluateResult &&
+        !params.expression.includes("__PASEO_BROWSER_AUTOMATION_DIALOG_STATE__")
+      ) {
+        return this.runtimeEvaluateResult(params.expression);
       }
       return { result: { value: true } };
     }
@@ -129,6 +136,7 @@ class FakeWebContents {
   public readonly invalidations: string[] = [];
   private consoleMessageListener: ConsoleMessageListener | null = null;
   public readonly destroyedListeners = new Set<() => void>();
+  public url = "https://example.com";
   public destroyed = false;
 
   public constructor(private readonly webContentsId: number) {}
@@ -141,7 +149,10 @@ class FakeWebContents {
   }
 
   public getURL(): string {
-    return "https://example.com";
+    if (this.destroyed) {
+      throw new TypeError("Object has been destroyed");
+    }
+    return this.url;
   }
 
   public getTitle(): string {
@@ -429,6 +440,139 @@ describe("browser automation IPC adapter", () => {
 
     await expect(tab.executeJavaScript("submit()")).rejects.toThrow("Script failed to execute");
     expect(contents.debugger.commands).toEqual([]);
+  });
+
+  test("preserves exact return values and propagates DevTools exceptions on sandboxed documents", async () => {
+    const contents = new FakeWebContents(35);
+    contents.executeJavaScript = async () => {
+      throw new Error("Script failed to execute");
+    };
+    const tab = adaptWebContents(contents);
+
+    contents.debugger.runtimeEvaluateResult = () => ({ result: { type: "number", value: 0 } });
+    await expect(tab.executeJavaScript("0")).resolves.toBe(0);
+
+    contents.debugger.runtimeEvaluateResult = () => ({ result: { type: "undefined" } });
+    await expect(tab.executeJavaScript("void 0")).resolves.toBeUndefined();
+
+    contents.debugger.runtimeEvaluateResult = () => ({
+      exceptionDetails: {
+        text: "Uncaught",
+        exception: {
+          type: "object",
+          subtype: "error",
+          description: "ReferenceError: x is not defined",
+        },
+      },
+    });
+    await expect(tab.executeJavaScript("x")).rejects.toThrow("ReferenceError: x is not defined");
+
+    contents.debugger.runtimeEvaluateResult = () => ({
+      exceptionDetails: {
+        text: "Uncaught",
+        exception: { type: "string", value: "plain thrown string" },
+      },
+    });
+    await expect(tab.executeJavaScript('throw "plain thrown string"')).rejects.toThrow(
+      "plain thrown string",
+    );
+  });
+
+  test("does not fall back to DevTools if the guest is destroyed before or during the script probe", async () => {
+    const contents = new FakeWebContents(36);
+    contents.executeJavaScript = async (code) => {
+      if (code === "0") {
+        contents.destroy();
+      }
+      throw new Error("Script failed to execute");
+    };
+    const tab = adaptWebContents(contents);
+
+    await expect(tab.executeJavaScript("document.body.innerText")).rejects.toThrow(
+      "Script failed to execute",
+    );
+    expect(contents.debugger.commands).toEqual([]);
+  });
+
+  test("does not re-run a failed script through DevTools after the page navigates", async () => {
+    const contents = new FakeWebContents(37);
+    contents.url = "https://app.example.com/form";
+    contents.executeJavaScript = async (code) => {
+      if (code === "submit()") {
+        contents.url = "https://raw.githubusercontent.com/example/file.txt";
+      }
+      throw new Error("Script failed to execute");
+    };
+    const tab = adaptWebContents(contents);
+
+    await expect(tab.executeJavaScript("submit()")).rejects.toThrow("Script failed to execute");
+    expect(contents.debugger.commands).toEqual([]);
+  });
+
+  test("reuses an attached debugger during dialog capture, serializes concurrent fallbacks, and re-attaches after detach", async () => {
+    const contents = new FakeWebContents(38);
+    contents.executeJavaScript = async () => {
+      throw new Error("Script failed to execute");
+    };
+    contents.debugger.runtimeEvaluateResult = (expression) => ({
+      result: { type: "string", value: `eval:${expression}` },
+    });
+    const tab = adaptWebContents(contents);
+
+    const firstEntered = deferred<void>();
+    const secondEntered = deferred<void>();
+    let fallbackCount = 0;
+    const fallbackCommands = () =>
+      contents.debugger.commands.filter(
+        (entry) =>
+          entry.command === "Runtime.evaluate" &&
+          (entry.params.expression === "first()" || entry.params.expression === "second()"),
+      );
+
+    const captured = await tab.captureDialogs?.(async () => {
+      contents.debugger.blockedCommandNames.add("Runtime.evaluate");
+      contents.debugger.beforeCommand = (command) => {
+        if (command !== "Runtime.evaluate") {
+          return;
+        }
+        fallbackCount += 1;
+        if (fallbackCount === 1) {
+          firstEntered.resolve();
+        } else if (fallbackCount === 2) {
+          secondEntered.resolve();
+        }
+      };
+      const first = tab.executeJavaScript("first()");
+      const second = tab.executeJavaScript("second()");
+      await firstEntered.promise;
+      expect(fallbackCommands()).toHaveLength(1);
+
+      contents.debugger.finishNextCommand();
+      await secondEntered.promise;
+      expect(fallbackCommands()).toHaveLength(2);
+
+      contents.debugger.beforeCommand = null;
+      contents.debugger.blockedCommandNames.clear();
+      contents.debugger.finishNextCommand();
+      return Promise.all([first, second]);
+    });
+
+    expect(captured).toEqual({
+      result: ["eval:first()", "eval:second()"],
+      dialogs: [],
+    });
+    expect(contents.debugger.attachedProtocolVersions).toEqual(["1.3"]);
+    expect(contents.debugger.commands.at(-1)).toEqual({
+      command: "Runtime.evaluate",
+      params: {
+        expression: expect.stringContaining("delete window[stateKey]"),
+        returnByValue: true,
+      },
+    });
+
+    contents.debugger.emitDetach();
+    await expect(tab.executeJavaScript("afterDetach()")).resolves.toBe("eval:afterDetach()");
+    expect(contents.debugger.attachedProtocolVersions).toEqual(["1.3"]);
   });
 
   test("serializes CDP commands per guest contents", async () => {
