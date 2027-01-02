@@ -29,12 +29,8 @@ type DraftError =
   | { kind: "message"; message: string }
   | { kind: "validation"; context: SubmitContext; code: string };
 
-type LocalDraftAgentMachineState<TDraftAgent> =
-  | { tag: "draft"; error: DraftError | null }
-  | { tag: "creating"; attempt: CreateAttempt; draftAgent: TDraftAgent };
-
 type DraftAgentMachineState<TDraftAgent> =
-  | { tag: "draft"; errorMessage: string }
+  | { tag: "draft"; error: DraftError | null }
   | { tag: "creating"; attempt: CreateAttempt; draftAgent: TDraftAgent };
 
 type DraftAgentMachineEvent<TDraftAgent> =
@@ -49,10 +45,27 @@ function assertNever(value: never): never {
   throw new Error(`Unhandled state: ${JSON.stringify(value)}`);
 }
 
+function createDraftMessageError(message: string): DraftError | null {
+  return message ? { kind: "message", message } : null;
+}
+
+function resolveDraftErrorMessage(
+  error: DraftError | null,
+  activeValidationError: string | null,
+): string {
+  if (!error) {
+    return "";
+  }
+  if (error.kind === "validation") {
+    return activeValidationError ?? "";
+  }
+  return error.message;
+}
+
 function reducer<TDraftAgent>(
-  state: LocalDraftAgentMachineState<TDraftAgent>,
+  state: DraftAgentMachineState<TDraftAgent>,
   event: DraftAgentMachineEvent<TDraftAgent>,
-): LocalDraftAgentMachineState<TDraftAgent> {
+): DraftAgentMachineState<TDraftAgent> {
   switch (event.type) {
     case "DRAFT_SET_ERROR": {
       if (state.tag !== "draft") {
@@ -60,7 +73,7 @@ function reducer<TDraftAgent>(
       }
       return {
         tag: "draft",
-        error: event.message ? { kind: "message", message: event.message } : null,
+        error: createDraftMessageError(event.message),
       };
     }
     case "DRAFT_SET_VALIDATION_ERROR": {
@@ -104,22 +117,11 @@ function prepareCreateAttempt<TDraftAgent>(
   try {
     return { tag: "creating", attempt, draftAgent: buildDraftAgent(attempt) };
   } catch (error) {
-    return { tag: "draft", errorMessage: error instanceof Error ? error.message : String(error) };
+    return {
+      tag: "draft",
+      error: createDraftMessageError(error instanceof Error ? error.message : String(error)),
+    };
   }
-}
-
-function prepareLocalCreateAttempt<TDraftAgent>(
-  attempt: CreateAttempt,
-  buildDraftAgent: (attempt: CreateAttempt) => TDraftAgent,
-): LocalDraftAgentMachineState<TDraftAgent> {
-  const prepared = prepareCreateAttempt(attempt, buildDraftAgent);
-  if (prepared.tag === "creating") {
-    return prepared;
-  }
-  return {
-    tag: "draft",
-    error: prepared.errorMessage ? { kind: "message", message: prepared.errorMessage } : null,
-  };
 }
 
 interface CreateRequestResult<TCreateResult> {
@@ -172,9 +174,9 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
   const [localMachine, dispatch] = useReducer(
     reducer<TDraftAgent>,
     initialAttempt,
-    (attempt): LocalDraftAgentMachineState<TDraftAgent> =>
+    (attempt): DraftAgentMachineState<TDraftAgent> =>
       attempt
-        ? prepareLocalCreateAttempt(attempt, buildDraftAgent)
+        ? prepareCreateAttempt(attempt, buildDraftAgent)
         : {
             tag: "draft",
             error: null,
@@ -208,36 +210,28 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
     }
   }, [resolvedValidationError]);
 
-  let localErrorMessage = "";
-  if (localMachine.tag === "draft" && localMachine.error) {
-    if (localMachine.error.kind === "validation") {
-      localErrorMessage = activeValidationError ?? "";
-    } else {
-      localErrorMessage = localMachine.error.message;
-    }
-  }
-
   // Remounts can precede model hydration. Rebuild the preview when its inputs
   // arrive, and observe the original request's failure through shared state.
   const machine = useMemo<DraftAgentMachineState<TDraftAgent>>(() => {
     if (pending?.lifecycle === "abandoned") {
       // Request failures live on the attempt; input errors raised since then are local.
-      return { tag: "draft", errorMessage: pending.errorMessage ?? localErrorMessage };
+      if (pending.errorMessage) {
+        return { tag: "draft", error: createDraftMessageError(pending.errorMessage) };
+      }
+      return localMachine.tag === "draft" ? localMachine : { tag: "draft", error: null };
     }
     if (pending?.lifecycle === "active" && localMachine.tag === "draft" && initialAttempt) {
       return prepareCreateAttempt(initialAttempt, buildDraftAgent);
     }
-    if (localMachine.tag === "creating") {
-      return localMachine;
-    }
-    return { tag: "draft", errorMessage: localErrorMessage };
-  }, [pending, localMachine, localErrorMessage, initialAttempt, buildDraftAgent]);
+    return localMachine;
+  }, [pending, localMachine, initialAttempt, buildDraftAgent]);
 
   const setPendingCreateAttempt = useCreateFlowStore((state) => state.setPending);
   const updatePendingAgentId = useCreateFlowStore((state) => state.updateAgentId);
   const markPendingCreateLifecycle = useCreateFlowStore((state) => state.markLifecycle);
   const dismissPendingCreateError = useCreateFlowStore((state) => state.dismissError);
-  const formErrorMessage = machine.tag === "draft" ? machine.errorMessage : "";
+  const formErrorMessage =
+    machine.tag === "draft" ? resolveDraftErrorMessage(machine.error, activeValidationError) : "";
   const isSubmitting = machine.tag === "creating";
 
   const draftAgent = machine.tag === "creating" ? machine.draftAgent : null;
@@ -253,7 +247,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
     (attempt: CreateAttempt) => {
       const prepared = prepareCreateAttempt(attempt, buildDraftAgent);
       if (prepared.tag === "draft") {
-        return rejectSubmission(prepared.errorMessage);
+        return rejectSubmission(resolveDraftErrorMessage(prepared.error, null));
       }
       dispatch({ type: "SUBMIT", attempt, draftAgent: prepared.draftAgent });
     },
