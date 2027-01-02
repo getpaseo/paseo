@@ -365,6 +365,86 @@ describe("codex tool-call mapper", () => {
     });
   });
 
+  it.each(["/root", "/root/"])(
+    "labels an interacted root-path (%s) subAgentActivity as interacting with the parent",
+    (agentPath) => {
+      const item = mapCodexToolCallFromThreadItem({
+        type: "subAgentActivity",
+        id: "activity-interacted-parent",
+        kind: "interacted",
+        agentThreadId: "parent-thread",
+        agentPath,
+      });
+
+      expect(item).toEqual({
+        type: "tool_call",
+        callId: "activity-interacted-parent",
+        name: "Sub-agent",
+        status: "running",
+        error: null,
+        detail: {
+          type: "sub_agent",
+          subAgentType: "Interacted with parent",
+          description: "",
+          log: "",
+          actions: [],
+        },
+      });
+    },
+  );
+
+  it.each(["", "/tmp/native/"])(
+    "keeps the generic label for an interacted subAgentActivity when path %j is not the root namespace",
+    (agentPath) => {
+      const item = mapCodexToolCallFromThreadItem({
+        type: "subAgentActivity",
+        id: "activity-interacted-missing-path",
+        kind: "interacted",
+        agentThreadId: "child-thread-1",
+        agentPath,
+      });
+
+      expect(item).toMatchObject({
+        detail: { type: "sub_agent", subAgentType: "Sub-agent", description: "" },
+      });
+    },
+  );
+
+  it("keeps the target name for an interacted subAgentActivity with a named path", () => {
+    const item = mapCodexToolCallFromThreadItem({
+      type: "subAgentActivity",
+      id: "activity-interacted-child",
+      kind: "interacted",
+      agentThreadId: "child-thread-1",
+      agentPath: "/root/inspector",
+    });
+
+    expect(item).toMatchObject({
+      detail: { type: "sub_agent", subAgentType: "Inspector", description: "inspector" },
+    });
+  });
+
+  it.each([
+    ["started", "running"],
+    ["interrupted", "canceled"],
+  ] as const)(
+    "keeps the generic label for a %s subAgentActivity with the root path",
+    (kind, status) => {
+      const item = mapCodexToolCallFromThreadItem({
+        type: "subAgentActivity",
+        id: `activity-${kind}-root`,
+        kind,
+        agentThreadId: "child-thread-1",
+        agentPath: "/root",
+      });
+
+      expect(item).toMatchObject({
+        status,
+        detail: { type: "sub_agent", subAgentType: "Sub-agent", description: "" },
+      });
+    },
+  );
+
   it("humanizes a subagent task name for display", () => {
     const item = mapCodexToolCallFromThreadItem({
       type: "subAgentActivity",
