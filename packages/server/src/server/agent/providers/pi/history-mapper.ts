@@ -1,5 +1,6 @@
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
+import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import type {
   AgentMetric,
   AgentStreamEvent,
@@ -97,7 +98,7 @@ export class PiHistoryMapper {
         case "user":
           // A later user message proves earlier calls without a result can no longer be running.
           events.push(...(await this.settleInterruptedToolCalls()));
-          events.push(...this.mapUserMessage(message));
+          events.push(...(await this.mapUserMessage(message)));
           break;
         case "custom":
           events.push(...this.mapCustomMessage(message));
@@ -143,10 +144,18 @@ export class PiHistoryMapper {
     return events;
   }
 
-  private mapUserMessage(message: Extract<PiAgentMessage, { role: "user" }>): AgentStreamEvent[] {
+  private async mapUserMessage(
+    message: Extract<PiAgentMessage, { role: "user" }>,
+  ): Promise<AgentStreamEvent[]> {
     const text = getUserMessageText(message.content);
     this.userIndex += 1;
-    if (!text) {
+    const images: UploadedImage[] = [];
+    if (Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (block.type === "image") images.push(await materializeProviderImage(block));
+      }
+    }
+    if (!text && images.length === 0) {
       return [];
     }
     const userEntry = this.userEntries[this.userIndex - 1];
@@ -158,6 +167,7 @@ export class PiHistoryMapper {
           type: "user_message",
           text,
           ...(userEntry ? { messageId: userEntry.id } : {}),
+          ...(images.length > 0 ? { images } : {}),
         },
       },
     ];

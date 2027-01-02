@@ -9,6 +9,7 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type {
   AgentSnapshotPayload,
+  UploadedImage,
   ProjectPlacementPayload,
   WorkspaceDescriptorPayload,
   WorkspaceProjectDescriptorPayload,
@@ -25,6 +26,8 @@ import {
 } from "@/stores/session-store";
 import {
   isUnreconciledLocalUserMessage,
+  toDaemonUploadedImageAttachments,
+  toUploadedImages,
   type AgentToolCallData,
   type StreamItem,
   type TimelinePosition,
@@ -138,6 +141,7 @@ type StoredTimelineItem = StoredTimelineItemBase &
   (
     | {
         kind: "user_message";
+        images?: UploadedImage[];
         clientMessageId?: string;
         messageId?: string;
         text: string;
@@ -324,7 +328,19 @@ const TIMELINE_ITEM_CHECKS: Record<
   StoredTimelineItem["kind"],
   (item: Record<string, unknown>) => boolean
 > = {
-  user_message: (item) => typeof item.text === "string",
+  user_message: (item) =>
+    typeof item.text === "string" &&
+    (item.images === undefined ||
+      (Array.isArray(item.images) &&
+        item.images.every(
+          (image) =>
+            isRecord(image) &&
+            typeof image.id === "string" &&
+            typeof image.fileName === "string" &&
+            typeof image.mimeType === "string" &&
+            typeof image.path === "string" &&
+            isNonNegativeInt(image.size),
+        ))),
   // Reject old caches containing display fragments; refetch the complete source text.
   assistant_message: (item) => typeof item.text === "string" && !("blockGroupId" in item),
   thought: (item) =>
@@ -664,7 +680,8 @@ function serializeProviderSwitchItem(
 function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
   const base = timelineBase(item);
   switch (item.kind) {
-    case "user_message":
+    case "user_message": {
+      const images = toUploadedImages(item.images);
       return {
         ...base,
         kind: item.kind,
@@ -672,7 +689,9 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
         ...(item.author ? { author: item.author } : {}),
+        ...(images ? { images } : {}),
       };
+    }
     case "assistant_message":
       return {
         ...base,
@@ -796,7 +815,8 @@ function deserializeBuiltinTimelineItem(
     timestamp: new Date(item.timestamp),
   };
   switch (item.kind) {
-    case "user_message":
+    case "user_message": {
+      const images = toDaemonUploadedImageAttachments(item.images);
       return {
         ...base,
         id: storedUserMessageRowId(item),
@@ -805,7 +825,9 @@ function deserializeBuiltinTimelineItem(
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
         ...(item.author ? { author: item.author } : {}),
+        ...(images ? { images } : {}),
       };
+    }
     case "assistant_message":
       return {
         ...base,
@@ -1045,7 +1067,10 @@ function serializeProject(project: ProjectDescriptor): StoredProject {
 function isTimelineItemStoredLosslessly(item: StreamItem): boolean {
   switch (item.kind) {
     case "user_message":
-      return (item.images?.length ?? 0) === 0 && (item.attachments?.length ?? 0) === 0;
+      return (
+        (item.images?.every((image) => image.storageType === "daemon-upload") ?? true) &&
+        (item.attachments?.length ?? 0) === 0
+      );
     case "tool_call":
       return item.payload.source === "agent";
     default:
