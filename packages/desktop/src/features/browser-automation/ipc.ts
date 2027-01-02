@@ -141,7 +141,8 @@ export function adaptWebContents(
     canGoForward: () => contents.canGoForward(),
     isLoading: () => contents.isLoading(),
     isDestroyed: () => contents.isDestroyed(),
-    executeJavaScript: (code: string) => executePageScript(contents, contentsId, cdpQueue, code),
+    executeJavaScript: (code: string) =>
+      executePageScript({ contents, contentsId, cdpQueue, code }),
     loadURL: (url: string) => contents.loadURL(url),
     goBack: () => contents.goBack(),
     goForward: () => contents.goForward(),
@@ -180,34 +181,41 @@ interface CdpRuntimeEvaluateResponse {
   exceptionDetails?: CdpRuntimeEvaluateExceptionDetails;
 }
 
+function sendAttachedDebugCommand(input: {
+  contents: BrowserAutomationWebContents;
+  command: string;
+  params?: Record<string, unknown>;
+}): Promise<unknown> {
+  if (!input.contents.debugger.isAttached()) {
+    input.contents.debugger.attach("1.3");
+  }
+  return input.contents.debugger.sendCommand(input.command, input.params ?? {});
+}
+
 function createDebugCommandSender(
   contents: BrowserAutomationWebContents,
   cdpQueue: CdpSessionQueue,
 ): CdpCommandSender {
   return (command, params) =>
-    cdpQueue.run(async () => {
-      if (!contents.debugger.isAttached()) {
-        contents.debugger.attach("1.3");
-      }
-      return contents.debugger.sendCommand(command, params ?? {});
-    });
+    cdpQueue.run(() => sendAttachedDebugCommand({ contents, command, params }));
 }
 
-async function dispatchDebugCommand(
-  contents: BrowserAutomationWebContents,
-  cdpQueue: CdpSessionQueue,
-  command: string,
-  params: Record<string, unknown>,
-  beforeDispatch?: () => void,
-): Promise<unknown> {
+async function dispatchDebugCommand(input: {
+  contents: BrowserAutomationWebContents;
+  cdpQueue: CdpSessionQueue;
+  command: string;
+  params: Record<string, unknown>;
+  beforeDispatch?: () => void;
+}): Promise<unknown> {
   // Serialize debugger attachment and CDP dispatch on the per-tab queue, then release the queue
   // before awaiting page code so an unfinished promise cannot stall subsequent tools on the tab.
-  const pending = await cdpQueue.run(async () => {
-    beforeDispatch?.();
-    if (!contents.debugger.isAttached()) {
-      contents.debugger.attach("1.3");
-    }
-    const response = contents.debugger.sendCommand(command, params);
+  const pending = await input.cdpQueue.run(async () => {
+    input.beforeDispatch?.();
+    const response = sendAttachedDebugCommand({
+      contents: input.contents,
+      command: input.command,
+      params: input.params,
+    });
     response.catch(() => {});
     return { response };
   });
@@ -218,12 +226,13 @@ async function dispatchDebugCommand(
  * A document sandboxed without `allow-scripts` refuses every injected script. DevTools can still
  * evaluate there, and the scripts of the document itself stay blocked.
  */
-async function executePageScript(
-  contents: BrowserAutomationWebContents,
-  contentsId: number,
-  cdpQueue: CdpSessionQueue,
-  code: string,
-): Promise<unknown> {
+async function executePageScript(input: {
+  contents: BrowserAutomationWebContents;
+  contentsId: number;
+  cdpQueue: CdpSessionQueue;
+  code: string;
+}): Promise<unknown> {
+  const { contents, contentsId, cdpQueue, code } = input;
   const startGeneration = contents.isDestroyed() ? null : getDocumentGeneration(contentsId);
   try {
     return await contents.executeJavaScript(code);
@@ -231,31 +240,28 @@ async function executePageScript(
     if (startGeneration === null) {
       throw error;
     }
-    if (!isSameLiveDocument(contents, contentsId, startGeneration)) {
+    if (!isSameLiveDocument({ contents, contentsId, expectedGeneration: startGeneration })) {
       throw error;
     }
     const documentRunsScripts = await runsScripts(contents);
     if (documentRunsScripts) {
       throw error;
     }
-    if (!isSameLiveDocument(contents, contentsId, startGeneration)) {
-      throw error;
-    }
-    const evaluated = (await dispatchDebugCommand(
+    const evaluated = (await dispatchDebugCommand({
       contents,
       cdpQueue,
-      "Runtime.evaluate",
-      {
+      command: "Runtime.evaluate",
+      params: {
         expression: code,
         awaitPromise: true,
         returnByValue: true,
       },
-      () => {
-        if (!isSameLiveDocument(contents, contentsId, startGeneration)) {
+      beforeDispatch: () => {
+        if (!isSameLiveDocument({ contents, contentsId, expectedGeneration: startGeneration })) {
           throw error;
         }
       },
-    )) as CdpRuntimeEvaluateResponse | undefined;
+    })) as CdpRuntimeEvaluateResponse | undefined;
     const thrown = evaluated?.exceptionDetails;
     if (thrown) {
       throw new Error(formatCdpException(thrown), { cause: error });
@@ -268,12 +274,15 @@ function getDocumentGeneration(contentsId: number): number {
   return documentGenerationByContentsId.get(contentsId) ?? 0;
 }
 
-function isSameLiveDocument(
-  contents: BrowserAutomationWebContents,
-  contentsId: number,
-  expectedGeneration: number,
-): boolean {
-  return !contents.isDestroyed() && getDocumentGeneration(contentsId) === expectedGeneration;
+function isSameLiveDocument(input: {
+  contents: BrowserAutomationWebContents;
+  contentsId: number;
+  expectedGeneration: number;
+}): boolean {
+  return (
+    !input.contents.isDestroyed() &&
+    getDocumentGeneration(input.contentsId) === input.expectedGeneration
+  );
 }
 
 function formatCdpException(details: CdpRuntimeEvaluateExceptionDetails): string {
@@ -526,10 +535,7 @@ class DialogMonitor {
   ): Promise<unknown> {
     // Dialogs can block the CDP command that opened them, so the unblocker must not wait behind
     // the per-tab command queue.
-    if (!this.contents.debugger.isAttached()) {
-      this.contents.debugger.attach("1.3");
-    }
-    return this.contents.debugger.sendCommand(command, params ?? {});
+    return sendAttachedDebugCommand({ contents: this.contents, command, params });
   }
 }
 

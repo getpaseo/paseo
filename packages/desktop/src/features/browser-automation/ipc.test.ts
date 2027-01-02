@@ -1,4 +1,5 @@
-import { describe, expect, test, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { executeAutomationCommand, type BrowserRegistry, type TabImage } from "./service.js";
 import { adaptWebContents, HostSnapshotEngineRegistry } from "./ipc.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
@@ -139,10 +140,7 @@ class FakeWebContents {
   public frameListener: ((image: TabImage) => void) | null = null;
   public endedFrameSubscriptions = 0;
   public readonly invalidations: string[] = [];
-  private consoleMessageListener: ConsoleMessageListener | null = null;
-  private readonly didStartNavigationListeners = new Set<DidStartNavigationListener>();
-  private readonly didNavigateListeners = new Set<() => void>();
-  private readonly renderProcessGoneListeners = new Set<() => void>();
+  private readonly events = new EventEmitter();
   public readonly destroyedListeners = new Set<() => void>();
   public url = "https://example.com";
   public destroyed = false;
@@ -220,23 +218,7 @@ class FakeWebContents {
   public on(event: "did-navigate", listener: () => void): void;
   public on(event: "render-process-gone", listener: () => void): void;
   public on(event: string, listener: (...args: never[]) => void): void {
-    if (event === "console-message") {
-      this.consoleMessageListener = listener as ConsoleMessageListener;
-      return;
-    }
-    if (event === "did-start-navigation") {
-      this.didStartNavigationListeners.add(listener as DidStartNavigationListener);
-      return;
-    }
-    if (event === "did-navigate") {
-      this.didNavigateListeners.add(listener as () => void);
-      return;
-    }
-    if (event === "render-process-gone") {
-      this.renderProcessGoneListeners.add(listener as () => void);
-      return;
-    }
-    throw new Error(`Unexpected webContents event: ${event}`);
+    this.events.on(event, listener);
   }
 
   public emitStartNavigation(
@@ -248,16 +230,12 @@ class FakeWebContents {
     if (isMainFrame) {
       this.url = url;
     }
-    for (const listener of this.didStartNavigationListeners) {
-      listener({}, url, isSameDocument, isMainFrame);
-    }
+    this.events.emit("did-start-navigation", {}, url, isSameDocument, isMainFrame);
   }
 
   public emitDidNavigate(url: string): void {
     this.url = url;
-    for (const listener of this.didNavigateListeners) {
-      listener();
-    }
+    this.events.emit("did-navigate");
   }
 
   public once(event: "destroyed", listener: () => void): void {
@@ -276,16 +254,17 @@ class FakeWebContents {
     line: unknown;
     sourceId: unknown;
   }): void {
-    if (!this.consoleMessageListener) {
+    if (this.events.listenerCount("console-message") === 0) {
       throw new Error("Console listener was not registered");
     }
-    this.consoleMessageListener({}, input.level, input.message, input.line, input.sourceId);
+    this.events.emit("console-message", {}, input.level, input.message, input.line, input.sourceId);
   }
 
   public destroy(): void {
     this.destroyed = true;
     this.debugger.emitDetach();
     this.frameListener = null;
+    this.events.removeAllListeners();
     for (const listener of this.destroyedListeners) {
       this.destroyedListeners.delete(listener);
       listener();
@@ -294,6 +273,21 @@ class FakeWebContents {
 }
 
 describe("browser automation IPC adapter", () => {
+  const createdGuests: FakeWebContents[] = [];
+  const createGuest = (id: number): FakeWebContents => {
+    const guest = new FakeWebContents(id);
+    createdGuests.push(guest);
+    return guest;
+  };
+
+  afterEach(() => {
+    while (createdGuests.length > 0) {
+      const guest = createdGuests.pop();
+      if (guest && !guest.isDestroyed()) {
+        guest.destroy();
+      }
+    }
+  });
   test("isolates snapshot refs by host window and releases them on destruction", () => {
     const registry = new HostSnapshotEngineRegistry();
     const firstHost = new FakeHostWebContents(1);
@@ -461,7 +455,7 @@ describe("browser automation IPC adapter", () => {
   });
 
   test("reads a document that refuses injected scripts through DevTools", async () => {
-    const contents = new FakeWebContents(33);
+    const contents = createGuest(33);
     contents.executeJavaScript = async () => {
       throw new Error("Script failed to execute");
     };
@@ -477,7 +471,7 @@ describe("browser automation IPC adapter", () => {
   });
 
   test("does not run a script again that failed in a document with scripts", async () => {
-    const contents = new FakeWebContents(34);
+    const contents = createGuest(34);
     contents.executeJavaScript = async (code) => {
       if (code === "submit()") {
         throw new Error("Script failed to execute");
@@ -491,7 +485,7 @@ describe("browser automation IPC adapter", () => {
   });
 
   test("preserves exact return values and propagates DevTools exceptions on sandboxed documents", async () => {
-    const contents = new FakeWebContents(35);
+    const contents = createGuest(35);
     contents.executeJavaScript = async () => {
       throw new Error("Script failed to execute");
     };
@@ -527,7 +521,7 @@ describe("browser automation IPC adapter", () => {
   });
 
   test("does not fall back to DevTools if the guest is destroyed before or during the script probe", async () => {
-    const contents = new FakeWebContents(36);
+    const contents = createGuest(36);
     contents.executeJavaScript = async (code) => {
       if (code === "0") {
         contents.destroy();
@@ -543,7 +537,7 @@ describe("browser automation IPC adapter", () => {
   });
 
   test("does not re-run a failed script through DevTools after the page navigates or reloads", async () => {
-    const contents = new FakeWebContents(37);
+    const contents = createGuest(37);
     contents.url = "https://app.example.com/form";
     contents.executeJavaScript = async (code) => {
       if (code === "submit()") {
@@ -558,7 +552,7 @@ describe("browser automation IPC adapter", () => {
 
     contents.executeJavaScript = async (code) => {
       if (code === "0") {
-        contents.emitStartNavigation(contents.url);
+        contents.emitDidNavigate(contents.url);
       }
       throw new Error("Script failed to execute");
     };
@@ -569,9 +563,13 @@ describe("browser automation IPC adapter", () => {
   });
 
   test("does not dispatch a queued fallback script onto a replacement document", async () => {
-    const contents = new FakeWebContents(39);
+    const contents = createGuest(39);
     contents.url = "https://raw.githubusercontent.com/example/old.txt";
-    contents.executeJavaScript = async () => {
+    const probeRan = deferred<void>();
+    contents.executeJavaScript = async (code) => {
+      if (code === "0") {
+        probeRan.resolve();
+      }
       throw new Error("Script failed to execute");
     };
     contents.debugger.blockedCommandNames.add("Page.captureScreenshot");
@@ -587,9 +585,9 @@ describe("browser automation IPC adapter", () => {
     await screenshotStarted.promise;
 
     const queuedScript = tab.executeJavaScript("readOldDocument()");
-    await flushMicrotasks();
+    await probeRan.promise;
 
-    // A same-URL reload replaces the document while the fallback waits in the queue.
+    // A same-URL reload replaces the document after the probe completes while the fallback waits.
     contents.emitStartNavigation(contents.url);
     contents.debugger.blockedCommandNames.clear();
     contents.debugger.finishNextCommand();
@@ -602,7 +600,7 @@ describe("browser automation IPC adapter", () => {
   });
 
   test("does not stall later tools while a sandboxed evaluation promise is still pending", async () => {
-    const contents = new FakeWebContents(38);
+    const contents = createGuest(38);
     contents.executeJavaScript = async () => {
       throw new Error("Script failed to execute");
     };
