@@ -97,7 +97,7 @@
               // TODO: literal executableExists is a synchronous public capability; move its callers and Windows existence predicates to async together.
               "executable-resolution/executable-resolution.ts": ["existsSync"],
               // Startup and package-layout resolution: locate shipped asset directories, native packages, and server package metadata.
-              "runtime-assets/internal/layout.ts": ["existsSync", "readFileSync", "statSync"],
+              "runtime-assets/internal/layout.ts": ["existsSync", "readFileSync"],
               // TODO: live file-change classification is a synchronous event mapper; move the probe to async event ingestion.
               "server/agent/providers/claude/agent.ts": ["existsSync"],
               // TODO: new-session construction still resolves its project directory synchronously; move preparation before construction.

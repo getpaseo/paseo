@@ -23,15 +23,22 @@ async function fileExists(filePath: string): Promise<boolean> {
   }
 }
 
-async function resolveEsbuildBinaryPath(
-  platform: NodeJS.Platform = process.platform,
-  arch: string = process.arch,
+export interface ResolveEsbuildBinaryOptions {
+  platform?: NodeJS.Platform;
+  arch?: string;
+  resolveFrom?: string;
+}
+
+export async function resolveEsbuildBinaryPath(
+  options: ResolveEsbuildBinaryOptions = {},
 ): Promise<string | null> {
-  const esbuildDir = nativePackageDirectory("esbuild");
-  if (!esbuildDir) {
-    return null;
-  }
-  const platformPkgDir = nativePackageDirectory(`@esbuild/${platform}-${arch}`, esbuildDir);
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const platformPkgDir = nativePackageDirectory(
+    `@esbuild/${platform}-${arch}`,
+    "esbuild",
+    options.resolveFrom ? { resolveFrom: options.resolveFrom } : undefined,
+  );
   if (!platformPkgDir) {
     return null;
   }

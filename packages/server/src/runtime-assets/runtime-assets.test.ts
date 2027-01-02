@@ -246,7 +246,7 @@ describe("runtime-assets: bundledDirectory and onDiskDirectory", () => {
 });
 
 describe("runtime-assets: nativePackageDirectory", () => {
-  it("resolves installed packages from a directory or file anchor, including strict symlinked layouts", () => {
+  it("resolves installed packages directly and via a parent package in strict symlinked layouts", () => {
     const root = createTempDirSync("paseo-native-pkg-strict-");
     const store = path.join(root, ".pnpm", "parent-pkg", "node_modules");
     const parentPkgDir = path.join(store, "parent-pkg");
@@ -268,16 +268,20 @@ describe("runtime-assets: nativePackageDirectory", () => {
       process.platform === "win32" ? "junction" : "dir",
     );
 
-    const resolvedParent = nativePackageDirectory("parent-pkg", entryFile);
-    expect(resolvedParent).toBe(parentPkgDir);
-
-    // Anchoring a chained lookup on the returned package directory resolves its non-hoisted dependency.
-    expect(nativePackageDirectory("@scope/child-native", resolvedParent!)).toBe(childPkgDir);
-    // Also accepts file:// URLs as anchor.
-    expect(nativePackageDirectory("parent-pkg", pathToFileURL(entryFile).href)).toBe(parentPkgDir);
+    expect(nativePackageDirectory("parent-pkg", undefined, { resolveFrom: entryFile })).toBe(
+      parentPkgDir,
+    );
+    expect(
+      nativePackageDirectory("@scope/child-native", "parent-pkg", { resolveFrom: entryFile }),
+    ).toBe(childPkgDir);
+    expect(
+      nativePackageDirectory("@scope/child-native", "parent-pkg", {
+        resolveFrom: pathToFileURL(entryFile).href,
+      }),
+    ).toBe(childPkgDir);
   });
 
-  it("rewrites app.asar paths to app.asar.unpacked and chains through unpacked package dirs when manifests stay in app.asar", () => {
+  it("rewrites only the final resolved package directory to app.asar.unpacked and returns null if absent on disk", () => {
     const resourcesDir = createTempDirSync("paseo-native-pkg-asar-");
     const asarNodeModules = path.join(resourcesDir, "app.asar", "node_modules");
     const unpackedNodeModules = path.join(resourcesDir, "app.asar.unpacked", "node_modules");
@@ -300,25 +304,33 @@ describe("runtime-assets: nativePackageDirectory", () => {
       name: "@esbuild/linux-x64",
       version: "0.25.12",
     });
-    // Only the platform binary directory is unpacked; esbuild itself and manifests stay in app.asar.
+    // Only the platform binary directory is unpacked; esbuild itself stays inside app.asar.
     mkdirSync(path.join(unpackedEsbuildPlatformDir, "bin"), { recursive: true });
     writeFileSync(path.join(unpackedEsbuildPlatformDir, "bin", "esbuild"), "bin", "utf8");
 
-    const esbuildDir = nativePackageDirectory("esbuild", serverEntry);
-    expect(esbuildDir).toBe(path.join(unpackedNodeModules, "esbuild"));
+    // esbuild has no unpacked directory on disk, so looking it up directly returns null.
+    expect(nativePackageDirectory("esbuild", undefined, { resolveFrom: serverEntry })).toBeNull();
 
-    // Chaining from the rewritten app.asar.unpacked path falls back to app.asar for resolution
-    // and rewrites the resolved platform package back to app.asar.unpacked.
-    const platformDir = nativePackageDirectory("@esbuild/linux-x64", esbuildDir!);
-    expect(platformDir).toBe(unpackedEsbuildPlatformDir);
+    // Resolving the native platform package via esbuild anchors on esbuild's manifest in app.asar
+    // and returns the real unpacked directory on disk.
+    expect(
+      nativePackageDirectory("@esbuild/linux-x64", "esbuild", { resolveFrom: serverEntry }),
+    ).toBe(unpackedEsbuildPlatformDir);
   });
 
-  it("returns null when the package is not installed", () => {
+  it("returns null when the package or its parent is not installed", () => {
     const emptyDir = createTempDirSync("paseo-native-pkg-missing-");
     const entry = path.join(emptyDir, "entry.js");
     writeFileSync(entry, "", "utf8");
 
-    expect(nativePackageDirectory("definitely-not-installed-paseo-pkg", entry)).toBeNull();
+    expect(
+      nativePackageDirectory("definitely-not-installed-paseo-pkg", undefined, {
+        resolveFrom: entry,
+      }),
+    ).toBeNull();
+    expect(
+      nativePackageDirectory("@esbuild/linux-x64", "esbuild", { resolveFrom: entry }),
+    ).toBeNull();
   });
 });
 

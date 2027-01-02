@@ -1,7 +1,9 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { Logger } from "pino";
+
+import { writeFileAtomic, type AtomicFileRuntime } from "../../../../atomic-file.js";
 
 import type {
   TurnDetectionProvider,
@@ -21,7 +23,11 @@ const SILERO_VAD_FILE = "silero_vad.onnx";
  * read it. The bundled asset lives inside Electron's app.asar which native C++
  * cannot open, so we copy it out on first run using Node.js fs (asar-aware).
  */
-export async function ensureSileroVadModel(modelsDir: string, logger: Logger): Promise<string> {
+export async function ensureSileroVadModel(
+  modelsDir: string,
+  logger: Logger,
+  atomicWriteOptions?: Partial<AtomicFileRuntime>,
+): Promise<string> {
   const destDir = path.join(modelsDir, SILERO_VAD_DIR);
   const destPath = path.join(destDir, SILERO_VAD_FILE);
 
@@ -33,8 +39,7 @@ export async function ensureSileroVadModel(modelsDir: string, logger: Logger): P
   }
 
   const bundledPath = resolveBundledSileroVadModelPath();
-  await mkdir(destDir, { recursive: true });
-  await writeFile(destPath, await readFile(bundledPath));
+  await writeFileAtomic(destPath, await readFile(bundledPath), atomicWriteOptions);
   logger.info({ destPath }, "Copied Silero VAD model to models directory");
   return destPath;
 }

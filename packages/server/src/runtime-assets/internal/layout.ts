@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,13 +17,17 @@ export type BundledDirectoryName =
 export type OnDiskDirectoryName = "builtin-plugins";
 
 export interface ServerPackageInfo {
-  root: string | null;
+  root: string;
   version: string;
 }
 
 export interface RuntimeLayoutOptions {
   moduleUrl?: string | URL;
   resourcesPath?: string;
+}
+
+export interface NativePackageOptions {
+  resolveFrom?: string;
 }
 
 export class ServerPackageResolutionError extends Error {
@@ -95,49 +99,18 @@ function rewriteAsarToUnpacked(targetPath: string): string {
   )}`;
 }
 
-function rewriteUnpackedToAsar(targetPath: string): string | null {
-  const index = targetPath.indexOf(UNPACKED_ASAR_SEGMENT);
-  if (index === -1) {
-    return null;
-  }
-  return `${targetPath.slice(0, index)}${ASAR_SEGMENT}${targetPath.slice(
-    index + UNPACKED_ASAR_SEGMENT.length,
-  )}`;
-}
-
-function toRequireAnchor(from: string): string {
-  const fromPath = from.startsWith("file:") ? fileURLToPath(from) : from;
-  for (const candidate of [fromPath, rewriteUnpackedToAsar(fromPath)]) {
-    if (!candidate) continue;
-    try {
-      if (statSync(candidate).isDirectory()) {
-        return path.join(fromPath, "package.json");
-      }
-      return fromPath;
-    } catch {
-      // Try next candidate.
-    }
-  }
-  // When neither path exists on disk (e.g. a rewritten app.asar.unpacked package dir),
-  // treat paths without a module/manifest extension as package directories.
-  if (/\.[cm]?[jt]s$|\.json$/i.test(fromPath)) {
-    return fromPath;
-  }
-  return path.join(fromPath, "package.json");
+function toFilePath(location: string): string {
+  return location.startsWith("file:") ? fileURLToPath(location) : location;
 }
 
 function resolvePackageManifest(name: string, anchor: string): string | null {
   const manifestSpecifier = `${name}/package.json`;
-  for (const candidateAnchor of [anchor, rewriteUnpackedToAsar(anchor)]) {
-    if (!candidateAnchor) continue;
-    try {
-      const req = createRequire(candidateAnchor);
-      return req.resolve(manifestSpecifier);
-    } catch {
-      // Try next candidate anchor.
-    }
+  try {
+    const req = createRequire(anchor);
+    return req.resolve(manifestSpecifier);
+  } catch {
+    return null;
   }
-  return null;
 }
 
 function readMatchingPackageVersion(
@@ -240,15 +213,29 @@ export function onDiskDirectory(name: OnDiskDirectoryName, options?: RuntimeLayo
 
 /**
  * Root of an installed native package as a real directory on disk (rewriting `app.asar`
- * to `app.asar.unpacked` in Electron). Returns `null` when the package is not installed.
+ * to `app.asar.unpacked` in Electron). When `from` is provided, resolves `name` through
+ * that parent package's manifest so strict package managers and Electron ASAR layouts
+ * anchor on the parent's dependency graph while rewriting only the final directory.
+ * Returns `null` when the package or its on-disk directory is absent.
  */
-export function nativePackageDirectory(name: string, from?: string): string | null {
-  const anchor = from ? toRequireAnchor(from) : fileURLToPath(import.meta.url);
-  const manifestPath = resolvePackageManifest(name, anchor);
+export function nativePackageDirectory(
+  name: string,
+  from?: string,
+  options?: NativePackageOptions,
+): string | null {
+  const baseAnchor = options?.resolveFrom
+    ? toFilePath(options.resolveFrom)
+    : fileURLToPath(import.meta.url);
+  const resolutionAnchor = from ? resolvePackageManifest(from, baseAnchor) : baseAnchor;
+  if (!resolutionAnchor) {
+    return null;
+  }
+  const manifestPath = resolvePackageManifest(name, resolutionAnchor);
   if (!manifestPath) {
     return null;
   }
-  return rewriteAsarToUnpacked(path.dirname(manifestPath));
+  const directory = rewriteAsarToUnpacked(path.dirname(manifestPath));
+  return existsSync(directory) ? directory : null;
 }
 
 /** This server package's root directory and version. */
