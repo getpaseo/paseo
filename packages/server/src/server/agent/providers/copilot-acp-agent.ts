@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import type { SessionConfigOption } from "@agentclientprotocol/sdk";
+import { methods, type SessionConfigOption } from "@agentclientprotocol/sdk";
 
 import type {
   AgentCapabilityFlags,
@@ -270,11 +270,11 @@ export async function writeCopilotProviderMode(
   if (!requestsAllowAll) {
     return { handled: false };
   }
-  await context.connection.setSessionMode({
+  await context.connection.agent.request(methods.agent.session.setMode, {
     sessionId: context.sessionId,
     modeId: COPILOT_AGENT_MODE_ID,
   });
-  const response = await context.connection.setSessionConfigOption({
+  const response = await context.connection.agent.request(methods.agent.session.setConfigOption, {
     sessionId: context.sessionId,
     configId: COPILOT_ALLOW_ALL_CONFIG_ID,
     value: COPILOT_ALLOW_ALL_ON,
@@ -295,7 +295,7 @@ export async function beforeCopilotModeWriter(
   ) {
     return {};
   }
-  const response = await context.connection.setSessionConfigOption({
+  const response = await context.connection.agent.request(methods.agent.session.setConfigOption, {
     sessionId: context.sessionId,
     configId: COPILOT_ALLOW_ALL_CONFIG_ID,
     value: COPILOT_ALLOW_ALL_OFF,
