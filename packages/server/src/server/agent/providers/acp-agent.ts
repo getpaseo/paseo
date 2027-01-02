@@ -4368,13 +4368,22 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     if (!requested || requested === this.thinkingOptionId) {
       return;
     }
-    if (modelChanged && !this.initialHandle && !this.thinkingOptionWriter) {
+    if (!this.thinkingOptionWriter) {
       const option = findSelectConfigOption({
         configOptions: this.configOptions,
         category: "thought_level",
         value: requested,
       });
-      if (!findSelectConfigChoice({ option, value: requested })) {
+      if (modelChanged && !this.initialHandle && !findSelectConfigChoice({ option, value: requested })) {
+        return;
+      }
+      // A saved thinkingOptionId can become unavailable on resume when the session model
+      // omits thought_level (e.g. a custom ACP provider whose startup model had it) (#15958).
+      if (this.initialHandle && (!option || (modelChanged && !findSelectConfigChoice({ option, value: requested })))) {
+        this.logger.warn(
+          { requested, current: this.thinkingOptionId, model: this.currentModel },
+          "Saved ACP thinking option is unavailable on resume; keeping the provider's current value",
+        );
         return;
       }
     }
