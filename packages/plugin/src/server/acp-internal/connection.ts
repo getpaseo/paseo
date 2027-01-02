@@ -938,6 +938,15 @@ class AcpRuntime {
   private emit: (event: ProviderEvent) => void;
   private readonly messages = new Map<string, string>();
   private readonly toolCalls = new Map<string, AcpToolCallState>();
+  /** Message ids streamed during the current turn; earlier turns are pruned when a turn ends. */
+  private readonly turnMessageIds = new Set<string>();
+  /** Tool call ids touched during the current turn; earlier calls are pruned when a turn ends. */
+  private readonly turnToolCallIds = new Set<string>();
+  /**
+   * Terminal status of calls pruned from `toolCalls`, so a late partial update cannot make a
+   * finished call look pending and keep a deferred turn open.
+   */
+  private readonly prunedToolCallStatus = new Map<string, "completed" | "failed">();
   private mcpServerNames: readonly string[] = [];
   private readonly liveOpenToolIds = new Set<string>();
   /** IDs of calls that were open when `toolCallTimeline` replaced them; also suppressed on cancel. */
@@ -1596,6 +1605,8 @@ class AcpRuntime {
         throw new Error("ACP session is closed");
       }
     }
+    this.turnMessageIds.clear();
+    this.turnToolCallIds.clear();
     const turnId = `acp:${input.prompt.clientMessageId}`;
     const prompt = this.acceptPrompt(input.prompt, turnId);
     this.emit({
@@ -1739,7 +1750,18 @@ class AcpRuntime {
     this.finishPromptTurn(turnId, "canceled", undefined, {
       suppressTrailingToolEcho: true,
     });
+    // close() kept the turn's state so finishing it above could emit the canceled tool rows.
+    this.clearTurnState();
     if (emitRetired) this.options.onRetired?.(error);
+  }
+
+  /** Drops the per-turn message and tool call maps once no turn needs them to report its end. */
+  private clearTurnState(): void {
+    this.messages.clear();
+    this.toolCalls.clear();
+    this.prunedToolCallStatus.clear();
+    this.turnMessageIds.clear();
+    this.turnToolCallIds.clear();
   }
 
   private whenCloseSettles(): Promise<void> | null {
@@ -2231,6 +2253,7 @@ class AcpRuntime {
       ).catch(() => undefined);
     }
     await this.close();
+    this.clearTurnState();
   }
 
   /** Closes any open ACP child sessions on the provider connection before the root closes. */
@@ -2262,6 +2285,9 @@ class AcpRuntime {
     const closingObservers = this.closeObservers();
     if (closingObservers) await closingObservers;
     this.settlePendingWork();
+    // A retired turn still needs toolCalls to emit its canceled rows in finalizeRetiredTurn,
+    // which runs after close() resolves; keep them while a turn or pending retirement awaits it.
+    if (!this.activePrompt && !this.pendingRetirement) this.clearTurnState();
     await this.closeConnector(options);
     const child = this.child;
     if (!child || this.processFailed) return;
@@ -3011,6 +3037,7 @@ class AcpRuntime {
         this.startPostResponseMessage(this.activePrompt);
       }
       const id = this.resolveChunkId(update.sessionUpdate, update.messageId);
+      this.turnMessageIds.add(id);
       const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
       this.messages.set(id, text);
       this.recordLastAssistantMessage(
@@ -3053,6 +3080,7 @@ class AcpRuntime {
     this.fallbackChunkIds.delete("agent_thought_chunk");
     if (update.content.type !== "text") return;
     const id = this.resolveChunkId("user_message_chunk", update.messageId);
+    this.turnMessageIds.add(id);
     const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
     this.messages.set(id, text);
     this.emit({
@@ -3224,7 +3252,13 @@ class AcpRuntime {
     sessionId: string;
     tool: AcpToolCallPresentation | undefined;
   }): AcpToolCallPresentation & { context: AcpToolCallContext } {
-    const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
+    // Terminal status of a pruned call is only known for this session's own calls; another
+    // session (a subagent) can reuse an id without inheriting that status.
+    const prunedStatus =
+      tool === undefined && sessionId === this.options.boundarySessionId
+        ? this.prunedToolCallStatus.get(update.toolCallId)
+        : undefined;
+    const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames, prunedStatus);
     const context: AcpToolCallContext = {
       sessionId,
       mcpServerNames: this.mcpServerNames,
@@ -3348,7 +3382,9 @@ class AcpRuntime {
     }
     if (update.sessionUpdate === "tool_call") {
       this.canceledToolCallIds.delete(update.toolCallId);
+      this.prunedToolCallStatus.delete(update.toolCallId);
     }
+    this.turnToolCallIds.add(update.toolCallId);
     const tool = this.toolCalls.get(update.toolCallId);
     const current = tool?.presentation;
     const wasOpenQualifying =
@@ -4094,6 +4130,7 @@ class AcpRuntime {
     for (const observer of this.observers) {
       this.runObserverSync("onTurnEnd", () => observer.onTurnEnd?.(outcome));
     }
+    this.prunePreviousTurns();
     if (state === "failed") {
       this.emit({
         type: "session.turn",
@@ -4110,6 +4147,26 @@ class AcpRuntime {
       turnId,
       state,
     });
+  }
+
+  /**
+   * Drops streamed-message and tool-call state left by earlier turns. The turn that just ended
+   * stays in both maps while it is the one on screen; a later turn's end removes it. Calls still
+   * running in the background (live open tools) are kept so their updates keep merging.
+   */
+  private prunePreviousTurns(): void {
+    for (const id of this.messages.keys()) {
+      if (!this.turnMessageIds.has(id)) this.messages.delete(id);
+    }
+    for (const [id, tool] of this.toolCalls) {
+      if (!this.turnToolCallIds.has(id) && !this.liveOpenToolIds.has(id)) {
+        const status = tool.presentation.status;
+        if (status === "completed" || status === "failed") {
+          this.prunedToolCallStatus.set(id, status);
+        }
+        this.toolCalls.delete(id);
+      }
+    }
   }
 
   private acceptPrompt(input: ProviderPrompt, turnId: string): ContentBlock[] {
@@ -4888,6 +4945,7 @@ function mergeToolCallSnapshot(
   update: ToolCall | ToolCallUpdate,
   current: AcpToolCallSnapshot | undefined,
   mcpServerNames: readonly string[],
+  prunedStatus?: AcpToolCallSnapshot["status"],
 ): AcpToolCallSnapshot {
   const name = firstText(update.name, current?.name);
   const mcp = name ? parseMcpToolName(name, mcpServerNames) : undefined;
@@ -4897,7 +4955,7 @@ function mergeToolCallSnapshot(
     ...(mcp ? { mcp } : {}),
     title: firstText(update.title, current?.title, update.name) ?? "Tool call",
     kind: firstText(update.kind, current?.kind),
-    status: firstDefined(update.status, current?.status, "pending") ?? "pending",
+    status: firstDefined(update.status, current?.status, prunedStatus, "pending") ?? "pending",
     input: jsonValue(firstDefined(update.rawInput, current?.input, null)),
     output: jsonValue(firstDefined(update.rawOutput, current?.output, null)),
     locations: update.locations?.map((location) => location.path) ?? current?.locations ?? [],
