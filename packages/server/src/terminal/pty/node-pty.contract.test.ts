@@ -10,7 +10,14 @@ import {
 } from "../../test-utils/tcp-test-program.js";
 import { createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
 import { createNodePtyBackend } from "./index.js";
-import { describePtyContract, type PtyContractProgram } from "./testing/pty-contract.js";
+import {
+  assertExactManyLinesOutput,
+  assertExactUtf8Output,
+  assertScreenRenderedManyLinesOutput,
+  assertScreenRenderedUtf8Output,
+  describePtyContract,
+  type LivePtyContractProgram,
+} from "./testing/pty-contract.js";
 
 const tempDirs: string[] = [];
 let portCounter = 0;
@@ -41,7 +48,7 @@ function buildEnv(): Record<string, string> {
 function createTcpBackedProgram(
   dir: string,
   options: { ignoreSighup: boolean },
-): PtyContractProgram {
+): LivePtyContractProgram {
   const portFile = join(dir, `program-${++portCounter}.port`);
   const script = buildTcpTestProgramScript(portFile, {
     ignoreSighup: options.ignoreSighup,
@@ -77,7 +84,10 @@ describePtyContract("node-pty backend contract", () => {
     cwd,
     env: buildEnv(),
     largeInputBytes: windows ? 20_000 : 1_000_000,
-    exactUtf8Bytes: !windows,
+    assertManyLinesOutput: windows
+      ? assertScreenRenderedManyLinesOutput
+      : assertExactManyLinesOutput,
+    assertUtf8Output: windows ? assertScreenRenderedUtf8Output : assertExactUtf8Output,
     programs: {
       forever: () => createTcpBackedProgram(cwd, { ignoreSighup: false }),
       stubborn: () => createTcpBackedProgram(cwd, { ignoreSighup: true }),

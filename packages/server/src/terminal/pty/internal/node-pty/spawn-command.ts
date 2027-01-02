@@ -74,11 +74,9 @@ export function assertPosixCommandExecutable(
 
   const pathKey = getPathEnvKey(env);
   const rawPath = pathKey !== undefined ? env[pathKey] : "/bin:/usr/bin";
-  if (rawPath) {
+  if (rawPath !== undefined) {
+    // On POSIX, an empty PATH entry (e.g. `:/usr/bin`, `/usr/bin:`, or `""`) refers to cwd.
     for (const entry of rawPath.split(delimiter)) {
-      if (!entry) {
-        continue;
-      }
       if (isExecutableFile(resolvePath(cwd, entry, command))) {
         return;
       }

@@ -5,10 +5,13 @@ import type { Pty, PtyBackend, PtyCloseBudget, PtyExit } from "../index.js";
 export interface PtyContractProgram {
   command: string;
   args: readonly string[];
-  /** Optional probe verifying whether the launched program is currently alive. */
-  isAlive?: () => Promise<boolean>;
   /** Optional cleanup invoked if a test fails before closing the program. */
   cleanup?: () => Promise<void>;
+}
+
+export interface LivePtyContractProgram extends PtyContractProgram {
+  /** Verifies whether the launched program is currently alive. */
+  isAlive: () => Promise<boolean>;
 }
 
 export interface PtyContractHarness {
@@ -16,10 +19,13 @@ export interface PtyContractHarness {
   readonly cwd: string;
   readonly env: Record<string, string>;
   readonly largeInputBytes: number;
-  readonly exactUtf8Bytes: boolean;
+  /** Verifies burst-line output according to the backend's byte-stream vs ConPTY rendering model. */
+  readonly assertManyLinesOutput: (stripped: string) => void;
+  /** Verifies multibyte UTF-8 output according to the backend's rendering model. */
+  readonly assertUtf8Output: (raw: string, stripped: string, chunk: string, repeat: number) => void;
   readonly programs: {
-    forever(): PtyContractProgram;
-    stubborn(): PtyContractProgram;
+    forever(): LivePtyContractProgram;
+    stubborn(): LivePtyContractProgram;
     manyLines(count: number): PtyContractProgram;
     exitWith(code: number): PtyContractProgram;
     reportSize(): PtyContractProgram;
@@ -63,6 +69,43 @@ function replyToConptyQueries(pty: Pty, chunk: string): void {
   if (chunk.includes("\x1b[6n")) {
     pty.write("\x1b[1;1R");
   }
+}
+
+export function assertExactManyLinesOutput(stripped: string): void {
+  const firstLineIndex = stripped.indexOf("line-0");
+  const midLineIndex = stripped.indexOf("line-1999");
+  const finalLineIndex = stripped.lastIndexOf("line-3999");
+  const lastIndex = stripped.lastIndexOf("LAST");
+  expect(firstLineIndex).toBeGreaterThanOrEqual(0);
+  expect(midLineIndex).toBeGreaterThan(firstLineIndex);
+  expect(finalLineIndex).toBeGreaterThan(midLineIndex);
+  expect(lastIndex).toBeGreaterThan(finalLineIndex);
+}
+
+export function assertScreenRenderedManyLinesOutput(stripped: string): void {
+  const finalLineIndex = stripped.lastIndexOf("line-3999");
+  const lastIndex = stripped.lastIndexOf("LAST");
+  expect(finalLineIndex).toBeGreaterThanOrEqual(0);
+  expect(lastIndex).toBeGreaterThan(finalLineIndex);
+}
+
+export function assertExactUtf8Output(
+  raw: string,
+  stripped: string,
+  chunk: string,
+  repeat: number,
+): void {
+  expect(raw).not.toContain("\ufffd");
+  expect(stripped).toContain(chunk);
+  expect(raw).toBe(chunk.repeat(repeat) + "END");
+}
+
+export function assertScreenRenderedUtf8Output(raw: string, stripped: string, chunk: string): void {
+  expect(raw).not.toContain("\ufffd");
+  const firstChunkIndex = stripped.indexOf(chunk);
+  const endIndex = stripped.lastIndexOf("END");
+  expect(firstChunkIndex).toBeGreaterThanOrEqual(0);
+  expect(endIndex).toBeGreaterThan(firstChunkIndex);
 }
 
 export function describePtyContract(
@@ -141,15 +184,11 @@ export function describePtyContract(
         expect(session.pty.pid).not.toBeNull();
         expect(session.pty.pid!).toBeGreaterThan(0);
         expect(await waitUntil(() => stripAnsi(session.text).includes("READY"))).toBe(true);
-        if (program.isAlive) {
-          expect(await program.isAlive()).toBe(true);
-        }
+        expect(await program.isAlive()).toBe(true);
 
         await session.pty.close(DEFAULT_CLOSE_BUDGET);
 
-        if (program.isAlive) {
-          expect(await program.isAlive()).toBe(false);
-        }
+        expect(await program.isAlive()).toBe(false);
       } finally {
         await session.pty.close(DEFAULT_CLOSE_BUDGET);
         await program.cleanup?.();
@@ -161,18 +200,7 @@ export function describePtyContract(
       const session = spawnProgram(harness, harness.programs.manyLines(4_000));
       await session.exited;
 
-      const stripped = stripAnsi(session.text);
-      const lastIndex = stripped.lastIndexOf("LAST");
-      const finalLineIndex = stripped.lastIndexOf("line-3999");
-      expect(finalLineIndex).toBeGreaterThanOrEqual(0);
-      expect(lastIndex).toBeGreaterThan(finalLineIndex);
-      if (harness.exactUtf8Bytes) {
-        const firstLineIndex = stripped.indexOf("line-0");
-        const midLineIndex = stripped.indexOf("line-1999");
-        expect(firstLineIndex).toBeGreaterThanOrEqual(0);
-        expect(midLineIndex).toBeGreaterThan(firstLineIndex);
-        expect(finalLineIndex).toBeGreaterThan(midLineIndex);
-      }
+      harness.assertManyLinesOutput(stripAnsi(session.text));
       expect(session.exits).toHaveLength(1);
       expect(session.afterExitChunks).toBe(0);
     }, 20_000);
@@ -246,9 +274,7 @@ export function describePtyContract(
         await Promise.all([first, second]);
 
         // Assert the program is already gone as soon as close() resolves (before any settle wait).
-        if (program.isAlive) {
-          expect(await program.isAlive()).toBe(false);
-        }
+        expect(await program.isAlive()).toBe(false);
         await new Promise((resolve) => setTimeout(resolve, 150));
 
         expect(session.exits).toHaveLength(1);
@@ -264,15 +290,11 @@ export function describePtyContract(
       const session = spawnProgram(harness, program);
       try {
         expect(await waitUntil(() => stripAnsi(session.text).includes("READY"))).toBe(true);
-        if (program.isAlive) {
-          expect(await program.isAlive()).toBe(true);
-        }
+        expect(await program.isAlive()).toBe(true);
 
         await session.pty.close({ gracefulTimeoutMs: 300, forceTimeoutMs: 1_500 });
 
-        if (program.isAlive) {
-          expect(await program.isAlive()).toBe(false);
-        }
+        expect(await program.isAlive()).toBe(false);
         expect(session.exits).toHaveLength(1);
       } finally {
         await session.pty.close(DEFAULT_CLOSE_BUDGET);
@@ -287,15 +309,7 @@ export function describePtyContract(
       const session = spawnProgram(harness, harness.programs.utf8Burst(chunk, repeat));
       await session.exited;
 
-      expect(session.text).not.toContain("\ufffd");
-      const stripped = stripAnsi(session.text);
-      const firstChunkIndex = stripped.indexOf(chunk);
-      const endIndex = stripped.lastIndexOf("END");
-      expect(firstChunkIndex).toBeGreaterThanOrEqual(0);
-      expect(endIndex).toBeGreaterThan(firstChunkIndex);
-      if (harness.exactUtf8Bytes) {
-        expect(session.text).toBe(chunk.repeat(repeat) + "END");
-      }
+      harness.assertUtf8Output(session.text, stripAnsi(session.text), chunk, repeat);
     }, 20_000);
 
     it("10. delivers large input payloads intact", async () => {
@@ -326,33 +340,25 @@ export function describePtyContract(
       expect(stripAnsi(session.text)).toContain(JSON.stringify(argv));
     }, 20_000);
 
-    it("12. rejects a missing program with a launch error or a single numeric non-zero exit", async () => {
+    it("12. rejects a missing program synchronously with a launch error", () => {
       const harness = createHarness();
       const program = harness.programs.missing();
+
       let thrownError: unknown = null;
-      let exits: PtyExit[] = [];
       try {
-        const session = spawnProgram(harness, program);
-        await session.exited;
-        exits = session.exits;
+        spawnProgram(harness, program);
       } catch (error) {
         thrownError = error;
       }
 
-      if (thrownError !== null) {
-        expect(thrownError).toBeInstanceOf(Error);
-        const err = thrownError as NodeJS.ErrnoException;
-        const isExpectedLaunchError =
-          err.code === "ENOENT" || /file not found|enoent|cannot find/i.test(err.message);
-        expect(
-          isExpectedLaunchError,
-          `Unexpected non-launch error: ${err.name}: ${err.message}`,
-        ).toBe(true);
-      } else {
-        expect(exits).toHaveLength(1);
-        expect(typeof exits[0].exitCode).toBe("number");
-        expect(exits[0].exitCode).not.toBe(0);
-      }
+      expect(thrownError).toBeInstanceOf(Error);
+      const err = thrownError as NodeJS.ErrnoException;
+      const isExpectedLaunchError =
+        err.code === "ENOENT" || /file not found|enoent|cannot find/i.test(err.message);
+      expect(
+        isExpectedLaunchError,
+        `Unexpected non-launch error: ${err.name}: ${err.message}`,
+      ).toBe(true);
     }, 20_000);
   });
 }

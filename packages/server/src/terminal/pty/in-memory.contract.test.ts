@@ -1,5 +1,9 @@
 import { createInMemoryPtyBackend } from "./testing/in-memory-pty.js";
-import { describePtyContract } from "./testing/pty-contract.js";
+import {
+  assertExactManyLinesOutput,
+  assertExactUtf8Output,
+  describePtyContract,
+} from "./testing/pty-contract.js";
 
 function createMissingProgramError(command: string): NodeJS.ErrnoException {
   const error = new Error(`spawn ${command} ENOENT`) as NodeJS.ErrnoException;
@@ -124,7 +128,8 @@ describePtyContract("in-memory PTY backend contract", () => {
     cwd: "/in-memory",
     env: {},
     largeInputBytes: 1_000_000,
-    exactUtf8Bytes: true,
+    assertManyLinesOutput: assertExactManyLinesOutput,
+    assertUtf8Output: assertExactUtf8Output,
     programs: {
       forever: () => createTrackedProgram("forever"),
       stubborn: () => createTrackedProgram("stubborn"),

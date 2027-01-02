@@ -402,17 +402,24 @@ describe.runIf(isPlatform("linux", "darwin"))("assertPosixCommandExecutable", ()
     expect((caught as NodeJS.ErrnoException).code).toBe("ENOENT");
   });
 
-  it("resolves relative paths and relative PATH entries against the terminal cwd", () => {
+  it("resolves relative paths, relative PATH entries, and empty POSIX PATH entries against cwd", () => {
     const dir = createManagedTempDir("pty-posix-rel-");
     mkdirSync(join(dir, "bin"));
-    const script = join(dir, "bin", "tool");
-    writeFileSync(script, "#!/bin/sh\nexit 0\n");
-    chmodSync(script, 0o755);
+    const nestedScript = join(dir, "bin", "tool");
+    writeFileSync(nestedScript, "#!/bin/sh\nexit 0\n");
+    chmodSync(nestedScript, 0o755);
+    const cwdScript = join(dir, "cwd-tool");
+    writeFileSync(cwdScript, "#!/bin/sh\nexit 0\n");
+    chmodSync(cwdScript, 0o755);
 
     expect(() => assertPosixCommandExecutable("./bin/tool", dir, {})).not.toThrow();
     expect(() =>
       assertPosixCommandExecutable("tool", dir, { PATH: `bin${delimiter}/usr/bin` }),
     ).not.toThrow();
+    expect(() =>
+      assertPosixCommandExecutable("cwd-tool", dir, { PATH: `${delimiter}/usr/bin` }),
+    ).not.toThrow();
+    expect(() => assertPosixCommandExecutable("cwd-tool", dir, { PATH: "" })).not.toThrow();
   });
 });
 
