@@ -25,6 +25,7 @@ import { vscodiumTarget } from "./targets/vscodium.js";
 import { vscodeInsidersTarget } from "./targets/vscode-insiders.js";
 import { vscodeTarget } from "./targets/vscode.js";
 import { webstormTarget } from "./targets/webstorm.js";
+import { wincTarget } from "./targets/winc.js";
 import { xcodeTarget } from "./targets/xcode.js";
 import { zedTarget } from "./targets/zed.js";
 
@@ -36,6 +37,7 @@ export const EDITOR_TARGETS: readonly EditorTarget[] = [
   vscodeInsidersTarget,
   vscodiumTarget,
   zedTarget,
+  wincTarget,
   antigravityTarget,
   androidStudioTarget,
   xcodeTarget,
