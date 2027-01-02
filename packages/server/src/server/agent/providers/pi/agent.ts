@@ -1634,21 +1634,72 @@ export class PiRpcAgentSession implements AgentSession {
       throw new Error(`No pending permission request with id '${requestId}'`);
     }
 
+    this.resolveExtensionUiRequest(request, response, {
+      notifyRuntime: true,
+      emitResolved: true,
+      turnId: this.currentTurnIdForEvent(),
+    });
+  }
+
+  private isInterruptingCurrentTurn(): boolean {
+    return (
+      this.interruptingTurn !== null &&
+      this.currentTurnIdForEvent() === this.interruptingTurn.turnId
+    );
+  }
+
+  private registerExtensionUiRequest(request: AgentPermissionRequest): void {
+    if (this.closed) {
+      return;
+    }
+    if (this.isInterruptingCurrentTurn()) {
+      // Stop is already in flight for this turn; immediately cancel any late dialog
+      // (e.g. ctx.ui.editor without an AbortSignal) so session.abort() cannot hang.
+      this.resolveExtensionUiRequest(
+        request,
+        { behavior: "deny", message: "Interrupted" },
+        { notifyRuntime: true, emitResolved: false },
+      );
+      return;
+    }
+    this.pendingExtensionUiRequests.set(request.id, request);
+    this.emit({
+      type: "permission_requested",
+      provider: this.provider,
+      request,
+      turnId: this.currentTurnIdForEvent(),
+    });
+  }
+
+  private resolveExtensionUiRequest(
+    request: AgentPermissionRequest,
+    response: AgentPermissionResponse,
+    options: {
+      notifyRuntime: boolean;
+      emitResolved: boolean;
+      turnId?: string;
+    },
+  ): void {
+    // Validate and map before removing so an invalid allow leaves the dialog answerable.
     const mapped = this.extensionHost.respondToPermission(request, response);
-    const replies = mapped?.responses ?? [
-      { id: requestId, response: buildExtensionUiResponse(request, response) },
-    ];
-    this.pendingExtensionUiRequests.delete(requestId);
+    const replies = options.notifyRuntime
+      ? (mapped?.responses ?? [
+          { id: request.id, response: buildExtensionUiResponse(request, response) },
+        ])
+      : [];
+    this.pendingExtensionUiRequests.delete(request.id);
     for (const reply of replies) {
       this.runtimeSession.respondToExtensionUiRequest(reply.id, reply.response);
     }
-    this.emit({
-      type: "permission_resolved",
-      provider: this.provider,
-      requestId,
-      resolution: response,
-      turnId: this.currentTurnIdForEvent(),
-    });
+    if (options.emitResolved) {
+      this.emit({
+        type: "permission_resolved",
+        provider: this.provider,
+        requestId: request.id,
+        resolution: response,
+        turnId: options.turnId,
+      });
+    }
   }
 
   private cancelPendingExtensionUiRequests(
@@ -1667,25 +1718,7 @@ export class PiRpcAgentSession implements AgentSession {
       if (!request) {
         continue;
       }
-      this.pendingExtensionUiRequests.delete(requestId);
-      const mapped = this.extensionHost.respondToPermission(request, resolution);
-      if (options.notifyRuntime) {
-        const replies = mapped?.responses ?? [
-          { id: requestId, response: buildExtensionUiResponse(request, resolution) },
-        ];
-        for (const reply of replies) {
-          this.runtimeSession.respondToExtensionUiRequest(reply.id, reply.response);
-        }
-      }
-      if (options.emitResolved) {
-        this.emit({
-          type: "permission_resolved",
-          provider: this.provider,
-          requestId,
-          resolution,
-          turnId: options.turnId,
-        });
-      }
+      this.resolveExtensionUiRequest(request, resolution, options);
     }
   }
 
@@ -2394,17 +2427,10 @@ export class PiRpcAgentSession implements AgentSession {
       mapped?.type === "permission"
         ? mapped.request
         : mapExtensionUiRequestToPermission(event, { provider: this.provider, label: "Pi" });
-    if (!request || this.closed) {
+    if (!request) {
       return;
     }
-
-    this.pendingExtensionUiRequests.set(request.id, request);
-    this.emit({
-      type: "permission_requested",
-      provider: this.provider,
-      request,
-      turnId: this.currentTurnIdForEvent(),
-    });
+    this.registerExtensionUiRequest(request);
   }
 
   private handleCommandOutput(textValue: unknown): void {
@@ -2743,14 +2769,8 @@ export class PiRpcAgentSession implements AgentSession {
       },
       this.provider,
     );
-    if (request && !this.closed) {
-      this.pendingExtensionUiRequests.set(request.id, request);
-      this.emit({
-        type: "permission_requested",
-        provider: this.provider,
-        request,
-        turnId: this.currentTurnIdForEvent(),
-      });
+    if (request) {
+      this.registerExtensionUiRequest(request);
     }
     this.emitToolCallEvent(call, "running", null);
   }

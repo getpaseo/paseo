@@ -3781,6 +3781,85 @@ describe("PiRpcAgentSession steering", () => {
     expect(await session.canStopRuntime!()).toBe(true);
   });
 
+  test("cancels a dialog that opens while abort is pending without cancelling a subsequent autonomous turn", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const { turnId } = await session.startTurn("work");
+
+    const lateDialogCancelled = Promise.withResolvers<void>();
+    const originalRespond = fakeSession.respondToExtensionUiRequest.bind(fakeSession);
+    fakeSession.respondToExtensionUiRequest = (id, response) => {
+      originalRespond(id, response);
+      if (id === "late-editor" && response.cancelled === true) {
+        lateDialogCancelled.resolve();
+      }
+    };
+    fakeSession.abort = async () => {
+      fakeSession.emit({
+        type: "extension_ui_request",
+        id: "late-editor",
+        method: "editor",
+        title: "Opened during abort",
+      });
+      await lateDialogCancelled.promise;
+    };
+
+    await session.interrupt();
+
+    expect(fakeSession.extensionUiResponses).toEqual([
+      { id: "late-editor", response: { cancelled: true } },
+    ]);
+    expect(session.getPendingPermissions()).toEqual([]);
+    expect(events.eventTypes()).not.toContain("permission_requested");
+    expect(events.eventTypes()).not.toContain("permission_resolved");
+    await expect(events.nextTurnCancellation()).resolves.toEqual({
+      type: "turn_canceled",
+      provider: "pi",
+      reason: "interrupted",
+      turnId,
+    });
+
+    // If a turn finishes naturally during Stop and a fresh autonomous run opens a dialog,
+    // that dialog belongs to the new run and must stay open and answerable.
+    const abortRelease = Promise.withResolvers<void>();
+    const autonomousStarted = Promise.withResolvers<void>();
+    fakeSession.abort = async () => {
+      fakeSession.finishTurn({ role: "assistant", stopReason: "stop", content: [] });
+      fakeSession.emit({ type: "agent_start" });
+      fakeSession.emit({ type: "turn_start" });
+      fakeSession.emit({
+        type: "extension_ui_request",
+        id: "next-run-dialog",
+        method: "select",
+        title: "Next turn choice",
+        options: ["Keep"],
+      });
+      autonomousStarted.resolve();
+      await abortRelease.promise;
+    };
+
+    await session.startTurn("finishes naturally");
+    fakeSession.emit({ type: "agent_start" });
+    fakeSession.emit({ type: "turn_start" });
+    const stopping = session.interrupt();
+    await autonomousStarted.promise;
+    abortRelease.resolve();
+    await stopping;
+
+    expect(session.getPendingPermissions().map((request) => request.id)).toEqual([
+      "next-run-dialog",
+    ]);
+    await session.respondToPermission("next-run-dialog", {
+      behavior: "allow",
+      selectedActionId: "Keep",
+    });
+    expect(fakeSession.extensionUiResponses).toEqual([
+      { id: "late-editor", response: { cancelled: true } },
+      { id: "next-run-dialog", response: { value: "Keep" } },
+    ]);
+    expect(session.getPendingPermissions()).toEqual([]);
+  });
+
   test("clears pending extension UI dialogs on unexpected process exit so runtime can be collected", async () => {
     const { pi, session, events } = await createSession();
     const fakeSession = pi.latestSession();
