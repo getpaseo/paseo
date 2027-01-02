@@ -1,5 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { matchesSessionQuery, normalizeImportSessionQuery } from "../session-search.js";
 import { spawnProcess, terminateProcess } from "../process.js";
 import { Readable, Writable } from "node:stream";
@@ -8,16 +9,19 @@ import type {
   WritableStream as NodeWritableStream,
 } from "node:stream/web";
 import {
-  ClientSideConnection,
+  client,
+  methods,
   CLIENT_METHODS,
   PROTOCOL_VERSION,
   RequestError,
   type AnyMessage,
-  type Client,
+  type ClientConnection,
   type AgentCapabilities,
   type ContentBlock,
   type CreateElicitationRequest,
   type CreateElicitationResponse,
+  type InitializeRequest,
+  type McpServer,
   type NewSessionResponse,
   type PromptResponse,
   type RequestPermissionRequest,
@@ -97,6 +101,31 @@ import {
 } from "../provider.js";
 
 const CLIENT_NOTIFICATION_METHODS = new Set<string>(Object.values(CLIENT_METHODS));
+const UNKNOWN_SESSION_UPDATE_METHOD = "$paseo/unknown_session_update";
+const require = createRequire(import.meta.url);
+
+function readKnownSessionUpdates(): ReadonlySet<string> {
+  const schema = require("@agentclientprotocol/sdk/schema/v1/schema.json") as {
+    $defs?: {
+      SessionUpdate?: {
+        oneOf?: ReadonlyArray<{ properties?: { sessionUpdate?: { const?: unknown } } }>;
+      };
+    };
+  };
+  const updates = new Set<string>();
+  for (const variant of schema.$defs?.SessionUpdate?.oneOf ?? []) {
+    const tag = variant.properties?.sessionUpdate?.const;
+    if (typeof tag === "string") updates.add(tag);
+  }
+  if (updates.size === 0) {
+    throw new Error("ACP schema.json did not define any SessionUpdate variants");
+  }
+  return updates;
+}
+
+// SDK 2.x validates session/update against a closed union in SessionUpdateRouter.
+// Rewrite non-standard variants in-band so they bypass that router in FIFO wire order.
+const KNOWN_SESSION_UPDATES: ReadonlySet<string> = readKnownSessionUpdates();
 
 const ADAPTER_CAPABILITIES = [
   "prompt.message",
@@ -766,7 +795,7 @@ function beginOrderedLoad(historyLane: Promise<void>): OrderedLoad {
 }
 
 class AcpRuntime {
-  readonly connection: ClientSideConnection;
+  readonly connection: ClientConnection;
   agentCapabilities: AgentCapabilities = {};
   agentInfo: AcpAuthContext["agentInfo"];
   nativeSessionId = "";
@@ -927,17 +956,16 @@ class AcpRuntime {
     const acpOptions = provider.acpOptions;
     const clientMeta = acpOptions?.clientCapabilities?.meta;
     const startupTimeoutMs = acpOptions?.startupTimeoutMs ?? 10_000;
+    const initRequest: InitializeRequest = {
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: {
+        elicitation: { form: {} },
+        ...(clientMeta ? { _meta: { ...clientMeta } } : {}),
+      },
+      clientInfo: clientInfo ?? DEFAULT_CLIENT_INFO,
+    };
     const initialize = withTimeout(
-      this.call(
-        this.connection.initialize({
-          protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: {
-            elicitation: { form: {} },
-            ...(clientMeta ? { _meta: clientMeta } : {}),
-          },
-          clientInfo: clientInfo ?? DEFAULT_CLIENT_INFO,
-        }),
-      ),
+      this.call(this.connection.agent.request(methods.agent.initialize, initRequest)),
       startupTimeoutMs,
       `ACP provider ${provider.id} did not initialize`,
     );
@@ -972,28 +1000,24 @@ class AcpRuntime {
     this.effectiveLaunch = effectiveLaunch;
     this.emit = options.emit;
     this.transformers = options.options.transformers ?? [];
-    const client: Client = {
-      requestPermission: (request) => this.requestPermission(request),
-      createElicitation: (request) => this.createElicitation(request),
-      extMethod: (method, params) => this.incomingRequest(method, params),
-      sessionUpdate: (notification) => {
-        const wireSeq = this.sessionUpdateWireSeqs.shift() ?? ++this.incomingWireSeq;
-        const load = this.orderedLoad;
-        if (load?.responseSequence !== undefined && wireSeq > load.responseSequence) {
-          return this.enqueueNotification(async () => {
-            if (await load.liveReady) this.sessionUpdate(notification, wireSeq);
-          });
-        }
-        const result = this.enqueueNotification(() => this.sessionUpdate(notification, wireSeq));
-        if (load) load.historyLane = this.notificationLane;
-        return result;
-      },
-    };
-    this.connection = new ClientSideConnection(
-      () => client,
+    const app = client()
+      .onRequest(methods.client.session.requestPermission, ({ params }) =>
+        this.requestPermission(params),
+      )
+      .onRequest(methods.client.elicitation.create, ({ params }) => this.createElicitation(params))
+      .onRequest("*", ({ method, params }) => this.incomingRequest(method, params))
+      .onNotification(methods.client.session.update, ({ params }) =>
+        this.enqueueSessionUpdate(params),
+      )
+      .onNotification(
+        UNKNOWN_SESSION_UPDATE_METHOD,
+        (params) => params,
+        ({ params }) => this.receiveNotification(methods.client.session.update, params),
+      )
+      .onNotification("*", ({ method, params }) => this.receiveNotification(method, params));
+    this.connection = app.connect(
       routeIncomingMessages(
         stream,
-        (method, params) => this.receiveNotification(method, params),
         (message) => this.observeWireMessage(message),
         options.options.acpOptions?.loadReplayEndsAtResponse ||
           options.options.acpOptions?.deferTurnOnRunningTools
@@ -1202,7 +1226,7 @@ class AcpRuntime {
       // A refused attempt's response must not count as the end of the history.
       if (load) load.responseSequence = undefined;
       return this.call(
-        this.connection.loadSession({
+        this.connection.agent.request(methods.agent.session.load, {
           sessionId: nativeSessionId,
           cwd: input.config.cwd,
           mcpServers,
@@ -1232,7 +1256,7 @@ class AcpRuntime {
     this.nativeSessionId = nativeSessionId;
     const response = await this.withAuthentication(() =>
       this.call(
-        this.connection.resumeSession({
+        this.connection.agent.request(methods.agent.session.resume, {
           sessionId: nativeSessionId,
           cwd: input.config.cwd,
           mcpServers,
@@ -1251,7 +1275,7 @@ class AcpRuntime {
   ): Promise<SessionSetup> {
     const newSession = await this.withAuthentication(() =>
       this.call(
-        this.connection.newSession({
+        this.connection.agent.request(methods.agent.session.new, {
           cwd,
           mcpServers,
           ...(meta ? { _meta: meta } : {}),
@@ -1279,7 +1303,7 @@ class AcpRuntime {
       trigger,
     });
     if (methodId === null || methodId === undefined) return false;
-    await this.call(this.connection.authenticate({ methodId }));
+    await this.call(this.connection.agent.request(methods.agent.authenticate, { methodId }));
     return true;
   }
 
@@ -1467,7 +1491,11 @@ class AcpRuntime {
     // Questions asked between turns are withdrawn with the agent's background work.
     this.finishTurnPermissions(undefined);
     if (!active) {
-      await this.call(this.connection.cancel({ sessionId: this.nativeSessionId }));
+      await this.call(
+        this.connection.agent.notify(methods.agent.session.cancel, {
+          sessionId: this.nativeSessionId,
+        }),
+      );
       return { retired: false };
     }
     if (this.steerPendingPrompt) {
@@ -1493,7 +1521,11 @@ class AcpRuntime {
     // An agent may wait for its outstanding permission replies before ending the prompt.
     this.finishTurnPermissions(active.turnId);
     let cancelWriteSettled = false;
-    const cancelWrite = this.call(this.connection.cancel({ sessionId: this.nativeSessionId }))
+    const cancelWrite = this.call(
+      this.connection.agent.notify(methods.agent.session.cancel, {
+        sessionId: this.nativeSessionId,
+      }),
+    )
       .catch(() => undefined)
       .finally(() => {
         cancelWriteSettled = true;
@@ -1603,7 +1635,11 @@ class AcpRuntime {
     if (!this.closing) {
       try {
         await withTimeout(
-          this.call(this.connection.cancel({ sessionId: this.nativeSessionId })),
+          this.call(
+            this.connection.agent.notify(methods.agent.session.cancel, {
+              sessionId: this.nativeSessionId,
+            }),
+          ),
           1_000,
           `ACP session ${this.nativeSessionId} did not accept cancel`,
         );
@@ -1648,7 +1684,9 @@ class AcpRuntime {
       const remainingMs =
         cursor && scanned >= wanted ? extraScanDeadline - performance.now() : undefined;
       if (remainingMs !== undefined && remainingMs <= 0) break;
-      const request = this.call(this.connection.listSessions({ cwd, cursor }));
+      const request = this.call(
+        this.connection.agent.request(methods.agent.session.list, { cwd, cursor }),
+      );
       const page =
         remainingMs === undefined
           ? await request
@@ -1894,7 +1932,11 @@ class AcpRuntime {
     }
     if (this.nativeSessionId && !this.closing) {
       await withTimeout(
-        this.call(this.connection.closeSession({ sessionId: this.nativeSessionId })),
+        this.call(
+          this.connection.agent.request(methods.agent.session.close, {
+            sessionId: this.nativeSessionId,
+          }),
+        ),
         1_000,
         `ACP session ${this.nativeSessionId} did not close`,
       ).catch(() => undefined);
@@ -2014,7 +2056,7 @@ class AcpRuntime {
 
   private async setSessionModel(modelId: string): Promise<void> {
     await this.call(
-      this.connection.extMethod("session/set_model", {
+      this.connection.agent.request("session/set_model", {
         sessionId: this.nativeSessionId,
         modelId,
       }),
@@ -2069,7 +2111,7 @@ class AcpRuntime {
         throw new Error("ACP session does not expose mode configuration");
       }
       await this.call(
-        this.connection.setSessionMode({
+        this.connection.agent.request(methods.agent.session.setMode, {
           sessionId: this.nativeSessionId,
           modeId: change.value,
         }),
@@ -2090,7 +2132,7 @@ class AcpRuntime {
       throw new Error(`ACP configuration ${configId} cannot be cleared`);
     }
     const response = await this.call(
-      this.connection.setSessionConfigOption({
+      this.connection.agent.request(methods.agent.session.setConfigOption, {
         sessionId: this.nativeSessionId,
         configId,
         ...(typeof change.value === "boolean"
@@ -2119,9 +2161,7 @@ class AcpRuntime {
     signal?: AbortSignal,
   ): Promise<JsonValue> {
     signal?.throwIfAborted();
-    return jsonValue(
-      await this.call(this.connection.extMethod(method, params as Record<string, unknown>), signal),
-    );
+    return jsonValue(await this.call(this.connection.agent.request(method, params), signal));
   }
 
   private readonly request: AcpRequest = (method, params) => this.extRequest(method, params);
@@ -2134,7 +2174,7 @@ class AcpRuntime {
           throw new Error(`ACP configuration ${id} accepts only string or boolean values`);
         }
         const response = await this.call(
-          this.connection.setSessionConfigOption({
+          this.connection.agent.request(methods.agent.session.setConfigOption, {
             sessionId: this.nativeSessionId,
             configId: id,
             ...(typeof value === "boolean" ? { type: "boolean" as const, value } : { value }),
@@ -2207,7 +2247,7 @@ class AcpRuntime {
       this.modes?.currentModeId !== modes.currentModeId
     ) {
       await this.call(
-        this.connection.setSessionMode({
+        this.connection.agent.request(methods.agent.session.setMode, {
           sessionId: this.nativeSessionId,
           modeId: modes.currentModeId,
         }),
@@ -2218,7 +2258,7 @@ class AcpRuntime {
       const value = option.currentValue;
       if (currentValues[option.id] === value) continue;
       await this.call(
-        this.connection.setSessionConfigOption({
+        this.connection.agent.request(methods.agent.session.setConfigOption, {
           sessionId: this.nativeSessionId,
           configId: option.id,
           ...(typeof value === "boolean" ? { type: "boolean" as const, value } : { value }),
@@ -2897,38 +2937,54 @@ class AcpRuntime {
     return this.options.options.acpOptions?.includeToolCall?.(snapshot) ?? true;
   }
 
+  private enqueueSessionUpdate(notification: SessionNotification): Promise<void> {
+    const wireSeq = this.sessionUpdateWireSeqs.shift() ?? ++this.incomingWireSeq;
+    const load = this.orderedLoad;
+    const run = () => {
+      if (!this.belongsToOtherSession(notification)) this.sessionUpdate(notification, wireSeq);
+      this.notifyOrBacklogObserver(methods.client.session.update, notification);
+    };
+    if (load?.responseSequence !== undefined && wireSeq > load.responseSequence) {
+      return this.enqueueNotification(async () => {
+        if (await load.liveReady) run();
+      });
+    }
+    const result = this.enqueueNotification(run);
+    if (load) load.historyLane = this.notificationLane;
+    return result;
+  }
+
+  private notifyOrBacklogObserver(method: string, params: unknown): void {
+    if (this.observerBacklog) this.observerBacklog.push({ method, params });
+    else if (this.observers.length > 0) this.notifyObservers(method, params);
+  }
+
   /**
-   * Sees every notification in wire order. Returns "forward" for the ones the SDK should handle:
-   * ACP's own notifications about this session.
-   *
-   * Observers are told through the notification lane, behind the session updates read before this
-   * message, so a call reaches `onToolCall` before any later notification reaches them. The SDK
-   * dispatches an update before it reads the next message.
+   * Forwards every notification in wire order to observers via the notification lane, then runs
+   * vendor notification transforms synchronously for non-standard methods on this session.
    */
-  private receiveNotification(method: string, params: unknown): "forward" | "consumed" {
+  private receiveNotification(method: string, params: unknown): void {
     if (this.observerBacklog) this.observerBacklog.push({ method, params });
     else if (this.observers.length > 0) {
       void this.enqueueNotification(() => this.notifyObservers(method, params));
     }
-    return this.routeNotification(method, params);
+    this.routeNotification(method, params);
   }
 
-  private routeNotification(method: string, params: unknown): "forward" | "consumed" {
+  private routeNotification(method: string, params: unknown): void {
     // Subagents and other native sessions share the connection; only observers see them.
-    if (this.belongsToOtherSession(params)) return "consumed";
-    if (CLIENT_NOTIFICATION_METHODS.has(method)) return "forward";
+    if (this.belongsToOtherSession(params)) return;
+    if (CLIENT_NOTIFICATION_METHODS.has(method)) return;
     if (!this.nativeSessionId && namedSessionId(params)) {
       this.unroutedNotifications.push({ method, params });
-      return "consumed";
+      return;
     }
-    // The SDK dispatches extensions asynchronously and can resolve a later response first.
     // Run synchronous vendor transforms in wire order, inside the configuration transaction.
     try {
       this.vendorNotification(method, params);
     } catch (error) {
       console.error("Error handling ACP vendor notification", error);
     }
-    return "consumed";
   }
 
   private belongsToOtherSession(params: unknown): boolean {
@@ -3006,6 +3062,7 @@ class AcpRuntime {
 
   private call<Value>(operation: Promise<Value>, signal?: AbortSignal): Promise<Value> {
     if (this.connection.signal.aborted) {
+      operation.catch(() => undefined);
       return Promise.reject(this.transportClosedError("ACP transport is closed"));
     }
     const closed = this.connection.closed.then(() => {
@@ -3281,13 +3338,17 @@ class AcpRuntime {
     this.scheduleDeferredSettle();
     try {
       const response = await this.call(
-        this.connection.prompt({ sessionId: this.nativeSessionId, prompt }),
+        this.connection.agent.request(methods.agent.session.prompt, {
+          sessionId: this.nativeSessionId,
+          prompt,
+        }),
       ).finally(async () => {
         active.unansweredPrompts -= 1;
         await this.drainNotifications();
       });
       if (active.retired || this.closing) return;
-      if (response.usage) this.recordTurnUsage(active.turnId, response.usage);
+      const usage = readPromptUsage(response);
+      if (usage) this.recordTurnUsage(active.turnId, usage);
       this.recordPromptReply(active, steerId, sequence, response);
     } catch (error) {
       if (active.retired || this.closing) return;
@@ -3729,9 +3790,40 @@ function namedSessionId(params: unknown): string | null {
   return typeof params.sessionId === "string" && params.sessionId !== "" ? params.sessionId : null;
 }
 
+function isUnknownSessionUpdateMessage(message: unknown): message is {
+  jsonrpc: "2.0";
+  method: string;
+  params: unknown;
+} {
+  if (typeof message !== "object" || message === null || Array.isArray(message)) return false;
+  const record = message as Record<string, unknown>;
+  if ("id" in record || record.method !== methods.client.session.update) return false;
+  const params = record.params;
+  if (typeof params !== "object" || params === null) return false;
+  const update = (params as Record<string, unknown>).update;
+  if (typeof update !== "object" || update === null) return false;
+  const tag = (update as Record<string, unknown>).sessionUpdate;
+  return typeof tag === "string" && !KNOWN_SESSION_UPDATES.has(tag);
+}
+
+function readPromptUsage(
+  response: PromptResponse,
+): { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number | null } | null {
+  const usage = (response as { usage?: unknown }).usage;
+  if (typeof usage !== "object" || usage === null || Array.isArray(usage)) return null;
+  const record = usage as Record<string, unknown>;
+  return {
+    inputTokens: typeof record.inputTokens === "number" ? record.inputTokens : undefined,
+    outputTokens: typeof record.outputTokens === "number" ? record.outputTokens : undefined,
+    cachedReadTokens:
+      typeof record.cachedReadTokens === "number" || record.cachedReadTokens === null
+        ? record.cachedReadTokens
+        : undefined,
+  };
+}
+
 function routeIncomingMessages(
   stream: Stream,
-  receiveNotification: (method: string, params: unknown) => "forward" | "consumed",
   observeWire: (message: unknown) => void,
   observeOutgoing?: (message: AcpStreamMessage) => void,
 ): Stream {
@@ -3752,11 +3844,8 @@ function routeIncomingMessages(
     readable: stream.readable.pipeThrough(
       new TransformStream({
         transform(message, controller) {
-          if (
-            "method" in message &&
-            !("id" in message) &&
-            receiveNotification(message.method, message.params) === "consumed"
-          ) {
+          if (isUnknownSessionUpdateMessage(message)) {
+            controller.enqueue({ ...message, method: UNKNOWN_SESSION_UPDATE_METHOD });
             return;
           }
           observeWire(message);
@@ -3892,8 +3981,8 @@ function firstText(...values: Array<string | null | undefined>): string | undefi
   return values.find((value): value is string => typeof value === "string");
 }
 
-function toAcpMcpServers(config: ProviderSessionConfig) {
-  return Object.entries(config.mcpServers).map(([name, server]) => {
+function toAcpMcpServers(config: ProviderSessionConfig): McpServer[] {
+  return Object.entries(config.mcpServers).map(([name, server]): McpServer => {
     if (server.type === "stdio") {
       return {
         name,
@@ -3902,8 +3991,16 @@ function toAcpMcpServers(config: ProviderSessionConfig) {
         env: Object.entries(server.env ?? {}).map(([key, value]) => ({ name: key, value })),
       };
     }
+    if (server.type === "sse") {
+      return {
+        type: "sse",
+        name,
+        url: server.url,
+        headers: Object.entries(server.headers ?? {}).map(([key, value]) => ({ name: key, value })),
+      };
+    }
     return {
-      type: server.type,
+      type: "http",
       name,
       url: server.url,
       headers: Object.entries(server.headers ?? {}).map(([key, value]) => ({ name: key, value })),

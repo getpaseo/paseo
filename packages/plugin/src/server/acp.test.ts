@@ -5,9 +5,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  AgentSideConnection,
+  agent as acpAgent,
+  methods as acpMethods,
   PROTOCOL_VERSION,
-  type Agent,
   type SessionInfo,
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
@@ -1141,16 +1141,22 @@ lines.on("line", (line) => {
     const connector = () => {
       const clientToAgent = new TransformStream();
       const agentToClient = new TransformStream();
-      const agent: Agent = {
-        initialize: async () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} }),
-        newSession: async () => ({ sessionId: "sdk-session", modes: null, configOptions: [] }),
-        prompt: async () => ({ stopReason: "end_turn" }),
-        cancel: async () => undefined,
-      };
-      const agentConnection = new AgentSideConnection(() => agent, {
-        writable: agentToClient.writable,
-        readable: clientToAgent.readable,
-      });
+      const agentConnection = acpAgent()
+        .onRequest(acpMethods.agent.initialize, async () => ({
+          protocolVersion: PROTOCOL_VERSION,
+          agentCapabilities: {},
+        }))
+        .onRequest(acpMethods.agent.session.new, async () => ({
+          sessionId: "sdk-session",
+          modes: null,
+          configOptions: [],
+        }))
+        .onRequest(acpMethods.agent.session.prompt, async () => ({ stopReason: "end_turn" }))
+        .onNotification(acpMethods.agent.session.cancel, async () => undefined)
+        .connect({
+          writable: agentToClient.writable,
+          readable: clientToAgent.readable,
+        });
       void agentConnection;
       return {
         writable: clientToAgent.writable,
@@ -14197,6 +14203,227 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       }
     },
   );
+
+  it("preserves FIFO wire order and emits zero console.error for interleaved unknown session/update variants", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => errorSpy.mockRestore());
+
+    const recorded: string[] = [];
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const frames = [
+          {
+            method: "session/update",
+            params: {
+              sessionId: "connector-session",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "before" },
+              },
+            },
+          },
+          {
+            method: "session/update",
+            params: {
+              sessionId: "connector-session",
+              update: { sessionUpdate: "subagent_spawned", subagent_id: "child-1" },
+            },
+          },
+          {
+            method: "session/update",
+            params: {
+              sessionId: "connector-session",
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "call-1",
+                title: "spawn",
+                status: "in_progress",
+              },
+            },
+          },
+          {
+            method: "session/update",
+            params: {
+              sessionId: "connector-session",
+              update: {
+                sessionUpdate: "subagent_finished",
+                subagent_id: "child-1",
+                status: "completed",
+              },
+            },
+          },
+          {
+            method: "_x.ai/custom",
+            params: { sessionId: "connector-session", seq: 5 },
+          },
+          {
+            method: "session/update",
+            params: {
+              sessionId: "connector-session",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "after" },
+              },
+            },
+          },
+          {
+            method: "session/update",
+            params: {
+              sessionId: "child-1",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "child-text" },
+              },
+            },
+          },
+        ];
+        for (const frame of frames) instance.notify(frame.method, frame.params);
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "fifo-unknown-update",
+      label: "FIFO Unknown Update",
+      connector: harness.connector,
+      transformers: [
+        {
+          createSessionObserver: () => ({
+            onToolCall(call) {
+              recorded.push(`toolCall:${call.id}:${call.status}`);
+            },
+            onNotification({ method, params }) {
+              const p = params as {
+                sessionId?: string;
+                seq?: number;
+                update?: {
+                  sessionUpdate?: string;
+                  subagent_id?: string;
+                  toolCallId?: string;
+                  content?: { text?: string };
+                };
+              };
+              const detail =
+                p.update?.content?.text ?? p.update?.subagent_id ?? p.update?.toolCallId ?? p.seq;
+              const tag = p.update?.sessionUpdate ?? "";
+              recorded.push(
+                `notify:${method}:${p.sessionId}${tag ? `:${tag}` : ""}:${String(detail)}`,
+              );
+            },
+          }),
+        },
+      ],
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.subsession"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "msg-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+
+      expect(recorded).toEqual([
+        "notify:session/update:connector-session:agent_message_chunk:before",
+        "notify:session/update:connector-session:subagent_spawned:child-1",
+        "toolCall:call-1:in_progress",
+        "notify:session/update:connector-session:tool_call:call-1",
+        "notify:session/update:connector-session:subagent_finished:child-1",
+        "notify:_x.ai/custom:connector-session:5",
+        "notify:session/update:connector-session:agent_message_chunk:after",
+        "notify:session/update:child-1:agent_message_chunk:child-text",
+      ]);
+      const parentText = events
+        .flatMap((event) =>
+          event.type === "timeline.item" && event.item.type === "assistant_message"
+            ? [event.item.text]
+            : [],
+        )
+        .join("");
+      expect(parentText).not.toContain("child-text");
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("still validates malformed known session/update variants", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => errorSpy.mockRestore());
+
+    const seen: string[] = [];
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        // Missing required `content` on a known variant.
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: { sessionUpdate: "agent_message_chunk" },
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "recovered" },
+          },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "malformed-known-update",
+      label: "Malformed Known Update",
+      connector: harness.connector,
+      transformers: [
+        {
+          createSessionObserver: () => ({
+            onNotification({ params }) {
+              const p = params as {
+                update?: { sessionUpdate?: string; content?: { text?: string } };
+              };
+              seen.push(`${p.update?.sessionUpdate}:${p.update?.content?.text ?? "missing"}`);
+            },
+          }),
+        },
+      ],
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.subsession"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "msg-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+
+      expect(errorSpy).toHaveBeenCalled();
+      expect(seen).toEqual(["agent_message_chunk:recovered"]);
+    } finally {
+      await connection.close();
+    }
+  });
 });
 
 describe("ACP tool call presenter for session observers", () => {

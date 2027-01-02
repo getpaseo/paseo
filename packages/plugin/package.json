@@ -98,7 +98,7 @@
     "typecheck:examples": "npm --prefix ../../plugin-examples/markdown-panel install --ignore-scripts --no-audit --no-fund && tsgo -p tsconfig.examples.json --noEmit"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "1.4.0",
+    "@agentclientprotocol/sdk": "2.16.1",
     "i18next": "26.3.0",
     "use-sync-external-store": "1.6.0"
   },
