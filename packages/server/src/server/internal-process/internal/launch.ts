@@ -2,7 +2,7 @@ import { fork, type ChildProcess, type ForkOptions, type StdioOptions } from "no
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRealpathAwarePathMatcher, pathExistsSync } from "../../../utils/path.js";
+import { createRealpathAwarePathMatcher } from "../../../utils/path.js";
 import {
   createExternalProcessEnv,
   createPaseoInternalEnv,
@@ -31,7 +31,6 @@ export interface InternalProcessRuntime {
   readonly moduleUrl?: string | URL;
   readonly tmpdir?: string;
   readonly homedir?: string;
-  readonly pathExists?: (candidate: string) => boolean;
 }
 
 export interface InternalWorkerCommandInput {
@@ -100,11 +99,6 @@ function requiresElectronRunAsNode(runtime?: InternalProcessRuntime): boolean {
   return Boolean(versions.electron) || hostEnv[ELECTRON_RUN_AS_NODE] === "1";
 }
 
-function normalizeWindowsDir(directory: string): string {
-  const resolved = path.win32.resolve(directory).toLowerCase();
-  return resolved.length > 3 ? resolved.replace(/\\+$/, "") : resolved;
-}
-
 function readCurrentWorkingDirectory(runtime?: InternalProcessRuntime): string | undefined {
   if (runtime?.cwd !== undefined) {
     return runtime.cwd;
@@ -116,46 +110,28 @@ function readCurrentWorkingDirectory(runtime?: InternalProcessRuntime): string |
   }
 }
 
-function resolveCandidateExistsCheck(
-  runtime?: InternalProcessRuntime,
-): (candidate: string) => boolean {
-  if (runtime?.pathExists) {
-    return runtime.pathExists;
-  }
-  const platform = runtime?.platform ?? process.platform;
-  // When unit tests simulate win32 paths on POSIX, skip probing synthetic C:\ paths on host disk.
-  if (platform !== process.platform) {
-    return () => true;
-  }
-  return pathExistsSync;
-}
-
 // On Windows, CreateProcess searches `cwd` before `PATH`. If a plugin worker inherits Electron's
-// install directory (`dirname(process.execPath)`), any plugin calling bare `paseo` launches
-// `Paseo.exe` and steals foreground focus. Keep an already-safe `cwd` so relative plugin paths
-// remain intact, and relocate only when `cwd` equals `execDir` (or cannot be read).
+// install directory (`dirname(process.execPath)`) — directly or through a junction — any plugin
+// calling bare `paseo` launches `Paseo.exe` and steals foreground focus. Keep an already-safe
+// `cwd` so relative plugin paths remain intact, and relocate to `dirname(execDir)` (guaranteed to
+// exist because `process.execPath` is running inside `execDir`) when `cwd` matches `execDir`.
 function resolveSafeWindowsCwd(runtime?: InternalProcessRuntime): string {
   const execPath = runtime?.execPath ?? process.execPath;
   const execDir = path.win32.resolve(path.win32.dirname(execPath));
-  const normalizedExecDir = normalizeWindowsDir(execDir);
+  const isExecDir = createRealpathAwarePathMatcher(execDir);
   const currentCwd = readCurrentWorkingDirectory(runtime);
-  if (currentCwd && normalizeWindowsDir(currentCwd) !== normalizedExecDir) {
+  if (currentCwd && !isExecDir(path.win32.resolve(currentCwd))) {
     return currentCwd;
   }
 
-  const candidateExists = resolveCandidateExistsCheck(runtime);
   const candidates = [
-    runtime?.tmpdir ?? os.tmpdir(),
-    runtime?.homedir ?? os.homedir(),
     path.win32.dirname(execDir),
+    runtime?.homedir ?? os.homedir(),
+    runtime?.tmpdir ?? os.tmpdir(),
     path.win32.parse(execDir).root,
   ];
   for (const candidate of candidates) {
-    if (
-      candidate &&
-      normalizeWindowsDir(candidate) !== normalizedExecDir &&
-      candidateExists(candidate)
-    ) {
+    if (candidate && !isExecDir(path.win32.resolve(candidate))) {
       return candidate;
     }
   }

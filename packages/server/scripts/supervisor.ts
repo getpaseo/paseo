@@ -357,23 +357,26 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     // Providers must stay alive until the worker has captured restart recovery.
     const detached = process.platform !== "win32";
     writeLifecycleLog("Spawning worker", { workerEntry });
-    child = options.launchWorker
-      ? options.launchWorker({
-          scriptPath: workerEntry,
-          args: workerArgs,
-          env: workerEnv,
-          extraExecArgv: workerExecArgv,
-          detached,
-          stdio: ["ignore", "pipe", "pipe", "ipc"],
-          windowsHide: true,
-        })
-      : forkProcess(workerEntry, workerArgs, {
-          detached,
-          stdio: ["ignore", "pipe", "pipe", "ipc"],
-          env: workerEnv,
-          execArgv: workerExecArgv,
-          windowsHide: true,
-        });
+    const launchInput: SupervisorWorkerLaunchInput = {
+      scriptPath: workerEntry,
+      args: workerArgs,
+      env: workerEnv,
+      extraExecArgv: workerExecArgv,
+      detached,
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+      windowsHide: true,
+    };
+    const launchWorker =
+      options.launchWorker ??
+      ((input: SupervisorWorkerLaunchInput) =>
+        forkProcess(input.scriptPath, input.args, {
+          detached: input.detached,
+          stdio: input.stdio,
+          env: input.env,
+          execArgv: input.extraExecArgv,
+          windowsHide: input.windowsHide,
+        }));
+    child = launchWorker(launchInput);
 
     const currentChild = child;
     let reachedReady = false;

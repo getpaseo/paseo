@@ -3,10 +3,6 @@ import { existsSync, realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import nodePath from "node:path";
 
-export function pathExistsSync(value: string): boolean {
-  return existsSync(value);
-}
-
 /**
  * Expand tilde in path to home directory
  */

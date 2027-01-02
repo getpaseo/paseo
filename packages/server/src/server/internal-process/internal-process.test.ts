@@ -306,7 +306,7 @@ describe("spawnInternalIpcWorker", () => {
 
   it.each([
     {
-      name: "relocates plugin-process out of dirname(process.execPath) to tmpdir on Windows",
+      name: "relocates plugin-process out of dirname(process.execPath) to its parent directory on Windows",
       runtime: {
         platform: "win32" as const,
         execPath: "C:\\Users\\alice\\AppData\\Local\\Programs\\Paseo\\Paseo.exe",
@@ -315,7 +315,7 @@ describe("spawnInternalIpcWorker", () => {
         homedir: "C:\\Users\\alice",
         moduleUrl: BUILT_MODULE_URL,
       },
-      expectedCwd: "C:\\Users\\alice\\AppData\\Local\\Temp",
+      expectedCwd: "C:\\Users\\alice\\AppData\\Local\\Programs",
     },
     {
       name: "preserves current cwd on Windows when already outside dirname(process.execPath)",
@@ -330,7 +330,7 @@ describe("spawnInternalIpcWorker", () => {
       expectedCwd: "C:\\Users\\alice\\.paseo",
     },
     {
-      name: "falls back to homedir when tmpdir equals dirname(process.execPath) on Windows",
+      name: "handles trailing slash and case differences when cwd matches dirname(process.execPath) on Windows",
       runtime: {
         platform: "win32" as const,
         execPath: "C:\\Temp\\Paseo.exe",
@@ -339,32 +339,31 @@ describe("spawnInternalIpcWorker", () => {
         homedir: "C:\\Users\\alice",
         moduleUrl: BUILT_MODULE_URL,
       },
-      expectedCwd: "C:\\Users\\alice",
+      expectedCwd: "C:\\",
     },
     {
-      name: "falls back to homedir when tmpdir does not exist on Windows",
+      name: "falls back to homedir when execPath sits directly at a Windows drive root",
       runtime: {
         platform: "win32" as const,
-        execPath: "C:\\Users\\alice\\AppData\\Local\\Programs\\Paseo\\Paseo.exe",
-        cwd: "C:\\Users\\alice\\AppData\\Local\\Programs\\Paseo",
-        tmpdir: "C:\\Missing\\Temp",
+        execPath: "C:\\Paseo.exe",
+        cwd: "c:\\",
         homedir: "C:\\Users\\alice",
-        pathExists: (candidate: string) => candidate !== "C:\\Missing\\Temp",
+        tmpdir: "C:\\Temp",
         moduleUrl: BUILT_MODULE_URL,
       },
       expectedCwd: "C:\\Users\\alice",
     },
     {
-      name: "falls back to parent directory when both tmpdir and homedir equal dirname(process.execPath) on Windows",
+      name: "falls back to tmpdir when execPath and homedir both match the drive root on Windows",
       runtime: {
         platform: "win32" as const,
-        execPath: "C:\\Users\\alice\\Paseo.exe",
-        cwd: "C:\\Users\\alice",
-        tmpdir: "C:\\Users\\alice",
-        homedir: "C:\\Users\\alice",
+        execPath: "C:\\Paseo.exe",
+        cwd: "C:\\",
+        homedir: "C:\\",
+        tmpdir: "C:\\Temp",
         moduleUrl: BUILT_MODULE_URL,
       },
-      expectedCwd: "C:\\Users",
+      expectedCwd: "C:\\Temp",
     },
   ])("$name", ({ runtime, expectedCwd }) => {
     const { calls, forkImpl } = createForkRecorder();
@@ -410,13 +409,15 @@ describe("spawnInternalIpcWorker", () => {
   });
 
   it.runIf(process.platform === "win32")(
-    "resolves bare paseo command via PATH rather than a decoy executable in dirname(process.execPath) on Windows",
-    async () => {
+    "resolves bare paseo command via PATH rather than a decoy executable in dirname(process.execPath) or a junction to it on Windows",
+    () => {
       const root = makeTempDir("paseo-win-plugin-cwd-");
       const installDir = path.join(root, "install");
+      const junctionDir = path.join(root, "install-junction");
       const pathDir = path.join(root, "path-bin");
       mkdirSync(installDir, { recursive: true });
       mkdirSync(pathDir, { recursive: true });
+      symlinkSync(installDir, junctionDir, "junction");
 
       writeFileSync(path.join(installDir, "paseo.cmd"), "@echo decoy-install-dir\r\n");
       writeFileSync(path.join(pathDir, "paseo.cmd"), "@echo cli-from-path\r\n");
@@ -435,30 +436,69 @@ describe("spawnInternalIpcWorker", () => {
         `,
       );
 
-      const child = spawnInternalIpcWorker({
-        role: "plugin-process",
-        scriptPath: probeScript,
-        stdio: ["ignore", "pipe", "pipe", "ipc"],
-        env: {
-          ...process.env,
-          PATH: `${pathDir}${path.delimiter}${process.env.PATH ?? ""}`,
-        },
-        runtime: {
-          execPath: path.join(installDir, "Paseo.exe"),
-          cwd: installDir,
-        },
-      });
+      // Run the launcher itself inside installDir (and inside a junction to installDir) so the
+      // child actually inherits that directory unless relocated.
+      const launcherScript = path.join(root, "launcher.ts");
+      const indexUrl = new URL("./index.ts", import.meta.url).href;
+      writeFileSync(
+        launcherScript,
+        `
+        import { fork } from "node:child_process";
+        import path from "node:path";
+        import { spawnInternalIpcWorker } from ${JSON.stringify(indexUrl)};
 
-      const result = await new Promise<{ cwd: string; output: string }>((resolve, reject) => {
-        child.once("message", (message) => resolve(message as { cwd: string; output: string }));
-        child.once("error", reject);
-        child.once("exit", (code) => {
-          if (code !== 0) reject(new Error(`probe worker exited with code ${code}`));
-        });
-      });
+        function waitMessage(child: ReturnType<typeof fork>) {
+          return new Promise((resolve, reject) => {
+            child.once("message", resolve);
+            child.once("error", reject);
+            child.once("exit", (code) => {
+              if (code !== 0) reject(new Error("probe worker exited with code " + String(code)));
+            });
+          });
+        }
 
-      expect(result.cwd.toLowerCase()).not.toBe(installDir.toLowerCase());
-      expect(result.output).toBe("cli-from-path");
+        const probeScript = ${JSON.stringify(probeScript)};
+        const installDir = ${JSON.stringify(installDir)};
+        const baseline = await waitMessage(
+          fork(probeScript, [], { stdio: ["ignore", "pipe", "pipe", "ipc"] }),
+        );
+        const relocated = await waitMessage(
+          spawnInternalIpcWorker({
+            role: "plugin-process",
+            scriptPath: probeScript,
+            stdio: ["ignore", "pipe", "pipe", "ipc"],
+            runtime: { execPath: path.join(installDir, "Paseo.exe") },
+          }),
+        );
+        console.log(JSON.stringify({ baseline, relocated }));
+        `,
+      );
+
+      for (const launchCwd of [installDir, junctionDir]) {
+        const result = spawnSync(
+          process.execPath,
+          [...tsLoaderExecArgv(launcherScript, "strip-types"), launcherScript],
+          {
+            cwd: launchCwd,
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              PATH: `${pathDir}${path.delimiter}${process.env.PATH ?? ""}`,
+            },
+          },
+        );
+
+        expect(result.status, result.stderr).toBe(0);
+        const parsed = JSON.parse(result.stdout.trim()) as {
+          baseline: { cwd: string; output: string };
+          relocated: { cwd: string; output: string };
+        };
+        expect(parsed.baseline.cwd.toLowerCase()).toBe(launchCwd.toLowerCase());
+        expect(parsed.baseline.output).toBe("decoy-install-dir");
+        expect(parsed.relocated.cwd.toLowerCase()).not.toBe(launchCwd.toLowerCase());
+        expect(parsed.relocated.cwd.toLowerCase()).not.toBe(installDir.toLowerCase());
+        expect(parsed.relocated.output).toBe("cli-from-path");
+      }
     },
   );
 });
