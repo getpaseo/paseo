@@ -27,7 +27,7 @@ export function createPluginHosts(source: PluginHostsSource, signal: AbortSignal
     }));
   }
 
-  function assertOnlineHost(serverId: string): void {
+  function resolveOnlineHost(serverId: string): DaemonClient {
     if (signal.aborted) throw new Error("Plugin has stopped");
     if (!source.getHosts().some((host) => host.serverId === serverId)) {
       throw new Error(`Unknown Paseo host: ${serverId}`);
@@ -36,6 +36,7 @@ export function createPluginHosts(source: PluginHostsSource, signal: AbortSignal
     if (host?.connectionStatus !== "online" || !host.client) {
       throw new Error(`Paseo host is disconnected: ${serverId}`);
     }
+    return host.client;
   }
 
   function refresh() {
@@ -76,8 +77,11 @@ export function createPluginHosts(source: PluginHostsSource, signal: AbortSignal
         listeners.delete(listener);
       };
     },
+    invoke(serverId: string, pluginId: string, method: string, input: unknown) {
+      return resolveOnlineHost(serverId).invokePluginRpc(pluginId, method, input);
+    },
     getPaseoClient(serverId: string): PaseoApi {
-      assertOnlineHost(serverId);
+      resolveOnlineHost(serverId);
       const existing = clients.get(serverId);
       if (existing) return existing.api;
       const lifetime = new AbortController();
