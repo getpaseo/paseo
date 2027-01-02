@@ -20,7 +20,7 @@ export function useToolCallPresentation(
     serverId: string | undefined;
   },
 ): ToolCallRowPresentation {
-  const { serverId, toolName, mcp, status, error, detail, cwd, metadata } = input;
+  const { serverId, toolName, mcp, status, error, detail, images, cwd, metadata } = input;
   const targetAgentTitle = useTargetAgentTitle({ serverId, toolName, mcp, detail });
   const renderQualifier = useCreatedAgentModel({ serverId, cwd, toolName, mcp, detail });
   return useMemo(
@@ -31,6 +31,7 @@ export function useToolCallPresentation(
         status,
         error,
         detail,
+        images,
         cwd,
         metadata,
         targetAgentTitle,
@@ -38,6 +39,17 @@ export function useToolCallPresentation(
       }),
       renderQualifier,
     }),
-    [toolName, mcp, status, error, detail, cwd, metadata, targetAgentTitle, renderQualifier],
+    [
+      toolName,
+      mcp,
+      status,
+      error,
+      detail,
+      images,
+      cwd,
+      metadata,
+      targetAgentTitle,
+      renderQualifier,
+    ],
   );
 }

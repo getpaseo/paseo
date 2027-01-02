@@ -1,8 +1,12 @@
-import React, { createContext, useContext, useCallback, useMemo } from "react";
+import React, { createContext, useContext, useCallback, useEffect, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { BottomSheetScrollView } from "@gorhom/bottom-sheet";
-import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
+import type {
+  ToolCallDetail,
+  ToolCallImage,
+  McpToolIdentity,
+} from "@getpaseo/protocol/agent-types";
 import {
   IsolatedBottomSheetModal,
   type ContextBridge,
@@ -13,9 +17,18 @@ import {
   SheetHeaderView,
   type SheetHeader,
 } from "@/components/adaptive-modal-sheet";
+import { RetainedPanelActivity, useRetainedPanelActive } from "@/components/retained-panel";
+import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
+import { useOverlayKeyHandler, type KeyboardInputEvent } from "@/keyboard";
+import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { ICON_SIZE } from "@/styles/theme";
+import type { ToolCallImageStatus } from "@/tool-calls/images";
 import type { ToolCallIconComponent } from "@/utils/tool-call-icon";
 import { ToolCallDetailsContent } from "./tool-call-details";
+import {
+  ToolCallSheetNestedOverlayContext,
+  type RegisterToolCallSheetNestedOverlay,
+} from "./tool-call-sheet-overlay";
 
 // ----- Types -----
 
@@ -25,6 +38,12 @@ export interface ToolCallSheetData {
   displayName: string;
   summary?: string;
   detail?: ToolCallDetail;
+  images?: readonly ToolCallImage[];
+  status?: ToolCallImageStatus;
+  serverId?: string;
+  cwd?: string;
+  occurrenceKey?: string;
+  itemTimestampMs?: number;
   errorText?: string;
   icon: ToolCallIconComponent;
   showLoadingSkeleton?: boolean;
@@ -90,6 +109,12 @@ interface ToolCallSheetProviderProps {
 export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) {
   const [sheetData, setSheetData] = React.useState<ToolCallSheetData | null>(null);
   const [isSheetOpen, setIsSheetOpen] = React.useState(false);
+  const [nestedOverlayCount, setNestedOverlayCount] = React.useState(0);
+  const nestedOverlaysRef = useRef<Set<() => void>>(new Set());
+
+  const panelActive = useRetainedPanelActive({ subscribe: isSheetOpen });
+  const sheetLayer = useGlobalOverlayLayer("modal", isSheetOpen);
+  const hasNestedOverlay = nestedOverlayCount > 0;
 
   const snapPoints = useMemo(() => ["60%", "95%"], []);
 
@@ -102,6 +127,48 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
     setIsSheetOpen(false);
   }, []);
 
+  useEffect(() => {
+    if (!panelActive && isSheetOpen) {
+      setIsSheetOpen(false);
+    }
+  }, [isSheetOpen, panelActive]);
+
+  const registerNestedOverlay = useCallback<RegisterToolCallSheetNestedOverlay>((close) => {
+    nestedOverlaysRef.current.add(close);
+    setNestedOverlayCount(nestedOverlaysRef.current.size);
+    return () => {
+      nestedOverlaysRef.current.delete(close);
+      setNestedOverlayCount(nestedOverlaysRef.current.size);
+    };
+  }, []);
+
+  const closeTopNestedOverlay = useCallback(() => {
+    const latest = Array.from(nestedOverlaysRef.current).at(-1);
+    latest?.();
+  }, []);
+
+  // When a nested overlay (such as AttachmentLightbox) is open above the sheet, yield Back and
+  // Escape to it and register the nested close with OverlayDismissalScope so dismissing the
+  // lightbox returns to ToolCallSheet instead of closing both.
+  useDismissibleOverlay(isSheetOpen && hasNestedOverlay, closeTopNestedOverlay);
+
+  const handleSheetKeyDown = useCallback(
+    (event: KeyboardInputEvent) => {
+      if (event.key !== "Escape") return false;
+      event.preventDefault();
+      event.stopPropagation();
+      closeToolCall();
+      return true;
+    },
+    [closeToolCall],
+  );
+  useOverlayKeyHandler({
+    keys: ["Escape"],
+    active: isSheetOpen && !hasNestedOverlay,
+    layer: sheetLayer,
+    onKeyDown: handleSheetKeyDown,
+  });
+
   const {
     sheetRef: bottomSheetRef,
     handleSheetChange,
@@ -109,12 +176,26 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
   } = useIsolatedBottomSheetVisibility({
     visible: isSheetOpen,
     onClose: closeToolCall,
+    handlesBack: !hasNestedOverlay,
   });
 
   const handleToolCallSheetDismiss = useCallback(() => {
     handleSheetDismiss();
     setSheetData(null);
   }, [handleSheetDismiss]);
+
+  const contextBridge = useCallback<ContextBridge>(
+    (content) => (
+      <RetainedPanelActivity active={panelActive}>
+        <OverlayLayerProvider layer={sheetLayer}>
+          <ToolCallSheetNestedOverlayContext.Provider value={registerNestedOverlay}>
+            {content}
+          </ToolCallSheetNestedOverlayContext.Provider>
+        </OverlayLayerProvider>
+      </RetainedPanelActivity>
+    ),
+    [panelActive, registerNestedOverlay, sheetLayer],
+  );
 
   const contextValue = useMemo(
     () => ({ openToolCall, closeToolCall }),
@@ -126,14 +207,14 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
       {children}
       <ToolCallSheetModal
         ref={bottomSheetRef}
-        contextBridge={null}
+        contextBridge={contextBridge}
         snapPoints={snapPoints}
         index={0}
         enableDynamicSizing={false}
         onChange={handleSheetChange}
         onDismiss={handleToolCallSheetDismiss}
         backdropOpacity={0.5}
-        enablePanDownToClose
+        enablePanDownToClose={!hasNestedOverlay}
       >
         {sheetData && <ToolCallSheetContent data={sheetData} onClose={closeToolCall} />}
       </ToolCallSheetModal>
@@ -154,6 +235,12 @@ function ToolCallSheetContent({ data, onClose }: ToolCallSheetContentProps) {
     mcp,
     displayName,
     detail,
+    images,
+    status,
+    serverId,
+    cwd,
+    occurrenceKey,
+    itemTimestampMs,
     errorText,
     icon: IconComponent,
     showLoadingSkeleton,
@@ -176,6 +263,12 @@ function ToolCallSheetContent({ data, onClose }: ToolCallSheetContentProps) {
           toolName={toolName}
           mcp={mcp}
           detail={detail}
+          images={images}
+          status={status}
+          serverId={serverId}
+          cwd={cwd}
+          occurrenceKey={occurrenceKey}
+          itemTimestampMs={itemTimestampMs}
           errorText={errorText}
           fillAvailableHeight
           showLoadingSkeleton={showLoadingSkeleton}

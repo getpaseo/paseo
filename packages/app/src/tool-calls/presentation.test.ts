@@ -164,3 +164,47 @@ it("labels an MCP call from its identity, not the provider's spelling", () => {
   });
   expect(presentation.displayName).toBe("test_mcp.echo_ping");
 });
+
+it("marks image-only tool calls as expandable and filters out svg-only image entries", () => {
+  const imageOnly = buildToolCallPresentation({
+    toolName: "image_generation",
+    status: "completed",
+    error: null,
+    detail: { type: "unknown", input: null, output: null },
+    images: [{ source: "/paseo-attachments/gen.png", mimeType: "image/png" }],
+    resolveIcon: fakeResolveIcon,
+  });
+  expect(imageOnly).toMatchObject({
+    hasDetails: true,
+    isLoadingDetails: false,
+    canOpenDetails: true,
+  });
+
+  const runningWithImage = buildToolCallPresentation({
+    toolName: "image_generation",
+    status: "running",
+    error: null,
+    detail: { type: "unknown", input: null, output: null },
+    images: [{ source: "/paseo-attachments/partial.png", mimeType: "image/png" }],
+    resolveIcon: fakeResolveIcon,
+  });
+  expect(runningWithImage).toMatchObject({
+    hasDetails: true,
+    isLoadingDetails: false,
+    canOpenDetails: true,
+  });
+
+  const svgOnly = buildToolCallPresentation({
+    toolName: "image_generation",
+    status: "completed",
+    error: null,
+    detail: { type: "unknown", input: null, output: null },
+    images: [{ source: "/repo/vector.svg", mimeType: "image/svg+xml" }],
+    resolveIcon: fakeResolveIcon,
+  });
+  expect(svgOnly).toMatchObject({
+    hasDetails: false,
+    isLoadingDetails: false,
+    canOpenDetails: false,
+  });
+});

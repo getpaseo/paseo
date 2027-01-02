@@ -3262,3 +3262,89 @@ describe("batched tool-call history hydration", () => {
     expect(live[1]).toBe(first[1]);
   });
 });
+
+describe("tool_call images ingestion and merge", () => {
+  it("preserves images across updates omitting images, honors explicit empty clear, and stays idempotent", () => {
+    const initialImages = [
+      { source: "/paseo-attachments/a.png", mimeType: "image/png", alt: "Shot A" },
+    ];
+    const first = reduceStreamUpdate(
+      [],
+      {
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "tool_call",
+          callId: "img-call-1",
+          name: "screenshot",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+          images: initialImages,
+        },
+      },
+      new Date(1000),
+    );
+    expect(findToolByCallId(first, "img-call-1")?.payload.data.images).toEqual(initialImages);
+
+    // Identical images on an identical update keep state referentially identical.
+    const same = reduceStreamUpdate(
+      first,
+      {
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "tool_call",
+          callId: "img-call-1",
+          name: "screenshot",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+          images: [{ source: "/paseo-attachments/a.png", mimeType: "image/png", alt: "Shot A" }],
+        },
+      },
+      new Date(1500),
+    );
+    expect(same).toBe(first);
+
+    // Omitting images on completion preserves existing images.
+    const completed = reduceStreamUpdate(
+      first,
+      {
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "tool_call",
+          callId: "img-call-1",
+          name: "screenshot",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      },
+      new Date(2000),
+    );
+    expect(findToolByCallId(completed, "img-call-1")?.payload.data.images).toEqual(initialImages);
+
+    // Explicit images: [] clears previous images and produces a new state array.
+    const cleared = reduceStreamUpdate(
+      completed,
+      {
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "tool_call",
+          callId: "img-call-1",
+          name: "screenshot",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+          images: [],
+        },
+      },
+      new Date(3000),
+    );
+    expect(cleared).not.toBe(completed);
+    expect(findToolByCallId(cleared, "img-call-1")?.payload.data.images).toEqual([]);
+  });
+});
