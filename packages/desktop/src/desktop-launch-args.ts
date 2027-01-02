@@ -1,4 +1,4 @@
-const ELECTRON_ARG_PREFIXES = [
+const LAUNCHER_SWITCH_PREFIXES = [
   "-psn_",
   "--class=",
   "--force-device-scale-factor=",
@@ -7,10 +7,17 @@ const ELECTRON_ARG_PREFIXES = [
   "--remote-debugging-address=",
   "--remote-debugging-port=",
 ];
-const ELECTRON_ARGS = new Set(["--allow-file-access-from-files", "--disable-gpu", "--no-sandbox"]);
+const LAUNCHER_SWITCHES = new Set([
+  "--allow-file-access-from-files",
+  "--disable-gpu",
+  "--no-sandbox",
+  "--updated", // NSIS adds this when relaunching the app after a Windows update.
+]);
 
-function isElectronSwitch(arg: string): boolean {
-  return ELECTRON_ARGS.has(arg) || ELECTRON_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix));
+function isLauncherSwitch(arg: string): boolean {
+  return (
+    LAUNCHER_SWITCHES.has(arg) || LAUNCHER_SWITCH_PREFIXES.some((prefix) => arg.startsWith(prefix))
+  );
 }
 
 // Everything after the executable (and, for the development app, its entrypoint).
@@ -26,11 +33,10 @@ export function getRawLaunchArgs(input: { argv: string[]; isDefaultApp: boolean 
   return entrypoint === -1 ? [] : input.argv.slice(entrypoint + 1);
 }
 
-// Launch arguments with the switches Electron or its wrappers add removed. Wrappers can place them
-// anywhere, so everything after `--` is kept as the CLI's own operands.
+// Launchers can insert switches anywhere before `--`. Everything after it belongs to the CLI.
 export function getDesktopLaunchArgs(input: { argv: string[]; isDefaultApp: boolean }): string[] {
   const args = getRawLaunchArgs(input);
   const terminator = args.indexOf("--");
   const end = terminator === -1 ? args.length : terminator;
-  return [...args.slice(0, end).filter((arg) => !isElectronSwitch(arg)), ...args.slice(end)];
+  return [...args.slice(0, end).filter((arg) => !isLauncherSwitch(arg)), ...args.slice(end)];
 }
