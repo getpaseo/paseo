@@ -39,6 +39,10 @@ interface FakeGrokSession {
   promptResult?: { stopReason: string; _meta?: unknown };
   /** History sent before `session/load` answers. */
   replay?: Array<{ method: string; params: unknown }>;
+  /** History Grok is still sending after that answer, before it lists its commands. */
+  afterLoad?: Array<{ method: string; params: unknown }>;
+  /** Held until the test writes a `release` file beside the fake. */
+  held?: Array<{ method: string; params: unknown }>;
 }
 
 interface FakeGrok {
@@ -202,6 +206,17 @@ function fakeGrokSource(grok: FakeGrok): string {
             configOptions: custom?.configOptions ?? session.configOptions,
             ...(custom?.models ? { models: custom.models } : {}),
           });
+          if (custom?.held) {
+            const watcher = fs.watch(__dirname, () => {
+              if (!fs.existsSync(path.join(__dirname, "release"))) return;
+              watcher.close();
+              for (const note of custom.held) send(note);
+            });
+          }
+          if (custom?.afterLoad) {
+            for (const note of custom.afterLoad) send(note);
+            update(params.sessionId, { sessionUpdate: "available_commands_update", availableCommands: [] });
+          }
         } else if (method === "_x.ai/models/list" && grok.models) {
           reply({ result: grok.models });
         } else if (method === "_x.ai/interject" && grok.interject) {
@@ -2415,6 +2430,259 @@ describe("Grok Build subagents", () => {
     expect(replies(session.events)).toEqual(["SUB_OK"]);
     expect(turns(session.events)).toEqual(["started", "completed"]);
     expect(turns(session.events, interrupted)).toEqual(["started", "canceled"]);
+  });
+
+  // Reloading a saved session, frame for frame as Grok 2.0.31 sends it. The parent's history comes
+  // before `session/load` answers, a subagent's history after it, and its finish again about two
+  // seconds later.
+  describe("reloaded after a subagent ran", () => {
+    const saved = "saved-session";
+    const command = "sleep 2 && echo SUBAGENT_BG_OK";
+    const replayed = { isReplay: true };
+
+    const history = (sessionId: string, body: object) => ({
+      method: "session/update",
+      params: { sessionId, update: body, _meta: replayed },
+    });
+    const said = (sessionUpdate: string, value: string, meta?: object) =>
+      history(child, {
+        sessionUpdate,
+        content: { type: "text", text: value },
+        ...(meta ? { _meta: meta } : {}),
+      });
+
+    const finish = {
+      sessionUpdate: "subagent_finished",
+      subagent_id: child,
+      child_session_id: child,
+      status: "completed",
+      tool_calls: 0,
+      turns: 0,
+      will_wake: false,
+    };
+
+    // A subagent that had finished carries that finish on its spawn; an interrupted one does not.
+    function savedSpawn(recordedFinish?: object) {
+      return {
+        method: "_x.ai/session/update",
+        params: {
+          sessionId: saved,
+          update: {
+            sessionUpdate: "subagent_spawned",
+            subagent_id: child,
+            child_session_id: child,
+            parent_session_id: saved,
+            subagent_type: "general-purpose",
+            description: "Run sleep echo",
+          },
+          _meta: {
+            ...replayed,
+            ...(recordedFinish
+              ? {
+                  "x.ai/replaySubagentFinish": {
+                    sessionId: saved,
+                    update: recordedFinish,
+                    _meta: replayed,
+                  },
+                }
+              : {}),
+          },
+        },
+      };
+    }
+
+    const parentHistory = (recordedFinish?: object) => [
+      history(saved, {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "Spawn a background subagent" },
+      }),
+      savedSpawn(recordedFinish),
+      history(saved, {
+        sessionUpdate: "tool_call",
+        toolCallId: spawnCall,
+        title: "Run sleep echo",
+        status: "completed",
+        rawInput: { variant: "Task", description: "Run sleep echo" },
+        rawOutput: { type: "Text", text: "Subagent started in background." },
+      }),
+    ];
+
+    const toolCall = (status: "completed" | "failed") => [
+      history(child, {
+        sessionUpdate: "tool_call",
+        toolCallId: "call-shell",
+        title: `Execute \`${command}\``,
+        kind: "execute",
+        rawInput: { variant: "Bash", command },
+      }),
+      history(child, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-shell",
+        status,
+        rawOutput: { type: "Bash", output_for_prompt: "SUBAGENT_BG_OK\n", exit_code: 0 },
+      }),
+    ];
+
+    const childHistory = [
+      said("user_message_chunk", "Run the shell command"),
+      said("agent_thought_chunk", "The user wants me to run it."),
+      said("agent_message_chunk", "I'll run the requested command."),
+      ...toolCall("completed"),
+      said("agent_thought_chunk", "The command completed successfully."),
+      said("agent_message_chunk", "SUBAGENT_BG_OK"),
+    ];
+
+    const childRows = [
+      { type: "user_message", text: "Run the shell command" },
+      { type: "reasoning", text: "The user wants me to run it." },
+      { type: "assistant_message", text: "I'll run the requested command." },
+      { type: "tool_call", status: "completed", detail: { type: "shell", command } },
+      { type: "reasoning", text: "The command completed successfully." },
+      { type: "assistant_message", text: "SUBAGENT_BG_OK" },
+    ];
+
+    const finishedAgain = {
+      method: "_x.ai/session_notification",
+      params: { sessionId: saved, update: { ...finish, tool_calls: 1, turns: 1 } },
+    };
+
+    async function reload(grok: FakeGrokSession) {
+      const session = await connect({
+        hostCapabilities: ["session.subsession"],
+        sessions: { [saved]: grok },
+      });
+      await session.open({
+        persistence: { version: 1, data: { sessionId: saved } },
+        history: "replay",
+      });
+      return session;
+    }
+
+    async function releaseHeldFrames(session: Awaited<ReturnType<typeof reload>>) {
+      await writeFile(path.join(session.directory, "release"), "");
+      await session.until(
+        "session.turn",
+        (event) => event.sessionId === child && event.state !== "started",
+      );
+    }
+
+    function lastEventOf(events: ProviderEvent[]) {
+      return events.findLast((event) => "sessionId" in event && event.sessionId === child);
+    }
+
+    function aroundReady(events: ProviderEvent[]) {
+      const ready = events.findIndex((event) => event.type === "session.ready");
+      return { history: events.slice(0, ready), live: events.slice(ready) };
+    }
+
+    function childClosed(session: Awaited<ReturnType<typeof reload>>) {
+      return session.until("session.closed", (event) => event.sessionId === child);
+    }
+
+    // Whether the subagent's history reaches Paseo before or after it settles the reload.
+    it.each([
+      { arrives: "after", afterLoad: [], held: [...childHistory, finishedAgain] },
+      { arrives: "before", afterLoad: childHistory, held: [finishedAgain] },
+    ])(
+      "keeps a finished subagent's history that arrives $arrives the session is ready",
+      async ({ afterLoad, held }) => {
+        const session = await reload({ replay: parentHistory(finish), afterLoad, held });
+
+        expect(turns(session.events)).toEqual(["started"]);
+
+        await releaseHeldFrames(session);
+
+        expect(turns(session.events)).toEqual(["started", "completed"]);
+        expect(rows(session.events, child)).toMatchObject(childRows);
+        expect(lastEventOf(session.events)).toMatchObject({
+          type: "session.turn",
+          state: "completed",
+        });
+      },
+    );
+
+    it("cancels a subagent that was interrupted, keeping what it did", async () => {
+      const session = await reload({
+        replay: parentHistory(),
+        afterLoad: [said("user_message_chunk", "Run the shell command"), ...toolCall("failed")],
+      });
+
+      expect(turns(session.events)).toEqual(["started", "canceled"]);
+      expect(rows(session.events, child)).toMatchObject([
+        { type: "user_message" },
+        { type: "tool_call", status: "failed" },
+      ]);
+    });
+
+    it.each([
+      { status: "completed", state: "completed" },
+      { status: "failed", state: "failed" },
+    ])(
+      "ends a subagent recorded as $status when Grok does not send its finish again",
+      async ({ status, state }) => {
+        const session = await reload({
+          replay: parentHistory({ ...finish, status }),
+          afterLoad: childHistory,
+        });
+
+        await session.prompt();
+
+        expect(turns(session.events)).toEqual(["started", state]);
+      },
+    );
+
+    // Paseo appends a row sent after session.ready again on every reload.
+    it("publishes a recorded failure as history, and only once", async () => {
+      const failed = { ...finish, status: "failed", error: "The shell crashed" };
+      const session = await reload({
+        replay: parentHistory(failed),
+        afterLoad: childHistory,
+        held: [{ ...finishedAgain, params: { sessionId: saved, update: failed } }],
+      });
+      const failedRows = [...childRows, { type: "error", message: "The shell crashed" }];
+
+      expect(rows(aroundReady(session.events).history, child)).toMatchObject(failedRows);
+
+      await releaseHeldFrames(session);
+
+      expect(rows(session.events, child)).toMatchObject(failedRows);
+      expect(rows(aroundReady(session.events).live, child)).toEqual([]);
+      expect(turns(session.events)).toEqual(["started", "failed"]);
+    });
+
+    it("keeps a recorded finish when the session closes first", async () => {
+      const session = await reload({ replay: parentHistory(finish), afterLoad: childHistory });
+
+      await session.connection.send({
+        type: "session.close",
+        requestId: "close",
+        sessionId: "session",
+      });
+      await childClosed(session);
+
+      expect(turns(session.events)).toEqual(["started", "completed"]);
+    });
+
+    it("hides a prompt Grok wrote to wake a subagent", async () => {
+      const session = await reload({
+        replay: parentHistory(finish),
+        afterLoad: [
+          said("user_message_chunk", "Run the tests in the background"),
+          said("agent_message_chunk", "Running them."),
+          said("user_message_chunk", "Background task finished", { hideFromScrollback: true }),
+          said("agent_message_chunk", "All tests passed."),
+        ],
+        held: [finishedAgain],
+      });
+
+      await releaseHeldFrames(session);
+
+      expect(rows(session.events, child)).toMatchObject([
+        { type: "user_message", text: "Run the tests in the background" },
+        { type: "assistant_message", text: "Running them." },
+        { type: "assistant_message", text: "All tests passed." },
+      ]);
+    });
   });
 });
 
