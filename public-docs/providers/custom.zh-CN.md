@@ -1,20 +1,20 @@
 ---
 title: 自定义 Provider
-description: 在 ~/.paseo/config.json 中配置自定义 Provider、替代端点、多个配置、自定义二进制和 ACP Agent。
+description: 在设置或 ~/.paseo/config.json 中配置自定义 Provider、替代端点、多个账号、自定义二进制和 ACP Agent。
 nav: 自定义 Provider
 ---
 
 # 自定义 Provider {#custom-providers}
 
-在 [`~/.paseo/config.json`](/docs/reference/configuration#configjson) 的 `agents.providers` 下配置自定义 Provider、二进制文件覆盖和未列入目录的 ACP Agent。内置 [Provider](/docs/providers) 之外的定制都在这里完成。你可以：
+在 **设置 → 你的主机 → 提供商** 中添加额外账号、ACP Agent 和自定义命令，或在 [`~/.paseo/config.json`](/docs/reference/configuration#configjson) 的 `agents.providers` 下配置覆盖项。内置 [Provider](/docs/providers) 之外的定制都在这里完成。你可以：
 
+- **添加多个账号或配置**：在设置中复制内置 Provider 并配置独立目录与凭据，或在 `config.json` 中定义多个条目。
 - **扩展**内置 Provider，让它指向不同的 API，例如 Z.AI、阿里云通义千问、代理或自托管端点。
-- **添加多个 Provider 配置**：针对同一个底层 Provider 创建多个条目，使用不同的凭据或精选的模型列表。
 - **覆盖二进制文件**：运行 nightly 构建、包装脚本或 Docker 镜像，而不是已安装的 CLI。
-- **添加 ACP Agent**：注册 Gemini CLI、Qwen Code，或任何通过 stdio 使用 Agent Client Protocol 的 Agent。
+- **添加 ACP Agent**：在设置中从注册表安装或添加自定义命令，或在 `config.json` 中注册任何通过 stdio 使用 Agent Client Protocol 的 Agent。
 - **禁用**你不使用的 Provider。
 
-编辑 `~/.paseo/config.json` 后运行 `paseo reload`。Provider 的修改会应用到之后的启动，无需重启 daemon。
+在 **设置 → 你的主机 → 提供商** 中做的更改会立即保存并生效。手动编辑 `~/.paseo/config.json` 后运行 `paseo reload`。Provider 的修改会应用到之后的启动，无需重启 daemon。
 
 Provider ID 必须是小写字母、数字和连字符（`/^[a-z][a-z0-9-]*$/`）。新的自定义 Provider 需要 `extends`（一个内置 Provider ID 或 `"acp"`）和 `label`。要覆盖内置的 Provider 插件，请使用它的 Provider ID 并省略 `extends`。对于 [Muse Code](/docs/providers/muse-code)，在 `agents.providers.muse` 下设置命令或环境变量覆盖。
 
@@ -113,6 +113,29 @@ Z.AI 通过兼容 Anthropic 的端点提供 GLM 模型。把 `ANTHROPIC_BASE_URL
 ## 多个配置 {#multiple-profiles}
 
 针对同一个内置 Provider，你可以按需创建任意数量的条目。每个条目都会作为单独的 Provider 选项出现在应用中，拥有各自的凭据和模型列表。
+
+### 在设置中添加账号 {#add-an-account-in-settings}
+
+大多数场景下，可以直接在 **设置 → 你的主机 → 提供商** 中添加并管理额外账号：
+
+1. 选择 **添加提供商**，选择 **复制你的一个提供商**，选定 **提供商**，输入 **名称**，然后选择 **创建**。你也可以打开已有提供商的操作菜单并选择 **复制一份**。
+2. Paseo 会将新条目写入 `config.json` 并打开该提供商页面。
+3. 配置该提供商的设置并选择 **保存**。
+
+**Claude** 和 **Codex** 实例在提供商页面中提供专门的多账号设置项：
+
+- **Config folder**：选择 **默认**（共享 `~/.claude` 或 `~/.codex`）、**托管**（在 `$PASEO_HOME/providers/<id>/` 创建独立目录，移除该提供商时由 Paseo 删除）或 **自定义**（使用你自行管理的目录路径，移除该提供商时会保留）。
+- **Share instructions and skills**：将 **Config folder** 设为 **托管** 后显示。可将主配置中的说明、技能和规则链接到托管目录，同时不共享登录态或会话状态。
+- **Credential source** 与 **Base URL**：选择 **CLI login**、**API key** 或（仅 Claude）**OAuth token**，并可按需设置自定义端点。在设置中填写的 API key 和 OAuth token 保存在 `$PASEO_HOME/paseo.db` 中，不会写入 `config.json`。
+- **在终端中登录**：当 **Credential source** 为 **CLI login** 时，Paseo 会给出完整命令，在 daemon 主机上运行即可仅针对该账号完成登录。
+
+你还可以在 **高级** 下添加环境变量、重命名或禁用该提供商，或在其菜单中选择 **移除**。移除提供商会删除其在 `config.json` 中的条目、在 `paseo.db` 中保存的密钥以及 `$PASEO_HOME/providers/<id>/` 下的托管目录（在 macOS 上移除托管的 Claude 实例时还会清理其钥匙串登录项）。
+
+各 Provider 的详细说明请参见[多个 Claude 账号](/docs/providers/claude-code#multiple-claude-accounts)和[多个 Codex 账号](/docs/providers/codex#multiple-codex-accounts)。
+
+### 在 config.json 中配置多个条目 {#configure-multiple-profiles-in-configjson}
+
+你也可以直接在 `~/.paseo/config.json` 中手动声明多个条目：
 
 ```json
 {

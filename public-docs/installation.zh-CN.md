@@ -16,11 +16,22 @@ nav: 安装
 
 要将手机或其他设备连接到桌面端 daemon，请在桌面应用中打开 **设置 → 你的主机 → 配对设备**，或按[远程访问](/docs/server/remote-access)配置直接 TCP、SSH、Tailscale 或中继连接。
 
+### 原生桌面端预览（GPUI） {#native-desktop-preview-gpui}
+
+Paseo 还提供实验性的原生桌面应用，使用 GPUI 而不是 Electron 构建。可在 [paseo.sh/download#native](https://paseo.sh/download#native) 的 **原生桌面端（实验性）** 区域下载。
+
+- **macOS**：Apple Silicon `.dmg`（需要 macOS 15 或更新版本）。
+- **Linux**：x64 `.tar.gz`（需要 Vulkan）。
+
+原生 GPUI 构建跟随 Nightly 发布周期，且需要手动更新。请保持现有 Paseo 桌面应用或 daemon 处于运行状态，因为原生 GPUI 应用会直接连接到它，本身不自带 daemon。
+
 ## 移动应用 {#mobile-app}
 
-从 [paseo.sh/download](https://paseo.sh/download) 安装原生 iOS 或 Android 应用。稳定版通过 Apple App Store、Google Play 和 GitHub releases APK 分发。
+从 [paseo.sh/download](https://paseo.sh/download) 安装原生 iOS 或 Android 应用。稳定版通过 Apple App Store、Google Play、[F-Droid](https://f-droid.org/packages/sh.paseo/) 和 GitHub releases APK 分发。
 
-由于 App Store 和 Google Play 版本需要经过商店审核，移动端发布时间可能会晚于桌面端和 CLI。
+由于 App Store、Google Play 和 F-Droid 版本需要经过商店审核或独立源码构建，移动端发布时间可能会晚于桌面端和 CLI。
+
+F-Droid 会从源码构建 APK 并使用 F-Droid 自己的密钥签名。由于 Android 不支持跨不同签名密钥就地升级，从 Google Play 或 GitHub APK 切换到 F-Droid（或反向切换）前，请先卸载已安装的应用。
 
 移动应用可以连接任何正在运行的 Paseo daemon，无论它位于笔记本电脑、开发机还是服务器上。通过 **设置 → 你的主机 → 配对设备** 完成配对，或通过 Tailscale 等私有网络手动输入 daemon 地址。
 
@@ -73,7 +84,7 @@ Paseo 通过两个发布通道分发：**稳定版**（默认）和 **Nightly**�
 | Android | 从 [paseo.sh/download?channel=nightly](https://paseo.sh/download?channel=nightly) 下载 Nightly APK。它会作为 **Paseo Nightly**（`sh.paseo.nightly`）与稳定版 **Paseo**（`sh.paseo`）并行安装。                                                                                         |
 | iOS     | 加入 [Paseo Beta TestFlight 群组](https://testflight.apple.com/join/Y5HpSQjJ)。TestFlight 构建会直接覆盖 App Store 版 Paseo，并以 `0.999.0` 版本号加每日构建号（例如 `2026121501`）显示。可在 **设置 → 关于** 或 TestFlight 的 **测试内容**（What to Test）中查看确切的 Nightly 版本。 |
 
-App Store 和 Google Play 仅提供稳定版构建。TestFlight 群组会同时接收 Nightly 构建和稳定版。
+App Store、Google Play 和 F-Droid 仅提供稳定版构建。TestFlight 群组会同时接收 Nightly 构建和稳定版。
 
 你的 **自动更新** 设置在两个通道上均生效：
 

@@ -17,11 +17,22 @@ The desktop app bundles its own Paseo daemon and starts it automatically, so no 
 
 To connect a phone or another device to your desktop daemon, open **Settings → your host → Pair Device**, or configure direct TCP, SSH, Tailscale, or relay connections under [remote access](/docs/server/remote-access).
 
+### Native desktop preview (GPUI)
+
+Paseo also publishes an experimental native desktop app built with GPUI instead of Electron. Download it from the **Native Desktop (Experimental)** section at [paseo.sh/download#native](https://paseo.sh/download#native).
+
+- **macOS:** Apple Silicon `.dmg` (requires macOS 15 or newer).
+- **Linux:** x64 `.tar.gz` (requires Vulkan).
+
+Native GPUI builds follow the Nightly schedule and update manually. Keep your existing Paseo desktop app or daemon running, because the native GPUI app connects to it instead of bundling a daemon.
+
 ## Mobile app
 
-Install the native iOS or Android app from [paseo.sh/download](https://paseo.sh/download). Stable builds are distributed through the Apple App Store, Google Play, and GitHub release APKs.
+Install the native iOS or Android app from [paseo.sh/download](https://paseo.sh/download). Stable builds are distributed through the Apple App Store, Google Play, [F-Droid](https://f-droid.org/packages/sh.paseo/), and GitHub release APKs.
 
-Because App Store and Google Play submissions go through store review, mobile releases can arrive after desktop and CLI releases.
+Because App Store, Google Play, and F-Droid builds go through store review or independent source builds, mobile releases can arrive after desktop and CLI releases.
+
+F-Droid builds and signs its APK from source with F-Droid's own signing key. Uninstall any existing Google Play or GitHub APK install before switching to F-Droid, or vice versa, because Android does not update across different signing keys.
 
 The mobile app connects to any running Paseo daemon, whether on your laptop, a dev box, or a server. Pair it through **Settings → your host → Pair Device**, or enter your daemon address manually over Tailscale or another private network.
 
@@ -74,7 +85,7 @@ Nightly builds are published on days when `main` changes. Nightly builds skip bo
 | Android  | Download the Nightly APK from [paseo.sh/download?channel=nightly](https://paseo.sh/download?channel=nightly). It installs side-by-side as **Paseo Nightly** (`sh.paseo.nightly`) alongside Stable **Paseo** (`sh.paseo`).                                                                                               |
 | iOS      | Join the [Paseo Beta TestFlight group](https://testflight.apple.com/join/Y5HpSQjJ). TestFlight builds replace App Store Paseo in place and appear under version `0.999.0` with a daily build number (such as `2026121501`). Check **Settings → About** or **What to Test** in TestFlight for the exact Nightly version. |
 
-The App Store and Google Play carry Stable builds only. The TestFlight group receives both Nightly builds and Stable releases.
+The App Store, Google Play, and F-Droid carry Stable builds only. The TestFlight group receives both Nightly builds and Stable releases.
 
 Your **Automatic updates** setting applies on both channels:
 
