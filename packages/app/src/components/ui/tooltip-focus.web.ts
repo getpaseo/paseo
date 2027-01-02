@@ -1,11 +1,12 @@
 import { isRestoringOverlayFocus } from "@/keyboard";
 import { focusCameFromKeyboard } from "./focus-origin";
 
-// When a browser window blurs and later regains focus (e.g. Cmd+Tab or switching via the Dock),
-// the browser re-fires focus on whichever element was already active, preserving its
-// `:focus-visible` state (which Chromium also turns on after a key press such as Shift or Cmd).
-// Track the element that held focus when the window left so returning to the window is treated
-// like focus restoration rather than the user moving keyboard focus onto the trigger.
+// When a browser window or tab blurs and later regains focus (e.g. Cmd+Tab or switching via
+// the Dock), Chromium fires `window` `focus`, runs a microtask checkpoint, and then re-fires
+// `focus`/`focusin` on whichever element was already active (preserving `:focus-visible`,
+// which Chromium also enables after a key press such as Shift or Cmd).
+// Keep the saved element through that restored focus event and clear it on the next user
+// interaction, focus move, or microtask after the restored focus is suppressed.
 let blurredActiveElement: WeakRef<Element> | null = null;
 
 if (typeof window !== "undefined" && typeof document !== "undefined") {
@@ -20,12 +21,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) captureActiveOnWindowLeave();
   });
-  window.addEventListener("focus", () => {
-    queueMicrotask(clearBlurredActive);
-  });
+  document.addEventListener(
+    "focusin",
+    (event) => {
+      const restored = blurredActiveElement?.deref();
+      if (restored !== undefined && event.target !== restored) {
+        blurredActiveElement = null;
+      }
+    },
+    true,
+  );
   window.addEventListener("keydown", clearBlurredActive, true);
   window.addEventListener("pointerdown", clearBlurredActive, true);
   window.addEventListener("mousedown", clearBlurredActive, true);
+  window.addEventListener("touchstart", clearBlurredActive, true);
 }
 
 /**

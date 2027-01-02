@@ -389,6 +389,11 @@ it("does not open a tooltip when window focus returns to a mouse-clicked trigger
   });
   act(() => {
     window.dispatchEvent(new Event("focus"));
+  });
+  // Chromium runs a microtask checkpoint between `window` focus and restoring focus to the
+  // previously active element (`focus` / `focusin`).
+  await Promise.resolve();
+  act(() => {
     trigger.element().dispatchEvent(new FocusEvent("focus"));
     trigger.element().dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
   });
@@ -461,7 +466,7 @@ it("dismisses a hovered tooltip when the document becomes hidden", async () => {
   await trigger.hover();
   await expect.element(tooltip).toBeVisible();
 
-  const hiddenDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
+  const hiddenDescriptor = Object.getOwnPropertyDescriptor(document, "hidden");
   Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
   try {
     act(() => {

@@ -1,4 +1,4 @@
-import { act, useCallback, useMemo, useRef, useState } from "react";
+import { act, useCallback, useMemo, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Text, View } from "react-native";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -27,7 +27,6 @@ afterEach(() => {
 
 function OverlayHarness() {
   const [showOverlay, setShowOverlay] = useState(false);
-  const inputWrapperRef = useRef<View>(null);
   const presentation = resolveComposerSurfacePresentation(showOverlay);
 
   const openOverlay = useCallback(() => setShowOverlay(true), []);
@@ -74,9 +73,9 @@ function OverlayHarness() {
         send={null}
         error={null}
         onExit={NOOP}
-        inputWrapperRef={inputWrapperRef}
         inputWrapperStyle={inputWrapperStyle}
         inputPointerEvents={presentation.input.pointerEvents}
+        inputHidden={showOverlay}
         attachmentSlot={null}
         showFullscreenButton={false}
         onEnter={NOOP}
