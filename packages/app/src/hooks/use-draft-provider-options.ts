@@ -49,8 +49,8 @@ export function useDraftProviderOptions(input: {
   const persisted = preferences.providerPreferences?.[provider ?? ""]?.options;
 
   useEffect(() => {
-    if (model === formModel) model.observeProvider(provider);
-  }, [formModel, model, provider]);
+    if (model === formModel) model.observeProvider(getProvider());
+  }, [formModel, getProvider, model, provider]);
   useEffect(() => {
     if (model === formModel) model.setRemembered(persisted ?? {});
   }, [formModel, model, persisted]);

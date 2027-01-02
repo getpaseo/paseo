@@ -22,7 +22,6 @@ import {
   type FormPreferences,
 } from "./use-form-preferences";
 import {
-  resolveAgentForm,
   resolveEffectiveModel,
   normalizeSelectedModelId,
   resolveDefaultModelId,
@@ -35,7 +34,11 @@ import {
   type FormState,
   type ProviderModelsByProvider,
 } from "@/provider-selection/resolve-agent-form";
-import { openAgentForm, type AgentFormCatalog } from "@/provider-selection/agent-form-store";
+import {
+  openAgentForm,
+  type AgentFormCatalog,
+  type AppliedAgentProfile,
+} from "@/provider-selection/agent-form-store";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { MaterializedAgentProfile } from "@/agent-profiles";
 
@@ -47,6 +50,7 @@ export interface UseAgentFormStateOptions {
   initialValues?: FormInitialValues;
   isVisible?: boolean;
   isCreateFlow?: boolean;
+  onProfileApplied?: (profile: MaterializedAgentProfile) => void;
 }
 
 export interface UseAgentFormStateResult {
@@ -80,13 +84,16 @@ export interface UseAgentFormStateResult {
   /** `false` when the provider is unknown or not ready. */
   setProviderAndModelFromUser: (provider: AgentProvider, modelId: string) => boolean;
   applyProfileFromUser: (profile: MaterializedAgentProfile) => void;
+  clearPendingProfile: () => void;
   clearProviderSelectionFromUser: () => void;
   workingDirIsEmpty: boolean;
   persistFormPreferences: () => Promise<void>;
 }
 
 const EMPTY_CATALOG: AgentFormCatalog = {
+  hasSnapshot: false,
   selectableProviders: new Map(),
+  resolvableProviders: new Map(),
   models: new Map(),
   providerPreferences: () => undefined,
 };
@@ -156,7 +163,14 @@ async function persistProviderPreferences(input: {
 }
 
 export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFormStateResult {
-  const { serverId, initialValues, workingDir, isVisible = true, isCreateFlow = true } = options;
+  const {
+    serverId,
+    initialValues,
+    workingDir,
+    isVisible = true,
+    isCreateFlow = true,
+    onProfileApplied,
+  } = options;
 
   const { preferences, isLoading: isPreferencesLoading, updatePreferences } = useFormPreferences();
   const preferenceOverlayRef = useRef(new OptimisticFormPreferences(preferences));
@@ -184,7 +198,9 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
 
   // The store reads what the host offers when a command runs; each render publishes the latest.
   const catalogRef = useRef<AgentFormCatalog>(EMPTY_CATALOG);
-  const pendingProfileRef = useRef<MaterializedAgentProfile | null>(null);
+  const onProfileAppliedRef = useRef(onProfileApplied);
+  onProfileAppliedRef.current = onProfileApplied;
+  const providerDefinitionMapRef = useRef<Map<AgentProvider, AgentProviderDefinition>>(new Map());
   const [formStore] = useState(() => openAgentForm(() => catalogRef.current));
   const { form: formState, resolution } = useSyncExternalStore(
     formStore.subscribe,
@@ -263,10 +279,13 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
   });
   const providerDefinitions = snapshotProviderDefinitions;
   const providerDefinitionMap = snapshotProviderDefinitionMap;
+  providerDefinitionMapRef.current = providerDefinitionMap;
   const selectableProviderDefinitionMap = snapshotSelectableProviderDefinitionMap;
   const allProviderModels = snapshotAllProviderModels;
   catalogRef.current = {
+    hasSnapshot: snapshotEntries !== undefined,
     selectableProviders: selectableProviderDefinitionMap,
+    resolvableProviders: snapshotResolvableProviderDefinitionMap,
     models: allProviderModels,
     providerPreferences: (provider) =>
       preferenceOverlayRef.current.current().providerPreferences?.[provider],
@@ -282,8 +301,35 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
     (resolution.status === "pending" || snapshotIsLoading || selectedProviderIsLoading);
   const isAllModelsLoading = isModelSelectionLoading;
 
+  const commitAppliedProfile = useCallback(
+    (applied: AppliedAgentProfile) => {
+      const { profile, previousProvider, form } = applied;
+      const provider = profile.provider as AgentProvider;
+      const previousProviderModeIds = previousProvider
+        ? (providerDefinitionMapRef.current.get(previousProvider)?.modes.map((mode) => mode.id) ??
+          [])
+        : [];
+      onProfileAppliedRef.current?.(profile);
+      void updateCurrentPreferences((current) =>
+        applyAgentProfilePreferences({
+          preferences: current,
+          previousProvider,
+          previousProviderModeIds,
+          provider,
+          modelId: form.model,
+          modeId: form.modeId,
+          thinkingOptionId: form.thinkingOptionId,
+          options: profile.options,
+        }),
+      ).catch((error) => {
+        console.warn("[useAgentFormState] persist profile preference failed", error);
+      });
+    },
+    [updateCurrentPreferences],
+  );
+
   useEffect(() => {
-    dispatch({
+    const applied = formStore.syncInputs({
       type: "INPUTS_CHANGED",
       serverId,
       isVisible,
@@ -295,6 +341,9 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       providerModelsByProvider: snapshotProviderModelsByProvider,
       allowedProviderMap: snapshotResolvableProviderDefinitionMap,
     });
+    if (applied) {
+      commitAppliedProfile(applied);
+    }
   }, [
     serverId,
     isVisible,
@@ -305,12 +354,12 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
     preferences,
     snapshotProviderModelsByProvider,
     snapshotResolvableProviderDefinitionMap,
-    dispatch,
+    formStore,
+    commitAppliedProfile,
   ]);
 
   const setProviderAndModelFromUser = useCallback(
     (provider: AgentProvider, modelId: string): boolean => {
-      pendingProfileRef.current = null;
       if (!formStore.setProviderAndModel(provider, modelId)) return false;
       const providerModels = allProviderModels.get(provider) ?? null;
       const nextModelId =
@@ -330,91 +379,25 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
   );
 
   const clearProviderSelectionFromUser = useCallback(() => {
-    pendingProfileRef.current = null;
     dispatch({ type: "CLEAR_PROVIDER_SELECTION_FROM_USER" });
   }, [dispatch]);
 
   const applyProfileFromUser = useCallback(
     (profile: MaterializedAgentProfile) => {
-      const provider = profile.provider as AgentProvider;
-      if (!selectableProviderDefinitionMap.has(provider)) {
-        const entry = snapshotEntries?.find((candidate) => candidate.provider === provider);
-        pendingProfileRef.current = !entry || entry.status === "loading" ? profile : null;
-        return;
+      const applied = formStore.applyProfile(profile);
+      if (applied) {
+        commitAppliedProfile(applied);
       }
-      pendingProfileRef.current = null;
-
-      const formBefore = formStore.getState();
-      const previousProvider = formBefore.form.provider;
-      const providerDef = selectableProviderDefinitionMap.get(provider);
-      const providerModels = allProviderModels.get(provider) ?? null;
-      const providerPrefs = preferenceOverlayRef.current.current().providerPreferences?.[provider];
-      const action = {
-        type: "APPLY_PROFILE_FROM_USER" as const,
-        provider,
-        modelId: profile.modelId,
-        modeId: profile.modeId,
-        thinkingOptionId: profile.thinkingOptionId,
-        systemPrompt: profile.systemPrompt,
-        providerDef,
-        providerModels,
-        providerPrefs,
-      };
-      const nextState = resolveAgentForm(formBefore, action);
-      const previousProviderModeIds = previousProvider
-        ? (providerDefinitionMap.get(previousProvider)?.modes.map((mode) => mode.id) ?? [])
-        : [];
-
-      dispatch(action);
-      void updateCurrentPreferences((current) => {
-        const { model, modeId, thinkingOptionId } = nextState.form;
-        return applyAgentProfilePreferences({
-          preferences: current,
-          previousProvider,
-          previousProviderModeIds,
-          provider,
-          modelId: model,
-          modeId,
-          thinkingOptionId,
-          options: profile.options,
-        });
-      }).catch((error) => {
-        console.warn("[useAgentFormState] persist profile preference failed", error);
-      });
     },
-    [
-      allProviderModels,
-      dispatch,
-      formStore,
-      providerDefinitionMap,
-      selectableProviderDefinitionMap,
-      snapshotEntries,
-      updateCurrentPreferences,
-    ],
+    [commitAppliedProfile, formStore],
   );
 
-  useEffect(() => {
-    pendingProfileRef.current = null;
-  }, [isVisible, serverId]);
-
-  useEffect(() => {
-    const pending = pendingProfileRef.current;
-    if (!pending) return;
-    const provider = pending.provider as AgentProvider;
-    if (selectableProviderDefinitionMap.has(provider)) {
-      pendingProfileRef.current = null;
-      applyProfileFromUser(pending);
-      return;
-    }
-    const entry = snapshotEntries?.find((candidate) => candidate.provider === provider);
-    if (entry && entry.status !== "loading") {
-      pendingProfileRef.current = null;
-    }
-  }, [applyProfileFromUser, selectableProviderDefinitionMap, snapshotEntries]);
+  const clearPendingProfile = useCallback(() => {
+    formStore.clearPendingProfile();
+  }, [formStore]);
 
   const setModeFromUser = useCallback(
     (modeId: string) => {
-      pendingProfileRef.current = null;
       dispatch({ type: "SET_MODE_FROM_USER", modeId });
       const { provider } = formStore.getState().form;
       if (provider) {
@@ -434,7 +417,6 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
 
   const setModelFromUser = useCallback(
     (modelId: string) => {
-      pendingProfileRef.current = null;
       formStore.setModel(modelId);
       const { provider } = formStore.getState().form;
       if (provider) {
@@ -547,6 +529,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       refetchProviderModelsIfStale,
       setProviderAndModelFromUser,
       applyProfileFromUser,
+      clearPendingProfile,
       clearProviderSelectionFromUser,
       workingDirIsEmpty,
       persistFormPreferences,
@@ -580,6 +563,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       refetchProviderModelsIfStale,
       setProviderAndModelFromUser,
       applyProfileFromUser,
+      clearPendingProfile,
       clearProviderSelectionFromUser,
       workingDirIsEmpty,
       persistFormPreferences,

@@ -38,6 +38,7 @@ vi.mock("@/hooks/use-agent-form-state", () => ({
     return {
       selectedServerId: "host-1",
       selectedProvider: "codex",
+      getSelectedProvider: () => "codex",
       setProviderFromUser: () => undefined,
       selectedMode: "auto",
       setModeFromUser: () => undefined,
@@ -112,6 +113,8 @@ vi.mock("@/hooks/use-agent-form-state", () => ({
       modelError: null,
       refreshProviderModels: () => undefined,
       setProviderAndModelFromUser: () => undefined,
+      applyProfileFromUser: () => undefined,
+      clearPendingProfile: () => undefined,
       workingDirIsEmpty: false,
       persistFormPreferences: async () => undefined,
     };
