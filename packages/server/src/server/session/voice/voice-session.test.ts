@@ -705,3 +705,246 @@ describe("VoiceSession streaming transcription", () => {
     expect(reloads[1]?.toolPolicy).toEqual(ownPolicy);
   });
 });
+
+function createDeferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function createPcmChunkMessage(bytes = 64) {
+  return {
+    type: "voice_audio_chunk" as const,
+    audio: Buffer.alloc(bytes).toString("base64"),
+    format: "audio/pcm;rate=16000;bits=16",
+    isLast: true,
+  };
+}
+
+describe("VoiceSession buffered audio timeout", () => {
+  test("handles STT failure inside buffer timeout without unhandled rejection and reports the error", async () => {
+    vi.useFakeTimers();
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+
+    const firstSttStarted = createDeferred();
+    const firstSttGate = createDeferred();
+    const spokenInputStarted = createDeferred();
+    const spokenInputGate = createDeferred();
+    const errorLogs: Array<Record<string, unknown>> = [];
+    const logger = pino(
+      { level: "error" },
+      {
+        write(chunk: string) {
+          errorLogs.push(JSON.parse(chunk) as Record<string, unknown>);
+        },
+      },
+    );
+
+    let sttSessionCount = 0;
+    const stt: SpeechToTextProvider = {
+      id: "local",
+      createSession: vi.fn(() => {
+        const index = sttSessionCount++;
+        if (index === 0) {
+          const session = new FakeVoiceSttSession();
+          session.connect = async () => {
+            firstSttStarted.resolve();
+            await firstSttGate.promise;
+          };
+          session.commit = () => {
+            session.commitCount += 1;
+            session.emitCommitted({ segmentId: "seg-1" });
+            session.emitTranscript({
+              segmentId: "seg-1",
+              transcript: "first utterance",
+              isFinal: true,
+            });
+          };
+          return session;
+        }
+        if (index === 1) {
+          return new FakeVoiceSttSession();
+        }
+        const failingSession = new FakeVoiceSttSession();
+        failingSession.connect = async () => {
+          throw new Error("STT provider crashed");
+        };
+        return failingSession;
+      }),
+    };
+    const host = createFakeHost();
+    host.sendSpokenInput = async (agentId, text) => {
+      host.spokenInput.push({ agentId, text });
+      spokenInputStarted.resolve();
+      await spokenInputGate.promise;
+    };
+
+    const voiceSession = new VoiceSession({
+      host,
+      logger,
+      sessionId: "voice-buffer-timeout-error-test",
+      sttLanguage: "en",
+      tts: null,
+      stt,
+      voice: {
+        turnDetection: {
+          id: "local",
+          createSession: vi.fn(() => new FakeVoiceTurnDetectionSession()),
+        },
+      },
+    });
+
+    const firstChunk = voiceSession.handleAudioChunk(createPcmChunkMessage());
+    try {
+      await firstSttStarted.promise;
+
+      // Buffer a second audio segment while the first is still transcribing (arms 10s bufferTimeout).
+      await voiceSession.handleAudioChunk(createPcmChunkMessage());
+
+      // Enable voice mode so completing the first transcript pauses in sendSpokenInput while phase is idle.
+      await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+      firstSttGate.resolve();
+      await spokenInputStarted.promise;
+
+      // Trigger the 10s buffer timeout; the buffered segment's STT call fails.
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      spokenInputGate.resolve();
+      await firstChunk;
+
+      expect(unhandledRejections).toEqual([]);
+      expect(host.emitted).toContainEqual(
+        expect.objectContaining({
+          type: "activity_log",
+          payload: expect.objectContaining({
+            type: "error",
+            content: "Transcription error: STT provider crashed",
+          }),
+        }),
+      );
+      expect(
+        errorLogs.some(
+          (entry) =>
+            typeof entry.err === "object" &&
+            entry.err !== null &&
+            (entry.err as { message?: string }).message === "STT provider crashed",
+        ),
+      ).toBe(true);
+    } finally {
+      firstSttGate.resolve();
+      spokenInputGate.resolve();
+      await voiceSession.cleanup();
+      await firstChunk.catch(() => {});
+      process.off("unhandledRejection", onUnhandledRejection);
+      vi.useRealTimers();
+    }
+  });
+
+  test("does not arm or run buffer timeout after cancel()", async () => {
+    vi.useFakeTimers();
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+
+    const firstSttStarted = createDeferred();
+    const firstSttGate = createDeferred();
+    const createSession = vi.fn(() => {
+      const session = new FakeVoiceSttSession();
+      session.connect = async () => {
+        firstSttStarted.resolve();
+        await firstSttGate.promise;
+      };
+      return session;
+    });
+
+    const host = createFakeHost();
+    const voiceSession = new VoiceSession({
+      host,
+      logger: pino({ level: "silent" }),
+      sessionId: "voice-buffer-timeout-closed-test",
+      sttLanguage: "en",
+      tts: null,
+      stt: { id: "local", createSession },
+    });
+
+    const firstChunk = voiceSession.handleAudioChunk(createPcmChunkMessage());
+    try {
+      await firstSttStarted.promise;
+      await voiceSession.handleAudioChunk(createPcmChunkMessage());
+
+      voiceSession.cancel();
+
+      // A late audio chunk arriving after cancel() must not re-arm the buffer timeout.
+      await voiceSession.handleAudioChunk(createPcmChunkMessage());
+
+      expect(vi.getTimerCount()).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+
+      expect(createSession).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      firstSttGate.reject(new Error("cancelled"));
+      await firstChunk.catch(() => {});
+      process.off("unhandledRejection", onUnhandledRejection);
+      vi.useRealTimers();
+    }
+  });
+
+  test("unrefs the buffer timeout so pending buffered audio does not pin the event loop", async () => {
+    const firstSttStarted = createDeferred();
+    const firstSttGate = createDeferred();
+    const stt: SpeechToTextProvider = {
+      id: "local",
+      createSession: vi.fn(() => {
+        const session = new FakeVoiceSttSession();
+        session.connect = async () => {
+          firstSttStarted.resolve();
+          await firstSttGate.promise;
+        };
+        return session;
+      }),
+    };
+
+    const host = createFakeHost();
+    const voiceSession = new VoiceSession({
+      host,
+      logger: pino({ level: "silent" }),
+      sessionId: "voice-buffer-timeout-unref-test",
+      sttLanguage: "en",
+      tts: null,
+      stt,
+    });
+
+    const firstChunk = voiceSession.handleAudioChunk(createPcmChunkMessage());
+    try {
+      await firstSttStarted.promise;
+      const refdTimeoutsBefore = process
+        .getActiveResourcesInfo()
+        .filter((resource) => resource === "Timeout").length;
+
+      await voiceSession.handleAudioChunk(createPcmChunkMessage());
+
+      const refdTimeoutsAfter = process
+        .getActiveResourcesInfo()
+        .filter((resource) => resource === "Timeout").length;
+
+      expect(refdTimeoutsAfter).toBe(refdTimeoutsBefore);
+    } finally {
+      voiceSession.cancel();
+      firstSttGate.reject(new Error("cancelled"));
+      await firstChunk.catch(() => {});
+    }
+  });
+});
