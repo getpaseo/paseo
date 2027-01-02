@@ -5633,6 +5633,7 @@ export class AgentManager {
       if (liveAgent) {
         await this.persistAndEmitState(liveAgent, {
           pendingFields: { metadata: applyRecordPatch<JsonValue>(liveAgent.metadata, patch) },
+          touchUpdatedAt: true,
         });
         return liveAgent.metadata;
       }
@@ -5647,6 +5648,7 @@ export class AgentManager {
     if (liveAgent) {
       await this.persistAndEmitState(liveAgent, {
         pendingFields: { labels: applyRecordPatch(liveAgent.labels, patch) },
+        touchUpdatedAt: true,
       });
       const record = this.registry ? await this.registry.get(agentId) : null;
       return { record, live: true };
@@ -9143,8 +9145,10 @@ export class AgentManager {
   /** Stores the agent as it is. `persistSnapshot` reads the session's controls first. */
   private async writeSnapshot(agent: ManagedAgent, options?: SnapshotOverrides): Promise<void> {
     if (!this.registry || agent.internal) {
-      if (options?.pendingFields || options?.touchUpdatedAt) {
+      if (options?.pendingFields) {
         Object.assign(agent, options.pendingFields);
+      }
+      if (options?.touchUpdatedAt) {
         this.touchUpdatedAt(agent);
       }
       return;

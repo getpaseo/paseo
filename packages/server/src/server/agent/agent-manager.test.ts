@@ -7744,17 +7744,24 @@ test("a rejected rename leaves live and stored activity unchanged through shutdo
 
 test("a queued rename advances from the latest live activity", async () => {
   const { manager, storage, agentId } = await createPersistenceHarness();
-  const rename = manager.setTitle(agentId, "Renamed");
-  manager.notifyAgentState(agentId);
-  const activity = manager.getAgent(agentId)!.updatedAt;
-  await rename;
-  await manager.flush();
-  const renamed = manager.getAgent(agentId)!;
-  expect(renamed.updatedAt.getTime()).toBeGreaterThan(activity.getTime());
-  expect(await storage.get(agentId)).toMatchObject({
-    title: "Renamed",
-    updatedAt: renamed.updatedAt.toISOString(),
-  });
+  const frozenNow = manager.getAgent(agentId)!.updatedAt.getTime();
+  const nowSpy = vi.spyOn(Date, "now").mockReturnValue(frozenNow);
+  try {
+    const rename = manager.setTitle(agentId, "Renamed");
+    manager.notifyAgentState(agentId);
+    const activity = manager.getAgent(agentId)!.updatedAt;
+    expect(activity.getTime()).toBe(frozenNow + 1);
+    await rename;
+    await manager.flush();
+    const renamed = manager.getAgent(agentId)!;
+    expect(renamed.updatedAt.getTime()).toBe(frozenNow + 2);
+    expect(await storage.get(agentId)).toMatchObject({
+      title: "Renamed",
+      updatedAt: renamed.updatedAt.toISOString(),
+    });
+  } finally {
+    nowSpy.mockRestore();
+  }
 });
 
 test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
