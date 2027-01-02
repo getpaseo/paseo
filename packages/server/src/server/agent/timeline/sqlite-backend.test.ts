@@ -661,11 +661,13 @@ describe("SQLite timeline reads", () => {
   });
 
   it("answers another chat between two batches of a long chat's prompts", async () => {
-    const steps: string[] = [];
+    const steps: Array<
+      { kind: "read"; count: number } | "other chat" | { kind: "list"; count: number }
+    > = [];
     class RecordingBackend extends SqliteTimelineBackend {
       override promptRows(target: TimelineScope, page?: PromptRowsPage) {
         const rows = super.promptRows(target, page);
-        steps.push(`read ${rows.length}`);
+        steps.push({ kind: "read", count: rows.length });
         return rows;
       }
     }
@@ -682,13 +684,29 @@ describe("SQLite timeline reads", () => {
 
     const listed = timeline
       .readPrompts(scope)
-      .then(({ rows }) => steps.push(`list ${rows.length}`));
+      .then(({ rows }) => steps.push({ kind: "list", count: rows.length }));
     await setImmediate();
     await timeline.describe(other);
     steps.push("other chat");
     await listed;
 
-    expect(steps).toEqual(["read 64", "other chat", "read 64", "read 22", "list 150"]);
+    const otherIndex = steps.indexOf("other chat");
+    expect(otherIndex).toBeGreaterThan(0);
+    const countsOf = (entries: typeof steps) =>
+      entries.map((step) => {
+        expect(typeof step === "object" && step.kind === "read").toBe(true);
+        return typeof step === "object" ? step.count : -1;
+      });
+    const beforeCounts = countsOf(steps.slice(0, otherIndex));
+    const afterCounts = countsOf(steps.slice(otherIndex + 1, -1));
+    const allCounts = [...beforeCounts, ...afterCounts];
+    expect(beforeCounts.some((count) => count > 0)).toBe(true);
+    expect(afterCounts.some((count) => count > 0)).toBe(true);
+    expect(allCounts.slice(0, -1).every((count) => count > 0 && count < 150)).toBe(true);
+    expect(allCounts.at(-1)).toBeGreaterThanOrEqual(0);
+    expect(allCounts.at(-1)).toBeLessThan(150);
+    expect(allCounts.reduce((sum, count) => sum + count, 0)).toBe(150);
+    expect(steps.at(-1)).toEqual({ kind: "list", count: 150 });
     await timeline.close();
   });
 

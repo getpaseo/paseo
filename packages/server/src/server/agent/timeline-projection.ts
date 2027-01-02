@@ -591,6 +591,33 @@ export class TimelineProjection {
   }
 
   /**
+   * Active user prompt rows anchored strictly after `afterSeq` (or from the oldest row when
+   * omitted), oldest first, up to `limit` rows, without copying the full history.
+   */
+  promptRows(options?: {
+    afterSeq?: number;
+    limit?: number;
+  }): Array<ProjectedTimelineRow & { item: Extract<AgentTimelineItem, { type: "user_message" }> }> {
+    const limit =
+      options?.limit === undefined
+        ? Number.POSITIVE_INFINITY
+        : Math.max(0, Math.floor(options.limit));
+    if (limit === 0 || this.rows.length === 0) return [];
+    const start =
+      options?.afterSeq === undefined ? 0 : firstRowAnchoredAfter(this.rows, options.afterSeq);
+    const result: Array<
+      ProjectedTimelineRow & { item: Extract<AgentTimelineItem, { type: "user_message" }> }
+    > = [];
+    for (let index = start; index < this.rows.length && result.length < limit; index += 1) {
+      const row = this.rows[index];
+      if (row.item.type === "user_message") {
+        result.push({ ...row, item: row.item });
+      }
+    }
+    return result;
+  }
+
+  /**
    * Whether a new source row belongs to retired history: late output of a turn with no active
    * rows left, or a late update to a retired tool call. An update to an active item is never
    * retired, and plugin rows may reuse stable ids in later turns.
