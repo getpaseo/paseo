@@ -512,17 +512,25 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
       ]);
       expect(Object.keys(imageBlocks[0]!)).toEqual(["type", "data", "mimeType"]);
       expect(JSON.stringify(logged)).not.toContain("uploadedImage");
-      expect(JSON.stringify(logged)).not.toContain(upload.file!.path);
+      expect(logged.input.content).toContainEqual({
+        type: "text",
+        text: `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${upload.file!.path}\n</paseo-image-paths>`,
+      });
     }
 
     const timeline = await client.fetchAgentTimeline(agent.id, { projection: "canonical" });
-    for (const clientMessageId of ["plugin-create-img", "plugin-send-img", "plugin-queue-img"]) {
+    for (const [clientMessageId, expectedText] of [
+      ["plugin-create-img", "Inspect on create"],
+      ["plugin-send-img", "Inspect on send"],
+      ["plugin-queue-img", "Inspect on queue"],
+    ] as const) {
       const userRow = timeline.entries.find(
         (entry) =>
           entry.item.type === "user_message" && entry.item.clientMessageId === clientMessageId,
       );
       expect(userRow?.item).toMatchObject({
         type: "user_message",
+        text: expectedText,
         images: [
           {
             id: upload.file!.id,

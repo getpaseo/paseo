@@ -71,7 +71,7 @@ import {
   type ProviderRuntimeSettings,
   type ResolvedProviderLaunch,
 } from "../../provider-launch-config.js";
-import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
+import { hasImagePathsAttachment, renderPromptAttachmentAsText } from "../../prompt-attachments.js";
 import { composeAgentSystemPrompt } from "../../system-prompt.js";
 import {
   buildBinaryDiagnosticRows,
@@ -376,6 +376,7 @@ async function convertPromptInput(
   const textParts: string[] = [];
   const images: OmpImageContent[] = [];
   const forwardImages = ompModelSupportsImageInput(options.model);
+  const omitTextOnlyImageHints = !forwardImages && hasImagePathsAttachment(prompt);
 
   for (const block of prompt) {
     if (block.type === "text") {
@@ -390,7 +391,7 @@ async function convertPromptInput(
           data: block.data,
           mimeType: block.mimeType,
         });
-      } else {
+      } else if (!omitTextOnlyImageHints) {
         textParts.push(await renderTextOnlyImageHint(block));
       }
       continue;

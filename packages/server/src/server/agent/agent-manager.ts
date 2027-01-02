@@ -864,7 +864,7 @@ export type ActiveTurnSteerDispatchResult =
   | { status: "replaced"; iterator: AsyncGenerator<AgentStreamEvent> };
 
 export interface AgentPromptSubmissionOptions extends AgentRunOptions {
-  /** Uploaded images in prompt order. Only their paths are added to provider text. */
+  /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
@@ -875,7 +875,7 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
-  /** Uploaded images in prompt order. Only their paths are added to provider text. */
+  /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
@@ -915,17 +915,26 @@ function formatSubmittedTimelineItem(input: {
   };
 }
 
-function toProviderPrompt(
-  prompt: AgentPromptInput,
-  options?: AgentPromptSubmissionOptions,
-): AgentPromptInput {
-  const images = options?.uploadedImages;
-  if (!images?.length || typeof prompt === "string") return prompt;
-  const paths = images.map((image, index) => `${index + 1}. ${JSON.stringify(image.path)}`);
-  return [
-    ...prompt,
-    { type: "text", text: `Original image paths (in order):\n${paths.join("\n")}` },
-  ];
+function resolveProjectedProviderPromptText(rawText: string): {
+  fallback: string;
+  byMessageId: ReadonlyMap<string, string>;
+} {
+  const projected = projectAgentMessages({ type: "user_message", text: rawText });
+  const byMessageId = new Map<string, string>();
+  let singleText: string | undefined;
+  let userCount = 0;
+  for (const item of projected) {
+    if (item.type !== "user_message") continue;
+    userCount += 1;
+    singleText = item.text;
+    if (item.clientMessageId) {
+      byMessageId.set(item.clientMessageId, item.text);
+    }
+  }
+  return {
+    fallback: userCount === 1 && singleText !== undefined ? singleText : rawText,
+    byMessageId,
+  };
 }
 
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
@@ -6086,8 +6095,11 @@ export class AgentManager {
       this.pendingSubmittedPromptKey(agentId, options.clientMessageId),
       {
         agentId,
-        displayText: submittedPromptText(effectivePrompt),
-        providerPromptText: renderProviderPromptText(effectivePrompt),
+        displayText: resolveProjectedProviderPromptText(submittedPromptText(effectivePrompt))
+          .fallback,
+        providerPromptText: resolveProjectedProviderPromptText(
+          renderProviderPromptText(effectivePrompt),
+        ).fallback,
         authorsByMessageId: options.authorsByMessageId,
       },
     );
@@ -6136,10 +6148,7 @@ export class AgentManager {
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
       this.trackPendingSubmittedPrompt(agentId, options, effectivePrompt);
-      const result = await agent.session.startTurn(
-        toProviderPrompt(effectivePrompt, options),
-        toProviderRunOptions(options),
-      );
+      const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(agentId, options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
@@ -6702,7 +6711,7 @@ export class AgentManager {
       return { status: "unavailable" };
     }
     const result = await this.runSteerAdmission(agent, expectedTurnId, async () => {
-      const admission = await agent.session.steerActiveTurn!(toProviderPrompt(prompt, options), {
+      const admission = await agent.session.steerActiveTurn!(prompt, {
         ...toProviderSteerOptions(options),
         expectedTurnId,
       });
@@ -6751,10 +6760,10 @@ export class AgentManager {
 
     const result = agent.session.steerActiveTurn
       ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
-          const admission = await agent.session.steerActiveTurn!(
-            toProviderPrompt(prompt, options),
-            { ...toProviderSteerOptions(options), expectedTurnId },
-          );
+          const admission = await agent.session.steerActiveTurn!(prompt, {
+            ...toProviderSteerOptions(options),
+            expectedTurnId,
+          });
           if (admission.status === "accepted") {
             this.applySteerCaller(agent, expectedTurnId, options?.caller);
             this.runs.noteSteeredNotificationSources(
@@ -9960,7 +9969,9 @@ export class AgentManager {
       clientMessageId,
       ...(images.length > 0 && !perMessageImages ? { images } : {}),
     });
-    const providerPromptText = options?.providerPromptText ?? renderProviderPromptText(prompt);
+    const resolvedProviderPromptText = resolveProjectedProviderPromptText(
+      options?.providerPromptText ?? renderProviderPromptText(prompt),
+    );
     const writes: Promise<void>[] = [];
     for (const item of items) {
       // Human attempts stay in history on rejection; delivery notifications require acceptance.
@@ -9972,10 +9983,20 @@ export class AgentManager {
         perMessageImages,
         authorsByMessageId: options?.authorsByMessageId,
       });
+      const rowClientMessageId =
+        submittedItem.type === "user_message"
+          ? (submittedItem.clientMessageId ?? submittedItem.messageId)
+          : undefined;
+      const rowProviderPromptText =
+        (rowClientMessageId
+          ? resolvedProviderPromptText.byMessageId.get(rowClientMessageId)
+          : undefined) ?? resolvedProviderPromptText.fallback;
       writes.push(
         this.recordSubmittedPromptItem(agent, submittedItem, {
           ...options,
-          ...(submittedItem.type === "user_message" ? { providerPromptText } : {}),
+          ...(submittedItem.type === "user_message"
+            ? { providerPromptText: rowProviderPromptText }
+            : {}),
           ...(outcome === "rejected" ? { rejected: true } : {}),
         }),
       );

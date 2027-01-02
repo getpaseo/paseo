@@ -5031,15 +5031,13 @@ test("providers receive original paths alongside image bytes on start and steer 
       });
       expect(Object.keys(imageBlock!)).toEqual(["type", "data", "mimeType"]);
       const steer = promptInput.prompt.delivery === "steer";
-      const paths = steer
-        ? `1. ${JSON.stringify(imagePath)}`
-        : `1. ${JSON.stringify(inlinePath)}\n2. ${JSON.stringify(imagePath)}`;
+      const paths = steer ? `1. ${imagePath}` : `1. ${inlinePath}\n2. ${imagePath}`;
       expect(
         promptInput.prompt.input.content.filter((block) => block.type === "image"),
       ).toHaveLength(steer ? 1 : 2);
       expect(promptInput.prompt.input.content).toContainEqual({
         type: "text",
-        text: `Original image paths (in order):\n${paths}`,
+        text: `<paseo-image-paths>\nOriginal image paths (in order):\n${paths}\n</paseo-image-paths>`,
       });
       expect(JSON.stringify(promptInput)).not.toContain("uploadedImage");
     }

@@ -225,9 +225,17 @@ export interface AgentPersistenceHandle {
   metadata?: AgentMetadata;
 }
 
+export interface ImagePathsAttachment {
+  type: "text";
+  mimeType: "text/plain";
+  contextKind: "image_paths";
+  text: string;
+}
+
 export type AgentPromptContentBlock =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string }
+  | ImagePathsAttachment
   | AgentAttachment;
 
 export type AgentPromptInput = string | AgentPromptContentBlock[];

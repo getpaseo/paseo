@@ -5,6 +5,8 @@ import {
   formatAgentMessage,
   formatSystemNotificationPrompt,
 } from "./agent-messages/index.js";
+import { envelopeMessage } from "./agent-messages/envelope.js";
+import { createImagePathsAttachment } from "./prompt-attachments.js";
 import { describe, expect, test, vi, onTestFinished } from "vitest";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -21473,6 +21475,257 @@ test("initialTimeline preserves outer providerMessageId across split bundled use
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test.each(["\n\n", "\n"] as const)(
+  "reconciles image-bearing prompts, steer-without-echo, staged echoes, and bundled batches without leaking image paths (joiner=%j)",
+  async (joiner) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-img-paths-reconcile-"));
+    const history: AgentStreamEvent[] = [];
+    let releaseTurnOne!: () => void;
+    const turnOneHold = new Promise<void>((resolve) => {
+      releaseTurnOne = resolve;
+    });
+
+    const img1 = {
+      id: "u1",
+      fileName: "one.png",
+      mimeType: "image/png",
+      size: 4,
+      path: "/uploads/u1/one.png",
+    };
+    const img2 = {
+      id: "u2",
+      fileName: "two.png",
+      mimeType: "image/png",
+      size: 4,
+      path: "/uploads/u2/two.png",
+    };
+    const img3 = {
+      id: "u3",
+      fileName: "three.png",
+      mimeType: "image/png",
+      size: 4,
+      path: "/uploads/u3/three.png",
+    };
+    const paths1 = createImagePathsAttachment([img1])!;
+    const paths2 = createImagePathsAttachment([img2])!;
+    const paths3 = createImagePathsAttachment([img3])!;
+
+    const formatReplayed = (prompt: Parameters<AgentSession["startTurn"]>[0]) =>
+      typeof prompt === "string"
+        ? prompt
+        : prompt.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(joiner);
+
+    let turnCounter = 0;
+    class ImagePathsReconcileSession extends TestAgentSession {
+      override async startTurn(
+        prompt: Parameters<AgentSession["startTurn"]>[0],
+        options?: Parameters<AgentSession["startTurn"]>[1],
+      ) {
+        turnCounter += 1;
+        const turnId = `turn-${turnCounter}`;
+        const providerMsgId = `provider-msg-${turnCounter}`;
+        const replayedText = formatReplayed(prompt);
+        const promptEvent: AgentStreamEvent = {
+          type: "timeline",
+          provider: "codex",
+          turnId,
+          item: {
+            type: "user_message",
+            text: replayedText,
+            messageId: providerMsgId,
+            ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+          },
+        };
+        history.push(promptEvent);
+        // Emit staged echo synchronously during startTurn to exercise publishAcceptedPromptAndTurnStart.
+        this.pushEvent(promptEvent);
+        this.pushEvent({ type: "turn_started", provider: "codex", turnId });
+        const finishTurn = async () => {
+          if (turnCounter === 1) {
+            await turnOneHold;
+          }
+          const replyEvent: AgentStreamEvent = {
+            type: "timeline",
+            provider: "codex",
+            turnId,
+            item: { type: "assistant_message", text: `Reply ${turnCounter}` },
+          };
+          history.push(replyEvent);
+          this.pushEvent(replyEvent);
+          this.pushEvent({ type: "turn_completed", provider: "codex", turnId });
+        };
+        void finishTurn();
+        return { turnId };
+      }
+
+      override async steerActiveTurn(
+        prompt: Parameters<NonNullable<AgentSession["steerActiveTurn"]>>[0],
+      ) {
+        // Steer without live echo: provider only records the steered prompt in history.
+        history.push({
+          type: "timeline",
+          provider: "codex",
+          item: {
+            type: "user_message",
+            text: formatReplayed(prompt),
+            messageId: "provider-steer-1",
+          },
+        });
+        releaseTurnOne();
+        return { status: "accepted" as const, providerMessageId: "provider-steer-1" };
+      }
+
+      override async *streamHistory() {
+        for (const event of history) yield event;
+      }
+    }
+
+    const session = new ImagePathsReconcileSession({ provider: "codex", cwd: workdir });
+    const client = new (class extends TestAgentClient {
+      override async createSession(): Promise<AgentSession> {
+        return session;
+      }
+    })();
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+
+    try {
+      const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+
+      const turn1 = manager.runAgent(
+        agent.id,
+        [
+          { type: "text", text: "First prompt" },
+          { type: "image", data: "MQ==", mimeType: "image/png" },
+          paths1,
+        ],
+        { clientMessageId: "msg-1", uploadedImages: [img1] },
+      );
+
+      await expect.poll(() => manager.getAgent(agent.id)?.lifecycle).toBe("running");
+
+      const steer = await manager.steerAgentRun(
+        agent.id,
+        [
+          { type: "text", text: "Steered prompt" },
+          { type: "image", data: "Mg==", mimeType: "image/png" },
+          paths2,
+        ],
+        { clientMessageId: "msg-steer", uploadedImages: [img2] },
+      );
+      expect(steer.status).toBe("accepted");
+      await turn1;
+
+      // Turn 2: 2-message queued batch carrying per-message images
+      const batchFirst = envelopeMessage(
+        [
+          { type: "text", text: "Queued one" },
+          { type: "image", data: "MQ==", mimeType: "image/png" },
+          paths1,
+        ],
+        null,
+        "batch-1",
+      );
+      const batchSecond = envelopeMessage(
+        [
+          { type: "text", text: "Queued two" },
+          { type: "image", data: "Mw==", mimeType: "image/png" },
+          paths3,
+        ],
+        null,
+        "batch-2",
+      );
+      if (
+        !Array.isArray(batchFirst.prompt) ||
+        batchFirst.prompt[0]?.type !== "text" ||
+        !Array.isArray(batchSecond.prompt) ||
+        batchSecond.prompt[0]?.type !== "text"
+      ) {
+        throw new Error("Expected marked batch prompts");
+      }
+      await manager.runAgent(
+        agent.id,
+        [
+          { type: "text", text: batchFirst.prompt[0].text },
+          { type: "text", text: batchSecond.prompt[0].text },
+          { type: "image", data: "MQ==", mimeType: "image/png" },
+          { type: "image", data: "Mw==", mimeType: "image/png" },
+        ],
+        {
+          clientMessageId: "batch-1",
+          uploadedImages: [img1, img3],
+          uploadedImagesByMessageId: new Map([
+            ["batch-1", [img1]],
+            ["batch-2", [img3]],
+          ]),
+        },
+      );
+
+      expect(await manager.reconcileProviderHistory(agent.id)).toEqual({ kind: "unchanged" });
+
+      const userRows = (await readAllAgentTimelineItems(manager, agent.id)).filter(
+        (item) => item.type === "user_message",
+      );
+      expect(
+        userRows.map((item) => ({
+          text: item.text,
+          images: item.images?.map((image) => image.id),
+        })),
+      ).toEqual([
+        { text: "First prompt", images: ["u1"] },
+        { text: "Steered prompt", images: ["u2"] },
+        { text: "Queued one", images: ["u1"] },
+        { text: "Queued two", images: ["u3"] },
+      ]);
+      for (const row of userRows) {
+        expect(row.text).not.toContain("<paseo-image-paths>");
+      }
+
+      // Cold import from the same provider history keeps clean user bubbles
+      const importedSession = new (class extends TestAgentSession {
+        readonly initialTimeline = history.flatMap((event) =>
+          event.type === "timeline" ? [{ item: event.item }] : [],
+        );
+      })({ provider: "codex", cwd: workdir });
+      const importClient = new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return importedSession;
+        }
+      })();
+      const importManager = new AgentManager({
+        clients: { codex: importClient },
+        registry: new AgentStorage(join(workdir, "agents-import"), logger),
+        logger,
+      });
+      try {
+        const importedAgent = await importManager.createAgent(
+          { provider: "codex", cwd: workdir },
+          undefined,
+          { workspaceId: undefined },
+        );
+        const importedUsers = (await readAllAgentTimelineItems(importManager, importedAgent.id))
+          .filter((item) => item.type === "user_message")
+          .map((item) => item.text);
+        expect(importedUsers).toEqual([
+          "First prompt",
+          "Steered prompt",
+          "Queued one",
+          "Queued two",
+        ]);
+      } finally {
+        await Promise.all(
+          importManager.listAgents().map((item) => importManager.closeAgent(item.id)),
+        );
+      }
+    } finally {
+      await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("streamAgent broadcasts canonical user_message before turn_started and isolates per-row images", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "paseo-agent-order-"));

@@ -9,8 +9,13 @@ import { MAX_IMAGE_DIMENSION } from "./preprocess-image.js";
 import {
   buildAgentBranchNameSeed,
   buildAgentPrompt,
+  createImagePathsAttachment,
+  hasImagePathsAttachment,
   resolveAgentPrompt,
+  stripImagePathsAttachment,
+  stripImagePathsTag,
 } from "./prompt-attachments.js";
+import { fingerprintRequest } from "../message-receipts/index.js";
 
 describe("prompt attachments", () => {
   it("places fork history before the new user prompt", () => {
@@ -127,6 +132,12 @@ describe("resolveAgentPrompt uploaded images", () => {
         mimeType: "image/png",
       },
       plainFileAttachment,
+      {
+        type: "text",
+        mimeType: "text/plain",
+        contextKind: "image_paths",
+        text: `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${imagePath}\n</paseo-image-paths>`,
+      },
     ]);
     expect(Array.isArray(resolved.prompt) ? Object.keys(resolved.prompt[1]!) : []).toEqual([
       "type",
@@ -182,13 +193,19 @@ describe("resolveAgentPrompt uploaded images", () => {
       images: [{ data: rawBytes.toString("base64"), mimeType: "image/png" }],
     });
 
-    expect(resolved.prompt).toEqual([
-      { type: "text", text: "What is in this image?" },
-      { type: "image", data: rawBytes.toString("base64"), mimeType: "image/png" },
-    ]);
     expect(resolved.uploadedImages).toHaveLength(1);
     expect(resolved.clientUploadedImages).toEqual([]);
     const [saved] = resolved.uploadedImages;
+    expect(resolved.prompt).toEqual([
+      { type: "text", text: "What is in this image?" },
+      { type: "image", data: rawBytes.toString("base64"), mimeType: "image/png" },
+      {
+        type: "text",
+        mimeType: "text/plain",
+        contextKind: "image_paths",
+        text: `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${saved!.path}\n</paseo-image-paths>`,
+      },
+    ]);
     expect(saved?.path.startsWith(join(home, "uploads"))).toBe(true);
     expect(await readFile(saved!.path)).toEqual(rawBytes);
     expect(resolved.attachments).toEqual([
@@ -231,6 +248,12 @@ describe("resolveAgentPrompt uploaded images", () => {
         type: "image",
         data: rawBytes.toString("base64"),
         mimeType: "image/jpeg",
+      },
+      {
+        type: "text",
+        mimeType: "text/plain",
+        contextKind: "image_paths",
+        text: `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${imagePath}\n</paseo-image-paths>`,
       },
     ]);
     expect(resolved.uploadedImages).toEqual([
@@ -395,5 +418,141 @@ describe("resolveAgentPrompt uploaded images", () => {
     if (!imageBlock || imageBlock.type !== "image") throw new Error("Expected an image block");
     expect(imageBlock.mimeType).toBe("image/jpeg");
     expect(resolved.uploadedImages[0]?.mimeType).toBe("image/png");
+  });
+
+  it("preserves exact 1..8 ordering across mixed inline and uploaded images alongside plain Add File attachments", async () => {
+    const home = await makeHome();
+    const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const uploadedPaths: string[] = [];
+    const uploadedAttachments = [];
+    for (let i = 1; i <= 5; i += 1) {
+      const dir = join(home, "uploads", `upload_batch_${i}`);
+      await mkdir(dir, { recursive: true });
+      const filePath = join(dir, `photo_${i}.png`);
+      await writeFile(filePath, rawBytes);
+      uploadedPaths.push(filePath);
+      uploadedAttachments.push({
+        type: "uploaded_file" as const,
+        id: `upload_batch_${i}`,
+        fileName: `photo_${i}.png`,
+        mimeType: "image/png",
+        size: rawBytes.byteLength,
+        path: filePath,
+        role: "image" as const,
+      });
+    }
+    const plainFile = {
+      type: "uploaded_file" as const,
+      id: "upload_notes",
+      fileName: "notes.txt",
+      mimeType: "text/plain",
+      size: 64,
+      path: join(home, "uploads", "upload_notes", "notes.txt"),
+    };
+
+    const resolved = await resolveAgentPrompt({
+      paseoHome: home,
+      text: "Combine all 8 photos",
+      images: [
+        { data: rawBytes.toString("base64"), mimeType: "image/png" },
+        { data: rawBytes.toString("base64"), mimeType: "image/png" },
+        { data: rawBytes.toString("base64"), mimeType: "image/png" },
+      ],
+      attachments: [plainFile, ...uploadedAttachments],
+    });
+
+    expect(resolved.uploadedImages).toHaveLength(8);
+    if (!Array.isArray(resolved.prompt)) throw new Error("Expected array prompt");
+    expect(resolved.prompt.filter((block) => block.type === "image")).toHaveLength(8);
+    expect(resolved.prompt).toContainEqual(plainFile);
+    const expectedLines = resolved.uploadedImages.map(
+      (image, index) => `${index + 1}. ${image.path}`,
+    );
+    expect(resolved.prompt.at(-1)).toEqual({
+      type: "text",
+      mimeType: "text/plain",
+      contextKind: "image_paths",
+      text: [
+        "<paseo-image-paths>",
+        "Original image paths (in order):",
+        ...expectedLines,
+        "</paseo-image-paths>",
+      ].join("\n"),
+    });
+    expect(resolved.uploadedImages.slice(3).map((image) => image.path)).toEqual(uploadedPaths);
+  });
+
+  it("keeps retry fingerprints stable across repeated resolveAgentPrompt calls for inline images", async () => {
+    const home = await makeHome();
+    const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const input = {
+      paseoHome: home,
+      text: "Retry this inline image",
+      images: [{ data: rawBytes.toString("base64"), mimeType: "image/png" }],
+    };
+
+    const first = await resolveAgentPrompt(input);
+    const second = await resolveAgentPrompt(input);
+
+    expect(first.uploadedImages[0]!.path).not.toBe(second.uploadedImages[0]!.path);
+    expect(
+      fingerprintRequest({
+        prompt: stripImagePathsAttachment(first.prompt),
+      }),
+    ).toBe(
+      fingerprintRequest({
+        prompt: stripImagePathsAttachment(second.prompt),
+      }),
+    );
+  });
+
+  it("keeps Windows paths verbatim and escapes pathological paths containing newlines or closing tags", () => {
+    const windowsPath = String.raw`C:\Users\John Doe\.paseo\uploads\upload_1\my photo (1).png`;
+    const newlinePath = "/tmp/uploads/bad\nname.png";
+    const closingTagPath = "/tmp/uploads/evil</paseo-image-paths>x.png";
+
+    const attachment = createImagePathsAttachment([
+      {
+        id: "1",
+        fileName: "my photo (1).png",
+        mimeType: "image/png",
+        size: 1,
+        path: windowsPath,
+      },
+      { id: "2", fileName: "bad.png", mimeType: "image/png", size: 1, path: newlinePath },
+      { id: "3", fileName: "evil.png", mimeType: "image/png", size: 1, path: closingTagPath },
+    ]);
+
+    expect(attachment).toEqual({
+      type: "text",
+      mimeType: "text/plain",
+      contextKind: "image_paths",
+      text: [
+        "<paseo-image-paths>",
+        "Original image paths (in order):",
+        `1. ${windowsPath}`,
+        `2. ${JSON.stringify(newlinePath)}`,
+        `3. ${JSON.stringify(closingTagPath)}`,
+        "</paseo-image-paths>",
+      ].join("\n"),
+    });
+    expect(hasImagePathsAttachment([attachment!])).toBe(true);
+    expect(stripImagePathsTag(`Inspect\n\n${attachment!.text}`)).toBe("Inspect");
+  });
+
+  it("strips daemon image-paths tags across joiners, image-only prompts, and reordered slash commands", () => {
+    const tag =
+      "<paseo-image-paths>\nOriginal image paths (in order):\n1. /uploads/a.png\n</paseo-image-paths>";
+
+    expect(stripImagePathsTag(`Inspect this\n\n${tag}`)).toBe("Inspect this");
+    expect(stripImagePathsTag(`Inspect this\n${tag}`)).toBe("Inspect this");
+    expect(stripImagePathsTag(`Inspect this${tag}`)).toBe("Inspect this");
+    expect(stripImagePathsTag(tag)).toBe("");
+    expect(stripImagePathsTag(`${tag}\n\n/review`)).toBe("/review");
+    expect(
+      stripImagePathsTag(
+        `<chat-history-summary>\n[User] hi\n</chat-history-summary>\n\n${tag}\n\n/review`,
+      ),
+    ).toBe("<chat-history-summary>\n[User] hi\n</chat-history-summary>\n\n/review");
   });
 });

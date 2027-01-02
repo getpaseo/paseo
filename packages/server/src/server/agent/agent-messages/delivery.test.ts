@@ -304,13 +304,14 @@ test("batches retain each sender's attachment context and image order", async ()
   });
   const firstImage = { type: "image" as const, data: "Zmlyc3Q=", mimeType: "image/png" };
   const secondImage = { type: "image" as const, data: "c2Vjb25k", mimeType: "image/png" };
+  const firstUpload = await writeUploadedImage({ paseoHome, ...firstImage });
   const secondUpload = await writeUploadedImage({ paseoHome, ...secondImage });
   const first = await delivery.enqueue({
     recipientId: "parent",
     messageId: "first",
     source: { kind: "agent-message", agentId: "one" },
     text: "First",
-    attachments: [await writeUploadedImage({ paseoHome, ...firstImage })],
+    attachments: [firstUpload],
   });
   const second = await delivery.enqueue({
     recipientId: "parent",
@@ -332,25 +333,35 @@ test("batches retain each sender's attachment context and image order", async ()
   clock.advance(2000);
   await Promise.all([first.dispatched, second.dispatched]);
   await delivery.close();
+  const firstBody = "First";
+  const firstPaths = `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${firstUpload.path}\n</paseo-image-paths>`;
+  const firstFull = `${firstBody}\n\n${firstPaths}`;
+  const secondBody = "Second\n\nGitHub Issue #42: Context\nhttps://example.com/42\n\nAttached";
+  const secondPaths = `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${secondUpload.path}\n</paseo-image-paths>`;
+  const secondFull = `${secondBody}\n\n${secondPaths}`;
   expect(prompt).toEqual([
     {
       type: "text",
-      text: 'First\n\n<paseo-message kind="agent-message" message-id="first" source-agent-id="one" length="5"/>',
+      text: `${firstFull}\n\n<paseo-message kind="agent-message" message-id="first" source-agent-id="one" length="${firstFull.length}" body-length="${firstBody.length}"/>`,
     },
     firstImage,
     {
       type: "text",
-      text: 'Second\n\nGitHub Issue #42: Context\nhttps://example.com/42\n\nAttached\n\n<paseo-message kind="agent-message" message-id="second" source-agent-id="two" length="66"/>',
+      text: `${secondFull}\n\n<paseo-message kind="agent-message" message-id="second" source-agent-id="two" length="${secondFull.length}" body-length="${secondBody.length}"/>`,
     },
     secondImage,
   ]);
+  const parsed = parseAgentMessages(
+    (prompt as Exclude<AgentPromptInput, string>)
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("\n"),
+  );
   expect(
-    parseAgentMessages(
-      (prompt as Exclude<AgentPromptInput, string>)
-        .flatMap((block) => (block.type === "text" ? [block.text] : []))
-        .join("\n"),
-    )?.map((message) => message.source?.agentId),
-  ).toEqual(["one", "two"]);
+    parsed?.map((message) => ({ agentId: message.source?.agentId, text: message.text })),
+  ).toEqual([
+    { agentId: "one", text: firstBody },
+    { agentId: "two", text: secondBody },
+  ]);
 });
 
 test("runtime safety sees queued messages until provider dispatch settles", async () => {
