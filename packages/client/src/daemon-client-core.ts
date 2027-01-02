@@ -9330,6 +9330,7 @@ export class DaemonClientCore {
   async waitForFinish(agentId: string, timeout = 60000): Promise<WaitForFinishResult> {
     const hasTimeout = Number.isFinite(timeout) && timeout > 0;
     let remainingMs = hasTimeout ? timeout : 0;
+    let targetAgentId = agentId;
 
     while (true) {
       const requestId = this.createRequestId();
@@ -9337,7 +9338,7 @@ export class DaemonClientCore {
       const message = this.codec.parseInbound({
         type: "wait_for_finish_request",
         requestId,
-        agentId,
+        agentId: targetAgentId,
         ...(hasTimeout ? { timeoutMs: stepMs } : {}),
       });
       const payload = await this.sendCorrelatedRequest({
@@ -9347,23 +9348,21 @@ export class DaemonClientCore {
         timeout: hasTimeout ? stepMs + WAIT_FOR_FINISH_GRACE_MS : 0,
         options: { skipQueue: true },
       });
-      if (!hasTimeout || payload.status !== "timeout") {
-        return {
-          status: payload.status,
-          final: payload.final,
-          error: payload.error,
-          lastMessage: payload.lastMessage,
-        };
+      if (hasTimeout && payload.status === "timeout") {
+        remainingMs -= stepMs;
+        if (remainingMs > 0) {
+          if (payload.final?.id) {
+            targetAgentId = payload.final.id;
+          }
+          continue;
+        }
       }
-      remainingMs -= stepMs;
-      if (remainingMs <= 0) {
-        return {
-          status: payload.status,
-          final: payload.final,
-          error: payload.error,
-          lastMessage: payload.lastMessage,
-        };
-      }
+      return {
+        status: payload.status,
+        final: payload.final,
+        error: payload.error,
+        lastMessage: payload.lastMessage,
+      };
     }
   }
 
