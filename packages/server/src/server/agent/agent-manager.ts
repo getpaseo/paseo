@@ -208,6 +208,13 @@ import {
   type ResolvedDaemonToolsConfig,
 } from "../tools-config.js";
 import {
+  ToolFreeAgentError,
+  assertToolFreeLaunch,
+  assertToolFreeRequest,
+  assertToolFreeRetained,
+  isToolFreeConfig,
+} from "./tool-free.js";
+import {
   ProviderSubagentStore,
   type ProviderSubagentDescriptor,
   type ProviderSubagentStoreEvent,
@@ -794,7 +801,20 @@ interface AgentManagerRescueTimeouts {
   interruptSessionMs?: number;
 }
 
+function assertPluginRetainedToolPolicy(sent: AgentSessionConfig, config: AgentSessionConfig) {
+  if (isToolFreeConfig(sent) && !isToolFreeConfig(config)) {
+    throw new ToolFreeAgentError(
+      "mode_changed",
+      "A plugin removed tool-free mode from an agent being created",
+      sent.provider,
+    );
+  }
+}
 interface ProviderEnabledFlag {
+  applyToolPolicy?: (
+    config: AgentSessionConfig,
+    toolPolicy: AgentSessionConfig["toolPolicy"],
+  ) => AgentSessionConfig;
   nativeSessionStoreKey?: AgentClient["nativeSessionStoreKey"];
   enabled: boolean;
   derivedFromProviderId?: string | null;
@@ -1711,6 +1731,7 @@ export class AgentManager {
   private readonly mcpTokenRegistry: AgentMcpTokenRegistry;
   private readonly launchingAgents = new Set<string>();
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
+  private readonly openPluginToolCounts = new WeakMap<AgentLaunchContext, number>();
   private paseoToolsEnabled = true;
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
   private hasActiveVoiceTools: (agentId: string) => boolean = () => false;
@@ -3114,6 +3135,7 @@ export class AgentManager {
         }),
         internal: config.internal,
       };
+      assertPluginRetainedToolPolicy(sent, config);
       options = { ...options, env: request.env, metadata: request.metadata ?? options.metadata };
     }
     config = await this.withInheritedToolPolicy(config, options.labels);
@@ -3304,7 +3326,7 @@ export class AgentManager {
     overrides?: Partial<AgentSessionConfig>,
     agentId?: string,
     options?: ResumeAgentOptions,
-    resumeOptions?: AgentResumeSessionOptions,
+    resumeOptions: AgentResumeSessionOptions = {},
     storedRecord?: StoredAgentRecord,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
@@ -3312,7 +3334,7 @@ export class AgentManager {
       agentId ?? this.idFactory(),
       "resumeAgentFromPersistence",
     );
-    const authoritativeConfig = resumeOptions?.authoritativeConfig === true;
+    const authoritativeConfig = resumeOptions.authoritativeConfig === true;
     const { mergedConfig, resumeHandle } = resolveResumeConfigAndHandle(
       handle,
       overrides,
@@ -3324,7 +3346,8 @@ export class AgentManager {
     // agent whose working directory may be gone.
     const record =
       storedRecord ?? (this.registry ? await this.registry.get(resolvedAgentId) : null);
-    const requestedPurpose = resumeOptions?.purpose;
+    assertToolFreeRetained({ previous: record?.config, next: mergedConfig });
+    const { purpose: requestedPurpose } = resumeOptions;
     const purpose = await resolveResumePurpose(record, requestedPurpose, mergedConfig.cwd);
     const currentResumeOptions: AgentResumeSessionOptions = {
       purpose,
@@ -4078,6 +4101,7 @@ export class AgentManager {
       ...overrides,
       provider,
     } as AgentSessionConfig;
+    assertToolFreeRetained({ previous: existing.config, next: refreshConfig });
     const { storedConfig, paseoToolPolicy } = await this.prepareSessionConfig(refreshConfig, {
       env: existing.launchEnv,
     });
@@ -5141,6 +5165,16 @@ export class AgentManager {
     let ended: ProviderOptionsPatch = {};
     let sent: ProviderOptionsPatch = {};
     if (Object.keys(patch).length > 0) {
+      if (isToolFreeConfig(agent.config)) {
+        // The provider's tool-free contract judges the options the agent would run with.
+        this.applyProviderConfiguration({
+          ...agent.config,
+          providerOptions: applyProviderOptionsPatch({
+            options: agent.config.providerOptions,
+            patch,
+          }),
+        });
+      }
       // A provider that cannot apply options to a running agent must not store them either.
       if (!agent.session.applyOptions) {
         throw new ProviderOptionsValidationError(
@@ -10250,8 +10284,34 @@ export class AgentManager {
       normalized.model = model;
     }
 
-    this.validateToolPolicyServers(normalized);
-    return normalized;
+    return this.applyProviderConfiguration(normalized);
+  }
+
+  /**
+   * Refuses a tool-free config its provider cannot run. Callers that create resources for an
+   * agent, such as a worktree, call this first so a refused agent leaves nothing behind.
+   */
+  assertToolFreeSupported(config: AgentSessionConfig): void {
+    if (!isToolFreeConfig(config)) return;
+    this.applyProviderConfiguration(this.withConvertedOptions(config));
+  }
+
+  private applyProviderConfiguration(config: AgentSessionConfig): AgentSessionConfig {
+    const definition = this.providerDefinitions.get(config.provider);
+    if (!isToolFreeConfig(config)) {
+      this.validateToolPolicyServers(config);
+      return config;
+    }
+    assertToolFreeRequest(config);
+    if (!definition?.applyToolPolicy) {
+      throw new ToolFreeAgentError(
+        "provider_unsupported",
+        `Provider '${config.provider}' cannot run tool-free agents`,
+        config.provider,
+      );
+    }
+    this.validateToolPolicyServers(config);
+    return definition.applyToolPolicy(config, config.toolPolicy);
   }
 
   private validateToolPolicyServers(config: AgentSessionConfig): void {
@@ -10341,9 +10401,10 @@ export class AgentManager {
       purpose: options.purpose,
       resolveDefaultModel: options.resolveDefaultModel,
     });
-    const paseoToolPolicy = this.paseoToolsEnabled
-      ? this.resolvePaseoToolPolicy(storedConfig.provider)
-      : { enabled: false };
+    const paseoToolPolicy =
+      this.paseoToolsEnabled && !isToolFreeConfig(storedConfig)
+        ? this.resolvePaseoToolPolicy(storedConfig.provider)
+        : { enabled: false };
     return { storedConfig, paseoToolPolicy };
   }
 
@@ -10459,11 +10520,12 @@ export class AgentManager {
     const toolSupport = this.resolveSessionToolSupport({
       clientCapabilities,
       paseoToolPolicy,
-      voiceActive: this.hasActiveVoiceTools(agentId),
+      voiceActive: !isToolFreeConfig(storedConfig) && this.hasActiveVoiceTools(agentId),
       purpose,
       internal: opening?.internal,
       hasCustomPaseoMcpServer: Boolean(storedConfig.mcpServers?.[PASEO_MCP_SERVER_NAME]),
     });
+    let pluginToolCount = 0;
     if (this.pluginSessions) {
       const request: SessionOpenWireRequest = {
         agentId,
@@ -10487,6 +10549,7 @@ export class AgentManager {
         appendSystemPrompt = transformed.appendSystemPrompt;
         mcpServers = transformed.mcpServers;
         mcpServerOwners = transformed.mcpServerOwners;
+        pluginToolCount = transformed.tools.length;
       }
       // launchAgent discards this open when the wrap is refused, so a running session keeps its tools.
       if (wrap) await requireLaunchWrap(client);
@@ -10502,6 +10565,7 @@ export class AgentManager {
         ...agentIdentityEnv({ agentId, cwd, opening }),
       },
     };
+    if (pluginToolCount > 0) this.openPluginToolCounts.set(launchContext, pluginToolCount);
     await this.attachLaunchPaseoTools({
       context: launchContext,
       agentId,
@@ -10561,6 +10625,23 @@ export class AgentManager {
     launchContext: AgentLaunchContext,
     toolSupport: SessionToolSupport,
   ): AgentSessionConfig {
+    // Every launch path passes here after all plugin hooks ran and before the provider session
+    // exists, so nothing a hook contributed can reach a tool-free session.
+    const launchAgentId = launchContext.agentId;
+    try {
+      assertToolFreeLaunch({
+        config: storedConfig,
+        launchContext,
+        // Every tool a hook attached counts, available or not.
+        pluginToolCount: Math.max(
+          this.openPluginToolCounts.get(launchContext) ?? 0,
+          launchAgentId ? this.getPluginTools(launchAgentId).length : 0,
+        ),
+      });
+    } catch (error) {
+      if (launchAgentId) this.detachPluginTools(launchAgentId);
+      throw error;
+    }
     const savedServerNames = new Set(
       Object.keys(stripInternalPaseoMcpServer(storedConfig).mcpServers ?? {}),
     );
