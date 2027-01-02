@@ -2478,9 +2478,9 @@ export class HostRuntimeStore {
   private connectionStatusStartedAtByServer = new Map<string, number>();
   private lastSyncAccountByServer = new Map<string, string | null>();
   private directorySyncByServer = new Map<string, DirectorySync>();
-  private readonly prefetchedPageOwners = new WeakMap<
+  private readonly prefetchedPages = new WeakMap<
     PrefetchedAgentTimelinePage,
-    ViewedTimelineOwner
+    { owner: ViewedTimelineOwner | null | undefined; commitAgent: () => void }
   >();
   private nextCancellationRequestId = 0;
   private timelineReplicaByServer = new Map<string, TimelineReplica>();
@@ -4082,11 +4082,9 @@ export class HostRuntimeStore {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
     const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
-    const page = await directory.fetchTimeline(agentId, request, options);
+    const { page, commitAgent } = await directory.prefetchTimeline(agentId, request, options);
     const entry: PrefetchedAgentTimelinePage = { page };
-    if (owner) {
-      this.prefetchedPageOwners.set(entry, owner);
-    }
+    this.prefetchedPages.set(entry, { owner, commitAgent });
     return entry;
   }
 
@@ -4097,17 +4095,21 @@ export class HostRuntimeStore {
     prefetched: PrefetchedAgentTimelinePage,
     options?: TimelineResponseApplyOptions,
   ): TimelineResponseOutcome {
-    const capturedOwner = this.prefetchedPageOwners.get(prefetched);
+    const captured = this.prefetchedPages.get(prefetched);
     const currentOwner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
     if (
-      !capturedOwner ||
+      !captured?.owner ||
       !currentOwner ||
-      currentOwner !== capturedOwner ||
+      currentOwner !== captured.owner ||
       prefetched.page.agentId !== agentId
     ) {
       return "discarded";
     }
-    return currentOwner.applyTimelineResponse(prefetched.page, options);
+    const outcome = currentOwner.applyTimelineResponse(prefetched.page, options);
+    if (outcome === "applied") {
+      captured.commitAgent();
+    }
+    return outcome;
   }
 
   async fetchAgentTimeline(

@@ -7044,11 +7044,21 @@ describe("HostRuntimeStore reloading a chat", () => {
       wholeTurns: true,
       bounds: { minSeq: 1, maxSeq: 5 },
     });
+    const prefetchedAgentSnapshot = {
+      ...makeFetchAgentsEntry({
+        id: agentId,
+        cwd: "/repo",
+        updatedAt: "2026-12-27T10:00:05.000Z",
+        title: "prefetched title",
+      }).agent,
+      status: "running" as const,
+      pendingPermissions: [agentPermission("prefetched-permission")],
+    };
     const prefetchedPage: TimelineResponsePayload = {
       ...beforeSelected,
       requestId: "read",
       agentId,
-      agent: null,
+      agent: prefetchedAgentSnapshot,
       direction: "before",
       projection: "projected",
       epoch: "epoch-1",
@@ -7061,6 +7071,10 @@ describe("HostRuntimeStore reloading a chat", () => {
       mergeWindow: true,
       error: null,
     };
+    const permissionIds = () =>
+      Array.from(
+        useSessionStore.getState().sessions[host.serverId]?.pendingPermissions.keys() ?? [],
+      );
     // Concurrent prefetch calls share the single in-flight fetchAgentTimelineOnce RPC.
     const first = store.prefetchAgentTimelinePage(host.serverId, agentId, request);
     const second = store.prefetchAgentTimelinePage(host.serverId, agentId, request);
@@ -7070,15 +7084,18 @@ describe("HostRuntimeStore reloading a chat", () => {
     expect(entryA.page).toBe(prefetchedPage);
     expect(entryB.page).toBe(prefetchedPage);
 
-    // Must not have mutated useSessionStore during prefetch.
+    // Must not have mutated useSessionStore timeline OR agent/permission state during prefetch.
     expect(shownTexts()).toEqual(["latest"]);
+    expect(permissionIds()).toEqual([]);
 
-    // Applying a mismatched agentId is discarded.
+    // Applying a mismatched agentId is discarded and does not commit the agent snapshot.
     expect(store.applyAgentTimelinePage(host.serverId, "other-agent", entryA)).toBe("discarded");
+    expect(permissionIds()).toEqual([]);
 
-    // Applying for the matching agent mutates the store and reports "applied".
+    // Applying for the matching agent mutates the store, commits permissions, and reports "applied".
     expect(store.applyAgentTimelinePage(host.serverId, agentId, entryA)).toBe("applied");
     expect(shownTexts()).toContain("prefetched");
+    expect(permissionIds()).toEqual([`${agentId}:prefetched-permission`]);
 
     // After a rewind retires seq 1, applying a page served before that rewind reports "stale".
     owner.applyStreamEvent(agentId, {

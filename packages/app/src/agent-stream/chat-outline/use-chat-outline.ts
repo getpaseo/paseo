@@ -389,18 +389,16 @@ export function useChatOutline({
           applyOrRefetchJump(requestId, seq, request, page);
           return undefined;
         },
-        (error: unknown) => {
+        () => {
           if (
             chatVersion !== activeChatVersionRef.current ||
             requestId !== nextJumpRequestIdRef.current
           ) {
             return undefined;
           }
-          console.warn("Failed to load a Chat outline window", error);
-          onJumpError();
-          setPendingJump((current) =>
-            current?.requestId === requestId ? { ...current, fetchSettled: true } : current,
-          );
+          // A speculative hover prefetch may inherit a timeout or transient disconnect; retry once
+          // with a fresh live fetch before surfacing an error to the user.
+          startLiveFetchJump(requestId, seq, request);
           return undefined;
         },
       );

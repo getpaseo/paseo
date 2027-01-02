@@ -753,6 +753,17 @@ describe("shared ChatOutlineRail", () => {
       expect(listPrefetch).toHaveBeenCalledExactlyOnceWith(targetPrompt.seq);
       listPrefetch.mockClear();
 
+      // Leaving the row onto the list surface itself cancels the pending dwell timer.
+      list
+        .element()
+        .dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: rowOuter }));
+      await vi.advanceTimersByTimeAsync(20);
+      rowOuter.dispatchEvent(
+        new PointerEvent("pointerout", { bubbles: true, relatedTarget: list.element() }),
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(listPrefetch).not.toHaveBeenCalled();
+
       // Leaving the list before 65 ms cancels a pending dwell timer.
       list
         .element()

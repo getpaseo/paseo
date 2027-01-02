@@ -293,6 +293,7 @@ export function ChatOutlineList({
                     onSelect={handleSelect}
                     onSchedulePrefetch={onSchedulePrefetch}
                     onImmediatePrefetch={onImmediatePrefetch}
+                    onCancelPrefetch={onCancelPrefetch}
                   />
                 );
               })}
@@ -327,6 +328,7 @@ interface ChatOutlineRowProps {
   onSelect: (seq: number) => void;
   onSchedulePrefetch: (seq: number) => void;
   onImmediatePrefetch: (seq: number) => void;
+  onCancelPrefetch: () => void;
 }
 
 const ChatOutlineRow = memo(function ChatOutlineRow({
@@ -341,6 +343,7 @@ const ChatOutlineRow = memo(function ChatOutlineRow({
   onSelect,
   onSchedulePrefetch,
   onImmediatePrefetch,
+  onCancelPrefetch,
 }: ChatOutlineRowProps) {
   const isActive = useIsReadingWithin(outline, activePrompt, index, index + 1);
   const [isFocused, setIsFocused] = useState(false);
@@ -410,7 +413,11 @@ const ChatOutlineRow = memo(function ChatOutlineRow({
   );
 
   return (
-    <View style={[styles.rowSlot, placement]} onPointerEnter={handlePointerEnter}>
+    <View
+      style={[styles.rowSlot, placement]}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={onCancelPrefetch}
+    >
       <PressHighlight
         delayPressIn={0}
         onPressIn={handlePressIn}

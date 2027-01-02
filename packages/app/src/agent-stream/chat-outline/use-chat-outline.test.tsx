@@ -1159,4 +1159,59 @@ describe("useChatOutline", () => {
       retryFetch.resolve();
     });
   });
+
+  it("retries with a live fetch when a joined in-flight prefetch rejects", async () => {
+    let rejectPrefetch!: (error: Error) => void;
+    const failedPrefetch = new Promise<{ agentId: string; seq: number }>((_resolve, reject) => {
+      rejectPrefetch = reject;
+    });
+    const retryFetch = deferred<void>();
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "p1" }],
+    });
+    runtime.prefetchAgentTimelinePage.mockReturnValueOnce(failedPrefetch);
+    runtime.fetchAgentTimeline.mockReturnValueOnce(retryFetch.promise);
+    const onJumpError = vi.fn();
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
+    const prompt1 = {
+      id: "prompt-1",
+      kind: "user_message" as const,
+      text: "p1",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    };
+    const { result, rerender } = renderHook(
+      ({ tail }) =>
+        useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError,
+        }),
+      { initialProps: { tail: [] as (typeof prompt1)[] } },
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => {
+      result.current.prefetchPromptJump(1);
+      result.current.jumpToPrompt(1);
+    });
+    await act(async () => {
+      rejectPrefetch(new Error("transient timeout"));
+    });
+
+    expect(onJumpError).not.toHaveBeenCalled();
+    expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(1);
+
+    rerender({ tail: [prompt1] });
+    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledWith("prompt-1"));
+    await act(async () => {
+      retryFetch.resolve();
+    });
+  });
 });
