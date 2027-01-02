@@ -100,18 +100,41 @@ import {
   type ProviderUsage,
 } from "../provider.js";
 
+interface AcpSessionUpdateSchema {
+  $defs?: {
+    SessionUpdate?: {
+      oneOf?: ReadonlyArray<AcpSessionUpdateVariantSchema>;
+    };
+  };
+}
+
+interface AcpSessionUpdateVariantSchema {
+  properties?: {
+    sessionUpdate?: {
+      const?: unknown;
+    };
+  };
+}
+
+interface AcpSessionUpdateNotificationMessage {
+  jsonrpc: "2.0";
+  method: string;
+  params: unknown;
+}
+
+interface AcpPromptUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedReadTokens?: number | null;
+}
+
 const CLIENT_NOTIFICATION_METHODS = new Set<string>(Object.values(CLIENT_METHODS));
 const UNKNOWN_SESSION_UPDATE_METHOD = "$paseo/unknown_session_update";
 const require = createRequire(import.meta.url);
 
 function readKnownSessionUpdates(): ReadonlySet<string> {
-  const schema = require("@agentclientprotocol/sdk/schema/v1/schema.json") as {
-    $defs?: {
-      SessionUpdate?: {
-        oneOf?: ReadonlyArray<{ properties?: { sessionUpdate?: { const?: unknown } } }>;
-      };
-    };
-  };
+  const schema =
+    require("@agentclientprotocol/sdk/schema/v1/schema.json") as AcpSessionUpdateSchema;
   const updates = new Set<string>();
   for (const variant of schema.$defs?.SessionUpdate?.oneOf ?? []) {
     const tag = variant.properties?.sessionUpdate?.const;
@@ -1012,7 +1035,7 @@ class AcpRuntime {
       .onNotification(
         UNKNOWN_SESSION_UPDATE_METHOD,
         (params) => params,
-        ({ params }) => this.receiveNotification(methods.client.session.update, params),
+        ({ params }) => this.enqueueBypassedSessionUpdate(params),
       )
       .onNotification("*", ({ method, params }) => this.receiveNotification(method, params));
     this.connection = app.connect(
@@ -2966,6 +2989,22 @@ class AcpRuntime {
     return result;
   }
 
+  private enqueueBypassedSessionUpdate(params: unknown): Promise<void> {
+    const load = this.orderedLoad;
+    if (load?.responseSequence !== undefined) {
+      return this.enqueueNotification(async () => {
+        if (await load.liveReady) {
+          this.notifyOrBacklogObserver(methods.client.session.update, params);
+        }
+      });
+    }
+    const result = this.enqueueNotification(() => {
+      this.notifyOrBacklogObserver(methods.client.session.update, params);
+    });
+    if (load) load.historyLane = this.notificationLane;
+    return result;
+  }
+
   private notifyOrBacklogObserver(method: string, params: unknown): void {
     if (this.observerBacklog) this.observerBacklog.push({ method, params });
     else if (this.observers.length > 0) this.notifyObservers(method, params);
@@ -3596,10 +3635,7 @@ class AcpRuntime {
     this.finishDeferredTurn(active, { type: "complete", terminalizeTools: true });
   }
 
-  private recordTurnUsage(
-    turnId: string,
-    usage: { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number | null },
-  ): void {
+  private recordTurnUsage(turnId: string, usage: AcpPromptUsage): void {
     this.publishUsage(
       {
         inputTokens: usage.inputTokens,
@@ -3802,11 +3838,9 @@ function namedSessionId(params: unknown): string | null {
   return typeof params.sessionId === "string" && params.sessionId !== "" ? params.sessionId : null;
 }
 
-function isSessionUpdateNotification(message: unknown): message is {
-  jsonrpc: "2.0";
-  method: string;
-  params: unknown;
-} {
+function isSessionUpdateNotification(
+  message: unknown,
+): message is AcpSessionUpdateNotificationMessage {
   if (typeof message !== "object" || message === null || Array.isArray(message)) return false;
   const record = message as Record<string, unknown>;
   return !("id" in record) && record.method === methods.client.session.update;
@@ -3820,9 +3854,7 @@ function isUnknownSessionUpdateTag(params: unknown): boolean {
   return typeof tag === "string" && !KNOWN_SESSION_UPDATES.has(tag);
 }
 
-function readPromptUsage(
-  response: PromptResponse,
-): { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number | null } | null {
+function readPromptUsage(response: PromptResponse): AcpPromptUsage | null {
   const usage = (response as { usage?: unknown }).usage;
   if (typeof usage !== "object" || usage === null || Array.isArray(usage)) return null;
   const record = usage as Record<string, unknown>;

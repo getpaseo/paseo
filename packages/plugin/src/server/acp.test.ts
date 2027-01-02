@@ -14397,6 +14397,59 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(errorSpy).toHaveBeenCalled();
     expect(seen).toEqual(["agent_message_chunk:recovered"]);
   });
+
+  it("keeps post-response known and unknown session/update frames in FIFO order during ordered load", async () => {
+    const observed: string[] = [];
+    const { connection } = await openExtensionSession({
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+      acpOptions: {
+        loadReplayQuietPeriodMs: 100,
+        loadReplayEndsAtResponse: (agentInfo) => agentInfo?.version === "2.0.0",
+      },
+      open: {
+        history: "replay",
+        persistence: { version: 1, data: { sessionId: "connector-session" } },
+      },
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method === "initialize") {
+            instance.respond(request, {
+              protocolVersion: PROTOCOL_VERSION,
+              agentInfo: { name: "Test ACP", version: "2.0.0" },
+              agentCapabilities: { loadSession: true },
+            });
+            return true;
+          }
+          if (request.method !== "session/load") return false;
+          instance.respond(request, { configOptions: [] });
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: textChunk("Live first"),
+          });
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: { sessionUpdate: "subagent_finished", subagent_id: "child-1" },
+          });
+          return true;
+        },
+      },
+      transformers: [
+        {
+          createSessionObserver: () => ({
+            onNotification({ params }) {
+              const p = params as {
+                update?: { sessionUpdate?: string; content?: { text?: string } };
+              };
+              observed.push(`${p.update?.sessionUpdate}:${p.update?.content?.text ?? "done"}`);
+            },
+          }),
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(observed).toHaveLength(2));
+    await connection.close();
+    expect(observed).toEqual(["agent_message_chunk:Live first", "subagent_finished:done"]);
+  });
 });
 
 describe("ACP tool call presenter for session observers", () => {
