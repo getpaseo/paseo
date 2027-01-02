@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import {
+  Animated,
   View,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -86,6 +87,13 @@ import {
   type NativeTimelineGeometry,
 } from "./native-timeline-position";
 import { useStreamTopClearance, useStreamTopOverlayInset } from "./top-overlay";
+import {
+  attachNativeScrollY,
+  createTimelineScrollListeners,
+  locateInScrollContent,
+  TimelineStickyScrollContext,
+  type NativeScrollHost,
+} from "./timeline-scroll";
 import {
   createHistoryStartSettleScheduler,
   type HistoryStartSettleScheduler,
@@ -584,6 +592,7 @@ function NativeStreamViewport(
       }
       newRowEstimates.noteMeasured(info.itemData, info.size);
       disclosureHold.noteItemSizeChanged();
+      stickyScrollListeners.notify();
     },
   );
   const shouldRestorePosition = useStableEvent((item: StreamItem) => {
@@ -652,6 +661,50 @@ function NativeStreamViewport(
       railPadding,
     ],
     [baseListContentContainerStyle, bottomOverlayInset, railPadding, topOverlayInset],
+  );
+  const [stickyScrollY] = useState(() => new Animated.Value(0));
+  const [stickyScrollListeners] = useState(createTimelineScrollListeners);
+  const attachedScrollRef = useRef<NativeScrollHost | null>(null);
+  const scrollAttachmentRef = useRef<{ detach(): void } | null>(null);
+  const syncScrollAttachment = useStableEvent(() => {
+    const next = (listRef.current?.getNativeScrollRef() as NativeScrollHost | null) ?? null;
+    if (next === attachedScrollRef.current) return;
+    scrollAttachmentRef.current?.detach();
+    scrollAttachmentRef.current = null;
+    attachedScrollRef.current = next;
+    if (next) {
+      scrollAttachmentRef.current = attachNativeScrollY(Animated, next, stickyScrollY);
+      stickyScrollListeners.notify();
+    }
+  });
+  useEffect(() => {
+    syncScrollAttachment();
+    return () => {
+      scrollAttachmentRef.current?.detach();
+      scrollAttachmentRef.current = null;
+      attachedScrollRef.current = null;
+    };
+  }, [syncScrollAttachment]);
+  useEffect(() => {
+    // Switching pinsEnd replaces renderScrollComponent, which can swap the underlying scroll ref.
+    syncScrollAttachment();
+  }, [pinsEnd, syncScrollAttachment]);
+  useEffect(() => {
+    stickyScrollListeners.notify();
+  }, [stickyScrollListeners, topOverlayInset]);
+  const timelineStickyScroll = useMemo(
+    () => ({
+      scrollY: stickyScrollY,
+      topInset: topOverlayInset,
+      locate: (node: View, done: (top: number) => void) => {
+        const scrollView =
+          (listRef.current?.getNativeScrollRef() as NativeScrollHost | null) ??
+          attachedScrollRef.current;
+        locateInScrollContent(scrollView, node, done);
+      },
+      subscribe: stickyScrollListeners.subscribe,
+    }),
+    [stickyScrollListeners, stickyScrollY, topOverlayInset],
   );
 
   useEffect(() => {
@@ -832,6 +885,7 @@ function NativeStreamViewport(
   const handleScroll = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
     const previousOffsetY = streamViewportMetricsRef.current.offsetY;
+    syncScrollAttachment();
     scrollKeyboardDismiss.onScroll(event);
 
     streamViewportMetricsRef.current = {
@@ -962,6 +1016,8 @@ function NativeStreamViewport(
       contentHeight: nextContentHeight,
       contentMeasuredForKey: isListPlacedRef.current ? "native-virtualized" : null,
     };
+    syncScrollAttachment();
+    stickyScrollListeners.notify();
     endHold?.distance.noteContentSize(streamViewportMetricsRef.current);
     bottomAnchorController.handleContentSizeChange();
     // Content growing below a detached viewport moves the end away without a scroll event.
@@ -999,6 +1055,8 @@ function NativeStreamViewport(
       offsetY: nextOffsetY,
       contentMeasuredForKey: "native-virtualized",
     };
+    syncScrollAttachment();
+    stickyScrollListeners.notify();
     bottomAnchorController.handleContentSizeChange();
     evaluateHistoryStart();
     // Report readiness immediately when the list finishes placing rows so compact switches lift
@@ -1082,64 +1140,66 @@ function NativeStreamViewport(
   useNativeSplashHold(isActive && !isListPlaced);
   const canManageDrawDistance = isActive && isListPlaced && historyStartVisible;
   return (
-    <View style={viewportStyle}>
-      <LegendList<StreamItem>
-        ref={listRef}
-        data={rows}
-        renderItem={renderItem}
-        extraData={renderHistoryMountedRow}
-        keyExtractor={keyExtractor}
-        testID="agent-chat-scroll"
-        nativeID="agent-chat-scroll-native-virtualized"
-        ListHeaderComponent={historyStartContent}
-        ListEmptyComponent={(listEmptyComponent ?? undefined) as ReactElement | undefined}
-        ListFooterComponent={liveAuxiliaryContent}
-        contentContainerStyle={listContentContainerStyle}
-        automaticallyAdjustContentInsets={false}
-        automaticallyAdjustsScrollIndicatorInsets={false}
-        contentInsetAdjustmentBehavior="never"
-        style={[listStyle, { opacity: historyStartVisible ? 1 : 0 }]}
-        onLayout={handleListLayout}
-        onScroll={handleScroll}
-        onScrollBeginDrag={handleScrollBeginDrag}
-        onScrollEndDrag={handleScrollEndDrag}
-        onMomentumScrollBegin={handleMomentumScrollBegin}
-        onMomentumScrollEnd={handleMomentumScrollEnd}
-        scrollEventThrottle={16}
-        keyboardDismissMode={scrollKeyboardDismiss.keyboardDismissMode}
-        keyboardShouldPersistTaps={HISTORY_KEYBOARD_PERSIST_TAPS}
-        onContentSizeChange={handleContentSizeChange}
-        onItemSizeChanged={handleItemSizeChanged}
-        onReady={handleListPlaced}
-        alwaysRender={alwaysRender}
-        maintainVisibleContentPosition={maintainVisibleContentPosition}
-        // EndPinnedScrollView pins the native scroll offset on the UI thread; project LegendList's
-        // virtual window to the new end in the same commit so bottom rows mount before teleport.
-        projectWindowToEnd={pinsEnd}
-        nativeInitialEndPin={initialPinsEnd}
-        renderScrollComponent={renderScrollComponent}
-        // Keep per-item mounts: rows are heterogeneous (without getItemType) and hold local
-        // useState/useRef (PlanCard, TodoListCard, MarkdownRenderer, LabelShimmer); LegendList
-        // still reuses off-screen container slots (`normalCandidates`) while keying by itemKey.
-        recycleItems={false}
-        alignItemsAtEnd
-        initialScrollAtEnd
-        estimatedListSize={estimatedListSize}
-        suppressInitialHide={suppressInitialHide}
-        estimatedItemSize={ESTIMATED_NATIVE_STREAM_ITEM_SIZE}
-        drawDistance={drawDistance}
-        getEstimatedItemSize={getEstimatedItemSize}
-        scrollEnabled={scrollEnabled}
-        showsVerticalScrollIndicator
-      />
-      {watchdog ? <FirstCommitRows registry={rowLayoutSyncRegistry} /> : null}
-      {canManageDrawDistance ? (
-        <InitialDrawDistanceExpansion
-          schedule={drawDistanceExpansion.schedule}
-          collapse={drawDistanceExpansion.collapse}
+    <TimelineStickyScrollContext.Provider value={timelineStickyScroll}>
+      <View style={viewportStyle}>
+        <LegendList<StreamItem>
+          ref={listRef}
+          data={rows}
+          renderItem={renderItem}
+          extraData={renderHistoryMountedRow}
+          keyExtractor={keyExtractor}
+          testID="agent-chat-scroll"
+          nativeID="agent-chat-scroll-native-virtualized"
+          ListHeaderComponent={historyStartContent}
+          ListEmptyComponent={(listEmptyComponent ?? undefined) as ReactElement | undefined}
+          ListFooterComponent={liveAuxiliaryContent}
+          contentContainerStyle={listContentContainerStyle}
+          automaticallyAdjustContentInsets={false}
+          automaticallyAdjustsScrollIndicatorInsets={false}
+          contentInsetAdjustmentBehavior="never"
+          style={[listStyle, { opacity: historyStartVisible ? 1 : 0 }]}
+          onLayout={handleListLayout}
+          onScroll={handleScroll}
+          onScrollBeginDrag={handleScrollBeginDrag}
+          onScrollEndDrag={handleScrollEndDrag}
+          onMomentumScrollBegin={handleMomentumScrollBegin}
+          onMomentumScrollEnd={handleMomentumScrollEnd}
+          scrollEventThrottle={16}
+          keyboardDismissMode={scrollKeyboardDismiss.keyboardDismissMode}
+          keyboardShouldPersistTaps={HISTORY_KEYBOARD_PERSIST_TAPS}
+          onContentSizeChange={handleContentSizeChange}
+          onItemSizeChanged={handleItemSizeChanged}
+          onReady={handleListPlaced}
+          alwaysRender={alwaysRender}
+          maintainVisibleContentPosition={maintainVisibleContentPosition}
+          // EndPinnedScrollView pins the native scroll offset on the UI thread; project LegendList's
+          // virtual window to the new end in the same commit so bottom rows mount before teleport.
+          projectWindowToEnd={pinsEnd}
+          nativeInitialEndPin={initialPinsEnd}
+          renderScrollComponent={renderScrollComponent}
+          // Keep per-item mounts: rows are heterogeneous (without getItemType) and hold local
+          // useState/useRef (PlanCard, TodoListCard, MarkdownRenderer, LabelShimmer); LegendList
+          // still reuses off-screen container slots (`normalCandidates`) while keying by itemKey.
+          recycleItems={false}
+          alignItemsAtEnd
+          initialScrollAtEnd
+          estimatedListSize={estimatedListSize}
+          suppressInitialHide={suppressInitialHide}
+          estimatedItemSize={ESTIMATED_NATIVE_STREAM_ITEM_SIZE}
+          drawDistance={drawDistance}
+          getEstimatedItemSize={getEstimatedItemSize}
+          scrollEnabled={scrollEnabled}
+          showsVerticalScrollIndicator
         />
-      ) : null}
-    </View>
+        {watchdog ? <FirstCommitRows registry={rowLayoutSyncRegistry} /> : null}
+        {canManageDrawDistance ? (
+          <InitialDrawDistanceExpansion
+            schedule={drawDistanceExpansion.schedule}
+            collapse={drawDistanceExpansion.collapse}
+          />
+        ) : null}
+      </View>
+    </TimelineStickyScrollContext.Provider>
   );
 }
 
