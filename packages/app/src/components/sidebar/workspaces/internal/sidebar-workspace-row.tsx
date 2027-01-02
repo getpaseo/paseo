@@ -314,9 +314,10 @@ function SidebarWorkspaceRowInner({
     onPressIn: clearDidDrag,
   });
 
-  const serviceSummary = showsServiceStatus
-    ? selectWorkspaceServiceSummary(workspace.scripts)
-    : null;
+  const serviceSummary = useMemo(
+    () => (showsServiceStatus ? selectWorkspaceServiceSummary(workspace.scripts) : null),
+    [showsServiceStatus, workspace.scripts],
+  );
   const sidebarSurface = useSidebarSurface();
   const surfaceStyles = useSidebarSurfaceStyles();
   const rowSelected = isSelectionMode ? isBulkSelected : selected;
