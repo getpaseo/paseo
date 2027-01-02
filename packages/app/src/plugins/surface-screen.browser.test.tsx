@@ -1,5 +1,7 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
+import { router } from "expo-router";
 import React from "react";
 import { Text, View } from "react-native";
 import {
@@ -22,6 +24,7 @@ import {
 } from "@/test/safe-area-inset";
 import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry } from "./registry";
+import { buildPluginSurfaceRoute } from "./routes";
 import { PluginSurfaceScreenView } from "./surface-screen";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { catalogFixture } from "@/plugins/catalog-fixture";
@@ -210,5 +213,192 @@ describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
       ...SCREEN_PROBE,
       expectedDescendantInsets: "0|0",
     });
+  });
+});
+
+function screenBundle(screenId: string): string {
+  return `(function(require) {
+    const React = require("react");
+    const { Text } = require("react-native");
+    return { default: function(client) {
+      client.addScreen({
+        id: ${JSON.stringify(screenId)},
+        title: "QA Screen",
+        Component: () => React.createElement(Text, null, "screen-" + ${JSON.stringify(screenId)}),
+      });
+      return function() {};
+    }};
+  })`;
+}
+
+describe("PluginSurfaceScreen host filter with blocked hosts (browser)", () => {
+  const HOST_ALLOWED = "host-allowed";
+  const HOST_BLOCKED = "host-blocked";
+  const HOST_UNINSTALLED = "host-uninstalled";
+  const HOST_DISABLED_DECLINED = "host-disabled-declined";
+  const HOST_INCOMPATIBLE_DECLINED = "host-incompatible-declined";
+  const HOST_OTHER_SCREEN = "host-other-screen";
+  const ALL_HOSTS = [
+    HOST_ALLOWED,
+    HOST_BLOCKED,
+    HOST_UNINSTALLED,
+    HOST_DISABLED_DECLINED,
+    HOST_INCOMPATIBLE_DECLINED,
+    HOST_OTHER_SCREEN,
+  ];
+
+  let replaceSpy: ReturnType<typeof vi.spyOn>;
+  let queryClient: QueryClient;
+
+  beforeEach(async () => {
+    replaceSpy = vi.spyOn(router, "replace").mockImplementation(() => undefined);
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    useSessionStore.setState((state) => ({ ...state, sessions: {} }));
+    const runtime = getHostRuntimeStore();
+    for (const [index, hostId] of ALL_HOSTS.entries()) {
+      await runtime.upsertDirectConnection({
+        serverId: hostId,
+        label: hostId,
+        endpoint: `127.0.0.1:${7100 + index}`,
+        existingClient: createFakeClient(),
+      });
+      setHostRuntimeSnapshot(hostId, { connectionStatus: "online" });
+      pluginRegistry.setCatalogStatus(hostId, "ready");
+    }
+  });
+
+  afterEach(async () => {
+    replaceSpy.mockRestore();
+    cleanup();
+    queryClient.clear();
+    const runtime = getHostRuntimeStore();
+    for (const hostId of ALL_HOSTS) {
+      pluginRegistry.removeHost(hostId);
+      pluginExecutionApprovals.clearHost(hostId);
+      await runtime.removeHost(hostId);
+    }
+  });
+
+  function renderScreen(targetServerId: string) {
+    return (
+      <SafeAreaInsetsContext.Provider value={INSETS_0}>
+        <CoreRegistriesProvider>
+          <QueryClientProvider client={queryClient}>
+            <PluginSurfaceScreenView
+              serverId={targetServerId}
+              pluginId={PLUGIN_ID}
+              identity={IDENTITY}
+              params={SCREEN_PARAMS}
+              focused
+              onClose={noop}
+            />
+          </QueryClientProvider>
+        </CoreRegistriesProvider>
+      </SafeAreaInsetsContext.Provider>
+    );
+  }
+
+  function installCatalogFor(
+    serverId: string,
+    decision: "approved" | "declined" | null,
+    entries: Parameters<typeof pluginRegistry.installCatalog>[1],
+  ) {
+    if (decision) {
+      pluginExecutionApprovals.setDecision(serverId, PLUGIN_ID, decision);
+    }
+    pluginRegistry.installCatalog(serverId, entries, {
+      client: createFakeClient(),
+      audio: { play: async () => 0 },
+    });
+  }
+
+  it("includes blocked hosts in Filter by host, navigates to the blocked recovery screen, and excludes hosts without a runnable plugin", async () => {
+    const mainEntry = catalogFixture({
+      id: PLUGIN_ID,
+      requirements: { paseo: ">=0.8.0" },
+      clientBundle: screenBundle("main"),
+    });
+    installCatalogFor(HOST_ALLOWED, "approved", [mainEntry]);
+    installCatalogFor(HOST_BLOCKED, "declined", [mainEntry]);
+    installCatalogFor(HOST_UNINSTALLED, null, []);
+    installCatalogFor(HOST_DISABLED_DECLINED, "declined", []);
+    installCatalogFor(HOST_INCOMPATIBLE_DECLINED, "declined", [
+      catalogFixture({
+        id: PLUGIN_ID,
+        requirements: { paseo: ">=99.0.0" },
+        clientBundle: screenBundle("main"),
+      }),
+    ]);
+    installCatalogFor(HOST_OTHER_SCREEN, "approved", [
+      catalogFixture({
+        id: PLUGIN_ID,
+        requirements: { paseo: ">=0.8.0" },
+        clientBundle: screenBundle("other"),
+      }),
+    ]);
+
+    const view = render(renderScreen(HOST_ALLOWED));
+
+    const trigger = view.getByTestId("plugin-host-filter-trigger");
+    await act(async () => {
+      trigger.click();
+    });
+
+    const options = Array.from(document.querySelectorAll('[role="option"]'));
+    const labels = options.map((option) => option.getAttribute("aria-label"));
+    expect(labels).toContain(HOST_ALLOWED);
+    expect(labels).toContain(HOST_BLOCKED);
+    expect(labels).not.toContain(HOST_UNINSTALLED);
+    expect(labels).not.toContain(HOST_DISABLED_DECLINED);
+    expect(labels).not.toContain(HOST_INCOMPATIBLE_DECLINED);
+    expect(labels).not.toContain(HOST_OTHER_SCREEN);
+
+    const blockedOption = options.find(
+      (option) => option.getAttribute("aria-label") === HOST_BLOCKED,
+    ) as HTMLElement;
+    await act(async () => {
+      blockedOption.click();
+    });
+
+    expect(replaceSpy).toHaveBeenCalledWith(
+      buildPluginSurfaceRoute(HOST_BLOCKED, PLUGIN_ID, IDENTITY, SCREEN_PARAMS),
+    );
+
+    setHostRuntimeSnapshot(HOST_BLOCKED, { connectionStatus: "online" });
+    view.rerender(renderScreen(HOST_BLOCKED));
+
+    expect(view.getByTestId("plugin-blocked-state")).toBeInstanceOf(HTMLElement);
+    expect(view.getByTestId("plugin-host-filter-trigger")).toBeInstanceOf(HTMLElement);
+    await act(async () => {
+      view.getByTestId("plugin-blocked-allow").click();
+    });
+    expect(pluginExecutionApprovals.getEffectiveDecision(HOST_BLOCKED, PLUGIN_ID)).toBe("approved");
+
+    await act(async () => {
+      installCatalogFor(HOST_BLOCKED, "approved", [mainEntry]);
+    });
+    expect(view.queryByTestId("plugin-blocked-state")).toBeNull();
+    expect(view.getByText("screen-main")).toBeInstanceOf(HTMLElement);
+  });
+
+  it("removes a blocked host from Filter by host when the plugin is disabled on that host", async () => {
+    const mainEntry = catalogFixture({
+      id: PLUGIN_ID,
+      requirements: { paseo: ">=0.8.0" },
+      clientBundle: screenBundle("main"),
+    });
+    installCatalogFor(HOST_ALLOWED, "approved", [mainEntry]);
+    installCatalogFor(HOST_BLOCKED, "declined", [mainEntry]);
+
+    const view = render(renderScreen(HOST_ALLOWED));
+
+    expect(view.getByTestId("plugin-host-filter-trigger")).toBeInstanceOf(HTMLElement);
+
+    // Disabling the plugin removes it from the host catalog while preserving the declined decision.
+    await act(async () => {
+      installCatalogFor(HOST_BLOCKED, "declined", []);
+    });
+
+    expect(view.queryByTestId("plugin-host-filter-trigger")).toBeNull();
   });
 });

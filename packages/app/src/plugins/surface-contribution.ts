@@ -4,6 +4,7 @@ import {
   parsePluginSurfaceRoute,
   pluginScreenParamsFromRoute,
 } from "./routes";
+import type { PluginExecutionDecision } from "./execution-approval";
 import type { InstalledPlugin } from "./types";
 import type { PluginCatalogStatus } from "./registry";
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
@@ -106,16 +107,42 @@ export function parsePluginOpenScreenInput(
   return { screenId, params: parsePluginScreenParams(params) };
 }
 
-export function getPluginSurfaceContributionServerIds(
-  installations: readonly InstalledPlugin[],
-  pluginId: string,
-  identity: PluginSurfaceContributionIdentity,
-): string[] {
-  return installations
+export interface PluginSurfaceContributionHostInput {
+  installations: readonly InstalledPlugin[];
+  pluginId: string;
+  identity: PluginSurfaceContributionIdentity;
+  /** Hosts whose latest catalog has a compatible client bundle for `pluginId`. */
+  runnableClientServerIds: readonly string[];
+  /** Active execution decision on this device for `(serverId, pluginId)`. */
+  getExecutionDecision: (serverId: string, pluginId: string) => PluginExecutionDecision | null;
+}
+
+export function getPluginSurfaceContributionServerIds({
+  installations,
+  pluginId,
+  identity,
+  runnableClientServerIds,
+  getExecutionDecision,
+}: PluginSurfaceContributionHostInput): string[] {
+  const pluginInstallations = installations.filter((installation) => installation.id === pluginId);
+  const evaluatedServerIds = new Set(
+    pluginInstallations.map((installation) => installation.serverId),
+  );
+  const serverIds = pluginInstallations
     .filter(
-      (installation) =>
-        installation.id === pluginId &&
-        resolvePluginSurfaceContribution(installation, identity).surface !== null,
+      (installation) => resolvePluginSurfaceContribution(installation, identity).surface !== null,
     )
     .map((installation) => installation.serverId);
+  const seen = new Set(serverIds);
+  for (const serverId of runnableClientServerIds) {
+    if (
+      !evaluatedServerIds.has(serverId) &&
+      !seen.has(serverId) &&
+      getExecutionDecision(serverId, pluginId) === "declined"
+    ) {
+      seen.add(serverId);
+      serverIds.push(serverId);
+    }
+  }
+  return serverIds;
 }
