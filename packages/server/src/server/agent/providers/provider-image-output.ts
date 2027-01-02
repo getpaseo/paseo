@@ -73,14 +73,6 @@ async function refillDecodeBudget(): Promise<void> {
   pendingDecodeYield = undefined;
 }
 
-async function waitForCpuSlice(): Promise<void> {
-  let pause = pendingDecodeYield;
-  while (pause) {
-    await pause;
-    pause = pendingDecodeYield;
-  }
-}
-
 function chargeCpuSlice(startedAt: number): void {
   decodeBudgetMs -= performance.now() - startedAt;
   if (decodeBudgetMs <= 0) {
@@ -91,7 +83,12 @@ function chargeCpuSlice(startedAt: number): void {
 async function hashImageBytes(bytes: Uint8Array): Promise<string> {
   const hash = createHash("sha256");
   for (let offset = 0; offset < bytes.byteLength; offset += HASH_CHUNK_BYTES) {
-    await waitForCpuSlice();
+    // Check inline so concurrent callers re-check `pendingDecodeYield` without an extra microtask hop.
+    let pause = pendingDecodeYield;
+    while (pause) {
+      await pause;
+      pause = pendingDecodeYield;
+    }
     const startedAt = performance.now();
     const end = Math.min(bytes.byteLength, offset + HASH_CHUNK_BYTES);
     hash.update(bytes.subarray(offset, end));
@@ -253,7 +250,12 @@ async function* decodeImage(data: string): AsyncGenerator<Buffer> {
   let carry = "";
   let decodedBytes = 0;
   for (let offset = 0; offset < data.length; offset += BASE64_CHUNK_CHARACTERS) {
-    await waitForCpuSlice();
+    // Check inline so concurrent decoders see an updated `pendingDecodeYield` immediately on wakeup.
+    let pause = pendingDecodeYield;
+    while (pause) {
+      await pause;
+      pause = pendingDecodeYield;
+    }
     // Charge synchronous work across decoders. File I/O and idle time leave the budget intact.
     const startedAt = performance.now();
     // Buffer.from ignores non-base64 characters. Carry incomplete quartets so
