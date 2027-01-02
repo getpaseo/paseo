@@ -3,11 +3,14 @@ import {
   StructuredAgentFallbackError,
   StructuredAgentResponseError,
   generateStructuredAgentResponseWithFallback,
+  isStructuredGenerationModelRejected,
+  resolveStructuredGenerationCooldownScope,
   type StructuredGenerationLogger,
 } from "../../agent/agent-response-loop.js";
 import type { AgentManager } from "../../agent/agent-manager.js";
 import type { ProviderSnapshotManager } from "../../agent/provider-snapshot-manager.js";
 import {
+  hasManualStructuredGenerationProviders,
   resolveStructuredGenerationProviders,
   type ResolveStructuredGenerationProvidersOptions,
   type StructuredGenerationDaemonConfig,
@@ -211,11 +214,24 @@ export function createAgentStructuredTextGeneration(deps: {
 }): StructuredTextGeneration {
   return {
     async generate({ cwd, prompt, schema, schemaName, agentTitle }) {
+      const daemonConfig = deps.readDaemonConfig();
+      const rememberRejectedModels = !hasManualStructuredGenerationProviders(daemonConfig);
+      const cooldownScopeKey = rememberRejectedModels
+        ? await resolveStructuredGenerationCooldownScope(cwd)
+        : undefined;
       const providers = await resolveStructuredGenerationProviders({
         cwd,
         providerSnapshotManager: deps.providerSnapshotManager,
-        daemonConfig: deps.readDaemonConfig(),
+        daemonConfig,
         currentSelection: deps.getFocusedSelection(cwd),
+        ...(rememberRejectedModels
+          ? {
+              shouldSkipCandidate: (candidate) =>
+                isStructuredGenerationModelRejected(deps.agentManager, candidate, {
+                  scopeKey: cooldownScopeKey,
+                }),
+            }
+          : {}),
       });
       return generateStructuredAgentResponseWithFallback({
         manager: deps.agentManager,
@@ -226,6 +242,7 @@ export function createAgentStructuredTextGeneration(deps: {
         maxRetries: 2,
         providers,
         persistSession: false,
+        rememberRejectedModels,
         logger: deps.logger,
         agentConfigOverrides: {
           title: agentTitle,

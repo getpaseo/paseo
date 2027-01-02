@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import type { AgentManager } from "../../agent/agent-manager.js";
 import {
   StructuredAgentFallbackError,
   StructuredAgentResponseError,
@@ -7,6 +9,7 @@ import type { CheckoutDiffCompare, CheckoutDiffResult } from "../../../utils/che
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import {
+  createAgentStructuredTextGeneration,
   createGitMetadataGenerator,
   type GitMetadataGenerator,
   type StructuredTextGeneration,
@@ -266,5 +269,99 @@ describe("createGitMetadataGenerator", () => {
     expect(generateCalls[1].prompt).toContain(
       "Additional instructions:\nWrite in Simplified Chinese. Do not use em dashes.",
     );
+  });
+
+  it("createAgentStructuredTextGeneration skips 403-disabled Automatic candidates on subsequent runs", async () => {
+    const attemptedModels: Array<{ provider: string; model?: string }> = [];
+    const activeAgents = new Map<string, { provider: string; model?: string }>();
+    let nextId = 1;
+    const agentManager = {
+      getProviderAvailability: async (provider: string) => ({
+        provider,
+        available: true,
+        error: null,
+      }),
+      createAgent: async (config: { provider: string; model?: string }) => {
+        const id = `git-meta-${nextId++}`;
+        activeAgents.set(id, { provider: config.provider, model: config.model });
+        return { id };
+      },
+      runAgent: async (id: string) => {
+        const entry = activeAgents.get(id)!;
+        attemptedModels.push({ provider: entry.provider, model: entry.model });
+        if (entry.provider === "opencode" && entry.model === "opencode-go/claude-haiku-5-5") {
+          throw new Error(
+            "Model access is disabled for claude-haiku-5-5 in this workspace.\n\ncode: 403",
+          );
+        }
+        return {
+          finalText: JSON.stringify({ message: "Add retry logic" }),
+          timeline: [],
+        };
+      },
+      closeAgent: async (id: string) => {
+        activeAgents.delete(id);
+      },
+      deleteAgentState: async () => undefined,
+    } as unknown as AgentManager;
+
+    const generation = createAgentStructuredTextGeneration({
+      agentManager,
+      providerSnapshotManager: {
+        listProviders: async () => [
+          {
+            provider: "opencode",
+            status: "ready",
+            enabled: true,
+            models: [
+              {
+                provider: "opencode",
+                id: "opencode-go/claude-haiku-5-5",
+                label: "Claude Haiku 5.5",
+              },
+            ],
+          },
+          {
+            provider: "antigravity",
+            status: "ready",
+            enabled: true,
+            models: [
+              {
+                provider: "antigravity",
+                id: "gemini-4-neon",
+                label: "Gemini 4 Neon",
+                isDefault: true,
+              },
+            ],
+          },
+        ],
+      },
+      readDaemonConfig: () => ({}),
+      getFocusedSelection: () => ({ provider: "antigravity", model: "gemini-4-neon" }),
+      logger: { info: () => undefined, warn: () => undefined },
+    });
+
+    const schema = z.object({ message: z.string() });
+    await generation.generate({
+      cwd: "/repo",
+      prompt: "Generate commit message",
+      schema,
+      schemaName: "CommitMessage",
+      agentTitle: "Commit message generator",
+    });
+    expect(attemptedModels).toEqual([
+      { provider: "opencode", model: "opencode-go/claude-haiku-5-5" },
+      { provider: "antigravity", model: "gemini-4-neon" },
+    ]);
+
+    attemptedModels.length = 0;
+    await generation.generate({
+      cwd: "/repo",
+      prompt: "Generate second commit message",
+      schema,
+      schemaName: "CommitMessage",
+      agentTitle: "Commit message generator",
+    });
+    expect(attemptedModels).toEqual([{ provider: "antigravity", model: "gemini-4-neon" }]);
   });
 });

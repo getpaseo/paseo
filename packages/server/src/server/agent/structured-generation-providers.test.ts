@@ -240,4 +240,50 @@ describe("resolveStructuredGenerationProviders", () => {
     expect(providers).toEqual([{ provider: "current-provider", model: "configured-model" }]);
     expect(snapshots.calls).toEqual([{ cwd: "/tmp/repo", wait: true }]);
   });
+
+  test("deprioritizes cooled-down models via shouldSkipCandidate in Automatic mode", async () => {
+    const snapshots = new ProviderSnapshots([
+      {
+        provider: "opencode",
+        status: READY,
+        enabled: true,
+        models: [
+          {
+            provider: "opencode",
+            id: "opencode-go/claude-haiku-5-5",
+            label: "Claude Haiku 5.5",
+            isDefault: true,
+          },
+        ],
+      },
+      {
+        provider: "claude",
+        status: READY,
+        enabled: true,
+        models: [
+          {
+            provider: "claude",
+            id: "claude-haiku-4-5",
+            label: "Claude Haiku 4.5",
+            isDefault: true,
+          },
+        ],
+      },
+    ]);
+
+    const skippedFirst = await resolveStructuredGenerationProviders({
+      cwd: "/tmp/repo",
+      providerSnapshotManager: snapshots,
+      shouldSkipCandidate: (candidate) =>
+        candidate.provider === "opencode" && candidate.model === "opencode-go/claude-haiku-5-5",
+    });
+    expect(skippedFirst).toEqual([{ provider: "claude", model: "claude-haiku-4-5" }]);
+
+    const skippedAll = await resolveStructuredGenerationProviders({
+      cwd: "/tmp/repo",
+      providerSnapshotManager: snapshots,
+      shouldSkipCandidate: () => true,
+    });
+    expect(skippedAll).toEqual([{ provider: "opencode", model: "opencode-go/claude-haiku-5-5" }]);
+  });
 });
