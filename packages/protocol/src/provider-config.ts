@@ -48,6 +48,8 @@ const ProviderProfileThinkingOptionSchema = z.object({
 
 export const ProviderProfileModelSchema = z.object({
   id: z.string().min(1),
+  /** Earlier IDs of this model. Agents saved under one still resolve to it. */
+  aliases: z.array(z.string().min(1)).optional(),
   label: z.string().min(1),
   description: z.string().optional(),
   isDefault: z.boolean().optional(),

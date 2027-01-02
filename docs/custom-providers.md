@@ -83,8 +83,9 @@ A provider that extends `codex` with `OPENAI_BASE_URL` in `env` routes to that e
 | `order`            | Lowest first in provider lists. Entries without it follow.            |
 | `instanceSettings` | Values for the settings the provider declares. No secrets.            |
 
-A model has `id`, `label`, and optional `description`, `isDefault` and `thinkingOptions`. A thinking option has `id`, `label`, and optional `description` and `isDefault`.
+A model has `id`, `label`, and optional `aliases`, `description`, `isDefault` and `thinkingOptions`. A thinking option has `id`, `label`, and optional `description` and `isDefault`.
 
+- `aliases` lists earlier IDs of a model. Agents saved under one keep the model's label and thinking options, but still send the ID they were saved with.
 - A static ACP model has no effort picker unless you set `thinkingOptions`. Use the values of the agent's `thought_level` setting as IDs.
 - For a Claude model ID Paseo does not know, set `thinkingOptions` from `off`, `low`, `medium`, `high`, `xhigh` and `max`.
 - The built-in `claude` provider also lists model IDs found in `~/.claude/settings.json`. Setting `models` replaces them too.
