@@ -48,6 +48,10 @@ function createEchoTunnelWire() {
   const closeListeners = new Set<(error?: Error) => void>();
   const openedTargets: Array<{ host: string; port: number }> = [];
   let closed = false;
+  let resolveClosed!: () => void;
+  const closedPromise = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
 
   const emit = (frame: NetworkTunnelFrame) => {
     const encoded = encodeNetworkTunnelFrame(frame);
@@ -93,6 +97,7 @@ function createEchoTunnelWire() {
     close: () => {
       if (closed) return;
       closed = true;
+      resolveClosed();
       for (const listener of closeListeners) listener();
     },
   };
@@ -100,9 +105,12 @@ function createEchoTunnelWire() {
   return {
     wire,
     openedTargets,
+    closedPromise,
+    isClosed: () => closed,
     drop: () => {
       if (closed) return;
       closed = true;
+      resolveClosed();
       for (const listener of closeListeners) listener(new Error("dropped"));
     },
   };
@@ -611,5 +619,240 @@ describe("BrowserProxyManager", () => {
     await manager.releaseHostProxy("remote-release");
     expect(manager.isProxiedSession(defaultSession)).toBe(false);
     expect(manager.isProxiedSession(workSession)).toBe(false);
+  });
+
+  test("retargeting mid-dial via ensureHostProxy dials the new target immediately and closes a late stale wire", async () => {
+    const session = createFakeSession();
+    const dialedTargets: string[] = [];
+    const firstDialStarted = createGate();
+    let resolveFirstDial!: (wire: TunnelWireConnection) => void;
+    const firstDialPromise = new Promise<TunnelWireConnection>((resolve) => {
+      resolveFirstDial = resolve;
+    });
+    const staleWire = createEchoTunnelWire();
+    let activeWire: ReturnType<typeof createEchoTunnelWire> | null = null;
+
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async ({ target }) => {
+        dialedTargets.push(String(target));
+        if (dialedTargets.length === 1) {
+          firstDialStarted.resolve();
+          return await firstDialPromise;
+        }
+        activeWire = createEchoTunnelWire();
+        return activeWire.wire;
+      },
+      getSessionForPartition: () => session,
+    });
+    managers.push(manager);
+
+    const targetA = "tcp://10.0.0.30:6767";
+    const targetB = "tcp://10.0.0.31:6767";
+
+    const firstEnsure = manager.ensureHostProxy({ serverId: "remote-retarget", target: targetA });
+    await firstDialStarted.promise;
+
+    // Retarget while targetA is still hanging; both callers must become ready on targetB
+    // without waiting for targetA to settle.
+    const secondEnsure = manager.ensureHostProxy({ serverId: "remote-retarget", target: targetB });
+    const [firstResult, secondResult] = await Promise.all([firstEnsure, secondEnsure]);
+
+    expect(firstResult.status).toBe("ready");
+    expect(secondResult.status).toBe("ready");
+    expect(firstResult.socksPort).toBeGreaterThan(0);
+    expect(secondResult.socksPort).toBe(firstResult.socksPort);
+    expect(dialedTargets).toEqual([targetA, targetB]);
+
+    // When the stale dial eventually finishes, its wire must be closed without displacing targetB.
+    resolveFirstDial(staleWire.wire);
+    await staleWire.closedPromise;
+    expect(staleWire.isClosed()).toBe(true);
+    expect(activeWire?.isClosed()).toBe(false);
+    expect(manager.getHostProxyStatus("remote-retarget")?.status).toBe("ready");
+
+    const reply = await socks5ConnectAndExchange(
+      secondResult.socksPort!,
+      "localhost",
+      5173,
+      "retarget",
+    );
+    expect(reply).toBe("ECHO:retarget");
+    expect(activeWire?.openedTargets).toEqual([{ host: "localhost", port: 5173 }]);
+    expect(staleWire.openedTargets).toEqual([]);
+  });
+
+  test("updateHostProxyTarget mid-dial immediately redials the new target and ignores late stale dial failure", async () => {
+    const session = createFakeSession();
+    const dialedTargets: string[] = [];
+    const firstDialStarted = createGate();
+    let rejectFirstDial!: (error: Error) => void;
+    const firstDialPromise = new Promise<TunnelWireConnection>((_resolve, reject) => {
+      rejectFirstDial = reject;
+    });
+    let activeWire: ReturnType<typeof createEchoTunnelWire> | null = null;
+    const statuses: BrowserProxyStatusSnapshot[] = [];
+
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async ({ target }) => {
+        dialedTargets.push(String(target));
+        if (dialedTargets.length === 1) {
+          firstDialStarted.resolve();
+          return await firstDialPromise;
+        }
+        activeWire = createEchoTunnelWire();
+        return activeWire.wire;
+      },
+      getSessionForPartition: () => session,
+      onStatusChange: (status) => statuses.push(status),
+    });
+    managers.push(manager);
+
+    const targetA = "tcp://10.0.0.32:6767";
+    const targetB = "tcp://10.0.0.33:6767";
+
+    const ensurePromise = manager.ensureHostProxy({ serverId: "remote-update", target: targetA });
+    await firstDialStarted.promise;
+
+    manager.updateHostProxyTarget({ serverId: "remote-update", target: targetB });
+    const ready = await ensurePromise;
+
+    expect(ready.status).toBe("ready");
+    expect(ready.error).toBeNull();
+    expect(ready.socksPort).toBeGreaterThan(0);
+    expect(dialedTargets).toEqual([targetA, targetB]);
+
+    // Late rejection of the superseded dial must not overwrite the ready status or error.
+    rejectFirstDial(new Error("old target connect timeout"));
+    const reply = await socks5ConnectAndExchange(ready.socksPort!, "localhost", 5173, "updated");
+    expect(reply).toBe("ECHO:updated");
+    expect(manager.getHostProxyStatus("remote-update")?.status).toBe("ready");
+    expect(manager.getHostProxyStatus("remote-update")?.error).toBeNull();
+    expect(statuses.some((s) => s.status === "error")).toBe(false);
+    expect(activeWire?.openedTargets).toEqual([{ host: "localhost", port: 5173 }]);
+  });
+
+  test("redials cleanly when the tunnel drops during session setup instead of returning reconnecting", async () => {
+    const bindStarted = createGate();
+    const releaseBind = createGate();
+    const wires: Array<ReturnType<typeof createEchoTunnelWire>> = [];
+    const baseSession = createFakeSession();
+    const session: BrowserProxySessionLike = {
+      ...baseSession,
+      setProxy: async (config) => {
+        bindStarted.resolve();
+        await releaseBind.promise;
+        await baseSession.setProxy(config);
+      },
+    };
+
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      requestTicket: async () => `ticket-${wires.length + 1}`,
+      openTunnelWire: async () => {
+        const created = createEchoTunnelWire();
+        wires.push(created);
+        return created.wire;
+      },
+      getSessionForPartition: () => session,
+    });
+    managers.push(manager);
+
+    const ensurePromise = manager.ensureHostProxy({
+      serverId: "remote-bind-drop",
+      target: "tcp://10.0.0.34:6767",
+    });
+
+    await bindStarted.promise;
+    expect(wires).toHaveLength(1);
+    wires[0]!.drop();
+    releaseBind.resolve();
+
+    const ready = await ensurePromise;
+    expect(ready.status).toBe("ready");
+    expect(ready.socksPort).toBeGreaterThan(0);
+    expect(wires).toHaveLength(2);
+    expect(wires[1]!.isClosed()).toBe(false);
+
+    const reply = await socks5ConnectAndExchange(ready.socksPort!, "localhost", 5173, "after-drop");
+    expect(reply).toBe("ECHO:after-drop");
+    expect(wires[1]!.openedTargets).toEqual([{ host: "localhost", port: 5173 }]);
+  });
+
+  test("releaseHostProxy settles a hanging dial immediately and closes any wire that resolves later", async () => {
+    const session = createFakeSession();
+    const dialStarted = createGate();
+    let resolveDial!: (wire: TunnelWireConnection) => void;
+    const dialPromise = new Promise<TunnelWireConnection>((resolve) => {
+      resolveDial = resolve;
+    });
+    const lateWire = createEchoTunnelWire();
+
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async () => {
+        dialStarted.resolve();
+        return await dialPromise;
+      },
+      getSessionForPartition: () => session,
+    });
+    managers.push(manager);
+
+    const ensurePromise = manager.ensureHostProxy({
+      serverId: "remote-dispose-hanging",
+      target: "tcp://10.0.0.35:6767",
+    });
+    await dialStarted.promise;
+
+    await manager.releaseHostProxy("remote-dispose-hanging");
+    await ensurePromise;
+    expect(manager.getHostProxyStatus("remote-dispose-hanging")).toBeNull();
+
+    resolveDial(lateWire.wire);
+    await lateWire.closedPromise;
+    expect(lateWire.isClosed()).toBe(true);
+  });
+
+  test("concurrent callers share a single non-superseded failing dial without redialing", async () => {
+    const session = createFakeSession();
+    const dialStarted = createGate();
+    let rejectDial!: (error: Error) => void;
+    const dialPromise = new Promise<TunnelWireConnection>((_resolve, reject) => {
+      rejectDial = reject;
+    });
+    let dialCount = 0;
+
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async () => {
+        dialCount += 1;
+        dialStarted.resolve();
+        return await dialPromise;
+      },
+      getSessionForPartition: () => session,
+    });
+    managers.push(manager);
+
+    const target = "tcp://10.0.0.36:6767";
+    const first = manager.ensureHostProxy({ serverId: "remote-fail-once", target });
+    const second = manager.ensureHostProxy({
+      serverId: "remote-fail-once",
+      target,
+      profileSlug: "work",
+    });
+    await dialStarted.promise;
+
+    rejectDial(new Error("connect ECONNREFUSED"));
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+
+    expect(dialCount).toBe(1);
+    expect(firstResult.status).toBe("error");
+    expect(secondResult.status).toBe("error");
+    expect(firstResult.error).toContain("ECONNREFUSED");
   });
 });
