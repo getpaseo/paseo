@@ -1,4 +1,4 @@
-import { useLocalQuery } from "@/data/query";
+import { useLocalQuery, type LocalQueryInput } from "@/data/query";
 import { getDesktopDaemonStatus, shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 
 const DESKTOP_DAEMON_SERVER_ID_QUERY_KEY = ["desktop-daemon-server-id"] as const;
@@ -24,10 +24,15 @@ async function loadDesktopDaemonIdentity(): Promise<LocalDaemonServerIdState> {
   return { status: "resolved", serverId: null };
 }
 
-function useLocalDaemonServerIdQuery() {
+export function localDaemonServerIdQueryOptions(): LocalQueryInput<
+  LocalDaemonServerIdState,
+  Error,
+  LocalDaemonServerIdState,
+  typeof DESKTOP_DAEMON_SERVER_ID_QUERY_KEY
+> {
   const isDesktopApp = shouldUseDesktopDaemon();
 
-  return useLocalQuery({
+  return {
     queryKey: DESKTOP_DAEMON_SERVER_ID_QUERY_KEY,
     queryFn: loadDesktopDaemonIdentity,
     enabled: isDesktopApp,
@@ -40,7 +45,7 @@ function useLocalDaemonServerIdQuery() {
     },
     refetchOnMount: false,
     retry: false,
-  });
+  };
 }
 
 export function useLocalDaemonServerId(): string | null {
@@ -49,8 +54,15 @@ export function useLocalDaemonServerId(): string | null {
 }
 
 export function useLocalDaemonServerIdState(): LocalDaemonServerIdState {
+  const query = useLocalQuery(localDaemonServerIdQueryOptions());
+  return toLocalDaemonServerIdState(query);
+}
+
+export function toLocalDaemonServerIdState(query: {
+  isError: boolean;
+  data: LocalDaemonServerIdState | undefined;
+}): LocalDaemonServerIdState {
   const isDesktopApp = shouldUseDesktopDaemon();
-  const query = useLocalDaemonServerIdQuery();
 
   if (!isDesktopApp) {
     return { status: "resolved", serverId: null };
