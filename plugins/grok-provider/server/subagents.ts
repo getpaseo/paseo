@@ -44,6 +44,7 @@ const optionalText = z.string().nullish().catch(undefined);
 const notificationSchema = z.object({
   sessionId: z.string(),
   update: z.looseObject({ sessionUpdate: z.string() }),
+  _meta: z.unknown().optional(),
 });
 
 const spawnedSchema = z.object({
@@ -62,7 +63,17 @@ const finishedSchema = z.object({
   error: optionalText,
 });
 
-const chunkSchema = z.object({ content: z.object({ type: z.literal("text"), text: z.string() }) });
+type Finish = z.infer<typeof finishedSchema>;
+
+// A loaded history puts the finish of a subagent that had finished on its spawn.
+const recordedSpawnSchema = z.object({
+  "x.ai/replaySubagentFinish": z.object({ update: finishedSchema }),
+});
+
+const chunkSchema = z.object({
+  content: z.object({ type: z.literal("text"), text: z.string() }),
+  _meta: z.object({ hideFromScrollback: z.boolean() }).nullish().catch(undefined),
+});
 
 interface Message {
   kind: ChunkKind;
@@ -74,6 +85,11 @@ interface Message {
 
 /** One subagent's session: its turn and the rows it streams. */
 class Subagent {
+  /**
+   * How the loaded history says this ended. The transcript is still streaming when it arrives, and
+   * Grok sends the finish again after it, so the turn stays open until then.
+   */
+  recordedFinish: Finish | undefined;
   private turn = 0;
   private running = false;
   /** The last reply text published this turn. */
@@ -137,7 +153,18 @@ class Subagent {
     this.message = null;
   }
 
-  finish(outcome: Outcome, result: { output?: string | null; error?: string | null } = {}): void {
+  /** Ends the turn as the loaded history records, or as canceled when it records nothing. */
+  settle(): void {
+    if (this.recordedFinish) this.finish(this.recordedFinish);
+    else this.end("canceled");
+  }
+
+  finish(finish: Finish): void {
+    const outcome = OUTCOMES[finish.status] ?? (finish.error ? "failed" : "completed");
+    this.end(outcome, finish);
+  }
+
+  private end(outcome: Outcome, result: Pick<Finish, "output" | "error"> = {}): void {
     if (!this.running) return;
     this.endMessage();
     const output = this.replied ? "" : visibleReply(result.output ?? "", { ended: true });
@@ -164,7 +191,7 @@ class Subagent {
   }
 
   close(): void {
-    this.finish("canceled");
+    this.settle();
     this.context.emit({ type: "session.closed", sessionId: this.sessionId });
   }
 
@@ -229,7 +256,7 @@ class GrokSubagentObserver implements AcpSessionObserver {
     if (!notification.success) return;
     const { sessionId, update } = notification.data;
     if (update.sessionUpdate === "subagent_spawned") {
-      this.spawned(sessionId, update);
+      this.spawned(sessionId, update, notification.data._meta);
     } else if (update.sessionUpdate === "subagent_finished") {
       this.finished(update);
     } else {
@@ -240,22 +267,33 @@ class GrokSubagentObserver implements AcpSessionObserver {
   }
 
   onReady(): void {
-    // A loaded session runs in a new process, so a subagent its history leaves running has ended.
+    // A loaded session runs in a new process, so a subagent its history leaves unfinished has ended.
     if (this.context.history !== "replay") return;
-    for (const subagent of this.subagents.values()) subagent.finish("canceled");
+    for (const subagent of this.subagents.values()) {
+      if (!subagent.recordedFinish) subagent.settle();
+    }
+  }
+
+  // Grok has not sent a recorded finish again, and by now the transcript has long arrived.
+  onTurnEnd(): void {
+    for (const subagent of this.subagents.values()) {
+      if (subagent.recordedFinish) subagent.settle();
+    }
   }
 
   onClose(): void {
     for (const subagent of [...this.subagents.values()].toReversed()) subagent.close();
   }
 
-  private spawned(sessionId: string, update: unknown): void {
+  private spawned(sessionId: string, update: unknown, meta: unknown): void {
     const parsed = spawnedSchema.safeParse(update);
     if (!parsed.success) return;
     const { data } = parsed;
     const childId = data.child_session_id ?? data.subagent_id;
+    const recorded = recordedSpawnSchema.safeParse(meta).data?.["x.ai/replaySubagentFinish"].update;
     const known = this.subagents.get(childId);
     if (known) {
+      known.recordedFinish = recorded;
       known.start();
       return;
     }
@@ -284,6 +322,7 @@ class GrokSubagentObserver implements AcpSessionObserver {
       cwd: this.context.cwd,
     });
     const subagent = new Subagent(childId, this.context);
+    subagent.recordedFinish = recorded;
     this.subagents.set(childId, subagent);
     subagent.start();
   }
@@ -331,8 +370,7 @@ class GrokSubagentObserver implements AcpSessionObserver {
     const parsed = finishedSchema.safeParse(update);
     if (!parsed.success) return;
     const { data } = parsed;
-    const outcome = OUTCOMES[data.status] ?? (data.error ? "failed" : "completed");
-    this.subagents.get(data.child_session_id ?? data.subagent_id)?.finish(outcome, data);
+    this.subagents.get(data.child_session_id ?? data.subagent_id)?.finish(data);
   }
 
   private transcript(subagent: Subagent, update: { sessionUpdate: string }): void {
@@ -340,6 +378,11 @@ class GrokSubagentObserver implements AcpSessionObserver {
     if (Object.hasOwn(CHUNK_KINDS, kind)) {
       const chunk = chunkSchema.safeParse(update);
       if (!chunk.success) return;
+      // Grok wrote this prompt to wake the subagent: no row, but what follows is a new message.
+      if (kind === "user_message_chunk" && chunk.data._meta?.hideFromScrollback) {
+        subagent.endMessage();
+        return;
+      }
       subagent.chunk(CHUNK_KINDS[kind as keyof typeof CHUNK_KINDS], chunk.data.content.text);
     } else if (kind === "tool_call" || kind === "tool_call_update") {
       const call = subagent.toolCall(update as JsonValue);
