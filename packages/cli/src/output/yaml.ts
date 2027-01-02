@@ -5,6 +5,7 @@
  */
 
 import YAML from "yaml";
+import { allSerializedEqual } from "./json.js";
 import type { AnyCommandResult, OutputOptions } from "./types.js";
 
 /** Render command result as YAML */
@@ -18,12 +19,8 @@ export function renderYaml<T>(result: AnyCommandResult<T>, _options: OutputOptio
       // This handles the case where a list of key-value rows should serialize
       // to a single structured object
       const serialized = result.data.map((item) => schema.serialize!(item));
-      if (serialized.length > 0) {
-        const first = JSON.stringify(serialized[0]);
-        const allSame = serialized.every((s) => JSON.stringify(s) === first);
-        if (allSame) {
-          return YAML.stringify(serialized[0]);
-        }
+      if (serialized.length > 0 && allSerializedEqual(serialized)) {
+        return YAML.stringify(serialized[0]);
       }
       return YAML.stringify(serialized);
     } else {
