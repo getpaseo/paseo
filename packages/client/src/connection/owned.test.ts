@@ -1,6 +1,11 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { expect, test } from "vitest";
 import { OwnedSubscriptions } from "./owned.js";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
+
+setFlagsFromString("--expose-gc");
+const collectGarbage = runInNewContext("gc") as () => void;
 
 interface Snapshot {
   subscriptionId: string;
@@ -124,6 +129,112 @@ test("surviving handles use new remote IDs after reconnect and released handles 
   await a.release();
 });
 
+test("an update already delivered to a listener can be garbage-collected", async () => {
+  const c = connection();
+  const handle = c.observe();
+  c.requests[0]!("a");
+  await handle.ready;
+  let delivered = 0;
+  handle.subscribe({ snapshot: () => {}, update: () => delivered++ });
+  const receive = () => {
+    const message = update("a", 1);
+    c.subscriptions.receive(message);
+    return new WeakRef(message);
+  };
+  const message = receive();
+  expect(delivered).toBe(1);
+  // WeakRef targets survive until the current job ends.
+  await new Promise((resolve) => setImmediate(resolve));
+  collectGarbage();
+  expect(message.deref()).toBeUndefined();
+  await handle.release();
+});
+
+test("listeners attached together replay the updates that arrived before them", async () => {
+  const c = connection();
+  const handle = c.observe();
+  c.requests[0]!("a");
+  await handle.ready;
+  c.subscriptions.receive(update("a", 1));
+  const seen: string[] = [];
+  for (const name of ["first", "second"])
+    handle.subscribe({
+      snapshot: (s) => seen.push(`${name} ${s.subscriptionId}`),
+      update: () => seen.push(`${name} update`),
+    });
+  expect(seen).toEqual(["first a", "first update", "second a", "second update"]);
+  expect(c.requests).toHaveLength(1);
+  await handle.release();
+});
+
+test("a late listener gets a fresh snapshot while earlier listeners keep receiving", async () => {
+  const c = connection();
+  const handle = c.observe();
+  c.requests[0]!("old");
+  await handle.ready;
+  const listen = () => {
+    const seen: string[] = [];
+    handle.subscribe({
+      snapshot: (s) => seen.push(s.subscriptionId),
+      update: (m) => seen.push(`update ${(m.payload as { seq: number }).seq}`),
+    });
+    return seen;
+  };
+  const first = listen();
+  c.subscriptions.receive(update("old", 1));
+  const late = listen();
+  await expect.poll(() => c.requests.length).toBe(2);
+  c.subscriptions.receive(update("old", 2));
+  expect(first).toEqual(["old", "update 1", "update 2"]);
+  expect(late).toEqual([]);
+  expect(c.released).toEqual([]);
+
+  c.requests[1]!("fresh");
+  c.subscriptions.receive(update("old", 3));
+  c.subscriptions.receive(update("fresh", 4));
+  expect(first).toEqual(["old", "update 1", "update 2", "fresh", "update 4"]);
+  expect(late).toEqual(["fresh", "update 4"]);
+  expect(c.released).toEqual(["old"]);
+  await handle.release();
+  expect(c.released).toEqual(["old", "fresh"]);
+});
+
+test("a release while a late listener waits releases both subscriptions", async () => {
+  const c = connection();
+  const handle = c.observe();
+  c.requests[0]!("old");
+  await handle.ready;
+  handle.subscribe({ snapshot: () => {}, update: () => {} });
+  c.subscriptions.receive(update("old", 1));
+  handle.subscribe({ snapshot: () => {}, update: () => {} });
+  await expect.poll(() => c.requests.length).toBe(2);
+  const released = handle.release();
+  c.requests[1]!("fresh");
+  await released;
+  expect(c.released.toSorted()).toEqual(["fresh", "old"]);
+  expect(c.failures).toEqual([]);
+});
+
+test("a reconnect while a late listener waits serves every listener once", async () => {
+  const c = connection();
+  const handle = c.observe();
+  c.requests[0]!("old");
+  await handle.ready;
+  const seen: string[] = [];
+  handle.subscribe({ snapshot: (s) => seen.push(`first ${s.subscriptionId}`), update: () => {} });
+  c.subscriptions.receive(update("old", 1));
+  handle.subscribe({ snapshot: (s) => seen.push(`late ${s.subscriptionId}`), update: () => {} });
+  await expect.poll(() => c.requests.length).toBe(2);
+  c.subscriptions.disconnected();
+  c.subscriptions.restore();
+  c.requests[1]!("lost");
+  await expect.poll(() => c.requests.length).toBe(3);
+  c.requests[2]!("new");
+  expect(seen).toEqual(["first old", "first new", "late new"]);
+  await handle.release();
+  expect(c.released).toEqual(["new"]);
+});
+
 test("a late listener after bounded replay overflow gets a fresh snapshot", async () => {
   const c = connection();
   const handle = c.observe();
@@ -138,9 +249,10 @@ test("a late listener after bounded replay overflow gets a fresh snapshot", asyn
     update: () => late.push("update"),
   });
   await expect.poll(() => c.requests.length).toBe(2);
-  expect(c.released).toEqual(["old"]);
+  expect(c.released).toEqual([]);
   expect(late).toEqual([]);
   c.requests[1]!("fresh");
+  expect(c.released).toEqual(["old"]);
   c.subscriptions.receive(update("old", 130));
   c.subscriptions.receive(update("fresh", 131));
   expect(first).toEqual(["old", "fresh"]);

@@ -101,9 +101,12 @@ export class OwnedSubscriptions {
     let pending: Promise<void> | null = null;
     let teardown: Promise<void> | null = null;
     let disposed = false;
-    let overflow = false;
+    // A listener attached now would miss updates that are no longer held for it.
+    let stale = false;
     const buffered: Update[] = [];
     const observers = new Set<SubscriptionObserver<SubscriptionSnapshot<T>>>();
+    // Attached while stale: they receive nothing until the fresh snapshot.
+    const waiting = new Set<SubscriptionObserver<SubscriptionSnapshot<T>>>();
     let resolve!: (snapshot: SubscriptionSnapshot<T>) => void;
     let reject!: (error: unknown) => void;
     const ready = new Promise<SubscriptionSnapshot<T>>((accept, fail) => {
@@ -132,24 +135,31 @@ export class OwnedSubscriptions {
       this.routes.delete(released);
       await this.host.release(released);
     };
+    const discardBuffered = () => {
+      buffered.length = 0;
+      stale = true;
+    };
     const buffer = (update: Update) => {
-      if (buffered.length < MAX_BOOTSTRAP_UPDATES && !overflow) buffered.push(update);
-      else {
-        buffered.length = 0;
-        overflow = true;
-      }
+      if (buffered.length < MAX_BOOTSTRAP_UPDATES && !stale) buffered.push(update);
+      else discardBuffered();
     };
     const registration: Registration = {
       start: () => {
-        if (disposed || pending || id || !this.connected) return;
+        if (disposed || pending || !this.connected || (id && !waiting.size)) return;
         const generation = this.generation;
         pending = request((value) => {
           if (generation !== this.generation) return;
           assertSubscriptionSnapshot(value);
+          const replaced = id;
           id = value.subscriptionId;
           snapshot = value;
           buffered.length = 0;
-          overflow = false;
+          stale = false;
+          waiting.clear();
+          if (replaced) {
+            this.routes.delete(replaced);
+            void this.host.release(replaced).catch(this.host.failed);
+          }
           if (disposed) return;
           this.routes.set(id, registration);
           for (const observer of observers) deliver(observer);
@@ -178,31 +188,38 @@ export class OwnedSubscriptions {
           })
           .finally(() => {
             pending = null;
-            if (generation !== this.generation && !disposed) registration.start();
+            if ((generation !== this.generation || waiting.size) && !disposed) registration.start();
           });
       },
       disconnected: () => {
         id = null;
         snapshot = undefined;
         buffered.length = 0;
-        overflow = false;
+        stale = false;
+        waiting.clear();
       },
       receive: (message) => {
         if (disposed || ("payload" in message && Object.is(message.payload, snapshot))) return;
-        buffer({ message });
-        for (const observer of observers) deliver(observer, { message });
+        // Updates wait only for the first observer; retaining them after would hold up to 128
+        // delivered messages of any size.
+        if (observers.size === 0) buffer({ message });
+        else discardBuffered();
+        for (const observer of observers)
+          if (!waiting.has(observer)) deliver(observer, { message });
       },
       receiveBinary: (payload) => {
         if (disposed) return;
         // Bytes wait only for the first observer; retaining them after would hold every frame.
         if (observers.size === 0) buffer({ binary: payload });
-        for (const observer of observers) deliver(observer, { binary: payload });
+        for (const observer of observers)
+          if (!waiting.has(observer)) deliver(observer, { binary: payload });
       },
       release: () => {
         if (teardown) return teardown;
         disposed = true;
         signal?.removeEventListener("abort", abort);
         observers.clear();
+        waiting.clear();
         buffered.length = 0;
         if (id) this.routes.delete(id);
         // A host that already accepted keeps `ready` resolved, even if released in the same tick.
@@ -233,21 +250,18 @@ export class OwnedSubscriptions {
       subscribe: (observer) => {
         if (disposed) throw new Error("Subscription released");
         observers.add(observer);
-        if (overflow) {
-          overflow = false;
-          snapshot = undefined;
-          void releaseId()
-            .then(() => {
-              registration.start();
-              return undefined;
-            })
-            .catch(this.host.failed);
+        if (stale) {
+          // The current subscription serves the earlier observers until the host accepts its
+          // replacement, so they miss nothing.
+          waiting.add(observer);
+          registration.start();
         } else {
           deliver(observer);
           for (const update of buffered) deliver(observer, update);
         }
         return () => {
           observers.delete(observer);
+          waiting.delete(observer);
         };
       },
     };
