@@ -3177,96 +3177,134 @@ describe("Codex app-server provider", () => {
         expected: "completed",
       },
       {
+        name: "latest follow-up interrupted",
+        turns: ["completed", "interrupted"],
+        expected: "canceled",
+      },
+      {
+        name: "latest follow-up still running",
+        turns: ["completed"],
+        childStatus: { type: "active" },
+        expected: "running",
+      },
+      {
         name: "failure predates follow-up",
         turns: ["completed", "failed"],
         expected: "completed",
         stale: true,
       },
     ].flatMap((scenario) => [
-      { scenario, tool: "followup_task" },
-      { scenario, tool: "send_input" },
+      { scenario, tool: "followup_task", paginatedParent: false },
+      { scenario, tool: "followup_task", paginatedParent: true },
+      { scenario, tool: "send_input", paginatedParent: false },
     ]),
-  )("imports a subagent after $tool when $scenario.name", async ({ scenario, tool }) => {
-    const paginated = tool === "followup_task";
-    const start = 1_798_200_000;
-    const childId = "native-child";
-    const spawnId = "spawn-child";
-    const activity = {
-      type: "subAgentActivity",
-      agentThreadId: childId,
-      agentPath: "/root/child",
-    };
-    const collaboration = { type: "collabAgentToolCall", receiverThreadIds: [childId] };
-    const parentItems =
-      tool === "followup_task"
-        ? [
-            { ...activity, id: spawnId, kind: "started" },
-            { ...activity, id: "follow-up", kind: "interacted" },
-          ]
-        : [
-            {
-              ...collaboration,
-              id: spawnId,
-              tool: "spawnAgent",
-              status: "completed",
-              agentsStates: { [childId]: { status: "pendingInit" } },
-            },
-            {
-              ...collaboration,
-              id: "wait-child",
-              tool: "wait",
-              status: "completed",
-              agentsStates: {
-                [childId]: { status: scenario.turns.length === 3 ? "errored" : "completed" },
+  )(
+    "imports a subagent after $tool (paginated parent: $paginatedParent) when $scenario.name",
+    async ({ scenario, tool, paginatedParent }) => {
+      const paginated = tool === "followup_task";
+      const start = 1_798_200_000;
+      const childId = "native-child";
+      const spawnId = "spawn-child";
+      const activity = {
+        type: "subAgentActivity",
+        agentThreadId: childId,
+        agentPath: "/root/child",
+      };
+      const collaboration = { type: "collabAgentToolCall", receiverThreadIds: [childId] };
+      const parentItems =
+        tool === "followup_task"
+          ? [
+              { ...activity, id: spawnId, kind: "started" },
+              { ...activity, id: "follow-up", kind: "interacted" },
+            ]
+          : [
+              {
+                ...collaboration,
+                id: spawnId,
+                tool: "spawnAgent",
+                status: "completed",
+                agentsStates: { [childId]: { status: "pendingInit" } },
               },
+              {
+                ...collaboration,
+                id: "wait-child",
+                tool: "wait",
+                status: "completed",
+                agentsStates: {
+                  [childId]: { status: scenario.turns.length === 3 ? "errored" : "completed" },
+                },
+              },
+              { ...collaboration, id: "follow-up", tool: "sendInput", status: "completed" },
+            ];
+      const parentTurns = [
+        { startedAt: start, completedAt: start + 2, items: parentItems.slice(0, -1) },
+        { startedAt: start + 10, completedAt: start + 11, items: parentItems.slice(-1) },
+      ];
+      // Codex records paginated subAgentActivity items with completedAtMs only (startedAtMs: null).
+      const paginatedParentItems = [
+        {
+          turnId: "parent-turn-1",
+          item: parentItems[0],
+          startedAtMs: null,
+          completedAtMs: (start + 1) * 1000,
+        },
+        {
+          turnId: "parent-turn-2",
+          item: parentItems[1],
+          startedAtMs: null,
+          completedAtMs: (start + 10) * 1000,
+        },
+      ];
+      const childTurns = scenario.turns.map((status, index) => ({
+        status,
+        completedAt: start + (index < scenario.turns.length - 1 || scenario.stale ? index + 1 : 11),
+        items: [],
+      }));
+      const appServer = createFakeCodexAppServer({
+        "thread/read": (params) => {
+          const { threadId, includeTurns } = params as { threadId: string; includeTurns: boolean };
+          const isChild = threadId === childId;
+          const turns = isChild ? childTurns : parentTurns;
+          return {
+            thread: {
+              status: isChild ? scenario.childStatus : undefined,
+              historyMode:
+                (isChild && paginated) || (!isChild && paginatedParent) ? "paginated" : "legacy",
+              turns: includeTurns ? turns : [],
             },
-            { ...collaboration, id: "follow-up", tool: "sendInput", status: "completed" },
-          ];
-    const parentTurns = [
-      { startedAt: start, completedAt: start + 2, items: parentItems.slice(0, -1) },
-      { startedAt: start + 10, completedAt: start + 11, items: parentItems.slice(-1) },
-    ];
-    const childTurns = scenario.turns.map((status, index) => ({
-      status,
-      completedAt: start + (index < scenario.turns.length - 1 || scenario.stale ? index + 1 : 11),
-      items: [],
-    }));
-    const appServer = createFakeCodexAppServer({
-      "thread/read": (params) => {
-        const { threadId, includeTurns } = params as { threadId: string; includeTurns: boolean };
-        const isChild = threadId === childId;
-        const turns = isChild ? childTurns : parentTurns;
-        return {
-          thread: {
-            historyMode: isChild && paginated ? "paginated" : "legacy",
-            turns: includeTurns ? turns : [],
-          },
-        };
-      },
-      "thread/items/list": () => ({ data: [], nextCursor: null }),
-      "thread/turns/list": () => ({ data: childTurns.slice(-1) }),
-    });
-    const config = createConfig();
-    const imported = await createProviderWithFakeAppServer(appServer).importSession(
-      { providerHandleId: "native-thread", cwd: config.cwd! },
-      { config, storedConfig: config },
-    );
-    try {
-      expect(imported.providerSubagentEvents).toMatchObject([
-        { event: { type: "upsert", id: childId, status: scenario.expected } },
-      ]);
-      expect(
-        imported.timeline.find(({ item }) => item.type === "tool_call" && item.callId === spawnId)
-          ?.item,
-      ).toMatchObject({
-        status: scenario.expected,
-        error: scenario.expected === "failed" ? { message: "Sub-agent failed" } : null,
+          };
+        },
+        "thread/items/list": (params) => {
+          const { threadId } = params as { threadId: string };
+          return {
+            data: threadId === childId || !paginatedParent ? [] : paginatedParentItems,
+            nextCursor: null,
+          };
+        },
+        "thread/turns/list": () => ({ data: childTurns.slice(-1) }),
       });
-      appServer.assertNoErrors();
-    } finally {
-      await imported.session.close();
-    }
-  });
+      const config = createConfig();
+      const imported = await createProviderWithFakeAppServer(appServer).importSession(
+        { providerHandleId: "native-thread", cwd: config.cwd! },
+        { config, storedConfig: config },
+      );
+      try {
+        expect(imported.providerSubagentEvents).toMatchObject([
+          { event: { type: "upsert", id: childId, status: scenario.expected } },
+        ]);
+        expect(
+          imported.timeline.find(({ item }) => item.type === "tool_call" && item.callId === spawnId)
+            ?.item,
+        ).toMatchObject({
+          status: scenario.expected,
+          error: scenario.expected === "failed" ? { message: "Sub-agent failed" } : null,
+        });
+        appServer.assertNoErrors();
+      } finally {
+        await imported.session.close();
+      }
+    },
+  );
 
   test("provider persistence leaves options owned by the stored agent config", async () => {
     const appServer = createFakeCodexAppServer();

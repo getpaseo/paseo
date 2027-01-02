@@ -2634,6 +2634,32 @@ function createReplyVerifier(timeline: PersistedTimelineEntry[]) {
   };
 }
 
+async function applyHistoricalSubAgentActivity(params: {
+  timeline: PersistedTimelineEntry[];
+  subAgentsByThreadId: Map<string, HistoricalCodexSubAgent>;
+  row: CodexHistoryRow;
+  activity: CodexSubAgentActivity;
+  cwd: string | null;
+}): Promise<boolean> {
+  const child = params.subAgentsByThreadId.get(params.activity.agentThreadId);
+  if (!child) return false;
+  if (params.activity.kind === "interacted") {
+    child.pendingFollowUp = readCodexFollowUpSubmission(params.row);
+  } else if (params.activity.kind === "interrupted") {
+    child.pendingFollowUp = null;
+  }
+  const activityTimelineItem = await threadItemToTimeline(params.row.item, { cwd: params.cwd });
+  updateHistoricalSubAgentActivity(
+    params.timeline,
+    child.timelineIndex,
+    params.activity.kind,
+    activityTimelineItem?.type === "tool_call" && activityTimelineItem.detail.type === "sub_agent"
+      ? activityTimelineItem.detail.subAgentType
+      : undefined,
+  );
+  return true;
+}
+
 async function projectCodexThreadHistory(
   params: { rows: Iterable<CodexHistoryRow> | AsyncIterable<CodexHistoryRow>; cwd: string | null },
   projection: {
@@ -2651,26 +2677,17 @@ async function projectCodexThreadHistory(
       continue;
     }
     const historicalSubAgentActivity = readCodexSubAgentActivity(item);
-    if (historicalSubAgentActivity) {
-      const child = subAgentsByThreadId.get(historicalSubAgentActivity.agentThreadId);
-      if (child) {
-        if (historicalSubAgentActivity.kind === "interacted") {
-          child.pendingFollowUp = readCodexFollowUpSubmission(row);
-        } else if (historicalSubAgentActivity.kind === "interrupted") {
-          child.pendingFollowUp = null;
-        }
-        const activityTimelineItem = await threadItemToTimeline(item, { cwd: params.cwd });
-        updateHistoricalSubAgentActivity(
-          timeline,
-          child.timelineIndex,
-          historicalSubAgentActivity.kind,
-          activityTimelineItem?.type === "tool_call" &&
-            activityTimelineItem.detail.type === "sub_agent"
-            ? activityTimelineItem.detail.subAgentType
-            : undefined,
-        );
-        continue;
-      }
+    if (
+      historicalSubAgentActivity &&
+      (await applyHistoricalSubAgentActivity({
+        timeline,
+        subAgentsByThreadId,
+        row,
+        activity: historicalSubAgentActivity,
+        cwd: params.cwd,
+      }))
+    ) {
+      continue;
     }
     for (const timelineItem of await threadItemToTimelineEntries(item, {
       cwd: params.cwd,

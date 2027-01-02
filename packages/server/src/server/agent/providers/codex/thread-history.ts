@@ -290,7 +290,8 @@ async function* readPaginatedHistory(
         const entry: CodexHistoryRow = {
           item: row.item,
           turnId: row.turnId,
-          startedAt: row.startedAtMs,
+          // Point-in-time paginated items (such as subAgentActivity) carry only completedAtMs.
+          startedAt: row.startedAtMs ?? row.completedAtMs,
           completedAt: row.completedAtMs,
           inFlight: row.completedAtMs == null,
         };
