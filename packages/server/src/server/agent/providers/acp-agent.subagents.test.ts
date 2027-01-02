@@ -296,6 +296,10 @@ async function setupDaemon(scenario: PeerScenario) {
   return {
     peer,
     restart,
+    /** The next lookup of stored children fails. */
+    failNextChildLookup() {
+      vi.spyOn(backend, "children").mockRejectedValueOnce(new Error("child lookup failed"));
+    },
     async createChat(manager: AgentManager) {
       const agent = await manager.createAgent(
         { provider: "acp-subagent-peer", cwd: peer.dir },
@@ -1427,6 +1431,24 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     const next = await daemon.reopen(agentId);
 
     expect(await next.getProviderSubagent(agentId, "c1")).toMatchObject(expected);
+  });
+
+  test("reopening a chat stays live when its stored children cannot be read", async () => {
+    const daemon = await setupDaemon({ loadSession: true });
+    const first = daemon.restart();
+    const agentId = await daemon.createChat(first);
+    await first.flush();
+    await daemon.replay([childUpsert({ state: "running" })]);
+    daemon.failNextChildLookup();
+
+    const next = await daemon.reopen(agentId);
+    const update = childUpsert({ state: "idle", stopReason: "end_turn" }).update!;
+    await daemon
+      .liveSession(next, agentId)
+      .sessionUpdate({ sessionId: "root-1", update: update as never });
+    await next.flush();
+
+    expect(await next.getProviderSubagent(agentId, "c1")).toMatchObject({ status: "completed" });
   });
 
   test("keeps a child's newer title when Reload appends replayed history", async () => {
