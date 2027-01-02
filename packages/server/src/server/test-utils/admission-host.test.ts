@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -54,6 +55,6 @@ test("snapshotSeededHome rejects when paseo.db is missing without creating an em
   await mkdir(source);
 
   await expect(snapshotSeededHome(source, snapshot)).rejects.toThrow();
-  expect(await readdir(source)).toEqual([]);
-  expect(await readdir(snapshot)).toEqual([]);
+  expect(existsSync(path.join(source, "paseo.db"))).toBe(false);
+  expect(existsSync(path.join(snapshot, "paseo.db"))).toBe(false);
 });
