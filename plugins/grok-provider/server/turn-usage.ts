@@ -1,5 +1,10 @@
 import type { AcpContext, AcpTurnEndContext, AcpVendorUpdate } from "@getpaseo/plugin/server/acp";
-import type { ProviderError, ProviderModel, ProviderUsage } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderError,
+  ProviderModel,
+  ProviderTimelineItem,
+  ProviderUsage,
+} from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 
 const SESSION_NOTIFICATION_METHODS = new Set([
@@ -77,8 +82,9 @@ interface SessionModelState {
   contextWindows: Map<string, number>;
   activeContextWindow?: ActiveContextWindow;
   turnCached?: TurnCachedTokens;
-  compactionSeq?: number;
-  activeCompactionId?: string | null;
+  compactionCount: number;
+  /** The compaction Grok has started and not yet finished. */
+  activeCompactionId?: string;
 }
 
 export interface GrokTurnUsage {
@@ -155,36 +161,42 @@ function buildTurnResultUsage(
   return usage;
 }
 
-function compactionUpdate(
+type CompactionItem = Extract<ProviderTimelineItem, { type: "compaction" }>;
+
+// Grok sends the same events for `/compact` as for an automatic compaction, so no `trigger`.
+function compaction(
+  id: string,
+  status: CompactionItem["status"],
+  preTokens?: number,
+): CompactionItem {
+  return { id, type: "compaction", status, ...(preTokens === undefined ? {} : { preTokens }) };
+}
+
+/** Maps Grok's compaction notifications onto one row per compaction, loading then completed. */
+function compactionItem(
   session: SessionModelState,
   update: z.infer<typeof sessionNotificationSchema>["update"],
-): AcpVendorUpdate | null {
-  const kind = update.sessionUpdate;
-  if (
-    kind !== "auto_compact_started" &&
-    kind !== "auto_compact_completed" &&
-    kind !== "compaction_recorded"
-  ) {
-    return null;
+): CompactionItem | null {
+  const nextId = () => `grok-compact:${++session.compactionCount}`;
+  const activeId = session.activeCompactionId;
+  switch (update.sessionUpdate) {
+    case "auto_compact_started":
+      // Always a new row: an explicit Stop skips `turnEnd`, so `activeId` can be stale.
+      session.activeCompactionId = nextId();
+      return compaction(session.activeCompactionId, "loading", update.tokens_used);
+    case "auto_compact_completed":
+      session.activeCompactionId = undefined;
+      return compaction(activeId ?? nextId(), "completed", update.tokens_before);
+    case "compaction_recorded":
+      return compaction(nextId(), "completed");
+    case "auto_compact_failed":
+    case "auto_compact_cancelled":
+      session.activeCompactionId = undefined;
+      // The row has no failed state, and completing it is what stops it loading.
+      return activeId ? compaction(activeId, "completed") : null;
+    default:
+      return null;
   }
-  const id =
-    kind === "auto_compact_completed" && session.activeCompactionId
-      ? session.activeCompactionId
-      : `grok-compact:${(session.compactionSeq = (session.compactionSeq ?? 0) + 1)}`;
-  session.activeCompactionId = kind === "auto_compact_started" ? id : null;
-  let preTokens: number | undefined;
-  if (kind === "auto_compact_started") preTokens = update.tokens_used;
-  else if (kind === "auto_compact_completed") preTokens = update.tokens_before;
-  return {
-    type: "timeline",
-    item: {
-      id,
-      type: "compaction",
-      status: kind === "auto_compact_started" ? "loading" : "completed",
-      trigger: "auto",
-      ...(preTokens !== undefined ? { preTokens } : {}),
-    },
-  };
 }
 
 /** Tracks per-session model IDs and context windows, mapping notifications and results to usage/errors. */
@@ -193,6 +205,15 @@ export function createGrokTurnUsage(
 ): GrokTurnUsage {
   const sessions = new Map<string, SessionModelState>();
 
+  function sessionState(sessionId: string): SessionModelState {
+    let session = sessions.get(sessionId);
+    if (!session) {
+      session = { modelId: undefined, contextWindows: new Map(), compactionCount: 0 };
+      sessions.set(sessionId, session);
+    }
+    return session;
+  }
+
   // A side effect only: the same notification stays free to map to a timeline or usage update.
   function trackContextWindow(
     sessionId: string,
@@ -200,14 +221,10 @@ export function createGrokTurnUsage(
   ): void {
     const reported = reportedContextWindow(update);
     if (!reported) return;
-    const session: SessionModelState = sessions.get(sessionId) ?? {
-      modelId: undefined,
-      contextWindows: new Map(),
-    };
+    const session = sessionState(sessionId);
     // Grok can report the model being switched to before Paseo records the new config.
     const modelId = reported.modelId ?? session.modelId;
     session.activeContextWindow = { modelId, tokens: reported.tokens };
-    sessions.set(sessionId, session);
   }
 
   return {
@@ -218,15 +235,10 @@ export function createGrokTurnUsage(
           contextWindows.set(model.id, model.contextWindowMaxTokens);
         }
       }
-      const existing = sessions.get(sessionId);
-      sessions.set(sessionId, {
-        modelId,
-        contextWindows,
-        activeContextWindow: carryContextWindow(existing?.activeContextWindow, modelId),
-        turnCached: existing?.turnCached,
-        compactionSeq: existing?.compactionSeq,
-        activeCompactionId: existing?.activeCompactionId,
-      });
+      const session = sessionState(sessionId);
+      session.modelId = modelId;
+      session.contextWindows = contextWindows;
+      session.activeContextWindow = carryContextWindow(session.activeContextWindow, modelId);
     },
 
     forgetSession(sessionId) {
@@ -256,13 +268,8 @@ export function createGrokTurnUsage(
         }
         return null;
       }
-      let session = sessions.get(context.sessionId);
-      if (!session) {
-        session = { modelId: undefined, contextWindows: new Map() };
-        sessions.set(context.sessionId, session);
-      }
-      const compaction = compactionUpdate(session, update);
-      if (compaction) return compaction;
+      const item = compactionItem(sessionState(context.sessionId), update);
+      if (item) return { type: "timeline", item };
       if (update.sessionUpdate === "retry_state" && update.type === "failed") {
         const description = update.message?.trim();
         return {
@@ -281,7 +288,11 @@ export function createGrokTurnUsage(
     turnEnd(context) {
       const session = sessions.get(context.sessionId);
       const turnCached = session?.turnCached;
-      if (session) session.turnCached = undefined;
+      if (session) {
+        session.turnCached = undefined;
+        // The turn's end already closed its rows, so a later turn must not reuse this one.
+        session.activeCompactionId = undefined;
+      }
       const parsed = resultMetaSchema.safeParse(context.resultMeta);
       if (!parsed.success) return undefined;
       const meta = parsed.data;

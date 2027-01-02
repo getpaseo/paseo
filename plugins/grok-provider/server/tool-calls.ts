@@ -461,9 +461,27 @@ export function grokTodoTimeline(call: AcpToolCallSnapshot): AcpToolCallTimeline
   return { items: [] };
 }
 
+function hasPayload(value: AcpToolCallSnapshot["input"]): boolean {
+  if (value === null || value === "") return false;
+  return typeof value !== "object" || Object.keys(value).length > 0;
+}
+
+function isDiffOnly(content: AcpToolCallSnapshot["content"]): boolean {
+  const blocks = contentSchema.safeParse(content).data ?? [];
+  return blocks.every((block) => block.type === "diff");
+}
+
+/**
+ * Before some permission prompts Grok sends a bare diff update for a call this session never
+ * opened, such as a subagent's edit or an archive write. Paseo would show each as a row named by
+ * its ID that never finishes. This decides on a call's first frame, so anything that identifies a
+ * real call keeps it.
+ */
 export function includeGrokToolCall(call: AcpToolCallSnapshot): boolean {
-  if (call.id.startsWith("agent-host-approval-") || call.id.startsWith("wf:")) return false;
-  const hasInput =
-    call.input !== null && (typeof call.input !== "object" || Object.keys(call.input).length > 0);
-  return Boolean(call.kind || call.name || (call.title && call.title !== "Tool call") || hasInput);
+  // Grok's own approval bookkeeping, never a tool the model ran.
+  if (call.id.startsWith("agent-host-approval-")) return false;
+  const identified = Boolean(call.kind || call.name || (call.title && call.title !== "Tool call"));
+  return (
+    identified || hasPayload(call.input) || hasPayload(call.output) || !isDiffOnly(call.content)
+  );
 }

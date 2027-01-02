@@ -1279,6 +1279,86 @@ function latestRows(events: ProviderEvent[]) {
   return [...new Map(toolRows(events).map((item) => [item.callId, item])).values()];
 }
 
+describe("Grok Build bare diff updates", () => {
+  const diff = [{ type: "diff", path: "/repo/a.ts", oldText: "a", newText: "b" }];
+  const bareDiff = (toolCallId: string) => ({
+    sessionUpdate: "tool_call_update",
+    toolCallId,
+    content: diff,
+  });
+  const chunk = (value: string) => ({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: value },
+  });
+
+  async function rowsFor(toolUpdates: unknown[]) {
+    const session = await connect({ toolUpdates });
+    await session.open();
+    await session.prompt();
+    return session.events;
+  }
+
+  it("shows no row for them and leaves the reply in one piece", async () => {
+    const events = await rowsFor([
+      chunk("Edit"),
+      bareDiff("agent-host-approval-1:host:2:58"),
+      bareDiff("wf:subagent:1:2"),
+      bareDiff("call-child"),
+      chunk("ing."),
+    ]);
+
+    expect(toolRows(events)).toEqual([]);
+    const replies = events.flatMap((event) =>
+      event.type === "timeline.item" && event.item.type === "assistant_message" ? [event.item] : [],
+    );
+    expect(new Set(replies.map((reply) => reply.id)).size).toBe(1);
+    expect(replies.at(-1)?.text).toBe("Editing.");
+  });
+
+  it.each([
+    {
+      names: "a tool call with a title",
+      update: { sessionUpdate: "tool_call", toolCallId: "wf:a:1:1", title: "search_replace" },
+    },
+    { names: "a kind", update: { ...bareDiff("wf:a:1:2"), kind: "edit" } },
+    { names: "a name", update: { ...bareDiff("call-named"), name: "search_replace" } },
+    { names: "an input", update: { ...bareDiff("wf:a:1:3"), rawInput: { path: "a.ts" } } },
+    { names: "an output", update: { ...bareDiff("call-output"), rawOutput: { type: "Text" } } },
+    {
+      names: "text content",
+      update: {
+        ...bareDiff("call-text"),
+        content: [{ type: "content", content: { type: "text", text: "done" } }],
+      },
+    },
+  ])("keeps a first update that carries $names", async ({ update }) => {
+    const events = await rowsFor([update]);
+
+    expect(latestRows(events).map((row) => row.callId)).toEqual([update.toolCallId]);
+  });
+
+  it("never shows Grok's approval bookkeeping, which still backs its permission", async () => {
+    const id = "agent-host-approval-1:host:2:58";
+    const session = await asked({
+      toolUpdates: [bareDiff(id)],
+      asks: [
+        {
+          method: "session/request_permission",
+          params: {
+            sessionId: "grok-session",
+            toolCall: { toolCallId: id, kind: "edit" },
+            options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+          },
+        },
+      ],
+    });
+
+    expect(session.request.detail).toMatchObject({ type: "edit", filePath: "/repo/a.ts" });
+    await session.answer({ behavior: "allow", selectedActionId: "allow-once" });
+    expect(toolRows(session.events)).toEqual([]);
+  });
+});
+
 describe("Grok Build questions", () => {
   const ask = (questions: unknown[], method = "_x.ai/ask_user_question"): FakeGrok => ({
     asks: [
@@ -1793,6 +1873,38 @@ describe("Grok Build subagents", () => {
     const own = rows(session.events, "session").filter((item) => item.type === "tool_call");
     expect(own).toHaveLength(3);
     expect(rows(session.events, child).filter((item) => item.type === "tool_call")).toEqual(own);
+  });
+
+  it("keeps a subagent's workflow edit while hiding bare diff updates on either session", async () => {
+    const bareDiff = (sessionId: string, toolCallId: string) =>
+      update(sessionId, {
+        sessionUpdate: "tool_call_update",
+        toolCallId,
+        content: [{ type: "diff", path: "a.ts", oldText: "a", newText: "b" }],
+      });
+    const edit = update(child, {
+      sessionUpdate: "tool_call",
+      toolCallId: "wf:edit:1:1",
+      title: "search_replace",
+      kind: "edit",
+      rawInput: { variant: "SearchReplace", file_path: "a.ts" },
+    });
+    const session = await run({
+      notifications: [
+        spawned(),
+        bareDiff(parent, "wf:edit:1:1"),
+        bareDiff(child, "call-bare"),
+        edit,
+        finished(),
+      ],
+    });
+
+    const toolCallIds = (sessionId: string) =>
+      rows(session.events, sessionId).flatMap((item) =>
+        item.type === "tool_call" ? [item.callId] : [],
+      );
+    expect(toolCallIds(child)).toEqual(["wf:edit:1:1"]);
+    expect(toolCallIds("session")).toEqual([]);
   });
 
   it.each([
@@ -2625,6 +2737,145 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
 
     expect(latestContextWindow(session.events, "session-a")).toBe(576000);
     expect(latestContextWindow(session.events, "session-b")).toBe(256000);
+  });
+
+  describe("compaction", () => {
+    const started = {
+      sessionUpdate: "auto_compact_started",
+      tokens_used: 500000,
+      context_window: 576000,
+    };
+    const completed = {
+      sessionUpdate: "auto_compact_completed",
+      tokens_before: 499000,
+      tokens_after: 20000,
+    };
+    const recorded = { sessionUpdate: "compaction_recorded" };
+
+    const isCanceled = (event: { state: string }) => event.state === "canceled";
+    const compactions = (events: ProviderEvent[]) =>
+      events.flatMap((event) =>
+        event.type === "timeline.item" && event.item.type === "compaction" ? [event.item] : [],
+      );
+
+    /** The mapping on its own, so nothing but a notification can settle a row. */
+    function mapper() {
+      const usage = createGrokTurnUsage(() => undefined);
+      const notify = (body: object, sessionId = "a") => {
+        const mapped = usage.notification(sessionNote(sessionId, body), { sessionId });
+        return mapped?.type === "timeline" && mapped.item.type === "compaction"
+          ? mapped.item
+          : null;
+      };
+      const endTurn = (sessionId = "a") =>
+        usage.turnEnd({ sessionId, stopReason: "end_turn", emit: () => undefined });
+      return { notify, endTurn };
+    }
+
+    it("shows one row that loads and completes, and still records the context window", async () => {
+      const session = await connect({
+        sessions: {
+          saved: onGrok5([sessionNote("saved", started), sessionNote("saved", completed)]),
+        },
+      });
+      await session.open({ persistence: persistence("saved") });
+
+      await session.prompt();
+
+      const [loading, done, ...rest] = compactions(session.events);
+      expect(loading).toStrictEqual({
+        id: loading?.id,
+        type: "compaction",
+        status: "loading",
+        preTokens: 500000,
+      });
+      expect(done).toStrictEqual({
+        id: loading?.id,
+        type: "compaction",
+        status: "completed",
+        preTokens: 499000,
+      });
+      expect(rest).toEqual([]);
+      expect(latestContextWindow(session.events)).toBe(576000);
+    });
+
+    it("settles the row when the user stops the turn mid-compaction", async () => {
+      const session = await connect({
+        notifications: [sessionNote("grok-session", started)],
+        asks: [{ method: runCommand.method, params: runCommand.params }],
+      });
+      await session.open();
+      await session.startPrompt();
+      await session.until("session.permission");
+
+      await session.connection.send({
+        type: "session.interrupt",
+        requestId: "stop",
+        sessionId: "session",
+      });
+      await session.until("session.turn", isCanceled);
+
+      const [loading, done] = compactions(session.events);
+      expect(loading?.status).toBe("loading");
+      expect(done).toStrictEqual({ id: loading?.id, type: "compaction", status: "completed" });
+    });
+
+    it("shows each compaction recorded in loaded history", async () => {
+      const session = await connect({
+        sessions: {
+          saved: { replay: [sessionNote("saved", recorded), sessionNote("saved", recorded)] },
+        },
+      });
+
+      await session.open({ persistence: persistence("saved"), history: "replay" });
+
+      const [first, second, ...rest] = compactions(session.events);
+      expect(first).toStrictEqual({ id: first?.id, type: "compaction", status: "completed" });
+      expect(second).toStrictEqual({ id: second?.id, type: "compaction", status: "completed" });
+      expect(second?.id).not.toBe(first?.id);
+      expect(rest).toEqual([]);
+    });
+
+    it.each(["auto_compact_failed", "auto_compact_cancelled"])(
+      "settles the loading row once on %s",
+      (sessionUpdate) => {
+        const { notify } = mapper();
+        const loading = notify(started);
+
+        expect(notify({ sessionUpdate })).toStrictEqual({
+          id: loading?.id,
+          type: "compaction",
+          status: "completed",
+        });
+        expect(notify({ sessionUpdate })).toBeNull();
+      },
+    );
+
+    it("never hands a finished turn's compaction to a later one", () => {
+      const { notify, endTurn } = mapper();
+      const ended = notify(started);
+      endTurn();
+
+      expect(notify({ sessionUpdate: "auto_compact_failed" })).toBeNull();
+      expect(notify(completed)?.id).not.toBe(ended?.id);
+
+      // An explicit Stop skips `turnEnd`; the next compaction still gets its own row.
+      const stopped = notify(started);
+      const next = notify(started);
+      expect(next?.id).not.toBe(stopped?.id);
+      expect(notify(completed)?.id).toBe(next?.id);
+    });
+
+    it("keeps each session's compaction to itself", () => {
+      const { notify, endTurn } = mapper();
+      const loading = notify(started, "a");
+
+      expect(notify({ sessionUpdate: "auto_compact_failed" }, "b")).toBeNull();
+      endTurn("b");
+      notify(recorded, "b");
+
+      expect(notify(completed, "a")?.id).toBe(loading?.id);
+    });
   });
 
   it("releases session limits on retirement, failed open, send rejection, and close", async () => {
