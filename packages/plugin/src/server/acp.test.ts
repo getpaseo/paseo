@@ -3536,31 +3536,16 @@ describe("compaction items from a transformer", () => {
     },
   };
 
-  /** Opens a session whose agent reports `statuses` during a prompt, then ends it as told. */
-  async function compactDuringPrompt(
-    statuses: ReadonlyArray<"loading" | "completed">,
-    ending: "end_turn" | "cancelled" | "error" | "interrupt",
+  /** Opens a session on the fake agent and sends it one prompt. */
+  async function startPrompt(
+    connector: ReturnType<typeof connectorHarness>["connector"],
+    acpOptions?: AcpOptions,
   ) {
-    let prompt: AcpRequestMessage | undefined;
-    const harness = connectorHarness({
-      handleMessage(instance, message) {
-        if (!("method" in message)) return false;
-        if (message.method === "session/cancel" && prompt) {
-          instance.respond(prompt, { stopReason: "cancelled" });
-          return true;
-        }
-        if (message.method !== "session/prompt" || !("id" in message)) return false;
-        prompt = message as AcpRequestMessage;
-        for (const status of statuses) instance.notify("vendor/compaction", { status });
-        if (ending === "error") instance.reject(prompt, "compaction blew up");
-        else if (ending !== "interrupt") instance.respond(prompt, { stopReason: ending });
-        return true;
-      },
-    });
     const registration = runAcpProvider({
       id: "vendor-compaction-acp",
       label: "Vendor compaction ACP",
-      connector: harness.connector,
+      connector,
+      acpOptions,
       transformers: [compaction],
     });
     const connection = await registration.connect({
@@ -3581,6 +3566,31 @@ describe("compaction items from a transformer", () => {
         input: { type: "message", content: [{ type: "text", text: "first" }] },
       },
     });
+    return { connection, events };
+  }
+
+  /** Runs a prompt during which the agent reports `statuses`, then ends it as told. */
+  async function compactDuringPrompt(
+    statuses: ReadonlyArray<"loading" | "completed">,
+    ending: "end_turn" | "cancelled" | "error" | "interrupt",
+  ) {
+    let prompt: AcpRequestMessage | undefined;
+    const { connector } = connectorHarness({
+      handleMessage(instance, message) {
+        if (!("method" in message)) return false;
+        if (message.method === "session/cancel" && prompt) {
+          instance.respond(prompt, { stopReason: "cancelled" });
+          return true;
+        }
+        if (message.method !== "session/prompt" || !("id" in message)) return false;
+        prompt = message as AcpRequestMessage;
+        for (const status of statuses) instance.notify("vendor/compaction", { status });
+        if (ending === "error") instance.reject(prompt, "compaction blew up");
+        else if (ending !== "interrupt") instance.respond(prompt, { stopReason: ending });
+        return true;
+      },
+    });
+    const { connection, events } = await startPrompt(connector);
     if (ending === "interrupt") {
       await waitForEvent(events, isCompaction);
       await connection.send({
@@ -3638,35 +3648,18 @@ describe("compaction items from a transformer", () => {
         return true;
       },
     });
-    const registration = runAcpProvider({
-      id: "deferred-compaction-acp",
-      label: "Deferred compaction ACP",
-      connector,
-      acpOptions: { deferTurnOnRunningTools: { settleDelayMs: 10, quietLimitMs: 20 } },
-      transformers: [compaction],
-    });
-    const connection = await registration.connect({
-      versions: [1],
-      capabilities: ["prompt.message"],
-    });
-    onTestFinished(() => connection.close());
-    const events: ProviderEvent[] = [];
-    connection.onEvent((event) => events.push(event));
-    await connection.send(openInput());
-    await waitForEvent(events, (event) => event.type === "session.ready");
-    await connection.send({
-      type: "session.prompt",
-      sessionId: "session-1",
-      prompt: {
-        clientMessageId: "first",
-        delivery: "auto",
-        input: { type: "message", content: [{ type: "text", text: "run job" }] },
-      },
+    const { events } = await startPrompt(connector, {
+      deferTurnOnRunningTools: { settleDelayMs: 10, quietLimitMs: 20 },
     });
     await waitForEvent(
       events,
       (event) => event.type === "timeline.item" && event.item.type === "tool_call",
     );
+    // Both settle delays are armed by the updates below, so the test decides when they elapse.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
 
     instances[1].notify("vendor/compaction", { status: "loading" });
     instances[1].notify("session/update", {
@@ -3680,9 +3673,18 @@ describe("compaction items from a transformer", () => {
         event.item.type === "tool_call" &&
         event.item.status === "completed",
     );
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(events.some(isTurnEnd)).toBe(false);
 
     instances[1].notify("vendor/compaction", { status: "completed" });
+    await waitForEvent(
+      events,
+      (event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "compaction" &&
+        event.item.status === "completed",
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
     await waitForEvent(events, isTurnEnd);
     expect(compactionStatuses(events)).toEqual(["loading", "completed"]);
   });

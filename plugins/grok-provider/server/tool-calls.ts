@@ -468,20 +468,19 @@ function hasPayload(value: AcpToolCallSnapshot["input"]): boolean {
 
 function isDiffOnly(content: AcpToolCallSnapshot["content"]): boolean {
   const blocks = contentSchema.safeParse(content).data ?? [];
-  return blocks.every((block) => block.type === "diff");
+  return blocks.length > 0 && blocks.every((block) => block.type === "diff");
 }
 
 /**
  * Before some permission prompts Grok sends a bare diff update for a call this session never
  * opened, such as a subagent's edit or an archive write. Paseo would show each as a row named by
- * its ID that never finishes. This decides on a call's first frame, so anything that identifies a
- * real call keeps it.
+ * its ID that never finishes. This decides on a call's first frame, so a kind, name, input, output,
+ * or any other content keeps it. The title is not read: without one, ACP fills in its own.
  */
 export function includeGrokToolCall(call: AcpToolCallSnapshot): boolean {
   // Grok's own approval bookkeeping, never a tool the model ran.
   if (call.id.startsWith("agent-host-approval-")) return false;
-  const identified = Boolean(call.kind || call.name || (call.title && call.title !== "Tool call"));
-  return (
-    identified || hasPayload(call.input) || hasPayload(call.output) || !isDiffOnly(call.content)
-  );
+  const identified =
+    Boolean(call.kind || call.name) || hasPayload(call.input) || hasPayload(call.output);
+  return identified || !isDiffOnly(call.content);
 }
