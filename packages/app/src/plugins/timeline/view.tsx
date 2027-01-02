@@ -50,12 +50,14 @@ function PluginTimelineItemBody({
   item,
   serverId,
   theme,
+  openFile,
 }: {
   agentId: string;
   workspaceId?: string;
   item: PluginTimelineStreamItem;
   serverId: string;
   theme: PluginTheme;
+  openFile?: PluginTimelineItemProps["openFile"];
 }) {
   const plugin = useInstalledPlugin(serverId, item.pluginId);
   const renderer = plugin?.timelineRenderers.find(
@@ -87,6 +89,7 @@ function PluginTimelineItemBody({
     agentId,
     workspaceId,
     openScreen,
+    openFile,
     theme,
     host,
     layout,
@@ -116,6 +119,7 @@ const ThemedPluginTimelineItemBody = withUnistyles(PluginTimelineItemBody);
 export function PluginTimelineItemView(props: {
   agentId: string;
   workspaceId?: string;
+  openFile?: PluginTimelineItemProps["openFile"];
   item: PluginTimelineStreamItem;
   serverId: string;
 }) {
