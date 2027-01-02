@@ -5204,6 +5204,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const comparisonBaseOidUpdate: { state: ResolvedUpdate<string | null> } = {
       state: { kind: "unresolved" },
     };
+    const comparisonBaseRefUpdate: { state: ResolvedUpdate<string | null> } = {
+      state: { kind: "unresolved" },
+    };
     const derived = await this.deps.getCheckoutRefDerivedState(
       target.cwd,
       facts,
@@ -5226,12 +5229,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         onComparisonBaseOidResolved: (comparisonBaseOid) => {
           comparisonBaseOidUpdate.state = { kind: "resolved", value: comparisonBaseOid };
         },
+        onComparisonBaseRefResolved: (comparisonBaseRef) => {
+          comparisonBaseRefUpdate.state = { kind: "resolved", value: comparisonBaseRef };
+        },
       },
     );
     const nextFacts: Extract<CheckoutSnapshotFacts, { isGit: true }> = {
       ...facts,
       upstreamStatus: derived.upstreamStatus,
     };
+    if (comparisonBaseRefUpdate.state.kind === "resolved") {
+      nextFacts.comparisonBaseRef = comparisonBaseRefUpdate.state.value;
+    }
     if (comparisonBaseOidUpdate.state.kind === "resolved") {
       nextFacts.comparisonBaseOid = comparisonBaseOidUpdate.state.value;
     }
