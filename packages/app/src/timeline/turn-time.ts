@@ -1,4 +1,4 @@
-import type { StreamItem } from "@/types/stream";
+import { getStreamItemLatestTimestamp, type StreamItem } from "@/types/stream";
 import { startsNewTurn, isTurnTrigger } from "@/agent-stream/turn-membership";
 
 export interface TurnTiming {
@@ -66,7 +66,10 @@ function walkTurns(
       lastItemAt = null;
       itemIds = [];
     }
-    lastItemAt = item.timestamp;
+    const itemAt = getStreamItemLatestTimestamp(item);
+    if (!lastItemAt || itemAt.getTime() > lastItemAt.getTime()) {
+      lastItemAt = itemAt;
+    }
     if (!trigger) itemIds.push(item.id);
     previousItem = item;
   }
