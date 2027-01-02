@@ -8,7 +8,7 @@ import type {
   AgentStreamEvent,
 } from "../../../agent-sdk-types.js";
 import { splitMultiSelectAnswer } from "../../question-card-answer.js";
-import type { SessionMcp } from "./session-mcp.js";
+import { openCodeMcpServerPrefix, type SessionMcp } from "./session-mcp.js";
 import { isOpenCodeNotFound } from "../http-error.js";
 
 // OpenCode drops a pending request without a reply event when the tool call that asked is
@@ -18,9 +18,19 @@ const DROPPED: AgentPermissionResponse = {
   message: "OpenCode no longer has this request.",
 };
 
+/** OpenCode owns MCP elicitation forms with this sentinel session id, not a real session. */
+export const GLOBAL_FORM_SESSION_ID = "global";
+
+// Global MCP elicitation forms name only their server, never the session that asked. Two sessions
+// in the same directory may both run a tool from that server, so a matching running server cannot
+// prove ownership. Track every session's running tool names per directory and claim a global form
+// only when this session is the sole owner of its server; ambiguous forms stay unclaimed.
+const runningToolNamesByLocation = new Map<string, Map<string, readonly string[]>>();
+
 export class SessionPermissions {
   private readonly pending = new Map<string, AgentPermissionRequest>();
   private readonly permissionOwners = new Map<string, string>();
+  private readonly formOwners = new Map<string, string>();
   private readonly forms = new Map<string, FormInfo>();
   private readonly replying = new Set<string>();
   constructor(
@@ -29,7 +39,14 @@ export class SessionPermissions {
     private readonly config: AgentSessionConfig,
     private readonly emit: (event: AgentStreamEvent) => void,
     private readonly mcp?: Pick<SessionMcp, "identify">,
+    private readonly hasRunningToolForServer?: (server: string) => boolean,
+    private readonly runningToolNames?: () => readonly string[],
   ) {}
+  dispose() {
+    const sessions = runningToolNamesByLocation.get(this.config.cwd);
+    sessions?.delete(this.id);
+    if (sessions && sessions.size === 0) runningToolNamesByLocation.delete(this.config.cwd);
+  }
   observe(event: import("@opencode/client").OpenCodeEvent) {
     if (event.type === "permission.replied") {
       this.resolvePending(event.data.requestID, {
@@ -48,6 +65,7 @@ export class SessionPermissions {
   isOwnedBy(requestId: string, sessionID: string) {
     return (
       this.forms.get(requestId)?.sessionID === sessionID ||
+      this.formOwners.get(requestId) === sessionID ||
       this.permissionOwners.get(requestId) === sessionID
     );
   }
@@ -114,10 +132,20 @@ export class SessionPermissions {
     }
   }
   async reconcile(sessionID: string) {
-    const [permissions, forms] = await Promise.all([
+    const [permissions, sessionForms, locationForms] = await Promise.all([
       this.getClient().permission.list({ sessionID }),
       this.getClient().session.form.list({ sessionID }),
+      // MCP elicitation forms belong to the location, not to a session. Only the agent
+      // whose session is reconciling may claim them, and only while its own tool call
+      // from the form's MCP server is still running.
+      sessionID === this.id
+        ? this.getClient().form.list({ location: { directory: this.config.cwd } })
+        : Promise.resolve(undefined),
     ]);
+    const forms = [
+      ...sessionForms.filter((form) => form.sessionID !== GLOBAL_FORM_SESSION_ID),
+      ...this.surfacedGlobalForms(locationForms?.data ?? []),
+    ];
     const live = new Set([...permissions, ...forms].map((request) => request.id));
     for (const id of this.pending.keys()) {
       if (live.has(id) || this.replying.has(id) || !this.isOwnedBy(id, sessionID)) continue;
@@ -164,6 +192,7 @@ export class SessionPermissions {
         },
       };
       this.forms.set(form.id, form);
+      this.formOwners.set(form.id, sessionID);
       this.pending.set(form.id, pending);
       this.emit({ type: "permission_requested", provider: "opencode", request: pending });
     }
@@ -171,8 +200,45 @@ export class SessionPermissions {
   resolvePending(requestId: string, resolution: AgentPermissionResponse) {
     if (!this.pending.delete(requestId)) return;
     this.forms.delete(requestId);
+    this.formOwners.delete(requestId);
     this.permissionOwners.delete(requestId);
     this.emit({ type: "permission_resolved", provider: "opencode", requestId, resolution });
+  }
+  private publishRunningToolNames() {
+    const names = this.runningToolNames?.() ?? [];
+    const sessions = runningToolNamesByLocation.get(this.config.cwd);
+    if (names.length === 0) {
+      sessions?.delete(this.id);
+      if (sessions && sessions.size === 0) runningToolNamesByLocation.delete(this.config.cwd);
+      return;
+    }
+    if (sessions) sessions.set(this.id, [...names]);
+    else runningToolNamesByLocation.set(this.config.cwd, new Map([[this.id, [...names]]]));
+  }
+  private soleRunningToolOwner(server: string): boolean {
+    const prefix = openCodeMcpServerPrefix(server);
+    const sessions = runningToolNamesByLocation.get(this.config.cwd);
+    if (!sessions?.has(this.id)) return false;
+    let owners = 0;
+    for (const [sessionID, names] of sessions) {
+      if (!names.some((name) => name.startsWith(prefix))) continue;
+      owners += 1;
+      if (sessionID !== this.id) return false;
+    }
+    return owners === 1;
+  }
+  private surfacedGlobalForms(forms: readonly FormInfo[]): FormInfo[] {
+    this.publishRunningToolNames();
+    return forms.filter((form) => {
+      if (form.sessionID !== GLOBAL_FORM_SESSION_ID) return false;
+      // URL-mode elicitations need a link in the question card; this bridge handles
+      // form-mode elicitations only.
+      if (!form.fields.every((field) => field.type !== "external")) return false;
+      const server = form.metadata?.["server"];
+      if (typeof server !== "string" || server.length === 0) return false;
+      if (this.hasRunningToolForServer?.(server) !== true) return false;
+      return this.soleRunningToolOwner(server);
+    });
   }
 }
 function permissionReply(response: AgentPermissionResponse): "reject" | "once" | "always" {

@@ -9,6 +9,11 @@ export function openCodeMcpToolName(server: string, tool: string): string {
   return `${normalize(server)}_${normalize(tool)}`;
 }
 
+/** The prefix OpenCode gives every MCP tool name belonging to a server. */
+export function openCodeMcpServerPrefix(server: string): string {
+  return `${normalize(server)}_`;
+}
+
 function normalize(name: string): string {
   return name.replace(/[^a-zA-Z0-9_-]/g, "_");
 }

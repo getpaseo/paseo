@@ -31,6 +31,7 @@ export interface V2Api {
   command: OpenCodeClient["command"];
   skill: OpenCodeClient["skill"];
   message: OpenCodeClient["message"];
+  form: Pick<OpenCodeClient["form"], "list">;
   mcp: Pick<OpenCodeClient["mcp"], "add" | "list">;
   permission: Pick<OpenCodeClient["permission"], "list" | "reply">;
   event: OpenCodeClient["event"];

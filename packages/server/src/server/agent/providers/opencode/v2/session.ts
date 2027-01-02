@@ -9,7 +9,12 @@ import { SessionTurns } from "./turns.js";
 import { V2Timeline } from "./timeline.js";
 import { waitForLocationReady, awaitPaseoPlugin } from "./readiness.js";
 
-import type { SessionInfo, SessionMessageInfo, TokenUsageInfo } from "@opencode/client";
+import type {
+  OpenCodeEvent,
+  SessionInfo,
+  SessionMessageInfo,
+  TokenUsageInfo,
+} from "@opencode/client";
 
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -46,11 +51,11 @@ import { controls } from "./configuration.js";
 import { commands } from "./commands.js";
 import { createLinkedAbort } from "./abort-scope.js";
 import { messages, retainParentHistory, syncTailMessages } from "./history.js";
-import { SessionPermissions } from "./permissions.js";
+import { GLOBAL_FORM_SESSION_ID, SessionPermissions } from "./permissions.js";
 import { SessionUsage } from "./usage.js";
 import { createSessionMetricsReporter } from "../../metrics.js";
 import { findLastReplyTokens, replayedTurnMetrics, sessionMetrics } from "./metrics.js";
-import type { SessionMcp } from "./session-mcp.js";
+import { openCodeMcpServerPrefix, type SessionMcp } from "./session-mcp.js";
 
 /** Exceeds 3x OpenCode's 15s SSE keepalive heartbeat so half-open sockets reconnect without thrashing idle streams. */
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
@@ -62,6 +67,14 @@ function rememberBounded(map: Map<string, string>, key: string, value: string): 
     const oldest = map.keys().next().value;
     if (oldest !== undefined) map.delete(oldest);
   }
+}
+
+function formEventSessionID(event: OpenCodeEvent): string | undefined {
+  if (event.type === "form.created") return event.data.form.sessionID;
+  if (event.type === "form.replied" || event.type === "form.cancelled") {
+    return event.data.sessionID;
+  }
+  return undefined;
 }
 
 export interface OpenCodeV2SessionOptions {
@@ -164,6 +177,8 @@ export class OpenCodeV2Session implements AgentSession {
       config,
       (event) => this.emit(event),
       this.mcp,
+      (server) => this.hasRunningToolForServer(server),
+      () => [...this.runningToolNames()],
     );
     this.children = new SessionChildren({
       client: () => this.client,
@@ -716,11 +731,42 @@ export class OpenCodeV2Session implements AgentSession {
       );
     }, 25);
   }
-  private observeOwnEvent(event: import("@opencode/client").OpenCodeEvent) {
+  private *runningToolNames(): Generator<string> {
+    for (const message of this.history) {
+      if (message.type !== "assistant") continue;
+      for (const part of message.content) {
+        if (part.type === "tool" && part.state.status === "running") yield part.name;
+      }
+    }
+  }
+  private hasRunningToolForServer(server: string): boolean {
+    const prefix = openCodeMcpServerPrefix(server);
+    for (const name of this.runningToolNames()) {
+      const identity = this.mcp?.identify(name);
+      // A resolved MCP identity is authoritative; only unidentified names fall back to the prefix.
+      if (identity) {
+        if (identity.server === server) return true;
+        continue;
+      }
+      if (name.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+  private observeFormEvent(event: OpenCodeEvent): boolean {
+    const formSessionID = formEventSessionID(event);
+    if (formSessionID === GLOBAL_FORM_SESSION_ID) {
+      if (event.type !== "form.created") this.permissions.observe(event);
+      this.scheduleReconcile();
+      return true;
+    }
     if (event.type === "form.created" && event.data.form.sessionID === this.id) {
       this.scheduleReconcile();
-      return;
+      return true;
     }
+    return false;
+  }
+  private observeOwnEvent(event: OpenCodeEvent) {
+    if (this.observeFormEvent(event)) return;
     if (!("sessionID" in event.data) || event.data.sessionID !== this.id) return;
     if (event.type === "session.text.started" || event.type === "session.reasoning.started") {
       if (event.type === "session.text.started" && this.turns.hasStructuredOutput) return;
@@ -884,6 +930,7 @@ export class OpenCodeV2Session implements AgentSession {
     if (this.closed) return;
     this.closed = true;
     this.abort.abort();
+    this.permissions.dispose();
     this.turns.close();
     this.children.close();
     this.streamAbort.abort();
