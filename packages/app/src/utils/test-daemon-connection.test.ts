@@ -4,6 +4,7 @@ import {
   DaemonAuthenticationError,
   DaemonHelloRejectedError,
 } from "@getpaseo/client/internal/daemon-client";
+import type { RelaySocketState } from "@getpaseo/client/internal/daemon-client-transport-types";
 import type { DaemonConnectionDependencies, DaemonProbeClient } from "./test-daemon-connection";
 import { createHostLogger } from "@/runtime/host-logger";
 import { createDeferred, type Deferred } from "@/test-utils/deferred";
@@ -27,6 +28,7 @@ class FakeDaemonClient implements DaemonProbeClient {
   }
 
   async connect(): Promise<void> {
+    for (const state of this.probe.nextRelaySocket) this.config.e2ee?.onRelaySocket?.(state);
     if (this.probe.nextConnectError) {
       throw this.probe.nextConnectError;
     }
@@ -60,6 +62,7 @@ class FakeDaemonProbe {
   clientIdsRequested = 0;
   nextConnectError: Error | null = null;
   nextLastError: string | null = null;
+  nextRelaySocket: RelaySocketState[] = [];
   held: HeldConnect | null = null;
 
   readonly deps: DaemonConnectionDependencies<FakeDaemonClient> = {
@@ -442,6 +445,52 @@ describe("test-daemon-connection connectToDaemon", () => {
     ).rejects.toMatchObject({
       message: "Transport error",
     });
+  });
+
+  const relayConnection = {
+    id: "relay:relay.paseo.sh:443",
+    type: "relay" as const,
+    relayEndpoint: "relay.paseo.sh:443",
+    daemonPublicKeyB64: "pubkey",
+  };
+
+  it.each<{ name: string; socket: RelaySocketState[]; message: string; connectFailed: boolean }>([
+    {
+      name: "a relay whose TLS connection closes was never connected",
+      socket: ["dialing"],
+      message: "The operation couldn’t be completed. (OSStatus error -9806.)",
+      connectFailed: true,
+    },
+    {
+      name: "a relay that opened but has no host behind it was connected",
+      socket: ["dialing", "open"],
+      message: "Transport closed (code 1012)",
+      connectFailed: false,
+    },
+    {
+      name: "a failure before the relay was dialed says nothing about it",
+      socket: [],
+      message: "Device key unavailable",
+      connectFailed: false,
+    },
+  ])("$name", async ({ socket, message, connectFailed }) => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    probe.nextRelaySocket = socket;
+    probe.failNextConnection(new Error(message), message);
+
+    await expect(
+      connectToDaemon(relayConnection, { serverId: "srv_probe_test" }, probe.deps),
+    ).rejects.toMatchObject({ message, relayConnectFailed: connectFailed });
+  });
+
+  it("reports a relay that never answers the dial as not connected", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    probe.nextRelaySocket = ["dialing"];
+    probe.holdConnect({ admitted: false });
+
+    await expect(
+      connectToDaemon(relayConnection, { serverId: "srv_probe_test", timeoutMs: 1 }, probe.deps),
+    ).rejects.toMatchObject({ message: "Connection timed out", relayConnectFailed: true });
   });
 
   it("uses resolved app client identity instead of hardcoding mobile on probe-adopted connections", async () => {

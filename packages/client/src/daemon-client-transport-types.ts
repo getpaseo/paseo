@@ -45,6 +45,9 @@ export interface WebSocketLike {
   onmessage?: ((event: unknown) => void) | null;
 }
 
+/** How far the socket to the relay itself got, before any handshake with the daemon behind it. */
+export type RelaySocketState = "dialing" | "open";
+
 export interface TransportLogger {
   warn(obj: object, msg?: string): void;
 }

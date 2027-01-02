@@ -14,6 +14,7 @@ import {
   encodeUtf8String,
   extractRelayMessage,
 } from "./daemon-client-transport.js";
+import type { WebSocketFactory } from "./daemon-client-transport-types.js";
 
 describe("daemon-client transport helpers", () => {
   test("createEncryptedTransport closes handshake failures with browser-safe code", async () => {
@@ -317,6 +318,70 @@ describe("abandoned connections close their WebSocket", () => {
       expect(Buffer.byteLength(frame?.reason ?? "")).toBe(123);
     } finally {
       await daemon.stop();
+    }
+  });
+});
+
+describe("relay socket state", () => {
+  async function dial(url: string, webSocketFactory: WebSocketFactory = defaultWebSocketFactory) {
+    const states: string[] = [];
+    const client = new DaemonClient({
+      url,
+      clientId: "cid_relay_socket",
+      webSocketFactory,
+      connectTimeoutMs: 500,
+      reconnect: { enabled: false },
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+      e2ee: {
+        enabled: true,
+        daemonPublicKeyB64: exportPublicKey(generateKeyPair().publicKey),
+        onRelaySocket: (state) => states.push(state),
+      },
+    });
+    try {
+      const error = await client.connect().catch((caught: unknown) => caught);
+      return { states, error };
+    } finally {
+      await client.close();
+    }
+  }
+
+  test("a relay that refuses the connection never opens", async () => {
+    const relay = await silentDaemon();
+    await relay.stop();
+    expect((await dial(relay.url)).states).toEqual(["dialing"]);
+  });
+
+  test("a native TLS failure keeps its reason and never opens", async () => {
+    const reason = "The operation couldn’t be completed. (OSStatus error -9806.)";
+    // React Native sends a bare error first; only the close that follows says what failed.
+    const failTls: WebSocketFactory = () => {
+      const socket = new EventTarget();
+      setTimeout(() => {
+        socket.dispatchEvent(new Event("error"));
+        socket.dispatchEvent(Object.assign(new Event("close"), { code: 1006, reason }));
+      }, 0);
+      return {
+        readyState: 0,
+        send() {},
+        close() {},
+        addEventListener: socket.addEventListener.bind(socket),
+        removeEventListener: socket.removeEventListener.bind(socket),
+      };
+    };
+
+    const { states, error } = await dial("wss://relay.test/ws", failTls);
+
+    expect(states).toEqual(["dialing"]);
+    expect(error).toEqual(new Error(reason));
+  });
+
+  test("a relay opens even when no daemon answers behind it", async () => {
+    const relay = await silentDaemon();
+    try {
+      expect((await dial(relay.url)).states).toEqual(["dialing", "open"]);
+    } finally {
+      await relay.stop();
     }
   });
 });

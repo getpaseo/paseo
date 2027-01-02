@@ -302,6 +302,7 @@ import {
 import type {
   DaemonTransport,
   DaemonTransportFactory,
+  RelaySocketState,
   WebSocketFactory,
 } from "./daemon-client-transport-types.js";
 import { DaemonClientRuntimeMetrics } from "./daemon-client-runtime-metrics.js";
@@ -805,6 +806,8 @@ export interface DaemonClientConfig {
     minimumMode?: RelaySecurityMode;
     /** Called with the negotiated mode after each authenticated relay handshake. */
     onSecurityMode?: (mode: RelaySecurityMode) => void;
+    /** Called when the relay socket is dialed and when it opens, before the daemon answers. */
+    onRelaySocket?: (state: RelaySocketState) => void;
   };
   reconnect?: {
     enabled?: boolean;
@@ -2425,6 +2428,7 @@ export class DaemonClientCore {
             if (mode === "protected") this.relaySecurityFloorValue = "protected";
             this.config.e2ee?.onSecurityMode?.(mode);
           },
+          onRelaySocket: this.config.e2ee.onRelaySocket,
         });
       }
       const transportUrl = this.resolveTransportUrlForAttempt();

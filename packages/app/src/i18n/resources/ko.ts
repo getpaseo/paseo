@@ -2843,6 +2843,8 @@ export const ko: TranslationResources = {
         emptyOffer: "Offer 페이로드가 비어 있습니다",
         invalid: "잘못된 초대 링크",
         unableToPair: "호스트에 연결할 수 없습니다",
+        relayConnectFailed:
+          "릴레이에 연결할 수 없습니다. 연결 상태를 확인하거나 다른 네트워크에서 시도하세요.",
       },
       alert: {
         failedTitle: "연결 실패",

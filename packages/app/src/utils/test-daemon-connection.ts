@@ -8,6 +8,7 @@ import {
   type DaemonHelloRejection,
 } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonClientConfig, DeviceKeyStore } from "@getpaseo/client/internal/daemon-client";
+import type { RelaySocketState } from "@getpaseo/client/internal/daemon-client-transport-types";
 import type { HostConnection } from "@/types/host-connection";
 import { createAppFrameCodecs } from "@/runtime/frame-codecs";
 import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
@@ -146,6 +147,8 @@ export class DaemonConnectionTestError extends Error {
   lastError: string | null;
   helloRejection: DaemonHelloRejection | null;
   authFailureReason: DaemonAuthFailureReason | null;
+  /** The relay socket was dialed and never opened. False when only the host behind it failed. */
+  relayConnectFailed = false;
 
   constructor(
     message: string,
@@ -447,8 +450,21 @@ export async function connectToDaemon(
   if (options?.createSyncPersistence) {
     config.syncPersistence = options.createSyncPersistence(() => serverId);
   }
+  const relaySocket: { state: RelaySocketState | null } = { state: null };
+  if (config.e2ee) {
+    config.e2ee.onRelaySocket = (state) => {
+      relaySocket.state = state;
+    };
+  }
   const timeoutMs = resolveTimeout(connection, options);
-  const result = await connectAndProbe(config, timeoutMs, deps, options?.signal);
-  serverId = result.serverId;
-  return result;
+  try {
+    const result = await connectAndProbe(config, timeoutMs, deps, options?.signal);
+    serverId = result.serverId;
+    return result;
+  } catch (error) {
+    if (error instanceof DaemonConnectionTestError) {
+      error.relayConnectFailed = relaySocket.state === "dialing";
+    }
+    throw error;
+  }
 }

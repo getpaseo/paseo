@@ -2833,7 +2833,7 @@ export const es: TranslationResources = {
           "Error de TLS. Desactiva SSL salvo que tengas HTTPS configurado delante de este host.",
         unableToConnect:
           "No se puede conectar. Comprueba la dirección, el puerto y que este host sea accesible.",
-        details: "Detalles:{{detail}}",
+        details: "Detalles: {{detail}}",
       },
     },
     remoteSsh: {
@@ -2869,6 +2869,8 @@ export const es: TranslationResources = {
         emptyOffer: "La carga útil de la oferta está vacía",
         invalid: "Enlace de invitación no válido",
         unableToPair: "No se pudo conectar con el host",
+        relayConnectFailed:
+          "No se pudo conectar con el relé. Comprueba tu conexión o prueba con otra red.",
       },
       alert: {
         failedTitle: "La conexión falló",
