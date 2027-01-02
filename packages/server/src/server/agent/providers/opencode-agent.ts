@@ -5770,21 +5770,6 @@ class OpenCodeAgentSession implements AgentSession {
     return state;
   }
 
-  private appendProviderSubagentEvents(
-    event: OpenCodeEvent,
-    translated: AgentStreamEvent[],
-    resolvedToolImages?: ToolCallImage[],
-  ): void {
-    const childSessionId = getOpenCodeEventSessionId(event);
-    const isKnownChild = childSessionId && this.knownChildSessionIds.has(childSessionId);
-    if (!childSessionId || childSessionId === this.sessionId || !isKnownChild) {
-      return;
-    }
-    translated.push(
-      ...this.translateProviderSubagentEvent(childSessionId, event, resolvedToolImages),
-    );
-  }
-
   private translateProviderSubagentEvent(
     sessionId: string,
     event: OpenCodeEvent,
@@ -5893,24 +5878,44 @@ class OpenCodeAgentSession implements AgentSession {
     });
   }
 
-  private async materializeLiveToolImagesForEvent(
+  private resolveEventTarget(eventSessionId: string | null): "root" | "child" | "other" {
+    if (!eventSessionId) {
+      return "other";
+    }
+    if (eventSessionId === this.sessionId) {
+      return "root";
+    }
+    return this.knownChildSessionIds.has(eventSessionId) ? "child" : "other";
+  }
+
+  private async translateSessionEvent(
     event: OpenCodeEvent,
-  ): Promise<ToolCallImage[] | undefined> {
-    const part = getCompletedToolWithAttachments(event);
-    if (!part) {
-      return undefined;
-    }
-    const isRoot = part.sessionID === this.sessionId;
-    if (!isRoot && !this.knownChildSessionIds.has(part.sessionID)) {
-      return undefined;
-    }
-    if (!isRoot) {
-      const fingerprints = this.getChildTranslationState(part.sessionID).hydratedPartFingerprints;
-      if (fingerprints?.get(part.id) === JSON.stringify(part)) {
-        return undefined;
+    eventSessionId: string | null,
+  ): Promise<AgentStreamEvent[]> {
+    const target = this.resolveEventTarget(eventSessionId);
+    if (target === "child" && eventSessionId && event.type === "message.part.updated") {
+      const fingerprints = this.getChildTranslationState(eventSessionId).hydratedPartFingerprints;
+      if (
+        matchesHydratedFingerprint(fingerprints, event.properties.part.id, event.properties.part)
+      ) {
+        return [];
       }
     }
-    return materializeOpenCodeToolImages(part, this.logger);
+    let resolvedToolImages: ToolCallImage[] | undefined;
+    if (target !== "other") {
+      const part = getCompletedToolWithAttachments(event);
+      if (part) {
+        resolvedToolImages = await materializeOpenCodeToolImages(part, this.logger);
+      }
+    }
+    const rootImages = target === "root" ? resolvedToolImages : undefined;
+    const translated = translateOpenCodeEvent(event, this.createTranslationState(rootImages));
+    if (target === "child" && eventSessionId) {
+      translated.push(
+        ...this.translateProviderSubagentEvent(eventSessionId, event, resolvedToolImages),
+      );
+    }
+    return translated;
   }
 
   private resolvePermissionEvent(event: OpenCodeEvent): AgentStreamEvent[] | null {
@@ -5970,17 +5975,13 @@ class OpenCodeAgentSession implements AgentSession {
     if (resolvedPermission) {
       return resolvedPermission;
     }
-    const resolvedToolImages = await this.materializeLiveToolImagesForEvent(event);
-    const rootImages = eventSessionId === this.sessionId ? resolvedToolImages : undefined;
-    const childImages = eventSessionId !== this.sessionId ? resolvedToolImages : undefined;
-    const translated = translateOpenCodeEvent(event, this.createTranslationState(rootImages));
+    const translated = await this.translateSessionEvent(event, eventSessionId);
     if (runtimeModelChanged)
       translated.push({
         type: "model_changed",
         provider: this.provider,
         runtimeInfo: await this.getRuntimeInfo(),
       });
-    this.appendProviderSubagentEvents(event, translated, childImages);
 
     const events: AgentStreamEvent[] = [];
     if (typeof this.accumulatedUsage.totalCostUsd === "number") {

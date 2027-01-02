@@ -2689,15 +2689,7 @@ export class PiRpcAgentSession implements AgentSession {
       this.emitToolCallEvent(call, status, result);
       return;
     }
-    const turnId = this.currentTurnIdForEvent();
-    const mapping = this.extensionHost.mapToolCall({
-      callId: call.callId,
-      rowCallId: call.rowCallId,
-      toolName: toolCall.toolName,
-      args: toolCall.args,
-      status,
-      result,
-    });
+    const prepared = this.prepareToolCallEmission({ call, status, result });
     this.emitAsync(async () => {
       const { images: attachedImages, output: effectiveResult } = await resolveToolResultImages({
         rawImages: images,
@@ -2709,21 +2701,13 @@ export class PiRpcAgentSession implements AgentSession {
           callId: call.callId,
         },
       });
-      const detail = mapping?.detail ?? mapToolDetail(toolCall, effectiveResult);
-      if (!detail) {
-        return [];
-      }
       return this.buildToolCallEvents({
-        call,
-        status,
+        ...prepared,
         result: effectiveResult,
-        detail,
-        mapping,
-        turnId,
         images: attachedImages,
       });
     });
-    this.trackExtensionHydration(mapping);
+    this.trackExtensionHydration(prepared.mapping);
   }
 
   private emitCompactionTimeline(input: {
@@ -2942,17 +2926,40 @@ export class PiRpcAgentSession implements AgentSession {
     };
   }
 
+  private prepareToolCallEmission(input: {
+    call: ActivePiToolCall;
+    status: "running" | "completed" | "failed";
+    result: PiToolResult;
+  }) {
+    const { call, status, result } = input;
+    const { toolCall } = call;
+    const turnId = this.currentTurnIdForEvent();
+    const mapping = this.extensionHost.mapToolCall({
+      callId: call.callId,
+      rowCallId: call.rowCallId,
+      toolName: toolCall.toolName,
+      args: toolCall.args,
+      status,
+      result,
+    });
+    return { call, status, turnId, mapping };
+  }
+
   private buildToolCallEvents(input: {
     call: ActivePiToolCall;
     status: "running" | "completed" | "failed";
     result: PiToolResult;
-    detail: ToolCallDetail;
     mapping: ReturnType<ReturnType<typeof createPiExtensionHost>["mapToolCall"]>;
     turnId: string | undefined;
+    detail?: ToolCallDetail;
     images?: ToolCallImage[];
   }): AgentStreamEvent[] {
-    const { call, status, result, detail, mapping, turnId, images } = input;
+    const { call, status, result, mapping, turnId, images } = input;
     const { toolCall } = call;
+    const detail = input.detail ?? mapping?.detail ?? mapToolDetail(toolCall, result);
+    if (!detail) {
+      return [];
+    }
     const mcp = resolvePiToolMcpIdentity({
       toolName: toolCall.toolName,
       result,
@@ -2993,17 +3000,8 @@ export class PiRpcAgentSession implements AgentSession {
     status: "running" | "completed" | "failed",
     result: PiToolResult,
   ): boolean {
-    const { toolCall } = call;
-    const turnId = this.currentTurnIdForEvent();
-    const mapping = this.extensionHost.mapToolCall({
-      callId: call.callId,
-      rowCallId: call.rowCallId,
-      toolName: toolCall.toolName,
-      args: toolCall.args,
-      status,
-      result,
-    });
-    const detail = mapping?.detail ?? mapToolDetail(toolCall, result);
+    const prepared = this.prepareToolCallEmission({ call, status, result });
+    const detail = prepared.mapping?.detail ?? mapToolDetail(call.toolCall, result);
     if (!detail) {
       return false;
     }
@@ -3013,20 +3011,13 @@ export class PiRpcAgentSession implements AgentSession {
       if (status === "completed" && detail.type === "shell") {
         this.emit({ type: "command_finished", provider: this.provider, command: detail.command });
       }
-      this.emitExtensionOutput(mapping, turnId);
+      this.emitExtensionOutput(prepared.mapping, prepared.turnId);
       return true;
     }
-    for (const event of this.buildToolCallEvents({
-      call,
-      status,
-      result,
-      detail,
-      mapping,
-      turnId,
-    })) {
+    for (const event of this.buildToolCallEvents({ ...prepared, result, detail })) {
       this.emit(event);
     }
-    this.trackExtensionHydration(mapping);
+    this.trackExtensionHydration(prepared.mapping);
     return true;
   }
 

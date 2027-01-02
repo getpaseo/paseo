@@ -531,35 +531,39 @@ export function splitToolResultContentImages<
   }
   const content = result.content as ToolResultContentBlock<TResult>[];
   const images: TImage[] = [];
-  let contentWithoutImages: ToolResultContentBlock<TResult>[] | undefined;
-  let contentWithPlaceholders: ToolResultContentBlock<TResult>[] | undefined;
-  let sawImageBlock = false;
+  let split:
+    | {
+        withoutImages: ToolResultContentBlock<TResult>[];
+        withPlaceholders: ToolResultContentBlock<TResult>[];
+      }
+    | undefined;
   for (let i = 0; i < content.length; i += 1) {
     const block = content[i];
     const image = extractImage(block);
     const matchedImageBlock = image !== null || Boolean(isImageBlock?.(block));
     if (matchedImageBlock) {
-      if (!sawImageBlock) {
-        sawImageBlock = true;
-        contentWithoutImages = content.slice(0, i);
-        contentWithPlaceholders = content.slice(0, i);
+      if (!split) {
+        split = {
+          withoutImages: content.slice(0, i),
+          withPlaceholders: content.slice(0, i),
+        };
       }
       if (image !== null) {
         images.push(image);
       }
-      contentWithPlaceholders!.push(placeholderBlock);
-    } else if (contentWithoutImages && contentWithPlaceholders) {
-      contentWithoutImages.push(block);
-      contentWithPlaceholders.push(block);
+      split.withPlaceholders.push(placeholderBlock);
+    } else if (split) {
+      split.withoutImages.push(block);
+      split.withPlaceholders.push(block);
     }
   }
-  if (!sawImageBlock || !contentWithoutImages || !contentWithPlaceholders) {
+  if (!split) {
     return { images: [], result, resultWithPlaceholders: result };
   }
   const baseResult = transformResult ? transformResult(result) : result;
   let resultWithoutImages: TResult | null;
-  if (contentWithoutImages.length > 0) {
-    resultWithoutImages = { ...baseResult, content: contentWithoutImages };
+  if (split.withoutImages.length > 0) {
+    resultWithoutImages = { ...baseResult, content: split.withoutImages };
   } else {
     const { content: _omittedContent, ...rest } = baseResult;
     resultWithoutImages = toNullableResultObject(rest as TResult);
@@ -567,7 +571,7 @@ export function splitToolResultContentImages<
   return {
     images,
     result: resultWithoutImages,
-    resultWithPlaceholders: { ...baseResult, content: contentWithPlaceholders },
+    resultWithPlaceholders: { ...baseResult, content: split.withPlaceholders },
   };
 }
 

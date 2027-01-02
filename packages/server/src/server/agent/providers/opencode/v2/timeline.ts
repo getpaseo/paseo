@@ -95,12 +95,8 @@ export class V2Timeline {
 
   flushStreams(publish: (event: AgentStreamEvent) => void): void {
     for (const [key, stream] of this.streams) {
-      const { assistantMessageID, type } = stream.part;
-      if (this.settledAssistants.has(assistantMessageID)) continue;
-      if (!this.snapshotAssistants.has(assistantMessageID)) continue;
-      if (this.lastUserTurn?.structured && type === "text") continue;
-      const event = this.consumePending(key, stream);
-      if (event) publish(event);
+      if (!this.snapshotAssistants.has(stream.part.assistantMessageID)) continue;
+      this.publishStreamIfEligible(key, stream, publish);
     }
   }
 
@@ -127,12 +123,20 @@ export class V2Timeline {
     for (const key of keys) {
       const stream = this.streams.get(key);
       if (!stream) continue;
-      const { assistantMessageID, type } = stream.part;
-      if (this.settledAssistants.has(assistantMessageID)) continue;
-      if (this.lastUserTurn?.structured && type === "text") continue;
-      const event = this.consumePending(key, stream);
-      if (event) publish(event);
+      this.publishStreamIfEligible(key, stream, publish);
     }
+  }
+
+  private publishStreamIfEligible(
+    key: string,
+    stream: TextStreamState,
+    publish: (event: AgentStreamEvent) => void,
+  ): void {
+    const { assistantMessageID, type } = stream.part;
+    if (this.settledAssistants.has(assistantMessageID)) return;
+    if (this.lastUserTurn?.structured && type === "text") return;
+    const event = this.consumePending(key, stream);
+    if (event) publish(event);
   }
 
   private consumePending(key: string, stream: TextStreamState): AgentStreamEvent | null {

@@ -272,18 +272,12 @@ test.each(["text", "reasoning"] as const)(
 );
 
 test("holds live reply text arriving while a screenshot tool awaits image materialization", async () => {
-  let releaseImage!: () => void;
-  const imageGate = new Promise<void>((resolve) => {
-    releaseImage = resolve;
-  });
-  let materializationStarted!: () => void;
-  const started = new Promise<void>((resolve) => {
-    materializationStarted = resolve;
-  });
+  const imageGate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
   const timeline = new V2Timeline(true, undefined, {
     materializeImages: async () => {
-      materializationStarted();
-      await imageGate;
+      started.resolve();
+      await imageGate.promise;
       return [{ source: "/tmp/paseo-attachments/shot.png", mimeType: "image/png" }];
     },
   });
@@ -310,7 +304,7 @@ test("holds live reply text arriving while a screenshot tool awaits image materi
       emitted.push(event);
     },
   );
-  await started;
+  await started.promise;
 
   const replyPart = { assistantMessageID: "answer-next", type: "text" as const, ordinal: 0 };
   timeline.startPart(replyPart);
@@ -318,7 +312,7 @@ test("holds live reply text arriving while a screenshot tool awaits image materi
   expect(held).toBeNull();
   expect(emitted).toEqual([]);
 
-  releaseImage();
+  imageGate.resolve();
   await snapshot;
 
   expect(emitted.map((event) => (event.type === "timeline" ? event.item : event.type))).toEqual([

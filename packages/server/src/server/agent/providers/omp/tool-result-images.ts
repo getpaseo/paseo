@@ -47,12 +47,20 @@ export function splitOmpToolResultImages(result: OmpToolResult): OmpToolResultIm
 
 export async function resolveOmpToolResultImages(options: {
   split: OmpToolResultImagesSplit;
-  blobDirectory?: string;
+  blobDirectory?: string | (() => Promise<string | undefined>);
   fallbackFilePath?: string | null;
   logger?: Pick<Logger, "warn">;
   callId?: string | null;
 }): Promise<{ images: ToolCallImage[] | undefined; result: OmpToolResult }> {
   const { split, blobDirectory, fallbackFilePath, logger, callId } = options;
+  let resolvedBlobDirectoryPromise: Promise<string | undefined> | undefined;
+  const getBlobDirectory = (): Promise<string | undefined> => {
+    if (typeof blobDirectory === "function") {
+      resolvedBlobDirectoryPromise ??= blobDirectory();
+      return resolvedBlobDirectoryPromise;
+    }
+    return Promise.resolve(blobDirectory);
+  };
   const resolved = await resolveToolResultImages({
     rawImages: split.images,
     outputWithoutImages: split.result,
@@ -63,7 +71,7 @@ export async function resolveOmpToolResultImages(options: {
       callId,
       materialize: async ({ data, mimeType }) => {
         if (data.startsWith("blob:")) {
-          const bytes = await readOmpImageBlobBytes(data, blobDirectory);
+          const bytes = await readOmpImageBlobBytes(data, await getBlobDirectory());
           return materializeProviderImageBytes({
             bytes,
             mimeType: mimeType ?? "image/png",

@@ -2371,23 +2371,20 @@ export class OmpAgentSession implements AgentSession {
         images,
       });
     if (split.images.length === 0) {
-      const settled = buildSettledEvent(split.result);
+      const settled = buildSettledEvent(split.resultWithPlaceholders);
       if (settled) {
         this.emit(settled);
       }
     } else {
       this.emitAsync(async () => {
-        let blobDirectory: string | undefined;
-        if (split.images.some((image) => image.data.startsWith("blob:"))) {
-          blobDirectory = await resolveOmpBlobDirectory({
-            env: this.runtimeSession.environment,
-            cwd: this.config.cwd,
-            commandProfile: this.commandProfile,
-          });
-        }
         const resolved = await resolveOmpToolResultImages({
           split,
-          blobDirectory,
+          blobDirectory: () =>
+            resolveOmpBlobDirectory({
+              env: this.runtimeSession.environment,
+              cwd: this.config.cwd,
+              commandProfile: this.commandProfile,
+            }),
           fallbackFilePath: readOmpToolFallbackFilePath(toolCall),
           logger: this.logger,
           callId: event.toolCallId,

@@ -1731,16 +1731,13 @@ describe("OMP agent client and session", () => {
     await omp.start();
     onTestFinished(() => omp.close());
     const orderedEvents: Array<AgentTimelineItem | { type: "turn_completed" }> = [];
-    let resolveCompleted!: () => void;
-    const completed = new Promise<void>((resolve) => {
-      resolveCompleted = resolve;
-    });
+    const completed = Promise.withResolvers<void>();
     omp.requireSession().subscribe((event) => {
       if (event.type === "timeline") {
         orderedEvents.push(event.item);
       } else if (event.type === "turn_completed") {
         orderedEvents.push({ type: "turn_completed" });
-        resolveCompleted();
+        completed.resolve();
       }
     });
     await omp.startTurn("capture failing screenshot");
@@ -1762,7 +1759,7 @@ describe("OMP agent client and session", () => {
     omp.runtime().streamAssistantText("Captured before error.");
     omp.runtime().finishTurn();
 
-    await completed;
+    await completed.promise;
     expect(orderedEvents.slice(-3)).toMatchObject([
       {
         type: "tool_call",
