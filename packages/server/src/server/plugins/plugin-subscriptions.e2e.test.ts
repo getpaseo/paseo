@@ -422,16 +422,13 @@ test("failed plugin RPCs log their request type, plugin ID and method without in
     },
   );
   const harness = await startHarness(logger);
+  const binaryInput = new TextEncoder().encode("private-binary-marker");
   try {
     await expect(
       harness.client.invokePluginRpc(PLUGIN_ID, "throwing", { text: "private-input-marker" }),
     ).rejects.toThrow("plugin invocation failed");
     await expect(
-      harness.client.invokePluginRpc(
-        PLUGIN_ID,
-        "throwing-binary",
-        new TextEncoder().encode("private-binary-marker"),
-      ),
+      harness.client.invokePluginRpc(PLUGIN_ID, "throwing-binary", binaryInput),
     ).rejects.toThrow("binary plugin invocation failed");
     const refused = harness.client.observePluginRpc(PLUGIN_ID, "failing", { when: "before-ack" });
     await expect(refused.ready).rejects.toThrow("refused before acknowledging");
@@ -459,6 +456,8 @@ test("failed plugin RPCs log their request type, plugin ID and method without in
     const serializedErrors = JSON.stringify(errors);
     expect(serializedErrors).not.toContain("private-input-marker");
     expect(serializedErrors).not.toContain("private-binary-marker");
+    expect(serializedErrors).not.toContain(JSON.stringify(binaryInput));
+    expect(serializedErrors).not.toContain(Buffer.from(binaryInput).toString("base64"));
     expect(serializedErrors).not.toContain("before-ack");
     for (const entry of errors) {
       expect(entry).not.toHaveProperty("input");
