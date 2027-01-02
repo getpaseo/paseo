@@ -1,15 +1,30 @@
 import { describe, expect, it } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { createPreferredEditorPreference, resolvePreferredEditorId } from "./use-preferred-editor";
+import {
+  createPreferredEditorPreference,
+  resolvePreferredEditorId,
+  resolvePreferredEditorIds,
+  togglePreferredEditorId,
+} from "./use-preferred-editor";
 
 describe("resolvePreferredEditorId", () => {
   it("keeps the stored editor when it is still available", () => {
     expect(resolvePreferredEditorId(["cursor", "vscode"], "vscode")).toBe("vscode");
   });
 
+  it("picks the first available match from a multi-select list", () => {
+    expect(
+      resolvePreferredEditorId(
+        ["cursor", "rustrover", "webstorm"],
+        ["workspace-link:Open in Code", "webstorm", "rustrover"],
+      ),
+    ).toBe("webstorm");
+  });
+
   it("falls back to the first available editor when the stored one is missing", () => {
     expect(resolvePreferredEditorId(["zed", "finder"], "cursor")).toBe("zed");
+    expect(resolvePreferredEditorId(["zed", "finder"], ["cursor", "vscode"])).toBe("zed");
   });
 
   it("falls back when a platform-specific file manager target is unavailable", () => {
@@ -33,6 +48,66 @@ describe("resolvePreferredEditorId", () => {
   });
 });
 
+describe("resolvePreferredEditorIds", () => {
+  it("defaults to the first available editor when no preference is stored", () => {
+    expect(resolvePreferredEditorIds(["cursor", "vscode", "webstorm"], null)).toEqual(["cursor"]);
+  });
+
+  it("preserves an explicitly empty selection", () => {
+    expect(resolvePreferredEditorIds(["cursor", "vscode"], [])).toEqual([]);
+  });
+
+  it("returns all matching stored editors in available menu order", () => {
+    expect(
+      resolvePreferredEditorIds(
+        ["open-in-code", "cursor", "vscode", "rustrover", "webstorm"],
+        ["webstorm", "vscode", "missing"],
+      ),
+    ).toEqual(["vscode", "webstorm"]);
+  });
+
+  it("falls back to the first available editor when none of the stored editors are installed", () => {
+    expect(resolvePreferredEditorIds(["zed", "files"], ["cursor", "vscode"])).toEqual(["zed"]);
+  });
+
+  it("returns empty while loading or when no targets exist", () => {
+    expect(resolvePreferredEditorIds(["cursor"], undefined)).toEqual([]);
+    expect(resolvePreferredEditorIds([], ["cursor"])).toEqual([]);
+  });
+});
+
+describe("togglePreferredEditorId", () => {
+  it("adds a second editor alongside the default first editor", () => {
+    expect(
+      togglePreferredEditorId({
+        availableEditorIds: ["cursor", "vscode", "webstorm"],
+        storedEditorIds: null,
+        targetId: "webstorm",
+      }),
+    ).toEqual(["cursor", "webstorm"]);
+  });
+
+  it("allows unchecking the default editor down to an empty list", () => {
+    expect(
+      togglePreferredEditorId({
+        availableEditorIds: ["cursor", "vscode"],
+        storedEditorIds: null,
+        targetId: "cursor",
+      }),
+    ).toEqual([]);
+  });
+
+  it("removes one checked editor while keeping the rest", () => {
+    expect(
+      togglePreferredEditorId({
+        availableEditorIds: ["cursor", "vscode", "webstorm", "files"],
+        storedEditorIds: ["vscode", "webstorm", "files"],
+        targetId: "webstorm",
+      }),
+    ).toEqual(["vscode", "files"]);
+  });
+});
+
 describe("project editor preferences", () => {
   it("changing one project leaves another project's cached and persisted choice unchanged", async () => {
     await AsyncStorage.clear();
@@ -48,17 +123,37 @@ describe("project editor preferences", () => {
       queryClient,
       storage: AsyncStorage,
     });
-    expect(await queryClient.fetchQuery(projectA.queryOptions)).toBe("vscode");
-    expect(await queryClient.fetchQuery(projectB.queryOptions)).toBe("vscode");
-    await projectA.update("cursor");
-    expect(await queryClient.fetchQuery(projectA.queryOptions)).toBe("cursor");
-    expect(await queryClient.fetchQuery(projectB.queryOptions)).toBe("vscode");
+    expect(await queryClient.fetchQuery(projectA.queryOptions)).toEqual(["vscode"]);
+    expect(await queryClient.fetchQuery(projectB.queryOptions)).toEqual(["vscode"]);
+    await projectA.updateMany(["cursor", "webstorm"]);
+    expect(await queryClient.fetchQuery(projectA.queryOptions)).toEqual(["cursor", "webstorm"]);
+    expect(await queryClient.fetchQuery(projectB.queryOptions)).toEqual(["vscode"]);
     queryClient.clear();
-    expect(await queryClient.fetchQuery(projectA.queryOptions)).toBe("cursor");
-    expect(await queryClient.fetchQuery(projectB.queryOptions)).toBe("vscode");
+    expect(await queryClient.fetchQuery(projectA.queryOptions)).toEqual(["cursor", "webstorm"]);
+    expect(await queryClient.fetchQuery(projectB.queryOptions)).toEqual(["vscode"]);
     expect(await AsyncStorage.getItem("@paseo:preferred-editor")).toBe("vscode");
     queryClient.clear();
   });
+
+  it("migrates from legacy project-scoped single editor storage and keeps an empty list persisted", async () => {
+    await AsyncStorage.clear();
+    await AsyncStorage.setItem(
+      `@paseo:preferred-editor:${JSON.stringify(["host", "project-legacy"])}`,
+      "rustrover",
+    );
+    const queryClient = new QueryClient();
+    const preference = createPreferredEditorPreference({
+      scope: { serverId: "host", projectId: "project-legacy" },
+      queryClient,
+      storage: AsyncStorage,
+    });
+    expect(await queryClient.fetchQuery(preference.queryOptions)).toEqual(["rustrover"]);
+    await preference.updateMany([]);
+    queryClient.clear();
+    expect(await queryClient.fetchQuery(preference.queryOptions)).toEqual([]);
+    queryClient.clear();
+  });
+
   it("shares a choice across workspaces of the same project while isolating hosts", async () => {
     await AsyncStorage.clear();
     const queryClient = new QueryClient();
@@ -77,12 +172,31 @@ describe("project editor preferences", () => {
       queryClient,
       storage: AsyncStorage,
     });
-    await root.update("zed");
-    expect(await queryClient.fetchQuery(worktree.queryOptions)).toBe("zed");
+    await root.updateMany(["zed", "files"]);
+    expect(await queryClient.fetchQuery(worktree.queryOptions)).toEqual(["zed", "files"]);
     expect(await queryClient.fetchQuery(otherHost.queryOptions)).toBeNull();
     queryClient.clear();
-    expect(await queryClient.fetchQuery(worktree.queryOptions)).toBe("zed");
+    expect(await queryClient.fetchQuery(worktree.queryOptions)).toEqual(["zed", "files"]);
     expect(await queryClient.fetchQuery(otherHost.queryOptions)).toBeNull();
+    queryClient.clear();
+  });
+
+  it("stores independent selections for no-project workspaces keyed by path", async () => {
+    await AsyncStorage.clear();
+    const queryClient = new QueryClient();
+    const folderA = createPreferredEditorPreference({
+      scope: { serverId: "host", projectId: null, workspacePath: "/tmp/folder-a" },
+      queryClient,
+      storage: AsyncStorage,
+    });
+    const folderB = createPreferredEditorPreference({
+      scope: { serverId: "host", projectId: null, workspacePath: "/tmp/folder-b" },
+      queryClient,
+      storage: AsyncStorage,
+    });
+    await folderA.updateMany(["rustrover", "webstorm"]);
+    expect(await queryClient.fetchQuery(folderA.queryOptions)).toEqual(["rustrover", "webstorm"]);
+    expect(await queryClient.fetchQuery(folderB.queryOptions)).toBeNull();
     queryClient.clear();
   });
 
@@ -101,9 +215,9 @@ describe("project editor preferences", () => {
         },
       },
     });
-    expect(await queryClient.fetchQuery(preference.queryOptions)).toBe("vscode");
+    expect(await queryClient.fetchQuery(preference.queryOptions)).toEqual(["vscode"]);
     await expect(preference.update("cursor")).rejects.toThrow("Storage is full");
-    expect(await queryClient.fetchQuery(preference.queryOptions)).toBe("vscode");
+    expect(await queryClient.fetchQuery(preference.queryOptions)).toEqual(["vscode"]);
     queryClient.clear();
   });
 });

@@ -49,12 +49,32 @@ async function readEditorOpenRecords(recordPath: string): Promise<EditorOpenReco
 }
 
 async function selectEditorTarget(page: Page, targetId: string): Promise<void> {
-  await expect(page.getByRole("button", { name: /^Open workspace in / })).toBeVisible({
+  const chooseEditorButton = page.getByRole("button", { name: "Choose editor", exact: true });
+  await expect(chooseEditorButton).toBeVisible({
     timeout: 30_000,
   });
-  await page.getByRole("button", { name: "Choose editor", exact: true }).click();
-  await expect(page.getByTestId("workspace-open-in-editor-menu")).toBeVisible();
-  await page.getByTestId(`workspace-open-in-editor-item-${targetId}`).click();
+  await chooseEditorButton.click();
+  const menu = page.getByTestId("workspace-open-in-editor-menu");
+  await expect(menu).toBeVisible();
+  const targetTestId = `workspace-open-in-editor-item-${targetId}`;
+  const checkedItems = menu.locator('[aria-checked="true"]');
+  const checkedCount = await checkedItems.count();
+  const toUncheck: string[] = [];
+  for (let i = 0; i < checkedCount; i += 1) {
+    const testId = await checkedItems.nth(i).getAttribute("data-testid");
+    if (testId && testId !== targetTestId) {
+      toUncheck.push(testId);
+    }
+  }
+  for (const testId of toUncheck) {
+    await page.getByTestId(testId).click();
+  }
+  const targetItem = page.getByTestId(targetTestId);
+  if ((await targetItem.getAttribute("aria-checked")) !== "true") {
+    await targetItem.click();
+  }
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
 }
 
 async function expectPreferredEditor(page: Page, label: string): Promise<void> {
@@ -300,6 +320,63 @@ test.describe("Workspace open in editor", () => {
       editorId: "zed",
       path: workspace.repoPath,
       afterCount: 0,
+    });
+  });
+
+  test("pins multiple editor targets as separate buttons and opens each", async ({
+    page,
+    withWorkspace,
+  }) => {
+    test.setTimeout(90_000);
+
+    const serverId = requireE2EEnv("E2E_SERVER_ID");
+    const recordPath = requireE2EEnv("E2E_EDITOR_RECORD_PATH");
+    await rm(recordPath, { force: true });
+    await installDesktopRuntime(page, {
+      serverId,
+      editorTargets: [
+        {
+          id: "cursor",
+          label: "Cursor",
+          kind: "editor",
+          icon: { kind: "symbol", name: "terminal" },
+        },
+        {
+          id: "zed",
+          label: "Zed",
+          kind: "editor",
+          icon: { kind: "symbol", name: "terminal" },
+        },
+      ],
+      editorRecordPath: recordPath,
+    });
+
+    const workspace = await withWorkspace({ prefix: "workspace-multi-editor-" });
+    await workspace.navigateTo();
+
+    await expectPreferredEditor(page, "Cursor");
+    await page.getByRole("button", { name: "Choose editor", exact: true }).click();
+    await expect(page.getByTestId("workspace-open-in-editor-menu")).toBeVisible();
+    await page.getByTestId("workspace-open-in-editor-item-zed").click();
+    await page.keyboard.press("Escape");
+
+    await expectPreferredEditor(page, "Cursor");
+    await expectPreferredEditor(page, "Zed");
+
+    await page.getByRole("button", { name: "Open workspace in Zed", exact: true }).click();
+    await expectEditorOpened({
+      recordPath,
+      editorId: "zed",
+      path: workspace.repoPath,
+      afterCount: 0,
+    });
+
+    await page.getByRole("button", { name: "Open workspace in Cursor", exact: true }).click();
+    await expectEditorOpened({
+      recordPath,
+      editorId: "cursor",
+      path: workspace.repoPath,
+      afterCount: 1,
     });
   });
 
