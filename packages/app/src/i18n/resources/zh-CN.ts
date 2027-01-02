@@ -2807,6 +2807,7 @@ export const zhCN: TranslationResources = {
         emptyOffer: "连接数据为空",
         invalid: "无效的邀请链接",
         unableToPair: "无法连接到主机",
+        relayUnreachable: "无法连接到中继。请检查网络连接，或换一个网络重试。",
       },
       alert: {
         failedTitle: "连接失败",

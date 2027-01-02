@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DaemonConnectionTestError } from "@/utils/test-daemon-connection";
-import { buildConnectionFailureCopy } from "./connection-failure-copy";
+import { buildConnectionFailureCopy, buildRelayFailureMessage } from "./connection-failure-copy";
 
 const labels = {
   hostRequired: "host required",
@@ -68,5 +68,52 @@ describe("direct connection failure copy", () => {
     ["unexpected transport failure", labels.unableToConnect],
   ])("classifies %s", (message, expected) => {
     expect(failure(message).detail).toBe(expected);
+  });
+});
+
+describe("relay connection failure message", () => {
+  const relayLabels = {
+    relayUnreachable: "relay unreachable",
+    details: (detail: string) => `Details: ${detail}`,
+    fallback: "unable to pair",
+  };
+
+  function relayFailure(message: string) {
+    return buildRelayFailureMessage(
+      new DaemonConnectionTestError(message, { reason: message, lastError: message }),
+      relayLabels,
+    );
+  }
+
+  it.each([
+    "The operation couldn’t be completed. (OSStatus error -9806.)",
+    "The operation couldn’t be completed. (kCFErrorDomainCFNetwork error 2.)",
+    "The operation couldn’t be completed. Connection refused",
+    'Unable to resolve host "relay.example.test": No address associated with hostname',
+    "Transport closed (code 1006)",
+    "Transport error",
+  ])("says the relay cannot be reached for %s, and keeps the detail", (message) => {
+    expect(relayFailure(message)).toBe(`relay unreachable\nDetails: ${message}`);
+  });
+
+  it.each([
+    "Connection timed out",
+    "The operation couldn’t be completed. (OSStatus error -9814.)",
+    "certificate has expired",
+    "Relay route not found",
+    "RouteNotFound",
+    "daemon offered only legacy endpoint security",
+    "Connection closed during handshake: 1008 Replaced by new connection",
+    "Transport closed (code 1008)",
+  ])("does not blame the network for %s", (message) => {
+    expect(relayFailure(message)).toBe(message);
+  });
+
+  it("leaves errors from before connecting alone, and falls back without a message", () => {
+    expect(buildRelayFailureMessage(new Error("Connection refused"), relayLabels)).toBe(
+      "Connection refused",
+    );
+    expect(buildRelayFailureMessage(new Error("  "), relayLabels)).toBe("unable to pair");
+    expect(buildRelayFailureMessage("boom", relayLabels)).toBe("unable to pair");
   });
 });

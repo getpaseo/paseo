@@ -8,7 +8,7 @@ export type PairLinkProblem =
   | { kind: "required" }
   | { kind: "missingOffer" }
   | { kind: "rejected"; link: string; rejection: DaemonHelloRejection }
-  | { kind: "failed"; error: unknown };
+  | { kind: "failed"; link: string; error: unknown };
 
 export interface PairLinkState {
   isPairing: boolean;
@@ -61,7 +61,7 @@ export function openPairLink(options: PairLinkOptions): PairLink {
         });
         return;
       case "failed":
-        state.setState({ problem: { kind: "failed", error: outcome.error } });
+        state.setState({ problem: { kind: "failed", link, error: outcome.error } });
         return;
       default:
         outcome satisfies never;

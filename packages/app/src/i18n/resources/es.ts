@@ -2869,6 +2869,8 @@ export const es: TranslationResources = {
         emptyOffer: "La carga útil de la oferta está vacía",
         invalid: "Enlace de invitación no válido",
         unableToPair: "No se pudo conectar con el host",
+        relayUnreachable:
+          "No se puede acceder al relé. Comprueba tu conexión a internet o prueba con otra red.",
       },
       alert: {
         failedTitle: "La conexión falló",

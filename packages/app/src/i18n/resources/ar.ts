@@ -2887,6 +2887,7 @@ export const ar: TranslationResources = {
         emptyOffer: "حمولة العرض فارغة",
         invalid: "رابط الدعوة غير صالح",
         unableToPair: "تعذّر الاتصال بالمضيف",
+        relayUnreachable: "تعذّر الوصول إلى خادم التتابع. تحقق من اتصالك بالإنترنت أو جرّب شبكة أخرى.",
       },
       alert: {
         failedTitle: "فشل الاتصال",

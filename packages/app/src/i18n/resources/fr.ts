@@ -2897,6 +2897,8 @@ export const fr: TranslationResources = {
         emptyOffer: "Le contenu de l’offre est vide",
         invalid: "Lien d’invitation invalide",
         unableToPair: "Impossible de se connecter à l’hôte",
+        relayUnreachable:
+          "Impossible de joindre le relais. Vérifiez votre connexion internet ou essayez un autre réseau.",
       },
       alert: {
         failedTitle: "Échec de la connexion",

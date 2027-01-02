@@ -229,7 +229,11 @@ describe("add host flow", () => {
           rejection: { reason: "invalid_invite", accepts: [] },
         },
       ],
-      ["unreachable", { status: "failed", error: "offline" }, { kind: "failed", error: "offline" }],
+      [
+        "unreachable",
+        { status: "failed", error: "offline" },
+        { kind: "failed", link: "relay://outside", error: "offline" },
+      ],
     ])(
       "explains on the sheet, asking no password, when the host is %s",
       async (_case, outcome, problem) => {

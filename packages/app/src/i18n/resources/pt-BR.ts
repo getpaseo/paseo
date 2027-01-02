@@ -2849,6 +2849,8 @@ export const ptBR: TranslationResources = {
         emptyOffer: "O payload da oferta está vazio",
         invalid: "Link de convite inválido",
         unableToPair: "Não foi possível conectar ao host",
+        relayUnreachable:
+          "Não foi possível acessar o relay. Verifique sua conexão com a internet ou tente outra rede.",
       },
       alert: {
         failedTitle: "Falha na conexão",
