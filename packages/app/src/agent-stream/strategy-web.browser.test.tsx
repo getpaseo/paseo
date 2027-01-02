@@ -216,6 +216,21 @@ function mountTimeline(
     if (!element) throw new Error(`Expected row ${id}`);
     return element;
   };
+  const dispatchTouch = (type: "touchstart" | "touchmove", clientY: number) => {
+    const touch = new Touch({
+      identifier: 1,
+      target: scrollContainer,
+      clientX: 100,
+      clientY,
+    });
+    scrollContainer.dispatchEvent(
+      new TouchEvent(type, {
+        touches: [touch],
+        changedTouches: [touch],
+        bubbles: true,
+      }),
+    );
+  };
 
   return {
     render: (
@@ -250,37 +265,10 @@ function mountTimeline(
         scrollContainer.scrollTop -= distance;
         scrollContainer.dispatchEvent(new Event("scroll"));
       }),
-    touchStart: (clientY: number) =>
-      act(() => {
-        const touch = new Touch({
-          identifier: 1,
-          target: scrollContainer,
-          clientX: 100,
-          clientY,
-        });
-        scrollContainer.dispatchEvent(
-          new TouchEvent("touchstart", {
-            touches: [touch],
-            changedTouches: [touch],
-            bubbles: true,
-          }),
-        );
-      }),
+    touchStart: (clientY: number) => act(() => dispatchTouch("touchstart", clientY)),
     touchDragUp: (clientY: number, scrollDistance: number) =>
       act(() => {
-        const touch = new Touch({
-          identifier: 1,
-          target: scrollContainer,
-          clientX: 100,
-          clientY,
-        });
-        scrollContainer.dispatchEvent(
-          new TouchEvent("touchmove", {
-            touches: [touch],
-            changedTouches: [touch],
-            bubbles: true,
-          }),
-        );
+        dispatchTouch("touchmove", clientY);
         scrollContainer.scrollTop -= scrollDistance;
         scrollContainer.dispatchEvent(new Event("scroll"));
       }),
@@ -563,6 +551,26 @@ describe("web output following", () => {
     const away = timeline.distanceFromEnd();
     expect(away).toBeGreaterThan(ROW_HEIGHT);
     for (let step = 0; step < away; step += 1) timeline.scrollUp(-1);
+    timeline.render({ liveHead: [row(20, 200)] });
+    await timeline.settle();
+
+    expect(timeline.distanceFromEnd()).toBe(0);
+  });
+
+  it("follows again after returning the single pixel left after detaching during streaming", async () => {
+    const timeline = await mountFollowing();
+
+    timeline.scrollUp(1);
+    timeline.render({ liveHead: [row(20, ROW_HEIGHT)] });
+    await timeline.settle(1);
+    expect(timeline.distanceFromEnd()).toBe(0);
+
+    timeline.scrollUp(1);
+    expect(timeline.distanceFromEnd()).toBe(1);
+
+    timeline.scrollUp(-1);
+    expect(timeline.distanceFromEnd()).toBe(0);
+
     timeline.render({ liveHead: [row(20, 200)] });
     await timeline.settle();
 
