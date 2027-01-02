@@ -538,10 +538,16 @@ export class TimelineProjection {
 
   constructor(rows: readonly AgentTimelineRow[] = []) {
     for (const row of rows) this.appendProjected(row);
+    let previousStart = Number.NEGATIVE_INFINITY;
+    let needsSort = false;
     for (const [rowIndex, row] of this.rows.entries()) {
-      for (const range of row.sourceSeqRanges) this.sourceRanges.push({ ...range, rowIndex });
+      for (const range of row.sourceSeqRanges) {
+        if (range.startSeq < previousStart) needsSort = true;
+        previousStart = range.startSeq;
+        this.sourceRanges.push({ ...range, rowIndex });
+      }
     }
-    this.sourceRanges.sort((a, b) => a.startSeq - b.startSeq);
+    if (needsSort) this.sourceRanges.sort((a, b) => a.startSeq - b.startSeq);
   }
 
   append(row: AgentTimelineRow): ProjectedTimelineRow {
