@@ -4,8 +4,12 @@ import pino from "pino";
 import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { AgentManager } from "../agent/agent-manager.js";
+import { ensureAgentLoaded } from "../agent/agent-loading.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
 import { buildProviderRegistry } from "../agent/provider-registry.js";
+import { AgentTimeline } from "../agent/timeline/index.js";
+import { DeferredTimelineBackend } from "../agent/timeline/testing.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { PluginRuntime } from "./runtime.js";
 import { createTestSessionHost } from "./test-fixtures/test-session-host.js";
 import { createTempDir, createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
@@ -30,6 +34,10 @@ function hasSessionReady(events: readonly ProviderEvent[]): boolean {
 async function findSubagentById(manager: AgentManager, agentId: string, subagentId: string) {
   const list = await manager.listProviderSubagents(agentId);
   return list.find((child) => child.id === subagentId);
+}
+
+async function closeManagerAgents(manager: AgentManager): Promise<void> {
+  await Promise.allSettled(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
 }
 
 function createTestRuntime(): PluginRuntime {
@@ -85,7 +93,11 @@ export default function contribute(server: PluginServerContext) {
   return { directory, agentPath };
 }
 
-async function createHostedManager(runtime: PluginRuntime, pluginId: string) {
+async function createHostedManager(
+  runtime: PluginRuntime,
+  pluginId: string,
+  persistence?: { storage: AgentStorage; timeline: AgentTimeline },
+) {
   const [metadata] = runtime.getProviderRegistrations(pluginId);
   const logger = pino({ level: "silent" });
   const plugins = new PluginAgentClientRegistry(logger);
@@ -95,8 +107,9 @@ async function createHostedManager(runtime: PluginRuntime, pluginId: string) {
     logger,
     clients: { [metadata!.id]: registry[metadata!.id].createClient(logger) },
     providerDefinitions: { [metadata!.id]: registry[metadata!.id] },
+    ...(persistence ? { registry: persistence.storage, timeline: persistence.timeline } : {}),
   });
-  return { providerId: metadata!.id, plugins, manager };
+  return { providerId: metadata!.id, plugins, manager, logger };
 }
 
 describe("PluginRuntime real host ACP v1 subagents", () => {
@@ -377,99 +390,95 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 
     const runtime = createTestRuntime();
     await runtime.startPlugin("acp-replay-rules", directory);
-    const { providerId, plugins, manager } = await createHostedManager(runtime, "acp-replay-rules");
+    const storageDir = await createManagedTempDir("paseo-acp-replay-storage-");
+    const logger = pino({ level: "silent" });
+    const storage = new AgentStorage(storageDir, logger);
+    const timelineBackend = new DeferredTimelineBackend();
+    const firstHost = await createHostedManager(runtime, "acp-replay-rules", {
+      storage,
+      timeline: new AgentTimeline(timelineBackend),
+    });
+    let secondHost: Awaited<ReturnType<typeof createHostedManager>> | null = null;
 
     try {
-      const agent = await manager.createAgent({ provider: providerId, cwd: directory }, undefined, {
-        workspaceId: undefined,
-      });
-      await manager.runAgent(agent.id, "Spawn all 4");
+      const agent = await firstHost.manager.createAgent(
+        { provider: firstHost.providerId, cwd: directory },
+        undefined,
+        { workspaceId: undefined },
+      );
+      await firstHost.manager.runAgent(agent.id, "Spawn all 4");
       await expect
-        .poll(() => manager.listProviderSubagents(agent.id), POLL_OPTIONS)
+        .poll(() => firstHost.manager.listProviderSubagents(agent.id), POLL_OPTIONS)
         .toHaveLength(4);
 
-      // Archive archived-child before reopening.
-      const archiveResult = await manager.archiveProviderSubagents(agent.id, {
+      // Archive archived-child before simulating a daemon restart without closing the chat.
+      const archiveResult = await firstHost.manager.archiveProviderSubagents(agent.id, {
         subagentIds: ["archived-child"],
       });
       expect(archiveResult.archived).toHaveLength(1);
       const archivedBefore = (
-        await manager.listProviderSubagents(agent.id, { includeArchived: true })
+        await firstHost.manager.listProviderSubagents(agent.id, { includeArchived: true })
       ).find((c) => c.id === "archived-child")!;
       expect(archivedBefore.archivedAt).toBeTruthy();
 
-      // Simulate a process crash before reload so running-child stays "running" in SQLite
-      // (set directly in store to simulate daemon restart / abrupt crash with stored "running").
-      const beforeReload = await manager.listProviderSubagents(agent.id, { includeArchived: true });
-      expect(beforeReload.find((c) => c.id === "running-child")?.status).toBe("running");
+      const beforeReopen = await firstHost.manager.listProviderSubagents(agent.id, {
+        includeArchived: true,
+      });
+      expect(beforeReopen.find((c) => c.id === "running-child")?.status).toBe("running");
 
-      // Reload the agent: reload closes the old session (which settles running-child to Disconnected);
-      // to also test stored "running" -> "State unknown" on reopen after crash, re-store running-child as running
-      // via a second reload test where we seed a stored running child before resume.
-      await manager.reloadAgentSession(agent.id);
+      // Flush persisted state, then reopen in a second manager over the same storage and timeline
+      // without closing the first chat (leaving running-child stored as "running").
+      await firstHost.manager.flush();
+      await storage.flush();
 
-      const afterReload = await manager.listProviderSubagents(agent.id, { includeArchived: true });
-      // Archived child keeps its exact archivedAt!
-      const archivedAfter = afterReload.find((c) => c.id === "archived-child")!;
+      secondHost = await createHostedManager(runtime, "acp-replay-rules", {
+        storage,
+        timeline: new AgentTimeline(timelineBackend),
+      });
+      await ensureAgentLoaded(agent.id, {
+        agentManager: secondHost.manager,
+        agentStorage: storage,
+        logger,
+      });
+      await secondHost.manager.flush();
+
+      const afterReopen = await secondHost.manager.listProviderSubagents(agent.id, {
+        includeArchived: true,
+      });
+      // Archived child keeps its exact archivedAt.
+      const archivedAfter = afterReopen.find((c) => c.id === "archived-child")!;
       expect(archivedAfter.archivedAt).toBe(archivedBefore.archivedAt);
       expect(archivedAfter.status).toBe("completed");
-      // Failed & canceled children are untouched!
-      expect(afterReload.find((c) => c.id === "failed-child")?.status).toBe("failed");
-      expect(afterReload.find((c) => c.id === "canceled-child")?.status).toBe("canceled");
-      // Unseen replayed child was imported with its full timeline!
-      const unseen = afterReload.find((c) => c.id === "unseen-child")!;
+      // Failed & canceled children are untouched.
+      expect(afterReopen.find((c) => c.id === "failed-child")?.status).toBe("failed");
+      expect(afterReopen.find((c) => c.id === "canceled-child")?.status).toBe("canceled");
+      // Previously-running stored child settles to "completed" / "State unknown".
+      expect(afterReopen.find((c) => c.id === "running-child")).toMatchObject({
+        title: "Still Running",
+        status: "completed",
+        subtitle: "State unknown",
+      });
+      // Unseen replayed child was imported with its full timeline.
+      const unseen = afterReopen.find((c) => c.id === "unseen-child")!;
       expect(unseen).toMatchObject({
         id: "unseen-child",
         title: "Unseen Replayed",
         status: "completed",
         subtitle: "State unknown",
       });
-      const unseenTimeline = await manager.fetchProviderSubagentTimeline(agent.id, "unseen-child");
+      const unseenTimeline = await secondHost.manager.fetchProviderSubagentTimeline(
+        agent.id,
+        "unseen-child",
+      );
       expect(unseenTimeline.rows.map((r) => r.item)).toContainEqual(
         expect.objectContaining({ type: "assistant_message", text: "Recovered unseen timeline" }),
       );
-      // Running child was settled cleanly on close ("Disconnected") before reload.
-      expect(afterReload.find((c) => c.id === "running-child")).toMatchObject({
-        status: "completed",
-        subtitle: "Disconnected",
-      });
-
-      // Also verify the crash-recovery path directly: stored "running" child reopened via session/load
-      // settles to "completed" / "State unknown" without overwriting failed/canceled/archived.
-      const agent2 = await manager.createAgent(
-        { provider: providerId, cwd: directory },
-        undefined,
-        { workspaceId: undefined },
-      );
-      const persistence = manager.getAgent(agent.id)!.persistence!;
-      await (
-        manager as unknown as {
-          providerSubagents: {
-            apply: (
-              parentAgentId: string,
-              provider: string,
-              event: { type: "upsert"; id: string; status: "running"; title: string },
-            ) => Promise<unknown>;
-          };
-        }
-      ).providerSubagents.apply(agent2.id, providerId, {
-        type: "upsert",
-        id: "running-child",
-        status: "running",
-        title: "Previously Running",
-      });
-      const agent2Record = manager.getAgent(agent2.id)!;
-      agent2Record.persistence = persistence;
-      await manager.reloadAgentSession(agent2.id);
-      const afterCrashReopen = await manager.listProviderSubagents(agent2.id);
-      expect(afterCrashReopen.find((c) => c.id === "running-child")).toMatchObject({
-        title: "Previously Running",
-        status: "completed",
-        subtitle: "State unknown",
-      });
     } finally {
-      await Promise.all(manager.listAgents().map((a) => manager.closeAgent(a.id)));
-      await plugins.shutdown();
+      await closeManagerAgents(firstHost.manager);
+      if (secondHost) await closeManagerAgents(secondHost.manager);
+      await firstHost.plugins.shutdown();
+      await secondHost?.plugins.shutdown();
+      await storage.flush().catch(() => undefined);
       await runtime.stopAll();
     }
   }, 30_000);
@@ -578,6 +587,93 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       );
     } finally {
       await Promise.all(manager.listAgents().map((a) => manager.closeAgent(a.id)));
+      await plugins.shutdown();
+      await runtime.stopAll();
+    }
+  }, 30_000);
+
+  it("preserves settled child outcomes and disconnects running children when the plugin host process exits", async () => {
+    const pidFile = path.join(await createManagedTempDir("paseo-acp-host-exit-"), "worker.pid");
+    const { directory } = await createAcpPluginFixture({
+      pluginId: "acp-host-exit",
+      providerId: "acp-host-exit",
+      agentScript: String.raw`
+const readline = require("node:readline");
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
+const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
+
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (msg.method === "session/new") {
+    send({ id: msg.id, result: { sessionId: "native-host-exit" } });
+  } else if (msg.method === "session/prompt") {
+    update("native-host-exit", { sessionUpdate: "subagent_update", sessionId: "done-child", title: "Done", state: { state: "running" } });
+    update("native-host-exit", { sessionUpdate: "subagent_update", sessionId: "done-child", state: { state: "idle", stopReason: "end_turn" } });
+    update("native-host-exit", { sessionUpdate: "subagent_update", sessionId: "canceled-child", title: "Canceled", state: { state: "running" } });
+    update("native-host-exit", { sessionUpdate: "subagent_update", sessionId: "canceled-child", state: { state: "idle", stopReason: "cancelled" } });
+    update("native-host-exit", { sessionUpdate: "subagent_update", sessionId: "active-child", title: "Active", state: { state: "running" } });
+    send({ id: msg.id, result: { stopReason: "end_turn" } });
+  } else if (msg.method === "session/close") {
+    send({ id: msg.id, result: {} });
+  }
+});
+`,
+      pluginSource: `import { writeFileSync } from "node:fs";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { runAcpProvider } from "@getpaseo/plugin/server/acp";
+
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), "utf8");
+
+export default function contribute(server: PluginServerContext) {
+  server.registerProvider(runAcpProvider({
+    id: "acp-host-exit",
+    label: "ACP Host Exit",
+    command: [process.execPath, __AGENT_PATH__],
+  }));
+  return () => {};
+}
+`,
+    });
+
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("acp-host-exit", directory);
+    const { providerId, plugins, manager } = await createHostedManager(runtime, "acp-host-exit");
+
+    try {
+      const agent = await manager.createAgent({ provider: providerId, cwd: directory }, undefined, {
+        workspaceId: undefined,
+      });
+      await manager.runAgent(agent.id, "Spawn finished and running children");
+      await expect
+        .poll(() => manager.listProviderSubagents(agent.id), POLL_OPTIONS)
+        .toHaveLength(3);
+
+      // Kill the plugin worker subprocess itself so PluginRuntime.handleChildClose emits
+      // session.runtime_failed for the root and every still-open ACP child session.
+      const workerPid = Number((await readFile(pidFile, "utf8")).trim());
+      process.kill(workerPid, "SIGKILL");
+
+      await expect
+        .poll(() => findSubagentById(manager, agent.id, "active-child"), POLL_OPTIONS)
+        .toMatchObject({ status: "completed", subtitle: "Disconnected" });
+
+      const allAfterExit = await manager.listProviderSubagents(agent.id);
+      expect(allAfterExit.find((c) => c.id === "done-child")).toMatchObject({
+        status: "completed",
+        subtitle: null,
+      });
+      expect(allAfterExit.find((c) => c.id === "canceled-child")).toMatchObject({
+        status: "canceled",
+        subtitle: null,
+      });
+      expect(allAfterExit.find((c) => c.id === "active-child")).toMatchObject({
+        status: "completed",
+        subtitle: "Disconnected",
+      });
+    } finally {
+      await closeManagerAgents(manager);
       await plugins.shutdown();
       await runtime.stopAll();
     }

@@ -3661,43 +3661,28 @@ class AcpRuntime {
 
   private emitSubagentRow(childSessionId: string | null, row: AcpSubagentRow): void {
     if (childSessionId === null) {
-      if (row.type === "assistant_message") {
-        const id = JSON.stringify(["session_message", row.messageId]);
-        const text = `${this.messages.get(id) ?? ""}${row.text}`;
-        this.messages.set(id, text);
-        this.emit({
-          type: "timeline.item",
-          sessionId: this.options.boundarySessionId,
-          item: { type: "assistant_message", id, messageId: row.messageId, text },
-        });
-        return;
-      }
-      this.fallbackChunkIds.clear();
-      this.emit({
-        type: "timeline.item",
-        sessionId: this.options.boundarySessionId,
-        item: nonAssistantSubagentRowItem(`acp-subagent-row:${++this.messageSequence}`, row),
-      });
+      const item = this.buildSubagentRowItem(this.messages, this.fallbackChunkIds, row);
+      this.emit({ type: "timeline.item", sessionId: this.options.boundarySessionId, item });
       return;
     }
     const child = this.childSessionState(childSessionId);
+    const item = this.buildSubagentRowItem(child.messages, child.fallbackChunkIds, row);
+    this.emitSubagentEvent({ type: "timeline.item", sessionId: child.routingSessionId, item });
+  }
+
+  private buildSubagentRowItem(
+    messages: Map<string, string>,
+    fallbackChunkIds: Map<FallbackChunkKind, string>,
+    row: AcpSubagentRow,
+  ): ProviderTimelineItem {
     if (row.type === "assistant_message") {
       const id = JSON.stringify(["session_message", row.messageId]);
-      const text = `${child.messages.get(id) ?? ""}${row.text}`;
-      child.messages.set(id, text);
-      this.emitSubagentEvent({
-        type: "timeline.item",
-        sessionId: child.routingSessionId,
-        item: { type: "assistant_message", id, messageId: row.messageId, text },
-      });
-      return;
+      const text = `${messages.get(id) ?? ""}${row.text}`;
+      messages.set(id, text);
+      return { type: "assistant_message", id, messageId: row.messageId, text };
     }
-    child.fallbackChunkIds.clear();
-    this.emitSubagentEvent({
-      type: "timeline.item",
-      sessionId: child.routingSessionId,
-      item: nonAssistantSubagentRowItem(`acp-subagent-row:${++this.messageSequence}`, row),
-    });
+    fallbackChunkIds.clear();
+    return nonAssistantSubagentRowItem(`acp-subagent-row:${++this.messageSequence}`, row);
   }
 
   private emitSubagentEvent(event: SessionTreeEvent): void {
