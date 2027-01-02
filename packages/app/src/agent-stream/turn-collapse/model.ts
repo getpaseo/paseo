@@ -176,6 +176,7 @@ function isPlanToolCall(item: StreamItem): boolean {
 
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
   if (isTurnTrigger(item)) return true;
+  if (item.kind === "plugin" && item.keepVisible === true) return true;
   const source = turnSource(item);
   if (source.kind === "compaction" || source.kind === "provider_switch") return true;
   if (source.kind === "notification") {

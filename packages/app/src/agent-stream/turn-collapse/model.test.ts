@@ -307,6 +307,45 @@ describe("collapseTurns", () => {
     });
   });
 
+  it("keeps plugin cards that ask to stay visible outside the folded turn", () => {
+    const card = (sourceId: string, keepVisible: boolean): StreamItem => ({
+      kind: "plugin",
+      id: `forms/${sourceId}`,
+      source: shell(sourceId),
+      timestamp: at,
+      pluginId: "forms",
+      pluginItemId: sourceId,
+      itemKind: "question",
+      version: 1,
+      data: { prompt: "Pick a color" },
+      ...(keepVisible ? { keepVisible } : {}),
+    });
+    const items = [
+      user("u1"),
+      card("answered", false),
+      card("asked", true),
+      shell("c1"),
+      reply("done"),
+    ];
+
+    const folded = collapse(items);
+    expect(ids(folded.tail)).toEqual(["u1", "turn-summary:done", "forms/asked", "done"]);
+    expect(folded.replacementRowIdByHiddenRowId.has("forms/asked")).toBe(false);
+    expect(folded.replacementRowIdByHiddenRowId.get("forms/answered")).toBe("u1");
+
+    const expanded = collapse(items, { expandedHostIds: new Set(["done"]) });
+    expect(ids(expanded.tail)).toEqual([
+      "u1",
+      "turn-summary:done",
+      "forms/answered",
+      "forms/asked",
+      "c1",
+      "done",
+    ]);
+    expect(expanded.nestedItemIds.has("forms/asked")).toBe(false);
+    expect(expanded.nestedItemIds.has("forms/answered")).toBe(true);
+  });
+
   it("keeps compaction and provider switches visible when a plugin replaces them", () => {
     const card = (source: StreamItem): StreamItem => ({ ...pluginReply(source.id), source });
     const compaction = card({
