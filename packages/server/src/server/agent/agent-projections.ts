@@ -696,6 +696,7 @@ function projectPersistenceHandleForWire(
   delete projected.metadata.daemonAppendSystemPrompt;
   delete projected.metadata.paseoInstructionReceipt;
   delete projected.metadata.claudePromptSnapshot;
+  delete projected.metadata.claudeResolvedModel;
   if (Object.keys(projected.metadata).length === 0) {
     delete projected.metadata;
   }

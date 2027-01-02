@@ -3072,7 +3072,11 @@ class ClaudeAgentSession implements AgentSession {
         handle.metadata?.claudePromptSnapshot,
         handle.sessionId,
       );
-      this.resolvedModel = readClaudeResolvedModel(handle.metadata?.claudeResolvedModel);
+      const storedResolvedModel = readClaudeResolvedModel(handle.metadata?.claudeResolvedModel);
+      this.resolvedModel =
+        storedResolvedModel?.configured === (this.config.model ?? null)
+          ? storedResolvedModel
+          : null;
       this.lastOptionsModel = this.modelBeforeInit();
     } else {
       this.claudeSessionId = null;
@@ -6566,6 +6570,7 @@ class ClaudeAgentSession implements AgentSession {
       );
       this.claudeSessionId = newSessionId;
       this.pendingFreshSessionId = null;
+      this.resolvedModel = null;
       threadStartedSessionId = newSessionId;
       notice = this.createClaudeSessionChangedNotice(existingSessionId, newSessionId);
     }
@@ -6588,10 +6593,14 @@ class ClaudeAgentSession implements AgentSession {
       );
       if (normalizedRuntimeModel) {
         this.lastOptionsModel = normalizedRuntimeModel;
-        this.resolvedModel = {
-          configured: this.config.model ?? null,
-          resolved: normalizedRuntimeModel,
-        };
+        const configured = this.config.model ?? null;
+        this.resolvedModel =
+          normalizedRuntimeModel !== configured
+            ? {
+                configured,
+                resolved: normalizedRuntimeModel,
+              }
+            : null;
       } else if (this.resolvedModel || !this.lastOptionsModel) {
         this.lastOptionsModel = this.config.model ?? null;
         this.resolvedModel = null;

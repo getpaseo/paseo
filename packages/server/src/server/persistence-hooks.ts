@@ -103,6 +103,34 @@ export function extractAttention(record: StoredAgentRecord): AttentionState {
   };
 }
 
+function withStoredClaudeMetadataKeys(
+  handle: AgentPersistenceHandle,
+  stored: StoredAgentRecord["persistence"],
+  keys: readonly string[],
+): AgentPersistenceHandle {
+  const sameSession = stored?.provider === handle.provider && stored.sessionId === handle.sessionId;
+  const sourceMetadata = handle.metadata ?? {};
+  const nextMetadata: Record<string, unknown> = { ...sourceMetadata };
+  let changed = false;
+
+  for (const key of keys) {
+    const clientValue = nextMetadata[key];
+    const storedValue = sameSession ? stored?.metadata?.[key] : undefined;
+    if (storedValue !== undefined) {
+      if (clientValue !== storedValue) {
+        nextMetadata[key] = storedValue;
+        changed = true;
+      }
+    } else if (clientValue !== undefined) {
+      delete nextMetadata[key];
+      changed = true;
+    }
+  }
+
+  if (!changed) return handle;
+  return { ...handle, metadata: nextMetadata };
+}
+
 /**
  * A client resumes with the handle it was sent, and the wire leaves out Claude's prompt
  * snapshot receipt. Take the receipt only from the stored record of the same native session,
@@ -112,16 +140,22 @@ export function withStoredClaudePromptSnapshot(
   handle: AgentPersistenceHandle,
   stored: StoredAgentRecord["persistence"],
 ): AgentPersistenceHandle {
-  const { claudePromptSnapshot: clientReceipt, ...metadata } = handle.metadata ?? {};
-  const receipt =
-    stored?.provider === handle.provider && stored.sessionId === handle.sessionId
-      ? stored.metadata?.claudePromptSnapshot
-      : undefined;
-  if (receipt !== undefined) {
-    return { ...handle, metadata: { ...metadata, claudePromptSnapshot: receipt } };
-  }
-  if (clientReceipt === undefined) return handle;
-  return { ...handle, metadata };
+  return withStoredClaudeMetadataKeys(handle, stored, ["claudePromptSnapshot"]);
+}
+
+/**
+ * Restores server-owned Claude persistence metadata stripped from wire handles
+ * (`claudePromptSnapshot` and `claudeResolvedModel`) only from the stored record of the same
+ * native session, discarding any client-supplied values.
+ */
+export function withStoredClaudePersistenceMetadata(
+  handle: AgentPersistenceHandle,
+  stored: StoredAgentRecord["persistence"],
+): AgentPersistenceHandle {
+  return withStoredClaudeMetadataKeys(handle, stored, [
+    "claudePromptSnapshot",
+    "claudeResolvedModel",
+  ]);
 }
 
 export function toAgentPersistenceHandle(

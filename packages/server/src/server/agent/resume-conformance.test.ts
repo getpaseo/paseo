@@ -624,6 +624,139 @@ describe("Provider disk round-trip resume conformance", () => {
     );
   });
 
+  test("Claude: reload, live model switch, default model, and concrete model handle resolved model metadata cleanly", async () => {
+    await withTempStorage(
+      "resume-claude-model-lifecycle-",
+      async ({ root, storage, reopenStorage, logger }) => {
+        const aliasSessionId = "claude-reload-alias-session";
+        const defaultSessionId = "claude-default-session";
+        const concreteSessionId = "claude-concrete-session";
+        const client = new ClaudeAgentClient({
+          logger,
+          queryFactory: createQueryFactoryForTurns([
+            [
+              { ...createInitMessage(aliasSessionId), model: "claude-sonnet-5-6" },
+              createSuccessResult({ session_id: aliasSessionId }),
+            ],
+            // Empty turn for ensureQuery during live setModel after reload
+            [],
+            [
+              { ...createInitMessage(defaultSessionId), model: "claude-sonnet-5-6" },
+              createSuccessResult({ session_id: defaultSessionId }),
+            ],
+            [
+              { ...createInitMessage(concreteSessionId), model: "claude-sonnet-5-6" },
+              createSuccessResult({ session_id: concreteSessionId }),
+            ],
+          ]),
+          resolveBinary: async () => "/test/claude/bin",
+        });
+
+        // 1. Reload agent keeps resolved model; live switch to opus or default clears it across resume.
+        const aliasAgentId = "00000000-0000-4000-8000-000000001465";
+        const manager = new AgentManager({
+          clients: { claude: client },
+          registry: storage,
+          logger,
+        });
+        await manager.createAgent(
+          { provider: "claude", cwd: root, model: "sonnet" },
+          aliasAgentId,
+          {
+            workspaceId: "ws-1",
+          },
+        );
+        await manager.runAgent(aliasAgentId, "hi");
+        const reloaded = await manager.reloadAgentSession(aliasAgentId);
+        expect(reloaded.config.model).toBe("sonnet");
+        expect(reloaded.runtimeInfo?.model).toBe("claude-sonnet-5-6");
+
+        await manager.applyAgentConfig(aliasAgentId, { modelId: "opus" });
+        await manager.closeAgent(aliasAgentId);
+        await manager.flush();
+        await storage.flush();
+
+        const afterLiveSwitchStorage = reopenStorage();
+        const afterLiveSwitchManager = new AgentManager({
+          clients: { claude: client },
+          registry: afterLiveSwitchStorage,
+          logger,
+        });
+        const switched = await afterLiveSwitchManager.loadAgentFromRecord(aliasAgentId);
+        expect(switched.config.model).toBe("opus");
+        expect(switched.runtimeInfo?.model).toBe("opus");
+        expect(switched.persistence?.metadata).not.toHaveProperty("claudeResolvedModel");
+        await afterLiveSwitchManager.closeAgent(aliasAgentId);
+        await afterLiveSwitchManager.flush();
+        await afterLiveSwitchStorage.flush();
+
+        // 2. Default (cleared) model preserves resolved model on resume and yields on asleep switch.
+        const defaultAgentId = "00000000-0000-4000-8000-000000001466";
+        const defaultStorage = reopenStorage();
+        const defaultManager = new AgentManager({
+          clients: { claude: client },
+          registry: defaultStorage,
+          logger,
+        });
+        await defaultManager.createAgent({ provider: "claude", cwd: root }, defaultAgentId, {
+          workspaceId: "ws-1",
+        });
+        await defaultManager.applyAgentConfig(defaultAgentId, { modelId: null });
+        await defaultManager.runAgent(defaultAgentId, "hi");
+        await defaultManager.closeAgent(defaultAgentId);
+        await defaultManager.flush();
+        await defaultStorage.flush();
+
+        const resumedDefaultStorage = reopenStorage();
+        const resumedDefaultManager = new AgentManager({
+          clients: { claude: client },
+          registry: resumedDefaultStorage,
+          logger,
+        });
+        const resumedDefault = await resumedDefaultManager.loadAgentFromRecord(defaultAgentId);
+        expect(resumedDefault.config.model).toBeUndefined();
+        expect(resumedDefault.runtimeInfo?.model).toBe("claude-sonnet-5-6");
+        await resumedDefaultManager.closeAgent(defaultAgentId);
+        await resumedDefaultManager.flush();
+        await resumedDefaultStorage.flush();
+
+        const asleepSwitchStorage = reopenStorage();
+        const asleepSwitchManager = new AgentManager({
+          clients: { claude: client },
+          registry: asleepSwitchStorage,
+          logger,
+        });
+        await asleepSwitchManager.applyAgentConfig(defaultAgentId, { modelId: "opus" });
+        const afterAsleepSwitch = await asleepSwitchManager.loadAgentFromRecord(defaultAgentId);
+        expect(afterAsleepSwitch.config.model).toBe("opus");
+        expect(afterAsleepSwitch.runtimeInfo?.model).toBe("opus");
+        await asleepSwitchManager.closeAgent(defaultAgentId);
+        await asleepSwitchManager.flush();
+        await asleepSwitchStorage.flush();
+
+        // 3. Concrete configured model omits redundant claudeResolvedModel metadata.
+        const concreteAgentId = "00000000-0000-4000-8000-000000001467";
+        const concreteStorage = reopenStorage();
+        const concreteManager = new AgentManager({
+          clients: { claude: client },
+          registry: concreteStorage,
+          logger,
+        });
+        await concreteManager.createAgent(
+          { provider: "claude", cwd: root, model: "claude-sonnet-5-6" },
+          concreteAgentId,
+          { workspaceId: "ws-1" },
+        );
+        await concreteManager.runAgent(concreteAgentId, "hi");
+        const concreteRecord = await concreteStorage.get(concreteAgentId);
+        expect(concreteRecord?.persistence?.metadata).not.toHaveProperty("claudeResolvedModel");
+        await concreteManager.closeAgent(concreteAgentId);
+        await concreteManager.flush();
+        await concreteStorage.flush();
+      },
+    );
+  });
+
   test("Claude: set -> close -> clear -> reload storage -> resume resets fields, invalidates persistence on thinking change, and recovers from bad thinking or stale mode", async () => {
     await withTempStorage(
       "resume-conformance-claude-",

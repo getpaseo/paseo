@@ -336,6 +336,7 @@ describe("toAgentPayload", () => {
           restored: new Date("2025-03-01T00:00:00.000Z"),
           paseoInstructionReceipt: { threadId: "persist-99", digest: "internal-digest" },
           claudePromptSnapshot: { sessionId: "persist-99", detached: true },
+          claudeResolvedModel: { configured: "sonnet", resolved: "claude-sonnet-5-6" },
           empty: {},
           mcpServers: {
             hub: {
