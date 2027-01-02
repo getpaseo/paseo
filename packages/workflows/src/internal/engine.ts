@@ -115,6 +115,15 @@ interface StepCompletion {
   readonly now?: Date;
 }
 
+const isAtomicLocalStep = (kind: StepIR["kind"]): boolean =>
+  kind === "workflow" || kind === "gate" || kind === "sleep" || kind === "branch";
+
+const isExpiredTimedWait = (wait: StepWaitSpec, now: Date): boolean =>
+  wait.kind !== "pending" &&
+  wait.kind !== "workflow" &&
+  wait.wakeAt !== undefined &&
+  wait.wakeAt <= now;
+
 const NOOP_LOGGER: IntegrationLogger = {
   debug() {},
   info() {},
@@ -1183,13 +1192,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     );
     // Local/atomic steps (`workflow`, `gate`, `sleep`, `branch`) leave `running` in one store
     // write, so a `running` attempt left behind by a crash never committed and is safe to resume.
-    if (
-      active?.status === "running" &&
-      (step.kind === "workflow" ||
-        step.kind === "gate" ||
-        step.kind === "sleep" ||
-        step.kind === "branch")
-    ) {
+    if (active?.status === "running" && isAtomicLocalStep(step.kind)) {
       return active;
     }
     if (active !== undefined) {
@@ -1837,12 +1840,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
           await options.scheduleRunWakeup?.(runId, wait.wakeAt);
           return restored;
         }
-        if (
-          wait.kind !== "pending" &&
-          wait.kind !== "workflow" &&
-          wait.wakeAt !== undefined &&
-          wait.wakeAt <= now
-        ) {
+        if (isExpiredTimedWait(wait, now)) {
           return (
             (await expireWait(
               restored,

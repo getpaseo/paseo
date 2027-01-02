@@ -1033,9 +1033,7 @@ states:
     expect(await statuses(host, run.id)).toEqual(["failed", "failed", "waiting"]);
     const parked = (await host.load(run.id)).attempts[2]!;
     expect(parked.wait).toMatchObject({ reason: "step_retry_backoff" });
-    expect((parked.wait as { wakeAt: Date }).wakeAt.getTime()).toBeGreaterThan(
-      host.clock.now().getTime(),
-    );
+    expect(parked.wait?.wakeAt?.getTime()).toBeGreaterThan(host.clock.now().getTime());
   });
 
   it("does not end the run on a failure that arrives again during the retry", async () => {
@@ -1160,6 +1158,10 @@ describe("authoring a call", () => {
     },
   );
 
+  const untypedWorkflowStep = (
+    config: Readonly<Record<string, unknown>>,
+  ): ReturnType<typeof step.workflow> => Reflect.apply(step.workflow, undefined, [config]);
+
   it.each([
     ["retry", { retry: { max: 1 } }],
     ["onConflict.active", { onConflict: { active: "keep" } }],
@@ -1169,7 +1171,7 @@ describe("authoring a call", () => {
         id: "typed",
         on: [{ event: "manual.run", next: "call" }],
         steps: {
-          call: step.workflow({ workflow: "review", on: { ok: "success" }, ...(extra as object) }),
+          call: untypedWorkflowStep({ workflow: "review", on: { ok: "success" }, ...extra }),
         },
       });
 
