@@ -35,7 +35,30 @@ const BudgetSchema = z.object({
   usage_percentage: z.number().finite().nonnegative(),
   reset_at: z.string().datetime({ offset: true }).nullish(),
   payg_enabled: z.boolean().nullish(),
+  // Parsed one entry at a time below, so a malformed window drops only itself.
+  windows: z.unknown().optional(),
 });
+const BudgetWindowSchema = z.object({
+  name: z.string(),
+  usage_percentage: z.number().finite().nonnegative(),
+  resets_at: z.string().datetime({ offset: true }).nullish(),
+});
+
+interface BudgetWindowSpec {
+  id: string;
+  label: string;
+  shortLabel: string;
+  durationSeconds: number;
+}
+
+// Shorter allowances Vibe reports in `windows` next to the monthly one, ordered shortest-first
+// to match Paseo's usage window order across providers (day → week → month). The "month" entry
+// repeats the budget's top-level fields, which already back the monthly window. A name not
+// listed here does not establish a duration, so it is not shown.
+const WINDOW_SPECS: ReadonlyMap<string, BudgetWindowSpec> = new Map([
+  ["day", { id: "daily", label: "Daily", shortLabel: "1d", durationSeconds: 86_400 }],
+  ["week", { id: "weekly", label: "Weekly", shortLabel: "wk", durationSeconds: 7 * 86_400 }],
+]);
 const BudgetResponseSchema = z.object({
   vibe_budget: z.unknown().optional(),
   api_budget: z.unknown().optional(),
@@ -55,6 +78,9 @@ const BUDGETS = [
     id: "monthly",
     label: "Monthly",
     shortLabel: "mo",
+    windowIdPrefix: "",
+    windowLabelPrefix: "",
+    windowShortLabelPrefix: "",
     extraId: "extra_usage",
     extraLabel: "Extra usage",
   },
@@ -63,6 +89,9 @@ const BUDGETS = [
     id: "api_monthly",
     label: "API · Monthly",
     shortLabel: "API",
+    windowIdPrefix: "api_",
+    windowLabelPrefix: "API · ",
+    windowShortLabelPrefix: "API ",
     extraId: "api_extra_usage",
     extraLabel: "API extra usage",
   },
@@ -175,6 +204,35 @@ async function resolveOidcTenant(
   return discoverTenant(login.audience, login.idToken, login.workspaceId, env);
 }
 
+function budgetWindows(spec: (typeof BUDGETS)[number], raw: unknown): UsageWindow[] {
+  if (!Array.isArray(raw)) return [];
+  const byName = new Map<string, z.infer<typeof BudgetWindowSchema>>();
+  for (const entry of raw) {
+    const parsed = BudgetWindowSchema.safeParse(entry);
+    if (!parsed.success) continue;
+    if (!WINDOW_SPECS.has(parsed.data.name) || byName.has(parsed.data.name)) continue;
+    byName.set(parsed.data.name, parsed.data);
+  }
+  const windows: UsageWindow[] = [];
+  for (const [key, windowSpec] of WINDOW_SPECS) {
+    const entry = byName.get(key);
+    if (!entry) continue;
+    windows.push(
+      windowFromUsedPct({
+        id: `${spec.windowIdPrefix}${windowSpec.id}`,
+        label: `${spec.windowLabelPrefix}${windowSpec.label}`,
+        shortLabel: `${spec.windowShortLabelPrefix}${windowSpec.shortLabel}`,
+        summary: true,
+        utilizationPct: entry.usage_percentage,
+        durationSeconds: windowSpec.durationSeconds,
+        resetsAt: entry.resets_at,
+        tone: toneFromUsedPct(entry.usage_percentage),
+      }),
+    );
+  }
+  return windows;
+}
+
 async function fetchBudgetReport({
   origin,
   bearerToken,
@@ -224,8 +282,9 @@ async function fetchBudgetReport({
   if (!response.success) throw new Error("Mistral returned an invalid billing response");
   const windows: UsageWindow[] = [];
   const details: UsageDetail[] = [];
-  // Vibe's billing contract describes monthly allowances. Preserve the original
-  // Vibe window ID so saved pins continue to identify the same quota.
+  // Each budget's top-level fields describe its monthly allowance, and `windows` lists it
+  // again beside any shorter ones. The monthly window keeps its original ID, read from the
+  // top-level fields, so saved pins continue to identify the same quota.
   // https://github.com/mistralai/mistral-vibe/blob/main/vibe/app_server/_billing.py
   for (const spec of BUDGETS) {
     const raw = response.data[spec.field];
@@ -241,6 +300,7 @@ async function fetchBudgetReport({
     }
     const allowance = budget.data;
     windows.push(
+      ...budgetWindows(spec, allowance.windows),
       windowFromUsedPct({
         id: spec.id,
         label: spec.label,

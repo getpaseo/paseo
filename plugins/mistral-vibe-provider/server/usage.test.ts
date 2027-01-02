@@ -1043,6 +1043,184 @@ describe("Mistral billing quotas", () => {
     });
   });
 
+  it("reports the weekly window Mistral lists beside the monthly one, shortest-first", async () => {
+    // Shape of a real /v1/billing/budget response (issue #14560), trimmed.
+    const report = await fetchUsage(
+      ENV_KEY,
+      billingEnv(stores, {
+        vibe_budget: {
+          usage_percentage: 0.429260875,
+          reset_at: "2027-01-22T00:00:00Z",
+          payg_enabled: false,
+          windows: [
+            {
+              name: "month",
+              counts_for: "customer",
+              amount: 300,
+              used: 1.287782625,
+              usage_percentage: 0.429260875,
+              included: true,
+              resets_at: "2027-01-22T00:00:00Z",
+            },
+            {
+              name: "week",
+              counts_for: "user",
+              amount: null,
+              used: null,
+              usage_percentage: 0.44849311,
+              included: true,
+              resets_at: "2026-12-29T23:43:53Z",
+            },
+          ],
+        },
+        api_budget: {
+          usage_percentage: 0,
+          reset_at: "2027-01-22T00:00:00Z",
+          payg_enabled: false,
+          windows: [
+            { name: "month", usage_percentage: 0, resets_at: "2027-01-22T00:00:00Z" },
+            { name: "week", usage_percentage: 80, resets_at: "2026-12-29T23:43:53Z" },
+          ],
+        },
+      }),
+    );
+
+    expect(report).toEqual({
+      status: "available",
+      windows: [
+        {
+          id: "weekly",
+          label: "Weekly",
+          shortLabel: "wk",
+          summary: true,
+          usedPct: 0.44849311,
+          remainingPct: 100 - 0.44849311,
+          durationSeconds: 7 * 86_400,
+          resetsAt: "2026-12-29T23:43:53Z",
+          tone: "ok",
+        },
+        {
+          id: "monthly",
+          label: "Monthly",
+          shortLabel: "mo",
+          summary: true,
+          usedPct: 0.429260875,
+          remainingPct: 100 - 0.429260875,
+          resetsAt: "2027-01-22T00:00:00Z",
+          tone: "ok",
+        },
+        {
+          id: "api_weekly",
+          label: "API · Weekly",
+          shortLabel: "API wk",
+          summary: true,
+          usedPct: 80,
+          remainingPct: 20,
+          durationSeconds: 7 * 86_400,
+          resetsAt: "2026-12-29T23:43:53Z",
+          tone: "warning",
+        },
+        {
+          id: "api_monthly",
+          label: "API · Monthly",
+          shortLabel: "API",
+          summary: true,
+          usedPct: 0,
+          remainingPct: 100,
+          resetsAt: "2027-01-22T00:00:00Z",
+          tone: "ok",
+        },
+      ],
+      details: [
+        { id: "extra_usage", label: "Extra usage", value: "Disabled" },
+        { id: "api_extra_usage", label: "API extra usage", value: "Disabled" },
+      ],
+    });
+  });
+
+  it("orders shorter windows shortest-first, handles null reset times and overages, and ignores empty windows", async () => {
+    const report = await fetchUsage(
+      ENV_KEY,
+      billingEnv(stores, {
+        vibe_budget: {
+          usage_percentage: 12,
+          windows: [
+            { name: "week", usage_percentage: 0, resets_at: null },
+            { name: "day", usage_percentage: 110 },
+            { name: "week", usage_percentage: 95, resets_at: "2026-12-29T23:43:53Z" },
+          ],
+        },
+        api_budget: { usage_percentage: 5, windows: [] },
+      }),
+    );
+
+    expect(report).toMatchObject({
+      status: "available",
+      windows: [
+        {
+          id: "daily",
+          label: "Daily",
+          shortLabel: "1d",
+          usedPct: 110,
+          remainingPct: 0,
+          durationSeconds: 86_400,
+          resetsAt: null,
+          tone: "danger",
+        },
+        {
+          id: "weekly",
+          usedPct: 0,
+          remainingPct: 100,
+          durationSeconds: 7 * 86_400,
+          resetsAt: null,
+          tone: "ok",
+        },
+        { id: "monthly", usedPct: 12 },
+        { id: "api_monthly", usedPct: 5 },
+      ],
+    });
+    if (report.status !== "available") throw new Error("expected an available report");
+    expect(report.windows.map((window) => window.id)).toEqual([
+      "daily",
+      "weekly",
+      "monthly",
+      "api_monthly",
+    ]);
+  });
+
+  it("skips malformed, negative, or unfamiliar windows (including prototype keys) without dropping the rest", async () => {
+    const report = await fetchUsage(
+      ENV_KEY,
+      billingEnv(stores, {
+        vibe_budget: {
+          usage_percentage: 10,
+          windows: [
+            { name: "week", usage_percentage: null },
+            { name: "week", usage_percentage: -5 },
+            { name: "week", usage_percentage: 20, resets_at: "not-a-date" },
+            { name: "fortnight", usage_percentage: 30 },
+            { name: "toString", usage_percentage: 50 },
+            { name: "constructor", usage_percentage: 60 },
+            "week",
+            { name: "day", usage_percentage: 40 },
+          ],
+        },
+        api_budget: { usage_percentage: 5, windows: "week" },
+      }),
+    );
+
+    expect(report).toMatchObject({
+      status: "available",
+      windows: [
+        { id: "daily", usedPct: 40, durationSeconds: 86_400, resetsAt: null },
+        { id: "monthly", usedPct: 10 },
+        { id: "api_monthly", usedPct: 5 },
+      ],
+    });
+    if (report.status !== "available") throw new Error("expected an available report");
+    expect(report.windows.map((window) => window.id)).toEqual(["daily", "monthly", "api_monthly"]);
+  });
+
   it("preserves Vibe-only reports and does not invent an API allowance", async () => {
     const report = await fetchUsage(
       ENV_KEY,
